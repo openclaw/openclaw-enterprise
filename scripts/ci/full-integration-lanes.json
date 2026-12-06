@@ -98,7 +98,7 @@
   {
     "lane": "keycloak-oidc",
     "title": "Keycloak OIDC",
-    "profile": "postgres",
-    "timeout": 25
+    "profile": "k3d",
+    "timeout": 35
   }
 ]

@@ -40,7 +40,15 @@ import {
 } from "./human-login.ts";
 import type { ExternalProviderName } from "./human-login.ts";
 import { googleLoginConfiguration, type GoogleSignInConfiguration } from "./google.ts";
-import { oidcLoginConfiguration, oidcProviderId, type OidcSignInConfiguration } from "./oidc.ts";
+import {
+  OIDC_PROVIDER_KEY_PATTERN,
+  normalizeOidcProviders,
+  oidcLoginConfigurations,
+  oidcProviderId,
+  validateOidcProviders,
+  type ConfiguredOidcProvider,
+  type OidcSignInConfiguration,
+} from "./oidc.ts";
 import { resolveOidcEnrollmentPolicy } from "./oidc-enrollment.ts";
 import { sessionBindingKey, sessionKeyHeader, sessionKeyMatches } from "./session-binding.ts";
 import { sessionAuthority } from "./session-authority.ts";
@@ -80,7 +88,16 @@ export {
   type GoogleSignInConfiguration,
 } from "./google.ts";
 export {
+  MAX_OIDC_PROVIDERS,
+  OIDC_DEFAULT_DISPLAY_NAME,
+  OIDC_DISPLAY_NAME_PATTERN,
+  OIDC_PROVIDER_KEY_PATTERN,
+  normalizeOidcProviders,
+  oidcDisplayNamesMatch,
   oidcLoginConfiguration,
+  oidcLoginConfigurations,
+  validateOidcProviders,
+  type ConfiguredOidcProvider,
   type OidcLoginConfiguration,
   type OidcSignInConfiguration,
 } from "./oidc.ts";
@@ -101,6 +118,7 @@ export type PasswordSlowLaneFloors = Pick<
 export interface HumanLoginConfiguration {
   readonly google?: GoogleSignInConfiguration;
   readonly oidc?: OidcSignInConfiguration;
+  readonly oidcProviders?: readonly ConfiguredOidcProvider<OidcSignInConfiguration>[];
   /** Set only for `recovery-only`; absent means every enrolled account keeps its password. */
   readonly passwordSignIn?: "recovery-only";
 }
@@ -138,10 +156,12 @@ export function humanLoginConfiguration(
     );
   }
   const google = googleLoginConfiguration(environment);
-  const oidc = oidcLoginConfiguration(environment);
+  const oidcProviders = validateOidcProviders(oidcLoginConfigurations(environment), {
+    googleEnabled: google !== undefined,
+  });
   const recoveryUserId = environment.OCC_AUTH_RECOVERY_USER_ID;
   const passwordSignIn = passwordSignInPolicy(environment);
-  if (google === undefined && oidc === undefined) {
+  if (google === undefined && oidcProviders.length === 0) {
     if (recoveryUserId !== undefined) {
       throw new Error(
         "External sign-in requires client ID, client secret and recovery user ID for Google or OIDC.",
@@ -156,12 +176,27 @@ export function humanLoginConfiguration(
   if (google !== undefined && recoveryMissing) {
     throw new Error("Google sign-in requires client ID, client secret and recovery user ID.");
   }
-  if (oidc !== undefined && recoveryMissing) {
+  if (oidcProviders.length > 0 && recoveryMissing) {
     throw new Error("OIDC sign-in requires its provider settings and a recovery user ID.");
   }
+  const firstOidc = oidcProviders[0];
+  const legacyOidc =
+    oidcProviders.length === 1 && firstOidc !== undefined && firstOidc.key === undefined
+      ? firstOidc.config
+      : undefined;
+  const namedOidc =
+    legacyOidc === undefined && oidcProviders.length > 0
+      ? oidcProviders.map((provider) => ({
+          ...provider,
+          config: { ...provider.config, recoveryUserId: recoveryUserId! },
+        }))
+      : undefined;
   return {
     ...(google === undefined ? {} : { google: { ...google, recoveryUserId: recoveryUserId! } }),
-    ...(oidc === undefined ? {} : { oidc: { ...oidc, recoveryUserId: recoveryUserId! } }),
+    ...(legacyOidc === undefined
+      ? {}
+      : { oidc: { ...legacyOidc, recoveryUserId: recoveryUserId! } }),
+    ...(namedOidc === undefined ? {} : { oidcProviders: namedOidc }),
     ...(passwordSignIn === "all" ? {} : { passwordSignIn }),
   };
 }
@@ -178,7 +213,7 @@ import type {
   AdmittedSession,
 } from "../admission/admission-verifier.ts";
 import { AdmissionFailure, UNTRUSTED_ORIGIN_MESSAGE } from "../admission/admission-verifier.ts";
-import { RequestFailure, unstorableTextFailure } from "../http/errors.ts";
+import { failure, RequestFailure, unstorableTextFailure } from "../http/errors.ts";
 import {
   betterAuthIssuer,
   deriveSharedCookieDomain,
@@ -298,6 +333,7 @@ export interface PostgresControllerAuthOptions extends Omit<
   readonly defaultUserGroupIds?: readonly string[];
   readonly google?: GoogleSignInConfiguration;
   readonly oidc?: OidcSignInConfiguration;
+  readonly oidcProviders?: readonly ConfiguredOidcProvider<OidcSignInConfiguration>[];
   /** Guarded profile only: `recovery-only` admits only the recovery account's password. */
   readonly passwordSignIn?: "recovery-only";
   /** Receives nonfatal startup conditions as structured log events. */
@@ -374,6 +410,13 @@ export {
   type AuthPrincipalSeedOptions,
 } from "@openclaw-enterprise/iam";
 
+export interface NamedOidcSignInProvider {
+  readonly key: string;
+  readonly route: string;
+  readonly label: string;
+  readonly authorizationUrl: string;
+}
+
 export interface ControllerAuth {
   readonly nativeBrowser?: PostgresHumanAuthentication["nativeBrowser"];
   readonly auth: ControllerBetterAuth;
@@ -397,13 +440,15 @@ export interface ControllerAuth {
   googleCallback(request: FastifyRequest, reply: FastifyReply): Promise<void>;
   googleResult(request: FastifyRequest, reply: FastifyReply): Promise<void>;
   readonly oidcEnabled: boolean;
-  /** Provider-instance key for OIDC identities; set only while OIDC sign-in is configured. */
+  /** Provider-instance key for legacy-route OIDC identities; set only when route "oidc" is configured. */
   readonly oidcProviderId?: string;
-  /** What the Console needs to offer OIDC sign-in; set only while it is configured. */
+  /** What the Console needs to offer legacy-route OIDC sign-in; set only when route "oidc" is configured. */
   readonly oidcSignIn?: { readonly label: string; readonly authorizationUrl: string };
-  oidcStart(request: FastifyRequest, reply: FastifyReply): Promise<void>;
-  oidcCallback(request: FastifyRequest, reply: FastifyReply): Promise<void>;
-  oidcResult(request: FastifyRequest, reply: FastifyReply): Promise<void>;
+  /** Named OIDC providers for /api/auth/providers; set only when named providers are configured. */
+  readonly oidcProviders?: readonly NamedOidcSignInProvider[];
+  oidcStart(request: FastifyRequest, reply: FastifyReply, providerKey?: string): Promise<void>;
+  oidcCallback(request: FastifyRequest, reply: FastifyReply, providerKey?: string): Promise<void>;
+  oidcResult(request: FastifyRequest, reply: FastifyReply, providerKey?: string): Promise<void>;
   readAccount?(
     userId: string,
     actor: HumanAuthenticationActor,
@@ -419,6 +464,7 @@ export interface ControllerAuth {
     subject: string,
     actor: HumanAuthenticationActor,
     expectedVersion: number,
+    providerKey?: string,
   ): Promise<unknown>;
   changeAccount?(
     userId: string,
@@ -1157,10 +1203,8 @@ function controllerAuth(
           options.installationId,
           SERVICE_KEY_CONFIG,
         );
-  if (
-    hostBoundSession &&
-    (humanLogin?.oidcProviderId === undefined || humanLogin.googleProviderId !== undefined)
-  ) {
+  const oidcEnabled = (humanLogin?.oidcProviders.length ?? 0) > 0;
+  if (hostBoundSession && (!oidcEnabled || humanLogin?.googleProviderId !== undefined)) {
     throw new Error("Host-only exchange requires guarded OIDC sign-in without Google.");
   }
   const cookiePrefix = hostBoundSession ? OCC_AUTH_COOKIE_PREFIX : OCC_SHARED_AUTH_COOKIE_PREFIX;
@@ -1540,13 +1584,19 @@ function controllerAuth(
     return { response: await response.json(), headers: response.headers, status: response.status };
   }
 
+  interface ExternalSignInRoutes {
+    start(request: FastifyRequest, reply: FastifyReply): Promise<void>;
+    callback(request: FastifyRequest, reply: FastifyReply): Promise<void>;
+    result(request: FastifyRequest, reply: FastifyReply): Promise<void>;
+  }
+
   // Browser endpoints for one external provider; its absence is a 403 (start/result) or
   // the console error redirect (callback), as before.
-  function externalProviderRoutes(name: "google" | "oidc", label: string) {
-    const configured =
-      name === "google"
-        ? humanLogin?.googleProviderId !== undefined
-        : humanLogin?.oidcProviderId !== undefined;
+  function externalProviderRoutes(
+    route: string,
+    label: string,
+    configured: boolean,
+  ): ExternalSignInRoutes {
     return {
       async start(request: FastifyRequest, reply: FastifyReply): Promise<void> {
         await sendAuthEndpoint(
@@ -1560,7 +1610,7 @@ function controllerAuth(
             // Sets the browser-binding cookie, so it takes the same exact-Origin and
             // Sec-Fetch-Site guard as sign-out and the result exchange.
             requireSessionMutationOrigin(authHeaders(request.headers), expectedBrowserOrigin);
-            return runPrivateEndpoint(request, `/oce/providers/${name}/start`);
+            return runPrivateEndpoint(request, `/oce/providers/${route}/start`);
           },
           (value) => value,
           { refused: `${label} sign-in could not be started.`, action: `${label} sign-in` },
@@ -1573,7 +1623,7 @@ function controllerAuth(
           if (!configured) {
             throw new Error(`${label} sign-in unavailable.`);
           }
-          const result = await runPrivateEndpoint(request, `/oce/providers/${name}/callback`);
+          const result = await runPrivateEndpoint(request, `/oce/providers/${route}/callback`);
           setAuthHeaders(reply, result.headers);
           reply.redirect("/console/");
         } catch (error) {
@@ -1588,8 +1638,8 @@ function controllerAuth(
                 : undefined;
           reply.redirect(
             reason === undefined
-              ? `/console/?authError=${name}`
-              : `/console/?authError=${name}&authReason=${reason}`,
+              ? `/console/?authError=${route}`
+              : `/console/?authError=${route}&authReason=${reason}`,
           );
         }
       },
@@ -1605,7 +1655,7 @@ function controllerAuth(
             }
             // Reads the session cookie, so it takes the same exact-Origin guard as sign-out.
             requireSessionMutationOrigin(authHeaders(request.headers), expectedBrowserOrigin);
-            return runPrivateEndpoint(request, `/oce/providers/${name}/result`, authBody(request));
+            return runPrivateEndpoint(request, `/oce/providers/${route}/result`, authBody(request));
           },
           (value) => {
             const sessionKey = (value as { readonly sessionKey?: unknown } | null)?.sessionKey;
@@ -1616,8 +1666,35 @@ function controllerAuth(
       },
     };
   }
-  const googleRoutes = externalProviderRoutes("google", "Google");
-  const oidcRoutes = externalProviderRoutes("oidc", "OIDC");
+  const googleRoutes = externalProviderRoutes(
+    "google",
+    "Google",
+    humanLogin?.googleProviderId !== undefined,
+  );
+  const oidcRoutesByRoute = new Map<string, ExternalSignInRoutes>(
+    (humanLogin?.oidcProviders ?? []).map((provider) => [
+      provider.route,
+      externalProviderRoutes(provider.route, "OIDC", true),
+    ]),
+  );
+  function resolveOidcRoutes(providerKey?: string): ExternalSignInRoutes {
+    if (providerKey !== undefined && !OIDC_PROVIDER_KEY_PATTERN.test(providerKey)) {
+      return externalProviderRoutes("oidc", "OIDC", false);
+    }
+    const route = providerKey === undefined ? "oidc" : `oidc/${providerKey}`;
+    return oidcRoutesByRoute.get(route) ?? externalProviderRoutes(route, "OIDC", false);
+  }
+  const namedOidcProviders: readonly NamedOidcSignInProvider[] = (humanLogin?.oidcProviders ?? [])
+    .filter(
+      (provider): provider is typeof provider & { readonly key: string } =>
+        provider.key !== undefined,
+    )
+    .map(({ key, route, label, authorizationUrl }) => ({
+      key,
+      route,
+      label,
+      authorizationUrl,
+    }));
 
   async function signInEmail(request: FastifyRequest, reply: FastifyReply): Promise<void> {
     await sendAuthEndpoint(
@@ -1920,11 +1997,15 @@ function controllerAuth(
     googleStart: googleRoutes.start,
     googleCallback: googleRoutes.callback,
     googleResult: googleRoutes.result,
-    oidcEnabled: humanLogin?.oidcProviderId !== undefined,
+    oidcEnabled,
     ...(humanLogin?.oidcSignIn === undefined ? {} : { oidcSignIn: humanLogin.oidcSignIn }),
-    oidcStart: oidcRoutes.start,
-    oidcCallback: oidcRoutes.callback,
-    oidcResult: oidcRoutes.result,
+    ...(namedOidcProviders.length === 0 ? {} : { oidcProviders: namedOidcProviders }),
+    oidcStart: (request, reply, providerKey) =>
+      resolveOidcRoutes(providerKey).start(request, reply),
+    oidcCallback: (request, reply, providerKey) =>
+      resolveOidcRoutes(providerKey).callback(request, reply),
+    oidcResult: (request, reply, providerKey) =>
+      resolveOidcRoutes(providerKey).result(request, reply),
     signInEmail,
     signOut,
     session,
@@ -2076,27 +2157,32 @@ export async function createPostgresControllerAuth(
     iamDriver,
     google,
     oidc: configuredOidc,
+    oidcProviders: configuredOidcProviders,
     defaultUserGroupIds = [],
     passwordSignIn,
     onWarning,
     onUnmatchedCallback,
     ...controllerOptions
   } = options;
-  const oidc =
-    configuredOidc === undefined
-      ? undefined
-      : {
-          ...configuredOidc,
-          enrollment:
-            configuredOidc.enrollment === undefined
-              ? undefined
-              : resolveOidcEnrollmentPolicy(configuredOidc.enrollment, defaultUserGroupIds),
-        };
+  const rawOidcProviders = validateOidcProviders(
+    normalizeOidcProviders(configuredOidc, configuredOidcProviders),
+    { googleEnabled: google !== undefined },
+  );
+  const oidcProviders = rawOidcProviders.map((provider) => ({
+    ...provider,
+    config: {
+      ...provider.config,
+      enrollment:
+        provider.config.enrollment === undefined
+          ? undefined
+          : resolveOidcEnrollmentPolicy(provider.config.enrollment, defaultUserGroupIds),
+    },
+  }));
   // Sessions from an external provider instance outside this set (removed, or a changed
   // issuer or client ID) stop authenticating; password sessions are unaffected.
   const externalProviderIds = [
     ...(google === undefined ? [] : [googleProviderId(google)]),
-    ...(oidc === undefined ? [] : [oidcProviderId(oidc)]),
+    ...oidcProviders.map((provider) => oidcProviderId(provider.config)),
   ];
   const persistence =
     state === undefined
@@ -2111,7 +2197,7 @@ export async function createPostgresControllerAuth(
           },
         );
   // Any external provider activates the guarded profile; all share its recovery user.
-  const recoveryUserId = google?.recoveryUserId ?? oidc?.recoveryUserId;
+  const recoveryUserId = google?.recoveryUserId ?? oidcProviders[0]?.config.recoveryUserId;
   const guarded = recoveryUserId !== undefined;
   const providerLabel = google !== undefined ? "Google" : "OIDC";
   if (!guarded && passwordSignIn !== undefined) {
@@ -2124,11 +2210,13 @@ export async function createPostgresControllerAuth(
   }
   if (guarded) {
     if (
-      [google, oidc].some(
+      [google, ...oidcProviders.map((provider) => provider.config)].some(
         (provider) => provider !== undefined && provider.recoveryUserId !== recoveryUserId,
       )
     ) {
-      throw new Error("Google and OIDC sign-in require the same recovery user ID.");
+      throw new Error(
+        "All configured external sign-in providers require the same recovery user ID.",
+      );
     }
     if (!persistence || !(iamDriver instanceof NativeIAMDriver)) {
       throw new Error(
@@ -2140,11 +2228,13 @@ export async function createPostgresControllerAuth(
       throw new Error(`Production ${providerLabel} sign-in requires HTTPS.`);
     }
   }
-  if (oidc?.enrollment !== undefined) {
-    await persistence!.validateEnrollment({
-      groupIds: oidc.enrollment.groupIds,
-      role: oidc.enrollment.createAccount.role,
-    });
+  for (const provider of oidcProviders) {
+    if (provider.config.enrollment !== undefined) {
+      await persistence!.validateEnrollment({
+        groupIds: provider.config.enrollment.groupIds,
+        role: provider.config.enrollment.createAccount.role,
+      });
+    }
   }
   const humanLogin = !guarded
     ? undefined
@@ -2153,7 +2243,7 @@ export async function createPostgresControllerAuth(
         {
           recoveryUserId,
           ...(google === undefined ? {} : { google }),
-          ...(oidc === undefined ? {} : { oidc }),
+          ...(oidcProviders.length === 0 ? {} : { oidcProviders }),
           ...(passwordSignIn === undefined ? {} : { passwordSignIn }),
         },
         options.baseURL,
@@ -2228,11 +2318,8 @@ export async function createPostgresControllerAuth(
       throw new Error("Recovery designation is unavailable.");
     }
     if (passwordSignIn === "recovery-only") {
-      withoutExternalIdentity = await persistence!.accountsWithoutExternalIdentity(
-        [humanLogin!.googleProviderId, humanLogin!.oidcProviderId].filter(
-          (providerId): providerId is string => providerId !== undefined,
-        ),
-      );
+      withoutExternalIdentity =
+        await persistence!.accountsWithoutExternalIdentity(externalProviderIds);
     }
   }
   return {
@@ -2276,7 +2363,7 @@ export async function createPostgresControllerAuth(
                     expectedVersion,
                   ),
               }),
-          ...(humanLogin.oidcProviderId === undefined
+          ...(humanLogin.oidcProviders.length === 0
             ? {}
             : {
                 attachOidc: (
@@ -2284,14 +2371,29 @@ export async function createPostgresControllerAuth(
                   subject: string,
                   actor: HumanAuthenticationActor,
                   expectedVersion: number,
-                ) =>
-                  persistence!.attachExternal(
+                  providerKey?: string,
+                ) => {
+                  const provider =
+                    providerKey === undefined
+                      ? humanLogin.oidcProviders.find((entry) => entry.route === "oidc")
+                      : humanLogin.oidcProviders.find((entry) => entry.key === providerKey);
+                  if (provider === undefined) {
+                    throw failure(
+                      409,
+                      "RESOURCE_CONFLICT",
+                      providerKey === undefined
+                        ? "OIDC sign-in is not configured."
+                        : `OIDC sign-in provider "${providerKey}" is not configured.`,
+                    );
+                  }
+                  return persistence!.attachExternal(
                     userId,
-                    humanLogin.oidcProviderId!,
+                    provider.providerId,
                     subject,
                     actor,
                     expectedVersion,
-                  ),
+                  );
+                },
               }),
           changeAccount: (
             userId: string,

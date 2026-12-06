@@ -1,9 +1,11 @@
 # Operate OIDC sign-in
 
 These procedures keep a running [OIDC sign-in](oidc-sign-in.md) working: rotating the
-client secret and signing keys, reading an IdP outage, offboarding a person, and
-checking the audit record. Commands assume the chart's `openclaw-system` namespace and
-the `occ-oidc-login` Secret from [Configure the chart](oidc-sign-in.md#configure-the-chart).
+client secret and signing keys, managing multiple providers, reading an IdP outage,
+offboarding a person, and checking the audit record. Commands assume the chart's
+`openclaw-system` namespace and the `occ-oidc-login` Secret from
+[Configure the chart](oidc-sign-in.md#configure-the-chart); in multi-provider
+deployments, substitute the target provider's dedicated `secretName`.
 
 ## Rotate the client secret
 
@@ -57,6 +59,33 @@ the IdP's JSON Web Key Set (JWKS) before switching signers. Verify a fresh
 sign-in. Keep the old public key published until callbacks using it finish.
 The API fetches the JWKS after token exchange. No API restart is needed, and
 existing OCE sessions survive rotation.
+
+## Manage multiple OIDC providers
+
+When `auth.oidc.providers.<key>` configures multiple IdPs, lifecycle changes remain
+isolated to the affected provider instance:
+
+- **Rotate one provider's client secret:** Update only that provider's dedicated
+  Secret and restart the API (`kubectl -n openclaw-system rollout restart
+deployment/openclaw-enterprise-api`). Active sessions across all providers
+  survive and attachments stay intact because the provider instance is derived
+  from `(issuer, clientId)`. If the IdP revokes the old secret immediately without
+  a grace period, only that provider's in-flight sign-in attempts fail until the
+  restart completes; restarting the single API replica clears pending attempts
+  for in-flight logins so users retry cleanly.
+- **Change one provider's issuer or client ID:** Changing either creates a new
+  provider instance for that provider only. Sessions issued under the old
+  `(issuer, clientId)` instance end lazily on their next request with
+  `PROVIDER_NOT_CONFIGURED`, while sessions for unchanged providers keep working.
+  Attach identities under the updated provider before detaching old methods.
+- **Remove a provider:** Delete its entry from `auth.oidc.providers` and run
+  `helm upgrade` while keeping at least one external provider configured (removing
+  every external provider fails startup and requires
+  [stopped deactivation](auth-maintenance.md#deactivate-external-sign-in)).
+  Sessions created through the removed provider end lazily on their next request,
+  audited as `authentication.session.end` with `PROVIDER_NOT_CONFIGURED`, while
+  sessions from remaining providers and the local recovery password stay active.
+  Detach obsolete methods afterward if desired.
 
 ## Read an outage
 

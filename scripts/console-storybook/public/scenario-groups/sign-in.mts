@@ -43,6 +43,13 @@ type SignInRule = {
     }
 );
 
+export type NamedOidcProvider = {
+  key: string;
+  route: "oidc" | `oidc/${string}`;
+  label: string;
+  authorizationUrl: string;
+};
+
 type SignInScenario = {
   group: "Pages/Sign in";
   name: string;
@@ -51,6 +58,7 @@ type SignInScenario = {
   signedOut?: true;
   buildRevision?: string;
   oidcEnabled?: true;
+  oidcProviders?: readonly NamedOidcProvider[];
   googleEnabled?: true;
   passwordRecoveryOnly?: true;
   pendingOidcAttempt?: true;
@@ -71,6 +79,12 @@ export function signInScenarios({
   click(text: string): { click: string };
   account: readonly { selector: string; click: boolean }[];
 }) {
+  const partner = {
+    key: "partner",
+    route: "oidc/partner",
+    label: "Partner SSO",
+    authorizationUrl: "https://partner.example.test/authorize",
+  } satisfies NamedOidcProvider;
   const submitPassword = [
     { selector: "#username", value: "operator@example.com" },
     { selector: "#password", value: "demo-only" },
@@ -105,6 +119,42 @@ export function signInScenarios({
         "Tab to Continue with single sign-on and press Enter. Repeat Enter and Space while waiting: focus stays on the provider button through the refusal.",
       ],
       gap: "An administrator must attach the OIDC subject to an existing account through the API. Enrollment, account creation, and recovery administration have no console controls. OAuth navigation and session issuance require backend verification.",
+    },
+    oidcMultiple: {
+      group: "Pages/Sign in",
+      name: "Multiple OIDC providers",
+      path: "/console/login",
+      signedOut: true,
+      oidcProviders: [
+        {
+          key: "corp",
+          route: "oidc",
+          label: "Corp SSO",
+          authorizationUrl: "https://corp.example.test/authorize",
+        },
+        partner,
+      ],
+      rules: [{ path: "/api/auth/providers/oidc/start", method: "POST", status: 429 }],
+      description:
+        "Corp SSO keeps the original OIDC route. Partner SSO uses its named route. Both buttons appear once, in that order.",
+      steps: [
+        "Choose Corp SSO. The Console asks you to wait before trying again.",
+        "Choose Partner SSO. The Console names the unavailable provider and still offers password sign-in.",
+      ],
+    },
+    oidcNamedRecovery: {
+      group: "Pages/Sign in",
+      name: "Named OIDC, recovery-only password",
+      path: "/console/login",
+      signedOut: true,
+      oidcProviders: [partner],
+      passwordRecoveryOnly: true,
+      description:
+        "Only Partner SSO offers ordinary sign-in. The recovery account can still use a password.",
+      steps: [
+        "Choose Partner SSO. Check that the error names Partner SSO and the password form stays hidden.",
+        "Choose Recovery sign-in. Check that Email receives focus and the hint identifies the recovery account.",
+      ],
     },
     oidcUnavailable: {
       group: "Pages/Sign in",

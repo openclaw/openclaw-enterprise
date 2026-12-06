@@ -93,7 +93,19 @@ type Session = {
   user: { id: string; name: string; email: string };
   sessionKey: string;
 };
-type Provider = keyof typeof externalAttemptStorageKeys;
+type OidcRoute = "oidc" | `oidc/${string}`;
+type ProviderRoute = "google" | OidcRoute;
+type ExternalProvider = {
+  route: ProviderRoute;
+  label: string;
+  origin: string;
+  pathname: string;
+};
+type ExternalAttempt = {
+  route: ProviderRoute;
+  label: string;
+  attemptId: string;
+};
 type LoginMessage = string | ((password: boolean) => string);
 type NamespacePermissions = Static<typeof NamespaceCallerPermissionsResponse>["data"];
 type InstallationAccess = { url: string | null; admin: boolean | null; settled: boolean };
@@ -188,13 +200,15 @@ let draftUserId: string | null = null;
 // The session this tab signed in to or first observed; see api-client.mjs.
 let pinnedSessionKey: string | null = null;
 let externalSessionBinding = false;
-const externalAttemptStorageKeys = {
+const externalAttemptStorageKey = "occ.console.externalAttempt";
+const legacyExternalAttemptStorageKeys = {
   google: "occ.console.googleAttempt",
   oidc: "occ.console.oidcAttempt",
-};
-// The last discovered OIDC label, kept per tab so messages after the IdP round trip, which
+} as const;
+// The last discovered OIDC labels, kept per tab so messages after the IdP round trip, which
 // reloads the Console before discovery answers, name the provider the person chose.
 const oidcLabelStorageKey = "occ.console.oidcLabel";
+const oidcLabelsStorageKey = "occ.console.oidcLabels";
 const loginIntentStorageKey = "occ.console.loginIntent";
 const loginIntentLifetimeMs = 10 * 60 * 1000;
 let pendingIntent: Intent | null = null;
@@ -224,59 +238,173 @@ function settledRefusal(error: unknown): error is { status: 403 | 404 } {
   return status === 403 || status === 404;
 }
 
-const externalProviders: Record<
-  Provider,
-  { label: string; origin: string | null; pathname: string | null }
-> = {
-  google: {
-    label: "Google",
-    origin: "https://accounts.google.com",
-    pathname: "/o/oauth2/v2/auth",
-  },
-  // The operator configures the IdP: discovery supplies its label and authorization
-  // endpoint, and the start URL must use exactly that HTTPS endpoint.
-  oidc: {
-    label: rememberedOidcLabel() ?? "single sign-on",
-    origin: null,
-    pathname: null,
-  },
+const googleProvider: ExternalProvider = {
+  route: "google",
+  label: "Google",
+  origin: "https://accounts.google.com",
+  pathname: "/o/oauth2/v2/auth",
 };
+const oidcKeyPattern = /^[a-z][a-z0-9-]{0,31}$/;
+const oidcRoutePattern = /^oidc(?:\/[a-z][a-z0-9-]{0,31})?$/;
+
+function isOidcRoute(providerRoute: unknown): providerRoute is OidcRoute {
+  return typeof providerRoute === "string" && oidcRoutePattern.test(providerRoute);
+}
+
+function isProviderRoute(providerRoute: unknown): providerRoute is ProviderRoute {
+  return providerRoute === "google" || isOidcRoute(providerRoute);
+}
 
 // 1 to 40 code points, as the server's discovery schema allows.
 function validOidcLabel(label: string) {
   const length = [...label].length;
   return length > 0 && length <= 40;
 }
-function rememberedOidcLabel() {
+
+function validExternalAttemptLabel(providerRoute: ProviderRoute, label: unknown): label is string {
+  return providerRoute === "google"
+    ? label === googleProvider.label
+    : typeof label === "string" && validOidcLabel(label);
+}
+
+function rememberedOidcLabels(): Map<OidcRoute, string> {
+  const labels = new Map<OidcRoute, string>();
   try {
-    const label = sessionStorage.getItem(oidcLabelStorageKey);
-    return typeof label === "string" && validOidcLabel(label) ? label : null;
+    const stored = sessionStorage.getItem(oidcLabelsStorageKey);
+    if (stored === null) {
+      return labels;
+    }
+    for (const [providerRoute, label] of Object.entries(responseFields(JSON.parse(stored)))) {
+      if (isOidcRoute(providerRoute) && typeof label === "string" && validOidcLabel(label)) {
+        labels.set(providerRoute, label);
+      }
+    }
+  } catch {
+    // Unreadable tab storage falls back to the generic OIDC label.
+  }
+  return labels;
+}
+
+function rememberedOidcLabel(providerRoute: OidcRoute = "oidc"): string | null {
+  if (providerRoute === "oidc") {
+    try {
+      const label = sessionStorage.getItem(oidcLabelStorageKey);
+      if (typeof label === "string" && validOidcLabel(label)) {
+        return label;
+      }
+    } catch {
+      // Fall through to the route map if available.
+    }
+  }
+  return rememberedOidcLabels().get(providerRoute) ?? null;
+}
+
+function rememberOidcLabels(providers: readonly ExternalProvider[]) {
+  let legacyLabel: string | null = null;
+  const namedLabels: Record<string, string> = {};
+  let hasNamed = false;
+  for (const provider of providers) {
+    if (provider.route === "oidc") {
+      legacyLabel = provider.label;
+    } else if (isOidcRoute(provider.route)) {
+      namedLabels[provider.route] = provider.label;
+      hasNamed = true;
+    }
+  }
+  try {
+    if (legacyLabel !== null) {
+      sessionStorage.setItem(oidcLabelStorageKey, legacyLabel);
+    } else {
+      sessionStorage.removeItem(oidcLabelStorageKey);
+    }
+    if (hasNamed) {
+      sessionStorage.setItem(oidcLabelsStorageKey, JSON.stringify(namedLabels));
+    } else {
+      sessionStorage.removeItem(oidcLabelsStorageKey);
+    }
+  } catch {
+    // Without tab storage, post-redirect messages use the default label.
+  }
+}
+
+function parseOidcProvider(
+  providerRoute: OidcRoute,
+  label: unknown,
+  authorizationUrl: unknown,
+): ExternalProvider | null {
+  if (typeof label !== "string" || !validOidcLabel(label) || typeof authorizationUrl !== "string") {
+    return null;
+  }
+  try {
+    const endpoint = new URL(authorizationUrl);
+    if (endpoint.protocol !== "https:" || endpoint.username !== "" || endpoint.password !== "") {
+      return null;
+    }
+    return {
+      route: providerRoute,
+      label,
+      origin: endpoint.origin,
+      pathname: endpoint.pathname,
+    };
   } catch {
     return null;
   }
 }
 
-// Adopts discovery's OIDC settings; false when they are missing or malformed.
-function configureOidc(signIn: unknown) {
-  try {
-    const { authorizationUrl, label } = responseFields(signIn);
-    if (typeof authorizationUrl !== "string") {
-      return false;
+// Adopts discovery's OIDC settings in server order, skipping malformed entries.
+function discoverOidcProviders(available: Record<string, unknown>): ExternalProvider[] {
+  const providers: ExternalProvider[] = [];
+  if (Array.isArray(available.oidcProviders)) {
+    const seenRoutes = new Set<string>();
+    for (const entry of available.oidcProviders) {
+      const { key, route: providerRoute, label, authorizationUrl } = responseFields(entry);
+      if (
+        typeof key !== "string" ||
+        !oidcKeyPattern.test(key) ||
+        typeof providerRoute !== "string" ||
+        (providerRoute !== "oidc" && providerRoute !== `oidc/${key}`) ||
+        !isOidcRoute(providerRoute) ||
+        seenRoutes.has(providerRoute)
+      ) {
+        continue;
+      }
+      const parsed = parseOidcProvider(providerRoute, label, authorizationUrl);
+      if (parsed !== null) {
+        seenRoutes.add(parsed.route);
+        providers.push(parsed);
+      }
     }
-    const endpoint = new URL(authorizationUrl);
-    if (endpoint.protocol !== "https:" || typeof label !== "string" || !validOidcLabel(label)) {
-      return false;
+  } else if (available.oidc === true) {
+    const { label, authorizationUrl } = responseFields(available.oidcSignIn);
+    const parsed = parseOidcProvider("oidc", label, authorizationUrl);
+    if (parsed !== null) {
+      providers.push(parsed);
     }
-    externalProviders.oidc = { label, origin: endpoint.origin, pathname: endpoint.pathname };
-    try {
-      sessionStorage.setItem(oidcLabelStorageKey, label);
-    } catch {
-      // Without tab storage, post-redirect messages use the default label.
-    }
-    return true;
-  } catch {
-    return false;
   }
+  rememberOidcLabels(providers);
+  return providers;
+}
+
+function callbackProviderLabel(
+  authError: string | null,
+  externalAttempt: ExternalAttempt | null,
+): string | null {
+  if (authError === null) {
+    return null;
+  }
+  if (externalAttempt !== null && externalAttempt.route === authError) {
+    return externalAttempt.label;
+  }
+  if (authError === "google") {
+    return googleProvider.label;
+  }
+  if (authError === "oidc") {
+    return rememberedOidcLabel() ?? "single sign-on";
+  }
+  if (isOidcRoute(authError)) {
+    return rememberedOidcLabel(authError) ?? "single sign-on";
+  }
+  return null;
 }
 const bindingValue = /^[A-Za-z0-9_-]{43}$/;
 
@@ -308,12 +436,16 @@ function pinSessionKey(value: unknown) {
 }
 
 // The attemptId is per tab: another tab's provider callback cannot complete this tab's sign-in.
-function rememberExternalAttempt(provider: Provider, attemptId: string) {
+function rememberExternalAttempt(provider: ExternalProvider, attemptId: string) {
   try {
-    for (const key of Object.values(externalAttemptStorageKeys)) {
+    sessionStorage.removeItem(externalAttemptStorageKey);
+    for (const key of Object.values(legacyExternalAttemptStorageKeys)) {
       sessionStorage.removeItem(key);
     }
-    sessionStorage.setItem(externalAttemptStorageKeys[provider], attemptId);
+    sessionStorage.setItem(
+      externalAttemptStorageKey,
+      JSON.stringify({ route: provider.route, label: provider.label, attemptId }),
+    );
   } catch {
     // Without tab storage the callback still signs in; this tab adopts the session it sees.
   }
@@ -740,20 +872,44 @@ function forgetDeniedReads() {
   }
 }
 
-// Returns and clears this tab's pending attempt as { provider, attemptId }, or null.
-function takeExternalAttempt() {
-  let pendingAttempt: { provider: Provider; attemptId: string } | null = null;
-  for (const [provider, key] of Object.entries(externalAttemptStorageKeys)) {
+// Returns and clears this tab's pending attempt as { route, label, attemptId }, or null.
+function takeExternalAttempt(): ExternalAttempt | null {
+  let pendingAttempt: ExternalAttempt | null = null;
+  try {
+    const stored = sessionStorage.getItem(externalAttemptStorageKey);
+    sessionStorage.removeItem(externalAttemptStorageKey);
+    if (stored !== null) {
+      const { route: providerRoute, label, attemptId } = responseFields(JSON.parse(stored));
+      if (
+        isProviderRoute(providerRoute) &&
+        validExternalAttemptLabel(providerRoute, label) &&
+        typeof attemptId === "string" &&
+        bindingValue.test(attemptId)
+      ) {
+        pendingAttempt = { route: providerRoute, label, attemptId };
+      }
+    }
+  } catch {
+    // Corrupted or unavailable tab storage leaves no structured attempt to adopt.
+  }
+  for (const [provider, key] of Object.entries(legacyExternalAttemptStorageKeys)) {
     try {
       const attemptId = sessionStorage.getItem(key);
       sessionStorage.removeItem(key);
       if (
         pendingAttempt === null &&
-        hasKey(externalAttemptStorageKeys, provider) &&
+        hasKey(legacyExternalAttemptStorageKeys, provider) &&
         attemptId !== null &&
         bindingValue.test(attemptId)
       ) {
-        pendingAttempt = { provider, attemptId };
+        pendingAttempt = {
+          route: provider,
+          label:
+            provider === "google"
+              ? googleProvider.label
+              : (rememberedOidcLabel() ?? "single sign-on"),
+          attemptId,
+        };
       }
     } catch {
       // Unavailable tab storage leaves no attempt to adopt.
@@ -1659,8 +1815,8 @@ function showLogin(message: LoginMessage = "", destination: Intent | null = null
     feedback,
     submit,
   );
-  const providerButton = (provider: Provider) => {
-    const { label, origin, pathname } = externalProviders[provider];
+  const providerButton = (provider: ExternalProvider) => {
+    const { route: providerRoute, label, origin, pathname } = provider;
     const control = button(`Continue with ${label}`, async () => {
       if (pending) {
         return;
@@ -1669,16 +1825,19 @@ function showLogin(message: LoginMessage = "", destination: Intent | null = null
       setButtonsUnavailable(true);
       feedback.textContent = "";
       try {
-        const result = await request(`/api/auth/providers/${provider}/start`, { method: "POST" });
+        const result = await request(`/api/auth/providers/${providerRoute}/start`, {
+          method: "POST",
+        });
         if (!lifetime.isCurrent(loginView)) {
           return;
         }
         const { url, attemptId } = responseFields(result);
         const authorization = new URL(typeof url === "string" ? url : "");
         if (
-          origin === null ||
           authorization.origin !== origin ||
           authorization.pathname !== pathname ||
+          authorization.username !== "" ||
+          authorization.password !== "" ||
           (externalSessionBinding &&
             (typeof attemptId !== "string" || !bindingValue.test(attemptId)))
         ) {
@@ -1698,15 +1857,13 @@ function showLogin(message: LoginMessage = "", destination: Intent | null = null
         setButtonsUnavailable(false);
       }
     });
-    const icon = providerIcon(provider);
+    const icon = providerIcon(providerRoute === "google" ? "google" : "oidc");
     if (icon !== null) {
       control.prepend(icon);
     }
     return control;
   };
-  const google = providerButton("google");
-  // Created once discovery has supplied its label and endpoint.
-  let oidc: HTMLButtonElement | null = null;
+  const providerButtons: HTMLButtonElement[] = [];
   const recovery = button(
     "Recovery sign-in",
     () => {
@@ -1731,9 +1888,8 @@ function showLogin(message: LoginMessage = "", destination: Intent | null = null
   }
   function setButtonsUnavailable(unavailable: boolean) {
     setUnavailable(submit, unavailable, null);
-    setUnavailable(google, unavailable, null);
-    if (oidc !== null) {
-      setUnavailable(oidc, unavailable, null);
+    for (const control of providerButtons) {
+      setUnavailable(control, unavailable, null);
     }
   }
   const providers = element("div", { className: "auth-providers" });
@@ -1791,18 +1947,25 @@ function showLogin(message: LoginMessage = "", destination: Intent | null = null
     .then((data) => {
       const available = responseFields(data);
       if (lifetime.isCurrent(loginView)) {
-        externalSessionBinding = available?.sessionBinding === true;
-        if (available?.google === true) {
-          providers.append(google);
+        externalSessionBinding = available.sessionBinding === true;
+        const oidcProviders = discoverOidcProviders(available);
+        const external: ExternalProvider[] = [];
+        if (available.google === true) {
+          external.push(googleProvider);
         }
-        if (available?.oidc === true && configureOidc(available.oidcSignIn)) {
-          oidc = providerButton("oidc");
-          setUnavailable(oidc, pending, null);
-          providers.append(oidc);
+        external.push(...oidcProviders);
+        for (const provider of external) {
+          const control = providerButton(provider);
+          setUnavailable(control, pending, null);
+          providerButtons.push(control);
+          providers.append(control);
         }
         // Wait for policy before offering passwords. Recovery remains available
         // during discovery, and an explicitly opened form is never pulled away.
-        if (available?.password === false && (available.google || available.oidc)) {
+        if (
+          available.password === false &&
+          (available.google === true || oidcProviders.length > 0)
+        ) {
           recoveryOnly = true;
           if (feedback.textContent === describe(true)) {
             feedback.textContent = describe(false);
@@ -2435,15 +2598,15 @@ async function loadPage({
     loadingTimer = null;
   };
   const authError = current.url.searchParams.get("authError");
-  const providerError = hasKey(externalProviders, authError) ? externalProviders[authError] : null;
   const authReason = current.url.searchParams.get("authReason");
   const externalAttempt = takeExternalAttempt();
+  const providerErrorLabel = callbackProviderLabel(authError, externalAttempt);
   const externalIntent = takeLoginIntent(externalAttempt?.attemptId);
-  if (externalAttempt !== null && providerError === null) {
+  if (externalAttempt !== null && providerErrorLabel === null) {
     // Adopt only the session this tab's own provider attempt created.
     try {
       const confirmed = responseFields(
-        await request(`/api/auth/providers/${externalAttempt.provider}/result`, {
+        await request(`/api/auth/providers/${externalAttempt.route}/result`, {
           method: "POST",
           body: { attemptId: externalAttempt.attemptId },
         }),
@@ -2458,9 +2621,7 @@ async function loadPage({
       pendingIntent = externalIntent;
     } catch (error) {
       if (lifetime.isCurrent(active)) {
-        showLogin(
-          providerExchangeFailure(error, externalProviders[externalAttempt.provider].label),
-        );
+        showLogin(providerExchangeFailure(error, externalAttempt.label));
       }
       return;
     }
@@ -2483,12 +2644,12 @@ async function loadPage({
     session = resolvedSession;
     if (session === null) {
       const destination =
-        providerError !== null || current.feature === "login"
+        providerErrorLabel !== null || current.feature === "login"
           ? null
           : (pendingIntent ?? loginDestination(current));
       showLogin(
-        providerError !== null
-          ? providerCallbackFailure(providerError.label, authReason)
+        providerErrorLabel !== null
+          ? providerCallbackFailure(providerErrorLabel, authReason)
           : hadSession &&
               current.feature !== "login" &&
               current.url.pathname !== "/console/" &&
