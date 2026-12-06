@@ -2657,8 +2657,9 @@ test("staged Box verifies a direct OAuth Source against its grant store through 
     `Secret/${renewedWhileHeld.box.name}-refresh`,
   ) as V1Secret;
   assert.deepEqual(
-    JSON.parse(Buffer.from(renewedRefresh.data!["tokens.json"]!, "base64").toString("utf8"))
-      .tokens[renewedWhileHeld.oauthRef.id],
+    JSON.parse(Buffer.from(renewedRefresh.data!["tokens.json"]!, "base64").toString("utf8")).tokens[
+      renewedWhileHeld.oauthRef.id
+    ],
     {
       version: renewedToken.version,
       value: renewedToken.credential,
