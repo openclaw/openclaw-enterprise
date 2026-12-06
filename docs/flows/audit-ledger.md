@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: 2026-12-04
-last_updated_session: authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832
+updated: 2026-12-06
+last_updated_session: authoring-run/73f464d7-48fb-4ab8-a0aa-a450e50cbebe
 ---
 
 # Audit ledger flow
@@ -168,17 +168,26 @@ cannot undo an earlier commit). Queue `reasonCode`, `attemptCount`, and `final`
 `packages/occ/src/state/postgres-state.ts:PostgresPlatformState`, and
 `packages/occ/src/ports/transaction.ts:RepositoryTransactionLifetime`
 
-Nested mutations share one unit of work and compensation callbacks. Definite
-failures run compensation; an unknown commit propagates before callbacks run.
-PostgreSQL binds reads to the transaction lifetime and shares one client across
-writes, audit, and Native IAM.
+Nested mutations share one unit of work and its compensation callbacks.
+PostgreSQL State binds reads to the transaction lifetime and shares one client
+across writes, audit and Native IAM. Before sending `COMMIT`, State stops new
+operations and waits for admitted work. It attempts rollback only on an open
+transaction with no uncertain commit, observed transport error or abandoned
+statement.
 
-Before COMMIT, State stops new operations and waits for admitted work. It rolls
-back only started transactions without uncertain COMMIT or client errors, then
-releases or discards the client. Lost COMMIT replies or post-COMMIT cleanup
-failures report an unknown outcome (`http.commit_outcome_unknown` and a
-`COMMIT_OUTCOME_UNKNOWN` audit attempt); do not replay automatically. Observed
-transport errors stop further results and discard the client.
+When State sends `ROLLBACK`, it requires a single `ROLLBACK` acknowledgment
+before it can return that connection to the pool. A missing or unexpected
+reply causes State to discard the connection and preserve the original error.
+
+After a definite failure, the controller runs the registered compensation
+callbacks in reverse order. If a callback reports an unknown commit outcome,
+or inspecting its error throws, the controller still attempts the remaining
+callbacks. It reports an unknown outcome without exposing the callback error.
+An enclosing controller that receives that outcome skips its own compensation.
+
+A lost `COMMIT` reply or failed cleanup after commit can also leave the outcome
+unknown. Do not replay automatically. Check for `http.commit_outcome_unknown`
+and a `COMMIT_OUTCOME_UNKNOWN` audit attempt.
 
 ### 5. Internal list decodes the ledger
 
@@ -364,6 +373,7 @@ do not issue those receipts.
 
 ## Changelog
 
+- 2026-12-06 09:36: Explain connection reuse after rollback and uncertainty during compensation. (authoring-run/73f464d7-48fb-4ab8-a0aa-a450e50cbebe - c4d0f88ed88932f4c600977b6f7526aba8792fe4)
 - 2026-12-04 04:42: Distinguish Repository broker receipts from retired Proxy records. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb7aac940e796b84c6c0ed609d96cb7834)
 
 - 2026-12-03: Trace tool admission, approvals, linked tool content, single-spool deduplication, OpenShell network enrollment, and send-receipt authorization. (authoring-run/3aa6a9c1-7c85-46e2-b8f5-c6a60134905f)
