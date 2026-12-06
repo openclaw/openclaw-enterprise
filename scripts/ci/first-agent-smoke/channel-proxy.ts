@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { readFile, rm, writeFile } from "node:fs/promises";
-import { connect, createServer, isIP, type Socket } from "node:net";
+import { connect, createServer, isIPv4, type Socket } from "node:net";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { createServer as createTlsServer, type Server as TlsServer } from "node:tls";
@@ -51,11 +51,31 @@ interface ControlledProxy {
   unref: () => void;
 }
 
-async function bridgeAddress(stack: SmokeStack): Promise<string> {
-  const { stdout } = await run("docker", ["network", "inspect", `k3d-${stack.state.cluster}`]);
-  const value = JSON.parse(stdout)[0]?.IPAM?.Config?.[0]?.Gateway;
-  assert.equal(isIP(value), 4, "the owned k3d bridge needs an IPv4 gateway");
-  return value as string;
+function assertLocalGateway(address: unknown): asserts address is string {
+  assert.ok(
+    typeof address === "string" &&
+      isIPv4(address) &&
+      address !== "0.0.0.0" &&
+      Object.values(networkInterfaces()).some((entries) =>
+        entries?.some((entry) => entry.family === "IPv4" && entry.address === address),
+      ),
+    "the owned k3d bridge needs a local IPv4 gateway for channel proxies. " +
+      "Run First Agent Smoke on the Linux Docker host that owns the bridge.",
+  );
+}
+
+export async function readChannelProxyAddress(cluster: string): Promise<string> {
+  let address: unknown;
+  try {
+    const { stdout } = await run("docker", ["network", "inspect", `k3d-${cluster}`]);
+    address = JSON.parse(stdout)?.[0]?.IPAM?.Config?.[0]?.Gateway;
+  } catch {
+    throw new Error(
+      "Cannot inspect the k3d bridge for channel proxies. Check the Docker context and cluster network on the Linux Docker host.",
+    );
+  }
+  assertLocalGateway(address);
+  return address;
 }
 
 async function proxyServer(address: string, tls?: ProxyCertificate): Promise<ControlledProxy> {
@@ -172,13 +192,7 @@ export async function startChannelProxies(
   material: ProxyCertificate,
   wrong: ProxyCertificate,
 ): Promise<[ControlledProxy, ControlledProxy, ControlledProxy]> {
-  assert.ok(
-    address !== "0.0.0.0" &&
-      Object.values(networkInterfaces()).some((entries) =>
-        entries?.some((entry) => entry.family === "IPv4" && entry.address === address),
-      ),
-    "the owned k3d bridge needs a local IPv4 gateway",
-  );
+  assertLocalGateway(address);
   const started: ControlledProxy[] = [];
   const open = async (tls?: ProxyCertificate) => {
     const proxy = await proxyServer(address, tls);
@@ -833,7 +847,7 @@ export async function proveControlledChannelProxy(
   { step: smokeStep, move }: ReturnType<typeof observeChannelProxyWorkspaceReads>,
 ) {
   const [address, ca] = await Promise.all([
-    bridgeAddress(stack),
+    readChannelProxyAddress(stack.state.cluster),
     readFile(join(modelDirectory, "ca.pem"), "utf8"),
   ]);
   // Keep CA-signed leaf issuance serial so OpenSSL does not race on ca.srl.
