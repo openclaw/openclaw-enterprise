@@ -236,8 +236,9 @@ Supply three nonsecret inputs.
 
 - `policy.json` supplies the saved Strands `SandboxPolicySnapshot` with empty defaults
   and additions and canonical `repositoryNetworkPolicy`. API grants are unsupported.
-- `delegation.json` sets `subject` to `"agent"` (including children). The renderer checks
-  grants against the supplied Installation `repositoryNetworkPolicyCeiling` locally.
+- `delegation.json` sets `subject` to `"agent"` and supplies the Installation's
+  `repositoryNetworkPolicyCeiling`, which the command checks locally. Operator
+  authorization covers the Agent and its children.
 - `layout.json` supplies `name`, `workspace`, a `command` array with one absolute
   executable, and `read`, `write` and `exec` path arrays.
 
