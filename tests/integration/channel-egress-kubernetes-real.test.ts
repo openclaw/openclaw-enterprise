@@ -13,7 +13,10 @@ import { boundedTeardown } from "../helpers/bounded-teardown.ts";
 import { jsonLines } from "../helpers/json-lines.ts";
 import { redactQaError } from "../helpers/qa-secrets.ts";
 import { slackApi } from "../helpers/slack-web-api.ts";
-import { probeChannelConnect } from "../helpers/channel-egress-probe.ts";
+import {
+  assertSingleRetriedGateway,
+  probeChannelConnect,
+} from "../helpers/channel-egress-probe.ts";
 import { createControlledChannelProxy } from "../helpers/channel-upstream-proxy.ts";
 import { verifySlackChannelAccess } from "../helpers/slack-delivery.ts";
 import { certificateAuthority, selfSigned, signedLeaf } from "../helpers/certificates.ts";
@@ -839,7 +842,7 @@ test(
       harnessPod: updatedHarnesses[0],
     });
     const retriedPods = await pods(loser.id, loser.revisionId, "gateway");
-    assert.equal(retriedPods.length, 1);
+    assertSingleRetriedGateway(retriedPods, reused.id);
     assert.equal(
       (
         await probeChannelConnect(
