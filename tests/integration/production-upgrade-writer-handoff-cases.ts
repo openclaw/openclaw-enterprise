@@ -142,6 +142,24 @@ export function registerWriterHandoffCases({
   realHelm: string;
   repository: string;
 }): void {
+  test("a running Worker cannot hide a release that would restore zero Workers", async (t) => {
+    if (skipWithoutHelm(t, realHelm)) {
+      return;
+    }
+    const f = await fixture(t, {
+      controllerOnly: true,
+      chart: {
+        values: (values) => ({ ...values, worker: { replicaCount: 0 } }),
+        installation: (installation) => installation,
+      },
+    });
+    assert.equal((await f.state()).worker, 1);
+    const failure = await expectUpgradeFailure(f.run(), "expected refusal before writer shutdown");
+    assert.match(failure.stderr, /the rendered worker Deployment must request one replica/u);
+    const state = await assertStoppedBeforeWriters(f);
+    assert.equal(state.helmSubmissions, undefined);
+  });
+
   test("one-off channel transition fences both writers across Agent Stop", async (t) => {
     for (const [scenario, refusal] of [
       ["initial-zero", /worker Deployment .* is at zero replicas without a confirmed stop/u],

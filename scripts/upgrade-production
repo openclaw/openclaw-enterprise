@@ -767,6 +767,13 @@ def preview_inputs(parser, profile, resolve_path, options, paths, digests, *, op
                 )
     before_values = mappings["baseline Helm values"]
     if operation in ("plan", "apply", "preflight"):
+        replicas = setting(before_values, "worker", "replicaCount")
+        if replicas is not None and not (settings_equal(replicas, 1) or replicas == "1"):
+            parser.error(
+                "production image upgrades require one Worker replica. "
+                "Finish or recover the staged installation before upgrading. "
+                "Scaling the live Deployment alone leaves the saved Helm values unchanged."
+            )
         namespace = before_values.get("preprovisionedNamespace")
         # Match the native helper's `// {} | length` check, including scalars.
         if namespace is not False and namespace not in (None, {}, [], ""):
