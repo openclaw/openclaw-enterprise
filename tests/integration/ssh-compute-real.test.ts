@@ -83,7 +83,6 @@ type InspectionRequest =
 
 const runtimeContext = {
   harnessAuth: { method: "runtime" },
-  secretEnvironment: [],
 } satisfies ComputeRevisionContext;
 
 const INSPECT = String.raw`

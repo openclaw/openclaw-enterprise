@@ -11,7 +11,7 @@ Trace how OCC reads a Configuration and saves its values in an Agent revision. S
 `apps/controller/src/drivers/configuration/kubernetes/index.ts:KubernetesConfigurationDriver.create`
 
 Configuration ownership, immutable `kind: "agent"`, generation, creation time,
-normalized Secret bindings, and server-generated `cfg_` identity are persisted by
+normalized Credential Source bindings, and server-generated `cfg_` identity are persisted by
 [PostgreSQL platform state](../../../packages/occ/src/state/postgres-state.ts);
 the live configuration document is not duplicated into Configuration metadata.
 Before calling the bundled or installed Configuration Driver, OCC validates model
@@ -136,7 +136,10 @@ With a Compute Driver and a Harness resolver selected, every Agent save reads
 its Configuration once from the Configuration Driver, inside the save's
 transaction; a Driver outage then fails the save with `503`. `deployAgent` then locks the Agent, authorizes a read of the
 referenced Configuration, and locks its ownership metadata. It authorizes the
-caller's selected Secret or static Source bindings and the Agent service principal's consumption. It verifies each Namespace Secret's backend identity through its selected Secret Driver. For Source bindings, it verifies the ready static Source against the selected TokenService, requires qualified dedicated Gateway delivery, and freezes the owner instance in the revision. This checks identity without reading credential values or inline SecretRefs.
+caller's exact use of each bound Credential Source and checks the Agent service
+principal's access. OCC verifies that each Source is ready, static and owned by
+the selected TokenService. It checks Gateway delivery support and records the
+owner instance in the revision. This check reads no credential values.
 
 Next OCC reads the selected Configuration Driver's stored document. For the
 bundled Kubernetes Driver, that document is the `openclaw.json` ConfigMap entry.
@@ -178,7 +181,7 @@ the result, including any remaining inline unresolved SecretRefs, into
 and `configurationGeneration` fields pin the selected Configuration metadata.
 The Agent revision also pins the selected OpenClaw or Codex Harness descriptor,
 execution mode, Compute identity, optional Sandbox identity, Agent service
-principal, and any selected Secret Driver identity and normalized bindings.
+principal and normalized Source bindings. Direct Harness Secrets also pin the Secret Driver.
 Backend locators and value bytes are not stored in the Agent revision. Subsequent nested
 Configuration edits increment its generation but affect only later explicit
 deployments; historical Agent revisions and their admitted snapshots remain unchanged.
@@ -254,14 +257,12 @@ authorizing a different Configuration. A stale tuple, existing history, or read 
 ends the request from that snapshot. Only preparation after a valid fresh tuple can
 fall back to locked recovery.
 
-`prepareDeploymentChannels` shares ordinary deployment's Configuration and Channel
-validation outside the transaction. It captures the Namespace, Agent, and reviewed
-Configuration IDs before asynchronous work. `validateChannelCredentials` enforces
-exact Secret scope. Before `withValue` reads the backend and again before its value
-callback dispatches to the provider, OCC rechecks exact Agent `deploy`, reviewed
-Configuration `read`, and Secret `operate`. Revocation at either boundary prevents
-the next credential operation. Ordinary deployment uses the same checks and
-credential reader. Concurrent fresh submissions can repeat preparation.
+`prepareDeploymentChannels` validates the reviewed Configuration outside the
+admission transaction. As in ordinary deployment, OCC checks Agent `deploy`,
+Configuration `read` and exact Source `operate`. It asks the selected TokenService
+to resolve the ready static Source in that Namespace. OCC checks access again
+before the Channel Driver sends the value to the provider. Revocation blocks
+the next step. Concurrent submissions can repeat preparation.
 
 The private `admitAgentDeployment` reuses ordinary admission's Namespace and Agent
 locks. Under the Agent lock it rechecks current exact receipt permissions and performs
@@ -273,8 +274,8 @@ cannot match. A match remains recoverable after Agent deletion starts.
 
 On a locked miss, admission checks `active` lifecycle status before propagating a
 saved preparation error; deletion returns `409 AGENT_DELETING`. It then checks stopped desired state, empty history, binding,
-generation, and equality with the validated Configuration. It rechecks Secret and
-other ordinary admission permissions. `deployment-channels.ts:assertPreparedDeploymentDrivers` checks the
+generation, and equality with the validated Configuration. It rechecks Source access and
+other admission permissions. `deployment-channels.ts:assertPreparedDeploymentDrivers` checks the
 actual selected Configuration and Channel instances after locking and immediately
 before revision insertion: database locks do not freeze process-local selections.
 Any drift refuses admission and queues no work.

@@ -26,7 +26,6 @@ import type {
   Scope,
   SourceProviderPresetId,
   SecretBindings,
-  SecretEnvironmentProjection,
 } from "../../index.ts";
 import type {
   RepositoryCredentialMaterialRef,
@@ -60,8 +59,10 @@ export interface ComputeRevisionContext {
   /** Worker-owned authorization and resolution for exported Gateway startup credentials. */
   readonly gatewayStartupCredentials?: {
     authorize(signal: AbortSignal): Promise<void>;
+    /** Compute names the provider variable only for an embedded model. Other names come from Configuration. */
     resolve(
       signal: AbortSignal,
+      embeddedModelEnvironment?: string,
     ): Promise<
       Readonly<Record<string, { readonly value: string; readonly sourceVersion?: string }>>
     >;
@@ -81,12 +82,11 @@ export interface ComputeRevisionContext {
   readonly harnessAuth: ResolvedHarnessAuth;
   /** Non-model sources resolved again at dispatch, in admission order. */
   readonly credentialSources?: readonly Readonly<StoredCredentialSource>[];
-  readonly secretEnvironment: readonly SecretEnvironmentProjection[];
-  /** Exact authorized Secret identity for the Gateway channel proxy; never projected to Gateway. */
-  readonly networkProxyCredential?: Pick<
-    SecretEnvironmentProjection,
-    "secretId" | "namespaceId" | "agentId" | "backendRef"
-  >;
+  /** Worker-owned Source access for the upstream proxy slot; never project it to Gateway. */
+  readonly networkProxyCredential?: {
+    authorize(signal: AbortSignal): Promise<void>;
+    resolve(signal: AbortSignal): Promise<{ readonly value: string; readonly version: string }>;
+  };
   readonly repositoryCredentials?: readonly RepositoryCredentialRuntimeBinding[];
 }
 
@@ -263,7 +263,8 @@ export interface ComputeDriver extends Driver {
   ): Promise<SandboxHarnessObservation>;
   /** Admission capability check, not release authority. Missing support fails closed. */
   validateExecutionAdmission?(
-    revision: Pick<AgentRevision, "executionAdmission" | "egressPlan" | "credentialDeployment">,
+    revision: Pick<AgentRevision, "executionAdmission" | "egressPlan" | "credentialDeployment"> &
+      Partial<Pick<AgentRevision, "harness" | "harnessAuth" | "credentialSources">>,
     /** Only the release of a revision already in durable custody can use its historical contract. */
     source?: SelectedDriverRegistration | "stored",
   ): void;

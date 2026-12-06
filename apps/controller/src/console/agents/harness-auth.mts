@@ -76,10 +76,13 @@ export function configuredHarnessId(values: unknown): "codex" | "openclaw" | und
 }
 
 type AuthBinding = HarnessAuthBinding | null | undefined;
-export type ModelSourcePurpose = "openai" | "codex-pat" | "builtin_codex";
+export type ModelSourcePurpose = "openai" | "codex-pat" | "builtin_codex" | "embedded";
 
 export const CODEX_SOURCE_DESTINATION_HINT =
   "An OpenAI Source requires the OpenAI Responses destination. The Console cannot check Codex's effective destination before saving; deployment checks it. If the Installation default differs, set Harness destination to an override with Provider base URL https://api.openai.com/v1 and Provider protocol Responses.";
+
+export const EMBEDDED_SOURCE_HINT =
+  "Embedded OpenClaw is a testing mode. The Gateway and its tools can read and use the model key directly. Updating the Credential Source requires a managed redeploy.";
 
 /** Return the configured model provider only when managed model Sources can apply. */
 export function modelSourceProvider(
@@ -126,7 +129,13 @@ export function credentialSourceOperateDenial(cause: unknown, id: string, curren
 /** Model-specific admission candidates; saving still checks exact Source operate. */
 export const modelCredentialSourceSelection = {
   eligible(source: CredentialSourceSummary, purpose: ModelSourcePurpose | undefined) {
-    if (source.state !== "ready" || source.connectionTemplateId !== undefined) {
+    if (source.state !== "ready") {
+      return false;
+    }
+    if (purpose === "embedded") {
+      return source.type === "static";
+    }
+    if (source.connectionTemplateId !== undefined) {
       return false;
     }
     if (source.type === "oauth2-refresh-token") {
@@ -213,15 +222,14 @@ function issuedAccounts(
     throw new Error("Invalid service account list");
   }
   return value.flatMap((item: unknown) => {
-    const { id, name, credential } = responseFields(item);
-    const issued = responseFields(credential);
-    if (issued.kind !== "access_token" || typeof issued.sourceId !== "string" || !issued.sourceId) {
+    const { id, name, credentialSourceId } = responseFields(item);
+    if (typeof credentialSourceId !== "string" || !credentialSourceId) {
       return [];
     }
     if (typeof id !== "string" || typeof name !== "string") {
       throw new Error("Invalid issued service account");
     }
-    return [{ id, name, sourceId: issued.sourceId }];
+    return [{ id, name, sourceId: credentialSourceId }];
   });
 }
 
@@ -239,13 +247,17 @@ export function createHarnessAuthFields(
   } = {},
 ) {
   const providerId = modelSourceProvider(options.configuration, harnessId, options.executionMode);
-  const sourceCompatible = providerId !== undefined;
+  const embedded = harnessId === "openclaw" && options.executionMode === "embedded";
+  // Capability discovery authorizes Agent create. Editing relies on exact Agent PATCH and deploy admission.
+  const sourceCompatible = providerId !== undefined || embedded;
   const method = element(
     "select",
     { id: "harness-auth-method" },
     element("option", { value: "" }, "None"),
     element("option", { value: "api_key" }, "API key"),
-    sourceCompatible || binding?.method === "credential_source"
+    sourceCompatible ||
+      binding?.method === "credential_source" ||
+      options.draft?.method === "credential_source"
       ? element("option", { value: "credential_source" }, "Credential Source")
       : null,
     harnessId === "codex"
@@ -328,7 +340,7 @@ export function createHarnessAuthFields(
     id: "harness-auth-existing-source",
     initial: selectedCredentialSource,
     ...(binding?.method === "credential_source" ? { currentId: binding.sourceId } : {}),
-    ...(harnessId !== "codex" || providerId !== "codex" ? { criteria: "openai" as const } : {}),
+    criteria: embedded ? "embedded" : providerId === "codex" ? undefined : "openai",
     onChange(source) {
       selectedCredentialSource = source;
       options.onChange?.();
@@ -384,14 +396,7 @@ export function createHarnessAuthFields(
       },
     );
   }
-  let currentSourceText =
-    "If this Agent has an active revision, complete Stop before deploying this managed Source.";
-  if (binding?.method === "credential_source") {
-    currentSourceText = sourceCompatible
-      ? "The Agent's current credential source is preserved until you select and save another authentication source. If this Agent has an active revision, complete Stop before deploying the replacement."
-      : "The Agent's current credential source is preserved. Source replacement is unavailable for the configured model provider or destination.";
-  }
-  const currentSourceHint = element("p", { className: "hint" }, currentSourceText);
+  const currentSourceHint = element("p", { className: "hint" });
   const codexSourceHint = element(
     "p",
     { className: "hint" },
@@ -447,6 +452,16 @@ export function createHarnessAuthFields(
       readOffer();
     }
     currentSourceHint.hidden = method.value !== "credential_source";
+    if (embedded) {
+      currentSourceHint.textContent = `${EMBEDDED_SOURCE_HINT} Saving changes the draft; deployment checks Source delivery.`;
+    } else if (binding?.method === "credential_source") {
+      currentSourceHint.textContent = sourceCompatible
+        ? "The Agent's current credential source is preserved until you select and save another authentication source. If this Agent has an active revision, complete Stop before deploying the replacement."
+        : "The Agent's current credential source is preserved. Source replacement is unavailable for the configured model provider or destination.";
+    } else {
+      currentSourceHint.textContent =
+        "If this Agent has an active revision, complete Stop before deploying this managed Source.";
+    }
     codexSourceHint.hidden = method.value !== "credential_source" || harnessId !== "codex";
     sourcePicker.setActive(method.value === "credential_source" && sourceCompatible);
     sourcePicker.setDisabled(disabled);

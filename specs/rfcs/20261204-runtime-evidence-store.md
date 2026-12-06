@@ -42,7 +42,7 @@ State supplies the authorized scope and ordered event IDs. Return one record per
 
 Only the publisher writes the volume. The reader verifies the segment and selected records against their expected scope, IDs and digests. Unpublished files are invisible. If a bound record is missing, corrupt, mismatched or retired, refuse the affected read without exposing data or storage details. Never fall back to its SQL copy. Rows never published still come from SQL.
 
-**Rollout and rollback.** Every reader of the database must enforce publication bindings before an operator publishes the first batch. Stopping publication leaves existing bindings in force. If file reads are disabled or the mount is unavailable, readers must refuse bound reads. While any binding remains, even for a retired batch, never roll back to a reader that ignores bindings. It could disclose the retained SQL copy.
+**Rollout and rollback.** Upgrade every reader of the database before publishing the first batch. Readers must honor existing bindings even if the operator stops publishing or disables the mount. While any binding remains, including a retired one, rolling back to a reader that ignores bindings could expose the SQL copy. Only roll back to a version that enforces them.
 
 ### Disclosure and linked chat
 
@@ -96,14 +96,14 @@ Keeping every read in PostgreSQL avoids a publisher and a volume, but leaves no 
 ## Acceptance Criteria
 
 - **AC-1 — Read from the file.** In First Agent Smoke, run two embedded Agent turns and publish selected events. Restart the reader. Compare a fixed time window. A signed-in investigator must see the same timeline and open the exact earlier message. Remove or corrupt the segment while the SQL rows still exist. Both affected reads must fail before disclosure or Gateway contact. An unbound SQL read still works. Restoring the verified bytes restores access.
-  - In the [PostgreSQL integration case](https://github.com/openclaw/openclaw-enterprise/blob/8041074030dbbd7d2e54a7c7edff1fe457f7bf36/tests/integration/postgres-agent-audit-parquet-case.ts#L124-L131), disable the reader’s mount after publication. The bound link lookup must fail even with the SQL row intact.
-- **AC-2 — Revoke access during a read.** In the [PostgreSQL integration test](../../tests/integration/postgres-agent-audit-read.test.ts), pause file I/O. Complete a logout or revoke the grant, then resume. The reader must withhold the result and make no new Gateway request. Repeat with a change that invalidates the link or binding. Keep an authorized control.
-  - Also let a valid message request reach the Gateway. [Retire the batch](https://github.com/openclaw/openclaw-enterprise/blob/8041074030dbbd7d2e54a7c7edff1fe457f7bf36/tests/integration/postgres-agent-audit-parquet-case.ts#L259-L275), then let the Gateway return the message successfully. OCC must [withhold the data and commit no successful disclosure](https://github.com/openclaw/openclaw-enterprise/blob/8041074030dbbd7d2e54a7c7edff1fe457f7bf36/tests/integration/postgres-agent-audit-parquet-case.ts#L117-L122).
+  Repeat with the reader’s mount disabled. Bound reads must still fail and unbound reads must still work.
+- **AC-2 — Revoke access during a file read.** Pause file I/O. Complete a logout or revoke the grant, then resume. OCC must withhold the result and make no Gateway request. Repeat with a change that invalidates the link or binding. Keep an authorized control.
+- **AC-3 — Retire a batch during a Gateway request.** Let an authorized request reach the Gateway. Retire the batch, then return the requested message. OCC must withhold the message and record no successful disclosure. Exercise both races in the [PostgreSQL integration test](../../tests/integration/postgres-agent-audit-read.test.ts).
 
 ## Delivery and limits
 
 On `main`, both selectors still read PostgreSQL directly. [The shared reader](https://github.com/openclaw/openclaw-enterprise/pull/8163) and [the local Parquet adapter](https://github.com/openclaw/openclaw-enterprise/pull/8167) are under review. Keep Parquet disabled by default.
 
-The [First Agent Smoke run](https://github.com/openclaw/openclaw-enterprise/actions/runs/47329497347/job/145029687196) at `80410740` verified both reads after a reader restart in a single-node k3d installation. Removing the segment blocked both bound reads while an unbound SQL read succeeded. Both bound reads succeeded again when the test restored the file.
+[First Agent Smoke](https://github.com/openclaw/openclaw-enterprise/actions/runs/47329497347/job/145029687196) verified restart, file loss and recovery on single-node k3d at `80410740`. The [PostgreSQL cases](https://github.com/openclaw/openclaw-enterprise/blob/8041074030dbbd7d2e54a7c7edff1fe457f7bf36/tests/integration/postgres-agent-audit-parquet-case.ts) exercise disabled reads and changes during disclosure.
 
 This first version keeps the SQL copies and existing write rate. Batching writes, reclaiming SQL space, retaining transcripts, and adding S3 or a warehouse are separate decisions.
