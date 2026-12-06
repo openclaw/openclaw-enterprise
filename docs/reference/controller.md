@@ -124,19 +124,22 @@ The worker emits fixed operational event classes through the same logger:
   `cause`, the error class. The first check after start logs it as
   `worker.health-warning`, because a sidecar can still be starting; every later
   failure logs `worker.error`.
-- `worker.completed`: includes `namespaceId`, work identity, attempt, outcome
-  and a stable result code; for an Agent stop, deletion or credential-source
-  withdrawal, an exhausted retry is `outcome: permanent` while `result` stays
-  the Driver's classification; AgentRevision operations also include `agentId` and
-  `revisionId`. A failed or deferred version pass adds `cause`: the error class,
-  or for a transient dependency its closed failure code, with `dependency` naming
-  the dependency. An HTTP failure adds `status`, and the Kubernetes Status `reason`
-  when its cause keeps one, such as `403` and `Forbidden` for a refused Secret
-  write. When a bundled Compute Driver's cleanup after the failed preparation or
-  activation failed too, the pass adds `cleanupCause`, the first cleanup failure's
-  class. A version pass that loses the race for the Agent's selected version logs
-  outcome `retry` with code `ACTIVE_REVISION_CHANGED`; the work fails once its
-  attempts are exhausted.
+- `worker.completed` records `namespaceId`, work identity, attempt, outcome and
+  a stable code. AgentRevision operations include `agentId` and `revisionId`.
+  When an Agent stop, deletion or credential-source withdrawal exhausts its
+  retries, `result` keeps the Driver classification and `outcome` is `permanent`.
+
+  For retryable failures during candidate preparation, `result` stays `retry`.
+  The same rule applies if the selected version changes (`ACTIVE_REVISION_CHANGED`).
+  Check `outcome` for a queued retry (`retry`) or exhausted attempts (`permanent`).
+  Check the active version separately. A failed work item can leave a version running.
+
+  Failed or deferred version passes add `cause` (error class or transient dependency
+  failure code). For transient failures, `dependency` names the dependency.
+  HTTP failures add `status` and any retained Kubernetes Status `reason`, such as
+  `403` and `Forbidden` for a refused Secret write. If bundled Compute cleanup also
+  fails after a preparation or activation failure, `cleanupCause` gives the first
+  cleanup error class.
   A pass that could not stop a refused candidate stays pending with code
   `REFUSED_CANDIDATE_STOP_PENDING` and adds `refusal`, the refusal's code
   (`CONVERGENCE_DEADLINE_EXCEEDED` once a lifted refusal outlived the deadline),
