@@ -67,10 +67,16 @@ export function sandboxNamespaceLifecycleBinding(
         } catch (error) {
           signal.throwIfAborted();
           const failure = namespaceFailure(error);
+          // A refusal message that sanitizes to nothing still owes a fixed explanation.
+          const sanitized =
+            error instanceof SandboxNamespaceRefusedError
+              ? error.message.replace(/[^A-Za-z0-9._: /@-]/gu, "_").slice(0, 256)
+              : "";
+          const reason = sanitized.length > 0 ? sanitized : "Namespace cleanup failed.";
           return {
             namespaceId: namespace.id,
             namespaceDeleted: false,
-            ...(failure === undefined ? {} : { failure }),
+            ...(failure === undefined ? {} : { failure, reason }),
           };
         }
       },

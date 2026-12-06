@@ -17,6 +17,7 @@ import { createDeviceLogin, type DeviceLogin } from "./agents/device-login.mjs";
 import {
   authorizeInNewTab,
   consentFailureMessage,
+  consentSetupProblem,
   scopeChoices,
   type ConsentStart,
   type OAuthTemplate,
@@ -36,10 +37,7 @@ type Context = NamespacePageContext &
   };
 
 type UsableTemplate = ConnectionTemplate & {
-  current: Extract<
-    ConnectionTemplate["current"],
-    { mode: "static_bearer" | "manual" | "mcp_discovery" }
-  >;
+  current: Extract<ConnectionTemplate["current"], { mode: "static" | "manual" | "mcp_discovery" }>;
 };
 type InventorySource =
   | CredentialSourceSummary
@@ -138,7 +136,7 @@ function usableTemplates(value: unknown, namespaceId: string): UsableTemplate[] 
   return value.flatMap((entry) => {
     const template = responseFields(entry);
     const current = responseFields(template.current);
-    if (!["static_bearer", "manual", "mcp_discovery"].includes(String(current.mode))) {
+    if (!["static", "manual", "mcp_discovery"].includes(String(current.mode))) {
       return [];
     }
     if (
@@ -367,7 +365,13 @@ export function renderCredentialSources(context: Context) {
                   element(
                     "td",
                     {},
-                    element("span", { className: "badge" }, sourceStateLabel[source.state]),
+                    element(
+                      "span",
+                      { className: "badge" },
+                      "reconnectRequired" in source && source.reconnectRequired
+                        ? "Reconnect required"
+                        : sourceStateLabel[source.state],
+                    ),
                   ),
                   ...(actions.size
                     ? [
@@ -674,14 +678,9 @@ export function renderCredentialSources(context: Context) {
     async function renderOAuthTemplate(template: OAuthTemplate, number: number) {
       submit.textContent = "Continue to sign in";
       submit.disabled = true;
-      if (!template.current.issuerVerification) {
-        details.append(
-          element(
-            "p",
-            { role: "status" },
-            "This Template is not verified. Ask an administrator to verify it before signing in.",
-          ),
-        );
+      const problem = consentSetupProblem(template);
+      if (problem) {
+        details.append(element("p", { role: "status" }, problem));
         return;
       }
       const clientArea = element("div");
@@ -714,7 +713,7 @@ export function renderCredentialSources(context: Context) {
             element(
               "p",
               { role: "status" },
-              "No compatible Credential Client is available. Ask an administrator to register one for this Template’s issuer.",
+              "No compatible Credential Client is available. Ask an administrator to register one for this template’s issuer and token URL.",
             ),
           );
           return;
@@ -767,7 +766,7 @@ export function renderCredentialSources(context: Context) {
         renderCodexLogin();
         return;
       }
-      if (!template || template.current.mode === "static_bearer") {
+      if (!template || template.current.mode === "static") {
         details.append(staticFields);
         if (template) {
           details.append(
@@ -881,7 +880,7 @@ export function renderCredentialSources(context: Context) {
           : choice.value === "model:codex-pat"
             ? "codex-pat"
             : undefined;
-      const templateId = template?.current.mode === "static_bearer" ? template.id : undefined;
+      const templateId = template?.current.mode === "static" ? template.id : undefined;
       if ((!preset && !templateId && choice.value !== "plain") || !validateFields([name, value])) {
         return;
       }

@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
 
+import pg from "pg";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { createOccLogger, resemblesCredential } from "../../apps/controller/src/logging.ts";
 import {
@@ -29,18 +30,21 @@ import {
   workerFailureDetail,
   rethrowOpenShellFailure,
 } from "../helpers/k3d-failure-diagnostics.ts";
+import { recordImportedMcpCall, verifyNativeMcpTurn } from "../helpers/imported-skill-evidence.ts";
 import { listen } from "../helpers/listen.ts";
 import { hasOrderedDurableCommands } from "../helpers/openshell-durable-command-proof.ts";
 import {
   createOpenShellInstallationConfiguration,
   createOpenShellKubernetesFixture,
   createOpenShellServiceLoopbackLookup,
+  OpenShellDeploymentFailedError,
   openShellChartImageValues,
   openShellGatewayNetworkPolicies,
   outageAttemptRead,
   waitForOpenShellRevisionActivation,
+  waitForOpenShellWorkerCompletion,
 } from "../helpers/openshell-kubernetes-real.mjs";
-import { waitFor } from "../helpers/wait-for.ts";
+import { waitFor, waitForResult } from "../helpers/wait-for.ts";
 import { openShellTestDirectory } from "./ci-openshell-fixtures.ts";
 
 function jsonObject(text: string) {
@@ -72,6 +76,60 @@ function completedRolloutCommand(nonce: string, fields: Record<string, unknown> 
     }) + "\n"
   );
 }
+
+test("OpenShell native MCP evidence ties the reply to a fresh authenticated call", async () => {
+  const rows: Parameters<typeof recordImportedMcpCall>[0] = [];
+  // Reuse the RPC ID so only the returned marker can identify the successful call.
+  const allowed = { id: 0, params: { name: "get_allowed" } };
+  const call = (rpc = allowed) => {
+    const result = recordImportedMcpCall(rows, rpc, true);
+    const text = result?.content[0]?.text;
+    assert.ok(text && rows.at(-1)?.marker === text);
+    return text;
+  };
+  const turn = (respond: () => string) =>
+    verifyNativeMcpTurn(
+      async () => [...rows],
+      "agent",
+      async () => {
+        const content = respond();
+        return { statusCode: 200, json: () => ({ choices: [{ message: { content } }] }) };
+      },
+    );
+
+  const old = call();
+  await turn(() => {
+    const fresh = call();
+    assert.notEqual(fresh, old);
+    return `Tool returned ${fresh}`;
+  });
+  const reject = (respond: () => string) =>
+    assert.rejects(
+      turn(respond),
+      /did not return the result of a fresh authenticated get_allowed call/,
+    );
+  await reject(() => old);
+  await reject(() => {
+    call();
+    return old;
+  });
+  await reject(() => {
+    call();
+    return call({ id: 0, params: { name: "get_denied" } });
+  });
+  // The policy check must see every excluded call that reaches the receiver.
+  const start = rows.length;
+  const params = { name: "get_denied" };
+  assert.equal(recordImportedMcpCall(rows, { id: 0, params }, false), undefined);
+  assert.equal(recordImportedMcpCall(rows, { params }, true), undefined);
+  assert.deepEqual(
+    rows.slice(start).map(({ name, authenticated, marker }) => [name, authenticated, marker]),
+    [
+      ["get_denied", false, undefined],
+      ["get_denied", true, undefined],
+    ],
+  );
+});
 
 test("OpenShell durable proof requires two ordered successful commands in one complete rollout", () => {
   const [firstNonce, secondNonce] = gatewayCommandNonces;
@@ -643,6 +701,110 @@ test("the OpenShell installation wait surfaces terminal deployment refusals on t
     { activeRevisionId: revisionId },
     "initial activation keeps its existing pointer-first behavior",
   );
+});
+
+test("OpenShell worker completion requires the original activation event", async (t) => {
+  const pool = new pg.Pool();
+  t.after(() => pool.end());
+  const identity = { namespaceId: "ns", agentId: "agent", revisionId: "rev" };
+  const activation = {
+    ...identity,
+    event: "worker.completed",
+    workId: "agent_revision:rev:reconcile",
+    outcome: "success",
+    code: "REVISION_ALREADY_ACTIVE",
+  };
+  const events = [{ ...activation, workId: "maintenance" }];
+  const options = { ...identity, description: "scratch sibling worker completion", events, pool };
+  const query = t.mock.method(pool, "query", async () => ({
+    rows: [{ state: "succeeded", reason_code: activation.code }],
+  }));
+  const once: PollOnce = (label, read) => waitForResult(label, read, { timeoutMs: 0 });
+  await assert.rejects(waitForOpenShellWorkerCompletion(once, options), /Timed out waiting/);
+  events.push(activation);
+  await waitForOpenShellWorkerCompletion(once, options);
+  events[1] = { ...activation, code: "REVISION_ACTIVATED" };
+  await waitForOpenShellWorkerCompletion(once, options);
+  assert.equal(query.mock.callCount(), 1);
+});
+
+test("OpenShell worker completion reports committed failure after an unavailable read", async (t) => {
+  const pool = new pg.Pool();
+  t.after(() => pool.end());
+  const code = "DEPENDENCY_UNAVAILABLE";
+  const workId = "agent_revision:rev:reconcile";
+  const identity = { namespaceId: "ns", agentId: "agent", revisionId: "rev" };
+  let reads = 0;
+  t.mock.method(pool, "query", async ({ values }: { values: string[] }) => {
+    assert.deepEqual(values, ["ns", "agent", "rev", workId]);
+    if (++reads === 1) {
+      throw new Error("observer unavailable");
+    }
+    return { rows: [{ state: "failed_permanent", reason_code: code }] };
+  });
+  const poll: PollOnce = async (label, read) => {
+    assert.equal(await read(), undefined);
+    return waitForResult(label, read, { timeoutMs: 0 });
+  };
+  await assert.rejects(
+    waitForOpenShellWorkerCompletion(poll, {
+      ...identity,
+      description: "worker completion for rev",
+      pool,
+      events: [{ ...identity, event: "worker.completed", workId, outcome: "retry", code }],
+    }),
+    { code, message: `OpenShell revision rev deployment failed (${code}).` },
+  );
+  assert.equal(reads, 2);
+});
+
+test("OpenShell worker completion reports only a matching model probe cause", async (t) => {
+  const canary = "private probe output";
+  const failure = {
+    state: "failed_permanent",
+    reason_code: "RUNTIME_MODEL_PROBE_FAILED",
+    runtime_code: "MODEL_PROBE_FAILED",
+    runtime_cause: { kind: "PROBE_STATUS", detail: "rate_limit-attempt2" },
+  };
+  const cases = [
+    [failure, ": PROBE_STATUS rate_limit-attempt2"],
+    [{ ...failure, runtime_cause: { kind: "WRAPPER_ERROR" } }, ": WRAPPER_ERROR"],
+    [
+      { ...failure, runtime_cause: { kind: "PROCESS_EXIT", detail: "UNRECOGNIZED" } },
+      ": PROCESS_EXIT",
+    ],
+    [{ ...failure, runtime_cause: null }, ""],
+    [{ ...failure, runtime_cause: { kind: "PROBE_STATUS", detail: canary } }, ""],
+    [{ ...failure, runtime_cause: { ...failure.runtime_cause, extra: canary } }, ""],
+    [{ ...failure, runtime_code: canary }, ""],
+    [{ ...failure, reason_code: "DEPENDENCY_UNAVAILABLE" }, ""],
+    [{ ...failure, state: "succeeded" }, ""],
+  ] as const;
+  const pool = new pg.Pool();
+  t.after(() => pool.end());
+  const options = {
+    namespaceId: "ns",
+    agentId: "agent",
+    revisionId: "rev",
+    description: "worker completion for rev",
+    events: [],
+    pool,
+  };
+  for (const [row, suffix] of cases) {
+    t.mock.method(pool, "query", async () => ({ rows: [row] }), { times: 1 });
+    await assert.rejects(
+      waitForOpenShellWorkerCompletion((_, read) => read(), options),
+      (error: unknown) => {
+        assert.ok(error instanceof OpenShellDeploymentFailedError);
+        assert.equal(error.code, row.reason_code);
+        assert.equal(
+          error.message,
+          `OpenShell revision rev deployment failed (${row.reason_code}${suffix}).`,
+        );
+        return true;
+      },
+    );
+  }
 });
 
 test("the OpenShell policy replacement timeout reports only the last recognized deployment status", async (t) => {

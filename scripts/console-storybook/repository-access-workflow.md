@@ -5,6 +5,63 @@ Build from the repository root with `pnpm storybook:install` and
 for example with `python3 -m http.server 6006 --bind 127.0.0.1 --directory
 scripts/console-storybook/dist/site` (on one line).
 
+## GitHub App discovery
+
+These stories simulate GitHub and OCC. Use an inert text file named `sample.pem`.
+Never enter a real key. Repeat the account review and repository edit at phone width.
+
+1. In **Pages / Credentials / Connect a GitHub App**, enter App ID `12345` and
+   choose the file. Select **Verify App**. Check that nothing is selected and the
+   suspended account is unavailable. Cancel and repeat. Approve only `acme`.
+2. Register the Client for Engineering. Open `acme/site`. Check that only
+   Engineering appears. Select **Write** to see the pull request option, then
+   choose **Read** and save. Leave `acme/payroll` unassigned.
+3. In **Manage GitHub repositories**, add Operations to `acme/site` on the shared
+   Client. Keep Engineering at **Read**. Check the explanations for read-only
+   `handbook` and blocked `payroll`. Use **All installations → Review installations**
+   to approve another account and check that it starts without assignments.
+4. Try **No GitHub installations**, **GitHub preview failed** and **Verifying a
+   GitHub App**. Check retry and cancellation. In **OpenShell discovery
+   unavailable**, remove saved access. Check that the empty list describes saved
+   grants and says GitHub was not checked. Open registration and check its Namespace
+   choices and Gateway warning. Verify the App with the sample file. Check that
+   the Console explains the limit of 16 installations and the fixed token URLs.
+   **Register a configured GitHub App with OpenShell** also limits GitHub Clients
+   to Namespaces. It needs no Gateway reveal setting. Switch to OAuth to check its own scopes.
+5. In **Pages / Create Agent / Assigned GitHub repositories**, check the account,
+   **Website** label and Read-only selection. Remove and reselect the repository.
+   Check that the selected path remains `acme/site`. Add `acme/docs` and choose
+   **Read/write Git** for both. Check the warning about different pull request
+   permissions. Choose **Read-only Git** for both and check that the warning clears.
+   Select **No GitHub account** to clear the choices. Selecting `acme` again
+   loads its repositories without granting access.
+
+## Reload after a stale Clear
+
+In **Pages / Agent detail / Reload after a stale GitHub account Clear**
+(`pages-agent-detail--stale-git-hub-account-clear`), clear **Assign this account
+to the Agent**, then select **Save repository access**. On the first refusal,
+check that **Reload draft** appears and Save is disabled. Select **Reload draft**
+and check that the current account is shown. This preview simulates the refusal.
+The controller-backed browser test replaces the account after the Save reread.
+
+## Reload after a stale selection Save
+
+Open **Pages / Agent detail / Reload after a stale repository selection Save**
+(`pages-agent-detail--stale-repository-selection`). Leave the GitHub account
+assigned. Remove `acme/docs` and select **Save repository access**. The preview
+simulates another editor saving only `acme/docs` after the form rereads the
+draft. The Console shows “The GitHub account assignment changed. Reload this
+draft before saving.” **Save repository access** is disabled and **Reload
+draft** appears.
+
+Select **Reload draft** and confirm that only `acme/docs` is selected. Select
+**Website** (`acme/site`) again, choose **Read-only Git** if needed, then
+select **Save repository access**. Confirm **Repository access saved.** and both
+selections. The preview simulates the API and keeps its state in memory.
+
+## Repository profiles
+
 Open these maintained stories under **Pages / Agent detail**:
 
 | Story ID                                                | Fixture scenario                 | Check                                                          |

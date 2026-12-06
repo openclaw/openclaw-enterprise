@@ -1,12 +1,18 @@
-import type { CredentialClient, Namespace, OAuthClient } from "@openclaw-enterprise/contracts";
+import type {
+  CredentialClient,
+  GitHubAppDiscovery,
+  GitHubAppRegistration,
+  Namespace,
+  OAuthClient,
+} from "@openclaw-enterprise/contracts";
 import type { OAuthTemplate } from "./credential-consent.mjs";
 import { requestFailure } from "./api-client.mjs";
 import { button, element, field, validateFields } from "./dom.mjs";
 import type { ConsolePageContext } from "./page-context.mjs";
 import { credentialValueProblem } from "./credential-value.mjs";
+import { installationChoices, type GitHubDiscovery } from "./github-app-access.mjs";
 
 type Context = Pick<ConsolePageContext, "request" | "isCurrent">;
-type ClientKind = CredentialClient["kind"];
 const option = (value: string, label: string) => element("option", { value }, label);
 const installation = "installation";
 const methods: readonly OAuthClient["tokenEndpointAuthMethod"][] = [
@@ -40,11 +46,71 @@ export function oauthFailure(cause: unknown, operation: string) {
   return "Could not confirm " + operation + ". Refresh the catalog before trying again.";
 }
 
-export async function oauthClients(context: Context) {
-  return (await context.request("/credential-clients", {
-    installationAdministration: "required",
-    includeMeta: true,
-  })) as { data: CredentialClient[]; meta?: { redirectUri?: string } };
+export function sameTokenUrls(saved: readonly string[], expected: readonly string[]) {
+  if (!Array.isArray(saved) || saved.length !== expected.length) {
+    return false;
+  }
+  const remaining = new Set(expected);
+  return saved.every((url) => remaining.delete(url));
+}
+
+// Long endpoints must remain readable and selectable on narrow screens.
+function fixedValue(value: string) {
+  const control = element("textarea", {
+    readonly: true,
+    rows: 1,
+    spellcheck: false,
+    className: "oauth-fixed-url",
+  });
+  control.value = value;
+  return control;
+}
+
+/** Only the server can determine which callback belongs to a saved Template version. */
+export function oauthCallback({ configured, redirectUri }: OAuthTemplate["current"]) {
+  if (!configured) {
+    return element(
+      "p",
+      { className: "hint" },
+      "You can register a client now. Before anyone signs in, review and save the template, then add its callback URL to your OAuth app.",
+    );
+  }
+  if (!redirectUri) {
+    return element(
+      "p",
+      { className: "hint" },
+      "Configure the Installation’s public origin to get this template’s callback URL.",
+    );
+  }
+  const url = fixedValue(redirectUri);
+  const feedback = element("p", { className: "hint", role: "status", hidden: true });
+  const copy = button(
+    "Copy",
+    async () => {
+      try {
+        await navigator.clipboard.writeText(redirectUri);
+        feedback.textContent = "Callback URL copied.";
+      } catch {
+        if (!url.isConnected || !url.checkVisibility()) {
+          return;
+        }
+        url.focus();
+        url.select();
+        feedback.textContent = "Callback URL selected. Use your copy shortcut to copy it.";
+      }
+      feedback.hidden = false;
+    },
+    { tone: "secondary", size: "sm", "aria-label": "Copy callback URL" },
+  );
+  const row = field({
+    label: "Callback URL",
+    control: url,
+    className: "oauth-callback",
+    help: "Register this exact URL as a redirect URI with your OAuth provider.",
+  });
+  url.after(copy);
+  row.append(feedback);
+  return row;
 }
 
 /** GitHub provides the App signing key as a PEM file. Its contents are never shown in the Console. */
@@ -77,16 +143,16 @@ export async function readPrivateKey(control: HTMLInputElement) {
   return value;
 }
 
-/** A Template can prefill the issuer; each client registration owns its own scope. */
 export function openCredentialClientRegistration(
   context: Context,
   options: {
     parent: HTMLElement;
     namespaces: readonly Namespace[];
-    currentNamespace: string | null;
     selected?: OAuthTemplate;
-    redirectUri?: string | undefined;
-    kind?: ClientKind;
+    githubApp?: GitHubAppRegistration;
+    githubDiscovery?: GitHubDiscovery;
+    githubAppScopes?: readonly ("namespace" | "installation")[];
+    currentNamespace?: string | null;
     onClose: (created?: CredentialClient) => void;
   },
 ) {
@@ -96,37 +162,38 @@ export function openCredentialClientRegistration(
   });
   const form = element("form", { id: "credential-client-registration", novalidate: "" });
   const status = element("p", { className: "hint", role: "status" });
-  const kind = element(
-    "select",
-    { id: "credential-client-kind", required: true },
-    option("oauth2", "OAuth 2.0 client"),
-    option("github-app", "GitHub App"),
-  );
-  kind.value = options.kind ?? "oauth2";
-  const kindField = field({ label: "Client type", control: kind });
-  kindField.hidden = !!options.kind;
-  kind.disabled = !!options.kind;
+  const version = options.selected?.current;
+  const kind = version
+    ? undefined
+    : element(
+        "select",
+        { id: "credential-client-kind", required: true },
+        option("oauth2", "OAuth 2.0 client"),
+        option("github-app", "GitHub App"),
+      );
   const name = element("input", {
     id: "credential-client-name",
     required: true,
     maxLength: 200,
     autocomplete: "off",
   });
-  const scope = element(
-    "select",
-    { id: "credential-client-scope", required: true },
-    option(installation, "Installation-wide"),
-    ...options.namespaces.map((item) => option(item.id, "Namespace · " + item.name)),
-  );
-  scope.value = options.selected?.namespaceId ?? installation;
-  const issuer = element("input", {
-    id: "credential-client-issuer",
-    type: "url",
-    required: true,
-    value: options.selected?.current.issuer ?? "",
+  const scope = element("select", { id: "credential-client-scope", required: true });
+  const issuer = version
+    ? fixedValue(version.issuer)
+    : element("input", { type: "url", required: true });
+  issuer.id = "credential-client-issuer";
+  const tokenUrls = element("textarea", {
+    id: "credential-client-token-urls",
+    required: !version,
+    rows: 2,
+    spellcheck: false,
+    "data-trim": "",
   });
   const clientId = element("input", { required: true, autocomplete: "off", maxLength: 256 });
-  const allowedMethods = options.selected?.current.issuerVerification?.tokenEndpointAuthMethods;
+  const allowedMethods =
+    version?.mode === "mcp_discovery"
+      ? (version.observed?.tokenEndpointAuthMethods ?? ["client_secret_basic"])
+      : undefined;
   const availableMethods = methods.filter(
     (value) => !allowedMethods || allowedMethods.includes(value),
   );
@@ -136,7 +203,7 @@ export function openCredentialClientRegistration(
     ...availableMethods.map((item) => option(item, item)),
   );
   if (
-    options.selected?.current.issuer === "https://accounts.google.com" &&
+    version?.issuer === "https://accounts.google.com" &&
     availableMethods.includes("client_secret_post")
   ) {
     method.value = "client_secret_post";
@@ -147,87 +214,101 @@ export function openCredentialClientRegistration(
     autocomplete: "new-password",
   });
   const secretField = field({ label: "Client secret", control: secret });
-  const redirectUri = element("input", {
-    readOnly: true,
-    value: options.redirectUri ?? "",
-    placeholder: "Public origin not configured",
-  });
-  const copyFeedback = element("p", { className: "hint", role: "status", hidden: true });
-  const copyRedirect = button(
-    "Copy",
-    async () => {
-      let copied = false;
-      try {
-        if (typeof navigator.clipboard?.writeText === "function") {
-          await navigator.clipboard.writeText(redirectUri.value);
-          copied = true;
-        }
-      } catch {
-        // Browsers can refuse clipboard access; leave the value selected for manual copying.
-      }
-      if (!dialog.open) {
-        return;
-      }
-      if (!copied) {
-        redirectUri.focus();
-        redirectUri.select();
-      }
-      copyFeedback.textContent = copied
-        ? "Redirect URI copied."
-        : "Redirect URI selected. Use your copy shortcut to copy it.";
-      copyFeedback.hidden = false;
-    },
-    {
-      tone: "secondary",
-      size: "sm",
-      disabled: !options.redirectUri,
-      "aria-label": "Copy redirect URI",
-    },
-  );
-  const redirectField = field({
-    label: "Redirect URI",
-    control: redirectUri,
-    className: "credential-client-redirect",
-    help: options.redirectUri
-      ? "Register this URI with the provider before using its client."
-      : "Configure the Installation's public origin to obtain the callback URI.",
-  });
-  redirectUri.after(copyRedirect);
-  redirectField.append(copyFeedback);
   const oauthFields = element(
     "fieldset",
     { className: "connection-template-fields" },
+    version
+      ? oauthCallback(version)
+      : element(
+          "p",
+          { className: "hint" },
+          "Each connection template shows the callback URL to register with your provider.",
+        ),
     field({ label: "Issuer URL", control: issuer }),
-    redirectField,
+    version &&
+      field({
+        label: "Template token URL",
+        control: fixedValue(version.tokenUrl),
+        help: "This client will allow the template’s exact token URL.",
+      }),
+    field({
+      label: version ? "Additional allowed token URLs (optional)" : "Allowed token URLs",
+      control: tokenUrls,
+      help: "Enter one exact HTTPS URL per line. This client can send credentials to any URL on the list. You cannot change the list after registration.",
+    }),
     field({ label: "Client ID", control: clientId }),
     field({ label: "Token endpoint authentication method", control: method }),
     secretField,
   );
+  const { githubApp, githubDiscovery } = options;
+  const discover = !githubApp && !!githubDiscovery;
+  const limit = githubDiscovery?.fixedTokenUrlLimit;
   const appId = element("input", {
-    id: "credential-client-app-id",
-    required: true,
+    type: "text",
     inputmode: "numeric",
-    pattern: "[1-9][0-9]*",
+    pattern: "[1-9][0-9]{0,15}",
+    required: true,
     autocomplete: "off",
   });
   const key = privateKeyFile("client-app-private-key");
   const keyField = field({
     label: "Private key file",
     control: key,
-    help: "The selected TokenService verifies and stores this key. It cannot be read back.",
+    help: discover
+      ? "Choose the PEM file once. The Console sends it for verification and again when you save. The selection expires after five minutes."
+      : "OCC verifies the key with GitHub before TokenService stores it.",
   });
+  const review = element("div", { hidden: true });
+  const appField = discover
+    ? field({
+        label: "GitHub App ID",
+        control: appId,
+        help: "Enter the numeric ID from your GitHub App settings.",
+      })
+    : undefined;
   const githubFields = element(
     "fieldset",
     { className: "connection-template-fields" },
-    field({ label: "GitHub App ID", control: appId }),
-    keyField,
+    appField,
+    githubApp &&
+      field({
+        label: "GitHub App ID",
+        control: fixedValue(githubApp.appId),
+      }),
+    githubApp &&
+      field({
+        label: "Installation token URL",
+        control: fixedValue(githubApp.tokenUrl),
+        help: "The repository registry sets both values. Register a new client if the App or installation changes.",
+      }),
+    githubApp || discover ? keyField : null,
+    discover && githubDiscovery.requiresSecretReveal
+      ? element(
+          "p",
+          { className: "github-notice" },
+          "To list repositories later, OCC must read the stored key into memory. Enabling RevealSecret lets authorized operators read secrets across the entire OpenShell Gateway, including unrelated credentials. Review all operator access first. Registration does not enable reveal.",
+        )
+      : null,
+    review,
   );
+  const nameField = field({ label: "Client name", control: name });
+  const kindField = kind && field({ label: "Client type", control: kind });
+  const scopeField = field({ label: "Availability", control: scope });
+  const heading = element("h2", { tabindex: "-1" }, "Register client");
   const fields = element(
     "fieldset",
     { className: "connection-template-fields" },
+    options.selected &&
+      element(
+        "p",
+        { className: "hint" },
+        "Using OAuth settings from ",
+        element("strong", {}, options.selected.displayName),
+        ". You can reuse this client with other compatible templates.",
+      ),
     kindField,
-    field({ label: "Client name", control: name }),
-    field({ label: "Availability", control: scope }),
+    nameField,
+    scopeField,
     oauthFields,
     githubFields,
   );
@@ -240,6 +321,67 @@ export function openCredentialClientRegistration(
   let pending = false;
   let uncertain = false;
   let created: CredentialClient | undefined;
+  let selection: ReturnType<typeof installationChoices> | undefined;
+  let expires = 0;
+  let timeout: number | undefined;
+  let previewRequest: AbortController | undefined;
+  const live = () => kind?.value === "github-app" && discover;
+  function showReview(active: boolean) {
+    heading.textContent = active ? "Choose GitHub installations" : "Register client";
+    for (const node of [kindField, scopeField, appField, keyField]) {
+      if (node) {
+        node.hidden = active;
+      }
+    }
+    review.hidden = !active;
+    nameField.hidden = live() && !active;
+    register.textContent = live() && !active ? "Verify App" : "Register client";
+  }
+  function updateRegistration() {
+    register.disabled = uncertain || (!!selection && !validCount(selection.selected().length));
+  }
+  function validCount(count: number) {
+    return count > 0 && (limit === undefined || count <= limit);
+  }
+  // Navigation can unmount an open dialog without firing its close event.
+  const removed = new MutationObserver(() => {
+    if (!dialog.isConnected || !context.isCurrent()) {
+      clearFile();
+    }
+  });
+  function clearFile() {
+    previewRequest?.abort();
+    previewRequest = undefined;
+    window.clearTimeout(timeout);
+    expires = 0;
+    removed.disconnect();
+    window.removeEventListener("pagehide", clearFile);
+    key.value = "";
+  }
+  function resetReview() {
+    clearFile();
+    selection = undefined;
+    review.replaceChildren();
+    appId.disabled = scope.disabled = key.disabled = false;
+    showReview(false);
+    register.disabled = uncertain;
+  }
+  function expired() {
+    resetReview();
+    fields.disabled = pending = false;
+    cancel.disabled = false;
+    status.textContent = "The key selection expired. Choose the file again and verify the App.";
+  }
+  key.addEventListener("change", () => {
+    if (!live() || !key.files?.length) {
+      return;
+    }
+    window.clearTimeout(timeout);
+    expires = Date.now() + 300_000;
+    timeout = window.setTimeout(expired, 300_000);
+    removed.observe(document.body, { subtree: true, childList: true });
+    window.addEventListener("pagehide", clearFile);
+  });
 
   function showSecret() {
     const confidential = !!method.value && method.value !== "none";
@@ -249,19 +391,46 @@ export function openCredentialClientRegistration(
     }
   }
   function showKind() {
-    const github = kind.value === "github-app";
+    const github = kind?.value === "github-app";
+    dialog.classList.toggle("github-access", live());
+    scope.replaceChildren();
+    if (!github || options.githubAppScopes?.includes("installation")) {
+      scope.append(option(installation, "Installation-wide"));
+    }
+    if (!github || options.githubAppScopes?.includes("namespace")) {
+      for (const item of options.namespaces) {
+        if (github && item.status !== "ready") {
+          continue;
+        }
+        scope.append(option(item.id, "Namespace · " + item.name));
+      }
+    }
+    const preferred = github ? options.currentNamespace : options.selected?.namespaceId;
+    if (preferred && [...scope.options].some((item) => item.value === preferred)) {
+      scope.value = preferred;
+    }
     oauthFields.hidden = oauthFields.disabled = github;
     githubFields.hidden = githubFields.disabled = !github;
     secret.value = "";
-    key.value = "";
+    resetReview();
     showSecret();
-    register.disabled = !github && !method.value;
+    if (github) {
+      register.disabled = (!githubApp && !discover) || !scope.value;
+      status.textContent =
+        !githubApp && !discover
+          ? "GitHub App registration requires GitHub repository access and a TokenService that supports GitHub Apps."
+          : !scope.value
+            ? "No supported scope is available. Choose a ready Namespace before registering a GitHub App."
+            : "";
+      return;
+    }
+    register.disabled = !method.value;
     status.textContent = register.disabled
       ? "This Template’s authorization server advertises no supported client authentication method."
       : "";
   }
   method.addEventListener("change", showSecret);
-  kind.addEventListener("change", showKind);
+  kind?.addEventListener("change", showKind);
   showKind();
 
   form.addEventListener("submit", (event) => {
@@ -269,15 +438,30 @@ export function openCredentialClientRegistration(
     void submit();
   });
   async function submit() {
-    const github = kind.value === "github-app";
+    if (live()) {
+      await submitDiscovery();
+      return;
+    }
+    const github = kind?.value === "github-app" ? githubApp : undefined;
+    if (kind?.value === "github-app" && !github) {
+      return;
+    }
     const controls = github
-      ? [name, scope, appId, key]
-      : [name, scope, issuer, clientId, method, secret];
+      ? [name, scope, key]
+      : [name, scope, issuer, tokenUrls, clientId, method, secret];
     if (pending || uncertain || !validateFields(controls)) {
       return;
     }
     const displayName = name.value.trim();
     const namespaceId = scope.value === installation ? undefined : scope.value;
+    const allowedTokenUrls = tokenUrls.value
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean);
+    if (version) {
+      allowedTokenUrls.unshift(version.tokenUrl);
+    }
+    const issuerUrl = version?.issuer ?? issuer.value.trim();
     pending = true;
     cancel.disabled = register.disabled = true;
     try {
@@ -287,11 +471,18 @@ export function openCredentialClientRegistration(
       }
       const client = { displayName, ...(namespaceId && { namespaceId }) };
       const registration = github
-        ? { ...client, kind: "github-app", appId: appId.value.trim(), privateKey }
+        ? {
+            ...client,
+            kind: "github-app",
+            appId: github.appId,
+            expectedTokenUrl: github.tokenUrl,
+            privateKey,
+          }
         : {
             ...client,
             kind: "oauth2",
-            issuer: issuer.value.trim(),
+            issuer: issuerUrl,
+            allowedTokenUrls,
             clientId: clientId.value.trim(),
             tokenEndpointAuthMethod: method.value,
             ...(method.value !== "none" && { clientSecret: secret.value }),
@@ -312,9 +503,12 @@ export function openCredentialClientRegistration(
         result.displayName === displayName &&
         result.namespaceId === namespaceId &&
         (github
-          ? result.kind === "github-app" && result.appId === appId.value.trim()
+          ? result.kind === "github-app" &&
+            result.appId === github.appId &&
+            sameTokenUrls(result.allowedTokenUrls, [github.tokenUrl])
           : result.kind === "oauth2" &&
-            result.issuer === issuer.value.trim() &&
+            result.issuer === issuerUrl &&
+            sameTokenUrls(result.allowedTokenUrls, allowedTokenUrls) &&
             result.clientId === clientId.value.trim() &&
             result.tokenEndpointAuthMethod === method.value);
       if (!confirmed) {
@@ -328,7 +522,7 @@ export function openCredentialClientRegistration(
       if (dialog.open) {
         status.textContent =
           github && code === 404
-            ? "GitHub App verification failed. Check the App ID and matching private key, and OCC connectivity to GitHub."
+            ? "GitHub App verification failed. Check that the key belongs to the configured App and that OCC can reach GitHub."
             : oauthFailure(cause, "client registration");
       }
     } finally {
@@ -341,14 +535,173 @@ export function openCredentialClientRegistration(
       showSecret();
     }
   }
+  async function submitDiscovery() {
+    if (pending || uncertain || !validateFields(selection ? [name] : [scope, appId, key])) {
+      return;
+    }
+    const verifying = !selection;
+    const installations = selection?.selected() ?? [];
+    if (!verifying && !validCount(installations.length)) {
+      status.textContent =
+        limit !== undefined
+          ? `Select 1 to ${limit} active installations.`
+          : "Select at least one active installation.";
+      return;
+    }
+    if (Date.now() >= expires) {
+      expired();
+      return;
+    }
+    const request = new AbortController();
+    previewRequest = request;
+    const namespaceId = scope.value === installation ? undefined : scope.value;
+    const identity = { appId: appId.value, ...(namespaceId && { namespaceId }) };
+    pending = fields.disabled = register.disabled = true;
+    cancel.disabled = !verifying;
+    status.textContent = verifying
+      ? "Verifying the App and listing installations…"
+      : "Registering the selected installations…";
+    try {
+      const privateKey = await readPrivateKey(key);
+      if (!dialog.open || request.signal.aborted || !context.isCurrent()) {
+        return;
+      }
+      if (!privateKey) {
+        resetReview();
+        status.textContent = key.validationMessage || "Choose the key file again.";
+        return;
+      }
+      if (verifying) {
+        const app = (await context.request("/credential-clients/github-app/preview", {
+          method: "POST",
+          installationAdministration: "required",
+          expectedStatus: 200,
+          signal: request.signal,
+          body: { ...identity, privateKey },
+        })) as GitHubAppDiscovery;
+        if (!dialog.open || !context.isCurrent() || request.signal.aborted) {
+          return;
+        }
+        if (app.appId !== identity.appId || !Array.isArray(app.installations)) {
+          throw new Error("Unconfirmed App identity");
+        }
+        name.value = app.appName;
+        appId.disabled = scope.disabled = key.disabled = true;
+        selection = installationChoices(app.installations);
+        selection.list.addEventListener("change", updateRegistration);
+        review.replaceChildren(
+          element(
+            "p",
+            {},
+            element("strong", {}, app.appName),
+            " · App " + app.appId + " · " + scope.selectedOptions[0]!.textContent,
+          ),
+          element(
+            "p",
+            {},
+            app.installations.length
+              ? "Choose the GitHub installations this Client can use. Saving stores the key. Agents still need repository access."
+              : "No installations found. Install the App on a GitHub account, then verify it again.",
+          ),
+          limit !== undefined
+            ? `Select up to ${limit} installations. You cannot add token URLs to this Client after registration.`
+            : "",
+          selection.list,
+          button(
+            "Start over",
+            () => {
+              resetReview();
+              status.textContent = "";
+              appId.focus();
+            },
+            { tone: "link" },
+          ),
+        );
+        showReview(true);
+        status.textContent = "";
+        heading.focus();
+        return;
+      }
+      // From here a lost reply may mean Save succeeded. Never replay a key automatically.
+      previewRequest = undefined;
+      clearFile();
+      const registrationId = crypto.randomUUID();
+      const displayName = name.value.trim();
+      let result: CredentialClient | undefined;
+      try {
+        result = (await context.request("/credential-clients", {
+          method: "POST",
+          installationAdministration: "required",
+          expectedStatus: 201,
+          body: {
+            ...identity,
+            kind: "github-app",
+            displayName,
+            registrationId,
+            installations,
+            privateKey,
+          },
+        })) as CredentialClient;
+      } catch (cause) {
+        const code = requestFailure(cause).status;
+        if (code !== undefined && code < 500 && code !== 408) {
+          throw cause;
+        }
+        uncertain = true;
+        const clients = (await context.request("/credential-clients", {
+          installationAdministration: "required",
+          expectedStatus: 200,
+        })) as CredentialClient[];
+        result = clients.find(
+          (item) => item.kind === "github-app" && item.registrationId === registrationId,
+        );
+      }
+      if (
+        result?.kind !== "github-app" ||
+        !result.id ||
+        result.registrationId !== registrationId ||
+        result.appId !== identity.appId ||
+        result.namespaceId !== namespaceId ||
+        result.displayName !== displayName ||
+        !sameTokenUrls(
+          result.allowedTokenUrls,
+          installations.map((item) => item.tokenUrl),
+        )
+      ) {
+        uncertain = true;
+        throw new Error("Unconfirmed registration");
+      }
+      created = result;
+      dialog.close();
+    } catch (cause) {
+      if (!dialog.open || request.signal.aborted || !context.isCurrent()) {
+        return;
+      }
+      resetReview();
+      const failure = requestFailure(cause);
+      status.textContent = uncertain
+        ? "Registration could not be confirmed. Close this dialog and check Credential clients before trying again. A pending registration can still complete."
+        : failure.serverMessage ||
+          (verifying
+            ? "Could not verify the App or list every installation. Check your access, App ID and key, then choose the file again."
+            : oauthFailure(cause, "client registration"));
+    } finally {
+      if (!request.signal.aborted || !previewRequest) {
+        pending = false;
+        cancel.disabled = false;
+        fields.disabled = uncertain;
+        updateRegistration();
+      }
+    }
+  }
   form.append(fields, status);
   dialog.append(
-    element("header", { className: "dialog-header" }, element("h2", {}, "Register client")),
+    element("header", { className: "dialog-header" }, heading),
     element("div", { className: "dialog-body" }, form),
     element("div", { className: "dialog-actions" }, cancel, register),
   );
   dialog.addEventListener("cancel", (event) => {
-    if (pending) {
+    if (pending && cancel.disabled) {
       event.preventDefault();
     }
   });
@@ -356,7 +709,7 @@ export function openCredentialClientRegistration(
     "close",
     () => {
       secret.value = "";
-      key.value = "";
+      clearFile();
       dialog.remove();
       if (context.isCurrent()) {
         options.onClose(created);
@@ -366,6 +719,5 @@ export function openCredentialClientRegistration(
   );
   options.parent.append(dialog);
   dialog.showModal();
-  (options.kind ? name : kind).focus();
-  return () => dialog.close();
+  (kind ?? name).focus();
 }

@@ -5,6 +5,10 @@ Use this page for release-specific transitions before the
 Later upgrades use the normal command. Fresh installations use
 [installation setup](production-installation.md).
 
+For flat Gateway settings alone, follow [Gateway conversion](gateway-routing-upgrade.md).
+For Kubernetes Compute installations that also predate channel egress, use
+the procedure below. It covers both changes even when channels are disabled.
+
 ## Envoy channel egress
 
 Use `scripts/upgrade-channel-egress` to replace the chart-managed Slack proxy
@@ -60,6 +64,32 @@ a bare PR-6529 checkout: it rejects old configuration and has no one-off script.
 Live qualification and remaining verification are recorded in
 [TASK-0054](../../../specs/plans/0054-channel-egress-installation-upgrade.md).
 
+### Check Configuration bindings
+
+On a new attempt, migration preflight runs before the upgrade stops Agents
+or OCC writers. It runs for **both** channel settings and in rehearsal.
+For a partial attempt, preserve the original inputs, evidence and any Agent
+journal. Keep stopped writers stopped and [reconcile earlier operations](#recover-and-verify)
+before deciding how to continue.
+
+If migration 0123 is pending, `MIGRATION_LEGACY_CONFIGURATION_BINDINGS` in
+`preflight-migration.log` means the Installation still has legacy Configuration
+records. The check covers all Configurations, even for disabled accounts and
+channels other than Slack. On the installed release, remove or replace legacy
+Namespace Secret bindings in drafts and settle affected queued or running
+provisioning work.
+
+A retained revision can still block migration after the draft is clean. This
+includes revisions with the old top-level `secret_driver_id` field.
+[Stopping the Agent](../../reference/agents/deployment.md#stop-and-resume) preserves
+its revisions. Starting a new attempt also leaves them intact. If history still
+blocks migration, pause the upgrade. Back up the data and obtain explicit
+approval for a separate recovery plan. Deleting an Agent destroys its workspace
+and history and is outside this procedure.
+
+Require migration preflight to pass before proceeding. The migration checks
+the records again under lock when it runs.
+
 ### Prepare the maintenance window
 
 Follow the [upgrade checklist](upgrade-checklist.md) for backups, exclusive
@@ -76,6 +106,10 @@ at admission. Agent identities, credentials, and workspace state follow ordinary
 Settle deployments, pending Stops, and Agent deletions under the old controller.
 Previously stopped Agents stay stopped. Do not delete Agents for this procedure.
 
+If the baseline uses flat Gateway settings, [prepare routing changes](gateway-routing-upgrade.md#prepare-the-change)
+before preflight. Keep public ingress closed until you
+[reconcile and verify](gateway-routing-upgrade.md#reconcile-and-verify).
+
 For both paths, use an Installation-scoped OCC service key with the
 [standard inventory permissions](production-upgrade.md#prepare-the-release).
 These include Agent `deploy` and AgentRevision `read` for the running Agents
@@ -89,8 +123,7 @@ specified there.
   `read` on the replacement revisions. Check the other permissions each
   deployment requires.
 
-Configure
-`OCC_URL`, `OCC_SERVICE_KEY_FILE`, and, when required, `OCC_CA_BUNDLE`. Keep
+Configure `OCC_URL`, `OCC_SERVICE_KEY_FILE`, and, when required, `OCC_CA_BUNDLE`. Keep
 credentials out of command arguments and terminal output. Use the exact
 kubeconfig, context, namespace, and Helm release throughout.
 
@@ -172,7 +205,8 @@ scripts/upgrade-channel-egress prepare \
   --out-dir "$ATTEMPT_DIRECTORY/candidate"
 ```
 
-This command changes no cluster resources. It patches only named channel fields,
+This command changes no cluster resources. It updates channel fields,
+converts equivalent flat Gateway settings,
 asserts that normalized unrelated settings are unchanged, and preserves the
 original files. Review `$ATTEMPT_DIRECTORY/candidate/values.yaml` and
 `$ATTEMPT_DIRECTORY/candidate/installation.yaml` in a private editor.
@@ -216,21 +250,25 @@ It creates temporary readiness probes and startup/migration Jobs, then cleans
 them. It does not stop Agents or OCC and does not run the Configuration or revision
 checks at the Stop boundary. A successful rehearsal is not execution proof.
 
-For enabled channels, execution records the complete original running-Agent set. Before submitting
-any Stop, it checks that every original revision needed for redeployment can
-supply its requested Harness overrides. It also reads each Agent's current saved
-Configuration. If active Slack credential fields reference a public Namespace Secret
-binding, the script refuses before it stops any Agent. Stop the affected Slack
-Agents under the old controller and start a fresh upgrade attempt. After the
-upgrade, select the qualified OCC
-TokenService with Kubernetes Compute, recreate their credentials as Credential
-Sources, update their Slack Configuration bindings, and deploy them yourself.
-The script does not import the old Secret values.
+After preflight passes, execution with enabled channels records all originally
+running Agents. Before the first Stop, the script checks the original Harness
+overrides and current saved Configuration of every Agent that needs redeployment.
+On resume, it repeats these checks before further Stops. For enabled Slack and its active
+accounts, either of these settings blocks the next Stop.
 
-A readable revision must contain an
-overrides object, including an explicit `{}` when none were requested. For
-unreadable saved settings, the exact revision's Harness summary must establish
-the recorded overrides or that none were recorded. If a check fails, inspect
+- **Policy reference.** Replace the reference in the reported Configuration
+  setting with the required literal Slack user or channel ID. Before you retry,
+  remove the binding if no other setting uses it.
+- **Credential bound to a public Namespace Secret.** Even if the helper
+  suggests Stop and a fresh attempt, [reconcile earlier operations](#recover-and-verify)
+  and [check Configuration bindings](#check-configuration-bindings) first.
+  A fresh attempt omits already stopped Agents from automatic redeployment.
+  If you cannot prepare a supported draft, pause for a separate transition plan.
+
+A readable revision must contain an overrides object, including an explicit
+`{}` when none were requested. For unreadable saved settings, the exact
+revision's Harness summary must identify the recorded overrides or confirm
+that none were recorded. If a check fails, inspect
 the CLI, revision access and saved Harness evidence before resuming. The script
 waits for each asynchronous Stop to clear the active revision under the old
 controller. It then checks the expected inventory changes, stops OCC writers,
@@ -277,9 +315,13 @@ records establish that the request was not accepted. If acceptance cannot be
 established, keep the script stopped and recover manually. Never infer failure
 from a missing response or missing completion marker.
 
-After the upgrade, recreate Credential Sources for Slack Agents stopped manually,
-update their Configuration bindings, and deploy them. Verify a model turn with
-an identity authorized for the Agent. For disabled channels, confirm
+For any later Slack deployment, use [Credential Source bindings](../../reference/configuration/secrets.md#secret-bindings)
+with a supported TokenService, such as OCC TokenService with Kubernetes Compute.
+Select ready Sources in the Configuration before deployment.
+The upgrade does not import old Secret values.
+
+Verify a model turn with an identity authorized for the Agent. For disabled
+channels, confirm
 `channelEgress.enabled` remains false. For enabled channels, verify channel
 delivery, OCC directory lookup, and allowed and denied egress for the affected
 Agents. Successful deployment status alone does not prove a Slack exchange or

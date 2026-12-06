@@ -26,6 +26,13 @@ Namespace control. Check each story at 1440, 1101, 1100, 1024 and 390 px.
 3. In the same story, select **Open draft**. The draft's header shows
    Refresh only. Select **Edit Configuration**, change a value, and select
    **← Agents**. The page stays and says why.
+
+   In **Pages / Agent detail / Restore chat with page Refresh**, choose **Refresh
+   access** to hide **Open chat**. Click **Refresh** in the header. When **Open
+   chat** returns, click again without moving the pointer. The same version
+   should refresh. Select **Open draft** to open its Configuration. Check at
+   1440 and 390 px.
+
 4. Open **Pages / Agent detail / First version** at desktop and phone widths. Tab to
    **Namespace**, then Tab once more. Scroll down with the mouse wheel and press
    Shift+Tab to return to Namespace. The whole focus outline, including its top
@@ -37,11 +44,23 @@ Namespace control. Check each story at 1440, 1101, 1100, 1024 and 390 px.
    While the access check runs, Open draft is held with the page, and
    focus returns to it.
 6. Open **Pages / Agent detail / Copy Agent ID without clipboard access**. The
-   entire Agent ID is selected and "Copy selection" appears.
-7. Open **Pages / Create Agent / Choose a starting point** and **Pages / Settings / Account**.
-   Create Agent has ← Agents and the Namespace control under its title. Its
-   card heading, **Your next teammate**, is a step smaller than the page title
-   (18 px against 24 px). Settings has no Namespace control.
+   story simulates an unavailable clipboard. The entire Agent ID should be
+   selected and “Copy selection” should appear.
+
+   With the Console browser test prerequisites installed, run the command
+   below to check a delayed failure. The test selects a word in the Agent
+   name while the copy is pending. When the write fails, the word should
+   stay selected and “Copy the ID manually” should appear. If the selection
+   predates the copy and stays unchanged, the test checks that the Console
+   selects the ID for manual copying.
+
+   ```sh
+   node --test --test-name-pattern="Copy Agent ID gives manual copy instructions when clipboard writes are unavailable" tests/browser/console-page-header.test.ts
+   ```
+
+7. Open **Pages / Create Agent / New form** and **Pages / Settings / Account**.
+   Create Agent has ← Agents and the Namespace control under its title, then
+   the six tabs. Settings has no Namespace control.
 
 Storybook fixtures are simulated UI proof. They do not verify a live
 deployment or clipboard permissions in a real browser profile.

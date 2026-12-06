@@ -149,16 +149,17 @@ for a successful foreground check.
 details…** and **Back to Agents**. Back cancels once. Refocus waits. Other Agent routes delay loading
 400 ms, other visits and Refresh 250 ms. Loading stays visible at least 300 ms.
 
-Return and refocus hold views inert. **Still checking…** appears after one
-second. Up to 16 views retain drafts and disclosures by route, Namespace and
-session. Changed reads, newly readable Namespaces and Refresh rebuild. Cancelled
-returns preserve views. Cancelled Refresh discards them. Discovery, passwords,
-mutations and pending or failed reads prevent reuse. Read-only POSTs permit it.
+Retained views stay inert during rechecks. **Still checking…** appears after
+one second. Up to 16 views retain drafts and disclosures by route, Namespace
+and session. Changed reads, newly readable Namespaces and Refresh rebuild.
+Cancelled returns preserve views. Cancelled Refresh discards them.
+Discovery, passwords, mutations and pending or failed
+reads prevent reuse. Read-only POSTs permit it.
 
-When Back or Forward reopens an unchanged Agent draft, the **Configuration**
-tab, **Edit Configuration** button or **Configuration JSON** editor can regain
-focus unless the user moved it elsewhere. When the editor regains focus, it
-also restores its scroll position. The **Open Configuration draft** link still focuses the tab.
+In unchanged drafts, Back and Forward can refocus **Configuration**,
+**Edit Configuration** or **Configuration JSON** unless you moved focus.
+Refocusing the editor also restores its scroll position.
+**Open Configuration draft** focuses the tab.
 
 `console.mts:revalidateMountedAgent` checks session, Namespace, Agent, and detail
 reads. Focus and visibility share checks. Navigation cancels it. Detail errors
@@ -192,10 +193,12 @@ Changed users or session keys clear private state. Missing sessions
 Unreadable IDs stay unavailable. Unscoped Agent URLs require matching requested
 Agent and selected or probed Namespace IDs plus a nonempty Configuration ID.
 Malformed replies cannot establish absence. Back restarts interrupted lookups.
-`shell.mts:namespaceSelector` hides choices during admission. Widening past 760 px
-closes the drawer without focusing its toggle. An open drawer blocks scrolling.
-`createShell` preserves navigation presses across renders. Namespace switches
-return Agent detail and creation to Agents.
+`shell.mts:namespaceSelector` hides choices while `loadPage` checks access.
+Widening past 760 px closes the drawer without focusing its toggle. An open
+drawer blocks scrolling.
+`createShell` preserves navigation presses across renders. Switching Namespaces
+from Agent details or creation opens **Agents**. Agent details disappear
+immediately. Visible rows retain their Namespace label.
 
 ### 3. Authorize the selected page resource
 
@@ -259,32 +262,30 @@ channels and credentials; [workspace files](platform-console/agent-workspace-fil
 [stop and deletion](platform-console/agent-stop-and-deletion.md) trace those operations;
 [Agent sharing](platform-console/agent-sharing.md) traces policy writes.
 
-`channels/slack.mjs:supportSlack` rejects shapes the editor cannot preserve. The
-[editing flow](platform-console/agent-editing.md#4-render-draft-revision-or-channels)
-owns DM policies and channel-only reply defaults. Admission snapshots native values;
-Kubernetes `prepareRevision` carries them into `openclaw.json` without adding defaults.
+The [editing flow](platform-console/agent-editing.md#4-render-draft-revision-or-channels)
+covers Slack settings. `supportSlack` rejects shapes the editor cannot preserve.
+Admission saves native values, and Kubernetes `prepareRevision` carries them
+into `openclaw.json`.
 
-`apps/controller/src/console/agents/detail.mts:renderAgentDetail` registers tabs
-with `console.mjs:loadPage`. Within one Agent, Namespace and version, tabs replace
-content; shell, native-admin and version controls remain mounted. Configuration
-and revision reads are shared; direct Workspace URLs start neither. Refresh,
-version changes and successful channel/authentication edits reload fully.
-`console.mjs:deniedReadsFor` remembers audited Configuration/revision `403` paths
-in owner-scoped tab `sessionStorage`. Later views show **Configuration unavailable**
-without rereading; **Retry** forgets and rereads. Logout clears denials.
+`agents/detail.mts:renderAgentDetail` keeps the shell and version controls
+mounted between tab visits. Tabs share Configuration and revision reads.
+Workspace URLs skip those reads. `updateDetailAccess` uses confirmed Agent permissions
+and readable revision data to hide tabs and discard a panel that loses access.
+The first available tab takes its place. Callers who cannot edit or deploy the
+draft see an access badge. The native access check separately controls chat.
 
-`agents/detail.mts:renderTab` reveals clipped tabs horizontally without changing
-focus or vertical scroll. Its ResizeObserver repeats on resize, disconnects for
-inactive/detached views, and re-arms on resume.
-Tabs retain DOM/drafts except during pending/failed reads, passwords or mutations;
-unmounted responses are ignored.
+`console.mjs:deniedReadsFor` stores audited Configuration and revision denials in
+account-scoped tab storage. **Retry** clears the denial and repeats the read.
+Agent **Refresh** clears that Agent's draft Configuration denial. Logout clears all denials.
+
+`agents/detail.mts:renderTab` scrolls clipped tabs into view and keeps focus in
+place. Tabs retain drafts across visits except during pending or failed reads,
+password entry, or mutations. The Console ignores responses for unmounted tabs.
 [Draft captures](platform-console/agent-editing.md#4-render-draft-revision-or-channels)
-exclude passwords. Secret saves update the shared snapshot.
-`agents/detail.mts:boundSecretsDenied` reuses Deploy's authorized names.
-Configuration excludes Harness-only Secrets; Plugins/Credentials include them.
-Epochs fence publication; rechecks clear names and refresh authorized reads.
-Deploy keeps its last Secret operate answer until the refreshed one lands.
-Late names preserve state/focus; metadata failures keep IDs; unknown grants stay generic.
+exclude passwords. Secret saves update the shared snapshot. `boundSecretsDenied`
+reuses Deploy's authorized names. Configuration excludes Harness-only Secrets.
+Plugins and Credentials include them. Rechecks clear stale names. Deploy keeps
+its last Secret operate answer until it receives a fresh one.
 
 [Save handling](platform-console/agent-editing.md#5-save-authentication-and-deploy-the-first-version)
 owns receipts and draft retirement.
@@ -298,7 +299,8 @@ Recovery focuses and scrolls to Logs, smoothly unless rebuilding or motion is re
 Direct navigation focuses and scrolls to output. Tab selection preserves it. Stop and Delete stay put.
 
 [Runtime logs](agent-runtime-logs.md) explains access and row handling.
-`readLogs: false` skips the audited text read. Refresh and sign-out clear remembered denials.
+`readLogs: false` skips the audited text read. Switching to **Runtime** discards
+pending log downloads. Refresh and logout clear remembered denials.
 Status `403` hides Pods but preserves authorized logs. Newly granted `operate` permits one retry.
 Revoking readable text triggers a fresh status check. Back rebuilds refused
 views. Rate notices update without rereading.

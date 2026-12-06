@@ -57,9 +57,6 @@ export const COMPUTE_REPOSITORY_UNSUPPORTED =
 // approves: deploy, the approval scope read and the provisioning worker answer 409, not 400.
 export const SAVED_REPOSITORY_SELECTION_NOT_APPROVED =
   "The saved repository selections are no longer approved for this Namespace: repository policy changed after they were saved. Choose approved ones from the repository options, or ask an Installation administrator to approve them again.";
-// Protected deploy admission (packages/occ/src/errors.ts CredentialProxyAdmissionError).
-export const CREDENTIAL_PROXY_INSTALLATION_ACCESS =
-  "Installation-wide repository access (profile github-installation) needs a Credential Proxy, and this Installation selects none. Choose another repository profile, or ask an Installation administrator to select drivers.credential_proxy.";
 // Deploy of several protected sources on a Credential Proxy without policy reduction (409).
 export const CREDENTIAL_PROXY_ONE_SOURCE =
   "The selected Credential Proxy cannot verify a reduced policy, so a protected revision can use only one credential source. Remove the others, or ask an Installation administrator to select a Proxy release with policy reduction.";
@@ -150,7 +147,7 @@ export const deployAcceptedVersionUnreadable = (version) =>
 // The summary card for that version, after a first deployment or a redeploy alike (finding D755).
 export const DEPLOYED_VERSION_UNREADABLE = "You cannot read the version you deployed.";
 export const VERSION_READ_DENIED =
-  "Your access does not include this version, so its configuration and deployment outcome are hidden. Ask an Installation administrator for AgentRevision read on it.";
+  "Choose Refresh at the top of the page to try again. If access is still denied, ask an Installation administrator to check AgentRevision read on this version.";
 // The API reports the startup failure before the Console tailors recovery to the caller's grants.
 export const MODEL_CREDENTIAL_REJECTED_RECORDED =
   "Model authentication failed during startup. Check credential delivery and access to the selected model. If needed, update or replace the Agent's model credential. Then deploy a new version.";
@@ -188,10 +185,10 @@ export const CODEX_PLACEMENT_REFUSAL = `${DEDICATED_PLACEMENT_REQUIREMENT} Codex
 // worker records it as the permanent failure reason.
 export const DEDICATED_STORAGE_ROUTING_REQUIRED =
   "Dedicated Harness storage requires gateway routing and node enrollment.";
-// Kubernetes Compute's harness rules: embedded OpenClaw takes only API key authentication, and
+// Kubernetes Compute's harness rules: embedded OpenClaw takes a Secret or static Source, and
 // Dedicated Codex takes its model credential only from the Harness authentication binding.
 export const EMBEDDED_API_KEY_REQUIRED =
-  "Agent setting harnessAuth.method must be api_key for embedded OpenClaw on Kubernetes Compute: change harnessAuth or executionMode.";
+  "Agent setting harnessAuth.method must be api_key or credential_source for embedded OpenClaw on Kubernetes Compute: change harnessAuth or executionMode.";
 export const codexApiKeyRefusal = (setting) =>
   `Configuration setting ${setting} must be unset: Dedicated Codex receives model credentials from the Agent's Harness authentication binding.`;
 // Kubernetes Agent save and deploy admission refuse a plugin setting that turns off file-transfer
@@ -355,9 +352,8 @@ export const READ_OUTAGE_REASON =
   "The service did not answer. Try again; if it continues, ask an operator to check the API.";
 export const OVERVIEW_REFRESH_FAILED =
   "Current version and version history could not be refreshed.";
-// A workspace file read or write that the gateway did not answer.
-export const WORKSPACE_UNREACHABLE =
-  "Workspace files could not be reached: the Agent's gateway did not answer. Check that the Agent is running, then reload this file. If it continues, ask an operator to check the gateway.";
+// A Workspace file read that failed without a more specific explanation.
+export const WORKSPACE_READ_FAILED = "This file could not be read.";
 // A workspace file request that never reached the API (a fetch that failed in the browser).
 export const WORKSPACE_API_UNREACHABLE =
   "The request did not reach the API. Check your connection, then reload this file.";
@@ -460,7 +456,7 @@ export const unsupportedChannelRefusal = (setting) =>
 // The Slack card's setup step, shown until both token Sources are bound (finding 2438), and never
 // on an Embedded Agent, which cannot have channels (finding D708).
 export const SLACK_SETUP_HINT =
-  "Bind ready static Credential Sources to SLACK_APP_TOKEN and SLACK_BOT_TOKEN before deployment.";
+  "To deploy with Slack enabled, bind ready static Credential Sources to SLACK_APP_TOKEN and SLACK_BOT_TOKEN.";
 export const CHANNEL_BINDING_FORM_REMEDY =
   "Select a Credential Source for each referenced Slack credential in the Slack editor or Slack credential bindings before creating the Agent.";
 // A Codex network proxy setting that blocks the repository credential broker for an Agent with
@@ -528,9 +524,8 @@ export const PROXY_REGISTRATION_UNAVAILABLE =
   "The OpenShell gateway does not offer the protected egress middleware the Credential Proxy is configured to use. Ask an operator to check the gateway's middleware registration, protocol and capabilities, then retry.";
 export const storedCredentialSourceConfig = (field) =>
   `This credential source's saved ${field} no longer meets the OpenShell Credential Gateway's rules, so it cannot be used. Create a new source with a valid ${field}, bind it in place of this one, then delete this one.`;
-// The Agent page's heading for a version that exists but the reader's access does not include
-// (agents/detail.mts); VERSION_READ_DENIED is its reason.
-export const VERSION_READ_DENIED_HEADING = "You cannot read this version";
+// The version exists. Its last access check failed, and Refresh can check again.
+export const VERSION_READ_DENIED_HEADING = "Access to this version was denied";
 // The version draft a reader without Agent update views (finding 2421), and its plugin list.
 export const READ_ONLY_DRAFT_NOTICE =
   "Version draft · read-only with your access. The next deployment uses it as saved.";

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { createKubernetesClientConfiguration } from "../../apps/controller/src/drivers/kubernetes/client.ts";
-import type { OpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import type { OpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import type {
   OpenShellSandboxDriver,
   OpenShellSandboxDriverOptions,
-} from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+} from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import type { SandboxNamespaceContext } from "../../packages/contracts/src/index.ts";
 
 type KubernetesSdk = Awaited<ReturnType<typeof createKubernetesClientConfiguration>>["sdk"];
@@ -33,7 +33,7 @@ export function registerSandboxDriverNamespaceGatewayCleanupCases({
 }: Fixtures): void {
   test("managed Namespace cleanup removes unreachable owned gateways but preserves provider refusals", async () => {
     const { OpenShellGatewayUnavailableError } =
-      await import("../../apps/controller/src/drivers/sandbox/openshell-gateway-errors.ts");
+      await import("../../apps/controller/src/backends/openshell/gateway-errors.ts");
     for (const scenario of ["no-ready-pod", "transport-unavailable", "provider-denied"]) {
       const namespace: SandboxNamespaceContext["namespace"] = {
         id: "ns_cleanup",

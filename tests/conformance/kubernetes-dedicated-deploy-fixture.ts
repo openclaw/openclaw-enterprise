@@ -20,7 +20,7 @@ import type {
 } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { supervisorPeerLabels } from "../fixtures/kubernetes-provider-readiness.mjs";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 import { labelSelectorLabels, tenant } from "../helpers/kubernetes-routed-scenarios.mjs";
 import {
@@ -206,6 +206,7 @@ type FixtureClients = {
   networking: NamespacedClient<"NetworkPolicy">;
   objects: {
     read?: (object: FixtureObject) => Promise<FixtureObject>;
+    create?: (object: FixtureObject) => Promise<FixtureObject>;
     patch?: (object: FixtureObject) => Promise<FixtureObject>;
     delete?: (object: FixtureObject, ...args: unknown[]) => Promise<void>;
   };
@@ -657,6 +658,7 @@ export function createDedicatedDeployKubernetesFixture(
     save(value);
     return value;
   };
+  clients.objects.create = clients.objects.patch;
   clients.objects.delete = async (object, ...args) => {
     const options = asRecord(args.at(-1));
     remove(
