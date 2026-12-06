@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import test, { after, type TestContext } from "node:test";
+import test, { after } from "node:test";
 import pg from "pg";
 import type { ControllerWorkerOptions } from "../../apps/controller/src/worker.ts";
-import { OpenShellAdmissionLimitError } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { OpenShellAdmissionLimitError } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import type {
   Agent,
   ComputeDriver,
@@ -46,66 +46,14 @@ import {
 import { waitFor } from "../helpers/wait-for.ts";
 
 type AgentIdentity = Pick<Agent, "id">;
-type RevisionIdentity = Pick<WorkIdentity, "id">;
-type ConvergenceFixture = Pick<
-  RevisionFixture,
-  | "activePointer"
-  | "actor"
-  | "admitInitialRevision"
-  | "advanceMaintenance"
-  | "compute"
-  | "controller"
-  | "currentAgent"
-  | "installation"
-  | "namespace"
-  | "observerPool"
-  | "PostgresWorkQueue"
-  | "requestStop"
-  | "revision"
-  | "start"
-  | "state"
-  | "stop"
-  | "work"
-  | "workResult"
-> & {
-  deploymentStatus(
-    owner: AgentIdentity,
-    revision: RevisionIdentity,
-  ): Promise<DeploymentStatusResult>;
-  expireClaim(
-    work: Pick<WorkIdentity, "idempotencyKey">,
-    token: string,
-  ): Promise<{ rowCount: number | null }>;
-};
-type SetupOptions = NonNullable<
-  Parameters<ReturnType<typeof createWorkerRevisionFixtures>["setup"]>[1]
->;
 const makeController: (
-  fixture: Pick<ConvergenceFixture, "installation" | "state">,
+  fixture: Pick<RevisionFixture, "installation" | "state">,
   options: Pick<ControllerOptions, "backends" | "now">,
 ) => OpenClawController = createBackendController;
 
 // Each case clones this file's migrated template and owns its worker and connections.
-const {
-  setup,
-  cleanup,
-}: {
-  setup(
-    context: Pick<TestContext, "after">,
-    options?: Pick<SetupOptions, "maxAttempts" | "repoDriver">,
-  ): Promise<ConvergenceFixture>;
-  cleanup: ReturnType<typeof createWorkerRevisionFixtures>["cleanup"];
-} = createWorkerRevisionFixtures(import.meta.url);
+const { setup, cleanup, revisionTest } = createWorkerRevisionFixtures(import.meta.url);
 after(cleanup);
-
-function revisionTest(
-  name: string,
-  run: (fixture: ConvergenceFixture, context: TestContext) => Promise<void>,
-) {
-  test(name, requiresPostgres, async (context) => {
-    await run(await setup(context), context);
-  });
-}
 
 type WorkStateRow = { state: ControllerWorkState };
 type PendingAttempt = NonNullable<DeploymentStatusResult["progress"]>["lastAttempt"];
@@ -122,7 +70,7 @@ type DeadlineScenario = {
 };
 
 async function claimExpected(
-  queue: InstanceType<ConvergenceFixture["PostgresWorkQueue"]>,
+  queue: InstanceType<RevisionFixture["PostgresWorkQueue"]>,
   expectedKey: string,
 ) {
   const claim = await queue.claim();
@@ -132,7 +80,7 @@ async function claimExpected(
 }
 
 async function retirementStates(
-  fixture: Pick<ConvergenceFixture, "observerPool">,
+  fixture: Pick<RevisionFixture, "observerPool">,
   revisionId: string,
 ) {
   const { rows } = await fixture.observerPool.query<WorkStateRow, [string]>(
@@ -143,7 +91,7 @@ async function retirementStates(
 }
 
 async function activeRevisionId(
-  fixture: Pick<ConvergenceFixture, "activePointer">,
+  fixture: Pick<RevisionFixture, "activePointer">,
   owner: AgentIdentity,
 ) {
   const {

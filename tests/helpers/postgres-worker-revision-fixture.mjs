@@ -10,7 +10,7 @@ import {
 } from "./postgres-backend-runtime.mjs";
 import { ensureInstallation } from "./postgres-backend-state.ts";
 import { requiresPostgres } from "./postgres-database.mjs";
-import { expireWorkLease, readActiveRevisionPointer } from "./postgres-worker-revision-queue.ts";
+import { expireWorkLease } from "./postgres-worker-revision-queue.ts";
 import { waitFor } from "./wait-for.ts";
 import { installationDriverConfigurations } from "../../apps/controller/src/composition/installation-config.ts";
 import { freezeAgentRevision } from "../../packages/contracts/src/index.ts";
@@ -225,6 +225,7 @@ export async function disposeStep(step, limitMs, work) {
 export function createWorkerRevisionFixtures(
   testFile,
   {
+    lane = "postgres-application",
     exitGraceMs: graceMs = abandonedExitGraceMs,
     exitBackstopMs: backstopMs = abandonedExitBackstopMs,
   } = {},
@@ -261,7 +262,7 @@ export function createWorkerRevisionFixtures(
       "Worker tests copy the database prepared for their file; see docs/testing/postgresql.md.",
     );
     const prepared = await prepareFile({
-      lane: "postgres-application",
+      lane,
       file: fileURLToPath(testFile),
       statePath: process.env.OPENCLAW_ENTERPRISE_CI_STATE,
       template: process.env.OCC_TEST_DATABASE_URL,
@@ -420,6 +421,7 @@ export function createWorkerRevisionFixtures(
             },
           }),
     };
+    /** @type {ReturnType<typeof import("./secret-driver.ts").createTestSecretDriver>} */
     const secretDriver = createBackendWorkerDrivers(compute, []).secretDriver;
     const controller = createBackendController(
       { installation, state },
@@ -916,11 +918,21 @@ export function createWorkerRevisionFixtures(
       return state.read((view) => view.agents.findAgent(namespace.id, owner.id));
     }
 
-    /** @param {Pick<Agent, "id">} owner */
+    /**
+     * @param {Pick<Agent, "id">} owner
+     * @returns {Promise<import("pg").QueryResult<{ active_revision_id: string | null }>>}
+     */
     function activePointer(owner) {
-      return readActiveRevisionPointer(observerPool, namespace.id, owner.id);
+      return observerPool.query(
+        "SELECT active_revision_id FROM occ.agents WHERE namespace_id = $1 AND id = $2",
+        [namespace.id, owner.id],
+      );
     }
 
+    /**
+     * @param {Pick<Agent, "id">} owner
+     * @param {Pick<AgentRevision, "id">} candidate
+     */
     function deploymentStatus(owner, candidate) {
       return controller.getDeploymentStatus(actor.id, namespace.id, owner.id, candidate.id);
     }

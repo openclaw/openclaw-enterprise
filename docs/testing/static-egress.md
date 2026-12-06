@@ -6,6 +6,12 @@ last_verified: "2026-11-04"
 
 # Verify protected static inference
 
+The protected egress Driver is retired. Use the
+[earlier checkout](https://github.com/openclaw/openclaw-enterprise/tree/b206e5f876e875be91186b0f9afd6b0134dcb260)
+for the historical procedures on this page. The current checkout retains the
+[offline fixture checks](#check-connected-request-admission-without-a-runtime).
+For current deployment, see [Credential Proxy](../guides/credential-proxy.md).
+
 Local protected static-inference launches are retired. Before effects, the launcher rejects
 `OCC_DEVELOPMENT_PROTECTED_EGRESS=1` and any presence of
 `OCC_DEVELOPMENT_OPENSHELL_HOST_GATEWAY_IP`, including empty values.
@@ -14,51 +20,18 @@ no fallback. See the [retirement notice](../guides/deploy/local-openshell-images
 
 For existing installations, retain state and ownership evidence for withdrawal and cleanup.
 
-Bundled OpenShell cannot enforce this profile. Candidate Kubernetes Compute verifies
-the current installation before signing the workload release. Other Compute Drivers
-refuse protected admission. [Qualify the installed pair](#installed-runtime-and-provider-qualification)
-before relying on [this boundary](../reference/credential-sources/protected-inference.md#execution-admission-cutoff).
-
 ## Check a Credential Proxy change
 
-With installed workspace dependencies, run the focused source suites:
-
-```sh
-pnpm test:files -- tests/integration/static-egress.test.mjs \
-  tests/integration/egress-installation-exchange.test.ts
-```
-
-This selects literal files without provisioning dependencies or preventing skips.
-For strict PostgreSQL coverage, use `postgres-platform` with local Docker;
-provider and cluster credentials are unnecessary:
-
-```sh
-(
-  set -eu
-  umask 077
-  PG_PLATFORM_RUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/oce-postgres-platform.XXXXXX")"
-  printf 'PostgreSQL run directory: %s\n' "$PG_PLATFORM_RUN_DIR"
-  trap 'pg_run_status=$?; node scripts/ci/cleanup.ts --state "$PG_PLATFORM_RUN_DIR/state.json" || pg_run_status=1; exit "$pg_run_status"' EXIT
-
-  node scripts/ci/prepare.ts --lane postgres-platform \
-    --state "$PG_PLATFORM_RUN_DIR/state.json" \
-    --github-env "$PG_PLATFORM_RUN_DIR/owner.env"
-  node scripts/ci/run-tests.ts run postgres-platform \
-    --state "$PG_PLATFORM_RUN_DIR/state.json" \
-    --results "$PG_PLATFORM_RUN_DIR/results.json"
-)
-```
-
-Unexpected skips, missing cases and cleanup failures fail the recipe. Retain
-state/results for diagnosis and [cleanup recovery](postgresql.md).
-[Installed qualification](#installed-runtime-and-provider-qualification) remains required.
+The static inference and installation exchange suites ran against the retired
+Driver. See the [historical commands](https://github.com/openclaw/openclaw-enterprise/blob/b206e5f876e875be91186b0f9afd6b0134dcb260/docs/testing/static-egress.md#check-a-credential-proxy-change).
+For the current Driver, follow the [Credential Proxy guide](../guides/credential-proxy.md).
 
 ## Authority and provider fixtures
 
-Acceptance is synthetic. Qualify [installation-bound exchange and response custody](protected-repository-custody.md)
-on the installed pair separately.
+These synthetic checks covered one part of the old profile. The installed pair
+required separate [exchange and response custody checks](protected-repository-custody.md#qualify-installed-custody).
 
-`static-egress.test.mjs` exercises Fastify authentication, source and Agent admission,
+The retired `static-egress.test.mjs` suite exercised Fastify authentication, source and Agent admission,
 native IAM, controller transactions, OpenShell adapters, Ed25519 identity, TLS gRPC
 and an HTTPS provider fixture. The Kubernetes Secret Driver reads UID and resourceVersion
 over TLS; one case deliberately gives logical and runtime Namespaces different names.
@@ -211,99 +184,19 @@ supervisor enforcement or bypass prevention.
 ## Check connected request admission without a runtime
 
 ```sh
-node --test tests/integration/egress-connected-preflight.test.ts \
-  tests/integration/egress-connected-lifecycle-preflight.test.ts
+node --test tests/integration/egress-connected-preflight.test.ts
 ```
 
-`checks-baseline-2` checks serialized bytes through Fastify parsing, authentication
-and native IAM with in-memory storage and fixture Compute. Valid protected requests
-must reach missing-counterpart refusal; unrelated `400`s cannot qualify them.
-It covers observer database guards, proto3 uint64 handling, partial-output rejection,
-exact bearer/mTLS shapes, fixture hostname restrictions and obfuscated provider vectors.
-No provider, cluster or model runs; no installation receipt is supplied.
+`checks-baseline-2` checks the fixture inputs, loopback controller requests,
+Gateway observations and failure reports. These checks run without a live
+provider, cluster or model. They cannot establish installed enforcement.
 
 ## Select the prepared connected lane
 
-Run [the installed test](../../tests/integration/agent-openshell-static-egress-k3d-real.test.mjs)
-with manual `egress-connected`, outside CI/GitHub dispatch and generic `openshell`
-fixtures. Existing qualified installations require authenticated controllers and
-a supplier gateway. Missing inputs fail; discovery skips prove nothing.
-Authenticated controllers must accept fresh sources, or use
-[A-to-B](static-egress-upgrade.md) for bundled retirement.
-
-Use a ready Namespace with one placement in disposable loopback k3d, enforcing
-NetworkPolicies and the [OpenShell prerequisites](openshell.md).
-[Migrate](postgresql.md) a dedicated `openclaw_k8s_*` database; run controller and observer as
-`occ_app` with matching Installations.
-
-Select immutable product and supplier images agreeing on physical namespace
-mapping, loaded-enforcement readiness, finite Responses protection and zero
-automatic retries, including the startup probe. Missing contracts and legacy
-gateway-copy setups cannot qualify.
-
-Bind supplier source implementing [custody events](../../tests/helpers/egress-supplier-custody-transitions.ts)
-to its image receipt. Reject missing producer code; source presence,
-enforcement capabilities and native replies cannot prove installed delivery.
-
-Set `OCC_TEST_EGRESS_CONNECTED_INPUTS` to an absolute private JSON path.
-The [validator](../../tests/helpers/egress-connected-inputs.mjs) rejects missing inputs:
-
-| Input                                                                                                | Required preparation                                                                                                                                                                                                                         |
-| ---------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `version`, `namespaceId`, `model`                                                                    | Version `2`, the existing `ns_*` tenant ID and explicit Codex model name.                                                                                                                                                                    |
-| `apiOrigin`                                                                                          | The controller's literal `127.0.0.1` origin with an explicit port above 1024.                                                                                                                                                                |
-| `kubeconfigPath`, `kubernetesContext`                                                                | Explicit kubeconfig and disposable `k3d-*` context.                                                                                                                                                                                          |
-| `controllerNamespace`, `controllerSelector`, `openShellGatewayNamespace`, `openShellGatewaySelector` | Exact namespaces and selectors for the prepared controller (both API and worker) and supplier gateway Pods.                                                                                                                                  |
-| `oceCommit`, `harnessCommit`, `supplierCommit`                                                       | Full product, test-checkout and supplier commits. Retain independent image build receipts.                                                                                                                                                   |
-| `images`                                                                                             | Digest-pinned references under `agent`, `controller`, `gateway`, `openShellGateway`, `sandbox`, and `supervisor`, imported and registered in k3s. Use the exact references rendered in Pod specs.                                            |
-| `openShellBackend`                                                                                   | HTTPS `endpoint`, absolute `rootCertificatePath`, and exactly `auth: { mode: "bearerTokenFile", path: "…" }` or `auth: { mode: "mtls", certificatePath: "…", privateKeyPath: "…" }`. All auth paths must be absolute; no insecure transport. |
-| `provider`                                                                                           | Fixture-only HTTPS `.test` or exact `host.openshell.internal` `origin` ending `/v1`, explicit reachable IP `bindHost`, matching `bindPort: 443`, and absolute `certificatePath`/`privateKeyPath`.                                            |
-
-Prepare provider TLS, supervisor DNS, routing and scoped egress before listening.
-`host.openshell.internal` must resolve and match the certificate SAN. Authorize
-only the owned listener's port-443 bind; keep host-wide privilege settings unchanged.
-mTLS requires Backend support.
-
-Before admission, configure the Installation
-[model provider](../reference/drivers/kubernetes-compute/model-provider.md) with
-`protocol: openai-responses` and `baseUrl` equal to `provider.origin`; retain both
-across A-to-B. Source authorization cannot select routing.
-
-In the runner's private environment file, set `OCC_TEST_EGRESS_CONNECTED_CONTROLLER`
-to JSON containing the prepared `apiOrigin`, `namespaceId`, `model` and `providerOrigin`.
-They must match the stack manifest. Supply the provisioned non-Agent controller key
-in `OCC_TEST_EGRESS_CONNECTED_SERVICE_KEY`, never via a manifest-selected file.
-The test confines that key to the selected origin, refuses redirects and removes it from child environments.
-
-Set `OCC_TEST_DATABASE_URL` to the controller's loopback PostgreSQL URL without query
-parameters, which can override host or database. Keep both files and credentials out of logs and Git.
-
-Set `authorityProfile: "fresh-whole-execution"` and omit `credentialConnector`.
-This lane requires execution authority, all five supplier capabilities, and a
-loaded managed policy with the `/**` binary matcher on each model route. Run from
-clean `harnessCommit`; `oceCommit` must be its ancestor (or equal). Both installed
-callers verify this before cluster checks. Image build receipts remain separate proof.
-
-The qualified supplier requires Helm value
-`gatewayConfig["openshell.gateway"].config_delivery_mode: push` (default: `poll`)
-for execution enrollment. Complete Gateway rollout before admission.
-This does not qualify stock images.
-
-With those prerequisites ready, select a fresh result directory:
-
-```sh
-run_dir="$PWD/.build/egress-connected/run-$(date -u +%Y%m%dT%H%M%SZ)"
-mkdir -p "$run_dir"
-node --env-file=/absolute/path/to/private/connected.env \
-  scripts/ci/run-tests.ts run egress-connected \
-  --state "$run_dir/state.json" --results "$run_dir/results.json"
-```
-
-The lane sets `OCC_TEST_EGRESS_CONNECTED=1`. Its 45-minute deadline includes an
-optional controller replacement of at most 15 minutes. Activation has 12 minutes,
-Codex turns 90 seconds, API requests 20 seconds and local cluster commands 120 seconds.
-Allow 55 minutes for test and cleanup, plus stack teardown.
-Killing a local client does not establish remote termination. Never replay an uncertain operation.
+The [connected-lane procedure](https://github.com/openclaw/openclaw-enterprise/blob/b206e5f876e875be91186b0f9afd6b0134dcb260/docs/testing/static-egress.md#select-the-prepared-connected-lane)
+and its [lane manifest](https://github.com/openclaw/openclaw-enterprise/blob/b206e5f876e875be91186b0f9afd6b0134dcb260/scripts/ci/test-suites/egress-connected.json)
+belong to the previous release. Use that checkout to reproduce the historical
+qualification. The current checkout still provides the offline checks above.
 
 ### Read evidence and retain cleanup custody
 
@@ -377,6 +270,5 @@ streaming and full Egress MVP delivery need separate proof.
 
 ## Installed repository response and dispatch custody
 
-Use the [dedicated qualification](protected-repository-custody.md) to prepare the
-synthetic issuer, observe the exact authorization commit, exercise two clients and
-a replacement, and check the response boundary on the installed pair.
+The [historical custody checks](protected-repository-custody.md#qualify-installed-custody)
+record how the installed pair handled authorization, dispatch and responses.

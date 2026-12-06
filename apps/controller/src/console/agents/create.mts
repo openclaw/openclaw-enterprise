@@ -24,6 +24,7 @@ import {
 } from "../api-client.mjs";
 import { sameValue } from "../carry.mjs";
 import defaultCodexPreset from "../default-codex-preset.mjs";
+import type { createDraftStore } from "../drafts.mjs";
 import {
   button,
   element,
@@ -33,6 +34,8 @@ import {
   followEditorError,
   jsonObjectDiagnostic,
   mayReturnFocus,
+  REVEAL_FIELD,
+  revealField,
   setFieldError,
   setHidden,
   setStatusTone,
@@ -46,11 +49,13 @@ import {
 import { WORKSPACE_DEFAULTS, WORKSPACE_DEFAULTS_ID } from "../workspace-defaults.mjs";
 import {
   CODEX_SOURCE_DESTINATION_HINT,
+  EMBEDDED_SOURCE_HINT,
   configuredHarnessId,
   credentialSourceOperateDenial,
   modelCredentialSourceSelection,
   harnessAuthDescription,
   modelSourceProvider,
+  type ModelSourcePurpose,
 } from "./harness-auth.mjs";
 import {
   createCredentialSourcePicker,
@@ -72,10 +77,15 @@ import {
   secretMetadata,
 } from "./secret-picker.mjs";
 import { createNetworkProxyFields, type NetworkProxyDraft } from "./network-proxy.mjs";
+import {
+  changeConfigurationBinding,
+  createConfigurationCredentialBindings,
+} from "./configuration-credentials.mjs";
 import { workspaceFileProblem } from "./workspace.mjs";
 import { namespaceNameProblem } from "../namespaces.mjs";
 import {
   createPresetFields,
+  type PresetDraft,
   presetVariableLabels,
   type PresetReturn,
   refusedPresetVariables,
@@ -84,7 +94,7 @@ import { provisioningJob } from "./provisioning-job.mjs";
 import { createPluginDiscovery } from "./plugin-discovery.mjs";
 import {
   pluginConnectionControl,
-  type PluginAccountSlot,
+  retirePluginConsent,
   type SlotConnection,
 } from "./plugin-connection.mjs";
 import { createSlackApproverField } from "./slack-approvers.mjs";
@@ -95,6 +105,12 @@ import {
   slackCredentialBindingKeys,
   SLACK_SECRET_BINDINGS,
 } from "./credentials.mjs";
+import {
+  createDirectCredentialSourcesEditor,
+  directCredentialSourceBindings,
+  nonDirectCredentialSourceBindings,
+  type DirectCredentialSourceRowDraft,
+} from "./direct-credential-sources.mjs";
 import {
   administratorMessage,
   type AgentNavigation,
@@ -136,7 +152,7 @@ export interface CreateAgentContext extends AgentNavigation {
   permissions: Permissions | null | undefined;
   // The Namespace permission answer's secrets.create, for inline Create Secret.
   secretsCreateAllowed?: (() => Promise<boolean | undefined>) | undefined;
-  drafts: Parameters<typeof createPresetFields>[0]["drafts"];
+  drafts: ReturnType<ReturnType<typeof createDraftStore>["scope"]>;
   request: CreateRequest;
   isCurrent(): boolean;
   onExpired(): void;
@@ -215,10 +231,12 @@ export interface CreateAgentDraft {
   modelCredentialSecret: SecretMetadata | CredentialSourceReference | null | undefined;
   repositoryAccess: ReturnType<Repositories["access"]>;
   scopedGrants?: ReturnType<Repositories["scopedGrants"]>;
-  stagedChannelSecrets: SecretMetadata[];
+  directCredentialSources?: DirectCredentialSourceRowDraft[];
   savedSecret: SecretMetadata | undefined;
   savedCredentialSource: RegisteredCredential | undefined;
   savedConfiguration: SavedConfiguration | undefined;
+  // The Preset chooser's selection and variables, applied or not.
+  presetChoice?: PresetDraft | undefined;
 }
 
 interface ProvisioningAttempt {
@@ -278,7 +296,7 @@ function agentSaveAccessReason(
     return "You need Secret operate on the selected model Secret.";
   }
   if (matches("Secret", "operate")) {
-    // Stored Configuration bindings can require Secret operate without naming a Secret.
+    // A direct Harness Secret denial can omit its identifier.
     return "You need Secret operate on a Secret this request uses.";
   }
   if (source?.kind === "service_account" && matches("ServiceAccount", "read", source.id)) {
@@ -445,7 +463,7 @@ function createdStaticSource(
   value: unknown,
   namespaceId: string,
   name: string,
-  preset: "openai" | "codex-pat",
+  preset: "openai" | "codex-pat" | undefined,
 ): RegisteredCredential {
   const source = responseFields(value);
   const config = responseFields(source.config);
@@ -817,60 +835,80 @@ export function renderCreateAgent(
     }
     return;
   }
-  // Starting the form replaces the launch view, and with it the control that started it. Give
-  // focus to the page heading instead of dropping it to the document (finding 1446).
-  const operateAnswer = namespaceSecretOperateAnswer(context);
-  const startForm = (
-    rendered: PresetLaunchSettings,
-    options: PresetOptions,
-    draft?: Partial<CreateAgentDraft>,
-  ) => {
-    renderAgentForm(context, rendered, options, draft, operateAnswer);
-    // The chooser could be scrolled; the form starts at its heading (finding 2098).
-    if (document.activeElement === document.body && context.isCurrent()) {
-      context.view.closest(".content")?.querySelector("h1")?.focus();
+  // A new form opens without a Preset: the reader applies one from Basics. A Preset the reader is
+  // sent back to shows its variables there (finding 3122).
+  renderAgentForm(context, {}, {}, {}, namespaceSecretOperateAnswer(context), returning);
+}
+
+// Moves focus to the page heading when the control that had it left with a replaced form
+// (findings 1446, 2098).
+function focusHeading(context: CreateAgentContext) {
+  if (document.activeElement === document.body && context.isCurrent()) {
+    context.view.closest(".content")?.querySelector("h1")?.focus();
+  }
+}
+
+// The Create Agent sections as tabs, with the Agent page's tab list markup and style (detail.mts).
+// Every panel is already built, so Left/Right and Home/End select as they move focus, as the
+// Workspace file tabs do. Hidden panels keep their fields: the form's state and validation span
+// every tab, and a field the form reveals selects its tab.
+function createAgentTabs(entries: readonly (readonly [string, string, HTMLElement])[]) {
+  const tabs = entries.map(([id, label, panel]) => {
+    const tab = button(label, () => select(panel), {
+      id: `create-tab-${id}`,
+      role: "tab",
+      "aria-controls": `create-panel-${id}`,
+    });
+    panel.id = `create-panel-${id}`;
+    panel.setAttribute("role", "tabpanel");
+    panel.setAttribute("aria-labelledby", tab.id);
+    panel.addEventListener(REVEAL_FIELD, () => select(panel));
+    return tab;
+  });
+  function select(shown: HTMLElement) {
+    for (const [index, [, , panel]] of entries.entries()) {
+      const tab = tabs[index];
+      panel.hidden = panel !== shown;
+      tab?.setAttribute("aria-selected", String(panel === shown));
+      tab?.setAttribute("tabindex", panel === shown ? "0" : "-1");
+      if (tab && panel === shown) {
+        // At a phone width the strip scrolls sideways. The selected tab comes fully inside it,
+        // so the strip's edge does not cut the tab's focus ring. Only the strip scrolls.
+        const strip = tablist.getBoundingClientRect();
+        const { left, right } = tab.getBoundingClientRect();
+        tablist.scrollLeft +=
+          Math.floor(Math.min(0, left - strip.left)) + Math.ceil(Math.max(0, right - strip.right));
+      }
     }
-  };
-  const presets = createPresetFields(
-    { ...context, secretsOperateDenied: operateAnswer.read },
-    startForm,
-    returning,
+  }
+  const tablist = element(
+    "div",
+    {
+      id: "create-agent-tabs",
+      className: "agent-tabs",
+      role: "tablist",
+      "aria-label": "Create Agent sections",
+    },
+    ...tabs,
   );
-  context.view.replaceChildren(
-    // A provisioning Namespace accepts drafts; its status shows before any start (finding 1895).
-    // replaceChildren would print a null child as the text "null".
-    ...(notReady ? [namespaceNote(notReady)] : []),
-    element(
-      "section",
-      { className: "launch-intro agent-card" },
-      element("h2", {}, "Your next teammate"),
-      element(
-        "p",
-        { className: "muted" },
-        // Repository access depends on the Installation; the form offers it where set up
-        // (finding 2404).
-        "Choose a model and give your Agent a place to work.",
-      ),
-      element(
-        "div",
-        { className: "launch-actions" },
-        presets.startDefault,
-        button("Start without Preset", () => startForm({}, {})),
-      ),
-      presets.defaultHint,
-    ),
-    element(
-      "section",
-      { className: "agent-card launch-preset" },
-      element("h2", {}, "Use a saved setup"),
-      element(
-        "p",
-        { className: "muted" },
-        "Start from a Preset to reuse your team's configuration.",
-      ),
-      presets.section,
-    ),
-  );
+  tablist.addEventListener("keydown", (event) => {
+    const at = tabs.findIndex((tab) => tab === document.activeElement);
+    const next = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: tabs.length - 1 }[
+      event.key
+    ];
+    if (at < 0 || next === undefined || event.altKey || event.ctrlKey || event.metaKey) {
+      return;
+    }
+    event.preventDefault();
+    const tab = tabs[(next + tabs.length) % tabs.length];
+    tab?.click();
+    tab?.focus();
+  });
+  const first = entries[0]?.[2];
+  if (first) {
+    select(first);
+  }
+  return tablist;
 }
 
 // A member's deploy gives the Agent access to each Secret and credential source it uses that the
@@ -930,6 +968,7 @@ function renderAgentForm(
   presetOptions: PresetOptions = {},
   draft: Partial<CreateAgentDraft> = {},
   operateAnswer = namespaceSecretOperateAnswer(context),
+  returning?: PresetReturn,
 ) {
   const { view, request, namespaceId } = context;
   let proxyFieldsForControls: ReturnType<typeof createNetworkProxyFields> | null = null;
@@ -951,6 +990,7 @@ function renderAgentForm(
         workspaceFileNames.includes(filename),
       ));
   let presetPluginApprovers: PluginApprovers | undefined;
+  let presetCredentialSources: AgentCredentialSourceBinding[] | undefined;
   // Name the first field the form cannot use, so a Preset editor knows what to fix.
   const invalidField = (() => {
     if (agent.name !== undefined && typeof agent.name !== "string") {
@@ -982,6 +1022,25 @@ function renderAgentForm(
       }
       presetPluginApprovers = approvers;
     }
+    if (agent.credentialSources !== undefined) {
+      const sources = agent.credentialSources;
+      if (
+        !Array.isArray(sources) ||
+        !sources.every(
+          (entry: unknown): entry is AgentCredentialSourceBinding =>
+            isObject(entry) &&
+            typeof entry.sourceId === "string" &&
+            entry.sourceId.trim().length > 0 &&
+            (entry.environment === undefined || typeof entry.environment === "string"),
+        )
+      ) {
+        return "agent.credentialSources must list objects with text sourceId and optional text environment";
+      }
+      presetCredentialSources = sources.map(({ sourceId, environment }) => ({
+        sourceId: sourceId.trim(),
+        ...(environment !== undefined ? { environment } : {}),
+      }));
+    }
     if (!hasRenderableWorkspaceFiles) {
       return `agent.initialWorkspaceFiles must be an object with only ${workspaceFileNames.join(", ")}`;
     }
@@ -995,7 +1054,7 @@ function renderAgentForm(
   })();
   if (invalidField) {
     throw new Error(
-      `Rendered Preset contains invalid Agent fields or Secret bindings: ${invalidField}. Check the variables you entered, or ask a Preset editor to fix the template.`,
+      `Rendered Preset contains invalid Agent fields or credential bindings: ${invalidField}. Check the variables you entered, or ask a Preset editor to fix the template.`,
     );
   }
   const auth = responseFields(agent.harnessAuth);
@@ -1014,6 +1073,15 @@ function renderAgentForm(
     }
   } else if (method === "runtime") {
     binding = { method };
+  } else if (method === "credential_source") {
+    if (
+      typeof auth.sourceId !== "string" ||
+      !auth.sourceId ||
+      Object.keys(auth).some((key) => key !== "method" && key !== "sourceId")
+    ) {
+      throw new Error("Rendered Preset contains an invalid model Credential Source.");
+    }
+    binding = { method, sourceId: auth.sourceId };
   } else if (!authDefault && agent.harnessAuth != null) {
     const { kind, id, namespaceId: sourceNamespace } = responseFields(auth.source);
     if (sourceNamespace === namespaceId && typeof id === "string" && id && keyMethod) {
@@ -1029,7 +1097,12 @@ function renderAgentForm(
       );
     }
   }
-  const boundSource = binding && "source" in binding ? binding.source : undefined;
+  const presetModelSource =
+    binding?.method === "credential_source"
+      ? { kind: "credential_source" as const, namespaceId, id: binding.sourceId }
+      : undefined;
+  const boundSource =
+    presetModelSource ?? (binding && "source" in binding ? binding.source : undefined);
   const hasBoundModelCredential = boundSource !== undefined;
   const presetModelSecret = presetOptions.modelSecret;
   const presetExistingSecret =
@@ -1159,6 +1232,9 @@ function renderAgentForm(
     oauthOption,
   );
   authMethod.value = keyMethod ?? binding?.method ?? "api_key";
+  const usesCodexLogin = () =>
+    (binding?.method ?? authMethod.value) === "codex_pat" ||
+    (!binding && authMethod.value === "credential_source");
   if (passwordAuth && typeof auth.secret === "string") {
     apiKey.value = auth.secret;
     delete auth.secret;
@@ -1326,11 +1402,6 @@ function renderAgentForm(
     disabled: Boolean(binding || passwordAuth),
   });
   const modelCredentialField = modelCredentialPicker.field;
-  const embeddedSourceHint = element(
-    "p",
-    { className: "hint", hidden: true },
-    "Credential Sources require Dedicated execution. If this Installation supports it, choose Codex or select Dedicated under Runtime details.",
-  );
   const modelSourcePicker = createCredentialSourcePicker(context, {
     ...modelCredentialSourceSelection,
     id: "agent-model-credential",
@@ -1354,11 +1425,7 @@ function renderAgentForm(
       updateControls();
     },
   });
-  const existingSourceDestinationHint = element(
-    "p",
-    { className: "hint", hidden: true },
-    CODEX_SOURCE_DESTINATION_HINT,
-  );
+  const modelSourceHint = element("p", { className: "hint", hidden: true });
   // The picker owns validation and reports an accepted choice above. Searching its list
   // must not clear the field's validity or mark the draft as edited.
   for (const event of ["input", "change"]) {
@@ -1367,7 +1434,11 @@ function renderAgentForm(
   let secretNameConflict: string | null = null;
   const secretConflictMessage = element("p", { className: "status-body" });
   const ownsSecretRecovery = () =>
-    passwordAuth && !binding && ["api_key", "codex_pat"].includes(authMethod.value) && !savedSecret;
+    passwordAuth &&
+    !binding &&
+    ["api_key", "codex_pat"].includes(authMethod.value) &&
+    !savedSecret &&
+    !usesManagedStatic();
   function clearSecretConflictFeedback() {
     secretNameConflict = null;
     secretConflictMessage.textContent = "";
@@ -1407,6 +1478,7 @@ function renderAgentForm(
     feedback.textContent =
       "Choose an existing model credential Secret, then select Create Agent. Your other draft fields are unchanged.";
     updateControls();
+    revealField(modelCredentialField);
     modelCredentialField.querySelector("input")?.focus();
   });
   const chooseAlternateName = button("Use another Secret name", () => {
@@ -1415,6 +1487,7 @@ function renderAgentForm(
     }
     alternateSecretField.hidden = false;
     alternateSecretName.required = true;
+    revealField(alternateSecretName);
     alternateSecretName.focus();
   });
   const secretConflictRecovery = statusBlock(
@@ -1478,13 +1551,11 @@ function renderAgentForm(
             ? "This Preset's saved credential and provider are fixed. Start without a Preset to use a different provider."
             : "This Preset's saved authentication source is preserved.",
         )
-      : null,
+      : modelSourcePicker.field,
+    modelSourceHint,
     ...(!binding
       ? [
-          modelSourcePicker.field,
-          existingSourceDestinationHint,
           modelCredentialField,
-          embeddedSourceHint,
           oauthLogin.section,
           transientCredentialField,
           secretConflictRecovery,
@@ -1499,7 +1570,7 @@ function renderAgentForm(
   harness.value =
     configuredHarnessId(rendered.configuration?.values) ??
     (mode.value === "dedicated" ? "codex" : "openclaw");
-  if (["codex_pat", "credential_source"].includes(authMethod.value)) {
+  if (usesCodexLogin()) {
     nativeProvider.value = "openai";
     harness.value = "codex";
     mode.value = "dedicated";
@@ -2061,13 +2132,13 @@ function renderAgentForm(
       pluginDiscovery.fields.refresh();
     },
     async refreshSlot(slot) {
-      await pluginDiscovery.refreshCatalog();
-      return pluginSlots.find(
+      const page = await pluginDiscovery.refreshCatalog();
+      return page?.credentialSlots?.find(
         (candidate) =>
           candidate.pluginId === slot.pluginId &&
           candidate.id === slot.id &&
           candidate.releaseSha256 === slot.releaseSha256,
-      ) as PluginAccountSlot | undefined;
+      );
     },
     async attach(slot, sourceId, stage) {
       pluginConnectionNotice = {
@@ -2093,6 +2164,15 @@ function renderAgentForm(
       harnessId: harness.value,
       ...body,
     }),
+    onCatalogRetired() {
+      retirePluginConsent(draftConnection);
+      pluginConnectionNotice = undefined;
+    },
+    deniedMessage: () =>
+      "Plugins could not be refreshed. Your draft is unchanged. Check permission to create Agents in this Namespace" +
+      (discoveryCredential()?.credentialSource
+        ? " and to use the selected Credential Source."
+        : "."),
     onCatalogPage(page) {
       pluginSlots = page.credentialSlots ?? [];
       const policies = installationCapabilities?.pluginCatalogs?.find(
@@ -2151,7 +2231,6 @@ function renderAgentForm(
       plugins.value = "{}";
       pluginsError.clear();
       pluginSlots = [];
-      pluginConnectionNotice = undefined;
       applyPluginCapabilities();
     }
     pluginDiscovery.reset();
@@ -2333,13 +2412,6 @@ function renderAgentForm(
       : null;
   let pending = false;
   let channelEnrollmentPending = false;
-  context.holdWhileWriting({
-    writing: () => channelEnrollmentPending,
-    // The open Channel editor already reports that credential creation is in progress.
-    held: () => undefined,
-  });
-  // Create's own request. `pending` also covers the recovery controls' requests, which must not
-  // mark Create busy (finding 1961).
   let createPending = false;
   let outcomeUnknown = false;
   let rejectedAgentAttempt:
@@ -2349,7 +2421,6 @@ function renderAgentForm(
   let savedSecret = draft.savedSecret;
   let savedConfiguration = draft.savedConfiguration;
   let savedAgent: SavedAgent | undefined;
-  let stagedChannelSecrets = draft.stagedChannelSecrets ?? [];
   const feedback = element("p", { className: "error", role: "alert" });
   const savedStatus = element("p", { className: "hint", role: "status" });
   // Create's refusals show in the danger status block (UX plan C1). The line above keeps its
@@ -2361,9 +2432,10 @@ function renderAgentForm(
     "Create Agent",
   );
   const startOver = button("Start over", () => {
-    if (!isTouched() || window.confirm("Discard this draft and start again?")) {
+    if (!discardsWork() || window.confirm("Discard this draft and start again?")) {
       context.drafts.forget("channels");
       renderCreateAgent(context);
+      focusHeading(context);
     }
   });
   // A refusal of a Configuration setting the Preset's variables filled names those variables, and
@@ -2495,9 +2567,21 @@ function renderAgentForm(
     { id: "create-agent-repository-warning", className: "hint", hidden: true },
     `Create Agent requests deployment. ${FIRST_REPOSITORY_DEPLOYMENT_WARNING} Select a repository to save a draft.`,
   );
+  // Repository choices that keep Create waiting say why, and offer their retry, on the
+  // Repositories tab. The action row names them as the cause and opens that tab from any tab.
+  const repositoryBlock = element(
+    "p",
+    { id: "create-agent-repository-block", className: "hint", hidden: true },
+    "Repository choices prevent Create Agent. ",
+    button("Open Repositories", () => {
+      revealField(repositories.section);
+      repositories.section.focus();
+    }),
+  );
   const actions = element(
     "div",
     { className: "form-actions" },
+    repositoryBlock,
     repositoryDeploymentWarning,
     // Cancel is the explicit discard; other exits keep the draft (finding 1902).
     button("Cancel", () => {
@@ -2505,7 +2589,7 @@ function renderAgentForm(
       const confirmation = configurationToKeep
         ? `Discard this draft? Configuration ${configurationToKeep.id} will remain saved. A new draft can save another Configuration.`
         : "Discard this draft?";
-      if ((!configurationToKeep && !isTouched()) || window.confirm(confirmation)) {
+      if ((!configurationToKeep && !discardsWork()) || window.confirm(confirmation)) {
         context.setDiscardOnExit(true);
         context.navigate("agents");
       }
@@ -2533,10 +2617,8 @@ function renderAgentForm(
   let credentialBindingFieldsGeneration = 0;
   const networkProxyFields = createNetworkProxyFields({
     context,
-    namespaceId,
     id: "create-network-proxy",
     ...(draft.networkProxy === undefined ? {} : { initial: draft.networkProxy }),
-    agentName: () => name.value.trim(),
     onChange() {
       edited = true;
       updateControls();
@@ -2555,16 +2637,64 @@ function renderAgentForm(
   const intro = element("p", { className: "muted" }, introText(true));
   // The collapsed Runtime details still name the selected execution mode.
   const runtimeModeSummary = element("span", { className: "muted" });
+  // Basics starts with the Preset this form was filled from. Another Preset, or No Preset, fills
+  // the form again as Start over does, so it asks first when the form has changes (finding 1902).
+  const replaceForm = (
+    settings: PresetLaunchSettings,
+    options: PresetOptions,
+    replacement: Partial<CreateAgentDraft>,
+  ) => {
+    if (
+      startOver.disabled ||
+      (isTouched() && !window.confirm("Discard this draft and fill the form again?"))
+    ) {
+      return false;
+    }
+    context.drafts.forget("channels");
+    renderAgentForm(context, settings, options, replacement, operateAnswer);
+    focusHeading(context);
+    return true;
+  };
+  const presets = createPresetFields(secretContext, replaceForm, returning, {
+    applied: presetOptions.presetDraft,
+    appliedName: presetOptions.presetName,
+    pending: draft.presetChoice,
+    clear: () => replaceForm({}, {}, {}),
+  });
+  const presetSection = presets.section;
+  const presetNonDirectSources = nonDirectCredentialSourceBindings(presetCredentialSources);
+  const directCredentialSources = createDirectCredentialSourcesEditor(context, {
+    initial:
+      draft.directCredentialSources ?? directCredentialSourceBindings(presetCredentialSources),
+    reservedSourceIds: () => {
+      const ids = new Set(presetNonDirectSources.map((entry) => entry.sourceId));
+      if (savedCredentialSource?.id) {
+        ids.add(savedCredentialSource.id);
+      }
+      if (modelCredentialSource?.kind === "credential_source") {
+        ids.add(modelCredentialSource.id);
+      }
+      if (binding?.method === "credential_source") {
+        ids.add(binding.sourceId);
+      }
+      return ids;
+    },
+    cardClass: "direct-credentials-section",
+    onChange() {
+      edited = true;
+      feedback.textContent = "";
+      updateControls();
+    },
+  });
   let repositories: Repositories;
-  const form = element(
-    "form",
-    { id: formId, className: "agent-form agent-card", novalidate: "" },
+  const basicsPanel = element(
+    "div",
+    {},
+    presetSection,
     ...(presetBadge ? [presetBadge] : []),
     field("Agent name", name, "Unique within this Namespace."),
     authSection,
     nativeAdminField,
-    capabilityStatus,
-    retryCapabilityDiscovery,
     element(
       "details",
       { className: "launch-runtime" },
@@ -2575,6 +2705,11 @@ function renderAgentForm(
         "Codex uses Dedicated execution. OpenClaw uses Dedicated execution with a Sandbox Driver that provisions it, and Embedded execution without a Sandbox Driver. Slack requires Dedicated execution.",
       ),
     ),
+    directCredentialSources.section,
+  );
+  const repositoriesPanel = element(
+    "div",
+    {},
     (repositories = createRepositoryFields(
       context,
       (changed) => {
@@ -2593,26 +2728,61 @@ function renderAgentForm(
       // never to learn the answer (finding 2909).
       { held: namespacePermissions?.agents?.create !== true },
     )).section,
-    pluginFields.section,
-    element(
-      "details",
-      { className: "launch-advanced" },
-      element("summary", {}, "Advanced settings"),
-      element(
-        "p",
-        { className: "hint" },
-        "Defaults are ready to use. Customize configuration or initial workspace files when needed.",
-      ),
-      field(
-        "Configuration JSON",
-        configuration,
-        "Provider and model selections update this JSON. Supported Dedicated runtimes provision and deploy from this form unless you set GitHub access per repository. Embedded and unsupported runtimes save a draft for later deployment. Slack token Credential Sources can be selected in the channel editor.",
-        configurationError.node,
-      ),
-      reset,
-      workspaceSection,
-    ),
   );
+  const pluginsPanel = element("div", {}, pluginFields.section);
+  const gatewayCredentialBindings = createConfigurationCredentialBindings(context, {
+    bindings: () => configurationSecretBindings,
+    excludedKeys: () => slackCredentialBindingKeys(parseObject(configuration)),
+    disabled: () => pending || outcomeUnknown || Boolean(savedConfiguration),
+    onChange(key, binding) {
+      configurationSecretBindings = changeConfigurationBinding(
+        configurationSecretBindings,
+        key,
+        binding,
+      );
+      edited = true;
+      configurationError.clear();
+    },
+    onStateChange: () => updateControls(),
+  });
+  context.holdWhileWriting({
+    writing: () => channelEnrollmentPending || gatewayCredentialBindings.pending(),
+    // The open credential editor already reports that creation is in progress.
+    held: () => undefined,
+  });
+  const configurationPanel = element(
+    "div",
+    {},
+    field(
+      "Configuration JSON",
+      configuration,
+      "Provider and model selections update this JSON. Supported Dedicated runtimes provision and deploy from this form unless you set GitHub access per repository. Embedded and unsupported runtimes save a draft for later deployment. Slack token Credential Sources can be selected in the channel editor.",
+      configurationError.node,
+    ),
+    gatewayCredentialBindings.section,
+    reset,
+  );
+  const workspacePanel = element("div", {}, workspaceSection);
+  // Channels save through their own editor, outside the form, so its controls never submit it.
+  // The Gateway channel proxy is with them, outside the form, as on the long form.
+  const channelsPanel = element("div", {}, channelEditor, networkProxySection);
+  const form = element(
+    "form",
+    { id: formId, className: "agent-form agent-card", novalidate: "" },
+    basicsPanel,
+    configurationPanel,
+    pluginsPanel,
+    repositoriesPanel,
+    workspacePanel,
+  );
+  const tabs = createAgentTabs([
+    ["basics", "Basics", basicsPanel],
+    ["configuration", "Configuration", configurationPanel],
+    ["plugins", "Plugins", pluginsPanel],
+    ["channels", "Channels", channelsPanel],
+    ["repositories", "Repositories", repositoriesPanel],
+    ["workspace", "Workspace files", workspacePanel],
+  ]);
   form.addEventListener("beforeinput", (event) => {
     // Model ID and JSON can undo each other's edits. Dropping a stale edit must
     // not silently redirect the same action to an unrelated field such as Name.
@@ -2641,7 +2811,14 @@ function renderAgentForm(
     },
     { capture: true },
   );
+  // The Preset chooser keeps its own variables, draft and checks: the form's do not include it.
+  const inPresetChooser = (target: EventTarget | null) =>
+    target instanceof Node && presetSection.contains(target);
   form.addEventListener("input", (event) => {
+    if (inPresetChooser(event.target)) {
+      return;
+    }
+    edited = true;
     const control = event.target;
     edited = true;
     if (
@@ -2662,8 +2839,10 @@ function renderAgentForm(
       }
     }
   });
-  form.addEventListener("change", () => {
-    edited = true;
+  form.addEventListener("change", (event) => {
+    if (!inPresetChooser(event.target)) {
+      edited = true;
+    }
   });
   const draftInputs = {
     name,
@@ -2700,6 +2879,9 @@ function renderAgentForm(
   // Whether the reader changed this form itself, not only the Preset variables before it.
   let changedHere = false;
   const markTouched = (event: Event) => {
+    if (inPresetChooser(event.target)) {
+      return;
+    }
     touched ||= event.isTrusted;
     changedHere ||= event.isTrusted;
   };
@@ -2710,8 +2892,12 @@ function renderAgentForm(
   toggleModel.addEventListener("click", markTouched);
   // Repository edits and other button-only changes set `edited`.
   const isTouched = () => touched || edited;
+  // Cancel and Start over also discard Preset variables the reader changed and has not used yet,
+  // so they ask first for those too (finding 1902).
+  const discardsWork = () => isTouched() || presets.capture()?.touched === true;
   const captureDraft = (): CreateAgentDraft => ({
     touched: isTouched(),
+    presetChoice: presets.capture(),
     nativeAdmin: nativeAdmin.checked,
     rendered,
     presetOptions,
@@ -2729,12 +2915,12 @@ function renderAgentForm(
     pendingModelSelections,
     configurationSecretBindings,
     stagedNativeSlackBindings,
-    stagedChannelSecrets,
     modelCredentialSource,
     modelCredentialSecret,
     oauthLogin: oauthLogin.capture(),
     repositoryAccess: repositories.access(),
     scopedGrants: repositories.scopedGrants(),
+    directCredentialSources: directCredentialSources.capture(),
     savedSecret,
     savedCredentialSource,
     savedConfiguration,
@@ -2744,10 +2930,12 @@ function renderAgentForm(
       ? { modelCredentialSource: savedSecret.ref, modelCredentialSecret: savedSecret }
       : {}),
   });
-  // A changed form, or one holding resources a refused Create saved, would lose work on reload.
+  // A changed form, Preset variables changed and not used yet, or resources a refused Create
+  // saved would lose work on reload.
   const unsavedDraft = (captured?: CreateAgentDraft) =>
     Boolean(
       captured?.touched ||
+      captured?.presetChoice?.touched ||
       captured?.savedSecret ||
       captured?.savedCredentialSource ||
       captured?.savedConfiguration,
@@ -2807,8 +2995,9 @@ function renderAgentForm(
   function focusConfiguration() {
     focusJsonEditor(configuration, configurationError.node);
   }
-  // The JSON is the thing to fix: open its section and put the caret there (finding 1903).
+  // The JSON is the thing to fix: open its tab and section and put the caret there (finding 1903).
   function focusJsonEditor(input: HTMLTextAreaElement, error: HTMLElement, offset?: number) {
+    revealField(input);
     const details = input.closest("details");
     if (details) {
       details.open = true;
@@ -2844,34 +3033,6 @@ function renderAgentForm(
         responseFields(config).enabled !== false
       );
     });
-  }
-  async function grantConfigurationSecretAccess(
-    agent: Pick<Agent, "servicePrincipalId">,
-    secrets: SecretMetadata[],
-    configuration: SavedConfiguration,
-  ) {
-    const bindings = Object.values(configuration.secretBindings ?? {});
-    const seen = new Set();
-    for (const secret of secrets) {
-      if (
-        secret.namespaceId !== namespaceId ||
-        seen.has(secret.id) ||
-        !bindings.some(
-          (binding) =>
-            binding?.source?.kind === "secret" &&
-            binding.source.namespaceId === namespaceId &&
-            binding.source.id === secret.id &&
-            binding.delivery?.type === "env",
-        )
-      ) {
-        continue;
-      }
-      seen.add(secret.id);
-      if (!context.isCurrent()) {
-        throw new Error("This view has changed. Reopen Agent creation before binding Secrets.");
-      }
-      await ensureCredentialOperateBinding(context, agent, secret);
-    }
   }
   function renderChannelEditor() {
     const values = parseObject(configuration);
@@ -2933,7 +3094,14 @@ function renderAgentForm(
       readOnly: Boolean(savedConfiguration),
       drawerContext: {
         drafts: context.drafts,
-        baseline: JSON.stringify([values, configurationSecretBindings]),
+        // The Configuration picker can replace the bindings after this tab renders.
+        // Snapshot the current draft when the drawer opens.
+        get baseline() {
+          return JSON.stringify([values, configurationSecretBindings]);
+        },
+        get secretBindings() {
+          return configurationSecretBindings;
+        },
         operatorId: context.operatorId,
         ...(context.installationAdmin == null
           ? {}
@@ -2942,11 +3110,8 @@ function renderAgentForm(
         request,
         agentName: () => name.value,
         creating: true,
-        secretBindings: configurationSecretBindings,
         isCurrent: context.isCurrent,
         onExpired: context.onExpired,
-        secretsCreateAllowed: context.secretsCreateAllowed,
-        secretsOperateDenied,
       },
       copy: {
         editableDescription:
@@ -2975,7 +3140,6 @@ function renderAgentForm(
         setModelFieldValue(configuration, JSON.stringify(updatedValues, null, 2));
         if (options.secretBindings !== undefined) {
           updateConfigurationBindings(options.secretBindings);
-          stagedChannelSecrets = [...stagedChannelSecrets, ...(options.changedSecrets ?? [])];
         }
         configurationError.clear();
       },
@@ -3002,7 +3166,7 @@ function renderAgentForm(
     const excludeKeys = slack.support(values).supported
       ? SLACK_SECRET_BINDINGS.map(({ key }) => key)
       : [];
-    const bindingKeys = slackCredentialBindingKeys(values, configurationSecretBindings).filter(
+    const bindingKeys = slackCredentialBindingKeys(values).filter(
       (key) => !excludeKeys.includes(key),
     );
     const bindingFieldsKey = JSON.stringify([bindingKeys, Boolean(savedConfiguration)]);
@@ -3029,13 +3193,9 @@ function renderAgentForm(
                 configurationSecretBindings[key] ?? null,
               );
             }
-            const next = { ...configurationSecretBindings };
-            if (binding) {
-              next[key] = binding;
-            } else {
-              delete next[key];
-            }
-            updateConfigurationBindings(next);
+            updateConfigurationBindings(
+              changeConfigurationBinding(configurationSecretBindings, key, binding),
+            );
             configurationError.clear();
             updateControls();
           },
@@ -3059,27 +3219,32 @@ function renderAgentForm(
     );
     updateControls();
   }
+  const canUseEmbeddedStatic = () =>
+    harness.value === "openclaw" &&
+    mode.value === "embedded" &&
+    authMethod.value === "api_key" &&
+    installationCapabilities?.openclaw?.embeddedModelSources === true;
+  const usesDedicatedStaticMethod = () =>
+    nativeProvider.value === "openai" &&
+    mode.value === "dedicated" &&
+    (authMethod.value === "api_key" ||
+      (harness.value === "codex" && authMethod.value === "codex_pat"));
   const staticSourceRequired = () =>
-    nativeProvider.value === "openai" &&
-    mode.value === "dedicated" &&
-    (authMethod.value === "api_key" ||
-      (harness.value === "codex" && authMethod.value === "codex_pat")) &&
-    installationCapabilities?.modelCredentialSourcePresets?.includes(
-      authMethod.value === "codex_pat" ? "codex-pat" : "openai",
-    ) === true;
+    canUseEmbeddedStatic() ||
+    (usesDedicatedStaticMethod() &&
+      installationCapabilities?.modelCredentialSourcePresets?.includes(
+        authMethod.value === "codex_pat" ? "codex-pat" : "openai",
+      ) === true);
   const canUseManagedStatic = () =>
-    nativeProvider.value === "openai" &&
-    mode.value === "dedicated" &&
-    (authMethod.value === "api_key" ||
-      (harness.value === "codex" && authMethod.value === "codex_pat")) &&
-    (staticSourceRequired() || !capabilityDiscoveryDone);
+    staticSourceRequired() || (usesDedicatedStaticMethod() && !capabilityDiscoveryDone);
   const usesModelSourcePicker = () =>
     !binding &&
     !passwordAuth &&
-    nativeProvider.value === "openai" &&
-    mode.value === "dedicated" &&
     (canUseManagedStatic() ||
-      (harness.value === "codex" && authMethod.value === "credential_source"));
+      (nativeProvider.value === "openai" &&
+        mode.value === "dedicated" &&
+        harness.value === "codex" &&
+        authMethod.value === "credential_source"));
   const usesManagedStatic = () =>
     savedCredentialSource !== undefined ||
     (!binding &&
@@ -3087,12 +3252,16 @@ function renderAgentForm(
       ((passwordAuth && staticSourceRequired()) ||
         (!passwordAuth && canUseManagedStatic() && modelSourcePicker.creating)));
   const usesExistingModelSource = () => usesModelSourcePicker() && !modelSourcePicker.creating;
-  // TokenService enrollment and per-repository GitHub access use the draft path.
+  const hasCredentialSources = () =>
+    presetNonDirectSources.length > 0 || directCredentialSources.hasRows();
+  // A fixed Preset model Source is ready to submit. Interactive enrollment, direct
+  // Credential Sources, and per-repository GitHub access still use the draft path.
   const shouldProvision = () =>
     !repositories.scoped() &&
     !usesManagedStatic() &&
     !usesExistingModelSource() &&
-    (binding?.method ?? authMethod.value) !== "credential_source" &&
+    !hasCredentialSources() &&
+    (binding !== undefined || authMethod.value !== "credential_source") &&
     mode.value === "dedicated" &&
     provisionableExecutionModes.has(mode.value);
   // Every step of a provisioning plan needs a ready Namespace, so the API would refuse it; a
@@ -3278,11 +3447,12 @@ function renderAgentForm(
     for (const node of form.querySelectorAll<
       HTMLInputElement | HTMLSelectElement | HTMLButtonElement | HTMLTextAreaElement
     >("button, input, select, textarea")) {
-      if (repositories?.section.contains(node)) {
+      if (repositories?.section.contains(node) || presetSection.contains(node)) {
         continue;
       }
       node.disabled = planLocked;
     }
+    gatewayCredentialBindings.refresh();
     // Unsaved Agent fields remain editable after a known rejection; reuse the saved Configuration.
     for (const node of [
       configuration,
@@ -3322,12 +3492,12 @@ function renderAgentForm(
     proxyFieldsForControls?.setDisabled(planLocked || saved);
     channelEditor.setAttribute("aria-busy", pending ? "true" : "false");
     const usesPat = (binding?.method ?? authMethod.value) === "codex_pat";
-    const usesOAuth = (binding?.method ?? authMethod.value) === "credential_source";
-    if (usesOAuth && !binding && modelSourcePicker.creating) {
+    const usesOAuth = !binding && authMethod.value === "credential_source";
+    if (usesOAuth && modelSourcePicker.creating) {
       modelCredentialSource = oauthLogin.source;
       modelCredentialSecret = oauthLogin.source;
     }
-    oauthLogin.setActive(usesOAuth && !binding && modelSourcePicker.creating);
+    oauthLogin.setActive(usesOAuth && modelSourcePicker.creating);
     oauthLogin.setDisabled(planLocked || saved);
     // Anthropic and a runtime binding fix the mode too; with a pending or saved form they keep it
     // natively disabled. The Codex harness lock is applied below, once its hint is set.
@@ -3434,15 +3604,25 @@ function renderAgentForm(
         nextStatus =
           "Credential Sources require a ready Namespace. Saving the Agent is unavailable until then.";
       } else if (!modeUnavailable && repositories.scoped()) {
-        nextStatus = repositories.hasValidSelection()
-          ? "Save the Agent and its GitHub access as a draft. OCE prepares the credential Source when you deploy."
-          : "Select a GitHub App Client and approved repository access before saving the Agent draft.";
+        if (!repositories.hasValidSelection()) {
+          nextStatus = repositories.permissionConflict()
+            ? "Resolve the permission mismatch in Repositories before saving the Agent draft."
+            : "Select a GitHub App Client and approved repository access before saving the Agent draft.";
+        } else {
+          nextStatus = repositories.bindings().length
+            ? "Save the Agent and its GitHub access as a draft. OCE prepares the credential Source when you deploy."
+            : "Save this account on the draft. The Agent has no GitHub access until an editor selects repositories and the draft is deployed.";
+        }
+      } else if (!modeUnavailable && directCredentialSources.hasRows()) {
+        // Direct rows take the draft path even where the Installation provisions on create.
+        nextStatus =
+          "This Agent will be saved as a draft with its direct API credentials. Deploy it from the Agent page after creation.";
       } else if (!modeUnavailable) {
         nextStatus = shouldProvision()
           ? notReady
             ? "Dedicated Agents are provisioned and deployed when created, so this Namespace must be ready first. Create Agent is unavailable until then."
             : "Dedicated Agents are provisioned and deployed when created."
-          : usesManagedStatic() || usesExistingModelSource()
+          : presetModelSource || usesManagedStatic() || usesExistingModelSource()
             ? "This Agent will be saved as a draft with its Credential Source. Deploy it from the Agent page after creation."
             : capabilitiesUnreadable
               ? // Without the Installation's capabilities, deploying may need an administrator.
@@ -3541,19 +3721,15 @@ function renderAgentForm(
     modelCredentialField.hidden = Boolean(
       binding || passwordAuth || managedStatic || existingSource || usesOAuth,
     );
-    embeddedSourceHint.hidden = Boolean(
-      binding ||
-      nativeProvider.value !== "openai" ||
-      harness.value !== "openclaw" ||
-      mode.value !== "embedded",
-    );
     transientCredentialField.hidden =
       usesOAuth || existingSource || (!passwordAuth && !managedStatic);
-    let modelSourcePurpose: "openai" | "codex-pat" | "builtin_codex" = "openai";
+    let modelSourcePurpose: ModelSourcePurpose = "openai";
     if (usesOAuth) {
       modelSourcePurpose = "builtin_codex";
     } else if (usesPat) {
       modelSourcePurpose = "codex-pat";
+    } else if (canUseEmbeddedStatic()) {
+      modelSourcePurpose = "embedded";
     }
     modelSourcePicker.setAddNewLabel(usesOAuth ? "Sign in with OAuth" : "Add new credential…");
     modelSourcePicker.setAddNewDisabled(Boolean(savedConfiguration));
@@ -3561,8 +3737,19 @@ function renderAgentForm(
     modelSourcePicker.setDisabled(
       planLocked || Boolean(savedAgent || savedCredentialSource || savedSecret),
     );
-    existingSourceDestinationHint.hidden =
-      !existingSource || harness.value !== "codex" || usesPat || usesOAuth;
+    let hint = "";
+    if (harness.value === "openclaw" && mode.value === "embedded") {
+      if (presetModelSource || (!binding && canUseEmbeddedStatic())) {
+        hint = EMBEDDED_SOURCE_HINT;
+      } else if (!binding && capabilityDiscoveryDone && nativeProvider.value === "openai") {
+        hint =
+          "This Installation has not reported model Credential Source delivery for Embedded execution.";
+      }
+    } else if (existingSource && harness.value === "codex" && !usesPat && !usesOAuth) {
+      hint = CODEX_SOURCE_DESTINATION_HINT;
+    }
+    modelSourceHint.textContent = hint;
+    modelSourceHint.hidden = !hint;
     newCredentialHelp.textContent = managedStatic
       ? "This credential will be saved for reuse and bound to the Agent."
       : "Stores the model credential as a Namespace Secret.";
@@ -3645,6 +3832,8 @@ function renderAgentForm(
       pending || outcomeUnknown || saved || Boolean(savedSecret || savedCredentialSource);
     // Shown only while it can act, so no unavailable action sits in the refusal.
     changePresetVariables.hidden = startOver.disabled;
+    // A Preset replaces the form, so it is chosen only while Start over could be.
+    presets.setLocked(startOver.disabled);
     if (useModelChoices) {
       choiceField.hidden = manualModel;
       modelField.hidden = !manualModel;
@@ -3658,6 +3847,7 @@ function renderAgentForm(
     reloadRepositories.disabled = pending || outcomeUnknown;
     startNewDraft.disabled = pending || outcomeUnknown;
     repositories.setDisabled(planLocked || repositoryRetryLocked());
+    directCredentialSources.setDisabled(planLocked);
     const checkingSecret = modelCredentialPicker.pendingStatus();
     const submitUnavailable =
       Boolean(checkingSecret) ||
@@ -3668,6 +3858,7 @@ function renderAgentForm(
           !repositories.isSettled() ||
           repositories.blocksCreate())) ||
       pending ||
+      !gatewayCredentialBindings.valid() ||
       outcomeUnknown ||
       !capabilitiesSettled() ||
       permissionsReading ||
@@ -3675,6 +3866,7 @@ function renderAgentForm(
       selectedModeUnavailable() ||
       (!savedAgent && (provisioningWaitsForNamespace() || namespaceRefusesAgents())) ||
       Boolean(provisioningAttempt);
+    setHidden(repositoryBlock, Boolean(savedAgent) || !repositories.blocksCreate());
     setHidden(
       repositoryDeploymentWarning,
       submitUnavailable ||
@@ -3696,6 +3888,8 @@ function renderAgentForm(
       submitReason = accessStatus;
     } else if (!savedAgent && repositories.scoped() && !repositories.hasValidSelection()) {
       submitReason = capabilityStatus;
+    } else if (!repositoryBlock.hidden) {
+      submitReason = repositoryBlock;
     } else if (!repositoryDeploymentWarning.hidden) {
       submitReason = repositoryDeploymentWarning;
     }
@@ -3726,6 +3920,7 @@ function renderAgentForm(
     waitForNamespace();
     if (focusTakenName && !name.disabled) {
       focusTakenName = false;
+      revealField(name);
       name.focus();
     }
   };
@@ -3749,6 +3944,7 @@ function renderAgentForm(
         active === savedStatus ||
         active === feedback)
     ) {
+      revealField(line);
       line.tabIndex = -1;
       line.focus({ preventScroll: true });
       line.scrollIntoView({ block: "nearest" });
@@ -3761,7 +3957,10 @@ function renderAgentForm(
 
   async function enrollModelSource(agentName: string) {
     const sourceName = `${agentName.slice(0, 150)} model credential`;
-    const preset = authMethod.value === "codex_pat" ? "codex-pat" : "openai";
+    let preset: "openai" | "codex-pat" | undefined;
+    if (!canUseEmbeddedStatic()) {
+      preset = authMethod.value === "codex_pat" ? "codex-pat" : "openai";
+    }
     const response = await request(`${namespacePath(namespaceId)}/credential-sources`, {
       method: "POST",
       expectedStatus: 201,
@@ -3769,7 +3968,7 @@ function renderAgentForm(
         name: sourceName,
         type: "static",
         secret: apiKey.value,
-        config: { provider_preset: preset },
+        ...(preset === undefined ? {} : { config: { provider_preset: preset } }),
       },
     });
     apiKey.value = "";
@@ -4237,9 +4436,9 @@ function renderAgentForm(
       event.key === "Enter" &&
       target instanceof HTMLInputElement &&
       target.form === form &&
-      (target.type === "radio" || target.type === "checkbox")
+      (event.isComposing || target.type === "radio" || target.type === "checkbox")
     ) {
-      // Enter on a choice can activate the form's submit button.
+      // Enter can submit the form while the user is composing text or choosing an option.
       event.preventDefault();
     }
   });
@@ -4250,14 +4449,19 @@ function renderAgentForm(
     if (ownsSecretRecovery() && !alternateSecretField.hidden) {
       alternateSecretName.setCustomValidity(namespaceNameProblem(alternateSecretName.value.trim()));
     }
-    // The Workspace tab's check, naming the file; validateFields opens Advanced settings to it
-    // (finding 2341).
+    // The Workspace tab's check, naming the file; validateFields opens the Workspace files tab
+    // to it (finding 2341).
     for (const [filename, input] of workspaceInputs) {
       input.setCustomValidity(workspaceFileProblem(filename, input.value));
+    }
+    // A Preset chosen and not used is not in this draft: the reader uses it or goes back first.
+    if (presets.refuseUnused()) {
+      return;
     }
     if (
       modelCredentialPicker.pendingStatus() ||
       pending ||
+      !gatewayCredentialBindings.valid() ||
       outcomeUnknown ||
       provisioningAttempt ||
       credentialGrantRefused ||
@@ -4265,8 +4469,9 @@ function renderAgentForm(
       !capabilitiesSettled() ||
       selectedModeUnavailable() ||
       (!savedAgent && (provisioningWaitsForNamespace() || namespaceRefusesAgents())) ||
-      // The console's own errors under each field, not the browser's bubble (UX plan C3).
-      !validateFields([...form.elements])
+      // The console's own errors under each field, not the browser's bubble (UX plan C3). The
+      // Preset chooser checks its own variables.
+      !validateFields([...form.elements].filter((control) => !presetSection.contains(control)))
     ) {
       return;
     }
@@ -4281,6 +4486,14 @@ function renderAgentForm(
     }
     const bindings = configurationSecretBindings;
     if (!savedAgent && !repositories.validate({ required: requiresRepositories() })) {
+      revealField(repositories.section);
+      repositories.section.focus();
+      return;
+    }
+    if (!savedAgent && !directCredentialSources.validate()) {
+      // The refused row can be on a hidden tab: show it, then focus it.
+      revealField(directCredentialSources.section);
+      directCredentialSources.validate();
       return;
     }
     if (!model.value.trim()) {
@@ -4305,7 +4518,11 @@ function renderAgentForm(
       focusConfiguration();
       return;
     }
-    if (usesExistingModelSource() && !modelSourceProvider(values, harness.value, mode.value)) {
+    if (
+      usesExistingModelSource() &&
+      !canUseEmbeddedStatic() &&
+      !modelSourceProvider(values, harness.value, mode.value)
+    ) {
       configurationError.show(
         "The existing Credential Source cannot be used with this model provider or destination. Update the Configuration JSON or choose compatible authentication.",
       );
@@ -4328,7 +4545,7 @@ function renderAgentForm(
       return;
     }
     if (
-      ["codex_pat", "credential_source"].includes(binding?.method ?? authMethod.value) &&
+      usesCodexLogin() &&
       (nativeProvider.value !== "openai" || harness.value !== "codex" || mode.value !== "dedicated")
     ) {
       feedback.textContent =
@@ -4349,6 +4566,7 @@ function renderAgentForm(
     try {
       networkProxy = networkProxyFields.read();
     } catch (error) {
+      revealField(networkProxySection);
       networkProxyFields.showValidation(
         error instanceof Error ? error.message : "The Network proxy selection is invalid.",
       );
@@ -4368,7 +4586,7 @@ function renderAgentForm(
       ...(pluginApprovers === undefined ? {} : { pluginApprovers }),
       ...(agent.backendId ? { backendId: agent.backendId } : {}),
     };
-    const usesOAuth = (binding?.method ?? authMethod.value) === "credential_source";
+    const usesOAuth = !binding && authMethod.value === "credential_source";
     if (
       !binding &&
       !savedCredentialSource &&
@@ -4565,13 +4783,18 @@ function renderAgentForm(
         await submitProvisioningAttempt(provisioningAttempt);
         return;
       }
-      let credentialSources = agent.credentialSources as
-        readonly AgentCredentialSourceBinding[] | undefined;
+      let credentialSources: AgentCredentialSourceBinding[] | undefined = [
+        ...presetNonDirectSources,
+        ...directCredentialSources.entries(),
+      ];
       if (harnessAuth.method === "credential_source") {
         const { sourceId } = harnessAuth;
-        if (!credentialSources?.some((source) => source.sourceId === sourceId)) {
-          credentialSources = [...(credentialSources ?? []), { sourceId }];
+        if (!credentialSources.some((source) => source.sourceId === sourceId)) {
+          credentialSources = [...credentialSources, { sourceId }];
         }
+      }
+      if (credentialSources.length === 0) {
+        credentialSources = undefined;
       }
       if (!savedConfiguration) {
         mutationStarted = true;
@@ -4689,16 +4912,15 @@ function renderAgentForm(
         (boundSource?.kind === "secret" ? boundSource : undefined);
       const modelSecret = credential && "ref" in credential ? credential.ref : credential;
       const modelGrant: CredentialReference | undefined =
-        harnessAuth.method === "credential_source"
+        harnessAuth.method === "credential_source" && mode.value === "dedicated"
           ? { kind: "credential_source", namespaceId, id: harnessAuth.sourceId }
           : modelSecret?.kind === "secret"
             ? modelSecret
             : undefined;
-      const needsCredentialAccess =
-        modelGrant ||
-        Object.values(savedConfiguration.secretBindings ?? {}).some(
-          (binding) => binding?.source?.kind === "secret",
-        );
+      const directSourceGrants: CredentialReference[] = (credentialSources ?? [])
+        .filter((entry) => entry.environment !== undefined)
+        .map((entry) => ({ kind: "credential_source", namespaceId, id: entry.sourceId }));
+      const needsCredentialAccess = modelGrant || directSourceGrants.length > 0;
       // A member's deploy writes these grants (RFC-0026), so only an administrator grants here.
       if (needsCredentialAccess && context.installationAdmin !== false) {
         // IAM binds a credential to a principal, not to an Agent ID. Confirm the principal on
@@ -4730,7 +4952,9 @@ function renderAgentForm(
         if (modelGrant) {
           await ensureCredentialOperateBinding(context, grantAgent, modelGrant);
         }
-        await grantConfigurationSecretAccess(grantAgent, stagedChannelSecrets, savedConfiguration);
+        for (const directGrant of directSourceGrants) {
+          await ensureCredentialOperateBinding(context, grantAgent, directGrant);
+        }
       }
       if (context.isCurrent()) {
         context.navigate(`agents/${savedAgent.id}?revision=draft`);
@@ -4864,9 +5088,12 @@ function renderAgentForm(
     ...(notReadyNote ? [notReadyNote] : []),
     intro,
     accessStatus,
+    tabs,
     form,
-    channelEditor,
-    networkProxySection,
+    channelsPanel,
+    // Why Create waits, and its retry, show on every tab: they are not one tab's fields.
+    capabilityStatus,
+    retryCapabilityDiscovery,
     // The outcome leads; the saved-resources line identifies what was kept (finding 1862).
     feedback,
     savedStatus,
@@ -4876,6 +5103,5 @@ function renderAgentForm(
   observeCreateActions(actions);
   context.onResume?.(observeCreateActions);
   context.setDraftCapture(captureDraft, unsavedDraft);
-  context.drafts.forget("preset");
   context.setDiscardOnExit(false);
 }

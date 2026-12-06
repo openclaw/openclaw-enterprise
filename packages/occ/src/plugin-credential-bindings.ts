@@ -1,11 +1,13 @@
 import {
+  credentialHeader,
   intersectCredentialRequests,
   pathCovered,
   validRequestPath,
   type ConnectionTemplateVersion,
   type StoredCredentialSource,
   type CredentialSourceReference,
-  type DeploymentRequestMatch,
+  type CredentialInjectionRule,
+  validateInjectionRules,
   type PluginCredentialConnection,
   type PluginConnectionRelease,
   type PluginDeploymentDescription,
@@ -110,7 +112,7 @@ export function pluginCredentialRequests(
   description: PluginDeploymentDescription,
   account: PluginCredentialConnection,
   template: ConnectionTemplateVersion | undefined,
-): readonly DeploymentRequestMatch[] {
+): readonly CredentialInjectionRule[] {
   const roles = new Map(description.tools.map(({ id, role }) => [id, role]));
   if (account.toolIds.some((id) => roles.get(id) !== "harness")) {
     throw new ResourceStateConflictError("The Plugin credential requires a Harness consumer.");
@@ -124,9 +126,16 @@ export function pluginCredentialRequests(
   if (!template) {
     throw new ResourceStateConflictError("The Plugin Source has no approved Connection Template.");
   }
-  const http: DeploymentRequestMatch[] = [];
-  const mcp: DeploymentRequestMatch[] = [];
-  for (const id of account.networkRequirementIds) {
+  if (
+    !Array.isArray(account.requests) ||
+    account.requests.some((request) => !credentialHeader(request?.presentation))
+  ) {
+    throw new ResourceStateConflictError(
+      "Each Plugin credential request needs a valid HTTP header.",
+    );
+  }
+  const allowed: CredentialInjectionRule[] = [];
+  for (const { networkRequirementId: id, presentation } of account.requests) {
     const rule = rules.get(id);
     if (!rule || rule.purpose !== "invocation" || !account.toolIds.includes(rule.toolId)) {
       throw new ResourceStateConflictError(
@@ -135,7 +144,10 @@ export function pluginCredentialRequests(
     }
     const { requestPolicy, host, ports } = rule.match;
     if (requestPolicy?.type === "http") {
-      http.push(rule.match);
+      // Narrow each operation separately so overlapping declarations retain their headers.
+      for (const match of intersectCredentialRequests([rule.match], template.destinations)) {
+        allowed.push({ ...match, presentation });
+      }
       continue;
     }
     const port = ports[0]?.from;
@@ -156,7 +168,7 @@ export function pluginCredentialRequests(
         destination.host === host &&
         destination.port === port &&
         ("method" in destination
-          ? template.mode === "static_bearer" &&
+          ? template.mode === "static" &&
             destination.method === "POST" &&
             pathCovered(path, destination.path)
           : template.mode === "mcp_discovery" && destination.path === path),
@@ -166,12 +178,16 @@ export function pluginCredentialRequests(
         "The Connection Template does not approve the reviewed MCP endpoint.",
       );
     }
-    mcp.push(rule.match);
+    allowed.push({ ...rule.match, presentation });
   }
-  const allowed = [...intersectCredentialRequests(http, template.destinations), ...mcp];
   if (allowed.length === 0) {
     throw new ResourceStateConflictError(
       "The Connection Template permits none of the Plugin connection's reviewed requests.",
+    );
+  }
+  if (validateInjectionRules(allowed, "").length) {
+    throw new ResourceStateConflictError(
+      "The Plugin connection has invalid or conflicting credential requests.",
     );
   }
   return allowed;

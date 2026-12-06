@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { describe } from "node:test";
 import {
@@ -8,10 +8,12 @@ import {
   laneArgs,
   runnerArtifactPaths,
   runRunnerAsync,
+  writeCleanupFixture,
   writeRunnerLaneFiles,
   writeRunnerManifest,
   writeSingleFileRunnerLane,
 } from "../helpers/ci-runner-fixture.ts";
+import { prepareK3dDiagnosticsRun, writeK3dKubectl } from "../helpers/ci-runner-k3d-fixture.ts";
 
 interface RunnerIssue {
   code: string;
@@ -225,6 +227,72 @@ describe("tests that wait out real runner limits, side by side", { concurrency: 
     assert.equal(late.nodeExitCode, null);
     assert.equal(late.counts.total, 0);
     await assert.rejects(readFile(marker), { code: "ENOENT" });
+  });
+
+  test("a lane expiring during watch startup finishes capture and cleanup without starting the file", async (t) => {
+    const root = await createRunnerFixture(t);
+    const file = "tests/integration/late-watch.test.ts";
+    const marker = join(root, "state/started");
+    const { args, clusterDirectory, statePath, resultsPath } = await prepareK3dDiagnosticsRun(
+      root,
+      [{ path: file, expectedTests: ["not started"] }],
+    );
+    await writeCleanupFixture(root);
+    await writeFile(
+      join(root, file),
+      [
+        'import {writeFileSync} from "node:fs";',
+        'import test from "node:test";',
+        'writeFileSync(process.env.CI_RUNNER_MARKER, "started");',
+        'test("not started",()=>{});',
+        "",
+      ].join("\n"),
+    );
+    const kubectl = await writeK3dKubectl(root, { kind: "late-bookmark", directory: root });
+    // Start the lane clock only after both peers have connected. Their bookmarks
+    // arrive after the lane deadline but inside the ordinary watch-start budget.
+    const now = Date.now();
+    const result = await runRunnerAsync(
+      args,
+      {
+        OCC_KUBECTL_BIN: kubectl,
+        CI_RUNNER_MARKER: marker,
+        CI_RUNNER_DEADLINE_MS: String(now + 2_000),
+      },
+      {
+        timeout: 30_000,
+        execArgv: heldClock(
+          now,
+          ["pods", "events"].map((kind) => join(root, kind + ".started")),
+        ),
+      },
+    );
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 1, result.stderr);
+    const summary: RunnerSummary = JSON.parse(await readFile(resultsPath, "utf8"));
+    const [late] = summary.files;
+    assert.ok(late);
+    assert.equal(late.status, "failed");
+    assert.deepEqual(
+      late.issues.map((entry) => entry.code),
+      ["lane-deadline"],
+    );
+    assert.equal(late.nodeExitCode, null);
+    assert.equal(late.counts.total, 0);
+    await assert.rejects(readFile(marker), { code: "ENOENT" });
+    for (const kind of ["pods", "events"]) {
+      await assert.rejects(readFile(join(root, kind + ".bookmark")), { code: "ENOENT" });
+    }
+    assert.deepEqual(late.cleanup, { status: "passed" });
+    assert.ok((await readFile(statePath, "utf8")).endsWith(file + "\n"));
+    const diagnostics: { agentNamespaces: { namespaces: string[] }[] } = JSON.parse(
+      await readFile(statePath + ".diagnostics.json", "utf8"),
+    );
+    assert.deepEqual(
+      diagnostics.agentNamespaces.map((capture) => capture.namespaces),
+      [["before-deadline"]],
+    );
+    assert.deepEqual(await readdir(clusterDirectory), []);
   });
 
   test("a runner timeout while no test was running says so", async (t) => {

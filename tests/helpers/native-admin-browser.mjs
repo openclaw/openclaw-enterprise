@@ -54,8 +54,13 @@ async function recordNativeChatTurn(page, marker, frames, media, clip) {
   let stopping;
   let timer;
   const stop = () => (stopping ??= recording?.dispose());
+  const finishRecording = () => {
+    clearTimeout(timer);
+    return stop();
+  };
+  let result;
   try {
-    return await submitChatTurnWithAssistantProof(page, marker, frames, waitFor, async () => {
+    result = await submitChatTurnWithAssistantProof(page, marker, frames, waitFor, async () => {
       // The helper has navigated away from settings. Start only on the synthetic
       // chat composer, after authentication; never record login or raw config.
       await waitForStockUi(page);
@@ -67,14 +72,20 @@ async function recordNativeChatTurn(page, marker, frames, media, clip) {
       // Bound review footage without shortening the real model-turn deadline.
       timer = setTimeout(() => {
         void stop().catch(() => {
-          // The finally block awaits the same promise and reports any failure.
+          // finishRecording awaits the same promise when the turn settles.
         });
       }, 60_000);
     });
-  } finally {
-    clearTimeout(timer);
-    await stop();
+  } catch (error) {
+    try {
+      await finishRecording();
+    } catch {
+      // Preserve the chat failure if stopping the recording also fails.
+    }
+    throw error;
   }
+  await finishRecording();
+  return result;
 }
 
 function hostSuffixPattern(domain) {
@@ -1018,13 +1029,17 @@ async function assertSharedNativeSessions(context, { topology, browser, ingress,
       );
     })(),
   ]).catch(async (error) => {
-    const audit = await topology.observerPool.query(
-      `SELECT action, details->'nativeAdmin'->>'closeReason' AS reason
-       FROM occ.audit_events WHERE actor_id = $1 AND resource_id = $2
-       AND action LIKE 'openclaw.agents.native_admin.%' ORDER BY occurred_at`,
-      [withdrawn.principalId, topology.agent.id],
-    );
-    context.diagnostic(`withdrawal audit: ${JSON.stringify(audit.rows)}`);
+    try {
+      const audit = await topology.observerPool.query(
+        `SELECT action, details->'nativeAdmin'->>'closeReason' AS reason
+         FROM occ.audit_events WHERE actor_id = $1 AND resource_id = $2
+         AND action LIKE 'openclaw.agents.native_admin.%' ORDER BY occurred_at`,
+        [withdrawn.principalId, topology.agent.id],
+      );
+      context.diagnostic(`withdrawal audit: ${JSON.stringify(audit.rows)}`);
+    } catch {
+      // Preserve the withdrawal failure if its audit diagnostic also fails.
+    }
     throw error;
   });
   const elapsedMs = performance.now() - started;
@@ -1204,7 +1219,12 @@ async function delegationSecret(topology) {
 function boundaryProbe(
   topology,
   key,
-  { browser = true, authenticated = true, readProfile = true } = {},
+  {
+    browser = true,
+    authenticated = true,
+    readProfile = true,
+    identity = "oce:v1:" + "a".repeat(64),
+  } = {},
 ) {
   const routing = topology.workspaceGateway.routing;
   const authority = routing.endpointPort
@@ -1216,7 +1236,7 @@ function boundaryProbe(
     ...(authenticated ? { apiKey: topology.workspaceGateway.apiKey } : {}),
     readProfile,
     extraHeaders: {
-      "x-occ-identity": "oce:v1:" + "a".repeat(64),
+      "x-occ-identity": identity,
       "x-openclaw-scopes": "operator.admin",
       ...(key === undefined ? {} : { "x-occ-browser-key": key }),
     },
@@ -1265,6 +1285,11 @@ async function assertRevisionDelegationBoundaries(context, topology) {
     valid.profileId,
     "the machine route must strip browser identity and credential headers",
   );
+  // The service key authorizes machine traffic only on the machine path.
+  // A machine identity on the browser path would skip native delegation.
+  const misplaced = await boundaryProbe(topology, undefined, { identity: "occ-workspace-files" });
+  assert.equal(misplaced.connected, false);
+  assert.equal(misplaced.httpStatus, 404);
   const connection = await topology.workspaceGateway.connect(topology);
   await connection.assertSecurity();
 
@@ -1987,10 +2012,11 @@ export async function runOidcAgentChatUpgradeScenario(
     (await requestFor(returningOwnerPage)("GET", "/api/auth/session")).data.user.id,
     alice.userId,
   );
-  const secretRole = await role("Use selected model", [
-    { action: "operate", resourceKind: "secret" },
+  const modelRef = topology.secretApi.model.ref;
+  const modelRole = await role("Use selected model", [
+    { action: "operate", resourceKind: modelRef.kind },
   ]);
-  await bind(alice, secretRole, "secret", topology.secretApi.model.ref.id);
+  await bind(alice, modelRole, modelRef.kind, modelRef.id);
 
   assert.equal((await ownerRequest("GET", "/installation")).status, 403);
   const capabilities = await ownerRequest("GET", `${namespacePath}/agent-capabilities`);
@@ -1999,7 +2025,7 @@ export async function runOidcAgentChatUpgradeScenario(
 
   // The saved embedded draft has no Agent-specific origins or app-server transport.
   // Drop the fixture's Gateway password reference: ordinary create derives the new
-  // Agent's browser profile, and the model Secret is separately bound by reference.
+  // Agent's browser profile, with its own model binding.
   const values = structuredClone(topology.secretApi.configuration.values);
   delete values.gateway.auth.password;
   const configuration = await ownerRequest("POST", `${namespacePath}/configurations`, {
@@ -2012,6 +2038,7 @@ export async function runOidcAgentChatUpgradeScenario(
     executionMode: "embedded",
     configurationId: configuration.data.id,
     harnessAuth: topology.agent.harnessAuth,
+    credentialSources: topology.agent.credentialSources,
     nativeAdmin: true,
     expectedConfigurationGeneration: configuration.data.generation,
   });

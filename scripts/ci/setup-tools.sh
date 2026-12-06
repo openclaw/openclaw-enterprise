@@ -402,7 +402,6 @@ case "${profile}" in
     ;;
   postgres)
     require_docker
-    install_yq
     need_command jq
     ;;
   docker-only)
@@ -422,6 +421,15 @@ case "${profile}" in
     ;;
   full)
     require_docker
+    install_kubectl
+    install_k3d
+    install_helm
+    install_yq
+    ;;
+  podman)
+    need_command podman
+    need_command podman-compose
+    podman info >/dev/null
     install_kubectl
     install_k3d
     install_helm

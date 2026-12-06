@@ -41,11 +41,13 @@ In a trusted checkout, explicitly prepare dependencies with:
 pnpm install --frozen-lockfile
 ```
 
-Installation runs the repository's `prepare` script, which installs the managed
-pre-push hook in the shared Git hooks directory. It refuses to replace an
-unmanaged hook and does not override `core.hooksPath`. Preserve existing hook
-configuration; run the checks directly when a custom hook path bypasses the
-managed hook.
+Installation runs `prepare` to install two [managed Git hooks](docs/testing/local.md#repository-and-tooling-configuration).
+The pre-commit hook checks staged documentation against the
+[page templates](docs/taxonomy.md). Run `pnpm docs:install` in the checkout
+where you installed the hooks before you commit pages with frontmatter.
+The pre-push hook checks formatting. The installer preserves unmanaged hooks
+and `core.hooksPath`. If a custom hook path bypasses these hooks, run the checks
+directly.
 
 Do not reconcile dependencies in a shared checkout or worktree while another
 job uses them.

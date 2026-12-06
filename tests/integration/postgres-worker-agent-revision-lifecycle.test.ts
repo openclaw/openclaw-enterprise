@@ -180,7 +180,7 @@ revisionTest(
     const activations: {
       revisionId: AgentRevision["id"];
       activeRevisionId: AgentRevision["id"] | null;
-      secretEnvironment: ComputeRevisionContext["secretEnvironment"] | null;
+      method: ComputeRevisionContext["harnessAuth"]["method"] | null;
     }[] = [];
     let failed = false;
 
@@ -190,7 +190,7 @@ revisionTest(
         activations.push({
           revisionId: revision.id,
           activeRevisionId: (await fixture.currentAgent(owner))?.activeRevisionId ?? null,
-          secretEnvironment: activationContext?.secretEnvironment ?? null,
+          method: activationContext?.harnessAuth.method ?? null,
         });
         if (!failed) {
           failed = true;
@@ -207,8 +207,16 @@ revisionTest(
     assert.deepEqual(
       activations.filter(({ revisionId }) => revisionId === candidate.id),
       [
-        { revisionId: candidate.id, activeRevisionId: candidate.id, secretEnvironment: [] },
-        { revisionId: candidate.id, activeRevisionId: candidate.id, secretEnvironment: [] },
+        {
+          revisionId: candidate.id,
+          activeRevisionId: candidate.id,
+          method: candidate.harnessAuth.method,
+        },
+        {
+          revisionId: candidate.id,
+          activeRevisionId: candidate.id,
+          method: candidate.harnessAuth.method,
+        },
       ],
     );
 

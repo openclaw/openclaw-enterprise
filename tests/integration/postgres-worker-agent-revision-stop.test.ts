@@ -1601,8 +1601,7 @@ test(
       resolveApprovedHarness,
     );
     assert.equal(revision.repositoryCredentials, undefined);
-    assert.equal(revision.egressPlan?.repositoryGit, undefined);
-    assert.equal(revision.egressPlan?.repositoryGitAuthorization, undefined);
+    assert.equal(revision.egressPlan, undefined);
     assert.equal(revision.compute.id, compute.id);
     assert.equal(revision.compute.implementation, compute.implementation);
     assert.match(required(revision.compute.admission), /^model-provider:v1:[a-f0-9]{64}:$/u);
@@ -1619,7 +1618,7 @@ test(
 
     // A separately composed API must ask the real Compute owner rather than infer
     // permission to restart from the absence of repository rows or a warm cache.
-    const inventory = await repositoryRestartInventory(context, revision, undefined, fixture);
+    const inventory = await repositoryRestartInventory(context, revision, fixture);
     const before = await repositoryRestartState(fixture.observerPool, revision.id);
     assert.equal(await inventory.read(), "not-applicable");
     assert.deepEqual(await repositoryRestartState(fixture.observerPool, revision.id), before);
@@ -2198,6 +2197,17 @@ function namespaceDeletion(namespace: Pick<Namespace, "id">): WorkIdentity {
   return { id: namespace.id, idempotencyKey: `namespace:${namespace.id}:reconcile:deleted` };
 }
 
+async function namespaceDeletionCompletion(events: readonly WorkerEvent[], deletion: WorkIdentity) {
+  const completed = await completion(
+    events,
+    `the first completion of ${deletion.idempotencyKey}`,
+    (event) => event.event === "worker.completed" && event.workId === deletion.idempotencyKey,
+  );
+  assert.equal(completed.namespaceId, deletion.id);
+  assert.equal(completed.operation, "namespace.delete");
+  return completed;
+}
+
 revisionTest(
   "repeating Namespace deletion recovers a teardown that exceeded its convergence deadline",
   async (fixture) => {
@@ -2303,7 +2313,8 @@ revisionTest(
       },
     });
     await fixture.controller.deleteNamespace(fixture.actor.id, namespace.id);
-    await fixture.work(namespaceDeletion(namespace), "succeeded");
+    const deletion = namespaceDeletion(namespace);
+    await fixture.work(deletion, "succeeded");
     assert.equal(cleanupCalls, 0, "participant cleanup must not run for a never-ready Namespace");
     assert.equal(deleteCalls, 1);
     assert.equal(
@@ -2317,10 +2328,8 @@ revisionTest(
       fixture.controller.createNamespace(fixture.actor.id, { name: namespace.name }),
       { name: "ResourceStateConflictError", message: DELETED_NAMESPACE_NAME_CONFLICT },
     );
-    const completed = events.find(
-      (event) => event.event === "worker.completed" && event.namespaceId === namespace.id,
-    );
-    assert.equal(completed?.outcome, "success");
+    const completed = await namespaceDeletionCompletion(events, deletion);
+    assert.equal(completed.outcome, "success");
     // The audit distinguishes OCC's never-ready skip from Compute's unclaimed-namespace skip.
     const { rows } = await fixture.observerPool.query<{ details: unknown }>(
       `SELECT details FROM occ.audit_events
@@ -2543,17 +2552,13 @@ revisionTest(
       },
     });
     await fixture.controller.deleteNamespace(fixture.actor.id, namespace.id);
-    await fixture.work(namespaceDeletion(namespace), "failed_permanent");
+    const deletion = namespaceDeletion(namespace);
+    await fixture.work(deletion, "failed_permanent");
     assert.equal(deleteCalls, 0, "a refused participant cleanup blocks Compute teardown");
-    const completed = events.find(
-      (event) =>
-        event.event === "worker.completed" &&
-        event.namespaceId === namespace.id &&
-        event.operation === "namespace.delete",
-    );
-    assert.equal(completed?.outcome, "permanent");
-    assert.equal(completed?.reason, "Namespace cleanup failed.");
-    assert.equal(completed?.hintCode, "KUBERNETES_TENANT_ACCESS_DENIED");
+    const completed = await namespaceDeletionCompletion(events, deletion);
+    assert.equal(completed.outcome, "permanent");
+    assert.equal(completed.reason, "Namespace cleanup failed.");
+    assert.equal(completed.hintCode, "KUBERNETES_TENANT_ACCESS_DENIED");
     const { rows } = await fixture.observerPool.query<{ details: unknown }>(
       `SELECT details FROM occ.audit_events
        WHERE namespace_id = $1 AND action = 'openclaw.namespaces.lifecycle.delete'
