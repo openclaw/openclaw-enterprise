@@ -97,7 +97,7 @@ async function run() {
           !snapshot.driverId ||
           snapshot.driverId !== revision.sandboxDriverId ||
           deployment?.driver.implementation !== "openshell" ||
-          deployment.proxyDriverId !== snapshot.driverId ||
+          deployment.proxyDriverId !== deployment.driver.id ||
           !deployment.bindings.some(({ consumer }) => consumer.kind === "credential_source")
         ) {
           return inconclusive("outside-v8-standalone-openshell-direct-scope");

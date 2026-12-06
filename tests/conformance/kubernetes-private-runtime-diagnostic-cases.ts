@@ -1314,7 +1314,7 @@ function replaceSecretWrite(
 }
 
 function prepareWorkspace({ driver, revision, context }: WorkspaceFixture) {
-  const input: ComputeRevisionContext = { ...context, secretEnvironment: [] };
+  const input: ComputeRevisionContext = context;
   return driver.prepareRevision(revision, input);
 }
 

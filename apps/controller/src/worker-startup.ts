@@ -128,6 +128,7 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
   let receiptServer: Awaited<ReturnType<typeof startRepositoryReceiptServer>> | undefined;
   let preparedRepositoryGit: Awaited<ReturnType<typeof startPreparedGitHubGitOwner>> | undefined;
   let credentialDeliveryRegistration: InstalledDriver | undefined;
+  let sandboxRegistration: InstalledDriver | undefined;
   async function closeMetrics() {
     metricsClosing ??= (async () => {
       try {
@@ -242,6 +243,7 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
       },
     });
     credentialDeliveryRegistration = drivers?.credentialDeliveryRegistration;
+    sandboxRegistration = drivers?.sandboxRegistration;
     let computeDriver: ComputeDriver | undefined;
     if (drivers === undefined && mode === "development") {
       const { createDevelopmentDockerComputeDriver } =
@@ -367,6 +369,7 @@ export async function startWorker(environment: WorkerEnvironment): Promise<void>
     } else {
       await closeResources(
         credentialDeliveryRegistration,
+        sandboxRegistration,
         { close: () => auditPool?.end() ?? Promise.resolve() },
         { close: () => pool?.end() ?? Promise.resolve() },
       ).catch(() => {});

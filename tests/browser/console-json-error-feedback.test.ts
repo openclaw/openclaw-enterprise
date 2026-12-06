@@ -113,6 +113,14 @@ test("Configuration keeps invalid drafts and reveals syntax errors on keyboard S
   const json = page.getByLabel("Configuration JSON", { exact: true });
   const corrected = (await json.inputValue()) + "\n".repeat(100); // Scrolls even on a tall screen.
   const save = page.getByRole("button", { name: "Save Configuration", exact: true });
+  const saveFromEditor = async () => {
+    // Tab past the Gateway variable field and Add binding to reach Save.
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    assert.equal(await save.evaluate((node) => node === document.activeElement), true);
+    await page.keyboard.press("Enter");
+  };
   const error = page.locator("#configuration-json-error");
   const draft = JSON.stringify(nativeValues("corrected")).replace(
     '"thresholds":[1,2,3]',
@@ -142,9 +150,7 @@ test("Configuration keeps invalid drafts and reveals syntax errors on keyboard S
   assert.ok(quote >= 0);
   await json.fill(pasted);
   await page.keyboard.press("Control+End");
-  await page.keyboard.press("Tab");
-  assert.equal(await save.evaluate((node) => node === document.activeElement), true);
-  await page.keyboard.press("Enter");
+  await saveFromEditor();
   await error.getByText(/curly quote “.*straight quote/u).waitFor();
   await nextFrames(page);
   assert.equal(patches, 0);
@@ -180,9 +186,7 @@ test("Configuration keeps invalid drafts and reveals syntax errors on keyboard S
     const syntaxDraft = await json.inputValue();
     await page.keyboard.press("Control+End");
     assert.ok((await json.evaluate((node) => node.scrollTop)) > 0, "first line starts offscreen");
-    await page.keyboard.press("Tab");
-    assert.equal(await save.evaluate((node) => node === document.activeElement), true);
-    await page.keyboard.press("Enter");
+    await saveFromEditor();
     const syntaxMessage = "Invalid JSON at line 1, column 2. Enter a valid JSON object.";
     await error.getByText(syntaxMessage).waitFor();
     assert.equal(await focusedId(page), "configuration-json");
@@ -221,8 +225,7 @@ test("Configuration keeps invalid drafts and reveals syntax errors on keyboard S
       response.request().method() === "PATCH" &&
       new URL(response.url()).pathname === configurationPath,
   );
-  await page.keyboard.press("Tab");
-  await page.keyboard.press("Enter");
+  await saveFromEditor();
   assert.equal((await savedResponse).status(), 200);
   await page.getByText("Configuration saved.", { exact: true }).waitFor();
   assert.equal(patches, 1);

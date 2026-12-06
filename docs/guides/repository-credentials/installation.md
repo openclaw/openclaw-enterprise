@@ -17,11 +17,9 @@ configure the prepared path directly.
 
 Create `registry.json` using the [canonical registry schema](../../reference/repository-credentials.md#canonical-platform-registry).
 Use the real GitHub App, installation and numeric repository IDs, and the
-server-assigned OCC Namespace IDs. Installations always use a GitHub App; the
-[development token authority](../../reference/repository-credentials/development-token.md)
-is standalone and development-only. One App installation can serve several
-repository entries; each Agent binding still admits a separate single-repository
-session. The example below uses Backend ID `repository-backend`, registry
+server-assigned OCC Namespace IDs. One GitHub App installation can serve several
+repositories. Each Agent binding gets a session for one repository.
+The example below uses Backend ID `repository-backend`, registry
 maximum duration `86400`, `git-write`, and one exact branch ref.
 
 Choose the Namespace first with `occ namespace list` on an existing installation.
@@ -87,6 +85,15 @@ fail with a retryable `overloaded` error until slots free. To raise it, add
 such as 32 concurrent exchanges, stay unchanged; raise them only with measured
 load.
 
+Run these commands one at a time. Kubernetes rejects a request to create a
+ConfigMap or Secret that already exists. If a command fails, stop. Before
+continuing, verify that each existing input matches the intended values and
+that the registry ConfigMap, if present, is immutable. Create only the missing
+inputs.
+
+Keep key contents out of Installation YAML, Helm values, Agent configuration
+and command arguments.
+
 ```bash
 chmod 700 /secure/occ/repositories
 chmod 600 /secure/occ/repositories/config.json \
@@ -96,7 +103,7 @@ kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" -n openclaw-system 
   --from-file=registry.json=/secure/occ/repositories/registry.json \
   --dry-run=client -o json | \
   python3 -c 'import json,sys; value=json.load(sys.stdin); value["immutable"]=True; json.dump(value,sys.stdout)' | \
-  kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" apply -f -
+  kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" -n openclaw-system create -f -
 kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" -n openclaw-system \
   create secret generic occ-repository-service \
   --from-file=config.json=/secure/occ/repositories/config.json
@@ -107,10 +114,6 @@ kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" -n openclaw-system 
   create secret generic occ-repository-custody \
   --from-file=custody.key=/secure/occ/repositories/custody.key
 ```
-
-These commands create new operator-owned inputs and intentionally fail on
-existing ConfigMap or Secret names. Keep key contents out of Installation YAML,
-Helm values, Agent configuration and command arguments.
 
 ## Select composition and network access
 
@@ -290,13 +293,18 @@ kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" -n openclaw-system 
   rollout status deployment/openclaw-enterprise-worker
 ```
 
-Expect one worker Pod containing worker and credential-service containers, a
-`Recreate` deployment, and the internal HTTPS Service. The API mounts only the
-registry and public CA; the worker additionally mounts the private control
-socket; App/TLS private inputs stay in the service container. In the worker
-Pod, only the worker container receives a Kubernetes API service-account token;
-the credential-service container (`repository-credentials`) gets none. Confirm
-those mounts from the rendered manifests before deploying an Agent.
+Expect one worker Pod, a `Recreate` deployment and the internal HTTPS Service.
+Before deploying an Agent, check both `initContainers` and `containers` in
+the rendered worker Pod template.
+
+- Only the restartable `worker` init container mounts the GitHub App signing
+  key, custody key and Kubernetes API service-account token.
+- The `repository-credentials` container mounts the service configuration
+  and TLS certificate and key. It shares the private control socket with
+  `worker`.
+
+The API and both worker Pod containers mount the registry. The API and
+`worker` also mount the public CA.
 
 A ready sidecar confirms protected startup and the control listener. Continue
 with [Agent creation, deployment and a repository task](../repository-credentials.md#create-and-deploy-an-agent)

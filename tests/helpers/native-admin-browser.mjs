@@ -1338,10 +1338,10 @@ async function assertRevisionDelegationBoundaries(context, topology) {
     sibling.gatewayPod = await waitForReadyGatewayPod(sibling, revision.data.id);
     const siblingKey = (await delegationSecret(sibling)).key;
     assert.equal(siblingKey === key, false, "different Agents must have independent credentials");
-    await waitFor(
-      "sibling native route",
-      async () => (await boundaryProbe(sibling, siblingKey)).connected || undefined,
-    );
+    await waitFor("sibling native route and profile", async () => {
+      const probe = await boundaryProbe(sibling, siblingKey);
+      return probe.connected === true && Boolean(probe.profileId);
+    });
     await assertDelegationDenied(sibling, key, "another Agent's real credential must be rejected");
     await assertDelegationDenied(
       topology,
@@ -1724,7 +1724,9 @@ export async function runNativeAdminScenario(context) {
     false,
     "redeployment rotates the revision credential",
   );
-  assert.equal((await boundaryProbe(topology, activeKey)).connected, true);
+  const active = await boundaryProbe(topology, activeKey);
+  assert.equal(active.connected, true);
+  assert.ok(active.profileId, "the redeployed revision resolves the native profile");
   await assertDelegationDenied(
     topology,
     previousDelegationKey,
@@ -2012,10 +2014,11 @@ export async function runOidcAgentChatUpgradeScenario(
     (await requestFor(returningOwnerPage)("GET", "/api/auth/session")).data.user.id,
     alice.userId,
   );
-  const secretRole = await role("Use selected model", [
-    { action: "operate", resourceKind: "secret" },
+  const modelRef = topology.secretApi.model.ref;
+  const modelRole = await role("Use selected model", [
+    { action: "operate", resourceKind: modelRef.kind },
   ]);
-  await bind(alice, secretRole, "secret", topology.secretApi.model.ref.id);
+  await bind(alice, modelRole, modelRef.kind, modelRef.id);
 
   assert.equal((await ownerRequest("GET", "/installation")).status, 403);
   const capabilities = await ownerRequest("GET", `${namespacePath}/agent-capabilities`);
@@ -2024,7 +2027,7 @@ export async function runOidcAgentChatUpgradeScenario(
 
   // The saved embedded draft has no Agent-specific origins or app-server transport.
   // Drop the fixture's Gateway password reference: ordinary create derives the new
-  // Agent's browser profile, and the model Secret is separately bound by reference.
+  // Agent's browser profile, with its own model binding.
   const values = structuredClone(topology.secretApi.configuration.values);
   delete values.gateway.auth.password;
   const configuration = await ownerRequest("POST", `${namespacePath}/configurations`, {
@@ -2037,6 +2040,7 @@ export async function runOidcAgentChatUpgradeScenario(
     executionMode: "embedded",
     configurationId: configuration.data.id,
     harnessAuth: topology.agent.harnessAuth,
+    credentialSources: topology.agent.credentialSources,
     nativeAdmin: true,
     expectedConfigurationGeneration: configuration.data.generation,
   });

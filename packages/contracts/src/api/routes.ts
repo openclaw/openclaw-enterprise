@@ -1,5 +1,6 @@
 import {
   DriverConfigurationsResponse,
+  InstallationDriverConfigurationsResponse,
   ConfigurationValidationResponse,
 } from "./driver-configurations.ts";
 import {
@@ -136,7 +137,6 @@ import {
   UpdateAgentBody,
   UpdateConfigurationBody,
   UpdateSecretBody,
-  UpdateServiceAccountCredentialBody,
   UpdateWorkspaceFileBody,
   WorkspaceFileParams,
 } from "./common.ts";
@@ -1724,23 +1724,6 @@ export const occApiRoutes = [
     },
   },
   {
-    operationId: "updateServiceAccountCredential",
-    method: "PATCH",
-    path: "/namespaces/:namespaceId/service-accounts/:serviceAccountId/credential",
-    action: "openclaw.service_accounts.update",
-    iamAction: "update",
-    resourceKind: "service_account",
-    authorizationTarget: "service_account",
-    summary: "Associate an exact Namespace-local credential reference with a ServiceAccount",
-    tags: ["Service accounts"],
-    schema: {
-      querystring: EmptyQuery,
-      params: ServiceAccountParams,
-      body: UpdateServiceAccountCredentialBody,
-      response: { 200: ServiceAccountResponse, ...createErrors },
-    },
-  },
-  {
     operationId: "deleteServiceAccount",
     method: "DELETE",
     path: "/namespaces/:namespaceId/service-accounts/:serviceAccountId",
@@ -2195,7 +2178,7 @@ export const occApiRoutes = [
     tags: ["Installation"],
     schema: {
       querystring: EmptyQuery,
-      response: { 200: DriverConfigurationsResponse, ...readErrors },
+      response: { 200: InstallationDriverConfigurationsResponse, ...readErrors },
     },
   },
   {

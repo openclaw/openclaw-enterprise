@@ -12,7 +12,7 @@
       "owner": "Driver package composition",
       "reason": "The installed Driver loader validates configured package identity, trusted root and entrypoint at runtime; its target is deliberately not a statically enumerable workspace import.",
       "removeWhen": "Remove this exception if the supported installed Driver loader is removed or replaced by static registration.",
-      "loaderIdentity": "loader:sha256:9564f8b52c1bef2a6220ea7d066136491e9a1f3c7ef8b14a8aa7c7a6e1ba10fc"
+      "loaderIdentity": "loader:sha256:5ce220c0c76c8e984b1f0e63c6f7e050bb6fb072b1e7d26ce1bcd528b9e79d3c"
     },
     {
       "rule": "cross-provider-implementation",

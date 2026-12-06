@@ -65,7 +65,6 @@ function revision(plugins: PluginRevisionState): AgentRevision {
     harness: { id: "codex", version: "1.0.0", mode: "dedicated", overrides: {}, configuration: {} },
     compute: { id: "compute-kubernetes", implementation: "kubernetes" },
     servicePrincipalId: "service-principal-plugin-compute",
-    secretDriverId: "secret-kubernetes",
     createdAt: "2026-09-08T00:00:00.000Z",
     plugins,
   };

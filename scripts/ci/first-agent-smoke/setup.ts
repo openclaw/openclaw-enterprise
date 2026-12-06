@@ -37,7 +37,11 @@ export function createApi(origin: string, key: string) {
     path: string,
     body?: unknown,
     options?:
-      | { signal?: AbortSignal | undefined; response?: never }
+      | {
+          signal?: AbortSignal | undefined;
+          response?: never;
+          onStatus?: ((status: number) => void) | undefined;
+        }
       | { response: "chat" | "chat_stream"; signal: AbortSignal; expectedStatus: number },
   ) => {
     const url = new URL(path, origin);
@@ -72,6 +76,10 @@ export function createApi(origin: string, key: string) {
       const failure = error as Error & { cause?: NodeJS.ErrnoException };
       const cause = failure.cause ? `: ${failure.cause.code ?? ""} ${failure.cause.message}` : "";
       throw new Error(`${method} ${path}: ${failure.message}${cause}`, { cause: error });
+    }
+    // Headers can arrive even when reading or decoding the body fails.
+    if (options?.response === undefined) {
+      options?.onStatus?.(response.status);
     }
     const text = await response.text();
     if (options?.response === "chat_stream") {

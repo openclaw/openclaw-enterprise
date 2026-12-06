@@ -8,6 +8,7 @@ import { asRecord } from "../../packages/utils/src/index.ts";
 import { spawnResult } from "../helpers/ci-prepare-fixture.ts";
 import { commandCalls, writeCommand } from "../helpers/fake-commands.ts";
 import { startFakePostgres } from "../helpers/fake-postgres-server.ts";
+import { socketDirectory } from "../helpers/socket-directory.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 const repositoryRoot = resolve(fileURLToPath(new URL("../../", import.meta.url)));
@@ -391,7 +392,9 @@ for (const failure of ["connection refused", "missing socket", "statement reject
       const root = await temporaryDirectory(t, "ci-postgres-settings-");
       const log = join(root, "docker.log");
       const port = 45327;
-      const socketPath = join(root, `.s.PGSQL.${port}`);
+      const socketName = `.s.PGSQL.${port}`;
+      const sockets = await socketDirectory(t, "ci-settings-", { longest: socketName });
+      const socketPath = join(sockets, socketName);
       const privateOutput = "ECONNREFUSED fixture-statement-message";
       // Linux refuses a Unix socket connection to a regular file. An absent path
       // instead produces ENOENT, and a live fixture rejects the SQL after startup.
@@ -421,7 +424,7 @@ esac`,
         {
           OCC_DOCKER_BIN: docker,
           OPENCLAW_CI_COREPACK_BIN: await allowDependencyPreflight(root),
-          OPENCLAW_CI_POSTGRES_SOCKET_DIR: root,
+          OPENCLAW_CI_POSTGRES_SOCKET_DIR: sockets,
         },
         failure === "connection refused"
           ? { code: "phase-failed", reason: "postgres-connection-refused" }

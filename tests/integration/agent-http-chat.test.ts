@@ -335,16 +335,15 @@ async function streamingChatFixture(
     return { ...selected, url: url.href };
   });
 
-  const post = (signal?: AbortSignal) =>
-    f.fetch(
-      new Request(new URL(path, f.origin), {
-        method: "POST",
-        headers: authenticatedHeaders(session, { "content-type": "application/json" }),
-        body: JSON.stringify({ messages: [{ role: "user", content: "Hello" }], stream: true }),
-        signal: signal ?? null,
-      }),
-    );
-  return { f, agent, revision, post };
+  const makeRequest = (signal?: AbortSignal) =>
+    new Request(new URL(path, f.origin), {
+      method: "POST",
+      headers: authenticatedHeaders(session, { "content-type": "application/json" }),
+      body: JSON.stringify({ messages: [{ role: "user", content: "Hello" }], stream: true }),
+      signal: signal ?? null,
+    });
+  const post = () => f.fetch(makeRequest());
+  return { f, agent, revision, makeRequest, post };
 }
 
 test("an audit outage permits authorized HTTP chat and still denies a signed-in reader", async (t) => {
@@ -385,7 +384,7 @@ test("an audit outage permits authorized HTTP chat and still denies a signed-in 
 
 test("HTTP chat records the reason for interruption during the final permission check", async (t) => {
   let forwarded = false;
-  const { f, agent, revision, post } = await streamingChatFixture(t, () => {
+  const { f, agent, revision, makeRequest } = await streamingChatFixture(t, () => {
     forwarded = true;
     return 'data: {"id":"completion-1"}\n\ndata: [DONE]\n\n';
   });
@@ -430,8 +429,15 @@ test("HTTP chat records the reason for interruption during the final permission 
       }
 
       const client = new AbortController();
-      t.after(() => client.abort());
-      const result = post(client.signal);
+      const request = makeRequest(client.signal);
+      // Node weakly references the Request's abort controller. Keep the Request
+      // alive through both the explicit disconnect and cleanup.
+      const abort = () => {
+        client.abort();
+        assert.equal(request.signal.aborted, true);
+      };
+      t.after(abort);
+      const result = f.fetch(request);
       const interrupted = assert.rejects(result, {
         code: scenario === "disconnect" ? "ABORT_ERR" : "ECONNRESET",
       });
@@ -443,7 +449,7 @@ test("HTTP chat records the reason for interruption during the final permission 
         "waiting for the final IAM check",
       );
       if (scenario === "disconnect") {
-        client.abort();
+        abort();
       } else if (scenario === "revocation") {
         // Native IAM must see the revoked grant before it answers.
         const role = memberRole(f, "chat-member");

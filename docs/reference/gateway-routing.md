@@ -255,6 +255,7 @@ Each domain entry takes only `hostname` and `purpose`. Use each purpose at most 
   publishes an inbound callback.** A domain alone cannot guarantee provider
   authentication or prevent another handler from claiming a rewritten path.
   [Slack Socket Mode](drivers/slack-channel.md) needs no public listener.
+  See [Callback ingress](drivers/channel.md#callback-ingress) before installing a callback Driver.
 
 Use distinct lowercase DNS names (253 characters total, 63 per label) outside
 private, admin and cookie scope. Exclude addresses, numeric or `0x` address
@@ -324,7 +325,7 @@ Agents' access.
 
 ## Route-specific exceptions
 
-Node and preview SecurityPolicies exempt an HTTPRoute by name. Compute
+Node, preview and callback SecurityPolicies exempt an HTTPRoute by name. Compute
 withdraws stale owned exceptions before repair and preserves newer revisions.
 It verifies the owned route, Service UID, revision and rules before granting
 an exception. It records the route UID as policy owner and checks both

@@ -9,7 +9,10 @@ import {
   scheduleTokenServiceMaintenance,
   gatewayStartupSourceDelivery,
 } from "./token-service.ts";
-import { installSelectedSandboxDrivers } from "./sandbox-drivers.ts";
+import {
+  installSelectedSandboxDrivers,
+  requireCredentialProxySelection,
+} from "./sandbox-drivers.ts";
 import {
   CONTROL_PLANE_AUDIT_WRITE_TIMEOUT_MS,
   controlPlaneAuditDatabaseOptions,
@@ -135,7 +138,7 @@ export async function composePostgresDevelopment(
     max: 1,
   });
   const close = (database: { close(): Promise<void> }) =>
-    closeResources(drivers?.credentialDeliveryRegistration, database);
+    closeResources(drivers?.credentialDeliveryRegistration, drivers?.sandboxRegistration, database);
   try {
     if (openShellAuditHeaders !== undefined) {
       validateOpenShellAuditPool(pool);
@@ -153,6 +156,9 @@ export async function composePostgresDevelopment(
       throw new Error("The platform Installation must be bootstrapped before development startup.");
     }
     const installationId = persistedInstallation.id;
+    await state.read(({ revisions }) =>
+      requireCredentialProxySelection(revisions, drivers?.credentialDeliveryRegistration?.ref),
+    );
 
     const computeDriver = options.computeDriver ?? createDevelopmentDockerComputeDriver();
     if (drivers !== undefined && computeDriver.preflight !== undefined) {
@@ -204,7 +210,7 @@ export async function composePostgresDevelopment(
       {
         oauthIssuer: oauthIssuerOperations,
         authenticationStateEncryptionSecret: config.authSecret,
-        ...installationControllerOptions(drivers?.installation, drivers?.repositoryRegistry),
+        ...installationControllerOptions(drivers),
         credentialSourceDelivery: credentialSourceDeliveryBinding(drivers),
         gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(drivers),
         namespaceLifecycleBindings: drivers?.namespaceLifecycleBindings,

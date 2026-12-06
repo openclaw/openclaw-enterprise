@@ -7,7 +7,6 @@ import type {
   HarnessAuthBinding,
   Namespace,
   Secret,
-  SecretBinding,
   SecretBindings,
   SecretReference,
   StaticCredentialSource,
@@ -89,46 +88,41 @@ function secret(namespaceId: string, name = `model-key-${randomUUID()}`): Secret
   };
 }
 
-function bindingValue(storedSecret: Secret): SecretBinding & { readonly source: SecretReference } {
-  return {
-    source: {
-      kind: "secret",
-      namespaceId: storedSecret.namespaceId,
-      id: storedSecret.id,
-    },
-    delivery: { type: "env" },
-  };
+function harnessSecretRef(secret: Secret): SecretReference {
+  return { kind: "secret", namespaceId: secret.namespaceId, id: secret.id };
 }
 
-function bindingFor(storedSecret: Secret, destination = "SERVICE_TOKEN"): SecretBindings {
-  return {
-    [destination]: bindingValue(storedSecret),
-  };
-}
-
-function bindingsFor(storedSecret: Secret, destinations: readonly string[]): SecretBindings {
+function bindingsFor(
+  source: StaticCredentialSource,
+  destinations: readonly string[],
+): SecretBindings {
+  const ref = {
+    kind: "credential_source",
+    namespaceId: source.namespaceId,
+    id: source.id,
+  } as const;
   return Object.fromEntries(
-    destinations.map((destination) => [destination, bindingValue(storedSecret)]),
+    destinations.map((name) => [name, { source: ref, delivery: { type: "env" } }]),
   );
 }
 
-function tooManyBindings(storedSecret: Secret) {
+function tooManyBindings(source: StaticCredentialSource) {
   return bindingsFor(
-    storedSecret,
+    source,
     Array.from({ length: 65 }, (_, index) => `MODEL_KEY_${index}`),
   );
 }
 
-function acceptedBindings(storedSecret: Secret) {
-  return bindingsFor(storedSecret, ["SERVICE_TOKEN", "EXTERNAL_API_KEY"]);
+function acceptedBindings(source: StaticCredentialSource) {
+  return bindingsFor(source, ["SERVICE_TOKEN", "EXTERNAL_API_KEY"]);
 }
 
-function rejectedDestinationBindings(storedSecret: Secret): readonly SecretBindings[] {
+function rejectedDestinationBindings(source: StaticCredentialSource): readonly SecretBindings[] {
   return [
-    bindingFor(storedSecret, "CODEX_TOKEN"),
-    bindingFor(storedSecret, "OPENAI_API_KEY"),
-    bindingFor(storedSecret, "PATH"),
-    tooManyBindings(storedSecret),
+    bindingsFor(source, ["CODEX_TOKEN"]),
+    bindingsFor(source, ["OPENAI_API_KEY"]),
+    bindingsFor(source, ["PATH"]),
+    tooManyBindings(source),
   ];
 }
 
@@ -136,9 +130,9 @@ async function assertStateBindingDestinationGrammar(
   state: PlatformUnitOfWork,
   namespaceId: string,
   configuration: ConfigurationInput,
-  storedSecret: Secret,
+  source: StaticCredentialSource,
 ) {
-  for (const bindings of rejectedDestinationBindings(storedSecret)) {
+  for (const bindings of rejectedDestinationBindings(source)) {
     await assert.rejects(
       state.configurations.advanceConfigurationGeneration(
         namespaceId,
@@ -154,10 +148,10 @@ async function assertStateBindingDestinationGrammar(
     namespaceId,
     configuration.id,
     configuration.generation,
-    acceptedBindings(storedSecret),
+    acceptedBindings(source),
   );
   assert.ok(advanced, "the current Configuration generation must advance");
-  assert.deepEqual(advanced.secretBindings, acceptedBindings(storedSecret));
+  assert.deepEqual(advanced.secretBindings, acceptedBindings(source));
   assert.equal(advanced.generation, configuration.generation + 1);
 }
 
@@ -202,7 +196,6 @@ function revisionFor(
     executionAdmission: { version: 2, mode: "unprotected" },
     servicePrincipalId: agent.servicePrincipalId,
     createdAt: new Date().toISOString(),
-    secretDriverId: "kubernetes-secret",
   } satisfies AgentRevision;
 }
 
@@ -222,14 +215,14 @@ async function ensureInstallation(store: PlatformStateStore) {
 
 async function gatewaySource(
   store: PlatformStateStore,
-  pool: Pool,
   namespaceId: string,
+  pool?: Pool,
 ): Promise<StaticCredentialSource> {
-  const existing = await pool.query<{ id: string }>(
+  const existing = await pool?.query<{ id: string }>(
     "SELECT id FROM occ.token_service_instances LIMIT 1",
   );
   const instanceId =
-    existing.rows[0]?.id ??
+    existing?.rows[0]?.id ??
     (
       await store.transact((state) =>
         state.installations.selectTokenServiceInstance({
@@ -260,24 +253,12 @@ function gatewayBindingFor(source: StaticCredentialSource): SecretBindings {
   };
 }
 
-async function exerciseRepository(store: PlatformStateStore) {
+async function exerciseRepository(store: PlatformStateStore, pool?: Pool) {
   await ensureInstallation(store);
   const { namespace, configuration, agent: initialAgent } = resources();
   const storedSecret = secret(namespace.id);
-  const siblingConfiguration = {
-    ...configuration,
-    id: identifier("cfg"),
-    generation: 1,
-  };
-  const secondSharedSecret = secret(namespace.id);
-  const siblingAgent = {
-    ...initialAgent,
-    id: identifier("agt"),
-    name: `Sibling ${randomUUID()}`,
-    servicePrincipalId: `service-agent-${randomUUID()}`,
-    configurationId: siblingConfiguration.id,
-  };
-
+  const source = await gatewaySource(store, namespace.id, pool);
+  const replacement = secret(namespace.id);
   const agent = await store.transact(async (state) => {
     await state.namespaces.createNamespace(namespace);
     assert.equal(await state.namespaces.hasSecrets(namespace.id), false);
@@ -287,16 +268,26 @@ async function exerciseRepository(store: PlatformStateStore) {
     assert.deepEqual(await state.secrets.findSecret(namespace.id, storedSecret.id), storedSecret);
     assert.deepEqual(await state.secrets.listSecrets(namespace.id), [storedSecret]);
     assert.deepEqual(await state.secrets.lockSecret(namespace.id, storedSecret.id), storedSecret);
-    await state.configurations.createConfiguration({
-      ...configuration,
-      secretBindings: acceptedBindings(storedSecret),
-    });
+    await state.credentialSources.createCredentialSource(source);
+    await state.configurations.createConfiguration(configuration);
     return state.agents.createAgent(initialAgent);
   });
 
   await store.transact(async (state) => {
-    await assertStateBindingDestinationGrammar(state, namespace.id, configuration, storedSecret);
-    assert.equal(await state.secrets.hasReferences(namespace.id, storedSecret.id), true);
+    await assertStateBindingDestinationGrammar(state, namespace.id, configuration, source);
+    assert.ok(await state.credentialSources.findBlockingReference(namespace.id, source.id));
+    const cleared = await state.configurations.advanceConfigurationGeneration(
+      namespace.id,
+      configuration.id,
+      configuration.generation + 1,
+      {},
+    );
+    assert.ok(cleared);
+    assert.equal(Object.hasOwn(cleared, "secretBindings"), false);
+    assert.equal(
+      await state.credentialSources.findBlockingReference(namespace.id, source.id),
+      undefined,
+    );
   });
 
   await assert.rejects(
@@ -313,27 +304,16 @@ async function exerciseRepository(store: PlatformStateStore) {
   );
 
   await store.transact(async (state) => {
-    await state.secrets.createSecret(secondSharedSecret);
-    await state.configurations.createConfiguration({
-      ...siblingConfiguration,
-      secretBindings: {
-        MODEL_KEY: bindingValue(storedSecret),
-        SECONDARY_MODEL_KEY: bindingValue(secondSharedSecret),
-      },
-    });
-    await state.agents.createAgent(siblingAgent);
-    assert.deepEqual(
-      new Set((await state.secrets.listSecrets(namespace.id)).map((item) => item.id)),
-      new Set([storedSecret.id, secondSharedSecret.id]),
-    );
-    assert.equal(await state.secrets.hasReferences(namespace.id, secondSharedSecret.id), true);
+    await state.secrets.createSecret(replacement);
   });
 
   const foreign = resources();
   const foreignSecret = secret(foreign.namespace.id);
+  const foreignSource = await gatewaySource(store, foreign.namespace.id, pool);
   await store.transact(async (state) => {
     await state.namespaces.createNamespace(foreign.namespace);
     await state.secrets.createSecret(foreignSecret);
+    await state.credentialSources.createCredentialSource(foreignSource);
     assert.deepEqual(
       (await state.secrets.listSecrets(namespace.id))
         .map((item) => item.id)
@@ -346,10 +326,10 @@ async function exerciseRepository(store: PlatformStateStore) {
     assert.equal(await state.secrets.findSecret(namespace.id, foreignSecret.id), undefined);
     assert.equal(await state.secrets.lockSecret(namespace.id, foreignSecret.id), undefined);
   });
-  // A binding to a foreign Secret is refused, even when it claims this Namespace for it.
-  const foreignBindings: readonly SecretBindings[] = [
-    bindingFor(foreignSecret),
-    { MODEL_KEY: { source: { kind: "secret", namespaceId: namespace.id, id: foreignSecret.id } } },
+  // Both the reference and the stored Source must belong to this Namespace.
+  const foreignBindings = [
+    gatewayBindingFor(foreignSource),
+    gatewayBindingFor({ ...foreignSource, namespaceId: namespace.id }),
   ];
   for (const secretBindings of foreignBindings) {
     await assert.rejects(
@@ -364,48 +344,7 @@ async function exerciseRepository(store: PlatformStateStore) {
     );
   }
 
-  const configurationBlockerSecret = secret(namespace.id);
-  const configurationBlocker = {
-    ...configuration,
-    id: identifier("cfg"),
-    generation: 1,
-    secretBindings: bindingFor(configurationBlockerSecret),
-  };
-  await store.transact(async (state) => {
-    await state.secrets.createSecret(configurationBlockerSecret);
-    await state.configurations.createConfiguration(configurationBlocker);
-    assert.equal(
-      await state.secrets.hasReferences(namespace.id, configurationBlockerSecret.id),
-      true,
-    );
-  });
-  await assert.rejects(
-    store.transact((state) =>
-      state.secrets.deleteSecret(namespace.id, configurationBlockerSecret.id),
-    ),
-    { name: "ScopeViolationError" },
-  );
-
-  await store.transact(async (state) => {
-    const cleared = await state.configurations.advanceConfigurationGeneration(
-      namespace.id,
-      configurationBlocker.id,
-      configurationBlocker.generation,
-      {},
-    );
-    assert.ok(cleared, "the current Configuration generation must advance");
-    assert.equal(Object.hasOwn(cleared, "secretBindings"), false);
-    assert.equal(
-      await state.secrets.hasReferences(namespace.id, configurationBlockerSecret.id),
-      false,
-    );
-    assert.equal(
-      await state.secrets.deleteSecret(namespace.id, configurationBlockerSecret.id),
-      true,
-    );
-  });
-
-  // Service account token references must retain sources without ordinary environment bindings.
+  // The direct Harness binding must still retain its Namespace Secret.
   const revisionSecret = secret(namespace.id);
   const activeSecret = secret(namespace.id);
   const activeRevisionId = await store.transact(async (state) => {
@@ -413,7 +352,7 @@ async function exerciseRepository(store: PlatformStateStore) {
     await state.secrets.createSecret(activeSecret);
     await state.agents.updateConfiguration(namespace.id, agent.id, configuration.id, undefined, {
       method: "codex_pat",
-      source: bindingValue(revisionSecret).source,
+      source: harnessSecretRef(revisionSecret),
     });
     // The Agent's own Harness binding retains its Secret before any revision exists.
     assert.equal(await state.secrets.hasReferences(namespace.id, revisionSecret.id), true);
@@ -446,7 +385,7 @@ async function exerciseRepository(store: PlatformStateStore) {
 
     await state.agents.updateConfiguration(namespace.id, agent.id, configuration.id, undefined, {
       method: "codex_pat",
-      source: bindingValue(activeSecret).source,
+      source: harnessSecretRef(activeSecret),
     });
     const activeRevision = await state.revisions.createRevision(
       revisionFor(agent, { ...configuration, generation: 3 }, activeSecret, 2),
@@ -469,10 +408,10 @@ async function exerciseRepository(store: PlatformStateStore) {
   await store.transact(async (state) => {
     await state.agents.updateConfiguration(namespace.id, agent.id, configuration.id, undefined, {
       method: "codex_pat",
-      source: bindingValue(secondSharedSecret).source,
+      source: harnessSecretRef(replacement),
     });
     const replacementRevision = await state.revisions.createRevision(
-      revisionFor(agent, { ...configuration, generation: 3 }, secondSharedSecret, 3),
+      revisionFor(agent, { ...configuration, generation: 3 }, replacement, 3),
     );
     await state.agents.compareAndSetActiveRevision(
       namespace.id,
@@ -515,7 +454,7 @@ test(
     const foreignSource = secret(foreign.namespace.id);
     const auth = {
       method: "codex_pat",
-      source: bindingValue(source).source,
+      source: harnessSecretRef(source),
     } satisfies HarnessAuthBinding;
     await store.transact(async (state) => {
       await state.namespaces.createNamespace(namespace);
@@ -536,7 +475,7 @@ test(
     const invalidBindings: readonly (readonly [binding: unknown, code: string])[] = [
       [{ ...auth, source: { ...auth.source, id: identifier("sec") } }, "23503"],
       [{ ...auth, source: { ...auth.source, id: foreignSource.id } }, "23503"],
-      [{ ...auth, source: bindingValue(foreignSource).source }, "23514"],
+      [{ ...auth, source: harnessSecretRef(foreignSource) }, "23514"],
       [{ ...auth, method: "oauth" }, "23514"],
       [{ method: "chatgpt_service_account", serviceAccountId: identifier("sa") }, "23514"],
       [{ ...auth, refreshToken: "must-not-be-stored-in-database" }, "23514"],
@@ -574,7 +513,7 @@ test(
     await ensureInstallation(store);
     const { namespace, configuration, agent: draft } = resources();
     const harnessSecret = secret(namespace.id);
-    const source = await gatewaySource(store, pool, namespace.id);
+    const source = await gatewaySource(store, namespace.id, pool);
     const gatewayBindings = gatewayBindingFor(source);
     const { agent, first } = await store.transact(async (state) => {
       await state.namespaces.createNamespace(namespace);
@@ -586,7 +525,7 @@ test(
       });
       const agent = await state.agents.createAgent({
         ...draft,
-        harnessAuth: { method: "codex_pat", source: bindingValue(harnessSecret).source },
+        harnessAuth: { method: "codex_pat", source: harnessSecretRef(harnessSecret) },
       });
       const first = await state.revisions.createRevision({
         ...revisionFor(agent, configuration, harnessSecret, 1),
@@ -695,7 +634,7 @@ test(
     await ensureInstallation(store);
     const { namespace } = resources();
     const harnessSecret = secret(namespace.id);
-    const source = await gatewaySource(store, pool, namespace.id);
+    const source = await gatewaySource(store, namespace.id, pool);
     const workId = `agent-provisioning:${randomUUID().replaceAll("-", "")}`;
     const record = await store.transact(async (state) => {
       await state.namespaces.createNamespace(namespace);
@@ -721,7 +660,7 @@ test(
             values: { agents: { defaults: agentDefaults() } },
             secretBindings: gatewayBindingFor(source),
           },
-          harnessAuth: { method: "api_key", source: bindingValue(harnessSecret).source },
+          harnessAuth: { method: "api_key", source: harnessSecretRef(harnessSecret) },
           drivers: {
             compute: "compute-test",
             configuration: "configuration-test",
@@ -779,7 +718,10 @@ test(
     context.after(() => pool.end());
     const store = new PostgresPlatformState(pool);
 
-    const { namespace, agent, configuration, revisionSecret } = await exerciseRepository(store);
+    const { namespace, agent, configuration, revisionSecret } = await exerciseRepository(
+      store,
+      pool,
+    );
     const storedAuth = await pool.query<Record<string, unknown>>(
       "SELECT harness_auth, harness_auth_secret_id FROM occ.agents WHERE namespace_id = $1 AND id = $2",
       [namespace.id, agent.id],
@@ -810,16 +752,18 @@ test(
     const sqlSecret = secret(namespace.id, `sql-key-${randomUUID()}`);
 
     await store.transact((state) => state.secrets.createSecret(sqlSecret));
-    for (const bindings of rejectedDestinationBindings(sqlSecret)) {
+    const sqlSource = await gatewaySource(store, namespace.id, pool);
+    await store.transact((state) => state.credentialSources.createCredentialSource(sqlSource));
+    for (const bindings of rejectedDestinationBindings(sqlSource)) {
       await assert.rejects(insertSqlConfiguration(pool, namespace.id, bindings), { code: "23514" });
     }
 
-    await insertSqlConfiguration(pool, namespace.id, acceptedBindings(sqlSecret));
+    await insertSqlConfiguration(pool, namespace.id, acceptedBindings(sqlSource));
 
     await assert.rejects(
       insertSqlConfiguration(pool, namespace.id, {
         INVALID: {
-          source: { kind: "secret", namespaceId: namespace.id, id: sqlSecret.id },
+          source: { kind: "credential_source", namespaceId: namespace.id, id: sqlSource.id },
           unexpected: true,
         },
       }),
@@ -900,8 +844,6 @@ test(
               configuration: {},
             },
             compute: { id: "compute-test", implementation: "deterministic-test" },
-            secret_driver_id: "kubernetes-secret",
-            secret_bindings: bindingFor(sqlSecret),
             harness_auth: { method: "runtime" },
             execution_admission: { version: 2, mode: "unprotected" },
             unexpected: true,

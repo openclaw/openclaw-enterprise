@@ -179,7 +179,8 @@ below. For `stockLauncher.namespace`, choose an unused name outside `oce-`
 that differs from the control-plane namespace. Never create or adopt it.
 Start in dedicated-key mode. Omit `agentGrants`, the GitHub Backend,
 `repository` and its ceiling. Allow only `api.openai.com:443`.
-For managed Sources, select the `occ` TokenService now.
+For managed Sources, select the `occ` TokenService now and follow the
+[managed Source setup](#use-a-managed-openai-source).
 
 1. Find the exact Kubernetes namespace name:
    - OCE-managed Namespace: [look up the generated name](../../guides/deploy/production-agents.md#use-a-driver-managed-kubernetes-namespace) (`oce-<15-hex>`).
@@ -225,7 +226,10 @@ Dedicated-key mode serves a dedicated Codex Agent with a static OpenAI API key o
 
 Before replacing or rolling back controller software, [retire running managed stock Box revisions with the original API and Worker](../../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair). This applies when the controller changes. For dedicated keys, follow the image-pair steps.
 
-Use an OCE-managed Namespace, `occ` TokenService, migration 0103 (after approval), and the pinned companion image in both the Installation and admission policy. [Register a static OpenAI Source](../credential-sources/managed-static.md#register-a-source), save a stopped dedicated Codex Agent with `harnessAuth: { method: "credential_source", sourceId }` and `credentialSources[0].sourceId`, grant deployer and Agent `credential_source:operate` on each attached Source, and configure `kubernetes.stockLauncher.agentGrants`:
+Select the [Strands Box Credential Proxy](selection.md#select-a-credential-proxy)
+with the same ID as the Sandbox. Use an OCE-managed Namespace, `occ` TokenService,
+migration 0103 (after approval), and the pinned companion image in both the
+Installation and admission policy. [Register a static OpenAI Source](../credential-sources/managed-static.md#register-a-source), save a stopped dedicated Codex Agent with `harnessAuth: { method: "credential_source", sourceId }` and `credentialSources[0].sourceId`, grant deployer and Agent `credential_source:operate` on each attached Source, and configure `kubernetes.stockLauncher.agentGrants`:
 
 ```yaml
 agentGrants:
@@ -254,3 +258,11 @@ Only the named Agent uses this Source under `v8` `standalone` admission. Leave `
 - **Material limits.** Each JSON file (`material.json` / `tokens.json`) has a 64 KiB cap. Each secret must be 16–4096 printable ASCII bytes (`0x21`–`0x7E`) not starting with `strands_box_`. Static model/API Source updates return `409` while referenced by any active or retained revision (retire before rotating).
 - **Withdrawal.** Model Source withdrawal blocks new OCC HTTP chats; withdrawing only a GitHub or direct Source keeps chat working. After any Source withdrawal, refresh checks reject all Sources on that revision offline too (also verifying running state, grants, repository access and `credential_source:operate`). Already-authorized writes or provider mints (returning `503`) cannot be undone.
 - **Stop.** Running Pods keep static model/API keys and cached Git/OAuth tokens until expiry or provider revocation, but Stop blocks new OCC chats. Withdrawal completes as `revoked` only once the Pod and copies disappear. Retain the matching controller registration until cleanup completes; deployment, refresh and observation require an unchanged configuration while Stop and cleanup tolerate changes.
+
+### Check a denied shell command
+
+The stock launcher uses Node.js to start the Harness. Box checks separately
+whether the shell may start each program. If `node --version` exits with code
+126 and reports `[default-deny]` for `/usr/local/bin/node`, the shell lacks
+permission to run Node.js. Run your Node.js tests in CI or on your development
+machine.

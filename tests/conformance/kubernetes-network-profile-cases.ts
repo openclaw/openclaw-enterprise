@@ -395,16 +395,8 @@ function preProfilePolicy(policy: RenderedPolicy) {
 }
 
 export async function checkPreProfileNamespaceGrants(embedded: boolean) {
-  const {
-    driver,
-    revision,
-    namespace,
-    objects,
-    records,
-    state,
-    context: fixtureContext,
-  } = workspaceSetupFixture(embedded);
-  const context = { ...fixtureContext, secretEnvironment: [] };
+  const { driver, revision, namespace, objects, records, state, context } =
+    workspaceSetupFixture(embedded);
   const renderer = computeDriver(driver);
   const execution = { name: namespace, plane: "execution" } as const;
   const control = { name: kubernetesNamespaceName(tenant.id), plane: "control" } as const;
@@ -536,14 +528,7 @@ export async function checkPreProfileNamespaceGrants(embedded: boolean) {
 }
 
 export async function checkWorkspaceNodePolicyNarrowing() {
-  const {
-    driver,
-    revision,
-    namespace,
-    objects,
-    context: fixtureContext,
-  } = workspaceSetupFixture(false);
-  const context = { ...fixtureContext, secretEnvironment: [] };
+  const { driver, revision, namespace, objects, context } = workspaceSetupFixture(false);
   const key = `NetworkPolicy:${namespace}:allow-node-gateway`;
   const current: unknown = computeDriver(driver)["workspaceNodeNetworkPolicy"](
     { namespaceId: tenant.id },
@@ -572,16 +557,8 @@ export async function checkWorkspaceNodePolicyNarrowing() {
 }
 
 export async function checkPreProfileEmbeddedModelEgress() {
-  const {
-    driver,
-    revision,
-    namespace,
-    objects,
-    records,
-    state,
-    context: fixtureContext,
-  } = workspaceSetupFixture(true);
-  const context = { ...fixtureContext, secretEnvironment: [] };
+  const { driver, revision, namespace, objects, records, state, context } =
+    workspaceSetupFixture(true);
   await driver.prepareRevision(revision, context);
   const gatewayKey = `Deployment:${namespace}:gateway-${digest(revision.agentId)}`;
   const runtimeKey = `NetworkPolicy:${namespace}:allow-agent-runtime-${digest(revision.agentId)}`;
@@ -625,16 +602,8 @@ export async function checkPreProfileEmbeddedModelEgress() {
 }
 
 export async function checkPreProfileGatewayUpgrade(embedded: boolean) {
-  const {
-    driver,
-    revision,
-    namespace,
-    objects,
-    records,
-    state,
-    context: fixtureContext,
-  } = workspaceSetupFixture(embedded);
-  const context = { ...fixtureContext, secretEnvironment: [] };
+  const { driver, revision, namespace, objects, records, state, context } =
+    workspaceSetupFixture(embedded);
   const gatewayNamespace = embedded ? namespace : kubernetesNamespaceName(tenant.id);
   const gatewayName = `gateway-${digest(revision.agentId)}`;
   const gatewayKey = `Deployment:${gatewayNamespace}:${gatewayName}`;

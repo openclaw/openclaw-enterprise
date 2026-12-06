@@ -91,7 +91,7 @@ export async function persistGuardedDeployment(context: TestContext, databaseUrl
     const owner = new OCCTokenServiceDriver(
       ownerId,
       installation.id,
-      secretDriver.privateSecrets,
+      secretDriver,
       instanceId,
       store,
     );

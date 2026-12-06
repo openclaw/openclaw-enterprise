@@ -1,7 +1,7 @@
 ---
 created: "2026-09-21"
-updated: 2026-12-03
-last_updated_session: authoring-run/e811ce1e-6f29-4994-a09e-3de4034d7f62
+updated: 2026-12-06
+last_updated_session: authoring-run/8dddd2cc-4dab-4322-8ca1-1b3ca28649fd
 ---
 
 # OpenShell Sandbox provisioning flow
@@ -136,6 +136,16 @@ Failed discovery aborts. Uninstall removes recorded policies.
 persisted policies (maximum 1 MiB) before adding them to generated rules.
 Cleanup verifies cluster, project and volume ownership.
 See [startup network policy](../guides/deploy/local-sandbox-network-policy.md).
+
+The documented local quickstart runs
+`docs/snippets/openshell-quickstart/configure-installation.mts` before the Helm
+reload. It selects the Console-managed GitHub Backend and Repo Driver and
+removes the generated GitHub Git inspection bypass. The EKS quickstart renders
+the same repository configuration from
+`docs/snippets/openshell-quickstart/kubernetes/installation.jq`. Both start
+without a GitHub App key or repository grants. OCC TokenService owns GitHub
+credential custody. The paired Credential Proxy delivers credentials after an
+operator registers a Client and an Agent deployment admits its repository selections.
 
 ### 0.1. Check Harness mode support
 
@@ -396,6 +406,8 @@ setup, retry and restart under setgid parents. It excludes Kubernetes and model 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-06 01:24: Trace managed GitHub configuration in fresh OpenShell quickstarts. (authoring-run/8dddd2cc-4dab-4322-8ca1-1b3ca28649fd - da40f288)
 
 - 2026-12-03 16:36: Link Git withdrawal to the native Credential Proxy implementation. (authoring-run/e811ce1e-6f29-4994-a09e-3de4034d7f62 - 7ec128c324a6908da0f182cba1022a9318cbd559)
 

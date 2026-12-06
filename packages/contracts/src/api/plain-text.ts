@@ -23,6 +23,7 @@ export const PLAIN_TEXT_PATTERN = /^(?!\s)(?!.*\s$)[^\u0000-\u001f\u007f-\u009f\
 export const BACKEND_ID_PATTERN = PLAIN_TEXT_PATTERN;
 export const BACKEND_ID_MAX_CHARACTERS = 200;
 
+export const CREDENTIAL_SOURCE_ID_PATTERN = `^cs_${UUID_V4}$`;
 export const SECRET_ID_PATTERN = `^sec_${UUID_V4}$`;
 
 const SECRET_ID = new RegExp(SECRET_ID_PATTERN, "u");
