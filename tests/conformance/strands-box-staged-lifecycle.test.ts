@@ -197,6 +197,9 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
     return created;
   };
   const pods: KubernetesObject[] = [];
+  // Each kubelet nudge, with whether its object already existed. Every nudge is
+  // refused here: the write it follows must still succeed.
+  const nudges: string[] = [];
   const kubernetes = Object.assign(Object.create(KubernetesObjectApi.prototype), {
     read(ref: KubernetesObject) {
       const object = resources.get(key(ref));
@@ -206,6 +209,15 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
       return object;
     },
     create,
+    patch(ref: KubernetesObject) {
+      assert.equal(key(ref), "Pod/launcher");
+      assert.equal(ref.metadata!.namespace, namespace);
+      const projection = ref.metadata!.annotations!["openclaw.dev/strands-box-projection"];
+      const written =
+        projection === "material" ? `Secret/${name}-material` : `ConfigMap/${name}-release`;
+      nudges.push(`${projection}:${resources.has(written)}`);
+      throw Object.assign(new Error("forbidden"), { code: 403 });
+    },
     list: (_apiVersion: string, kind: string) => ({
       items:
         kind === "Pod"
@@ -531,9 +543,12 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
       });
     }
   }
+  assert.deepEqual(nudges, []);
   await checkDispatch(materialKey, (signal) =>
     proxy.configureDeployment({ ...context, signal }, push),
   );
+  // Only the one CREATE that succeeded nudges the kubelet, after the Secret exists.
+  assert.deepEqual(nudges.splice(0), ["material:true"]);
   for (const { reply, stored, error } of [
     { reply: "changed", stored: "changed", error: invalidDelivery },
     { reply: "lost", stored: "changed", error: invalidDelivery },
@@ -660,7 +675,9 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   await assert.rejects(driver.activateStagedHarness(context), invalidDelivery);
   receipt = report;
   assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
+  nudges.length = 0;
   await checkDispatch(releaseKey, (signal) => driver.activateStagedHarness({ ...context, signal }));
+  assert.deepEqual(nudges.splice(0), ["release:true"]);
   await t.test("an owner change during verification blocks release", async (t) => {
     const replacement = new OCCTokenServiceDriver(
       "replacement",
