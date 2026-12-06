@@ -4046,6 +4046,10 @@ function renderAgentForm(
     if (savePatForDiscovery.hidden || savePatForDiscovery.disabled) {
       return;
     }
+    // Saving locks the chooser, so resolve any unused selection first.
+    if (presets.refuseUnused()) {
+      return;
+    }
     pending = true;
     feedback.textContent = "";
     updateControls();
