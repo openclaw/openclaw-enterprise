@@ -1,4 +1,5 @@
-import { channelEgressOptions, slackChannelDrivers } from "../helpers/channel-egress.ts";
+import { createChannelProviders } from "../../apps/controller/src/drivers/channel/index.ts";
+import { channelEgressOptions } from "../helpers/channel-egress.ts";
 import {
   callbackGatewayFixture,
   workspaceSetupFixture,
@@ -461,6 +462,16 @@ test(
   "workspace node identity is Agent-scoped and only Agent deletion removes it",
   checkAgentScopedWorkspaceNodeIdentity,
 );
+
+function teamsOptions(overrides = {}) {
+  return routedOptions({
+    ...overrides,
+    gatewayRouting: {
+      ...gatewayRouting,
+      public: { domains: [{ hostname: "callbacks.example.test", purpose: "channels" }] },
+    },
+  });
+}
 
 test(
   "retiring an upgraded revision removes its legacy node Secret and keeps the Agent node",
@@ -5257,6 +5268,78 @@ test(
   renderDedicatedCodexSeccompProfile,
 );
 
+test("Teams Gateways route only provider traffic through the process-wide channel proxy", () => {
+  const runtime = {
+    transportSecretPrefix: "transport",
+    gatewayStorageClassName: "local-path",
+    channelEgress: channelEgressOptions,
+  };
+  const ownership = { namespaceId: tenant.id, agentId: "agent-routed", revisionId: "revision-1" };
+  const namespace = { name: kubernetesNamespaceName(tenant.id), plane: "execution" };
+  const routing = (providers) => ({
+    providers,
+    drivers: [],
+    destinations: [],
+    proxyUrl: "http://channel-egress.envoy-gateway-system.svc:10001",
+    binding: {
+      id: "binding-1",
+      namespaceId: tenant.id,
+      namespace: namespace.name,
+      agentId: ownership.agentId,
+      revisionId: ownership.revisionId,
+      policyHash: "policy",
+      port: 10001,
+      state: "reserved",
+    },
+  });
+  const render = (driver, providers) =>
+    Object.fromEntries(
+      driver
+        .deployment({
+          name: "teams-gateway",
+          ownership,
+          namespace,
+          images: { runtime: "gateway:local", workspaceSetup: driver.options.images.gateway },
+          serviceAccountName: "teams-gateway",
+          role: "gateway",
+          environment: {},
+          loggingLevel: "info",
+          configuration: driver.gatewayConfiguration(routedRevision(driver), undefined, namespace),
+          enabledChannels: routing(providers),
+        })
+        .spec.template.spec.containers[0].env.map(({ name, value }) => [name, value]),
+    );
+  for (const executionCluster of [undefined, twoClusterOptions().executionCluster]) {
+    const driver = createKubernetesComputeDriver({
+      ...teamsOptions({ runtime }),
+      ...(executionCluster === undefined ? {} : { executionCluster }),
+    });
+    const env = render(driver, ["msteams"]);
+    // The Teams SDK follows Node's process-wide proxy, so Envoy sees every CONNECT it makes.
+    assert.equal(env.NODE_USE_ENV_PROXY, "1");
+    assert.equal(env.HTTPS_PROXY, routing([]).proxyUrl);
+    // Compute-assigned Harness and peer status routes are not channel destinations: through
+    // the Agent's listener, Envoy would refuse them and the Gateway could not reach its Harness.
+    const bypass = env.NO_PROXY.split(",");
+    const peers = ["APP_SERVER_URL", "OPENCLAW_PEER_PLUGIN_STATUS_URL"].filter(
+      (name) => env[name] !== undefined,
+    );
+    assert.deepEqual(
+      peers,
+      executionCluster === undefined
+        ? ["APP_SERVER_URL"]
+        : ["APP_SERVER_URL", "OPENCLAW_PEER_PLUGIN_STATUS_URL"],
+    );
+    for (const name of peers) {
+      assert.ok(bypass.includes(new URL(env[name]).hostname), name);
+    }
+    // Slack's SDK reads HTTPS_PROXY itself; its Gateway keeps Node's default direct routing.
+    const slack = render(driver, ["slack"]);
+    assert.equal(slack.NODE_USE_ENV_PROXY, undefined);
+    assert.equal(slack.NO_PROXY, undefined);
+  }
+});
+
 test(
   "retired OAuth Harness authentication fails closed before workload preparation",
   rejectRetiredOAuthHarnessAuthentication,
@@ -5427,7 +5510,6 @@ test("dedicated OpenClaw gateway receives Agent plugin approvers without plugin 
     role: "gateway",
     environment: {},
     loggingLevel: "info",
-    enabledChannels: [],
     pluginRuntime: snapshot,
   });
   const pod = gateway.spec.template.spec;
@@ -5964,14 +6046,14 @@ test(
 
 test("native channel settings require readable Credential Source bindings", async () => {
   const driver = new KubernetesComputeDriver(
-    routedOptions({
+    teamsOptions({
       runtime: {
         transportSecretPrefix: "transport",
         gatewayStorageClassName: "local-path",
         channelEgress: channelEgressOptions,
       },
     }),
-    { nodeEnrollment: {}, channelDrivers: slackChannelDrivers },
+    { nodeEnrollment: {}, channelDrivers: createChannelProviders() },
   );
   const agentId = "agent-a";
   const revision = {
@@ -6012,8 +6094,105 @@ test("native channel settings require readable Credential Source bindings", asyn
 
   // Real Gateway/Harness projection and revocation run in the credentialed
   // Kubernetes workflow. This case checks credential-reference admission only.
+  // Installation callback routing must be refused at deploy admission, before
+  // a dedicated redeploy can stop its working predecessor. Draft save still works.
+  const callbackOptions = structuredClone(driver.options);
+  delete callbackOptions.gatewayRouting.public;
+  const withoutCallback = new KubernetesComputeDriver(callbackOptions, {
+    nodeEnrollment: {},
+    channelDrivers: createChannelProviders(),
+  });
+  const teamsConfiguration = {
+    agents: { defaults: { model: "codex/gpt-5" } },
+    channels: { msteams: { enabled: true, authType: "secret" } },
+  };
+  assert.doesNotThrow(() =>
+    withoutCallback.validateHarnessAuth(
+      revision.harness,
+      revision.harnessAuth,
+      teamsConfiguration,
+      null,
+    ),
+  );
+  assert.throws(
+    () =>
+      withoutCallback.validateHarnessAuth(
+        revision.harness,
+        revision.harnessAuth,
+        teamsConfiguration,
+        secretBindings,
+      ),
+    /requires a public Gateway domain with purpose channels/,
+  );
+
+  const appId = "00000000-0000-4000-8000-0000000000aa";
+  const oneTeamsBot = "must not be set: OCE serves one Teams bot, configured on channels.msteams";
+  const appPasswordOnly = "must not be set: OCE checks the app password";
+  for (const msteams of [
+    { enabled: true },
+    { webhook: {} },
+    { webhook: { path: "/api/messages" } },
+    { appId, tenantId: appId.toUpperCase(), cloud: "Public", legacyWebhook: false },
+  ]) {
+    driver.validateHarnessAuth(
+      revision.harness,
+      revision.harnessAuth,
+      { ...teamsConfiguration, channels: { msteams: { authType: "secret", ...msteams } } },
+      secretBindings,
+    );
+  }
+  // Only Microsoft's public cloud, the one rewritten callback path and IDs the Teams Channel
+  // Driver can read as written are served, so Configuration save refuses the rest where it is
+  // written, before any deployment.
+  for (const [msteams, setting, requirement] of [
+    [{ webhook: { path: "/custom-callback" } }, "webhook.path", "must be /api/messages"],
+    [{ webhook: "/api/messages" }, "webhook.path", "must be /api/messages"],
+    [{ legacyWebhook: true }, "legacyWebhook", "must be false"],
+    [{ cloud: "USGov" }, "cloud", "must be Public"],
+    [{ appId: "${TEAMS_APP_ID}" }, "appId", "must be a literal GUID"],
+    [{ tenantId: `${appId} ` }, "tenantId", "must be a literal GUID"],
+    // An account's callback path or access policy would apply unseen: the native runtime
+    // merges accounts.default over these settings and serves a named account at another path.
+    [{ accounts: { default: { webhook: { path: "/other" } } } }, "accounts", oneTeamsBot],
+    [{ defaultAccount: "second" }, "defaultAccount", oneTeamsBot],
+    // Federated settings make the native plugin authenticate without the app password that OCC
+    // checks, and a service URL selects another cloud's Bot Connector.
+    [{ authType: "federated" }, "authType", "must be secret"],
+    // Without the setting the native plugin reads MSTEAMS_AUTH_TYPE from the Gateway's
+    // environment, where a bound credential could select federated authentication.
+    [{ authType: undefined }, "authType", "must be secret"],
+    [{ certificatePath: "/tmp/cert.pem" }, "certificatePath", appPasswordOnly],
+    [{ useManagedIdentity: true }, "useManagedIdentity", appPasswordOnly],
+    [{ managedIdentityClientId: appId }, "managedIdentityClientId", appPasswordOnly],
+    [
+      { serviceUrl: "https://smba.infra.gov.teams.microsoft.us/gcc/" },
+      "serviceUrl",
+      "must be on smba.trafficmanager.net",
+    ],
+    // A reference in an access list resolves only in the Gateway, where it could admit anyone.
+    [{ allowFrom: ["${TEAMS_USERS}"] }, "allowFrom", "must use literal IDs"],
+    [{ groupAllowFrom: ["$TEAMS_USERS"] }, "groupAllowFrom", "must use literal IDs"],
+    [{ teams: { "${TEAM}": { channels: {} } } }, "teams", "must use literal IDs"],
+    [{ teams: ["${TEAM}"] }, "teams", "must use literal IDs"],
+    [{ teams: { team: { channels: ["${CHANNEL}"] } } }, "teams", "must use literal IDs"],
+  ]) {
+    assert.throws(
+      () =>
+        driver.validateConfiguration({
+          ...teamsConfiguration,
+          channels: { msteams: { authType: "secret", ...msteams } },
+        }),
+      { message: `Configuration setting channels.msteams.${setting} ${requirement}.` },
+    );
+  }
+  driver.validateConfiguration({
+    ...teamsConfiguration,
+    channels: {
+      msteams: { serviceUrl: "https://smba.trafficmanager.net/amer/", authType: "secret" },
+    },
+  });
   await assert.rejects(
-    driver.prepareRevision({
+    withoutCallback.prepareRevision({
       ...revision,
       configuration: {
         agents: { defaults: { model: "codex/gpt-5" } },
@@ -6026,7 +6205,12 @@ test("native channel settings require readable Credential Source bindings", asyn
         diagnostics: { otel: { logs: false } },
       },
     }),
-    { message: unsupportedChannelRefusal("channels.discord") },
+    {
+      message: unsupportedChannelRefusal(
+        "channels.discord",
+        driver.channelDrivers.map(({ provider }) => provider),
+      ),
+    },
   );
 
   const slackToken = (botToken) => ({

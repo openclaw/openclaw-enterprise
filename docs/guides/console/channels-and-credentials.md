@@ -54,9 +54,14 @@ If creation cannot be confirmed, check **Credentials** before trying again. You 
 
 For native Slack settings, Create Agent and the Configuration JSON editor show Source selectors for references in unsaved settings. Select the Source before saving the reference. The Agent **Credentials** tab can replace a Source for each saved app token, bot token, signing secret, user token, or relay authentication token, including named accounts. Directory search and approver lookup use the selected bot Source and require exact Source `operate` plus permission to edit the target. The Console never retrieves stored credential values. Deploy the saved draft before expecting the running Agent to use it.
 
-Microsoft Teams has no console editor. Existing Teams settings remain visible
-in native Configuration JSON, but a Teams-enabled draft cannot deploy through
-the console. Use the operator workflow for those Agents.
+For Microsoft Teams, configure app and tenant IDs, select or add the app
+password Credential Source, and choose channel and personal-message access in the Teams
+editor. Paste a Team link to search its standard channels and members by name
+when its app has Team-scoped directory consent. Exact-ID entry remains available.
+Follow [Teams setup](../integrations/teams.md) for the required public
+callback listener and Microsoft app registration. A missing password binding
+blocks console deployment. Advanced native shapes remain inspectable through
+Configuration JSON.
 
 ## Credentials tab
 

@@ -86,7 +86,7 @@ import {
   revokeAdministratorGrant,
   revokeMemberGrant,
   selectSecret,
-  setSlackSelection,
+  setDirectorySelection,
   waitForEnabled,
   waitForInputValue,
 } from "./console-agents-browser-helpers.ts";
@@ -656,7 +656,7 @@ test("Create Agent names a refused Slack token form once, under its Configuratio
   await page.getByRole("button", { name: "Configure Slack" }).click();
   const slack = page.getByRole("dialog", { name: "Configure Slack" });
   await slack.getByLabel("Direct-message policy").selectOption("disabled");
-  await setSlackSelection(
+  await setDirectorySelection(
     slack.getByRole("combobox", { name: "Channels", exact: true }),
     "CFORMS1",
   );

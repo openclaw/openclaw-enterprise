@@ -27,7 +27,8 @@ const echoPattern =
 const observing = process.env.PROBE_OBSERVE_NATIVE_PORT !== undefined;
 const workspaceHistory = process.env.PROBE_ENDPOINT_WORKSPACE_HISTORY === "1";
 const publicReadJourney = process.env.PROBE_PUBLIC_READ_JOURNEY === "1";
-const slackStandIn = process.env.PROBE_SLACK_STANDIN === "1";
+// Stands in for the Slack Web API and Socket Mode and for Microsoft OAuth (Teams credential check).
+const channelStandIn = process.env.PROBE_CHANNEL_STANDIN === "1";
 const skipperFixture =
   process.env.PROBE_SKIPPER_PREPARED_COMPUTE === "1"
     ? (await import("./skipper-prepared-compute-model.mjs")).createSkipperPreparedComputeEvents(
@@ -500,7 +501,7 @@ function turn(transport, model, request, respond, closed, caller) {
 }
 
 function slackRequest(request, response) {
-  if (!slackStandIn || request.headers.host?.split(":")[0] !== "slack.com") {
+  if (!channelStandIn || request.headers.host?.split(":")[0] !== "slack.com") {
     return false;
   }
   const method = new URL(request.url, "https://slack.com").pathname.replace(/^\/api\//, "");
@@ -547,10 +548,37 @@ function slackRequest(request, response) {
   return true;
 }
 
+// Microsoft OAuth for OCC's Teams credential check: a client-credentials token request succeeds.
+function microsoftRequest(request, response) {
+  if (!channelStandIn || request.headers.host?.split(":")[0] !== "login.microsoftonline.com") {
+    return false;
+  }
+  let body = "";
+  request.setEncoding("utf8");
+  request.on("data", (chunk) => {
+    body += chunk;
+  });
+  request.on("end", () => {
+    const accepted =
+      request.method === "POST" &&
+      /^\/[^/]+\/oauth2\/v2\.0\/token$/.test(new URL(request.url, "https://x").pathname) &&
+      new URLSearchParams(body).get("grant_type") === "client_credentials";
+    response.writeHead(accepted ? 200 : 401, { "content-type": "application/json" });
+    response.end(
+      JSON.stringify(
+        accepted
+          ? { token_type: "Bearer", expires_in: 3600, access_token: "smoke-teams-access-token" }
+          : { error: "invalid_client" },
+      ),
+    );
+  });
+  return true;
+}
+
 const server = createServer(
   { key: readFileSync("/fixture/key.pem"), cert: readFileSync("/fixture/cert.pem") },
   (request, response) => {
-    if (slackRequest(request, response)) {
+    if (slackRequest(request, response) || microsoftRequest(request, response)) {
       return;
     }
     const caller = callerLabel(request);
@@ -624,7 +652,7 @@ server.on("tlsClientError", (error) => emit({ event: "tls-error", code: error.co
 const sockets = new WebSocketServer({ noServer: true });
 server.on("upgrade", (request, socket, head) => {
   if (
-    slackStandIn &&
+    channelStandIn &&
     request.headers.host?.split(":")[0] === "wss-primary.slack.com" &&
     request.url?.startsWith("/socket/")
   ) {

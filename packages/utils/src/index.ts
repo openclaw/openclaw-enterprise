@@ -8,6 +8,8 @@ export {
 } from "./objects.ts";
 export { splitModelRef } from "./models.ts";
 export {
+  GUID_PATTERN,
+  isGuid,
   isNonEmptyString,
   isPositiveSafeInteger,
   MAX_COMPUTE_FAILURE_MESSAGE_LENGTH,

@@ -1,5 +1,12 @@
 import assert from "node:assert/strict";
+import { chmod, readdir, rm } from "node:fs/promises";
+import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { temporaryDirectory } from "../fixtures/repository-credentials/process.ts";
+import { execute, runDocker } from "../helpers/runtime-image-docker.ts";
+import { createModelProbeCertificates } from "../helpers/runtime-model-probe-certificates.ts";
 import {
   image,
   runtimeImageModel,
@@ -15,6 +22,7 @@ import { verifyRuntimeGatewayProbeCleanup } from "./runtime-image-gateway-probe-
 import { verifyBundledCodexStartup } from "./runtime-image-bundled-codex-case.ts";
 import { verifyDedicatedGatewayAssets } from "./runtime-image-dedicated-assets-case.ts";
 import {
+  assertBundledPluginLoaded,
   assertBundledSlackPluginLoaded,
   assertGatewayModelLog,
   assertGatewayReadyLog,
@@ -139,4 +147,96 @@ test(
   imageTestOptions,
   () =>
     verifyNativeThread(requiredImage(), controller.harness, seccompOptions, syntheticCodexApiKey),
+);
+
+test(
+  "runtime image serves the bundled Teams callback with SDK authentication and no legacy listener",
+  imageTestOptions,
+  async (t) => {
+    // Synthetic credentials never leave the network-disabled container. This proves
+    // packaging and JWT rejection, not Microsoft tenant access or a model reply.
+    const { containerName, pluginList } = await runGatewaySmoke(t, "openclaw", {
+      collectPlugins: true,
+      configuration: createAdmittedRuntimeImageConfiguration("openclaw", { enableTeams: true }),
+      extraEnvironment: ["MSTEAMS_APP_PASSWORD=synthetic-teams-password"],
+    });
+    assertBundledPluginLoaded(pluginList, "msteams");
+    // Wait for the asynchronous channel to register its route after gateway readiness. The
+    // forged request also carries the trusted-proxy identity header that workspace-file access
+    // uses: the Teams callback must still require a valid Bot Framework JWT, never that header.
+    const probe = String.raw`
+const deadline = Date.now() + 20000;
+let response;
+while (Date.now() < deadline) {
+  response = await fetch("http://127.0.0.1:8080/api/messages", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+  if (response.status === 401) break;
+  await new Promise((resolve) => setTimeout(resolve, 100));
+}
+if (response.status !== 401) throw new Error("Teams callback is not protected: " + response.status);
+const forged = await fetch("http://127.0.0.1:8080/api/messages", { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer not-a-jwt", "x-occ-identity": "occ-workspace-files" }, body: "{}" });
+if (![401, 403].includes(forged.status)) throw new Error("Teams SDK accepted an invalid token: " + forged.status);
+const socket = await import("node:net");
+await new Promise((resolve, reject) => {
+  const client = socket.connect(3978, "127.0.0.1");
+  client.once("connect", () => { client.destroy(); reject(new Error("Legacy Teams listener is exposed")); });
+  client.once("error", (error) => error.code === "ECONNREFUSED" ? resolve() : reject(error));
+});
+`;
+    assert.ok(containerName);
+    await runDocker(["exec", containerName, "node", "--input-type=module", "-e", probe]);
+    assertNoPackagingFailure((await gatewayLogsThroughReady(containerName)).logs);
+  },
+);
+
+test(
+  "runtime image's guarded fetch uses the Teams channel proxy only when Compute marks it active",
+  imageTestOptions,
+  async (t) => {
+    const directory = await temporaryDirectory(t, "oce-teams-attachment-certificates-");
+    await createModelProbeCertificates({
+      directory,
+      caName: "Teams attachment transport test CA",
+      dnsNames: ["graph.microsoft.com"],
+      run: execute,
+    });
+    // Mount only the CA certificate and the leaf: without the CA key, code in the container
+    // cannot mint a certificate that NODE_EXTRA_CA_CERTS would trust for another host.
+    await rm(join(directory, "ca-key.pem"));
+    // The container runs as another user than the one that wrote these synthetic test files, so
+    // the directory and the remaining certificate and leaf key must be readable by any user.
+    await chmod(directory, 0o755);
+    for (const file of await readdir(directory)) {
+      await chmod(join(directory, file), 0o644);
+    }
+    const repository = fileURLToPath(new URL("../../", import.meta.url));
+    const result = await runDocker([
+      "run",
+      "--rm",
+      "--network",
+      "none",
+      "--read-only",
+      "--cap-drop",
+      "ALL",
+      "--security-opt",
+      "no-new-privileges",
+      "--tmpfs",
+      "/tmp:rw,nosuid,nodev,size=64m,mode=1777",
+      "--mount",
+      `type=bind,source=${repository},target=/checkout,readonly`,
+      "--mount",
+      `type=bind,source=${directory},target=/certificates,readonly`,
+      "--env",
+      "NODE_EXTRA_CA_CERTS=/certificates/ca.pem",
+      "--env",
+      "OPENCLAW_STATE_DIR=/tmp/openclaw",
+      "--entrypoint",
+      "node",
+      requiredImage(),
+      "--test",
+      "--test-reporter=tap",
+      "/checkout/tests/fixtures/teams-attachment-download.ts",
+    ]);
+    assert.match(result.stdout, /# pass 1/);
+    assert.match(result.stdout, /# fail 0/);
+  },
 );

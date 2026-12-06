@@ -98,12 +98,10 @@ import {
   type SlotConnection,
 } from "./plugin-connection.mjs";
 import { createSlackApproverField } from "./slack-approvers.mjs";
-import { renderChannels } from "../channels.mjs";
-import { slack } from "../channels/slack.mjs";
+import { CHANNEL_PROVIDERS, renderChannels } from "../channels.mjs";
 import {
-  createSlackCredentialBindingFields,
-  slackCredentialBindingKeys,
-  SLACK_SECRET_BINDINGS,
+  channelCredentialBindingKeys,
+  createChannelCredentialBindingFields,
 } from "./credentials.mjs";
 import {
   createDirectCredentialSourcesEditor,
@@ -2754,7 +2752,7 @@ function renderAgentForm(
   const pluginsPanel = element("div", {}, pluginFields.section);
   const gatewayCredentialBindings = createConfigurationCredentialBindings(context, {
     bindings: () => configurationSecretBindings,
-    excludedKeys: () => slackCredentialBindingKeys(parseObject(configuration)),
+    excludedKeys: () => channelCredentialBindingKeys(parseObject(configuration)),
     disabled: () => pending || outcomeUnknown || Boolean(savedConfiguration),
     onChange(key, binding) {
       configurationSecretBindings = changeConfigurationBinding(
@@ -3109,7 +3107,7 @@ function renderAgentForm(
       defaultApprovers.refreshDirectory();
       pluginDiscovery.update();
     }
-    const referenced = new Set(slackCredentialBindingKeys(values));
+    const referenced = new Set(channelCredentialBindingKeys(values));
     const removed = Object.keys(stagedNativeSlackBindings).filter((key) => !referenced.has(key));
     if (removed.length && !savedConfiguration) {
       const next = { ...configurationSecretBindings };
@@ -3199,10 +3197,11 @@ function renderAgentForm(
         }
       },
     });
-    const excludeKeys = slack.support(values).supported
-      ? SLACK_SECRET_BINDINGS.map(({ key }) => key)
-      : [];
-    const bindingKeys = slackCredentialBindingKeys(values).filter(
+    // A supported channel's drawer binds its own credentials.
+    const excludeKeys = CHANNEL_PROVIDERS.filter((provider) => provider.support(values).supported)
+      .flatMap((provider) => provider.secretBindings)
+      .map(({ key }) => key);
+    const bindingKeys = channelCredentialBindingKeys(values).filter(
       (key) => !excludeKeys.includes(key),
     );
     const bindingFieldsKey = JSON.stringify([bindingKeys, Boolean(savedConfiguration)]);
@@ -3213,7 +3212,7 @@ function renderAgentForm(
         (rendered.configuration?.secretBindings as SecretBindings | undefined);
       credentialBindingFields = {
         key: bindingFieldsKey,
-        field: createSlackCredentialBindingFields(context, {
+        field: createChannelCredentialBindingFields(context, {
           values,
           bindings: configurationSecretBindings,
           ...(currentBindings ? { currentBindings } : {}),

@@ -27,6 +27,11 @@ type ChannelScenario = {
   gap?: string;
   actions?: readonly StoryAction[];
   rules?: readonly ChannelRule[];
+  teams?: boolean;
+  teamsBindings?: boolean;
+  teamsConfiguration?: Configuration["values"];
+  /** Omit `groupAllowFrom`, so native Teams applies `allowFrom` to channel senders. */
+  teamsInheritedChannelAccess?: boolean;
   slack?: boolean;
   slackPolicy?: SlackConfig["dmPolicy"];
   slackChannels?: SlackConfig["channels"];
@@ -60,6 +65,275 @@ export function channelsScenarios({
   reservedConfigurationWrite,
 }: ChannelDependencies) {
   return {
+    teams: {
+      group: "Components/Channels",
+      name: "Teams configured",
+      path: `${draft}&tab=channels`,
+      teams: true,
+      description:
+        "Simulated Teams configuration with bound app password, selected channels, and disabled personal messages.",
+    },
+    teamsEditor: {
+      group: "Components/Channels",
+      name: "Teams editor",
+      path: `${draft}&tab=channels`,
+      teams: true,
+      teamsConfiguration: {
+        sharePointSiteId:
+          "example.sharepoint.com,55555555-5555-4555-8555-555555555555,66666666-6666-4666-8666-666666666666",
+      },
+      actions: [click("Edit Microsoft Teams")],
+      description:
+        "App and tenant IDs, app password Credential Source, channel access, optional outgoing-file storage with sharing information, and personal-message policies.",
+    },
+    teamsInheritedChannelAccess: {
+      group: "Components/Channels",
+      name: "Teams inherited channel access",
+      path: `${draft}&tab=channels`,
+      teams: true,
+      teamsInheritedChannelAccess: true,
+      teamsConfiguration: {
+        dmPolicy: "allowlist",
+        allowFrom: ["44444444-4444-4444-8444-444444444444"],
+      },
+      actions: [click("Edit Microsoft Teams")],
+      description:
+        "Without a separate channel list, native Teams applies the personal-message allowlist to channel senders. The editor shows that list and keeps it inherited on unrelated saves.",
+    },
+    teamsDirectoryChannels: {
+      group: "Components/Channels",
+      name: "Teams channel directory",
+      path: `${draft}&tab=channels`,
+      teams: true,
+      actions: [
+        click("Edit Microsoft Teams"),
+        {
+          selector: "#msteams-team-id",
+          value:
+            "https://teams.microsoft.com/l/team/19%3Ademo%40thread.tacv2/conversations?groupId=33333333-3333-4333-8333-333333333333",
+        },
+        { selector: "#msteams-channel-ids-search", value: "engineering", focus: true },
+      ],
+      description:
+        "Search standard channels within a selected Team. Names are transient; saving retains native IDs.",
+    },
+    teamsDirectoryMembers: {
+      group: "Components/Channels",
+      name: "Teams member directory",
+      path: `${draft}&tab=channels`,
+      teams: true,
+      teamsConfiguration: {
+        groupAllowFrom: ["44444444-4444-4444-8444-444444444444"],
+        dmPolicy: "allowlist",
+        allowFrom: ["44444444-4444-4444-8444-444444444444"],
+      },
+      actions: [
+        click("Edit Microsoft Teams"),
+        { selector: "#msteams-team-id", value: "33333333-3333-4333-8333-333333333333" },
+        { selector: "#msteams-group-users-search", value: "sam", focus: true },
+      ],
+      description:
+        "Select Team members by name for independent channel and personal-message allowlists.",
+    },
+    teamsDirectoryDenied: {
+      group: "Components/Channels",
+      name: "Teams directory consent missing",
+      path: `${draft}&tab=channels`,
+      teams: true,
+      rules: [
+        {
+          suffix: "/channel-directory/lookup",
+          method: "POST",
+          status: 400,
+          code: "CHANNEL_DIRECTORY_MISSING_SCOPE",
+        },
+      ],
+      actions: [
+        click("Edit Microsoft Teams"),
+        { selector: "#msteams-team-id", value: "33333333-3333-4333-8333-333333333333" },
+        { selector: "#msteams-channel-ids-search", focus: true },
+      ],
+      description:
+        "Missing Team-scoped consent names the Microsoft permissions; saved selections and exact-ID entry remain.",
+    },
+    teamsDirectoryRefused: {
+      group: "Components/Channels",
+      name: "Teams directory access refused",
+      path: `${draft}&tab=channels`,
+      teams: true,
+      rules: [
+        {
+          suffix: "/channel-directory/lookup",
+          method: "POST",
+          status: 403,
+          code: "FORBIDDEN",
+          message:
+            "Not authorized: this needs CredentialSource operate on CredentialSource cs_00000000-0000-4000-8000-000000000044. Ask an Installation administrator to grant it.",
+        },
+      ],
+      actions: [
+        click("Edit Microsoft Teams"),
+        { selector: "#msteams-team-id", value: "33333333-3333-4333-8333-333333333333" },
+        { selector: "#msteams-channel-ids-search", focus: true },
+      ],
+      description:
+        "OCC refuses the lookup and names the missing grant on the app password Credential Source; saved names show the same refusal and exact-ID entry remains.",
+    },
+    teamsDirectoryNotEnabled: {
+      group: "Components/Channels",
+      name: "Teams directory not enabled",
+      path: `${draft}&tab=channels`,
+      teams: true,
+      rules: [
+        {
+          suffix: "/channel-directory/lookup",
+          method: "POST",
+          status: 501,
+          code: "NOT_IMPLEMENTED",
+          message: "Channel directory lookup is unavailable for this provider.",
+        },
+      ],
+      actions: [
+        click("Edit Microsoft Teams"),
+        { selector: "#msteams-team-id", value: "33333333-3333-4333-8333-333333333333" },
+        { selector: "#msteams-channel-ids-search", focus: true },
+      ],
+      description:
+        "Without a Teams Channel Driver, OCC answers 501: the editor says directory lookup is not enabled and offers exact-ID entry.",
+    },
+    teamsDirectoryRequestRejected: {
+      group: "Components/Channels",
+      name: "Teams directory request rejected",
+      path: `${draft}&tab=channels`,
+      teams: true,
+      rules: [
+        {
+          suffix: "/channel-directory/lookup",
+          method: "POST",
+          status: 400,
+          code: "INVALID_REQUEST",
+        },
+      ],
+      actions: [
+        click("Edit Microsoft Teams"),
+        { selector: "#msteams-team-id", value: "33333333-3333-4333-8333-333333333333" },
+        { selector: "#msteams-channel-ids-search", focus: true },
+      ],
+      description:
+        "OCC refuses the lookup context before calling Microsoft; the message names the app ID, tenant ID and Team reference, and exact-ID entry stays available.",
+    },
+    teamsDirectoryLoading: {
+      group: "Components/Channels",
+      name: "Teams directory loading",
+      path: `${draft}&tab=channels`,
+      teams: true,
+      rules: [{ suffix: "/channel-directory/lookup", method: "POST", hold: true }],
+      actions: [
+        click("Edit Microsoft Teams"),
+        { selector: "#msteams-team-id", value: "33333333-3333-4333-8333-333333333333" },
+        { selector: "#msteams-channel-ids-search", focus: true },
+      ],
+      description: "A pending lookup announces loading; exact-ID entry remains available.",
+    },
+    teamsDirectoryEmpty: {
+      group: "Components/Channels",
+      name: "Teams directory no matches",
+      path: `${draft}&tab=channels`,
+      teams: true,
+      actions: [
+        click("Edit Microsoft Teams"),
+        { selector: "#msteams-team-id", value: "33333333-3333-4333-8333-333333333333" },
+        { selector: "#msteams-channel-ids-search", value: "not-a-channel", focus: true },
+      ],
+      description: "No results in the Team does not change selected access IDs.",
+    },
+    teamsDirectoryMissingSource: {
+      group: "Components/Channels",
+      name: "Teams directory missing Credential Source",
+      path: `${draft}&tab=channels`,
+      teams: true,
+      teamsBindings: false,
+      actions: [click("Edit Microsoft Teams")],
+      description:
+        "Name search waits for app and tenant IDs, a Team link or group UUID, and an app password Credential Source; exact IDs can be added meanwhile.",
+    },
+    teamsSourcesLoading: {
+      group: "Components/Channels",
+      name: "Teams Credential Sources loading",
+      path: `${draft}&tab=channels`,
+      teams: true,
+      rules: [{ suffix: "/credential-sources", method: "GET", hold: true }],
+      actions: [click("Edit Microsoft Teams")],
+      description: "The bound app password Source stays selected while Credential Sources load.",
+    },
+    teamsSaveDenied: {
+      group: "Components/Channels",
+      name: "Teams save denied",
+      path: `${draft}&tab=channels`,
+      teams: true,
+      rules: [
+        {
+          suffix: "/configurations/cfg_00000000-0000-4000-8000-000000000001",
+          method: "PATCH",
+          status: 403,
+        },
+      ],
+      actions: [
+        click("Edit Microsoft Teams"),
+        { selector: "#msteams-dm-policy", value: "pairing" },
+        click("Save configuration"),
+      ],
+      description: "A denied save preserves Teams edits and reports the authorization error.",
+    },
+    teamsSavePending: {
+      group: "Components/Channels",
+      name: "Teams save pending",
+      path: `${draft}&tab=channels`,
+      teams: true,
+      rules: [
+        {
+          suffix: "/configurations/cfg_00000000-0000-4000-8000-000000000001",
+          method: "PATCH",
+          hold: true,
+        },
+      ],
+      actions: [
+        click("Edit Microsoft Teams"),
+        { selector: "#msteams-dm-policy", value: "pairing" },
+        click("Save configuration"),
+      ],
+      description:
+        "A pending save disables mutable controls and deployment; the request times out after 15 seconds.",
+    },
+    teamsMissingSource: {
+      group: "Components/Channels",
+      name: "Teams missing credential",
+      path: `${draft}&tab=credentials`,
+      teams: true,
+      teamsBindings: false,
+      description: "A missing Teams app password Credential Source binding prevents deployment.",
+    },
+    teamsUnsupported: {
+      group: "Components/Channels",
+      name: "Teams native sender-only access",
+      path: `${draft}&tab=channels`,
+      teams: true,
+      teamsConfiguration: {
+        teams: {},
+        groupAllowFrom: ["44444444-4444-4444-8444-444444444444"],
+      },
+      description:
+        "A native sender allowlist without selected channels remains inspectable; the limited editor is disabled.",
+    },
+    teamsReadOnly: {
+      group: "Components/Channels",
+      name: "Teams deployed version",
+      path: revision + "&tab=channels",
+      deployed: true,
+      teams: true,
+      description: "Deployed versions expose immutable Teams settings.",
+    },
+
     slack: {
       group: "Components/Channels",
       name: "Slack configured",
@@ -197,7 +471,7 @@ export function channelsScenarios({
         },
         {
           selector:
-            '.slack-directory-field:has(#slack-channel-ids-search) .slack-directory-chip[data-value="CDEMO123"]:only-child',
+            '.channel-directory-field:has(#slack-channel-ids-search) .channel-directory-chip[data-value="CDEMO123"]:only-child',
         },
       ],
       description:

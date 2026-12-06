@@ -31,6 +31,13 @@ import {
 import { kubectl, modelEvents, wireField, type SmokeStack } from "./setup.ts";
 import type { observeChannelProxyWorkspaceReads } from "./workspace-reads.ts";
 
+/** Where the smoke reaches the shared public listener that serves channel callbacks. */
+interface CallbackRouting {
+  envoyNamespace: string;
+  gatewayNamespace: string;
+  listenerPort: number;
+}
+
 interface Observation {
   authority: string;
   authenticated: boolean;
@@ -196,14 +203,24 @@ export async function startChannelProxies(
 
 interface Installation {
   drivers: {
-    compute: { configuration: { runtime: { channelEgress: Record<string, unknown> } } };
+    compute: {
+      configuration: {
+        runtime: { channelEgress: Record<string, unknown> };
+      };
+    };
     token_service?: { id: "occ"; configuration: Record<string, never> };
   };
 }
 interface Values {
   channelEgress: Record<string, unknown>;
+  gatewayRouting?: Record<string, unknown>;
   controlPlane?: Record<string, unknown>;
 }
+
+// Teams needs a public callback listener before an Agent can enable it. The smoke admits its
+// platform namespace as the listener's ingress peer and sends unauthenticated callbacks from there.
+const TEAMS_CALLBACK_HOSTNAME = "teams-callbacks.oce.localhost";
+const TEAMS_CALLBACK_TLS_SECRET = "smoke-teams-callback-tls";
 
 async function kubectlPatch(stack: SmokeStack, args: string[], patch: unknown) {
   const path = join(stack.directory, `channel-proxy-patch-${randomUUID()}.json`);
@@ -219,6 +236,7 @@ async function configureInstallation(
   stack: SmokeStack,
   proxies: ControlledProxy[],
   ca: string,
+  callback: { key: string; cert: string },
   smokeStep: SmokeStep,
 ) {
   const valuesPath = join(stack.directory, "helm-values.json");
@@ -250,6 +268,33 @@ async function configureInstallation(
   Object.assign(egress, { upstreamProxies, proxyTrust: trust });
   Object.assign(values.channelEgress, { upstreamProxies, proxyTrust: trust });
   installation.drivers.token_service = { id: "occ", configuration: {} };
+  // Helm owns Gateway routing; the channels domain reserves the callback hostname on the shared
+  // public listener.
+  assert.ok(values.gatewayRouting, "Local Setup did not install Gateway routing");
+  const published = asRecord(values.gatewayRouting.public) ?? {};
+  const domains = Array.isArray(published.domains) ? published.domains : [];
+  assert.deepEqual(domains, [], "the smoke supplies the only public domain and its certificate");
+  await kubectl(stack, ["apply", "-f", "-"], {
+    input: JSON.stringify({
+      apiVersion: "v1",
+      kind: "Secret",
+      metadata: { name: TEAMS_CALLBACK_TLS_SECRET, namespace: stack.state.platformNamespace },
+      type: "kubernetes.io/tls",
+      stringData: { "tls.key": callback.key, "tls.crt": callback.cert },
+    }),
+  });
+  values.gatewayRouting.public = {
+    ...published,
+    domains: [{ hostname: TEAMS_CALLBACK_HOSTNAME, purpose: "channels" }],
+    tlsSecretName: TEAMS_CALLBACK_TLS_SECRET,
+    ingressPeers: [
+      {
+        namespaceSelector: {
+          matchLabels: { "kubernetes.io/metadata.name": stack.state.platformNamespace },
+        },
+      },
+    ],
+  };
   const data = JSON.stringify(installation);
   await writeFile(installationPath, data, { mode: 0o600 });
   await kubectlPatch(
@@ -386,6 +431,11 @@ async function configureInstallation(
   );
 
   await waitForChannelProxyReadiness(envoyTrust, configureApiTrust(stack, ca, smokeStep));
+  return {
+    envoyNamespace: String(values.gatewayRouting.envoyNamespace ?? envoyNamespace),
+    gatewayNamespace: stack.state.platformNamespace,
+    listenerPort: Number(published.listenerPort ?? 8443),
+  };
 }
 
 async function configureApiTrust(stack: SmokeStack, ca: string, smokeStep: SmokeStep) {
@@ -575,6 +625,256 @@ async function enableSlack(
     }),
   ]);
   return { credential, botSourceId: botSource.id, harnessPolicy };
+}
+
+// Combine Slack and Teams on one Agent. OCC validates the smoke app password against the
+// stand-in Microsoft OAuth endpoint; the Gateway's own Microsoft traffic needs no success.
+async function enableTeams(stack: SmokeStack, admission: CodexAdmission) {
+  const base = `/namespaces/${stack.namespaceId}`;
+  const configuration = (await stack.api(
+    "GET",
+    `${base}/configurations/${admission.configurationId}`,
+  )) as { values: unknown; secretBindings?: Record<string, unknown> };
+  // Channel credentials are Credential Sources, as for the Slack tokens.
+  const password = await grantSource(
+    stack,
+    admission,
+    `smoke-teams-${randomUUID()}`,
+    "teams-password",
+  );
+  const values = asRecord(configuration.values);
+  const plugins = asRecord(values?.plugins);
+  const entries = asRecord(plugins?.entries);
+  const channels = asRecord(values?.channels);
+  assert.ok(values && plugins && entries && channels, "Slack Configuration has no channels");
+  plugins.allow = [...new Set([...(Array.isArray(plugins.allow) ? plugins.allow : []), "msteams"])];
+  entries.msteams = { enabled: true };
+  channels.msteams = {
+    enabled: true,
+    appId: randomUUID(),
+    tenantId: randomUUID(),
+    appPassword: { source: "env", provider: "default", id: "MSTEAMS_APP_PASSWORD" },
+    authType: "secret",
+    dmPolicy: "disabled",
+  };
+  await stack.api("PATCH", `${base}/configurations/${admission.configurationId}`, {
+    values,
+    secretBindings: {
+      ...configuration.secretBindings,
+      MSTEAMS_APP_PASSWORD: { source: password.ref, delivery: { type: "env" } },
+    },
+  });
+}
+
+async function gatewayEnvironment(
+  stack: SmokeStack,
+  gateway: GatewayPod,
+): Promise<Record<string, string>> {
+  const { stdout } = await kubectl(stack, [
+    "-n",
+    gateway.namespace,
+    "exec",
+    gateway.pod,
+    "-c",
+    "gateway",
+    "--",
+    "node",
+    "-p",
+    "JSON.stringify(Object.fromEntries(['APP_SERVER_URL','NODE_USE_ENV_PROXY','NO_PROXY','OPENCLAW_PROXY_ACTIVE'].map((n)=>[n,process.env[n]??''])))",
+  ]);
+  return JSON.parse(stdout.trim()) as Record<string, string>;
+}
+
+// One unauthenticated POST and one GET to an Agent's Teams callback URL, sent through the public
+// listener from a Pod in the platform namespace, its admitted ingress peer.
+async function callbackStatuses(
+  stack: SmokeStack,
+  routing: CallbackRouting,
+  agentId: string,
+  ca: string,
+): Promise<{ post: number; get: number }> {
+  const namespace = stack.state.platformNamespace;
+  const { stdout: service } = await kubectl(stack, [
+    "-n",
+    routing.envoyNamespace,
+    "get",
+    "service",
+    "-l",
+    `gateway.envoyproxy.io/owning-gateway-namespace=${routing.gatewayNamespace}`,
+    "-o",
+    "jsonpath={.items[0].metadata.name}",
+  ]);
+  const { stdout: image } = await kubectl(stack, [
+    "-n",
+    namespace,
+    "get",
+    "deployment/openclaw-enterprise-api",
+    "-o",
+    'jsonpath={.spec.template.spec.containers[?(@.name=="api")].image}',
+  ]);
+  const target = `https://${service.trim()}.${routing.envoyNamespace}.svc:${String(routing.listenerPort)}/namespaces/${stack.namespaceId}/agents/${agentId}/channels/msteams`;
+  // Prints both statuses, or the code of the connection error.
+  const script = String.raw`const h=require('node:https');const send=(method)=>new Promise((ok,fail)=>{const r=h.request(process.env.TARGET,{method,servername:process.env.CALLBACK_HOST,headers:{host:process.env.CALLBACK_HOST,'content-type':'application/json'},ca:process.env.CA,timeout:10000},(res)=>{res.resume();ok(res.statusCode)});r.on('timeout',()=>r.destroy(new Error('timeout')));r.on('error',fail);r.end(method==='POST'?'{}':undefined)});(async()=>({post:await send('POST'),get:await send('GET')}))().catch((e)=>({error:e.code||e.message})).then((result)=>console.log(JSON.stringify(result)));`;
+  const name = `teams-callback-probe-${randomUUID().slice(0, 8)}`;
+  const overrides = {
+    spec: {
+      securityContext: {
+        runAsNonRoot: true,
+        runAsUser: 1000,
+        seccompProfile: { type: "RuntimeDefault" },
+      },
+      containers: [
+        {
+          name,
+          image: image.trim(),
+          // Stay up so that each request runs through `kubectl exec`.
+          command: ["node", "-e", "setInterval(() => {}, 60_000)"],
+          env: [
+            { name: "TARGET", value: target },
+            { name: "CALLBACK_HOST", value: TEAMS_CALLBACK_HOSTNAME },
+            { name: "CA", value: ca },
+          ],
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } },
+        },
+      ],
+    },
+  };
+  try {
+    await kubectl(stack, [
+      "-n",
+      namespace,
+      "run",
+      name,
+      "--restart=Never",
+      `--image=${image.trim()}`,
+      `--overrides=${JSON.stringify(overrides)}`,
+    ]);
+    await kubectl(stack, [
+      "-n",
+      namespace,
+      "wait",
+      "--for=condition=Ready",
+      `pod/${name}`,
+      "--timeout=90s",
+    ]);
+    // k3s adds a new Pod's address to the listener's NetworkPolicy shortly after the Pod starts,
+    // and rejects its connections until then. A rejected connection is a refused one, so only
+    // that error is tried again.
+    let refused = 0;
+    const statuses = await waitFor<{ post: number; get: number }>(
+      "the public listener to admit the Teams callback probe",
+      async () => {
+        const { stdout } = await kubectl(
+          stack,
+          ["-n", namespace, "exec", name, "--", "node", "-e", script],
+          { timeout: minute },
+        );
+        const result = JSON.parse(stdout.trim()) as
+          { post: number; get: number } | { error: string };
+        if (!("error" in result)) {
+          log(`Teams callback probe answered after ${String(refused)} refused attempts`);
+          return { done: true, value: result };
+        }
+        assert.equal(
+          result.error,
+          "ECONNREFUSED",
+          `the Teams callback probe failed: ${result.error}`,
+        );
+        refused += 1;
+        return { state: result };
+      },
+      minute,
+    );
+    assert(statuses);
+    return statuses;
+  } catch (error) {
+    // Name what the listener path looked like when the request failed.
+    throw new Error(
+      `${error instanceof Error ? error.message : String(error)}\n${await callbackRouteState(stack, routing, service.trim())}`,
+      { cause: error },
+    );
+  } finally {
+    await kubectl(stack, [
+      "-n",
+      namespace,
+      "delete",
+      "pod",
+      name,
+      "--ignore-not-found=true",
+      "--now",
+    ]);
+  }
+}
+
+// The Gateway listener, Teams routes, Envoy Service and NetworkPolicies behind the callback URL.
+async function callbackRouteState(
+  stack: SmokeStack,
+  routing: CallbackRouting,
+  service: string,
+): Promise<string> {
+  const envoyNamespace = routing.envoyNamespace;
+  const reads: [string, string[]][] = [
+    [
+      "Gateway listeners",
+      [
+        "-n",
+        routing.gatewayNamespace,
+        "get",
+        "gateway",
+        "-o",
+        "jsonpath={.items[*].status.listeners}",
+      ],
+    ],
+    [
+      "Teams HTTPRoutes",
+      [
+        "get",
+        "httproute",
+        "-A",
+        "-o",
+        'jsonpath={range .items[?(@.spec.parentRefs[0].sectionName=="public")]}{.metadata.namespace}/{.metadata.name} {.status.parents}{"\\n"}{end}',
+      ],
+    ],
+    [
+      "Envoy Service ports",
+      ["-n", envoyNamespace, "get", "service", service, "-o", "jsonpath={.spec.ports}"],
+    ],
+    [
+      "Envoy endpoints",
+      [
+        "-n",
+        envoyNamespace,
+        "get",
+        "endpointslice",
+        "-l",
+        `kubernetes.io/service-name=${service}`,
+        "-o",
+        "jsonpath={range .items[*]}{.ports} {.endpoints[*].conditions}{end}",
+      ],
+    ],
+    [
+      "Envoy NetworkPolicies",
+      [
+        "-n",
+        envoyNamespace,
+        "get",
+        "networkpolicy",
+        "-o",
+        'jsonpath={range .items[*]}{.metadata.name}: {.spec.ingress}{"\\n"}{end}',
+      ],
+    ],
+  ];
+  const lines = [];
+  for (const [label, args] of reads) {
+    try {
+      lines.push(`${label}: ${(await kubectl(stack, args)).stdout.trim()}`);
+    } catch (error) {
+      lines.push(
+        `${label}: unavailable (${error instanceof Error ? error.message : String(error)})`,
+      );
+    }
+  }
+  return lines.join("\n");
 }
 
 async function rawConnect(
@@ -837,7 +1137,7 @@ export async function proveControlledChannelProxy(
     readFile(join(modelDirectory, "ca.pem"), "utf8"),
   ]);
   // Keep CA-signed leaf issuance serial so OpenSSL does not race on ca.srl.
-  const [[material, wrong], untrusted] = await Promise.all([
+  const [[material, wrong, callback], untrusted] = await Promise.all([
     (async () => {
       const caPaths = {
         caPath: join(modelDirectory, "ca.pem"),
@@ -853,7 +1153,12 @@ export async function proveControlledChannelProxy(
         commonName: "wrong.invalid",
         subjectAltName: "DNS:wrong.invalid",
       });
-      return [leaf, wrongLeaf] as const;
+      const callbackLeaf = await signedLeaf(modelDirectory, caPaths, {
+        name: "teams-callback",
+        commonName: TEAMS_CALLBACK_HOSTNAME,
+        subjectAltName: `DNS:${TEAMS_CALLBACK_HOSTNAME}`,
+      });
+      return [leaf, wrongLeaf, callbackLeaf] as const;
     })(),
     selfSigned(modelDirectory, {
       name: "channel-proxy-untrusted",
@@ -867,7 +1172,7 @@ export async function proveControlledChannelProxy(
   let scenarioError: unknown;
   let scenarioFailed = false;
   try {
-    await configureInstallation(stack, proxies, ca, smokeStep);
+    const routing = await configureInstallation(stack, proxies, ca, callback, smokeStep);
     const [a, b] = admissions;
     const [aSetup, bSetup] = await Promise.all([
       enableSlack(stack, a, "a", http),
@@ -982,6 +1287,7 @@ export async function proveControlledChannelProxy(
       "POST",
       `/namespaces/${stack.namespaceId}/channel-directory/lookup`,
       {
+        provider: "slack",
         sourceId: aSetup.botSourceId,
         kind: "channels",
         query: "smoke",
@@ -1016,6 +1322,51 @@ export async function proveControlledChannelProxy(
     );
     https.recover();
     await waitSocket("B", bSockets);
+
+    // Agent B adds Teams behind the same HTTPS proxy. The Teams SDK needs Node's
+    // process-wide proxy, which must still leave the Harness route and Slack working.
+    await enableTeams(stack, b);
+    const bSocketsBeforeTeams = await socketCount("B");
+    const teamsRevision = (await deployAgentRevision(stack, b.agent)).id;
+    await waitSocket("B", bSocketsBeforeTeams);
+    const teamsGateway = await readyGateway(stack, b.agent.id, teamsRevision);
+    const teamsEnvironment = await gatewayEnvironment(stack, teamsGateway);
+    assert.equal(teamsEnvironment.NODE_USE_ENV_PROXY, "1");
+    assert.equal(teamsEnvironment.OPENCLAW_PROXY_ACTIVE, "1");
+    assert.ok(
+      teamsEnvironment
+        .NO_PROXY!.split(",")
+        .includes(new URL(teamsEnvironment.APP_SERVER_URL!).hostname),
+      "the Teams Gateway would send its Harness connection to the channel proxy",
+    );
+    // A declared Teams destination reaches the selected proxy, which refuses it here
+    // because the controlled proxy serves only the Slack stand-in.
+    const teamsProxyBefore = https.observations.length;
+    assert.equal(await rawConnect(stack, teamsGateway, "graph.microsoft.com:443"), 502);
+    assert.ok(
+      https.observations
+        .slice(teamsProxyBefore)
+        .some((item) => item.authority === "graph.microsoft.com:443" && item.authenticated),
+      "the Teams destination did not reach the selected upstream proxy",
+    );
+    // Without Teams fileHosts, Envoy refuses storage before any proxy sees it.
+    const storageProxyBefore = proxyCounts(proxies);
+    assert.equal(await rawConnect(stack, teamsGateway, "tenant.sharepoint.com:443"), 403);
+    assert.deepEqual(proxyCounts(proxies), storageProxyBefore, "Envoy forwarded unlisted storage");
+    // The serving Teams revision's callback route reaches its Gateway: Envoy passes the exact
+    // POST without the OCE API key, and the Teams SDK refuses it without Microsoft's signed
+    // token. No other method is routed.
+    assert.deepEqual(await callbackStatuses(stack, routing, b.agent.id, ca), {
+      post: 401,
+      get: 404,
+    });
+    const teamsModelBefore = proxyCounts(proxies);
+    await chatTurn(stack, b.agent, teamsRevision);
+    assert.deepEqual(
+      proxyCounts(proxies),
+      teamsModelBefore,
+      "a Teams Agent's Harness model turn used a channel proxy",
+    );
 
     const base = `/namespaces/${stack.namespaceId}/agents/${a.agent.id}`;
     const runningRevision = await stack.api("GET", `${base}/revisions/${aRevision}`);
@@ -1123,7 +1474,7 @@ export async function proveControlledChannelProxy(
     bad.replaceCertificate(material);
     await assertForwardedConnect(stack, badGateway, bad);
     log(
-      "controlled channel proxy: two dedicated Agents, HTTP/HTTPS private CA, policy denials, OCC isolation, 407 recovery, same-Source rotation on redeploy, revision edit/clear, wrong-host/untrusted TLS refusal and trusted recovery, credential containment passed",
+      "controlled channel proxy: two dedicated Agents, HTTP/HTTPS private CA, policy denials, OCC isolation, 407 recovery, same-Source rotation on redeploy, combined Slack and Teams behind a proxy, revision edit/clear, wrong-host/untrusted TLS refusal and trusted recovery, credential containment passed",
     );
   } catch (error) {
     scenarioError = error;

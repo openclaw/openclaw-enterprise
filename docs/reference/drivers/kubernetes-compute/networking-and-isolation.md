@@ -1,7 +1,7 @@
 # Kubernetes networking and isolation
 
-Configure tenant network boundaries, private Agent routes, and existing
-namespace ownership for the [Kubernetes Compute Driver](../kubernetes-compute.md).
+Configure networking and private routes for the
+[Kubernetes Compute Driver](../kubernetes-compute.md).
 
 ## Networking
 
@@ -126,6 +126,8 @@ Each channel-enabled Gateway uses its assigned Envoy listener. NetworkPolicies
 select its Agent revision and binding. These policies grant the dedicated
 Gateway no direct access to public channel providers. OCC uses a separate
 provider listener.
+
+Teams Gateways use their Envoy listener for [guarded attachment downloads](../../../guides/integrations/teams.md#prepare-attachment-downloads).
 
 ## Explicit network profiles
 
@@ -329,3 +331,14 @@ evidence from the issuing cluster. OCC does not accept it to
 
 - [Driver configuration and troubleshooting](../kubernetes-compute.md)
 - [Kubernetes security controls](../../security.md)
+
+## Teams callbacks
+
+The Teams Channel Driver declares its callback, so Compute publishes the
+[callback route](../channel.md#callback-ingress) for each Dedicated Agent that
+serves Teams. The route accepts only `POST` at
+`/namespaces/<namespace-id>/agents/<agent-id>/channels/msteams` on the
+`channels` public domain and rewrites it to the native `/api/messages` handler.
+The Teams SDK validates Microsoft's bearer token. See
+[Teams setup](../../../guides/integrations/teams.md) for the public hostname and
+credentials.

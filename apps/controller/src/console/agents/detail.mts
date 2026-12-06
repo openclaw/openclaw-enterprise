@@ -147,9 +147,9 @@ import {
   grantWarning,
   harnessGrantSubject,
   createChannelCredentialsPanel,
-  createSlackCredentialBindingFields,
-  slackCredentialBindingKeys,
-  slackSourceForBinding,
+  createChannelCredentialBindingFields,
+  channelCredentialBindingKeys,
+  credentialSourceForBinding,
   CHANNEL_CREDENTIALS_CONFIGURATION_READ_ONLY,
   CHECKING_CREDENTIAL_ACCESS,
   channelBindingsToReplace,
@@ -4454,7 +4454,7 @@ export async function renderAgentDetail(
               ? CHANNEL_CREDENTIALS_CONFIGURATION_READ_ONLY
               : channelCredentialsOperateReadOnly(
                   callerPermissions?.configurationSecretsOperateDeniedBindings?.filter(
-                    (key) => !slackCredentialBindingKeys(values).includes(key),
+                    (key) => !channelCredentialBindingKeys(values).includes(key),
                   ),
                   undefined,
                   snapshot.secretBindings,
@@ -8555,10 +8555,10 @@ export async function renderAgentDetail(
     let bindingFields: HTMLFieldSetElement | undefined;
     let bindingSignature = "";
     let bindingGeneration = 0;
-    let previousSlackKeys = new Set(slackCredentialBindingKeys(values));
+    let previousChannelKeys = new Set(channelCredentialBindingKeys(values));
     const gatewayCredentialBindings = createConfigurationCredentialBindings(context, {
       bindings: () => stagedSecretBindings,
-      excludedKeys: () => slackCredentialBindingKeys(parseEditor()),
+      excludedKeys: () => channelCredentialBindingKeys(parseEditor()),
       disabled: () => pending || outcomeUnknown || reloadRequired || configurationReadOnly(),
       onChange(key, binding) {
         stagedSecretBindings = changeConfigurationBinding(stagedSecretBindings, key, binding);
@@ -8568,10 +8568,10 @@ export async function renderAgentDetail(
     });
     function refreshBindingFields() {
       const nextValues = parseEditor();
-      const keys = slackCredentialBindingKeys(nextValues);
+      const keys = channelCredentialBindingKeys(nextValues);
       if (nextValues !== undefined) {
         const retainedBindings = { ...stagedSecretBindings };
-        for (const key of previousSlackKeys) {
+        for (const key of previousChannelKeys) {
           if (
             !keys.includes(key) &&
             !sameValue(retainedBindings[key], initialSecretBindings[key])
@@ -8585,13 +8585,13 @@ export async function renderAgentDetail(
           }
         }
         stagedSecretBindings = retainedBindings;
-        previousSlackKeys = new Set(keys);
+        previousChannelKeys = new Set(keys);
       }
-      const pickerKeys = slackCredentialBindingKeys(nextValues);
+      const pickerKeys = channelCredentialBindingKeys(nextValues);
       const excluded = pickerKeys.filter(
         (key) =>
           !callerPermissions?.configurationSecretsOperateDeniedBindings.includes(key) &&
-          slackSourceForBinding(initialSecretBindings[key], namespaceId) &&
+          credentialSourceForBinding(initialSecretBindings[key], namespaceId) &&
           sameValue(stagedSecretBindings[key], initialSecretBindings[key]),
       );
       const signature = JSON.stringify(pickerKeys.filter((key) => !excluded.includes(key)));
@@ -8600,7 +8600,7 @@ export async function renderAgentDetail(
       }
       bindingSignature = signature;
       const generation = ++bindingGeneration;
-      bindingFields = createSlackCredentialBindingFields(context, {
+      bindingFields = createChannelCredentialBindingFields(context, {
         values: nextValues,
         bindings: stagedSecretBindings,
         currentBindings: initialSecretBindings,
@@ -8619,8 +8619,8 @@ export async function renderAgentDetail(
     }
 
     function missingEditedBindings() {
-      return slackCredentialBindingKeys(parseEditor()).filter(
-        (key) => !slackSourceForBinding(stagedSecretBindings[key], namespaceId),
+      return channelCredentialBindingKeys(parseEditor()).filter(
+        (key) => !credentialSourceForBinding(stagedSecretBindings[key], namespaceId),
       );
     }
 

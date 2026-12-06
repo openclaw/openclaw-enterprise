@@ -266,6 +266,7 @@ import {
   enabledChannelProviders,
   OPENCLAW_GATEWAY_PASSWORD,
   requireChannelTopology,
+  requireChannelProxyEnvironment,
   requireCodexPlugin,
   refuseInvalidTrustedProxyIdentities,
   refuseKubernetesPluginEntryKeyVariants,
@@ -5474,6 +5475,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       this.channelDrivers.map(({ provider }) => provider),
       callerSettingError,
     );
+    requireChannelProxyEnvironment(configuration, callerSettingError);
     requireHarnessCredentialBinding(configuration, callerSettingError, options);
     // Every OpenClaw topology applies the tool policy, embedded too (findings 2688, 2689), and the
     // plugin entry key rule (finding 3077). Preparation and activation skip them: an active
@@ -18775,6 +18777,8 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       workloadServicePrincipalId === undefined
         ? metadata
         : this.ownershipMetadata({ ...ownership, servicePrincipalId: workloadServicePrincipalId });
+    // The Teams SDK reaches Microsoft through the channel proxy.
+    const teams = role === "gateway" && enabledChannels?.providers.includes("msteams") === true;
     const configurationAnnotations =
       role === "gateway" && configuration !== undefined
         ? {
@@ -19436,6 +19440,27 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
           });
         }
       }
+    }
+    if (teams) {
+      // The Teams SDK honors only Node's process-wide proxy. Envoy then admits only declared
+      // CONNECT targets, including redirects, and checks their final address unless the Agent
+      // selects an upstream proxy, which owns that check. The Compute-assigned Harness and peer
+      // status routes bypass it: NO_PROXY only selects a direct connection, and default-deny
+      // NetworkPolicy still admits just those routes.
+      const peers = variables.flatMap(({ name, value }) =>
+        (name === "APP_SERVER_URL" || name === "OPENCLAW_PEER_PLUGIN_STATUS_URL") &&
+        value !== undefined
+          ? [new URL(value).hostname]
+          : [],
+      );
+      variables.push(
+        { name: "NODE_USE_ENV_PROXY", value: "1" },
+        {
+          name: "NO_PROXY",
+          value: [...new Set(["localhost", "127.0.0.1", "::1", ...peers])].join(","),
+        },
+        { name: "OPENCLAW_PROXY_ACTIVE", value: "1" },
+      );
     }
     if (harness !== undefined) {
       variables.push(...harness.environment);
