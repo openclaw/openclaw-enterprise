@@ -99,43 +99,33 @@ replace `BRANCH` with the branch to test.
 gh workflow run ci.yml --ref BRANCH -f first_agent_smoke_local_parquet=true
 ```
 
-Locally, set `OCC_FIRST_AGENT_SMOKE_LOCAL_PARQUET=1` on the `run` command.
-Use only the disposable smoke cluster. The check configures a 1 GiB claim,
-the read-only API mount and the publisher template. After enrollment, it
-publishes the earlier of two embedded Agent turns. The signed-in reader
-must get the same page and message after publication, API restart and file
-restoration. Without the segment, both reads must return 503 without
-disclosure. The unpublished turn stays readable and SQL rows stay unchanged.
-The HTTP/PostgreSQL integration test checks Gateway contact.
+Locally, set `OCC_FIRST_AGENT_SMOKE_LOCAL_PARQUET=1` on `run` only in the
+disposable smoke cluster. The check configures a 1 GiB claim, read-only API
+mount and publisher template. After enrollment it publishes the earlier of
+two embedded Agent turns.
 
-Finally, the check replaces `postgres-0`. Its IP must change and its volume
-must stay the same. A new publisher Pod must report the original batch and
-event IDs. After both reads match again, the log shows
-`local Parquet recovery verified`.
+The signed-in reader must see the same page and message after publication,
+API restart and file restoration. Without the file, both reads must return
+503 without disclosure. SQL rows stay intact and the unpublished turn stays
+readable. The HTTP/PostgreSQL integration test checks Gateway contact.
+
+The check replaces `postgres-0`. Its IP must change and its volume must stay
+the same. A new publisher Pod must confirm the batch and event IDs. After
+both reads match, the check logs `local Parquet recovery verified`.
 
 #### Run the publisher directly
 
-To read selected runtime events from Parquet, provision a private
-`ReadWriteOnce` PVC in the release namespace. Set
-`controlPlaneAudit.localRuntimeEvidenceClaim` to its name when upgrading
-the release. An empty name (the default) leaves storage unconfigured. Keep
-the claim and its bytes for as long as any events refer to them. Clearing the
-setting or removing a published file makes those events unavailable.
+[Prepare the private volume and select events](../../guides/topics/local-runtime-evidence.md#prepare-the-private-volume).
+Upgrade every reader before publication. Keep the files and do not downgrade
+readers on this database. Older readers can disclose retained SQL copies.
 
-Publish only after every API reader understands the bindings. Older readers
-can still serve the retained SQL copies. Do not downgrade a reader against
-a database with published events.
+The API mounts `/var/lib/openclaw/runtime-evidence` read-only
+(`OCC_LOCAL_RUNTIME_EVIDENCE_DIRECTORY`). The API and publisher run as UID 1000.
+Only operators trusted with the migration credential and write access to
+the volume should start the publisher.
 
-The API mounts the claim read-only at `/var/lib/openclaw/runtime-evidence`
-(`OCC_LOCAL_RUNTIME_EVIDENCE_DIRECTORY`). The chart also installs a
-`PodTemplate` for a one-off publisher. It runs nothing automatically.
-Only an operator trusted with the database migration credential and write
-access to the claim should create that Pod. Both processes run as UID 1000.
-
-With `kubectl` pointed at the disposable cluster, set `NS` to the release
-namespace. Choose a fresh batch UUID and the installation, Namespace, Agent,
-and committed runtime event IDs. The following Bash function uses `jq` to
-supply those arguments to the installed image.
+Point `kubectl` at the disposable cluster. Set `NS` to the release namespace.
+Pass a fresh batch UUID and the selected IDs with Bash and `jq`.
 
 ```bash
 evidence_pod() {
@@ -147,10 +137,10 @@ evidence_pod() {
 evidence_pod publish "$BATCH" "$INSTALLATION_ID" "$NAMESPACE_ID" "$AGENT_ID" "$EVENT_ID"
 ```
 
-Inspect the returned Pod's phase and logs. A successful command reports the
-batch ID and its committed event IDs. If the outcome is uncertain, run
-`evidence_pod status "$BATCH"` and inspect that Pod before deciding what to do.
-Delete completed operator Pods after collecting the result. Keep the PVC.
+Check the Pod phase and logs for the batch and committed event IDs. If
+uncertain, run `evidence_pod status "$BATCH"`. Inspect that Pod and confirm
+the original publisher stopped before deciding whether to retry. Collect
+results, delete completed operator Pods and keep the PVC.
 
 ### Find the registry after a failed image build
 

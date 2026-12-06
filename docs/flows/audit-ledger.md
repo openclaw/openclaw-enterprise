@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: 2026-12-04
-last_updated_session: authoring-run/f0a4f3ef-d50e-491b-b1ef-faadd92b7dcc
+updated: 2026-12-06
+last_updated_session: authoring-run/8c95aed1-949d-42fc-8913-436febb23d22
 ---
 
 # Audit ledger flow
@@ -196,15 +196,15 @@ recognized keys as-is, and returns immutable events.
 `packages/occ/src/agent-audit-reader.ts:listAgentAuditEvents`, and
 `apps/controller/src/composition/control-plane-audit.ts:postgresAgentAuditState`
 
-Audit must be on with Native IAM and OCC sharing PostgreSQL State. A human
-reader needs direct `read_audit` on the Agent (rechecked under lock).
+Agent audit reads require OCC and Native IAM to share PostgreSQL State with audit enabled.
+Under lock, OCC checks the human reader's direct `read_audit` grant on the Agent.
+State selects [eligible events](../guides/topics/audit-log.md#read-an-agents-audit-events)
+in a 24-hour window, derives public work IDs and matches `http_chat`
+`completionIdHash` to the Agent revision's turn.
 
-State selects [approved records](../guides/topics/audit-log.md#read-an-agents-audit-events)
-for the 24-hour window, derives public work IDs, and links `http_chat`
-`completionIdHash` to a matching Agent/revision turn. Before returning each
-page, OCC commits `openclaw.audit.agent.read` (actor, Agent, request ID, window,
-projection version, count). Cursors are encrypted, bound to session, Agent, and
-window, and expire after 15 minutes.
+OCC commits `openclaw.audit.agent.read` before returning each page (actor, Agent,
+request ID, window, projection version, count). Encrypted cursors bind
+session, Agent and window for 15 minutes.
 
 ```mermaid
 graph TD
@@ -221,28 +221,19 @@ graph TD
   Gateway -->|Changed or denied| Deny
 ```
 
-For both the timeline and a linked message, PostgreSQL selects eligible events,
-including the extra row used for pagination. With no publication binding,
-`packages/occ/src/state/postgres-agent-audit.ts:selectRuntimeEvidence` projects
-the SQL rows in the same transaction.
-
-On single-node k3d an operator can [publish a bounded selection](../guides/topics/local-runtime-evidence.md).
+On single-node k3d, operators can
+[publish selected events](../guides/topics/local-runtime-evidence.md) for one Agent.
 `packages/occ/src/state/publish-runtime-evidence.ts:publishRuntimeEvidence`
-writes the allowed runtime fields for one Agent to a private Parquet segment.
-It verifies the durable file, then locks the Agent, rechecks the committed rows
-and binds all IDs and digests in one transaction. Unpublished files are invisible.
+writes permitted fields to private Parquet storage, verifies the file, locks
+the Agent, rechecks rows and commits all bindings and digests together.
 
-If a selected row is bound, OCC leaves the transaction and the session queue.
+`packages/occ/src/state/postgres-agent-audit.ts:selectRuntimeEvidence`
+reads unbound events from SQL. Any binding, even on the extra pagination
+row, requires file verification outside the transaction and session queue.
 `packages/occ/src/state/local-runtime-evidence.ts:localRuntimeEvidenceStore`
-verifies the bytes, scope, membership and selected records. OCC enters a new
-authorized transaction and repeats the complete selection. A changed selection,
-a retired binding or unavailable evidence withholds the result. OCC never reads
-a bound payload from the retained SQL copy.
-
-For a linked message, OCC checks both direct grants, the exact link and the
-running revision before it contacts the Gateway. After the Gateway replies,
-OCC rechecks the session, grants, selection, link and revision against the
-request-local verified result. It commits the disclosure before returning text.
+checks bytes, scope, membership and records. OCC repeats authorization and
+selection in a new transaction. Changed selections, retired bindings and
+invalid or missing files block disclosure. Bound payloads never fall back to SQL.
 
 ### 7. A Gateway reports work for one revision
 
@@ -285,25 +276,28 @@ OCC verifies scope and signature before committing (HTTP 204; past 90 %,
 `apps/controller/src/http/agent-audit.ts:getAgentAuditEventMessage`, and
 `apps/controller/src/gateway/audit-message-client.ts:readAgentAuditMessage`
 
-The plugin attaches `messageId` only for confirmed inputs (`openai-http` with
-`<turn ID>:user` for OpenClaw HTTP). Links require original session and message
-IDs (`turnId` may be hashed).
+The plugin attaches `messageId` only to confirmed inputs (`<turn ID>:user`
+for `openai-http`). Links require original session and message IDs. The
+`turnId` may be hashed.
 
-1. `packages/occ/src/agent-audit-reader.ts:selectAgentAuditMessage` verifies a
-   human session, direct `read_audit` and `read_audit_content` grants on the
-   Agent, `eligibleReasonLink` (for `tool_content.linked`), and a `running`
-   `activeRevisionId` (otherwise `revision_unavailable`).
-2. Envoy verifies the OCC service key on the
-   [private route](../reference/gateway-routing.md#endpoint-and-route). OCC
-   requires `operator.sessions.read`, calls `sessions.resolve` and
-   `chat.message.get`, and checks message and turn IDs. Turn reads require role
-   `user` and untruncated visible text (≤ 64 KiB; else `message_unavailable`).
-   Tool content reads project permitted `toolCall.arguments` or
-   `details.approvalReviews` fields even when sibling text, stdout, or diff sets
-   `__openclaw.truncated: true` (`display-cap`). More than four concurrent
-   lookups per API process or five seconds returns `503`.
-3. OCC rechecks step 1 and commits `openclaw.audit.agent.message.read` before
-   returning permitted fields with `Cache-Control: no-store`.
+1. `packages/occ/src/agent-audit-reader.ts:selectAgentAuditMessage` checks the
+   human session, direct Agent grants (`read_audit` and `read_audit_content`),
+   and `eligibleReasonLink` for `tool_content.linked`. A mismatched
+   `activeRevisionId` or `desiredRuntimeState` other than `running` returns
+   `revision_unavailable`.
+2. Envoy checks OCC's service key on the
+   [private route](../reference/gateway-routing.md#endpoint-and-route).
+   OCC needs `operator.sessions.read` for `sessions.resolve` and `chat.message.get`.
+   It verifies message and turn IDs. Turns require untruncated visible `user`
+   text up to 64 KiB (`message_unavailable` otherwise). Tool reads can return
+   permitted `toolCall.arguments` or `details.approvalReviews` fields when
+   sibling text, stdout or diff triggers `__openclaw.truncated: true`
+   (`display-cap`). Exceeding four concurrent lookups per API process or five
+   seconds returns `503`.
+3. OCC rechecks the session, grants, selection, link and revision against
+   the evidence verified for this request. It commits
+   `openclaw.audit.agent.message.read` before returning permitted fields
+   with `Cache-Control: no-store`.
 
 ### 9. The Gateway records tools, approvals, and content links
 
@@ -401,6 +395,8 @@ do not issue those receipts.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-06 06:29: Clarify publication and disclosure checks. (authoring-run/8c95aed1-949d-42fc-8913-436febb23d22 - 843b7417b005fe335d4d1a547e58d0b55bf531dc)
 
 - 2026-12-04 10:51: Trace local publication, file reads outside authority locks, and reauthorization before disclosure. (authoring-run/f0a4f3ef-d50e-491b-b1ef-faadd92b7dcc - 2c6d7260f3eaba8c0f651341cee14dac1c7a0060)
 
