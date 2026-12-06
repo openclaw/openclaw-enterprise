@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, readdir, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, readlink, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { machine } from "node:os";
 import { join, resolve } from "node:path";
@@ -642,7 +642,7 @@ test("checksum mismatches, SHA256SUMS anomalies, and symlinks fail closed withou
   const asset = `occ-v0.1.0-${platform.os}-${platform.arch}`;
   const minimalPath = await createMinimalToolPath(dir);
   let overrides: Record<string, Buffer | string | { status: number; location?: string }> = {};
-  const { origin } = await startFixtureServer(t, (req, res) =>
+  const { origin, requests } = await startFixtureServer(t, (req, res) =>
     standardRoutes(artifacts, platform, overrides)(req, res),
   );
   const env = { ...mirrorEnv(origin), PATH: minimalPath };
@@ -656,6 +656,13 @@ test("checksum mismatches, SHA256SUMS anomalies, and symlinks fail closed withou
   await writeFile(join(binDir, "k3d"), prevK3d, { mode: 0o755 });
   await writeFile(join(binDir, "helm"), prevHelm, { mode: 0o755 });
 
+  async function assertOriginalInstall() {
+    assert.deepEqual((await readdir(binDir)).sort(), ["helm", "k3d", "occ"]);
+    assert.deepEqual(await readFile(join(binDir, "occ")), prevOcc);
+    assert.deepEqual(await readFile(join(binDir, "k3d")), prevK3d);
+    assert.deepEqual(await readFile(join(binDir, "helm")), prevHelm);
+  }
+
   // occ checksum mismatch preserves existing occ and leaves no temp files.
   overrides = { [`/releases/download/v0.1.0/${asset}`]: "tampered-occ-bytes" };
   const badOcc = await runBash(
@@ -665,39 +672,11 @@ test("checksum mismatches, SHA256SUMS anomalies, and symlinks fail closed withou
   );
   assert.notEqual(badOcc.code, 0);
   assert.match(badOcc.stderr, /SHA-256 mismatch/);
-  assert.deepEqual(await readFile(join(binDir, "occ")), prevOcc);
-  assert.deepEqual((await readdir(binDir)).sort(), ["helm", "k3d", "occ"]);
+  await assertOriginalInstall();
 
-  // Missing entry in SHA256SUMS.
-  overrides = {
-    "/releases/download/v0.1.0/SHA256SUMS": `${"a".repeat(64)}  occ-v0.1.0-other-arch\n`,
-  };
-  const missingEntry = await runBash(
-    patchedScript,
-    ["--version", "v0.1.0", "--bin-dir", binDir, "--skip-tools", "--no-start"],
-    env,
-  );
-  assert.notEqual(missingEntry.code, 0);
-  assert.match(missingEntry.stderr, /Missing SHA-256 entry/);
-  assert.deepEqual(await readFile(join(binDir, "occ")), prevOcc);
-  assert.deepEqual((await readdir(binDir)).sort(), ["helm", "k3d", "occ"]);
-
-  // Duplicate entries in SHA256SUMS.
-  overrides = {
-    "/releases/download/v0.1.0/SHA256SUMS": `${artifacts.sumsText}${artifacts.sumsText}`,
-  };
-  const dupEntry = await runBash(
-    patchedScript,
-    ["--version", "v0.1.0", "--bin-dir", binDir, "--skip-tools", "--no-start"],
-    env,
-  );
-  assert.notEqual(dupEntry.code, 0);
-  assert.match(dupEntry.stderr, /Duplicate SHA-256 entries/);
-  assert.deepEqual(await readFile(join(binDir, "occ")), prevOcc);
-  assert.deepEqual((await readdir(binDir)).sort(), ["helm", "k3d", "occ"]);
-
-  // CRLF, uppercase hex, single-space separator, and binary-mode '*' entries are rejected.
   for (const [label, body, expectedErr] of [
+    ["missing", `${"a".repeat(64)}  occ-v0.1.0-other-arch\n`, /Missing SHA-256 entry/],
+    ["duplicate", artifacts.sumsText.repeat(2), /Duplicate SHA-256 entries/],
     ["CRLF", `${artifacts.occSha}  ${asset}\r\n`, /Missing SHA-256 entry/],
     ["uppercase hex", `${artifacts.occSha.toUpperCase()}  ${asset}\n`, /Malformed SHA-256 entry/],
     ["single space", `${artifacts.occSha} ${asset}\n`, /Missing SHA-256 entry/],
@@ -711,50 +690,63 @@ test("checksum mismatches, SHA256SUMS anomalies, and symlinks fail closed withou
     );
     assert.notEqual(badSums.code, 0, `expected rejection for SHA256SUMS ${label}`);
     assert.match(badSums.stderr, expectedErr, `unexpected stderr for ${label}`);
-    assert.deepEqual(await readFile(join(binDir, "occ")), prevOcc);
-    assert.deepEqual((await readdir(binDir)).sort(), ["helm", "k3d", "occ"]);
+    await assertOriginalInstall();
   }
 
-  // k3d checksum mismatch preserves existing k3d and leaves no temp files.
-  overrides = { [`/k3d/v5.8.3/k3d-${platform.os}-${platform.arch}`]: "tampered-k3d" };
-  const badK3d = await runBash(
-    patchedScript,
-    ["--version", "v0.1.0", "--bin-dir", binDir, "--no-start"],
-    env,
-  );
-  assert.notEqual(badK3d.code, 0);
-  assert.match(badK3d.stderr, /SHA-256 mismatch for k3d/);
-  assert.deepEqual(await readFile(join(binDir, "k3d")), prevK3d);
-  assert.deepEqual((await readdir(binDir)).sort(), ["helm", "k3d", "kubectl", "occ"]);
+  // Even the last tool can fail. Keep the old CLI and tools, and do not add kubectl.
+  const helmUrl = `/helm/helm-v3.19.2-${platform.os}-${platform.arch}.tar.gz`;
+  for (const [url, response, error] of [
+    [`/k3d/v5.8.3/k3d-${platform.os}-${platform.arch}`, "tampered-k3d", /SHA-256 mismatch for k3d/],
+    [helmUrl, "tampered-helm", /SHA-256 mismatch for helm/],
+    [helmUrl, { status: 404 }, /404/],
+  ] as const) {
+    overrides = { [url]: response };
+    const result = await runBash(
+      patchedScript,
+      ["--version", "v0.1.0", "--bin-dir", binDir, "--no-start"],
+      env,
+    );
+    assert.notEqual(result.code, 0);
+    assert.match(result.stderr, error);
+    await assertOriginalInstall();
+  }
 
-  // helm archive checksum mismatch preserves existing helm and leaves no temp files.
-  overrides = { [`/helm/helm-v3.19.2-${platform.os}-${platform.arch}.tar.gz`]: "tampered-helm" };
-  const badHelm = await runBash(
-    patchedScript,
-    ["--version", "v0.1.0", "--bin-dir", binDir, "--no-start"],
-    env,
-  );
-  assert.notEqual(badHelm.code, 0);
-  assert.match(badHelm.stderr, /SHA-256 mismatch for helm/);
-  assert.deepEqual(await readFile(join(binDir, "helm")), prevHelm);
-  assert.deepEqual((await readdir(binDir)).sort(), ["helm", "k3d", "kubectl", "occ"]);
-
-  // Symlink target at destination is refused without overwriting its target file.
+  // An invalid CLI destination must stop installation before any local tool runs.
   overrides = {};
-  const binLink = join(dir, "bin-link");
-  await mkdir(binLink, { recursive: true });
   const target = join(dir, "sentinel");
   await writeFile(target, "untouched");
-  await symlink(target, join(binLink, "occ"));
-  const symlinkRes = await runBash(
+  const probe = join(dir, "kubectl-ran");
+  const linkedCli = join(dir, "linked-cli");
+  await mkdir(linkedCli);
+  await symlink(target, join(linkedCli, "occ"));
+  await writeFile(join(linkedCli, "kubectl"), '#!/bin/sh\n: > "$PROBE"\nexit 1\n', { mode: 0o755 });
+  requests.length = 0;
+  const badCli = await runBash(
     patchedScript,
-    ["--version", "v0.1.0", "--bin-dir", binLink, "--skip-tools", "--no-start"],
+    ["--version", "v0.1.0", "--bin-dir", linkedCli, "--no-start"],
+    { ...env, PROBE: probe },
+  );
+  assert.notEqual(badCli.code, 0);
+  assert.match(badCli.stderr, /Refusing to overwrite symlink/);
+  await assert.rejects(stat(probe), { code: "ENOENT" });
+  assert.ok(requests.every((url) => url.startsWith("/releases/")));
+  assert.deepEqual((await readdir(linkedCli)).sort(), ["kubectl", "occ"]);
+  assert.equal(await readlink(join(linkedCli, "occ")), target);
+
+  // Refuse a linked tool even after preparing the other downloads.
+  const linkedTool = join(dir, "linked-tool");
+  await mkdir(linkedTool);
+  await symlink(target, join(linkedTool, "helm"));
+  const badTarget = await runBash(
+    patchedScript,
+    ["--version", "v0.1.0", "--bin-dir", linkedTool, "--no-start"],
     env,
   );
-  assert.notEqual(symlinkRes.code, 0);
-  assert.match(symlinkRes.stderr, /Refusing to overwrite symlink/);
+  assert.notEqual(badTarget.code, 0);
+  assert.match(badTarget.stderr, /Refusing to overwrite symlink/);
+  assert.deepEqual(await readdir(linkedTool), ["helm"]);
+  assert.equal(await readlink(join(linkedTool, "helm")), target);
   assert.equal(await readFile(target, "utf8"), "untouched");
-  assert.deepEqual(await readdir(binLink), ["occ"]);
 
   // Helm archive containing a symlink binary is rejected even with matching archive SHA-256.
   const symlinkArtifacts = await createSyntheticArtifacts(dir, platform, { helmSymlink: true });
@@ -780,7 +772,7 @@ test("checksum mismatches, SHA256SUMS anomalies, and symlinks fail closed withou
   );
   assert.notEqual(symHelmRes.code, 0);
   assert.match(symHelmRes.stderr, /not a regular file/);
-  assert.deepEqual((await readdir(binSymHelm)).sort(), ["k3d", "kubectl", "occ"]);
+  assert.deepEqual(await readdir(binSymHelm), []);
 });
 
 test("security validations reject invalid URLs, versions, bin-dirs, flags, and platforms", async (t) => {
