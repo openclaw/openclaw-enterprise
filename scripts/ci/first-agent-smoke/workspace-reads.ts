@@ -11,6 +11,11 @@ type WorkspaceTarget = { agent: Pick<SmokeAgent, "id">; savedEdit: string };
 const postReadAttempts = 3;
 const maxReportedNumber = 2_147_483_647;
 
+function readCounts() {
+  const statuses: Record<string, number> = { unknown: 0 };
+  return { confirmed: 0, unconfirmed: 0, mismatch: 0, statuses };
+}
+
 export function observeChannelProxyWorkspaceReads(
   smokeStep: SmokeStep,
   stack: Pick<SmokeStack, "api" | "namespaceId">,
@@ -19,8 +24,11 @@ export function observeChannelProxyWorkspaceReads(
   { intervalMs = 2_000, report = log } = {},
 ) {
   const completed = new Set<ObservedDeployment>();
-  const read = async ({ agent, savedEdit }: WorkspaceTarget) => {
-    const outcome = await readCodexWorkspaceFile(stack, agent, savedEdit);
+  const read = async (
+    { agent, savedEdit }: WorkspaceTarget,
+    onStatus?: (status: number) => void,
+  ) => {
+    const outcome = await readCodexWorkspaceFile(stack, agent, savedEdit, onStatus);
     return outcome === "malformed" ? "mismatch" : outcome;
   };
   async function observe<T>(phase: ObservedDeployment, operation: () => T | PromiseLike<T>) {
@@ -37,17 +45,25 @@ export function observeChannelProxyWorkspaceReads(
     }
     const started = performance.now();
     const elapsed = () => Math.min(Math.round(performance.now() - started), maxReportedNumber);
-    const during = { confirmed: 0, unconfirmed: 0, mismatch: 0 };
-    const after = { confirmed: 0, unconfirmed: 0, mismatch: 0 };
+    const during = readCounts();
+    const after = readCounts();
     // A missing observation has no completion offset.
     let firstUnconfirmedReadCompletedMs = -1;
     let firstConfirmedAfterUnconfirmedReadCompletedMs = -1;
     async function sample(counts: typeof during) {
-      const outcome = await read(target);
+      let status = "unknown";
+      const outcome = await read(target, (code) => {
+        if (Number.isInteger(code) && code >= 100 && code <= 599) {
+          status = String(code);
+        }
+      });
       const completedMs = elapsed();
       counts[outcome] = Math.min(counts[outcome] + 1, maxReportedNumber);
-      if (outcome === "unconfirmed" && firstUnconfirmedReadCompletedMs < 0) {
-        firstUnconfirmedReadCompletedMs = completedMs;
+      if (outcome === "unconfirmed") {
+        counts.statuses[status] = Math.min((counts.statuses[status] ?? 0) + 1, maxReportedNumber);
+        if (firstUnconfirmedReadCompletedMs < 0) {
+          firstUnconfirmedReadCompletedMs = completedMs;
+        }
       }
       if (
         outcome === "confirmed" &&
@@ -169,6 +185,12 @@ export function observeChannelProxyWorkspaceReads(
           report(
             `${phase} peer save check save=${peerSave?.outcome ?? "not-attempted"} ` +
               `peerSaveCompletedMs=${peerSave?.completedMs ?? -1}`,
+          );
+        }
+        if (during.unconfirmed > 0 || after.unconfirmed > 0) {
+          report(
+            `${phase} workspace unconfirmed HTTP status during=${JSON.stringify(during.statuses)} ` +
+              `after=${JSON.stringify(after.statuses)}`,
           );
         }
       } catch {

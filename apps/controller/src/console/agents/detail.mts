@@ -2717,6 +2717,12 @@ export async function renderAgentDetail(
   });
   trackRevisionControl(chooser);
   const versionDate = element("span", { className: "agent-version-date" });
+  const readDenied = element(
+    "span",
+    { id: `${tabIds}-read-denied`, className: "badge", "data-tone": "warning", hidden: true },
+    "Read denied",
+  );
+  const versionInfo = element("span", { className: "agent-version-info" }, readDenied, versionDate);
   const versionToolbar = element(
     "div",
     { className: "agent-version-toolbar" },
@@ -2726,7 +2732,7 @@ export async function renderAgentDetail(
       element("label", { for: chooser.id }, "Viewing version"),
       chooser,
     ),
-    versionDate,
+    versionInfo,
   );
 
   function markVersionOutcomes() {
@@ -2969,7 +2975,7 @@ export async function renderAgentDetail(
           )
         : null;
     if (older) {
-      versionDate.before(older);
+      versionInfo.before(older);
       trackRevisionControl(older);
     }
     const viewed = revisions.find((revision) => revision.id === selected);
@@ -2978,6 +2984,9 @@ export async function renderAgentDetail(
       viewing = viewed ? displayDate(viewed.createdAt) : "";
     }
     setText(versionDate, viewing);
+    const denied = selected !== "draft" && viewed !== undefined && selectedSnapshotDenied;
+    setHidden(readDenied, !denied);
+    setDescription(chooser, readDenied.id, denied);
     patchChildren(selector, [
       versionToolbar,
       ...(!limited || selected === "draft"

@@ -4047,6 +4047,37 @@ export function createAgentDetailScenarios({
           "Select Open draft. The healthy current draft remains editable independently of the unreadable historical snapshot.",
         ],
       },
+      listedVersionAccess: {
+        group: "Pages/Agent detail",
+        name: "Listed version access",
+        path: `${revision}&tab=configuration`,
+        deployed: true,
+        scrollToTabs: false,
+        rules: [
+          {
+            suffix: "/revisions/rev_00000000-0000-4000-8000-000000000001",
+            skip: 1,
+            once: true,
+            status: 403,
+            code: "FORBIDDEN",
+          },
+          {
+            suffix: "/deployments/rev_00000000-0000-4000-8000-000000000001",
+            skip: 1,
+            once: true,
+            status: 403,
+            code: "FORBIDDEN",
+          },
+        ],
+        description:
+          "The list still includes v1 when the next reads of its settings and deployment record are refused.",
+        steps: [
+          "At 1440 and 390 pixels, open the preview in its own tab. Check that Configuration shows v1.",
+          "Tab to the page Refresh button and press Enter. Tab to Viewing version. Check which version remains selected and how to check read access. Read the explanation in Configuration.",
+          "Return to Refresh and press Enter. Confirm the same settings return and the refusal clears.",
+        ],
+        gap: "The preview simulates a change in read access. It does not change grants.",
+      },
       deploymentSnapshotUnavailable: {
         group: "Pages/Agent detail",
         name: "Deployment snapshot unavailable",

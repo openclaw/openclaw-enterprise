@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: 2026-12-04
-last_updated_session: authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832
+updated: 2026-12-06
+last_updated_session: authoring-run/ab03c04a-e0d2-4401-a0ee-26eec2b47df9
 ---
 
 # Audit ledger flow
@@ -165,20 +165,34 @@ cannot undo an earlier commit). Queue `reasonCode`, `attemptCount`, and `final`
 ### 4. The transaction owner finishes or fails
 
 `packages/occ/src/controller-transactions.ts:createControllerTransactions`,
-`packages/occ/src/state/postgres-state.ts:PostgresPlatformState`, and
+`packages/occ/src/state/postgres-state.ts:PostgresPlatformState.execute`, and
 `packages/occ/src/ports/transaction.ts:RepositoryTransactionLifetime`
 
-Nested mutations share one unit of work and compensation callbacks. Definite
-failures run compensation; an unknown commit propagates before callbacks run.
-PostgreSQL binds reads to the transaction lifetime and shares one client across
-writes, audit, and Native IAM.
+Nested mutations share one unit of work and its compensation callbacks.
+PostgreSQL State binds reads to the transaction lifetime and shares one client
+across writes, audit, and Native IAM. When the transaction callback returns or
+throws, State rejects new repository operations and waits for those it already
+accepted. Before sending `COMMIT`, State checks again for client failures.
 
-Before COMMIT, State stops new operations and waits for admitted work. It rolls
-back only started transactions without uncertain COMMIT or client errors, then
-releases or discards the client. Lost COMMIT replies or post-COMMIT cleanup
-failures report an unknown outcome (`http.commit_outcome_unknown` and a
-`COMMIT_OUTCOME_UNKNOWN` audit attempt); do not replay automatically. Observed
-transport errors stop further results and discard the client.
+When the client stops waiting for a query (`query_timeout`), PostgreSQL can
+still run statements the client already sent. If State observes the timeout
+before sending `COMMIT`, it refuses new statements and skips both `COMMIT`
+and `ROLLBACK`, even if the callback catches the error. State waits for
+outstanding operations and discards the connection. If the timeout first
+surfaces during that wait, State still discards the connection and preserves
+any earlier callback failure.
+
+If State observes a transport error, it blocks further results and SQL and
+discards the connection. On other definite failures, State attempts to roll
+back an open transaction. For example, if PostgreSQL cancels a statement
+(SQLSTATE `57014`), the pool can reuse a healthy connection after rollback.
+
+The controller runs compensation when State reports a definite failure.
+It skips compensation when State reports an unknown commit outcome. This
+can happen if the `COMMIT` reply is lost or cleanup fails after PostgreSQL
+confirms `COMMIT`. Do not replay automatically. Check for
+`http.commit_outcome_unknown` and a
+`COMMIT_OUTCOME_UNKNOWN` audit attempt.
 
 ### 5. Internal list decodes the ledger
 
@@ -346,6 +360,9 @@ do not issue those receipts.
   for per-Agent access and pagination. `ScopeViolationError` indicates an
   Installation/Namespace mismatch or reserved metadata; invalid rows or JSON
   reject the internal list.
+- `tests/conformance/postgres-transaction-unknown-commit.test.ts` injects client
+  timeouts and server cancellation to check which statements State sends and
+  whether it discards the connection.
 - Integration suites (`postgres-api-request-audit.test.ts`,
   `postgres-worker-audit.test.ts`, `postgres-agent-audit-read.test.ts`,
   `postgres-repository-transactions.test.ts`) cover PostgreSQL audit paths using
@@ -364,6 +381,7 @@ do not issue those receipts.
 
 ## Changelog
 
+- 2026-12-06 07:47: Explain when a client query timeout prevents commit and forces connection discard. (authoring-run/ab03c04a-e0d2-4401-a0ee-26eec2b47df9 - 78b25099812fb9e9d5c8823e418f387b41d7a663)
 - 2026-12-04 04:42: Distinguish Repository broker receipts from retired Proxy records. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb7aac940e796b84c6c0ed609d96cb7834)
 
 - 2026-12-03: Trace tool admission, approvals, linked tool content, single-spool deduplication, OpenShell network enrollment, and send-receipt authorization. (authoring-run/3aa6a9c1-7c85-46e2-b8f5-c6a60134905f)
