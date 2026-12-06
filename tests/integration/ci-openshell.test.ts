@@ -834,10 +834,10 @@ test("optional activation binds the Gateway observation to the failed deployment
   };
   const original = `OpenShell revision r deployment failed (${code}).`;
   async function check(
-    events: (typeof final)[],
+    events: Record<string, unknown>[],
     expected = original,
     status = deployment,
-    duringCleanup?: (typeof final)[],
+    duringCleanup?: Record<string, unknown>[],
   ) {
     const activation = observeOptionalActivation({ ...identity, maxAttempts: 2 });
     for (const event of events) {
@@ -905,13 +905,26 @@ test("optional activation binds the Gateway observation to the failed deployment
     deployment,
     [final],
   );
-  await check(
-    [],
-    original +
-      " At cleanup, one Worker completion matched the attempt limit, but it lacked a reportable Gateway method and status.",
-    deployment,
-    [{ ...final, method: "CreateSandbox\nprivate" }],
-  );
+  const single = original + " At cleanup, one Worker completion matched the attempt limit, but ";
+  const mismatch = single + "its result, outcome or code did not match a dependency retry.";
+  const incomplete = single + "its Gateway method or gRPC status was missing or invalid.";
+  const unsupported = single + "the test does not report that Gateway method.";
+  for (const [fields, expected] of [
+    [{ result: "pending" }, mismatch],
+    [{ outcome: "private" }, mismatch],
+    [{ code: "private" }, mismatch],
+    [{ method: undefined, grpcStatus: undefined }, incomplete],
+    [{ method: " " }, incomplete],
+    [{ grpcStatus: 0 }, incomplete],
+    [{ grpcStatus: 17 }, incomplete],
+    [{ grpcStatus: 1.5 }, incomplete],
+    [{ method: "UpdateConfig", outcome: "permanent" }, unsupported],
+    [{ method: "CreateSandbox\nprivate" }, unsupported],
+  ] as const) {
+    const event = { ...final, ...fields };
+    await check([event]);
+    await check([], expected, deployment, [event]);
+  }
   await check([final], original, { ...deployment, agentId: "other" }, []);
   await check(
     [{ ...final, outcome: "permanent", method: "AttachSandboxProvider" }],
@@ -926,10 +939,6 @@ test("optional activation binds the Gateway observation to the failed deployment
   // Deferral can refund the attempt number. Do not pick a winner.
   await check([{ ...final, result: "pending", outcome: "pending" }, final]);
   await check([{ ...final, result: "permanent", outcome: "permanent" }]);
-  await check([{ ...final, grpcStatus: 0 }]);
-  await check([{ ...final, grpcStatus: 17 }]);
-  await check([{ ...final, grpcStatus: 1.5 }]);
-  await check([{ ...final, method: "CreateSandbox\nprivate" }]);
 });
 
 test("the OpenShell policy replacement timeout reports only the last recognized deployment status", async (t) => {
