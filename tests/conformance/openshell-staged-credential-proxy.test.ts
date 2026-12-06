@@ -47,6 +47,7 @@ import {
 } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { managedMcpInstalls } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
+import { openShellRepositoryMetadataRequest } from "../../apps/controller/src/drivers/sandbox/openshell/git-network-policy.ts";
 import {
   compileOpenShellCredentialPolicy,
   openShellProjectedCredentialProviderName,
@@ -6457,12 +6458,8 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
   const f = await fixture(t);
   const grants = [{ repository: "fixture/write", access: readOnly ? "read" : "write" }] as const;
   const publish: DeploymentRequestMatch = githubPullRequestCreationRequest("fixture/write");
-  const metadata: DeploymentRequestMatch = {
-    binary: "/usr/local/bin/gh",
-    host: "api.github.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: { type: "http", method: "GET", path: "/repos/fixture/write" },
-  };
+  // Admission saves the credential-free metadata request for curl.
+  const metadata: DeploymentRequestMatch = openShellRepositoryMetadataRequest("fixture/write");
   const readPaths = [
     "/repos/fixture/write/issues",
     "/repos/fixture/write/pulls",
@@ -6475,8 +6472,15 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http", method: "GET", path: `${base}/**` },
   }));
+  // A retained revision saved both bindings with exact executables: the direct route on
+  // curl and one request per Git executable for each Git path.
+  const gitRequests = openShellRepositoryCredentialRequests(grants);
   const repoRequests = [
-    ...openShellRepositoryCredentialRequests(grants),
+    ...(directExecutable === ANY_EXECUTABLE
+      ? gitRequests
+      : RETAINED_GIT_EXECUTABLES.flatMap((binary) =>
+          gitRequests.map((request) => ({ ...request, binary })),
+        )),
     ...(readOnly ? reads : [publish]),
   ];
   const repository = {
@@ -6626,6 +6630,14 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
     context.revision.credentialDeployment!,
     context.revision.sandboxPolicy!.defaults,
   ).credentialRoutes;
+  assert.deepEqual(
+    [
+      ...new Set(
+        allRoutes.filter(({ host }) => host === "github.com").map(({ binary }) => binary),
+      ),
+    ].sort(),
+    directExecutable === ANY_EXECUTABLE ? [ANY_EXECUTABLE] : [...RETAINED_GIT_EXECUTABLES].sort(),
+  );
   const fullCombined = openShellRepositoryDeploymentPolicy(context.revision, baseline, allRoutes);
   if (readOnly) {
     const endpoints = Object.values(record(fullCombined.combined.network_policies)).flatMap(
