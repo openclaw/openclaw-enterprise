@@ -7,6 +7,8 @@ decides what is public at that moment. The Installation needs no GitHub App,
 repository binding or token for this capability. For private access or contributions,
 use [managed repository credentials](repository-credentials.md).
 
+For `git clone` or `git fetch` in OpenShell, see [public Git reads](repository-credentials/access-levels.md#public-git-reads).
+
 ## Enable the reader
 
 The default is off. In the `codex` Installation profile input, set

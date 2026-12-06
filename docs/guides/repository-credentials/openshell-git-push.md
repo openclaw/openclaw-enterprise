@@ -90,10 +90,10 @@ You can keep the same Client.
 
 ### Check network access for either setup
 
-Check the Sandbox's default network rules. Remove any rule that overlaps
-the managed GitHub routes, such as an unrestricted grant for `/usr/bin/git`
-on `github.com:443`. OCC rejects the deployment if it cannot enforce the
-Agent's repository policy.
+Keep the generated [public Git read rule](../../reference/repository-credentials/access-levels.md#public-git-reads)
+if enabled. Remove overlapping operator rules, such as an unrestricted grant
+for `/usr/bin/git` on `github.com:443`. OCC rejects deployments where it cannot
+enforce the Agent's repository policy.
 
 <a id="2-bind-the-agent-and-deploy-once"></a>
 

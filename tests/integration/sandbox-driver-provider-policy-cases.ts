@@ -13,6 +13,7 @@ import type {
 import type { AgentRevision, SandboxNetworkGrant } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { storedSandbox } from "./sandbox-driver-gateway-response-fixture.ts";
+import { openShellWorkspaceHarnessConfiguration } from "./sandbox-driver-installation-fixture.ts";
 import { verifyManagedMcpProjection } from "./sandbox-driver-managed-mcp-rules-cases.ts";
 import { openShellDriver } from "./sandbox-driver-openshell-fixture.ts";
 import { completeSandboxRevision } from "./sandbox-driver-revision-fixture.ts";
@@ -91,6 +92,80 @@ function admitSlackProvider(
 }
 
 export function registerManagedPluginPolicyCases(): void {
+  test("OpenShell launch and live updates keep public Git reads scoped to the admitted revision without an App", async () => {
+    const client = workspaceGatewayClient();
+    const options = openShellWorkspaceHarnessConfiguration();
+    const enabled = openShellDriver(client, options);
+    const disabled = openShellDriver(client, {
+      ...options,
+      policy: { ...options.policy, allowPublicGitReads: false },
+    });
+    const {
+      context,
+      revision: fixture,
+      requirements,
+    } = runtimeSandboxFixture(enabled, {
+      harnessId: "openclaw",
+    });
+    const legacy = completeSandboxRevision(fixture);
+    const snapshot = enabled.admitNetworkPolicy([], 1);
+    const revision = { ...legacy, sandboxPolicy: snapshot };
+    const name = "oce-public-git-reads";
+    const launched = () => {
+      const [sandbox] = client.sandboxes.values();
+      return networkPolicies(observedRecord(sandbox?.spec?.policy, "launch policy"));
+    };
+    client.createSandbox = async (request) => {
+      const sandbox = storedSandbox(request, { resourceVersion: "1", serviceUrls: {} });
+      client.sandboxes.set(request.name, sandbox);
+      return sandbox;
+    };
+    let extraRoutes: Record<string, unknown> = {};
+    client.getSandboxConfig = async (workspace) => ({
+      workspace,
+      policy_source: 1,
+      configuration_admitted: true,
+      policy_validation_failure_mode: "fail_closed",
+      policy: { network_policies: { ...launched(), ...extraRoutes } },
+    });
+    await enabled.ensureNamespace(context);
+    const workerExecution = () =>
+      observedRecord([...client.sandboxes.values()][0]?.spec?.environment, "launch environment")
+        .OPENCLAW_NODE_WORKER_EXECUTION;
+    await enabled.provisionHarness({ ...context, revision: legacy, requirements });
+    assert.equal(launched()[name], undefined);
+    assert.equal(workerExecution(), undefined);
+    client.sandboxes.clear();
+
+    const provision = () => disabled.provisionHarness({ ...context, revision, requirements });
+    await provision();
+    assert.deepEqual(launched()[name], snapshot.defaults[name]);
+    assert.deepEqual(JSON.parse(String(workerExecution() ?? "null")), {
+      gitConfigFile: "/usr/local/lib/oce/openshell-worker.gitconfig",
+    });
+    const update = { snapshot, expectedProviderVersion: "1", operationId: "update" };
+    const writes: Record<string, unknown>[] = [];
+    client.updatePolicy = async ({ policy }) => {
+      writes.push(policy);
+    };
+    await disabled.applyNetworkPolicy({ ...context, revision }, update);
+    assert.deepEqual(networkPolicies(writes[0]!)[name], snapshot.defaults[name]);
+    // A baseline containing the public route cannot confer it on an older revision.
+    await assert.rejects(
+      enabled.applyNetworkPolicy(
+        { ...context, revision: legacy },
+        { ...update, snapshot: disabled.admitNetworkPolicy([], 1) },
+      ),
+      /public Git/i,
+    );
+    assert.equal(writes.length, 1);
+
+    // Provider-generated rules appear only in the effective config.
+    client.sandboxes.clear();
+    extraRoutes = { provider: { endpoints: [{ host: "github.com", port: 443 }] } };
+    await assert.rejects(provision, /public Git/i);
+  });
+
   test("OpenShell refuses legacy CLI account delivery and policy changes on a retained Sandbox", async () => {
     const client = workspaceGatewayClient();
     const driver = openShellDriver(client);

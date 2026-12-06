@@ -7,6 +7,28 @@ Read/write can also authorize [pull request creation](#pull-request-creation)
 subject to the Source's Repository coverage. Branch protection and the separate
 prepared broker are outside Credential Design 1.0.
 
+## Public Git reads
+
+OpenShell lets any process clone and fetch over HTTPS from GitHub by default.
+An Agent can read a public dependency without an App or repository selection.
+On the same Agent, use the usual `.git` URL for a selected private repository.
+
+The generated rule allows Git discovery and object transfer. It grants no
+push or API access. OCE supplies credentials only on separately approved
+routes. GitHub decides which reads succeed without authentication. The rule
+does not remove authentication supplied independently by the caller.
+
+Removing a managed grant leaves public reads available. If Agents must contact
+only selected repositories, set `drivers.sandbox.configuration.policy.allowPublicGitReads`
+to `false` before deployment, check other network grants and retire previous
+revisions. This setting applies to OpenShell on local and cluster installations.
+
+An Installation rule covering `github.com:443` or named `oce-public-git-reads`
+takes precedence when you omit the setting. Explicit `true` reports a conflict.
+If your local launcher generated a `source-control` TLS passthrough, remove it
+to combine inspected reads with managed grants. Setting `false` preserves
+that passthrough and any other operator rules.
+
 ## Console-managed access
 
 Without a [configured registry](../backends.md#github-repository-credentials),
@@ -78,7 +100,8 @@ the following body with your values.
 }
 ```
 
-Use `none` to deny access. That denial follows the repository ID across renames
+Use `none` to deny managed access. [Public Git reads](#public-git-reads) are independent.
+The denial follows the repository ID across renames
 and persists even with no grants. Use `null` to remove the limit. A reduction
 narrows existing grants and can trigger withdrawal. Raising or clearing a
 limit restores nothing automatically. Submit Namespace edits in a separate

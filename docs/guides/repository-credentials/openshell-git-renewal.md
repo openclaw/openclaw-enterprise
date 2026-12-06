@@ -1,6 +1,6 @@
 # Verify Git token renewal
 
-Agents with the same Source share an installation token. Each request must
+Agents with the same Source share an installation token. Each use of that token must
 match the revision's repository grant, which survives token expiry.
 
 With [OpenShell custody](../../reference/credential-sources/openshell.md#github-app-custody),
@@ -32,8 +32,10 @@ request GET "$base/agents/$agent/revisions/$revision" |
 
 Read each Source with `GET $base/credential-sources/<id>` and set `gitSource`
 to the `github-app-installation` Source for the expected Client and repository
-scope. Before renewal, run an allowed Git read from the active Agent and confirm
-a read of an unselected repository is denied. Record those results. An operator
+scope. Before renewal, read a selected private repository from the active Agent
+and check that a different, unselected private repository refuses the read.
+[Public Git reads](../../reference/repository-credentials/access-levels.md#public-git-reads)
+can succeed without the token. Record both private results. An operator
 with `credential_source:update` can then request renewal explicitly:
 
 ```bash

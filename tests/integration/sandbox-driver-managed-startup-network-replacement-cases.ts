@@ -12,6 +12,7 @@ import type {
   SandboxLogContext,
 } from "../../packages/contracts/src/index.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
+import { PUBLIC_GIT_READ_RULE_NAME } from "../../apps/controller/src/drivers/sandbox/openshell/git-network-policy.ts";
 import { storedSandbox } from "./sandbox-driver-gateway-response-fixture.ts";
 import { backendFor } from "./sandbox-driver-openshell-fixture.ts";
 import { buildSandboxInstallation as sandboxInstallation } from "./sandbox-driver-startup-installation-fixture.ts";
@@ -99,6 +100,13 @@ export function registerManagedStartupNetworkReplacementCases(): void {
       activeVersion,
       state: policyState,
     });
+    client.getSandboxConfig = async (workspace) => ({
+      workspace,
+      policy_source: 1,
+      configuration_admitted: true,
+      policy_validation_failure_mode: "fail_closed",
+      policy: structuredClone(currentPolicy()),
+    });
     client.getService = async () =>
       harnessService(currentSandbox().name, "", "http://codex.example.test:8080/");
     client.updatePolicy = async (request) => {
@@ -147,7 +155,11 @@ export function registerManagedStartupNetworkReplacementCases(): void {
       };
       return driver.provisionHarness({
         ...context,
-        revision: { ...completeWorkspaceRevision(fixtureRevision, effectiveRequirements), id },
+        revision: {
+          ...completeWorkspaceRevision(fixtureRevision, effectiveRequirements),
+          id,
+          sandboxPolicy: driver.admitNetworkPolicy([], 1),
+        },
         requirements: effectiveRequirements,
       });
     };
@@ -160,7 +172,10 @@ export function registerManagedStartupNetworkReplacementCases(): void {
       endpoints: [{ host: "example.org", ports: [443] }],
       binaries: [{ path: "/usr/bin/curl" }],
     });
-    const replacement = makeDriver(changed);
+    const replacement = makeDriver({
+      ...changed,
+      policy: { ...changed.policy, allowPublicGitReads: false },
+    });
     const next = "rev_00000000-0000-4000-8000-000000000008";
     await assert.rejects(provision(replacement, revision.id), /Stop the previous managed workload/);
     currentSandbox().phase = "SANDBOX_PHASE_STOPPED";
@@ -190,12 +205,20 @@ export function registerManagedStartupNetworkReplacementCases(): void {
       "Workload updates retain the creation policy",
     );
     assert.ok(currentPolicy().network_policies.documentation);
+    assert.ok(baseline.network_policies[PUBLIC_GIT_READ_RULE_NAME]);
+    assert.equal(currentPolicy().network_policies[PUBLIC_GIT_READ_RULE_NAME], undefined);
     assert.equal(currentSandbox().id, "stable-policy-sandbox");
     await provision(replacement, next);
     assert.equal(writes, 2, "An unchanged retry must not restore the creation policy");
+    const snapshot = replacement.admitNetworkPolicy([], 1);
     const observationContext: SandboxLogContext = {
       ...context,
-      revision: { ...revision, id: next, executionAdmission: { version: 2, mode: "unprotected" } },
+      revision: {
+        ...revision,
+        id: next,
+        sandboxPolicy: snapshot,
+        executionAdmission: { version: 2, mode: "unprotected" },
+      },
     };
     assert.deepEqual(await replacement.observeHarness(observationContext), { state: "starting" });
     policyState = "POLICY_STATUS_LOADED";
@@ -203,7 +226,6 @@ export function registerManagedStartupNetworkReplacementCases(): void {
     activeVersion = policyVersion;
     assert.deepEqual(await replacement.observeHarness(observationContext), { state: "running" });
     // A subsequent live edit must use the new defaults, not the creation-time rules.
-    const snapshot = replacement.admitNetworkPolicy([], 1);
     assert.equal(
       (await replacement.observeNetworkPolicy(observationContext, snapshot)).matches,
       true,
@@ -255,6 +277,10 @@ export function registerManagedStartupNetworkReplacementCases(): void {
     await provision(original, later);
     assert.equal(currentSandbox().phase, "SANDBOX_PHASE_READY");
     assert.equal(currentSandbox().labels["openclaw.dev/revision"], later);
+    assert.deepEqual(
+      currentPolicy().network_policies[PUBLIC_GIT_READ_RULE_NAME],
+      baseline.network_policies[PUBLIC_GIT_READ_RULE_NAME],
+    );
     assert.equal(
       currentPolicy().network_policies.documentation,
       undefined,
