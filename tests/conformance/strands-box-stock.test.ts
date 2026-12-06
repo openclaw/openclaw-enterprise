@@ -1092,7 +1092,7 @@ test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfi
   assert.equal(listed.copied, copiedSkills(program));
   assert.ok(listed.extraDirs[0]!.startsWith(`${copiedSkills(program)}/`));
   // An Agent without Repository access: no copy and no grant on either side.
-  const plain = render(staged);
+  const plain = render(staged, stagedOptions);
   assert.equal(copiedSkills(initProgram(plain.pod)), undefined);
   assert.doesNotMatch(plain.data["box.toml"]! + plain.data["policy.dw"]!, /oce\/skills/u);
   assert.deepEqual(await gatewaySkills(codexConfiguration()), {
