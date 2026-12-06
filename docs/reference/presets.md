@@ -78,15 +78,15 @@ Codex `config.toml` or a reasoning-effort override.
 
 ### Plain console default
 
+A new Create Agent form opens with **No Preset**. Under **Preset**,
 **Start with default Preset** reads the authorized `default-codex` copy in the
-selected Namespace. Its shipped template has no variables, model, name, or
-credential; the ordinary form collects them. An operator-customized copy with
-variables opens the variable chooser first. Missing or unreadable defaults
-disable quick-start, and the text beside it says why; other readable Presets
-remain selectable. Install the file
-through `includeDefaults`, `presets.files`, or Preset POST to enable it.
-**Start without Preset** is independent of Namespace Presets; it uses the
-console's shared configuration base and ordinary creation permissions.
+selected Namespace and fills the form from it. Its shipped template has no
+variables, model, name, or credential; the form collects them. An
+operator-customized copy with variables shows them first and waits for
+**Use Preset**. Without a readable default, the shortcut does not show; other
+readable Presets remain selectable. Install the file through `includeDefaults`,
+`presets.files`, or Preset POST to enable it. **No Preset** uses the console's
+shared configuration base and ordinary creation permissions.
 
 The shipped default file also supplies the console's shared configuration base
 for empty templates, **Reset template**, and provider/Harness switches. The
@@ -162,7 +162,7 @@ Namespace-unique `name` and a `template`, which may be empty.
 | `agent.plugins`                | Plugin selections and policies.                                                   |
 | `agent.pluginApprovers`        | Default plugin approvers for the editable draft.                                  |
 | `configuration.values`         | Native Configuration JSON for models, Harness, channels, and sandbox settings.    |
-| `configuration.secretBindings` | Namespace Secret bindings.                                                        |
+| `configuration.secretBindings` | Ready static Credential Sources for Gateway environment variables.                |
 
 Templates follow [Agent](agents.md) and [Configuration](configuration.md)
 contracts. Installation Driver selection, generated identities, runtime state,
@@ -174,7 +174,7 @@ variables. Omit `agent.pluginApprovers` to inherit the form default; use `[]`
 for no Slack approvers. Agent creation validates rendered approvers with the
 Plugin Driver.
 
-`agent.credentialSources` accepts `{ sourceId }` and direct Template-associated `{ sourceId, environment }` entries. Preset saves check only their shape (at most 64 entries, non-empty `sourceId`, string `environment`); [Agent credential rules](credential-sources.md#bind-a-source-to-an-agent) apply when an Agent is created from the Preset. Presets with `agent.credentialSources` bypass guided provisioning and save an ordinary draft (`POST /agents`) for separate deployment.
+`agent.credentialSources` accepts `{ sourceId }` and direct Template `{ sourceId, environment }` entries. Preset saves check shape only (at most 64 entries, non-empty `sourceId`, string `environment`); [Agent credential rules](credential-sources.md#bind-a-source-to-an-agent) apply at Agent create. Presets with `agent.credentialSources` save a draft via `POST /agents` instead of guided provisioning.
 
 ### TypeScript consumers
 
@@ -209,11 +209,10 @@ takes a string message.
 ## Workspace files
 
 `template.agent.initialWorkspaceFiles` is a partial map for `AGENTS.md`, `SOUL.md`,
-`IDENTITY.md`, and `USER.md`. Values must be valid Unicode strings without NUL,
-at most 16 KiB of UTF-8 per file. Limits also apply after variable expansion.
-Omitted files keep the Console defaults; an explicit empty string creates an
-empty file. Users can review and edit the rendered contents in **Advanced settings →
-Workspace files** before creation. Password variables are not allowed in files.
+`IDENTITY.md`, and `USER.md` (valid Unicode without NUL, at most 16 KiB UTF-8
+per file, before and after expansion). Omitted files keep Console defaults;
+an empty string creates an empty file. Review and edit rendered contents on
+**Workspace files** before creation. Password variables are forbidden in files.
 
 For example, add this within `template.agent`:
 
@@ -283,10 +282,18 @@ appear only as a whole token in `agent.harnessAuth.secret`, with method
 ```
 
 Method-only `agent.harnessAuth`, such as `{ "method": "codex_pat" }`, preselects
-authentication without a binding. **Use existing Secret** lists readable same-Namespace
+authentication without a binding.
+
+For a [model profile that supports Credential Sources](credential-sources/managed-static.md),
+set `agent.harnessAuth` to `{ "method": "credential_source", "sourceId": "..." }`.
+Use an existing Source ID in the Agent's Namespace or a whole string variable
+such as `"{{ vars.modelSourceId }}"`. The Console saves the reference on the
+Agent draft. The caller needs `credential_source:operate` on that Source.
+
+**Use existing Secret** lists readable same-Namespace
 metadata, requires exact `operate`, and never fetches the value. An unbound password
-enrolls a static Credential Source through TokenService when Dedicated OpenAI API-key or
-Codex-token capabilities require it; otherwise submission creates a Namespace Secret.
+enrolls a static Credential Source through TokenService for supported Embedded models
+and managed Dedicated credentials. Direct Harness Secret profiles still create a Namespace Secret.
 Rendering creates nothing. Values never enter Preset storage, Agent JSON or Configuration
 JSON; ordinary creation requires a complete binding and handles grants.
 
@@ -370,5 +377,5 @@ saves are separate; trace an [uncertain Configuration save](../flows/platform-co
 or follow [partial-save recovery](console/create-and-deploy.md#create-an-agent) after an Agent failure.
 
 The Console reads each Preset once; **Use Preset** creates an independent draft
-requiring Agent validation. **Start over** discards it and reopens the chooser
-unless a Configuration was saved or a save is uncertain.
+requiring Agent validation. **Start over** discards it and opens a new form. It and
+**Preset** are disabled once a Configuration was saved or a save is uncertain.

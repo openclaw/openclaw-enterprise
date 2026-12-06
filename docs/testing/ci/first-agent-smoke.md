@@ -68,8 +68,11 @@ node scripts/ci/first-agent-smoke.ts images
 node scripts/ci/first-agent-smoke.ts run
 ```
 
-The second command builds images; `run` requires those build results. Do not
-substitute a production cluster for the script's disposable installation.
+The second command builds images and saves the selection in `images.json` in
+the smoke work directory. `run` uses that selection as a whole, including the
+provider image. It reads image settings from the environment only when the file
+is absent. Do not substitute a production cluster for the script's disposable
+installation.
 
 Image build commands have a 40-minute budget. The protected prepared-Git job
 allows 120 minutes for image builds and its installed proof; the ordinary
@@ -85,6 +88,22 @@ isolates host-wide names; changing the directory alone does not.
 | --------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
 | `OCC_FIRST_AGENT_SMOKE_DIRECTORY` | `$RUNNER_TEMP/first-agent-smoke`, or `/tmp/first-agent-smoke` | Images, certificates, and Local Setup state.                                                                  |
 | `OCC_FIRST_AGENT_SMOKE_SLOT`      | `0`                                                           | `0`–`31`; selects distinct cluster, registry, and model names, port, and subnet. Also vary development ports. |
+
+### Find the registry after a failed image build
+
+The image command prints a unique owner label before asking Docker to start
+the registry. It also prints the path where Docker writes the container ID.
+If the command fails before it writes `images.json`, use the printed
+`docker ps -a --no-trunc --filter label=...` command on the same Docker daemon.
+A lost create reply can leave a container even when the ID file is empty or missing.
+
+The build step waits for its parallel commands before reporting failure. If a
+client lost its connection, check that the daemon has finished the original
+work. Keep the registry while an installer still needs it. Once it is unused,
+match the unique label to a single container and check the full ID against
+the ID file when available. Remove that container with
+`docker rm --force --volumes <full-container-id>`. If the identities disagree,
+leave the container in place. A later run can reuse the same slot name.
 
 ## Results and limits
 
@@ -163,9 +182,16 @@ and Pod, an optional lookup logs `gatewayConfigMapToReplicaSetCreationMs` and
 and Deployment reads share a two-second deadline, log only timings, and omit
 failed or out-of-order reads.
 
-For `channel-proxy-move-deploy-a`, two log samples cover the remaining wait:
-`channelPrepareMs` (longest Worker channel preparation, including
-`channelWaitInstalledMs`) and Harness workspace-node timings:
+Compare `gatewayConfigMapToDeploymentCreationMs` across Agent A's first channel proxy
+deployment (HTTP), move to HTTPS, and redeployment after clearing the upstream
+proxy. A already has a running revision before the first channel proxy deployment.
+When the script reports Deployment offsets for these three cases, it uses the
+remaining time to sample the Worker log for that Agent and revision.
+`channelPrepareMs` is the longest sampled channel preparation. It includes
+`channelWaitInstalledMs` from the same pass when available. The log tail can
+miss a pass. These durations alone cannot explain the gap or measure downtime.
+
+Only `channel-proxy-move-deploy-a` also samples the Harness workspace-node log.
 
 - `revisionToEarliestSampledHelloMs`: revision creation to earliest sampled connection.
 - `lastSampled503ToHelloMs`: last sampled 503 WebSocket upgrade to that connection (omitted without a preceding 503).

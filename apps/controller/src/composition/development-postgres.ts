@@ -1,17 +1,18 @@
 import { createPostgresReadinessCheck } from "./postgres-readiness.ts";
 import { closeResources } from "./close-resources.ts";
-import { installEgressAuthority } from "./egress-authority.ts";
 import {
   credentialSourceDeliveryBinding,
   installationControllerOptions,
 } from "./installation-config.ts";
 import {
   installTokenServiceDriver,
-  oauthIssuerForTokenService,
   scheduleTokenServiceMaintenance,
   gatewayStartupSourceDelivery,
 } from "./token-service.ts";
-import { installSelectedSandboxDrivers } from "./sandbox-drivers.ts";
+import {
+  installSelectedSandboxDrivers,
+  requireCredentialProxySelection,
+} from "./sandbox-drivers.ts";
 import {
   CONTROL_PLANE_AUDIT_WRITE_TIMEOUT_MS,
   controlPlaneAuditDatabaseOptions,
@@ -32,6 +33,7 @@ import {
   type GoogleSignInConfiguration,
   type OidcSignInConfiguration,
 } from "../auth/index.ts";
+import { oauthIssuerOperations } from "../connections/oauth-issuer.ts";
 import { createDockerDevelopmentComputeDriverFromEnv } from "../drivers/compute/docker/index.ts";
 import { createFilesystemDevelopmentConfigurationDriverFromEnv } from "../drivers/configuration/filesystem/index.ts";
 import { createFastifyApp } from "../index.ts";
@@ -131,20 +133,14 @@ export async function composePostgresDevelopment(
     ...(auditEnabled ? controlPlaneAuditDatabaseOptions : {}),
   });
 
-  let exchange: Awaited<ReturnType<typeof installEgressAuthority>>;
   const close = (database: { close(): Promise<void> }) =>
-    closeResources(
-      exchange,
-      drivers?.protectedDriver ?? drivers?.credentialDeliveryRegistration,
-      database,
-    );
+    closeResources(drivers?.credentialDeliveryRegistration, drivers?.sandboxRegistration, database);
   try {
     if (openShellAuditHeaders !== undefined) {
       validateOpenShellAuditPool(pool);
     }
     const state = new PostgresPlatformState(pool, {
       auditReceiptAuthorizations: auditEnabled,
-      preparedTokenProof: drivers?.tokenService?.postgresCurrentProof,
       ...(auditEnabled ? { auditWriteTimeoutMs: CONTROL_PLANE_AUDIT_WRITE_TIMEOUT_MS } : {}),
     });
     const persistedInstallation = await state.loadInstallation();
@@ -152,6 +148,9 @@ export async function composePostgresDevelopment(
       throw new Error("The platform Installation must be bootstrapped before development startup.");
     }
     const installationId = persistedInstallation.id;
+    await state.read(({ revisions }) =>
+      requireCredentialProxySelection(revisions, drivers?.credentialDeliveryRegistration?.ref),
+    );
 
     const computeDriver = options.computeDriver ?? createDevelopmentDockerComputeDriver();
     if (drivers !== undefined && computeDriver.preflight !== undefined) {
@@ -167,7 +166,6 @@ export async function composePostgresDevelopment(
       }
     }
     const sandboxDriver = drivers?.sandboxDriver;
-    const protectedDriver = drivers?.protectedDriver;
     const configurationDriver =
       options.configurationDriver ??
       ("installation" in options
@@ -202,15 +200,14 @@ export async function composePostgresDevelopment(
     const controller = OpenClawController.forInstallation(
       persistedInstallation,
       {
-        oauthIssuer: oauthIssuerForTokenService(drivers),
+        oauthIssuer: oauthIssuerOperations,
         authenticationStateEncryptionSecret: config.authSecret,
-        ...installationControllerOptions(drivers?.installation, drivers?.repositoryRegistry),
+        ...installationControllerOptions(drivers),
         credentialSourceDelivery: credentialSourceDeliveryBinding(drivers),
         gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(drivers),
         namespaceLifecycleBindings: drivers?.namespaceLifecycleBindings,
         state,
         ...(auditEnabled ? { agentAuditState: postgresAgentAuditState(state) } : {}),
-        ...(drivers?.tokenService && { preparedTokens: drivers.tokenService }),
         recordOperations: true,
         defaultPresets: drivers?.defaultPresets ?? [],
         bundledPresetVersions: drivers?.bundledPresetVersions ?? [],
@@ -381,8 +378,6 @@ export async function composePostgresDevelopment(
       },
       ...(workspaceFilesAccess === undefined ? {} : { workspaceFilesAccess }),
     });
-    drivers?.repositoryTransport?.connectRestartObservation?.(pool);
-    exchange = protectedDriver && (await installEgressAuthority(controller, protectedDriver));
     app.get("/healthz", async () => ({ status: "ok" }));
     const checkDatabaseReadiness = createPostgresReadinessCheck(pool);
     app.get("/readyz", async () => {
@@ -390,7 +385,7 @@ export async function composePostgresDevelopment(
       return { status: "ready" };
     });
     const stopTokenMaintenance = tokenService
-      ? scheduleTokenServiceMaintenance(app, tokenService, config.logger)
+      ? scheduleTokenServiceMaintenance(app, tokenService, controller, config.logger)
       : undefined;
     app.addHook("onClose", async () => {
       await stopTokenMaintenance?.();

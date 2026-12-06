@@ -2,6 +2,10 @@
 
 This page is part of the [Kubernetes storage and credentials](storage-and-credentials.md) reference.
 
+[Public channel callbacks](../channel.md#callback-ingress) require
+managed mode. Those Gateways always start from the read-only revision snapshot.
+The following copy rules apply to other Gateways.
+
 With [Gateway managed mode](../../agent-native-admin.md#gateway-managed-mode) off,
 Kubernetes gives the Gateway a writable copy of its native configuration.
 With managed mode on, Kubernetes creates that copy only when the deployment uses
@@ -56,6 +60,12 @@ When validation names invalid settings, a [Gateway tool policy](../../configurat
 issue triggers `gateway-tool-policy`. Settings outside that policy trigger
 `gateway-config` if no policy setting failed. A newer database can also stop
 startup at `gateway-tool-policy` without identifying an invalid setting.
+
+Configuration save refuses some of these values before a Gateway exists. One is
+a `utilityModel`, under `agents.defaults` or an Agent entry, that is not text or
+an object with only `primary` and `fallbacks`: the message names `""`, which
+turns off utility model calls. A Configuration saved before that check still
+reaches this startup check.
 
 ## Custom Codex provider capabilities
 

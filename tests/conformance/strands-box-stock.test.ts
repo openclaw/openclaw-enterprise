@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { spawn, spawnSync } from "node:child_process";
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import test from "node:test";
 import {
   admitRepositoryNetworkPolicy,
@@ -25,7 +25,9 @@ import {
   strandsBoxPullRequestCreationRequest,
   strandsBoxRepositoryCredentialRequests,
   strandsBoxRepositoryMetadataRequest,
+  supportsStrandsBoxCredentialDeployment,
 } from "../../apps/controller/src/composition/strands-box-credential-admission.ts";
+import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
 import {
   supportsStockPolicy,
   validStockConfiguration,
@@ -44,6 +46,7 @@ import { startStockCredsd } from "../../deploy/runtime/strands-box/stock-credsd.
 import type { OpenClawConfigurationDocument } from "../../packages/contracts/src/index.ts";
 import {
   credsdClient,
+  credsdLease,
   credsdSocketPath,
   preparedHarness,
   preparedHarnessFixture,
@@ -77,11 +80,12 @@ function render(context: Context, options = selection(context.namespace.name)) {
     inputs,
     [strandsBoxEndpointEgress({ cidr: "192.0.2.7/32", port: 443 })],
   );
-  const pod = (resources.find(({ kind }) => kind === "Deployment") as V1Deployment).spec!.template
-    .spec!;
+  const deployment = resources.find(({ kind }) => kind === "Deployment") as V1Deployment;
+  const pod = deployment.spec!.template.spec!;
   const data = (resources.find(({ kind }) => kind === "ConfigMap") as V1ConfigMap).data!;
   const network = (resources.find(({ kind }) => kind === "NetworkPolicy") as V1NetworkPolicy).spec!;
   return {
+    deployment,
     pod,
     data,
     network,
@@ -1124,7 +1128,7 @@ test("stock-credsd never restores a superseded token across Git and draft lookup
   const expectToken = async (credential: string, token: string, expiresAt: string) => {
     assert.deepEqual((await get(credential)).result, {
       material: { type: "access_token", token, token_type: "Bearer" },
-      expires_at: expiresAt,
+      expires_at: credsdLease(expiresAt, now),
     });
   };
 
@@ -1197,7 +1201,7 @@ test("stock-credsd checks expiry on first lookup and follows projected Secret up
       (await rpc({ method: "credential/get", params: { credential: "live" } })).result,
       {
         material: { type: "access_token", token: token.value, token_type: "Bearer" },
-        expires_at: token.expiresAt,
+        expires_at: credsdLease(token.expiresAt, Date.parse("2026-12-01T01:00:00Z")),
       },
     );
   };
@@ -1262,7 +1266,7 @@ test("stock-credsd serves rotating tokens over Unix socket and reloads renewals 
   const expectToken = async (credential: string, token: string, expiresAt: string) => {
     assert.deepEqual((await get(credential)).result, {
       material: { type: "access_token", token, token_type: "Bearer" },
-      expires_at: expiresAt,
+      expires_at: credsdLease(expiresAt, nowMs),
     });
   };
   const expired = {
@@ -1360,6 +1364,72 @@ test("stock-credsd serves rotating tokens over Unix socket and reloads renewals 
   }
 });
 
+test("stock-credsd leases a rotating token for 30 seconds so Box asks again and gets a renewal", async (t) => {
+  const dir = await temporaryDirectory(t, "strands-lease-");
+  const socketPath = await credsdSocketPath(t);
+  const refreshPath = join(dir, "tokens.json");
+  let nowMs = Date.parse("2026-12-01T00:00:00.000Z");
+  const initial = { version: "v1", value: "oauth-first", expiresAt: "2026-12-01T00:10:00.000Z" };
+  const renewed = { version: "v2", value: "oauth-second", expiresAt: "2026-12-01T00:20:00.000Z" };
+  const server = await startStockCredsd({
+    socketPath,
+    refreshPath,
+    now: () => nowMs,
+    credentials: [
+      { credential: "api_oauth", sourceId: "src-oauth", format: "bearer", initial },
+      { credential: "github_git", sourceId: "src-gh", format: "github_basic", initial },
+      {
+        credential: "api_static",
+        sourceId: "src-static",
+        rotating: false,
+        format: "bearer",
+        initial: { version: "v1", value: "static-key" },
+      },
+    ],
+  });
+  t.after(() => server.close());
+  const rpc = credsdClient(socketPath);
+  const get = (credential: string) => rpc({ method: "credential/get", params: { credential } });
+  const answer = (token: string, expiresAt: string) => ({
+    material: { type: "access_token", token, token_type: "Bearer" },
+    expires_at: expiresAt,
+  });
+
+  // Ten minutes of real lifetime, but Box is told to ask again in 30 seconds.
+  assert.deepEqual(
+    (await get("api_oauth")).result,
+    answer("oauth-first", "2026-12-01T00:00:30.000Z"),
+  );
+  assert.deepEqual(
+    (await get("github_git")).result,
+    answer("x-access-token:oauth-first", "2026-12-01T00:00:30.000Z"),
+  );
+  assert.equal(Object.hasOwn((await get("api_static")).result as object, "expires_at"), false);
+
+  // Custody renews and the refresh file changes: the next lookup serves the new token.
+  await writeFile(refreshPath, JSON.stringify({ tokens: { "src-oauth": renewed } }));
+  nowMs += 24_000;
+  assert.deepEqual(
+    (await get("api_oauth")).result,
+    answer("oauth-second", "2026-12-01T00:00:54.000Z"),
+  );
+
+  // Within the last 30 seconds the lease is the real expiry, never later.
+  nowMs = Date.parse(renewed.expiresAt) - 10_000;
+  assert.deepEqual((await get("api_oauth")).result, answer("oauth-second", renewed.expiresAt));
+
+  // Once the real token has expired the daemon refuses, whatever lease it handed out before.
+  nowMs = Date.parse(renewed.expiresAt);
+  assert.deepEqual((await get("api_oauth")).error, {
+    code: -32000,
+    message: "Credential expired",
+    data: { code: "REAUTH_REQUIRED" },
+  });
+  assert.deepEqual((await get("api_static")).result, {
+    material: { type: "access_token", token: "static-key", token_type: "Bearer" },
+  });
+});
+
 test("httpDestinations deduplicates trailing-slash equivalent paths and retains the broader path in both orderings", () => {
   const getItems = {
     subject: "agent" as const,
@@ -1404,6 +1474,134 @@ test("admission policy renderer restricts stock-refresh Secret exclusively to st
   assert.ok(rendered.includes("stock-refresh"));
   assert.ok(rendered.includes("/run/strands-refresh"));
   assert.ok(rendered.includes("tokens.json"));
+});
+
+test("admission check fails fast on TTY or empty stdin and runs checks for a piped manifest", async (t) => {
+  const script = join(process.cwd(), "deploy/runtime/strands-box/admission/check.mjs");
+
+  for (const input of ["", "   \n"]) {
+    const empty = spawnSync(process.execPath, [script], { input, encoding: "utf8" });
+    assert.equal(empty.status, 1);
+    assert.match(empty.stderr, /empty input/u);
+    assert.match(empty.stderr, /Usage:/u);
+  }
+
+  const tty = await new Promise<{ status: number | null; stderr: string }>((resolve, reject) => {
+    const child = spawn(
+      process.execPath,
+      [
+        "--import",
+        "data:text/javascript,Object.defineProperty(process.stdin,'isTTY',{value:true})",
+        script,
+      ],
+      { stdio: ["pipe", "pipe", "pipe"] },
+    );
+    let stderr = "";
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error("check.mjs hung when stdin was a TTY"));
+    }, 5000);
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.on("close", (status) => {
+      clearTimeout(timer);
+      resolve({ status, stderr });
+    });
+  });
+  assert.equal(tty.status, 1);
+  assert.match(tty.stderr, /TTY/u);
+  assert.match(tty.stderr, /Usage:/u);
+
+  const binDir = await temporaryDirectory(t, "strands-admission-check-");
+  const logPath = join(binDir, "kubectl-calls.jsonl");
+  const kubectlPath = join(binDir, "kubectl");
+  await writeFile(
+    kubectlPath,
+    `#!${process.execPath}
+import { appendFileSync, readFileSync } from "node:fs";
+const args = process.argv.slice(2);
+const pod = JSON.parse(readFileSync(0, "utf8"));
+appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ args, namespace: pod.metadata.namespace, kind: pod.kind }) + "\\n");
+if (!pod.spec.runtimeClassName) {
+  process.stderr.write('Error from server (Forbidden): violates PodSecurity "restricted:latest"\\n');
+  process.exit(1);
+}
+const isApproved =
+  args[0] === "--as" &&
+  pod.metadata.namespace !== "default" &&
+  pod.spec.containers[1].image !== "invalid.example/unapproved:latest" &&
+  pod.spec.containers[1].command[0] !== "/bin/true" &&
+  !pod.spec.containers[1].lifecycle &&
+  !pod.spec.containers[1].env.some((entry) => entry.name === "UNEXPECTED") &&
+  pod.spec.containers[1].volumeMounts[0].mountPath !== "/opt/oce" &&
+  Boolean(pod.spec.containers[1].securityContext.appArmorProfile) &&
+  pod.spec.containers[1].securityContext.seccompProfile?.type !== "RuntimeDefault" &&
+  pod.spec.containers[0].securityContext.procMount !== "Unmasked" &&
+  !pod.spec.initContainers[0].securityContext.capabilities.add &&
+  !pod.spec.volumes.some((volume) => volume.hostPath);
+if (isApproved) {
+  process.exit(0);
+}
+process.stderr.write("Error from server (Forbidden): ValidatingAdmissionPolicy 'oce-strands-box' denied request\\n");
+process.exit(1);
+`,
+    "utf8",
+  );
+  await chmod(kubectlPath, 0o755);
+
+  const context = await preparedHarness();
+  const { deployment } = render(context);
+  const customController = "system:serviceaccount:kube-system:custom-replicaset";
+  // kubectl may not have produced the manifest when the checker first reads its pipe.
+  const piped = await new Promise<{ stdout: string }>((resolve, reject) => {
+    const child = spawn(process.execPath, [script, customController], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}`,
+      },
+      timeout: 10_000,
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.setEncoding("utf8").on("data", (chunk) => {
+      stderr += chunk;
+    });
+    child.on("error", reject);
+    child.stdin.on("error", reject);
+    child.stdin.write(" ");
+    const timer = setTimeout(() => child.stdin.end(JSON.stringify(deployment)), 250);
+    child.on("close", (status) => {
+      clearTimeout(timer);
+      if (status === 0) {
+        resolve({ stdout });
+      } else {
+        reject(new Error(`check.mjs exited with ${status}: ${stderr}`));
+      }
+    });
+  });
+  assert.match(piped.stdout, /^rendered Agent approved$/mu);
+  assert.match(piped.stdout, /^wrong creator denied$/mu);
+  assert.match(piped.stdout, /^ordinary tenant enforcement denied$/mu);
+  const calls = (await readFile(logPath, "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as { args: string[]; namespace: string; kind: string });
+  assert.equal(calls.length, 14);
+  assert.deepEqual(calls[0], {
+    args: ["--as", customController, "create", "--dry-run=server", "-f", "-"],
+    namespace: deployment.metadata?.namespace,
+    kind: "Pod",
+  });
+  assert.deepEqual(calls[1]?.args, ["create", "--dry-run=server", "-f", "-"]);
 });
 
 test("custom Dedicated Codex configurations reach the revision listener in stock and receiver modes", async () => {
@@ -1788,15 +1986,21 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
     }),
     true,
   );
+  const reasons: string[] = [];
+  const explain = (reason: string) => reasons.push(reason);
   assert.equal(
     supportsStockPolicy(combinedDeployment, {
       endpoints: [
         { host: "api.openai.com", ports: [443] },
         { host: "api.stripe.com", ports: [443] },
       ],
+      explain,
     }),
     false,
   );
+  assert.deepEqual(reasons.splice(0), [
+    "Strands Box does not list api.linear.app:443 in policy.network.endpoints. An Installation administrator must add it to the Strands Box Driver configuration.",
+  ]);
   // A saved policy is checked by name shape only: a name the reserved-name rule now blocks still
   // passes (admission refuses it first), while a malformed name is refused.
   assert.equal(isAllowedDirectCredentialEnvironment("OCE_RESERVED"), false);
@@ -1884,10 +2088,18 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
             allowed: [{ ...route, subject: "agent" as const }, reports, other],
           },
         },
-        { endpoints: apiOptions.policy.network.endpoints },
+        { endpoints: apiOptions.policy.network.endpoints, explain },
       ),
       expected,
       path,
+    );
+    assert.deepEqual(
+      reasons.splice(0),
+      expected
+        ? []
+        : [
+            "On Strands Box, a credential path on api.stripe.com overlaps the model route, a repository route or another binding at /v1/reports. Remove one of the overlapping bindings or narrow its path.",
+          ],
     );
   }
   // Direct binding overlapping model prefix on api.openai.com is refused.
@@ -1943,7 +2155,8 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
       ["/user", true],
       ["/repos/acme/app-tools", true],
       ["/repos/acme/**", false],
-      ["/repos/acme/app", false],
+      // Admission refuses a direct GET identical to the public metadata request.
+      ["/repos/acme/app", !publish],
       ["/repos/acme/app/pulls/1", !publish],
     ] as const) {
       const direct = {
@@ -2100,6 +2313,55 @@ test("stock-credsd uses Object.hasOwn when looking up refresh tokens and ignores
       token: "initial_valid_token_value_12345",
       token_type: "Bearer",
     },
-    expires_at: "2026-12-01T01:00:00.000Z",
+    expires_at: "2026-12-01T00:00:30.000Z",
   });
+});
+
+test("the Box credential deployment hook returns false for a refusal it names", async () => {
+  const { sandbox, deployment } = await stagedStockFixture();
+  const proxy = new StrandsBoxCredentialProxyDriver(sandbox);
+  assert.equal(
+    supportsStrandsBoxCredentialDeployment({ sandbox, proxy, policy: deployment }),
+    true,
+  );
+  const id = "cs_unlisted";
+  const request = {
+    subject: "agent" as const,
+    host: "api.unlisted.example",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http" as const, method: "GET" as const, path: "/v1/**" },
+  };
+  const bindingRef = `credential_source:${id}`;
+  const policy = {
+    ...deployment,
+    bindings: [
+      ...deployment.bindings,
+      {
+        bindingRef,
+        sourceRef: { ...deployment.bindings[0]!.sourceRef, id },
+        consumer: { kind: "credential_source" as const, sourceId: id },
+        projection: { environment: "UNLISTED_TOKEN" },
+      },
+    ],
+    injectionPolicies: [
+      ...deployment.injectionPolicies,
+      { bindingRef, allowedRequests: [{ ...request, presentation: { header: "authorization" } }] },
+    ],
+    networkAccessPolicy: { allowed: [...deployment.networkAccessPolicy.allowed, request] },
+  };
+  // The Worker rechecks a staged revision with this hook and refuses unless it returns true.
+  assert.equal(supportsStrandsBoxCredentialDeployment({ sandbox, proxy, policy }), false);
+  const reasons: string[] = [];
+  assert.equal(
+    supportsStrandsBoxCredentialDeployment({
+      sandbox,
+      proxy,
+      policy,
+      explain: (reason) => reasons.push(reason),
+    }),
+    false,
+  );
+  assert.deepEqual(reasons, [
+    "Strands Box does not list api.unlisted.example:443 in policy.network.endpoints. An Installation administrator must add it to the Strands Box Driver configuration.",
+  ]);
 });

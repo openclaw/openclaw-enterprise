@@ -5,7 +5,9 @@ import pg, { type Pool } from "pg";
 import { Type, type TSchema } from "typebox";
 import { Check } from "typebox/value";
 
+import { sandboxNamespaceLifecycleBinding } from "../../apps/controller/src/composition/namespace-lifecycle.ts";
 import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
+import { createOccLogger, createWorkerLogEmitter } from "../../apps/controller/src/logging.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import { reconcileSandboxPolicy } from "../../apps/controller/src/worker/sandbox-policy.ts";
 import {
@@ -26,6 +28,7 @@ import {
   type OpenClawController,
   type PostgresPlatformState,
   PostgresWorkQueue,
+  SandboxRevisionUnsupportedError,
   ScopeViolationError,
 } from "../../packages/occ/src/index.ts";
 import { createDevelopmentComputeDriver } from "../helpers/development.ts";
@@ -378,6 +381,165 @@ export function registerSandboxPolicyWorkerRecovery(
       const saved = readResponse(afterApplied, SandboxPolicyResponse).data;
       assert.equal(saved.version, 4);
       assert.equal(saved.application, undefined);
+    },
+  );
+
+  test(
+    "ControllerWorker emits closed diagnostics when live policy application fails with a gateway policy refusal",
+    requiresPostgres,
+    async (t) => {
+      const { pool, state, controller, computeDriver, sandboxDriver, inject, deployAgent, grant } =
+        await createPolicyApp(t, true);
+      const deployed = await deployAgent("Live policy refusal diagnostics");
+      assert.ok(Check(deployedAgent, deployed));
+      const { namespace, agent, revision } = deployed;
+      const activated = await state.transact(async (unit) => {
+        await unit.namespaces.lockNamespace(namespace.id);
+        return unit.agents.compareAndSetActiveRevision(
+          namespace.id,
+          agent.id,
+          undefined,
+          revision.id,
+        );
+      });
+      assert.equal(activated?.activeRevisionId, revision.id);
+
+      const queue = new PostgresWorkQueue(pool);
+      for (let claim = await queue.claim(); claim !== undefined; claim = await queue.claim()) {
+        await queue.complete(claim);
+      }
+
+      const path = `/namespaces/${namespace.id}/agents/${agent.id}/sandbox-policy/networking`;
+      assert.equal((await inject("PATCH", `${path}/editing`, { enabled: true })).statusCode, 200);
+
+      let expectedVersion = 1;
+      for (const validationCategory of ["POLICY_SAFETY", "POLICY_MIDDLEWARE_VALIDATION"] as const) {
+        const additions = expectedVersion === 1 ? [grant] : [];
+        assert.equal((await inject("PUT", path, { expectedVersion, additions })).statusCode, 200);
+        expectedVersion += 1;
+        const admitted = await inject("POST", `${path}/apply`, {
+          expectedVersion,
+          revisionId: revision.id,
+        });
+        assert.equal(admitted.statusCode, 202, admitted.body);
+        const admittedPolicy = readResponse(admitted, SandboxPolicyResponse).data;
+        assert.ok(admittedPolicy.application);
+        const workKey = `agent:${agent.id}:reconcile:sandbox_policy:${admittedPolicy.application.id}`;
+
+        let applyCalls = 0;
+        const syntheticSecret = "synthetic-live-policy-secret-must-not-leak";
+        sandboxDriver.observeNetworkPolicy = async () => ({
+          resourceVersion: `provider-cas-${expectedVersion}`,
+          policyVersion: "provider-policy-1",
+          state: "applied",
+          matches: false,
+        });
+        sandboxDriver.applyNetworkPolicy = async () => {
+          applyCalls += 1;
+          throw new SandboxRevisionUnsupportedError(
+            "SANDBOX_POLICY_REJECTED",
+            `OpenShell UpdateConfig rejected the sandbox policy with gRPC status 3 (${validationCategory}). ${syntheticSecret}`,
+            {
+              method: "UpdateConfig",
+              grpcStatus: 3,
+              validationCategory,
+            },
+          );
+        };
+
+        const lines: Record<string, unknown>[] = [];
+        const events: Record<string, unknown>[] = [];
+        const logEmit = createWorkerLogEmitter(
+          createOccLogger({
+            component: "occ-worker",
+            level: "debug",
+            destination: {
+              write(chunk: string) {
+                lines.push(
+                  ...String(chunk)
+                    .split("\n")
+                    .filter(Boolean)
+                    .map((line) => JSON.parse(line) as Record<string, unknown>),
+                );
+                return true;
+              },
+            },
+          }),
+        );
+        const iam = controller.selectedDriver("iam");
+        const worker = createControllerWorker({
+          pool: new pg.Pool({
+            connectionString: databaseUrl,
+            application_name: `policy-refusal-${randomUUID()}`,
+          }),
+          drivers: {
+            installation: {
+              drivers: {
+                iam: { id: iam.id, implementation: iam.implementation },
+                compute: { id: computeDriver.id, implementation: computeDriver.implementation },
+                sandbox: {
+                  id: sandboxDriver.id,
+                  implementation: sandboxDriver.implementation,
+                  definition: OpenShellSandboxDriver,
+                },
+              },
+              sandboxNetworkPolicyCeiling: [grant],
+            },
+            createIAMDriver: () => iam,
+            computeDriver,
+            sandboxDriver,
+            namespaceLifecycleBindings: [
+              sandboxNamespaceLifecycleBinding(computeDriver, sandboxDriver),
+            ],
+          } as unknown as NonNullable<Parameters<typeof createControllerWorker>[0]["drivers"]>,
+          maxAttempts: 5,
+          pollIntervalMs: 25,
+          emit(event) {
+            events.push(event);
+            logEmit(event);
+          },
+        });
+        try {
+          await worker.start();
+          await waitFor("live policy refusal settles permanently", async () => {
+            const work = await queue.findWork(workKey);
+            return work?.state === "failed_permanent" ? work : undefined;
+          });
+          await waitFor("worker.completed log line emitted", () =>
+            lines.find(
+              (line) =>
+                line.event === "worker.completed" && line.code === "SANDBOX_POLICY_PROVIDER_FAILED",
+            ),
+          );
+        } finally {
+          await worker.stop();
+        }
+
+        assert.equal(applyCalls, 1, "permanent policy refusal must not retry UpdateConfig");
+        const work = await queue.findWork(workKey);
+        assert.equal(work?.state, "failed_permanent");
+        const view = await inject("GET", path);
+        assert.equal(view.statusCode, 200, view.body);
+        const policyView = readResponse(view, SandboxPolicyViewResponse).data.policy;
+        assert.equal(policyView.application?.state, "failed");
+        assert.equal(policyView.application?.reason, "SANDBOX_POLICY_PROVIDER_FAILED");
+
+        const line = lines.find(
+          (entry) =>
+            entry.event === "worker.completed" && entry.code === "SANDBOX_POLICY_PROVIDER_FAILED",
+        );
+        assert.ok(line);
+        assert.equal(line.outcome, "permanent");
+        assert.equal(line.revisionId, revision.id);
+        assert.equal(line.cause, "SandboxRevisionUnsupportedError");
+        assert.equal(line.method, "UpdateConfig");
+        assert.equal(line.grpcStatus, 3);
+        assert.equal(line.validationCategory, validationCategory);
+        for (const output of [JSON.stringify(events), JSON.stringify(lines)]) {
+          assert.equal(output.includes(syntheticSecret), false);
+          assert.equal(output.includes('"requestDiagnostic":'), false);
+        }
+      }
     },
   );
 }

@@ -268,6 +268,9 @@ test("manual OAuth connection templates validate optional methods, canonical pat
     [{ host: "api.example.org", path: "/v1/**", methods: ["GET", "OPTIONS"] }],
     [{ host: "api.example.org", path: "/v1/**", methods: ["get"] }],
     [{ host: "api.example.org", path: "/v1/../admin", methods: ["GET"] }],
+    [{ host: "api.example.org", path: "/v1/./items", methods: ["GET"] }],
+    [{ host: "api.example.org", path: "/v1/items?all=1", methods: ["GET"] }],
+    [{ host: "api.example.org", path: "/v1/items;all", methods: ["GET"] }],
     [{ host: "api.example.org", path: "/v1//items", methods: ["GET"] }],
     [{ host: "api.example.org", path: "/v1/*/items", methods: ["GET"] }],
     [{ host: "api.example.org", path: "/v1/%2f/items", methods: ["GET"] }],
@@ -453,6 +456,15 @@ test("network delegation covers every requested host label and port without broa
     sandboxNetworkGrantsWithinCeiling([{ ...grant, binary: "/usr/bin/python3" }], ceiling),
     false,
   );
+  // An addition or a ceiling entry may name a glob. Coverage compares the text: a glob in the
+  // ceiling delegates only that same glob, never the executables it would match.
+  for (const binary of ["/**", "/usr/bin/*"]) {
+    const glob = { ...grant, binary };
+    assert.doesNotThrow(() => validateSandboxNetworkGrants([glob]), binary);
+    assert.equal(sandboxNetworkGrantsWithinCeiling([glob], [glob]), true, binary);
+    assert.equal(sandboxNetworkGrantsWithinCeiling([grant], [glob]), false, binary);
+    assert.equal(sandboxNetworkGrantsWithinCeiling([glob], ceiling), false, binary);
+  }
   assert.equal(
     sandboxNetworkGrantsWithinCeiling(
       [grant],
@@ -508,10 +520,7 @@ test("the Driver contract exposes the supported platform capabilities", () => {
     "plugin",
     "channel",
     "repo",
-    "credential_gateway",
-    "credential_refresh",
     "credential_proxy",
-    "credential_proxy_delivery",
     "token_service",
   ]);
   assert.equal(Object.isFrozen(DRIVER_CAPABILITIES), true);
@@ -525,6 +534,8 @@ test("the Driver contract exposes the supported platform capabilities", () => {
     "providers",
     "legacy",
     "repository_credentials",
+    "credential_gateway",
+    "credential_refresh",
     "",
     undefined,
   ]) {

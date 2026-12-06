@@ -9,8 +9,9 @@ through revision Providers and exposes the dedicated Codex app-server.
 
 The paired [Credential Proxy](../credential-proxy.md) configures the admitted
 Source bindings before Compute releases the Harness. With OCC TokenService,
-Proxy prepares a Provider with the delivery copy. The native OpenShell
-TokenService preview attaches its existing Provider. The Harness receives
+Proxy prepares a Provider with the delivery copy. With
+[OpenShell custody](../../credential-sources/openshell.md), Proxy attaches
+the Source's existing Provider. The Harness receives
 placeholders for those bindings. [Source support](../../credential-sources.md#implementation-status)
 
 <span id="dedicated-codex-runtime-provider"></span>
@@ -42,11 +43,12 @@ for normal Agent revision cleanup with the Sandbox.
 
 ## Codex plugin installation
 
-For a dedicated Codex Agent, the Harness installs selected plugins with a
-temporary native app-server over stdio after login and protected-egress setup.
-Both native processes use the same private `CODEX_HOME`. Preparation must finish
-within 60 seconds; its process must exit within eight seconds before the final
-authenticated WebSocket app-server starts. Installation failure prevents startup.
+After login, the dedicated Codex Harness installs selected plugins through a
+temporary native app-server over stdio. Both native processes use the same
+private `CODEX_HOME`. The 60-second preparation deadline includes shutdown.
+The temporary process must exit within eight seconds after the Harness closes
+stdin and before that deadline. Only then can the authenticated WebSocket
+app-server start. Installation failure prevents startup.
 The existing supervisor cleans the process group before retrying a failed wrapper.
 
 The final process receives the transport verifier. The Gateway keeps the raw
@@ -55,16 +57,13 @@ Compute peer-status exchange. Restart repeats preparation; unchanged
 reconciliation does not reinstall. Managed configuration disables removed
 selections even when package files remain cached.
 
-Installation requires a Codex-backed account with access to the selected plugin
-and any required app connection. Permit the catalog's package origins through
-the selected egress policy, separately from credential-bearing API endpoints.
-Ordinary [Sandbox configuration](../openshell-sandbox.md#configuration) supports
-exact-host, binary-scoped read-only REST access with enforced inspection. Omit
-`tls` for automatic TLS inspection; the pinned gateway rejects explicit
-`terminate`. A protected egress plan is authoritative; Sandbox defaults do not
-extend it. Review new download or redirect destinations before allowing them.
-Installation success and basic readiness do not
-attest effective tool policy or prove an authenticated app operation. See the
+Use a Codex account with access to the selected plugin and any required app
+connection. Configure [Codex Plugin artifact rules](../openshell-sandbox.md#codex-plugin-artifact-rules)
+for package downloads. Review each download and redirect host before allowing
+it. Package downloads receive no PAT. The Codex Plugin Driver specifies
+[which hosted API requests receive the managed PAT](../codex-plugin.md#hosted-requests-with-a-managed-pat).
+
+Verify tool access and an authenticated app operation separately. See the
 [installation proof](../../../testing/openshell.md#codex-plugin-installation).
 
 ## Create-time app-server exposure

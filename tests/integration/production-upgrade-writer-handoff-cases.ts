@@ -498,7 +498,15 @@ exec "$real_python" "$@"
       const failure = readUpgradeFailure(error);
       return failure.code === 3 && /separate database deployment/.test(failure.stderr);
     });
+    // The operator completes the separate migration before resuming Helm.
     const stopped = await f.state();
+    stopped.preflightResults = {
+      "--check-for-installation": {
+        phase: "Succeeded",
+        log: '{"event":"migration.checked-for-installation","history":"completed"}\n',
+      },
+    };
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(stopped));
     assert.deepEqual([stopped.api, stopped.worker], [0, 0]);
     assert.equal(stopped.helmSubmissions ?? 0, 0);
     assert.equal(existsSync(join(f.evidence, "helm-started")), false);
@@ -708,6 +716,18 @@ exec "$real_python" "$@"
       await preflights(),
       await f.events(),
     ];
+    // A rejected submission can outlive the operator's manual history check.
+    // The default migration response reports a supported but incomplete history.
+    await writeFile(stateFile, JSON.stringify({ ...rejected, preflightResults: null }));
+    const savedSettings = await settings();
+    await assert.rejects(f.run(...resume), { code: 1, stderr: /pending migrations/ });
+    assert.equal((await f.state()).helmSubmissions, 1);
+    assert.deepEqual(await settings(), savedSettings);
+    assert.deepEqual(await readFile(helmIntent), originalHelmIntent);
+    await writeFile(
+      stateFile,
+      JSON.stringify({ ...(await f.state()), preflightResults: stopped.preflightResults }),
+    );
     const beforeRetry = await retryEffects();
 
     // Manual migration has no sibling journal to reject a missing handoff.
@@ -1557,20 +1577,35 @@ exec "$real_python" "$@"
     const running = JSON.stringify({ ...identity, status: "running" });
     assert.equal(await readFile(snapshot, "utf8"), running);
 
-    // A successful CLI can also return an invalid state. Shell output capture
-    // strips trailing newlines, so compare the state inside the JSON document.
-    await writeFile(
-      join(f.directory, "state.json"),
-      JSON.stringify({
-        ...(await f.state()),
-        deploymentStatusResponses: {
-          rev_new: { stdout: JSON.stringify({ ...identity, status: "succeeded\n" }) },
-        },
-      }),
-    );
-    await assert.rejects(f.run("--resume"), /invalid deployment status/);
-    assert.equal(await readFile(snapshot, "utf8"), running);
-    assert.equal(existsSync(join(f.evidence, "completed")), false);
+    const reply = async (status: object) => {
+      await writeFile(
+        join(f.directory, "state.json"),
+        JSON.stringify({
+          ...(await f.state()),
+          deploymentStatusResponses: { rev_new: { stdout: JSON.stringify(status) } },
+        }),
+      );
+    };
+    const succeeded = { ...identity, status: "succeeded" };
+    for (const invalid of [
+      // Shell output capture strips trailing newlines. Check the state inside JSON.
+      { ...identity, status: "succeeded\n" },
+      { ...succeeded, namespaceId: "ns_other" },
+      { ...succeeded, agentId: "agt_other" },
+      { ...succeeded, deploymentId: "rev_other" },
+      { status: "succeeded" },
+    ]) {
+      await reply(invalid);
+      await assert.rejects(f.run("--resume"), /invalid deployment status/);
+      assert.equal(await readFile(snapshot, "utf8"), running);
+      assert.equal(existsSync(join(f.evidence, "completed")), false);
+    }
+
+    await reply(succeeded);
+    await f.run("--resume");
+    assert.equal(await readFile(snapshot, "utf8"), JSON.stringify(succeeded));
+    assert.equal(existsSync(join(f.evidence, "completed")), true);
+    assert.equal((await f.state()).dispatches, 1);
   });
 
   registerAcceptedAgentDeployNoticeTest(fixture);

@@ -194,6 +194,12 @@ export async function credsdSocketPath(t: CleanupRegistrar) {
   return join(await socketDirectory(t, "box-", { longest }), longest);
 }
 
+/** The expires_at stock-credsd answers for a rotating token: its real expiry or a 30 s lease. */
+export function credsdLease(expiresAt: string, nowMs: number) {
+  const lease = nowMs + 30_000;
+  return Date.parse(expiresAt) <= lease ? expiresAt : new Date(lease).toISOString();
+}
+
 export function credsdClient(socketPath: string) {
   return async (payload: Record<string, unknown>): Promise<Record<string, unknown>> => {
     const client = addAbortSignal(AbortSignal.timeout(5_000), createConnection(socketPath));

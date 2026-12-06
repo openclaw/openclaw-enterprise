@@ -421,8 +421,8 @@ export async function startApi(env: ApiEnvironment): Promise<void> {
     async [Symbol.asyncDispose]() {
       if (app === undefined) {
         await closeResources(
-          drivers?.protectedDriver,
           drivers?.credentialDeliveryRegistration,
+          drivers?.sandboxRegistration,
         ).catch(() => undefined);
       }
     },

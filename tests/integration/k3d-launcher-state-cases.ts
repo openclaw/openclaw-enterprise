@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import test from "node:test";
+import { promisify } from "node:util";
+import { writeCommand } from "../helpers/fake-commands.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { runLauncher } from "./k3d-launcher-fixture.ts";
+
+const execute = promisify(execFile);
 
 export function registerLauncherStateCases() {
   test("k3d get prints one selected demo or cluster value without preparing resources", async (context) => {
@@ -67,7 +74,7 @@ export function registerLauncherStateCases() {
 
   test("k3d copy reads an explicitly selected password exactly", async (context) => {
     const value = "development-☃\0password\n\n";
-    const demoContents = JSON.stringify({ processId: "999999999", consolePassword: value });
+    const demoContents = JSON.stringify({ processId: String(process.pid), consolePassword: value });
     const byHarness = await runLauncher(
       context,
       "docker",
@@ -83,6 +90,30 @@ export function registerLauncherStateCases() {
       stateDirOverride: await temporaryDirectory(context, "oce-k3d-copy-"),
     });
     assert.equal(byDirectory.clipboard, value);
+  });
+
+  test("k3d copy enforces PID liveness even with --harness or OCC_K3D_STATE_DIR", async (context) => {
+    const staleDemo = JSON.stringify({ processId: "999999999", consolePassword: "stale-secret" });
+    const expected = {
+      code: 1,
+      stdout: "",
+      stderr:
+        "k3d: demo password is unavailable; start ./scripts/k3d and wait for it to report readiness\nk3d: demo field 'occ-password' could not be copied\n",
+    };
+    await assert.rejects(
+      runLauncher(context, "docker", ["copy", "occ-password", "--harness", "codex"], {
+        demoContents: staleDemo,
+        ambiguousDemo: true,
+      }),
+      expected,
+    );
+    await assert.rejects(
+      runLauncher(context, "docker", ["copy", "occ-password"], {
+        demoContents: staleDemo,
+        stateDirOverride: await temporaryDirectory(context, "oce-k3d-copy-stale-"),
+      }),
+      expected,
+    );
   });
 
   test("k3d password copy discovers an active native OpenClaw demo without a Harness flag", async (context) => {
@@ -148,5 +179,156 @@ export function registerLauncherStateCases() {
     assert.match(output, /\.\/scripts\/k3d copy openclaw-password/);
     assert.match(output, /\.\/scripts\/k3d copy occ-password/);
     assert.doesNotMatch(output, /development-password|gateway-development-password/);
+  });
+
+  test("k3d info reports stale demo state instead of ready for a dead PID or corrupt demo JSON", async (context) => {
+    const deadDemoOutput = await runLauncher(context, "docker", ["info"], {
+      demoContents: JSON.stringify({
+        consolePassword: "stale-console-password",
+        consoleUrl: "http://127.0.0.1:18889/console",
+        controlUiUrl: "http://127.0.0.1:18888/",
+        gatewayPassword: "stale-gateway-password",
+        agentId: "agt_stale",
+        namespace: "stale-namespace",
+        namespaceId: "ns_stale",
+        consoleUsername: "admin@openclaw.local",
+        processId: "999999999",
+      }),
+    });
+    assert.doesNotMatch(deadDemoOutput, /Demo:\s+ready/);
+    assert.match(deadDemoOutput, /Demo:\s+stale \(stopped\)/);
+    assert.match(deadDemoOutput, /Control UI:\s+not available/);
+    assert.match(deadDemoOutput, /Console:\s+not available/);
+    assert.match(deadDemoOutput, /stale PID 999999999/);
+    assert.doesNotMatch(deadDemoOutput, /stale-console-password|stale-gateway-password/);
+
+    const corruptDemoOutput = await runLauncher(context, "docker", ["info"], {
+      demoContents: '{"controlUiUrl":"http://127.0.0.1:18888/","gatewayPassword":"secret-marker"',
+    });
+    assert.doesNotMatch(corruptDemoOutput, /Demo:\s+ready/);
+    assert.match(corruptDemoOutput, /Demo:\s+stale \(stopped\)/);
+    assert.match(corruptDemoOutput, /status unavailable; restart the demo/);
+    assert.doesNotMatch(corruptDemoOutput, /secret-marker/);
+  });
+
+  test("k3d info reports incomplete cleanly for missing or corrupt prepared state without stack traces", async (context) => {
+    const root = await temporaryDirectory(context, "oce-k3d-info-incomplete-");
+    const bin = join(root, "bin");
+    await mkdir(bin);
+    await writeCommand(
+      bin,
+      "docker",
+      `if [ "$1" = info ]; then exit 0; fi
+if [ "$1" = compose ] && [ "$2" = version ]; then exit 0; fi
+if [ "$1" = ps ]; then exit 0; fi
+exit 1
+`,
+    );
+    await writeCommand(bin, "k3d", "exit 0\n");
+    await writeCommand(bin, "kubectl", "exit 0\n");
+    await writeCommand(bin, "node", `exec '${process.execPath}' "$@"\n`);
+
+    for (const [label, files] of [
+      ["env without state.json", { env: "OCC_TEST_KUBERNETES_KUBECONFIG=/tmp/k\n" }],
+      [
+        "corrupt state.json with ready marker",
+        {
+          "state.json": '{"version": 1, "resources": [',
+          env: "OCC_TEST_KUBERNETES_KUBECONFIG=/tmp/k\nOCC_TEST_KUBERNETES_CONTEXT=k3d-x\n",
+          ready: "",
+        },
+      ],
+      [
+        "null state.json with ready marker",
+        {
+          "state.json": "null\n",
+          env: "OCC_TEST_KUBERNETES_KUBECONFIG=/tmp/k\nOCC_TEST_KUBERNETES_CONTEXT=k3d-x\n",
+          ready: "",
+        },
+      ],
+      [
+        "invalid env assignment with ready marker",
+        {
+          "state.json": '{"version": 1, "resources": []}\n',
+          env: "NOT A VALID ASSIGNMENT\n",
+          ready: "",
+        },
+      ],
+    ] as const) {
+      await context.test(label, async () => {
+        const stateDir = await temporaryDirectory(context, "oce-k3d-info-state-");
+        for (const [name, content] of Object.entries(files)) {
+          await writeFile(join(stateDir, name), content);
+        }
+        const { stdout, stderr } = await execute("scripts/k3d", ["info"], {
+          env: {
+            ...process.env,
+            DOCKER_HOST: "",
+            OCC_K3D_CONTAINER_ENGINE: "docker",
+            OCC_K3D_PODMAN_SOCKET: "",
+            OCC_K3D_STATE_DIR: stateDir,
+            PATH: `${bin}:/usr/bin:/bin`,
+          },
+        });
+        assert.equal(stderr, "");
+        assert.match(stdout, /Prepared state:\s+incomplete/);
+        assert.match(stdout, /Kubeconfig:\s+not available/);
+        assert.match(stdout, /Context:\s+not available/);
+        assert.doesNotMatch(stdout + stderr, /SyntaxError|TypeError|at Object\.|node:internal/);
+      });
+    }
+
+    await context.test(
+      "refuses a valid journal recorded for another container endpoint",
+      async () => {
+        const stateDir = await temporaryDirectory(context, "oce-k3d-info-foreign-");
+        await writeFile(
+          join(stateDir, "state.json"),
+          JSON.stringify({
+            version: 1,
+            lane: "dedicated-codex",
+            repositoryRoot: process.cwd(),
+            containerEndpoint: "podman:unix:///run/user/1000/podman/podman.sock",
+            prefix: "openclaw-ci-foreign",
+            resources: [
+              {
+                kind: "compose-postgres",
+                name: "openclaw_ci_pg_foreign",
+                owner: "openclaw-ci-foreign",
+                status: "ready",
+              },
+              {
+                kind: "k3d-cluster",
+                name: "openclaw-k8s-foreign",
+                owner: "openclaw-ci-foreign",
+                status: "ready",
+              },
+            ],
+          }),
+        );
+        await writeFile(
+          join(stateDir, "env"),
+          "OCC_TEST_KUBERNETES_KUBECONFIG=/tmp/foreign-kubeconfig\nOCC_TEST_KUBERNETES_CONTEXT=k3d-openclaw-k8s-foreign\n",
+        );
+        await writeFile(join(stateDir, "ready"), "");
+        await assert.rejects(
+          execute("scripts/k3d", ["info"], {
+            env: {
+              ...process.env,
+              DOCKER_HOST: "",
+              OCC_K3D_CONTAINER_ENGINE: "docker",
+              OCC_K3D_PODMAN_SOCKET: "",
+              OCC_K3D_STATE_DIR: stateDir,
+              PATH: `${bin}:/usr/bin:/bin`,
+            },
+          }),
+          {
+            code: 1,
+            stderr:
+              /prepared state belongs to the podman:unix:\/\/\/run\/user\/1000\/podman\/podman\.sock container endpoint/,
+          },
+        );
+      },
+    );
   });
 }

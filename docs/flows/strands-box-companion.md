@@ -1,6 +1,6 @@
 ---
 created: "2026-11-18"
-updated: "2026-12-03"
+updated: "2026-12-04"
 last_updated_session: "authoring-run/4611a532-4905-48ed-9509-769ac8105948"
 ---
 
@@ -165,19 +165,34 @@ confirms Pod and credential removal before settling withdrawal.
 
 ### Git renewal after release
 
-TokenService saves the replacement before the Proxy writes the refresh Secret.
-The Worker checks custody before and after reading it. Version, value and effective
-expiry must match. The local issuer checks the clock before serving the token.
+TokenService saves replacements before the Proxy updates the refresh Secret.
+Worker custody checks bracket the read and compare version, value and expiry.
+The local issuer checks expiry before use. Pending delivery or concurrent rotation
+allows retry next pass. Pending defers DNS refresh, retains the revision and
+grants no access. Persistent mismatches fail. Stop and withdrawal are unchanged.
 
-If delivery was pending or the version changed during the read, the Worker retries
-a stale version on the next pass. Pending delays DNS refresh without retiring the
-revision or granting access. Persistent mismatches fail. Stop and withdrawal are unchanged.
+Before writing `-refresh`, [`assertRenewalAuthorized`](../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts)
+runs `renewalAuthorizer` ([`installTokenServiceDriver`](../../apps/controller/src/composition/token-service.ts)),
+verifying driver selection, active revision state, binding snapshots, Git routes, and
+revision-wide pending credential or finite repository withdrawals. Live IAM
+`credential_source:operate` is checked only for the pushed Source, so losing `operate`
+on an unrelated Source does not block another Source's renewal without a pending withdrawal.
+
+After launcher release, an unexpired OAuth token awaiting delivery is `pending`.
+A refresh entry matching custody can still report `ready`, while the daemon checks
+expiry on use. The Proxy rereads the Secret once only when the observed token has
+expired and custody reports a different version. Only a different, unexpired entry
+for that Source defers `CREDENTIAL_SOURCE_VERSION_CHANGED`; it stays `pending`
+until a later pass verifies the replacement against custody before reporting `ready`.
+An absent first Secret can be pending; an existing Secret without `tokens.json` fails.
 
 After release, [`credsd`](../../deploy/runtime/strands-box/stock-credsd.mjs)
 reads `-refresh` on each rotating token lookup. Git and draft requests share
 per-Source state. After rotation, expiry or a missing or malformed projection
 returns `REAUTH_REQUIRED`. The process rejects previously superseded versions,
-but cannot order unseen versions or revoke cached tokens.
+but cannot order unseen versions or revoke cached tokens. Each rotating answer carries
+an `expires_at` at most 30 seconds ahead, never past the token's expiry. Box's next request
+after that asks again and picks up a renewal only if it has reached the Pod.
 
 ## Kubernetes startup convergence
 
@@ -254,13 +269,5 @@ Run `node --test tests/conformance/strands-box-transport.test.ts` for channel li
 ## Changelog
 
 - 2026-12-03 07:05: Describe optional GitHub API admission for Git deployments (authoring-run/4611a532-4905-48ed-9509-769ac8105948 - 17858f33e3071486ef9fc085c7736e7902e80925)
-- 2026-12-02 20:17: Check delivered Git expiry (authoring-run/9614d062-2950-409f-8b71-d6dc3fb707e8 - f1f0096ab7498bf3a6ae6cab55125dfdd2287a0c)
-- 2026-12-02 17:03: Describe pending released Git renewal (authoring-run/d95052f1-1270-486b-b938-34029670ec4a - b5c26f8d26c2dec47212f9f8407ebac1de3d285a)
-- 2026-12-02 15:01: Clarify first-release expiry, retry deadline and recovery (authoring-run/69b6e918-d8b7-4c03-a3c4-d54aed51827d - 5cb1b70e3e5205e5abcf3ca5a1c453d11e4893c3)
-- 2026-12-02 14:53: Document the accompanying first-release Git expiry check (authoring-run/6bb8a2c5-444d-4c56-aa0d-b738d8ace8b2 - 648c7aee186fbe7774a599994815e8bb10c00e38)
-- 2026-12-01 18:58: Trace rotating token expiry (authoring-run/d372a564-94f0-4b85-a4a8-fc6f2ece8645 - f057091e97475943cb8390cc9c16833f4425df19)
-- 2026-12-01 06:08: Describe the ownership checks before the Secret and release writes (authoring-run/f2224b9b-7c67-42d4-9e25-5deb5cf177a9 - df757447344833435247b8d64dc0dde91cb2ac3c)
-- 2026-12-01 02:35: Trace how the Worker verifies the cached model key before release (authoring-run/a658c926-e1e3-4413-b923-bb31dabaa5ff - a62dad329e7458148b6ccd280f1a8688b5eef0bc)
-- 2026-12-01 00:42: Group standalone Git inspection with operational checks, separate from launcher startup (authoring-run/fd36135a-f7c6-40a9-a006-07814a3e19d6 - 413964d4ea554a104839de4b63ab8ca6e251974c)
-- 2026-12-01 00:28: Document standalone Git rendering, discovery and provider ref rules (authoring-run/1ae7df3d-6aeb-43c1-811b-31004738748f - 9d2501a79232db02708dca0ba50a6d4631f5aa67)
-- 2026-11-30 21:29: Organized the companion startup trace, diagrammed listener discovery and linked the configuration and Harness flows (authoring-run/48531768-fa15-4722-a9a0-d22e9da72392 - 599515e2e0b9da76c6aea17a04a8922dec267e5b)
+
+Earlier entries are preserved in [Strands Box companion documentation history](strands-box-companion/history.md).

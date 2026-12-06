@@ -19,6 +19,7 @@
     "tests/integration/postgres-plugin-discovery.test.ts",
     "tests/integration/postgres-platform-state.test.ts",
     "tests/integration/postgres-deployment-inventory.test.ts",
+    "tests/integration/postgres-permission-advice.test.ts",
     "tests/integration/postgres-oidc-recovery-replacement.test.ts",
     "tests/integration/postgres-production-wireup.test.ts",
     "tests/integration/compute-singleton-worker-postgres.test.ts",
@@ -37,8 +38,11 @@
     "tests/integration/postgres-agent-update-authority.test.ts",
     "tests/integration/postgres-connection-templates.test.ts",
     "tests/integration/postgres-static-token-service-lifecycle.test.ts",
+    "tests/integration/postgres-credential-proxy-selection.test.ts",
     "tests/integration/postgres-staged-agent-credential-binding.test.ts",
+    "tests/integration/postgres-staged-strands-credential-binding.test.ts",
     "tests/integration/postgres-staged-github-source-admission.test.ts",
+    "tests/integration/postgres-staged-strands-github-admission.test.ts",
     "tests/integration/workspace-setup-worker.test.ts",
     "tests/integration/postgres-repository-sessions.test.ts",
     "tests/integration/postgres-secret-state.test.ts",
@@ -53,39 +57,24 @@
     "tests/integration/postgres-controller-work-targets.test.ts",
     "tests/integration/postgres-transaction-commit.test.ts",
     "tests/integration/postgres-agent-sandbox-policy.test.mjs",
-    "tests/integration/postgres-static-egress.test.ts",
-    "tests/integration/postgres-prepared-token-service.test.ts",
     "tests/integration/postgres-prepared-repository-git-broker.test.ts",
     "tests/integration/postgres-prepared-receipt-restart.test.ts",
     "tests/integration/postgres-prepared-standing-expiry.test.ts",
-    "tests/integration/postgres-protected-git-recipient-custody.test.ts",
     "tests/integration/postgres-prepared-standing-removal.test.ts",
     "tests/integration/postgres-prepared-github-git-use.test.mjs",
     "tests/integration/postgres-prepared-git-route-selection.test.ts",
-    "tests/integration/postgres-openshell-git-routes.test.ts",
-    "tests/integration/postgres-openshell-standing-route.test.ts",
-    "tests/integration/postgres-external-protected-git.test.ts",
-    "tests/integration/postgres-external-protected-git-online.test.ts",
-    "tests/integration/postgres-external-protected-git-reduction.test.ts",
-    "tests/integration/postgres-external-protected-git-stop-recovery.test.ts",
-    "tests/integration/postgres-openshell-standing-git-transfer.test.ts",
-    "tests/integration/postgres-egress-send-receipts.test.ts",
-    "tests/integration/postgres-protected-credential-free.test.ts",
     "tests/integration/postgres-standing-approval-api.test.ts",
     "tests/integration/postgres-standing-repository-boundary.test.ts",
     "tests/integration/postgres-standing-execution.test.ts",
     "tests/integration/postgres-standing-session-worker.test.ts",
     "tests/integration/postgres-standing-expiry-authority.test.ts",
-    "tests/integration/credential-proxy-withdrawal.test.ts",
-    "tests/integration/credential-proxy-revision-currentness.test.ts",
-    "tests/integration/postgres-egress-policy-transaction.test.ts",
     "tests/integration/postgres-worker-process-shutdown.test.ts",
     "tests/integration/postgres-preset-template-validation.test.ts",
     "tests/integration/postgres-readiness-capacity.test.ts",
     "tests/integration/postgres-metrics-listener-capacity.test.ts",
     "tests/integration/postgres-private-secret-create.test.ts",
     "tests/integration/postgres-iam-durable-authority.test.ts",
-    "tests/integration/postgres-egress-replacement.test.ts"
+    "tests/integration/postgres-timeout-caps.test.ts"
   ],
   "files": [
     {
@@ -147,6 +136,10 @@
       "expectedTests": [
         "deployment inventory bounds PostgreSQL queries across retained revision history"
       ]
+    },
+    {
+      "path": "tests/integration/postgres-permission-advice.test.ts",
+      "expectedTests": ["Agent permission advice loads the IAM policy once for all its probes"]
     },
     {
       "path": "tests/integration/postgres-platform-state.test.ts",
@@ -212,6 +205,10 @@
       ]
     },
     {
+      "path": "tests/integration/postgres-credential-proxy-selection.test.ts",
+      "expectedTests": ["PostgreSQL pins the Credential Proxy while staged revisions remain"]
+    },
+    {
       "path": "tests/integration/postgres-staged-agent-credential-binding.test.ts",
       "expectedTests": [
         "a missing tenant Namespace cannot confirm a mixed Gateway and Proxy withdrawal",
@@ -222,14 +219,28 @@
       ]
     },
     {
+      "path": "tests/integration/postgres-staged-strands-credential-binding.test.ts",
+      "expectedTests": [
+        "Strands Box admitted credentials preserve exact Agent and Source authority",
+        "only the approved saved Agent can deploy a whole-Agent Responses Source"
+      ]
+    },
+    {
       "path": "tests/integration/postgres-staged-github-source-admission.test.ts",
       "expectedTests": [
         "Agent deployment enrolls one shared GitHub App Source and freezes each Agent's Repository grants"
       ]
     },
     {
+      "path": "tests/integration/postgres-staged-strands-github-admission.test.ts",
+      "expectedTests": [
+        "Strands Box refuses activation when Stop commits after material preparation"
+      ]
+    },
+    {
       "path": "tests/integration/postgres-connection-templates.test.ts",
       "expectedTests": [
+        "GitHub discovery publishes only reviewed accounts and enforces shared limits across Clients",
         "static Connection Templates preserve configured request destinations across scoped CRUD and immutable versions",
         "the Installation starts with an editable Google OAuth template and preserves saved destination versions",
         "manual callbacks identify the exact issuer and endpoints across immutable versions",
@@ -312,16 +323,16 @@
     {
       "path": "tests/integration/postgres-agent-provisioning.test.ts",
       "expectedTests": [
-        "provisioning API queues one job with existing Secret references and replays only the exact same request",
+        "provisioning API queues one job and replays only the exact same request",
         "provisioning status judges claim liveness by the database clock, not the controller clock",
-        "provisioning worker creates Configuration and Agent from existing Secrets, then hands off one revision",
+        "provisioning worker creates the Configuration and Agent, then hands off one revision",
         "api_key provisioning grants existing Secret access and hands off one revision",
         "codex_pat provisioning grants existing Secret access and hands off one revision",
         "initial provisioning settles when a stop interrupts its first deployment",
-        "queued provisioning leaves existing Secrets but creates no Agent or Configuration before a worker runs",
+        "queued provisioning keeps the Harness key and creates no Agent or Configuration before a worker runs",
         "a provisioning failure takes the Namespace lock before its claimed work row",
         "provisioning worker reauthorizes after admission and revoked authority creates no backend effects",
-        "deploy rechecks a saved Network proxy credential after its exact operate grant is revoked",
+        "retained provisioning plans with obsolete proxy or Configuration bindings explain how to recover",
         "a Plugin Driver switch leaves the provisioning status readable; retry still refuses the plan",
         "native admin opt-in provisions the exact origin in the first version and preserves retry identity"
       ]
@@ -391,6 +402,10 @@
     {
       "path": "tests/integration/postgres-worker-stale-claim.test.ts",
       "expectedTests": [
+        "a worker stopped while claiming a Namespace leaves its only attempt for the next worker",
+        "a stopping worker cannot return a Namespace claim after another worker takes it",
+        "a stopping worker leaves capped repository cleanup to lease recovery",
+        "a stopping worker returns the new attempt for repository cleanup below the cap",
         "a worker that loses its claim during Compute cannot publish Namespace status, lifecycle audit, or completion",
         "a worker whose lease renewal answers after the lease drops the claim before its Compute effect",
         "a stale worker whose held renewal succeeds after a takeover starts no Compute effect",
@@ -467,12 +482,6 @@
       ]
     },
     {
-      "path": "tests/integration/postgres-prepared-token-service.test.ts",
-      "expectedTests": [
-        "independent prepared lease: cold read, replace, exact transaction, withdrawal and lost issue"
-      ]
-    },
-    {
       "path": "tests/integration/postgres-prepared-repository-git-broker.test.ts"
     },
     {
@@ -495,22 +504,6 @@
       ]
     },
     {
-      "path": "tests/integration/postgres-protected-git-recipient-custody.test.ts",
-      "expectedTests": [
-        "only the installed Git recipient owner may use its material or retire its ended admission",
-        "changing between repository and installation scope waits for the previous owner to settle its token",
-        "a replacement Git Driver waits out a disposed standing predecessor without taking its custody",
-        "bundled OpenShell custody discovers and prepares a native v9 repository session",
-        "OpenShell preparation refuses historical custody and preserves v6 observed-hook custody",
-        "selected repository set retires after B session across owner restart",
-        "selected repository set retires after B replacement across owner restart",
-        "selected repository set retires after B deadline across owner restart",
-        "selected repository set retires after NULL selection across owner restart",
-        "selected repository set retires after empty selection across owner restart",
-        "only matching terminal OpenShell evidence retires selected custody while OCC admission stays live"
-      ]
-    },
-    {
       "path": "tests/integration/postgres-prepared-standing-removal.test.ts",
       "expectedTests": [
         "standing removal orders native request authorization (removal first)",
@@ -530,83 +523,6 @@
       "path": "tests/integration/postgres-prepared-git-route-selection.test.ts",
       "expectedTests": [
         "prepared Git keeps the reserved route and rechecks a withdrawn grant before origin I/O"
-      ]
-    },
-    {
-      "path": "tests/integration/postgres-openshell-git-routes.test.ts",
-      "expectedTests": [
-        "finite Git removal is revision scoped and wins concurrent cold route adoption",
-        "OpenShell Git routes persist identity and custody facts under one fenced holder",
-        "a replacement lease cannot settle or replay an uncertain rotate installation",
-        "settlement policy and operation identity cannot be substituted",
-        "retained OpenShell detach settles after deletion without authorizing another apply"
-      ]
-    },
-    {
-      "path": "tests/integration/postgres-openshell-standing-route.test.ts",
-      "expectedTests": [
-        "lost initial OpenShell route commit acknowledgement prevents bootstrap and replay across restart",
-        "uncertain preview release preserves fenced retirement with a fault before write",
-        "uncertain preview release preserves fenced retirement with a fault after commit",
-        "uncertain preview release preserves fenced retirement with a fault during worker replacement"
-      ]
-    },
-    {
-      "path": "tests/integration/postgres-external-protected-git.test.ts",
-      "expectedTests": [
-        "protected Codex artifact admission freezes the acknowledged subset and refuses unsupported or ignored purpose",
-        "an installed external Driver fetches private Git across rotation and receives the next fetch after withdrawal",
-        "an installed external Driver uses an explicit GitHub installation for private Git fetch, push, REST and GraphQL until withdrawal",
-        "built-in repository policy admits authenticated native Git, survives worker restart, and denies withdrawn access",
-        "production composition separates repository policy from protected and explicitly selected native senders"
-      ]
-    },
-    {
-      "path": "tests/integration/postgres-external-protected-git-online.test.ts",
-      "expectedTests": [
-        "an online sender uses the admitted GitHub installation for real Git and API requests until withdrawal",
-        "an installed external Driver pushes only the granted ref and opens one draft pull request under git-write until withdrawal",
-        "a capable registered Driver observes only the original lost rotation across worker replacement and withdrawal"
-      ]
-    },
-    {
-      "path": "tests/integration/postgres-external-protected-git-reduction.test.ts",
-      "expectedTests": [
-        "a capable external Driver reduces Git on the original running execution through cleanup and worker replacement",
-        "a capable external Driver reduces finite Git binding removal on the original execution across worker replacement",
-        "a capable external Driver settles committed finite removal while Stop remains pending",
-        "external Git reduction authenticates and observes exact policy without mutation replay"
-      ]
-    },
-    {
-      "path": "tests/integration/postgres-external-protected-git-stop-recovery.test.ts",
-      "expectedTests": [
-        "a capable external Driver observes an earlier source reduction before finite removal after denied Stop",
-        "finite removal preserves maintenance when running intent returns during stopped binding"
-      ]
-    },
-    {
-      "path": "tests/integration/postgres-openshell-standing-git-transfer.test.ts",
-      "expectedTests": [
-        "historical v5 installation cannot renew and settles the original lost detach without replay"
-      ]
-    },
-    {
-      "path": "tests/integration/postgres-static-egress.test.ts"
-    },
-    {
-      "path": "tests/integration/postgres-egress-send-receipts.test.ts",
-      "expectedTests": [
-        "PostgreSQL send receipts survive owner loss and fence exact static versions",
-        "after COMMIT and loss of the acknowledgment and caller process, recover the exact outcome and feedback",
-        "lost pre-send acknowledgment leaves possible evidence, never a retry verdict",
-        "closed outcomes, exact bindings, and concurrent duplicates preserve their original verdict"
-      ]
-    },
-    {
-      "path": "tests/integration/postgres-protected-credential-free.test.ts",
-      "expectedTests": [
-        "explicit protected credential-free metadata: both gates, false selections, lost COMMIT and last withdrawal"
       ]
     },
     {
@@ -651,18 +567,6 @@
       ]
     },
     {
-      "path": "tests/integration/credential-proxy-withdrawal.test.ts",
-      "expectedTests": [
-        "Git reduction v7 preserves earlier admission meanings and rejects widening"
-      ]
-    },
-    {
-      "path": "tests/integration/credential-proxy-revision-currentness.test.ts",
-      "expectedTests": [
-        "credential exchange consults revision history only for inactive executions"
-      ]
-    },
-    {
       "path": "tests/integration/postgres-standing-expiry-authority.test.ts",
       "expectedTests": [
         "standing expiry worker distinguishes IAM denied",
@@ -693,40 +597,6 @@
         "ordinary revision authorization distinguishes State unavailable",
         "ordinary revision authorization distinguishes IAM unavailable",
         "ordinary revision authorization distinguishes backend unavailable"
-      ]
-    },
-    {
-      "path": "tests/integration/postgres-egress-policy-transaction.test.ts",
-      "expectedTests": [
-        "memory: no material policy transaction - revoke first",
-        "memory: no material policy transaction - permit first",
-        "memory: no material policy transaction - lost commit reply",
-        "postgres: no material policy transaction - revoke first",
-        "postgres: no material policy transaction - permit first",
-        "postgres: no material policy transaction - lost commit reply",
-        "postgres: supported revoke waits for the final authorization transaction",
-        "postgres: native send reads policy after a pending withdrawal commits",
-        "directory: fresh final allow through authenticated exchange",
-        "directory: fresh final deny through authenticated exchange",
-        "directory: fresh final unavailable through authenticated exchange",
-        "callback: fresh final allow through authenticated exchange",
-        "callback: fresh final deny through authenticated exchange",
-        "callback: fresh final unavailable through authenticated exchange",
-        "memory: no material slow final runtime verification precedes the short send window",
-        "memory: no material slow final runtime verification does not block DELETE",
-        "postgres: no material slow final runtime verification precedes the short send window",
-        "postgres: no material slow final runtime verification does not block DELETE",
-        "postgres: external directory withdrawal after final read can race receipt commit",
-        "a short send window expiring after receipt commit cannot be renewed or replayed",
-        "final runtime verification false preserves refusal and audit meaning",
-        "final runtime verification unavailable preserves refusal and audit meaning",
-        "final runtime verification unknown preserves refusal and audit meaning",
-        "Compute placement ignores a resolver's own call through authenticated exchange",
-        "final placement binds the original Compute receiver",
-        "final placement binds the original Compute method",
-        "final placement binds the original Credential Proxy method",
-        "authorization throw before mint fences a retained callback",
-        "authorization throw after mint fences a retained callback"
       ]
     },
     {
@@ -768,7 +638,10 @@
       ]
     },
     {
-      "path": "tests/integration/postgres-egress-replacement.test.ts"
+      "path": "tests/integration/postgres-timeout-caps.test.ts",
+      "expectedTests": [
+        "PostgreSQL timeout caps avoid pg_catalog.pg_settings and preserve units, tighter SET LOCAL limits, and restoration"
+      ]
     }
   ]
 }

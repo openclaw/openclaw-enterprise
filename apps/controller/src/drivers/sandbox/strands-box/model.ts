@@ -1,3 +1,4 @@
+import { isGitHubIssueCreationRequest } from "../../repo/github/access/registry.ts";
 import { immutableCopy } from "@openclaw-enterprise/utils";
 import {
   DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
@@ -7,6 +8,7 @@ import {
   injectionRequestMatch,
   validateDeploymentPolicy,
   validRequestPath,
+  type CredentialInjectionRule,
   type DeploymentPolicy,
   type DeploymentRequestMatch,
   type SandboxHarnessContext,
@@ -156,6 +158,8 @@ export const STOCK_RESPONSES_MATCH = immutableCopy({
 export interface StockPolicyCapabilities {
   readonly endpoints?: StrandsBoxOptions["policy"]["network"]["endpoints"];
   readonly allowRepositoryAccess?: boolean;
+  /** Receives the reason for the refusals an Agent's owner can act on. */
+  readonly explain?: (reason: string) => void;
 }
 
 function isAgentHttpMatch(
@@ -179,7 +183,8 @@ function isAgentHttpMatch(
   );
 }
 
-function isValidRepositoryMatch(match: DeploymentRequestMatch): boolean {
+function isValidRepositoryMatch(rule: CredentialInjectionRule): boolean {
+  const match = injectionRequestMatch(rule);
   if (
     match.subject !== "agent" ||
     match.ports.length !== 1 ||
@@ -202,8 +207,9 @@ function isValidRepositoryMatch(match: DeploymentRequestMatch): boolean {
   }
   if (match.host === "api.github.com") {
     return (
-      method === "POST" &&
-      /^\/repos\/[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}\/pulls$/u.test(path)
+      (method === "POST" &&
+        /^\/repos\/[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}\/pulls$/u.test(path)) ||
+      isGitHubIssueCreationRequest(match)
     );
   }
   return false;
@@ -237,6 +243,10 @@ function destinationPrefixOf(match: DeploymentRequestMatch): DestinationPrefix |
   const pattern = boxDestinationPattern(match.host, port, req.path);
   const authority = `${match.host}:${port}`;
   return { host: match.host, port, path: pattern.slice(authority.length) };
+}
+
+function overlapReason({ host, path }: DestinationPrefix) {
+  return `On Strands Box, a credential path on ${host} overlaps the model route, a repository route or another binding at ${path || "/"}. Remove one of the overlapping bindings or narrow its path.`;
 }
 
 // All matches must authorize every contained process (subject: "agent") on configured endpoints.
@@ -289,6 +299,18 @@ export function supportsStockPolicy(
     policy.networkAccessPolicy.allowed.length === 0 ||
     !policy.networkAccessPolicy.allowed.every((match) => isAgentHttpMatch(match, endpoints))
   ) {
+    const unlisted = policy.networkAccessPolicy.allowed.find(
+      ({ host, ports }) =>
+        ports.length === 1 &&
+        !endpoints.some(
+          (endpoint) => endpoint.host === host && endpoint.ports.includes(ports[0]!.from),
+        ),
+    );
+    if (unlisted) {
+      capabilities.explain?.(
+        `Strands Box does not list ${unlisted.host}:${unlisted.ports[0]!.from} in policy.network.endpoints. An Installation administrator must add it to the Strands Box Driver configuration.`,
+      );
+    }
     return false;
   }
   const injections = new Map(
@@ -363,6 +385,7 @@ export function supportsStockPolicy(
             left.port === right.port &&
             (pathPrefixCovers(left.path, right.path) || pathPrefixCovers(right.path, left.path))
           ) {
+            capabilities.explain?.(overlapReason(left));
             return false;
           }
         }
@@ -370,30 +393,11 @@ export function supportsStockPolicy(
     }
   }
   const allInjected = policy.injectionPolicies.flatMap((entry) => entry.allowedRequests);
-  const repositoryRequests = repository ? injections.get(repository.bindingRef) : undefined;
-  const publicRoutes = policy.networkAccessPolicy.allowed.filter((match) => {
-    if (
-      !allInjected.some((injected) => isDeepStrictEqual(injectionRequestMatch(injected), match))
-    ) {
-      return true;
-    }
-    // OCC deduplicates the network union. The metadata GET for a selected
-    // repository stays public even when a direct binding requests that same GET.
-    if (
-      !repositoryRequests ||
-      match.requestPolicy?.type !== "http" ||
-      !isValidRepositoryMetadataMatch(match)
-    ) {
-      return false;
-    }
-    const gitRoot = `${match.requestPolicy.path.slice("/repos".length)}.git/`;
-    return repositoryRequests.some(
-      (request) =>
-        request.host === "github.com" &&
-        request.requestPolicy?.type === "http" &&
-        request.requestPolicy.path.startsWith(gitRoot),
-    );
-  });
+  // Admission refuses a direct request identical to a public repository request.
+  const publicRoutes = policy.networkAccessPolicy.allowed.filter(
+    (match) =>
+      !allInjected.some((injected) => isDeepStrictEqual(injectionRequestMatch(injected), match)),
+  );
   if (
     publicRoutes.length > 0 &&
     (!repository || !publicRoutes.every((match) => isValidRepositoryMetadataMatch(match)))
@@ -414,6 +418,7 @@ export function supportsStockPolicy(
             pathPrefixCovers(cred.path, pubPrefix.path),
         )
       ) {
+        capabilities.explain?.(overlapReason(pubPrefix));
         return false;
       }
     }
@@ -640,7 +645,6 @@ export function stockModelDelivery(
     launcher.namespace !== namespace.name ||
     revision.namespaceId !== namespace.id ||
     requirements.loginMode !== "api_key" ||
-    requirements.proxyWiring !== undefined ||
     requirements.workloadIdentity !== undefined
   ) {
     refuse();
