@@ -2346,6 +2346,31 @@ export function createAgentDetailScenarios({
           "Open draft and check the hint beside the enabled Deploy new version button. It reads “v7 was queued at the last check.”",
         ],
       },
+      deploymentPendingTabs: {
+        group: "Pages/Agent detail",
+        name: "Plugins while deployment status loads",
+        path: `${candidateVersion}&tab=configuration`,
+        scrollToTabs: false,
+        deployed: true,
+        candidateDeploymentStatus: "queued",
+        candidateSelected: true,
+        rules: [
+          {
+            suffix: "/deployments/rev_00000000-0000-4000-8000-000000000007",
+            once: true,
+            delayMs: 10_000,
+          },
+        ],
+        description:
+          "The first simulated deployment read takes ten seconds. Configuration opens while the Console waits for v7’s status.",
+        steps: [
+          "Open the preview in its own tab. While Latest visible deployment shows Loading, point at Plugins.",
+          "Wait for Queued and the notice above the summary. Click without moving. Plugins should open for v7.",
+          "Repeat at 390 px. Scroll to the tabs if needed.",
+          "In a short window, focus Configuration and press Right Arrow while the status loads. When Queued appears, Plugins should still be visible. Press Enter to open it.",
+          "Reload at the top and leave the pointer away from the tabs. The notice should appear without scrolling the page.",
+        ],
+      },
       deploymentRunning: {
         group: "Pages/Agent detail",
         name: "New version in progress",
