@@ -3672,15 +3672,10 @@ export function registerSharingCredentialsAndChannelsCases(
       fixture,
       `/console/agents/${agent.id}?namespace=${namespace.id}&revision=draft&tab=credentials`,
     );
+    const authentication = page.getByLabel("Authentication source", { exact: true });
+    await authentication.waitFor();
     // Issued ChatGPT service accounts are a Codex-only PAT source.
-    await page.getByLabel("Authentication source", { exact: true }).waitFor();
-    assert.deepEqual(
-      await page
-        .getByLabel("Authentication source", { exact: true })
-        .locator("option")
-        .evaluateAll((options: HTMLOptionElement[]) => options.map((option) => option.value)),
-      ["", "api_key", "runtime"],
-    );
+    assert.equal(await authentication.locator('option[value="service_account"]').count(), 0);
     await page.route(`**${agentPath}`, async (route) => {
       if (route.request().method() !== "PATCH") {
         await route.continue();
@@ -3689,7 +3684,7 @@ export function registerSharingCredentialsAndChannelsCases(
       assert.equal((await route.fetch()).status(), 200);
       await route.abort("failed");
     });
-    await page.getByLabel("Authentication source").selectOption("api_key");
+    await authentication.selectOption("api_key");
     await selectSecret(page, "API key Secret", replacement);
     await page.getByRole("button", { name: "Save authentication source" }).click();
     await page
@@ -4322,13 +4317,11 @@ export function registerSharingCredentialsAndChannelsCases(
     const controller: unknown = fixture.controller;
     assert.ok(controller instanceof OpenClawController && state);
     const { driver } = useInstallationSecretDriver(controller);
-    const store = driver.privateSecrets;
-    assert.ok(store);
     const instance = await controller.activateTokenServiceInstance("occ", randomUUID());
     const owner = new OCCTokenServiceDriver(
       "occ",
       controller.installation.id,
-      store,
+      driver,
       instance,
       state,
     );
@@ -4354,10 +4347,7 @@ export function registerSharingCredentialsAndChannelsCases(
         namespaceId: namespace.id,
         name: "Issued research account",
       });
-      return state.serviceAccounts.updateCredential(namespace.id, created.id, {
-        kind: "access_token",
-        sourceId,
-      });
+      return state.serviceAccounts.setCredentialSource(namespace.id, created.id, sourceId);
     });
     assert.ok(account);
     const agent = await fixture.createAgent(
@@ -4509,13 +4499,11 @@ export function registerSharingCredentialsAndChannelsCases(
     const controller: unknown = fixture.controller;
     assert.ok(controller instanceof OpenClawController && state);
     const { driver } = useInstallationSecretDriver(controller);
-    const store = driver.privateSecrets;
-    assert.ok(store);
     const instance = await controller.activateTokenServiceInstance("occ", randomUUID());
     const owner = new OCCTokenServiceDriver(
       "occ",
       controller.installation.id,
-      store,
+      driver,
       instance,
       state,
     );

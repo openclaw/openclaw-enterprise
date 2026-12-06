@@ -810,7 +810,6 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
             {
               id: allowedRevision.id,
               operationContext: {
-                secretEnvironment: [],
                 harnessAuth: { ...harnessAuth, backendRef: source.backendRef },
               },
             },

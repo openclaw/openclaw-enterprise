@@ -81,7 +81,6 @@ export async function checkEmbeddedStartupProbe(t: TestContext) {
       const { driver, revision, context, objects } = workspaceSetupFixture(true);
       await driver.prepareRevision(revision, {
         harnessAuth: context.harnessAuth,
-        secretEnvironment: [],
       });
       const deployment = [...objects.values()].find(
         ({ kind, metadata }) => kind === "Deployment" && metadata.name.startsWith("gateway-"),

@@ -8,8 +8,8 @@ contract.
 
 ## Choose the path before changing an installation
 
-- For managed model Sources, select OCC or OpenShell TokenService and an OpenShell
-  Sandbox registration that supplies native Credential Proxy delivery.
+- For staged OpenShell model delivery, select OCC or OpenShell TokenService, the
+  OpenShell Sandbox, and its [Credential Proxy](../reference/drivers/selection.md#select-a-credential-proxy).
 - For [OpenShell custody](../reference/credential-sources/openshell.md),
   give OCC exclusive control of each Workspace. Leave its member list empty and
   restrict Platform Admin and operator access separately.
@@ -94,9 +94,9 @@ Prepared Git uses a separate standing or finite session procedure.
 
 ## Existing legacy protected exchanges
 
-The legacy Driver and its `drivers.credential_proxy` setting are retired.
-Startup rejects the setting. Use TokenService with the bundled OpenShell
-Sandbox for managed credentials.
+Startup rejects the retired protected sender configuration. For managed
+OpenShell credentials, configure TokenService and select the bundled OpenShell
+Credential Proxy and Sandbox.
 
 Settle work accepted by an earlier release with the original owner. See the
 [historical sender setup](https://github.com/openclaw/openclaw-enterprise/blob/105ffee9962176cf42fc7cfe013b8b94831435db/docs/guides/credential-proxy.md#prepare-enforcement-trust-and-custody)

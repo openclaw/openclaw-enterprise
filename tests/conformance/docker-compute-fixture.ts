@@ -62,9 +62,7 @@ export function prepareDockerRevision(
 ) {
   return driver.prepareRevision(
     revision as AgentRevision,
-    context === undefined
-      ? undefined
-      : { ...context, harnessAuth: { method: "runtime" }, secretEnvironment: [] },
+    context === undefined ? undefined : { ...context, harnessAuth: { method: "runtime" } },
   );
 }
 
