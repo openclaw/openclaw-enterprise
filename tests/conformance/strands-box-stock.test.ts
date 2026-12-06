@@ -30,6 +30,10 @@ import {
 } from "../../apps/controller/src/composition/strands-box-credential-admission.ts";
 import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
 import {
+  BOX_SKILLS_DIRECTORY,
+  includeRepositoryRestSkill,
+} from "../../apps/controller/src/drivers/compute/kubernetes/repository-native-configuration.ts";
+import {
   supportsStockPolicy,
   validStockConfiguration,
 } from "../../apps/controller/src/drivers/sandbox/strands-box/model.ts";
@@ -92,6 +96,63 @@ function render(context: Context, options = selection(context.namespace.name)) {
     network,
     staticPolicy: inputs.networkPolicy,
     workload: JSON.parse(data["workload.json"]!),
+  };
+}
+
+function initProgram(pod: ReturnType<typeof render>["pod"]) {
+  const initialize = pod.initContainers!.find(
+    ({ name }) => name === "initialize-workspace-directories",
+  )!;
+  return inflateRawSync(Buffer.from(initialize.command!.slice(6).join(""), "base64")).toString(
+    "utf8",
+  );
+}
+
+/** Where an init program copies the image's skills, if it does. */
+function copiedSkills(program: string) {
+  return /fs\.cpSync\("\/usr\/local\/lib\/oce\/skills","([^"]+)",\{recursive:true\}\)/u.exec(
+    program,
+  )?.[1];
+}
+
+function codexConfiguration(): OpenClawConfigurationDocument {
+  return {
+    agents: {
+      defaults: {
+        model: "codex/gpt-5.1",
+        models: { "codex/gpt-5.1": { agentRuntime: { id: "codex" } } },
+      },
+    },
+    gateway: { ...routedGatewayConfiguration(), controlUi: { enabled: false } },
+  };
+}
+
+/** The Gateway's skill directories and its Pod's skills copy, as Compute renders them. */
+async function gatewaySkills(configuration: OpenClawConfigurationDocument) {
+  const { objects } = await preparedHarnessFixture(configuration);
+  const rendered = [...objects.values()];
+  const document = rendered.find(
+    (object) => object.kind === "ConfigMap" && object.data?.["openclaw.json"] !== undefined,
+  );
+  assert.ok(document);
+  const pod = (
+    rendered.find(
+      (object) => object.kind === "Deployment" && object.metadata.name.startsWith("gateway-"),
+    ) as V1Deployment
+  ).spec!.template.spec!;
+  const init = pod.initContainers!.find(({ name }) => name === "prepare-private-state")!;
+  // The init container writes the volume root; the Gateway mounts its home subdirectory.
+  assert.ok(
+    init.volumeMounts!.some((m) => m.name === "runtime-state" && m.mountPath === "/runtime-state"),
+  );
+  assert.ok(
+    pod.containers[0]!.volumeMounts!.some(
+      (m) => m.name === "runtime-state" && m.mountPath === "/home/node" && m.subPath === "home",
+    ),
+  );
+  return {
+    extraDirs: JSON.parse(document.data["openclaw.json"]).skills?.load?.extraDirs ?? [],
+    copied: copiedSkills(init.args![0]!)?.replace(/^\/runtime-state\/home(?=\/)/u, "/home/node"),
   };
 }
 
@@ -1013,17 +1074,24 @@ test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfi
   assert.doesNotMatch(policy, /\/usr\/local\/lib\/oce\/skills/u);
   assert.match(toml, /^read = \[[^\n]*"\/home\/node\/\.oce\/skills"/mu);
   assert.doesNotMatch(toml, /^write = \[[^\n]*\.oce\/skills/mu);
-  const initialize = pod.initContainers!.find(
-    ({ name }) => name === "initialize-workspace-directories",
-  )!;
-  const program = inflateRawSync(
-    Buffer.from(initialize.command!.slice(6).join(""), "base64"),
-  ).toString("utf8");
-  assert.ok(
-    program.includes(
-      'fs.cpSync("/usr/local/lib/oce/skills","/home/node/.oce/skills",{recursive:true})',
-    ),
+  const program = initProgram(pod);
+  assert.equal(copiedSkills(program), "/home/node/.oce/skills");
+  // OpenClaw builds the skill list in the Gateway Pod and silently drops a directory missing
+  // there, so the Gateway Pod holds the same copy at the path its list names and the Shell reads.
+  const listed = await gatewaySkills(
+    includeRepositoryRestSkill(codexConfiguration(), BOX_SKILLS_DIRECTORY),
   );
+  assert.deepEqual(listed.extraDirs, ["/home/node/.oce/skills/github-repository-rest"]);
+  assert.equal(listed.copied, copiedSkills(program));
+  assert.ok(listed.extraDirs[0]!.startsWith(`${copiedSkills(program)}/`));
+  // An Agent without Repository access: no copy and no grant on either side.
+  const plain = render(staged);
+  assert.equal(copiedSkills(initProgram(plain.pod)), undefined);
+  assert.doesNotMatch(plain.data["box.toml"]! + plain.data["policy.dw"]!, /oce\/skills/u);
+  assert.deepEqual(await gatewaySkills(codexConfiguration()), {
+    extraDirs: [],
+    copied: undefined,
+  });
 
   // inner.mjs writes /home/node/tmp/gitconfig with phantom Basic extraHeader (no /bin/sh).
   assert.equal(workload.environment.GIT_CONFIG_GLOBAL, "/home/node/tmp/gitconfig");

@@ -6,7 +6,7 @@ import type { KubernetesGatewayRoutingOptions } from "../../compute/kubernetes/i
 import { harnessWorkspacePreparationScript } from "../../compute/kubernetes/harness/workspace-preparation.ts";
 import {
   BOX_SKILLS_DIRECTORY,
-  IMAGE_SKILLS_DIRECTORY,
+  copyImageSkills,
 } from "../../compute/kubernetes/repository-native-configuration.ts";
 import {
   NATIVE_HOOK_CREDENTIAL_DIRECTORY,
@@ -647,7 +647,7 @@ export function strandsBoxResources(
       mountPath: `/claims/${claim.name}`,
     })),
   ];
-  const initialize = `const fs=require("node:fs"); for(const path of ${JSON.stringify(roles ? [...PRIVATE, "/node-scratch/home", "/node-scratch/tmp"] : PRIVATE)}) fs.mkdirSync(path,{recursive:true,mode:0o700});\n${hasRepository ? `fs.rmSync(${JSON.stringify(BOX_SKILLS_DIRECTORY)},{recursive:true,force:true}); fs.cpSync(${JSON.stringify(IMAGE_SKILLS_DIRECTORY)},${JSON.stringify(BOX_SKILLS_DIRECTORY)},{recursive:true});\n` : ""}${harnessWorkspacePreparationScript([...claims.values()].flatMap((claim) => claim.paths))}`;
+  const initialize = `const fs=require("node:fs"); for(const path of ${JSON.stringify(roles ? [...PRIVATE, "/node-scratch/home", "/node-scratch/tmp"] : PRIVATE)}) fs.mkdirSync(path,{recursive:true,mode:0o700});\n${hasRepository ? `${copyImageSkills(BOX_SKILLS_DIRECTORY)}\n` : ""}${harnessWorkspacePreparationScript([...claims.values()].flatMap((claim) => claim.paths))}`;
   const initContainers: Record<string, unknown>[] = [
     {
       name: "initialize-listener",

@@ -8,6 +8,10 @@ export const REPOSITORY_CLIENT_BIN = "/opt/oce/repository-credentials/bin";
 export const IMAGE_SKILLS_DIRECTORY = "/usr/local/lib/oce/skills";
 // A Strands Box Shell serves only the home and the workspace, so a Box Pod copies the skills here.
 export const BOX_SKILLS_DIRECTORY = "/home/node/.oce/skills";
+// The Gateway builds the skill list from its own disk, so its Pod needs the same copy.
+export function copyImageSkills(destination: string): string {
+  return `{const fs=require("node:fs"); fs.rmSync(${JSON.stringify(destination)},{recursive:true,force:true}); fs.cpSync(${JSON.stringify(IMAGE_SKILLS_DIRECTORY)},${JSON.stringify(destination)},{recursive:true});}`;
+}
 const REPOSITORY_REST_SKILL = "github-repository-rest";
 const DIRECT_CREDENTIAL_SKILL = "direct-credentials";
 const DIRECT_CREDENTIAL_SKILL_DIRECTORY = `${IMAGE_SKILLS_DIRECTORY}/${DIRECT_CREDENTIAL_SKILL}`;
