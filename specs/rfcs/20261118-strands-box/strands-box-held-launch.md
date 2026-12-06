@@ -137,28 +137,31 @@ hardcoded implementation name—for staged retirement semantics:
 
 - **Read retained status while pending.** A pending withdrawal of a staged non-model Source refuses
   active maintenance until retirement. Before that refusal, Worker can call the optional
-  `ComputeDriver.observeCredentialDeployment(revision, signal)`. Compute returns the paired
-  CredentialProxy's `getDeploymentStatus` for the revision's retained target and expected
-  configuration. It never configures, refreshes, releases, or authorizes delivery, and refuses
-  another Compute's revision.
+  `ComputeDriver.observeCredentialDeployment(revision, signal)`. Compute verifies standalone v8
+  admission, registered Proxy identity, Sandbox pairing, Namespace ownership, and `Active`
+  Namespace phase, then returns the paired CredentialProxy's `getDeploymentStatus` (which enforces
+  `requireDeployment`) for the revision's retained target and expected configuration. It never
+  configures, refreshes, releases, or authorizes delivery, and refuses another Compute's revision.
   - `failed` records `failed_permanent` on the maintenance work with the returned code, matching an
     unblocked pass.
-  - `ready`, `pending`, or `undefined` (absent Namespace) keeps the pending withdrawal outcome.
+  - `ready`, `pending`, or `undefined` (absent or non-`Active` Namespace) keeps the pending
+    withdrawal outcome.
   - Without `observeCredentialDeployment`, Worker skips the read.
   - Worker aborts and stops waiting at 5 seconds (racing the Driver promise against the deadline
-    and claim signal), treats deadline expiry or any thrown error as unavailable, and discards any
-    late result, including a late `failed` status. Claim loss supersedes the outcome and ends the
-    pass.
+    and claim signal), treats deadline expiry or transient errors as unavailable, and discards any
+    late result, including a late `failed` status. Claim loss and `OwnershipFailure` are rethrown.
 - **Automatic runtime retirement.** When `requiresRuntimeRetirementForWithdrawal: true`, a terminal
   `CredentialDeploymentFailedError` during first activation, recovery, or maintenance—or a first
-  activation that a pending staged withdrawal stops, when its retries end or at the convergence
+  activation that a pending staged withdrawal stops, on retry exhaustion or at the convergence
   deadline—records failure (`CREDENTIAL_WITHDRAWN` for the stopped activation) and queues
-  terminal-runtime retirement in the same transaction. The deadline reads the withdrawals in that
-  transaction, under the Namespace and Agent locks.
-  - Stale-lease recovery adds no rule. A published deployment that loses its final lease gets its
-    one recovery pass through Worker, which applies the rule above.
-  - Limit: after a second lost lease, the revision stays active with its withdrawal pending until
-    Stop, as for a withdrawal filed after activation.
+  terminal-runtime retirement in the same `READ COMMITTED` transaction while holding the Namespace
+  and Agent locks.
+  - Stale-lease and exhausted-queued recovery (`PostgresWorkQueue.recoverStale`) enforces the same
+    driver-configured boundary—including after a second lost lease or queued exhaustion—using a
+    two-step `READ COMMITTED` transaction: acquire the work, Namespace, and Agent `FOR UPDATE`
+    locks first, then read `occ.credential_withdrawals` in a subsequent statement so any
+    withdrawal that committed during the lock wait is visible, fail `CREDENTIAL_WITHDRAWN`, and
+    transfer terminal-runtime retirement atomically.
 - **Atomic late-withdrawal settlement.** After Compute confirms Pod and credential removal, both
   retirement cleanup and explicit Agent Stop re-scan pending staged withdrawals under the Namespace
   and Agent locks using a Read Committed snapshot and record `revoked`

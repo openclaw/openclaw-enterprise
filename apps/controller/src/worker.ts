@@ -168,6 +168,7 @@ import {
 import { resolveApprovedHarness } from "./composition/production-harness.ts";
 import { ComputeCleanupFailedError } from "./drivers/compute/cleanup-failure.ts";
 import { ConfigurationFailure as ComputeConfigurationFailure } from "./drivers/compute/configuration-failure.ts";
+import { OwnershipFailure as ComputeOwnershipFailure } from "./drivers/compute/ownership-failure.ts";
 import type {
   NativeRepositoryWithdrawalSession,
   PreparedRepositoryGitMaterialState,
@@ -1576,10 +1577,20 @@ export class ControllerWorker {
     if (this.mode === "production" && drivers === undefined) {
       throw new Error("Production controller workers require Installation startup configuration.");
     }
+    this.credentialDeliveryRegistration = drivers?.credentialDeliveryRegistration;
+    const stagedRetirementProxy = this.credentialDeploymentProxy;
     this.queueOptions = {
       leaseDurationMs: this.leaseDurationMs,
       maxAttempts: this.maxAttempts,
       controlPlaneAuditEnabled: options.controlPlaneAuditEnabled ?? this.mode === "development",
+      ...(stagedRetirementProxy?.requiresRuntimeRetirementForWithdrawal === true
+        ? {
+            stagedRetirementDriver: {
+              id: stagedRetirementProxy.id,
+              implementation: stagedRetirementProxy.implementation,
+            },
+          }
+        : {}),
     };
     this.state = new PostgresPlatformState(options.pool, {
       workQueue: this.queueOptions,
@@ -1630,7 +1641,6 @@ export class ControllerWorker {
     if (this.configuration !== undefined && !validLifecycleHooks(this.configuration)) {
       throw new Error("The selected Configuration Driver exposes invalid lifecycle hooks.");
     }
-    this.credentialDeliveryRegistration = drivers?.credentialDeliveryRegistration;
     this.sandboxRegistration = drivers?.sandboxRegistration;
     this.githubAppIssuerOptions = options.githubAppIssuerOptions;
     this.tokenServiceDrivers = drivers;
@@ -1883,11 +1893,17 @@ export class ControllerWorker {
       this.progress();
       let claimed: ClaimedWork | undefined;
       try {
-        const recovery = await this.state.transactWithQueue(async (unit, queue) => {
-          const recovered = await queue.recoverStale();
-          await failAbandonedSandboxPolicies(unit, this.installation!.id, recovered.failed);
-          return recovered;
-        }, this.queueOptions);
+        const recovery = await this.state.transactWithQueue(
+          async (unit, queue) => {
+            const recovered = await queue.recoverStale();
+            await failAbandonedSandboxPolicies(unit, this.installation!.id, recovered.failed);
+            return recovered;
+          },
+          this.revisionQueueOptions(
+            undefined,
+            this.queueOptions.stagedRetirementDriver !== undefined,
+          ),
+        );
         await this.scheduleRecoveredCredentialWithdrawals(recovery.failed);
         // A sweep step asks the Sandbox gateway, up to its deadline: it runs on passes that
         // follow an empty claim, so queued work is not delayed by a gateway that does not
@@ -2837,9 +2853,10 @@ export class ControllerWorker {
     }
     await this.recheckRevokedCredentialSources(claim, revision);
     if (revision.credentialDeployment !== undefined) {
-      // Retained maintenance for a Proxy that cannot detach or reconfigure staged bindings in
-      // place never calls configureDeployment. Authorize even if the execution proves unready.
-      if (context.existingHarnessOnly && this.requiresRuntimeRetirementForWithdrawal(revision)) {
+      // Retained maintenance can refresh runtime policy without calling configureDeployment.
+      // Always authorize staged credentials before prepareRevision so mismatched or missing
+      // Proxy registrations fail closed and preparedSourceIds keeps its handoff fence.
+      if (context.existingHarnessOnly) {
         const authorized = await this.withClaimHeartbeat(claim, (signal) =>
           this.authorizedCredentialDeployment(claim, revision, signal),
         );
@@ -6466,7 +6483,7 @@ export class ControllerWorker {
         clearTimeout(timer);
       }
     }).catch((error: unknown) => {
-      if (error instanceof WorkClaimLostError) {
+      if (error instanceof WorkClaimLostError || error instanceof ComputeOwnershipFailure) {
         throw error;
       }
       // An unavailable status or deadline timeout keeps today's outcome for the pending withdrawal.
@@ -7803,19 +7820,12 @@ export class ControllerWorker {
         }
       }
     }
-    if (resolved.outcome === "retry" && claim.attemptCount >= this.maxAttempts) {
-      const exhausted = await this.continueExhaustedActiveRevision(
-        claim,
-        resolved.code,
-        failureLogFields,
-      );
-      if (exhausted === true) {
-        return;
-      }
-      if (exhausted !== false) {
-        // The last retry's outage code would hide why the deployment ends: name the withdrawal.
-        resolved = { ...resolved, ...exhausted };
-      }
+    if (
+      resolved.outcome === "retry" &&
+      claim.attemptCount >= this.maxAttempts &&
+      (await this.continueExhaustedActiveRevision(claim, resolved.code, failureLogFields))
+    ) {
+      return;
     }
     if (
       resolved.code === "REPOSITORY_GIT_TOKEN_QUARANTINED" &&
@@ -8808,7 +8818,7 @@ export class ControllerWorker {
     claim: ClaimedWork,
     code: string,
     failureLogFields?: Readonly<Record<string, string | number>>,
-  ): Promise<boolean | Pick<RevisionDispatchResult, "code" | "cleanupFailedPreparation">> {
+  ): Promise<boolean> {
     const revisionId = claim.revisionId;
     if (
       claim.agentId === undefined ||
@@ -8836,7 +8846,10 @@ export class ControllerWorker {
       !maintenance &&
       this.credentialDeploymentProxy?.requiresRuntimeRetirementForWithdrawal === true;
     const options = this.revisionQueueOptions(undefined, checkStagedWithdrawal);
-    const continued = await this.state.transactWithQueue(async (unit, queue) => {
+    const settled = await this.state.transactWithQueue<
+      | { readonly kind: "none" | "continued" }
+      | { readonly kind: "withdrawn"; readonly code: string }
+    >(async (unit, queue) => {
       const continuing = await this.lockContinuingRevision(unit, queue, claim);
       if (
         continuing === undefined ||
@@ -8847,24 +8860,52 @@ export class ControllerWorker {
           this.gatesRepositoryGitMaterial(claim, continuing.revision) &&
           !(await this.activatedEarlierRevision(unit, queue, continuing.revision)))
       ) {
-        return false;
+        return { kind: "none" };
       }
       const withdrawn = checkStagedWithdrawal
         ? await this.withdrawnActivationFailure(unit, continuing.revision)
         : undefined;
       if (withdrawn !== undefined) {
-        return withdrawn;
+        if (withdrawn.cleanupFailedPreparation === true) {
+          await queue.enqueueRepositoryCleanup(
+            claim,
+            {
+              namespaceId: claim.namespaceId,
+              agentId: claim.agentId!,
+              revisionId,
+            },
+            "failed-preparation",
+          );
+        }
+        await queue.fail(claim, { code: withdrawn.code });
+        return { kind: "withdrawn", code: withdrawn.code };
       }
       await queue.fail(claim, { code }, { continuingRevision: true });
       if (maintenance) {
         await this.enqueueMaintenance(queue, claim, continuing.revision);
       }
-      return true;
+      return { kind: "continued" };
     }, options);
-    if (continued !== true) {
-      return continued;
+    if (settled.kind === "none") {
+      return false;
     }
     this.passOutcome = "permanent";
+    if (settled.kind === "withdrawn") {
+      if (isCandidateDeployment(claim)) {
+        try {
+          await this.harnessExposureSweep.enqueueFailedCandidate(claim);
+        } catch {
+          // The failure is committed; the next start lists the candidate from its deployment.
+        }
+      }
+      this.emitRevisionCompletion(
+        claim,
+        { outcome: "permanent", code: settled.code },
+        this.stopYields.count(claim.idempotencyKey),
+        failureLogFields,
+      );
+      return true;
+    }
     this.emit({
       event: "worker.completed",
       ...agentWorkLogFields(claim),

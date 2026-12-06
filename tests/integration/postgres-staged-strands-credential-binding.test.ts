@@ -21,6 +21,7 @@ import {
 import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import { OwnershipFailure } from "../../apps/controller/src/drivers/compute/kubernetes/failures.ts";
 import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
@@ -1919,6 +1920,22 @@ test(
             (await request("GET", directAgentPath, undefined, 200, box.app)).activeRevisionId,
             revision.id,
             `${name}: the revision must stay active`,
+          );
+        }
+        // OwnershipFailure from observeCredentialDeployment is rethrown (not swallowed into
+        // CREDENTIAL_WITHDRAWAL_PENDING) while keeping the active revision running.
+        {
+          const { work } = await maintainBehindWithdrawal(
+            "ownership-failure",
+            async () => {
+              throw new OwnershipFailure("Refusing unowned namespace.");
+            },
+            "DEPENDENCY_UNAVAILABLE",
+          );
+          assert.equal(work?.reasonCode, "DEPENDENCY_UNAVAILABLE");
+          assert.equal(
+            (await request("GET", directAgentPath, undefined, 200, box.app)).activeRevisionId,
+            revision.id,
           );
         }
         // Either the maintenance Worker or the next Worker can claim retirement. Give every

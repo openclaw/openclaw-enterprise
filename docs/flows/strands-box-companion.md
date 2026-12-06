@@ -186,15 +186,16 @@ token expiry); Pod projection can lag Secret writes.
 ### Credential failure and retirement
 
 `StrandsBoxCredentialProxyDriver` sets `requiresRuntimeRetirementForWithdrawal: true`. On
-`CredentialDeploymentFailedError` during first activation, recovery or maintenance, the
-[Worker](../../apps/controller/src/worker.ts) fails and queues retirement in one transaction.
-So does a first activation stopped by a pending staged withdrawal (`CREDENTIAL_WITHDRAWN`), when
-retries end or at the convergence deadline. After a second lost lease the withdrawal stays pending
-until Stop.
+`CredentialDeploymentFailedError`, or when a pending staged withdrawal stops first activation (on
+retry exhaustion, convergence deadline, stale-lease or exhausted-queued recovery), the
+[Worker](../../apps/controller/src/worker.ts) and
+[queue](../../packages/occ/src/state/postgres-work-queue.ts) fail (`CREDENTIAL_WITHDRAWN` for
+stopped activations) and queue retirement atomically in `READ COMMITTED` after locking Namespace
+and Agent.
 
 After Compute confirms shutdown and credential removal, retirement and Stop settle late
-withdrawals (`WITHDRAWAL_REVISION_RETIRED`) under the Namespace and Agent locks before clearing
-the active pointer. Newer deployments supersede Stop.
+withdrawals (`WITHDRAWAL_REVISION_RETIRED`) under those locks before clearing the active pointer.
+Newer deployments supersede Stop.
 
 ## Kubernetes startup convergence
 

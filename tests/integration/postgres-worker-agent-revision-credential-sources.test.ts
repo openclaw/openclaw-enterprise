@@ -1890,6 +1890,7 @@ async function stagedCredentialScenario(
     gatewayTransport,
     secretDriver,
     core,
+    sandbox,
     configureCalls: () => configureCalls,
     currentAgent: () => fixture.currentAgent(owner),
   };
@@ -2816,6 +2817,73 @@ cases.revisionTest(
     );
     assert.equal(retirement.rowCount, 0);
     assert.equal((await currentAgent())?.activeRevisionId, revision.id);
+  },
+);
+
+cases.revisionTest(
+  "Worker fails closed before prepareRevision on retained maintenance with a non-retiring Proxy and substitute ComputeDriver",
+  async (fixture, context) => {
+    const sandboxId = randomUUID();
+    let maintenancePrepareCalls = 0;
+    let enteredMaintenance = false;
+    const { controller, owner, namespaceId, actorId, currentAgent, sandbox, source } =
+      await stagedCredentialScenario(
+        fixture,
+        context,
+        (compute) => ({
+          ...compute,
+          maintenanceIntervalMs: 3_600_000,
+          async prepareRevision(revision, revisionContext) {
+            if (enteredMaintenance) {
+              maintenancePrepareCalls += 1;
+              return compute.prepareRevision(revision, revisionContext);
+            }
+            assert.ok(revisionContext?.configureCredentialDeployment);
+            await revisionContext.configureCredentialDeployment(
+              {
+                targetRef: {
+                  namespaceId: revision.namespaceId,
+                  agentId: revision.agentId,
+                  revisionId: revision.id,
+                  sandboxId,
+                },
+                configurationId: revision.configurationId,
+              },
+              context.signal,
+            );
+            return compute.prepareRevision(revision, revisionContext);
+          },
+          async activateRevision() {},
+        }),
+        "builtin_codex",
+      );
+    // Enable existingHarnessOnly maintenance on the Sandbox Driver while keeping
+    // CredentialProxyDriver.requiresRuntimeRetirementForWithdrawal unset.
+    Object.assign(sandbox, { maintenanceIntervalMs: 3_600_000 });
+    const revision = await controller.deployAgent(
+      actorId,
+      { namespaceId, agentId: owner.id },
+      resolveApprovedHarness,
+    );
+    await fixture.work(
+      { id: revision.id, idempotencyKey: `agent_revision:${revision.id}:reconcile` },
+      "succeeded",
+    );
+    assert.equal((await currentAgent())?.activeRevisionId, revision.id);
+    // Revoke the Agent's Source operate grant so pre-prepareRevision authorization must fail closed.
+    await removeSourceGrant(fixture, owner, source.id);
+    enteredMaintenance = true;
+    const maintenance = (await fixture.advanceMaintenance(revision)).rows[0];
+    assert.ok(maintenance, "activation scheduled revision maintenance");
+    await fixture.work(
+      { id: revision.id, idempotencyKey: maintenance.idempotency_key },
+      "failed_permanent",
+    );
+    assert.equal(
+      maintenancePrepareCalls,
+      0,
+      "prepareAfterPredecessors must run authorizedCredentialDeployment before prepareRevision whenever existingHarnessOnly is set",
+    );
   },
 );
 

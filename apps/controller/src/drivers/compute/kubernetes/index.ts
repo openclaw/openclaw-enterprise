@@ -6955,18 +6955,51 @@ export class KubernetesComputeDriver implements ComputeDriver {
       throw new Error("Refusing to observe another Compute Driver's AgentRevision.");
     }
     return withComputeAbortSignal(signal, async () => {
+      const pair = await this.requireRetainedBoxPair(revision);
       const { name, external } = await this.resolveNamespace(revision.namespaceId);
       const observed = await this.getNamespace(name);
       if (observed === undefined) {
         return undefined;
       }
       this.verifyNamespaceOwnership(observed, { namespaceId: revision.namespaceId }, external);
+      if (observed.status?.phase !== "Active") {
+        return undefined;
+      }
       const sourceNamespace =
         this.options.executionCluster === undefined
           ? name
           : await this.controlNamespace(revision.namespaceId);
-      return (await this.retainedBoxDeploymentStatus(revision, name, sourceNamespace)).status;
+      return (await this.retainedBoxDeploymentStatus(revision, name, sourceNamespace, pair)).status;
     });
+  }
+
+  private async requireRetainedBoxPair(revision: Readonly<AgentRevision>) {
+    assertExecutionAdmission(revision);
+    const [{ StrandsBoxSandboxDriver }, { StrandsBoxCredentialProxyDriver }] = await Promise.all([
+      import("../../sandbox/strands-box/driver.ts"),
+      import("../../credential-proxy/strands-box/driver.ts"),
+    ]);
+    const deployment = revision.credentialDeployment;
+    const sandbox = this.sandboxDriverForRevision(revision);
+    const proxy = this.credentialDeploymentProxyDriver;
+    if (
+      revision.executionAdmission.mode !== "standalone" ||
+      revision.executionAdmission.version !== 8 ||
+      revision.egressPlan !== undefined ||
+      !deployment ||
+      deployment.bindings.length === 0 ||
+      !(sandbox instanceof StrandsBoxSandboxDriver) ||
+      !(proxy instanceof StrandsBoxCredentialProxyDriver) ||
+      proxy.id !== deployment.proxyDriverId ||
+      proxy.implementation !== deployment.driver.implementation ||
+      !this.matchesStagedDriverRegistration(deployment.driver) ||
+      !proxy.isPairedWith(sandbox)
+    ) {
+      throw new DependencyUnavailableError(
+        "This staged Sandbox cannot maintain a retained execution.",
+      );
+    }
+    return { sandbox, proxy };
   }
 
   /** Read-only: the retained Box target and the paired Proxy's status of its delivered material. */
@@ -6974,15 +7007,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
     revision: Readonly<AgentRevision>,
     namespace: KubernetesNamespaceAddress,
     sourceNamespace: KubernetesNamespaceAddress,
+    pair?: Awaited<ReturnType<KubernetesComputeDriver["requireRetainedBoxPair"]>>,
   ) {
-    const { StrandsBoxSandboxDriver } = await import("../../sandbox/strands-box/driver.ts");
-    const sandbox = this.sandboxDriverForRevision(revision);
-    const proxy = this.credentialDeploymentProxyDriver;
-    if (!revision.credentialDeployment || !proxy || !(sandbox instanceof StrandsBoxSandboxDriver)) {
-      throw new DependencyUnavailableError(
-        "This staged Sandbox cannot maintain a retained execution.",
-      );
-    }
+    const { sandbox, proxy } = pair ?? (await this.requireRetainedBoxPair(revision));
     const sandboxId = await this.credentialDeploymentTarget(revision, sourceNamespace);
     if (!sandboxId) {
       throw new DependencyUnavailableError("The retained Box target is missing.");

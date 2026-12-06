@@ -862,6 +862,11 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     context: CredentialDeploymentContext,
     expected: CredentialDeploymentConfiguration,
   ): Promise<CredentialDeploymentReadiness> {
+    const { sandboxId, ...deployment } = expected.targetRef;
+    this.requireDeployment(context, deployment);
+    if (!sandboxId) {
+      refuse();
+    }
     const target = await this.sandbox.stagedTarget(context, expected);
     const observed = target.status
       ? await this.observedMaterial(context, expected, target)
