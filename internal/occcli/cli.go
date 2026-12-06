@@ -35,7 +35,7 @@ func dns1123Label(name string) bool {
 // the global "table" default.
 const outputFormatsAnnotation = "occ/output-formats"
 
-// Version is replaced with a release version when distribution packaging is added.
+// Version is set at link time by release packaging.
 var Version = "dev"
 
 type application struct {
@@ -110,6 +110,7 @@ func New(out, errOut io.Writer) *cobra.Command {
 	flags.StringVarP(&app.output, "output", "o", "table", "Output format: table, json, or yaml")
 
 	command.AddCommand(
+		app.versionCommand(),
 		app.installationCommand(),
 		app.namespaceCommand(),
 		app.iamCommand(),
@@ -1531,6 +1532,18 @@ func helpWithOutputFormats(help func(*cobra.Command, []string)) func(*cobra.Comm
 }
 
 func (app *application) validateOptions(command *cobra.Command) error {
+	if err := app.validateLocalOptions(command); err != nil {
+		return err
+	}
+	seconds, err := strconv.ParseUint(app.timeoutSeconds, 10, 64)
+	if err != nil || seconds == 0 || seconds > uint64((1<<63-1)/int64(time.Second)) {
+		return fmt.Errorf("OCC timeout must be a positive integer number of seconds")
+	}
+	app.parsedTimeout = time.Duration(seconds) * time.Second
+	return nil
+}
+
+func (app *application) validateLocalOptions(command *cobra.Command) error {
 	if err := refuseEmptyFlags(command); err != nil {
 		return err
 	}
@@ -1548,11 +1561,6 @@ func (app *application) validateOptions(command *cobra.Command) error {
 			strings.Join(formats, ", "),
 		)
 	}
-	seconds, err := strconv.ParseUint(app.timeoutSeconds, 10, 64)
-	if err != nil || seconds == 0 || seconds > uint64((1<<63-1)/int64(time.Second)) {
-		return fmt.Errorf("OCC timeout must be a positive integer number of seconds")
-	}
-	app.parsedTimeout = time.Duration(seconds) * time.Second
 	return nil
 }
 
