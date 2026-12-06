@@ -18,7 +18,7 @@ import {
   type ModelKubectl,
 } from "../../scripts/first-agent-model.ts";
 import {
-  registerFirstAgentFailureAdviceCases,
+  registerFirstAgentDeploymentCases,
   registerFirstAgentLockAndRecordCases,
 } from "./first-agent-startup-lifecycle-cases.ts";
 import { listen } from "../helpers/listen.ts";
@@ -38,7 +38,8 @@ import {
 } from "../helpers/admitted-configuration.ts";
 
 const repository = await realpath(resolve(import.meta.dirname, "../.."));
-const firstAgent = join(repository, "scripts", "first-agent.ts");
+const firstAgentScript = "scripts/first-agent.ts";
+const firstAgent = join(repository, firstAgentScript);
 
 type Fields = Record<string, unknown>;
 
@@ -49,6 +50,12 @@ function record(value: unknown): Fields {
 
 async function developmentState(directory: string): Promise<Fields> {
   return record(JSON.parse(await readFile(join(directory, "state.json"), "utf8")));
+}
+
+function firstAgentEnvironment(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  const env = { ...process.env, ...overrides };
+  delete env.NODE_TEST_CONTEXT;
+  return env;
 }
 
 async function fixture(t: TestContext, sandboxDriver: string) {
@@ -96,26 +103,31 @@ async function fixture(t: TestContext, sandboxDriver: string) {
       { mode: 0o600 },
     ),
   ]);
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
+  const env = firstAgentEnvironment({
     FIRST_AGENT_TEST_ENGINE_LOG: engineLog,
     OCC_DEVELOPMENT_STATE_DIRECTORY: directory,
     PATH: commandPath(tools),
-  };
-  delete env.NODE_TEST_CONTEXT;
+  });
   delete env.OCC_SERVICE_KEY_FILE;
   delete env.OCC_URL;
   return { directory, engineLog, env };
 }
 
-function runFirstAgent(env: NodeJS.ProcessEnv, ...args: string[]): string {
-  const result = spawnSync(process.execPath, [firstAgent, "state-contract-test", ...args], {
-    cwd: repository,
+function spawnFirstAgent(
+  args: readonly string[],
+  options: { cwd?: string; env: NodeJS.ProcessEnv; maxBuffer?: number },
+) {
+  const cwd = options.cwd ?? repository;
+  return spawnSync(process.execPath, [join(cwd, firstAgentScript), ...args], {
+    ...options,
+    cwd,
     encoding: "utf8",
-    env,
     timeout: 10_000,
-    maxBuffer: 16_384,
   });
+}
+
+function runFirstAgent(env: NodeJS.ProcessEnv, ...args: string[]): string {
+  const result = spawnFirstAgent(["state-contract-test", ...args], { env, maxBuffer: 16_384 });
   assert.equal(result.status, 1, result.error);
   const output = `${result.stdout}${result.stderr}`;
   assert.notEqual(
@@ -138,7 +150,7 @@ test("first-Agent starts without installed workspace dependencies", async (t) =>
     "packages/contracts/src/api/plain-text.ts",
     "packages/contracts/src/runtime-failure.ts",
     "packages/occ/src/gateway-security-defaults.ts",
-    "scripts/first-agent.ts",
+    firstAgentScript,
     "scripts/first-agent-api.ts",
     "scripts/first-agent-database.ts",
     "scripts/first-agent-diagnostics.ts",
@@ -150,18 +162,7 @@ test("first-Agent starts without installed workspace dependencies", async (t) =>
     await mkdir(dirname(target), { recursive: true });
     await cp(join(repository, path), target);
   }
-  const env = { ...process.env };
-  delete env.NODE_TEST_CONTEXT;
-  const result = spawnSync(
-    process.execPath,
-    [join(directory, "scripts/first-agent.ts"), "--help"],
-    {
-      cwd: directory,
-      encoding: "utf8",
-      env,
-      timeout: 10_000,
-    },
-  );
+  const result = spawnFirstAgent(["--help"], { cwd: directory, env: firstAgentEnvironment() });
 
   assert.equal(result.status, 0, result.error?.message ?? result.stderr);
   assert.match(result.stdout, /Usage: node scripts\/first-agent\.ts/);
@@ -169,26 +170,47 @@ test("first-Agent starts without installed workspace dependencies", async (t) =>
   assert.equal(result.stderr, "");
 });
 
-test("first-Agent applies the Name rule before local setup", () => {
-  const env = { ...process.env };
-  delete env.NODE_TEST_CONTEXT;
-  // A missing directory keeps a name that passes the rule from touching a real cluster.
-  env.OCC_DEVELOPMENT_STATE_DIRECTORY = "/tmp/oce-first-agent-name-rule-absent";
-  const run = (name: string) =>
-    spawnSync(process.execPath, [firstAgent, name], {
-      cwd: repository,
-      encoding: "utf8",
-      env,
-      timeout: 10_000,
-    });
-  const accepted = run("🙂".repeat(200));
-  assert.equal(accepted.status, 1);
-  assert.match(accepted.stderr, /Local Kubernetes state or its recorded key was not found/);
+async function argumentChecks(t: TestContext) {
+  // Valid arguments reach Local Setup. An absent child of a fresh directory keeps
+  // that check from finding real state and contacting a cluster.
+  const directory = await realpath(await temporaryDirectory(t, "oce-first-agent-args-"));
+  const env = firstAgentEnvironment({
+    OCC_DEVELOPMENT_STATE_DIRECTORY: join(directory, "missing"),
+  });
+
+  function check(
+    args: readonly string[],
+    expected: RegExp,
+    excluded: RegExp,
+    label = args.join(" "),
+  ) {
+    const result = spawnFirstAgent(args, { env });
+    assert.ifError(result.error);
+    assert.equal(
+      result.status,
+      1,
+      `${label} exited with ${result.signal ?? result.status}. ${result.stderr}`,
+    );
+    assert.match(result.stderr, expected, label);
+    assert.doesNotMatch(result.stderr, excluded, label);
+  }
+
+  return {
+    reachesSetup(args: readonly string[], refusal: RegExp, label?: string) {
+      check(args, /Local Kubernetes state or its recorded key was not found/, refusal, label);
+    },
+    refuses(args: readonly string[], refusal: RegExp, label?: string) {
+      check(args, refusal, /Local Kubernetes state/, label);
+    },
+  };
+}
+
+test("first-Agent applies the Name rule before local setup", async (t) => {
+  const { reachesSetup, refuses } = await argumentChecks(t);
+  const nameRule = /line or paragraph separators/;
+  reachesSetup(["🙂".repeat(200)], nameRule, "200 emoji");
   for (const name of ["🙂".repeat(201), "hello\u2028world", " padded"]) {
-    const refused = run(name);
-    assert.equal(refused.status, 1, name);
-    assert.match(refused.stderr, /line or paragraph separators/, name);
-    assert.doesNotMatch(refused.stderr, /Local Kubernetes state/, name);
+    refuses([name], nameRule);
   }
 });
 
@@ -480,15 +502,19 @@ test("first-Agent admits a native admin origin on the default HTTPS port", async
   }
 });
 
-// A k3d development state whose controller answers the reads first-agent makes before it
-// touches the database: the Installation, a ready default Namespace and its (empty) Agent list.
-// kubectl records the PostgreSQL exec and fails, so a run that gets that far stops there.
+// The k3d fixture refuses embedded Source discovery and fails the direct Codex
+// PostgreSQL lookup unless the case supplies its own response.
 async function k3dFixture(t: TestContext, sandboxDriver = "none", handleRequest?: RequestListener) {
   const fixtureState = await fixture(t, sandboxDriver);
   const { directory } = fixtureState;
   const server = createServer(
     handleRequest ??
       ((request, response) => {
+        if (request.url === "/namespaces/ns_test/credential-sources") {
+          response.writeHead(403, { "content-type": "application/json" });
+          response.end(JSON.stringify({ error: { code: "FORBIDDEN" } }));
+          return;
+        }
         const routes: Fields = {
           "/installation": { id: "ins_test" },
           "/namespaces": [{ id: "ns_test", name: "default" }],
@@ -502,6 +528,8 @@ async function k3dFixture(t: TestContext, sandboxDriver = "none", handleRequest?
         );
       }),
   );
+  const requests: string[] = [];
+  server.on("request", ({ method, url }) => requests.push(`${method} ${url}`));
   const apiPort = await listen(t, server);
   const state = await developmentState(directory);
   await writeFile(
@@ -553,12 +581,15 @@ case "$*" in
     "current-context": context,
     clusters: [{ cluster: { server: "https://127.0.0.1:6443" } }],
   })}' ;;
-  *" exec "*) printf "%s\\n" "$*" > "$FIRST_AGENT_TEST_ENGINE_LOG"; exit 23 ;;
+  *" exec "*)
+    printf "%s\\n" "$*" > "$FIRST_AGENT_TEST_ENGINE_LOG"
+    if test "$FIRST_AGENT_TEST_DROP_PSQL_REPLY" = 1; then exit 0; fi
+    exit 23 ;;
   *) exit 64 ;;
 esac
 `,
   );
-  return { ...fixtureState, context };
+  return { ...fixtureState, context, requests };
 }
 
 // spawnSync would block this process's fake controller, so wait asynchronously.
@@ -581,12 +612,12 @@ async function runFirstAgentAsync(env: NodeJS.ProcessEnv, ...args: string[]): Pr
 }
 
 const lifecycleDependencies = { k3dFixture, runFirstAgentAsync, firstAgent, repository };
-registerFirstAgentFailureAdviceCases(lifecycleDependencies);
+registerFirstAgentDeploymentCases(lifecycleDependencies);
 
 test("first-Agent runs psql through the k3d PostgreSQL StatefulSet", async (t) => {
   const { engineLog, env, context } = await k3dFixture(t);
 
-  const output = await runFirstAgentAsync(env);
+  const output = await runFirstAgentAsync(env, "--harness", "codex");
   assert.match(output, /kubectl did not complete successfully \(exit 23\)/);
   assert.match(
     await readFile(engineLog, "utf8"),
@@ -594,6 +625,30 @@ test("first-Agent runs psql through the k3d PostgreSQL StatefulSet", async (t) =
       `^--kubeconfig \\S+ --context ${context} -n occ-system exec -i statefulset/postgres -c postgres -- psql `,
     ),
   );
+});
+
+test("first-Agent stops before credential enrollment when a successful PostgreSQL exec returns nothing", async (t) => {
+  const { engineLog, env, requests } = await k3dFixture(t);
+  const output = await runFirstAgentAsync(
+    {
+      ...env,
+      FIRST_AGENT_TEST_DROP_PSQL_REPLY: "1",
+      OPENAI_API_KEY: "test-model-key",
+      OPENAI_API_KEY_FILE: undefined,
+      CODEX_ACCESS_TOKEN: undefined,
+      CODEX_ACCESS_TOKEN_FILE: undefined,
+    },
+    "--harness",
+    "codex",
+  );
+
+  assert.match(await readFile(engineLog, "utf8"), /exec -i statefulset\/postgres/);
+  assert.deepEqual(
+    requests.filter((request) => !request.startsWith("GET ")),
+    [],
+  );
+  assert.doesNotMatch(output, /Saving the model credential/);
+  assert.match(output, /unexpected Secret lookup result/);
 });
 
 test("first-Agent refuses missing or mismatched confirmed Installation state", async (t) => {
@@ -625,70 +680,26 @@ test("first-Agent refuses missing or mismatched confirmed Installation state", a
 
 registerFirstAgentLockAndRecordCases(lifecycleDependencies);
 
-test("first-Agent counts a prompt's characters as code points", () => {
-  const env = { ...process.env };
-  delete env.NODE_TEST_CONTEXT;
-  env.OCC_DEVELOPMENT_STATE_DIRECTORY = "/tmp/oce-first-agent-prompt-characters";
-  const run = (prompt: string) =>
-    spawnSync(process.execPath, [firstAgent, "MyAgent", "--prompt", prompt], {
-      cwd: repository,
-      encoding: "utf8",
-      env,
-      timeout: 10_000,
-    });
-  // 4,000 emoji are 4,000 characters and 8,000 UTF-16 units. The length check
-  // must accept them and stop later, at the missing Local Setup state.
-  const fourThousandEmoji = run("😀".repeat(4_000));
-  assert.equal(fourThousandEmoji.status, 1);
-  assert.match(
-    fourThousandEmoji.stderr,
-    /Local Kubernetes state or its recorded key was not found/,
-  );
-  assert.doesNotMatch(fourThousandEmoji.stderr, /1–4,000 characters/);
-  const tooManyEmoji = run("😀".repeat(4_001));
-  assert.equal(tooManyEmoji.status, 1);
-  assert.match(tooManyEmoji.stderr, /1–4,000 characters/);
-  assert.doesNotMatch(tooManyEmoji.stderr, /Local Kubernetes state/);
-  const fourThousandAscii = run("a".repeat(4_000));
-  assert.equal(fourThousandAscii.status, 1);
-  assert.match(
-    fourThousandAscii.stderr,
-    /Local Kubernetes state or its recorded key was not found/,
-  );
-  const tooManyAscii = run("a".repeat(4_001));
-  assert.equal(tooManyAscii.status, 1);
-  assert.match(tooManyAscii.stderr, /1–4,000 characters/);
-  const blank = run("   ");
-  assert.equal(blank.status, 1);
-  assert.match(blank.stderr, /1–4,000 characters/);
+test("first-Agent counts a prompt's characters as code points", async (t) => {
+  const { reachesSetup, refuses } = await argumentChecks(t);
+  const prompt = (text: string) => ["MyAgent", "--prompt", text];
+  const lengthError = /1–4,000 characters/;
+  // 4,000 emoji are 4,000 characters and 8,000 UTF-16 units.
+  for (const character of ["😀", "a"]) {
+    reachesSetup(prompt(character.repeat(4_000)), lengthError, `4,000 × ${character}`);
+    refuses(prompt(character.repeat(4_001)), lengthError, `4,001 × ${character}`);
+  }
+  refuses(prompt("   "), lengthError, "blank prompt");
 });
 
-test("first-Agent does not take the next flag as the prompt or harness", () => {
-  const env = { ...process.env };
-  delete env.NODE_TEST_CONTEXT;
-  env.OCC_DEVELOPMENT_STATE_DIRECTORY = "/tmp/oce-first-agent-prompt-flag-absent";
-  const run = (args: string[]) =>
-    spawnSync(process.execPath, [firstAgent, ...args], {
-      cwd: repository,
-      encoding: "utf8",
-      env,
-      timeout: 10_000,
-    });
-  const promptFlag = run(["MyAgent", "--prompt", "--replace-key"]);
-  assert.equal(promptFlag.status, 1);
-  assert.match(promptFlag.stderr, /--prompt requires text/);
-  assert.doesNotMatch(promptFlag.stderr, /Local Kubernetes state/);
-  const controlFlag = run(["MyAgent", "--prompt", "--control-ui"]);
-  assert.equal(controlFlag.status, 1);
-  assert.match(controlFlag.stderr, /--prompt requires text/);
-  const harnessFlag = run(["MyAgent", "--harness", "--prompt", "hello"]);
-  assert.equal(harnessFlag.status, 1);
-  assert.match(harnessFlag.stderr, /--harness requires openclaw or codex/);
-  assert.doesNotMatch(harnessFlag.stderr, /Local Kubernetes state/);
-  const kept = run(["MyAgent", "--prompt", "hello", "--replace-key"]);
-  assert.equal(kept.status, 1);
-  assert.match(kept.stderr, /Local Kubernetes state or its recorded key was not found/);
-  assert.doesNotMatch(kept.stderr, /--prompt requires text/);
+test("first-Agent does not take the next flag as the prompt or harness", async (t) => {
+  const { reachesSetup, refuses } = await argumentChecks(t);
+  const missingPrompt = /--prompt requires text/;
+  for (const flag of ["--replace-key", "--control-ui"]) {
+    refuses(["MyAgent", "--prompt", flag], missingPrompt);
+  }
+  refuses(["MyAgent", "--harness", "--prompt", "hello"], /--harness requires openclaw or codex/);
+  reachesSetup(["MyAgent", "--prompt", "hello", "--replace-key"], missingPrompt);
 });
 
 test("model verification retains safe failure metadata without forwarding probe output", async (t) => {
@@ -828,6 +839,18 @@ test("model verification retains safe failure metadata without forwarding probe 
         return true;
       },
     );
+
+  // Only embedded OpenClaw expects the Gateway to receive the model key at startup.
+  await assert.rejects(
+    verifyFirstAgentModel(kubectl, {
+      namespaceId: "namespace",
+      agentId: "agent",
+      revisionId: "revision",
+    }),
+    { code: "missing_provider_key", message: /Credential Source/ },
+  );
+  assert.equal(requests, 0);
+
   await verify("upstream", 503, null);
   assert.deepEqual(selectedGateway, { pod: "gateway", uid: "gateway-uid", restartCount: 2 });
   assert.equal(requests, 2, "one unauthenticated check and one authorized request; no replay");

@@ -173,6 +173,10 @@
                     "label": "Workspace Files"
                   },
                   {
+                    "page": "guides/topics/repository-development",
+                    "label": "Repository Development"
+                  },
+                  {
                     "page": "guides/topics/agent-logs",
                     "label": "Runtime Logs"
                   },
@@ -311,6 +315,10 @@
                     "label": "Managed Static Sources"
                   },
                   {
+                    "page": "reference/credential-sources/openshell",
+                    "label": "OpenShell Custody"
+                  },
+                  {
                     "page": "guides/credential-proxy",
                     "label": "Set Up Credential Proxy"
                   },
@@ -319,8 +327,21 @@
                     "label": "Credential Withdrawal"
                   },
                   {
-                    "page": "guides/topics/audit-log",
-                    "label": "Audit Log"
+                    "group": "Audit Log",
+                    "pages": [
+                      {
+                        "page": "guides/topics/audit-log",
+                        "label": "Overview"
+                      },
+                      {
+                        "page": "guides/topics/agent-runtime-audit",
+                        "label": "Tool, Approval, and Send Audit"
+                      },
+                      {
+                        "page": "guides/topics/openshell-audit",
+                        "label": "OpenShell Network Audit"
+                      }
+                    ]
                   }
                 ]
               },
@@ -487,6 +508,10 @@
                     "group": "Sandbox",
                     "pages": [
                       {
+                        "page": "guides/integrations/build-strands-box-companion",
+                        "label": "Build Strands Box Companion"
+                      },
+                      {
                         "page": "reference/drivers/openshell-sandbox",
                         "label": "OpenShell"
                       },
@@ -607,8 +632,6 @@
               "reference/repository-credentials/protected-openshell-git",
               "reference/repository-credentials/push-ref-guardrail",
               "guides/repository-credentials/standalone-service",
-              "guides/repository-credentials/development-token",
-              "reference/repository-credentials/development-token",
               "reference/repository-credentials/openshell-git",
               "reference/repository-credentials/openshell-git-refusals",
               "reference/repository-credentials/openshell-git-restarts",
@@ -799,6 +822,10 @@
                   {
                     "page": "guides/deploy/production-upgrade-credentials",
                     "label": "Credential Upgrade"
+                  },
+                  {
+                    "page": "guides/deploy/gateway-routing-upgrade",
+                    "label": "Gateway Routing Changes"
                   },
                   {
                     "page": "guides/deploy/one-off-upgrades",
@@ -1295,6 +1322,7 @@
               "guides/deploy/local-sandbox-network-policy",
               "guides/deploy/local-openshell-images",
               "guides/deploy/local-kubernetes-tools",
+              "guides/deploy/local-kubernetes-podman",
               "guides/operate/local-setup-troubleshooting",
               "guides/deploy/protected-egress-development",
               "reference/settings/development",
@@ -1313,6 +1341,7 @@
               "flows/docker-compose-development/startup",
               "flows/docker-compose-development/keycloak",
               "flows/docker-compose-development/agent-execution",
+              "flows/local-k3d-launcher",
               "flows/common-logging",
               "flows/audit-ledger",
               "flows/controller-worker",

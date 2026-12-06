@@ -415,12 +415,6 @@ export function registerExactResourceCases() {
         ["update", "service_account", child("sa")],
         {},
       ],
-      [
-        "PATCH",
-        `service-accounts/${child("sa")}/credential`,
-        ["update", "service_account", child("sa")],
-        { kind: "api_key", secretRef: { name: "probe", key: "probe" } },
-      ],
       ["DELETE", `service-accounts/${child("sa")}`, ["delete", "service_account", child("sa")]],
       ["DELETE", "", ["delete", "namespace"]],
     ];

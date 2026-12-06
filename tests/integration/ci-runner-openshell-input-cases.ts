@@ -12,6 +12,7 @@ import { loadTestSuites } from "../../scripts/ci/test-suites.ts";
 import {
   createRunnerFixture as fixture,
   laneArgs,
+  runnerArtifactPaths,
   runRunnerSync,
   writeRunnerManifest,
 } from "../helpers/ci-runner-fixture.ts";
@@ -755,7 +756,6 @@ test("receives selected model inputs", () => {
     const path = "tests/integration/sandbox-driver-openshell-scratch-k3d-real.test.ts";
     const file = lane.files.find((entry) => entry.path === path);
     assert.ok(file?.requiredEnv);
-    const resultsPath = join(root, "results/full.json");
     // These are the same exports left by a focused API-key run. A later full run
     // must retain its PAT policy coverage, even if the manifest contains one file.
     const env = {
@@ -766,6 +766,10 @@ test("receives selected model inputs", () => {
       OCC_TEST_OPENSHELL_MODEL_BASE_URL: "https://api.openai.com/v1",
     };
     for (const explicit of [false, true]) {
+      const { statePath, resultsPath } = runnerArtifactPaths(
+        root,
+        explicit ? "full-explicit" : "full-default",
+      );
       await writeFile(
         join(root, path),
         `import assert from "node:assert/strict";
@@ -786,10 +790,7 @@ test("full lane model inputs", () => {
           },
         },
       });
-      const result = runRunnerSync(
-        laneArgs(root, "openshell", "state/full.json", resultsPath),
-        env,
-      );
+      const result = runRunnerSync(laneArgs(root, "openshell", statePath, resultsPath), env);
       assert.equal(result.status, 0, result.stderr);
       const summary = await readSummary(resultsPath);
       assert.partialDeepStrictEqual(summary, { scope: "full", counts: { passed: 1 } });

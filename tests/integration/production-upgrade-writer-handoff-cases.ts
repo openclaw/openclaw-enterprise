@@ -55,6 +55,8 @@ import {
 } from "../helpers/upgrade-doctor-observations.ts";
 
 const doctorPod = createDoctorPodFixture(runtime);
+const workspaceReminder =
+  /keep workspace writes paused.*replacement Gateway.*matches your saved copy/i;
 
 function readUpgradeFailure(error: unknown) {
   assert.ok(error instanceof Error);
@@ -496,7 +498,15 @@ exec "$real_python" "$@"
       const failure = readUpgradeFailure(error);
       return failure.code === 3 && /separate database deployment/.test(failure.stderr);
     });
+    // The operator completes the separate migration before resuming Helm.
     const stopped = await f.state();
+    stopped.preflightResults = {
+      "--check-for-installation": {
+        phase: "Succeeded",
+        log: '{"event":"migration.checked-for-installation","history":"completed"}\n',
+      },
+    };
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(stopped));
     assert.deepEqual([stopped.api, stopped.worker], [0, 0]);
     assert.equal(stopped.helmSubmissions ?? 0, 0);
     assert.equal(existsSync(join(f.evidence, "helm-started")), false);
@@ -706,6 +716,18 @@ exec "$real_python" "$@"
       await preflights(),
       await f.events(),
     ];
+    // A rejected submission can outlive the operator's manual history check.
+    // The default migration response reports a supported but incomplete history.
+    await writeFile(stateFile, JSON.stringify({ ...rejected, preflightResults: null }));
+    const savedSettings = await settings();
+    await assert.rejects(f.run(...resume), { code: 1, stderr: /pending migrations/ });
+    assert.equal((await f.state()).helmSubmissions, 1);
+    assert.deepEqual(await settings(), savedSettings);
+    assert.deepEqual(await readFile(helmIntent), originalHelmIntent);
+    await writeFile(
+      stateFile,
+      JSON.stringify({ ...(await f.state()), preflightResults: stopped.preflightResults }),
+    );
     const beforeRetry = await retryEffects();
 
     // Manual migration has no sibling journal to reject a missing handoff.
@@ -1555,20 +1577,35 @@ exec "$real_python" "$@"
     const running = JSON.stringify({ ...identity, status: "running" });
     assert.equal(await readFile(snapshot, "utf8"), running);
 
-    // A successful CLI can also return an invalid state. Shell output capture
-    // strips trailing newlines, so compare the state inside the JSON document.
-    await writeFile(
-      join(f.directory, "state.json"),
-      JSON.stringify({
-        ...(await f.state()),
-        deploymentStatusResponses: {
-          rev_new: { stdout: JSON.stringify({ ...identity, status: "succeeded\n" }) },
-        },
-      }),
-    );
-    await assert.rejects(f.run("--resume"), /invalid deployment status/);
-    assert.equal(await readFile(snapshot, "utf8"), running);
-    assert.equal(existsSync(join(f.evidence, "completed")), false);
+    const reply = async (status: object) => {
+      await writeFile(
+        join(f.directory, "state.json"),
+        JSON.stringify({
+          ...(await f.state()),
+          deploymentStatusResponses: { rev_new: { stdout: JSON.stringify(status) } },
+        }),
+      );
+    };
+    const succeeded = { ...identity, status: "succeeded" };
+    for (const invalid of [
+      // Shell output capture strips trailing newlines. Check the state inside JSON.
+      { ...identity, status: "succeeded\n" },
+      { ...succeeded, namespaceId: "ns_other" },
+      { ...succeeded, agentId: "agt_other" },
+      { ...succeeded, deploymentId: "rev_other" },
+      { status: "succeeded" },
+    ]) {
+      await reply(invalid);
+      await assert.rejects(f.run("--resume"), /invalid deployment status/);
+      assert.equal(await readFile(snapshot, "utf8"), running);
+      assert.equal(existsSync(join(f.evidence, "completed")), false);
+    }
+
+    await reply(succeeded);
+    await f.run("--resume");
+    assert.equal(await readFile(snapshot, "utf8"), JSON.stringify(succeeded));
+    assert.equal(existsSync(join(f.evidence, "completed")), true);
+    assert.equal((await f.state()).dispatches, 1);
   });
 
   registerAcceptedAgentDeployNoticeTest(fixture);
@@ -2220,7 +2257,8 @@ exec "$real_python" "$@"
       inventoryNamespaces: [embeddedDoctorNamespace("agt_a", "agt_b", "agt_c")],
     });
     await updateDoctorFixtureState(f, { doctorSpanMs: 500 });
-    await f.run();
+    const { stderr } = await f.run();
+    assert.equal(stderr.split("\n").filter((line) => workspaceReminder.test(line)).length, 1);
     assert.deepEqual(
       (await f.events()).filter((event) => /^(gateway-memory|doctor)/.test(event)),
       Array.from({ length: 3 }, () => [
@@ -2273,10 +2311,12 @@ exec "$real_python" "$@"
       failure.stderr,
       /OpenClaw Doctor ran out of its 384 MiB heap in Agent agt_test's gateway\. Repeat the command with --resume and a larger --doctor-heap-mib/,
     );
+    assert.doesNotMatch(failure.stderr, workspaceReminder);
     assert.deepEqual(await doctorEvents(f), ["gateway-memory missing", doctorCommand(384)]);
     // 1100 MiB is short of one read's 1408 MiB at a 768 MiB cap, so two reads are needed.
     await scriptGatewayMemory(f, [1100, 1100]);
-    await f.run("--resume", "--doctor-heap-mib", "768");
+    const resumed = await f.run("--resume", "--doctor-heap-mib", "768");
+    assert.match(resumed.stderr, workspaceReminder);
     assert.equal((await f.state()).dispatches, 1);
     assert.deepEqual((await doctorEvents(f)).slice(2), [
       "gateway-memory 1100",

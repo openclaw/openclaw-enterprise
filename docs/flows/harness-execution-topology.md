@@ -1,7 +1,7 @@
 ---
 created: 2026-08-21
-updated: 2026-11-26
-last_updated_session: authoring-run/2442f94c-71c1-4b08-9bd6-3ca52f354ae2
+updated: 2026-12-04
+last_updated_session: authoring-run/0c25eef1-da13-400e-81e4-a4a8b3454d9f
 ---
 
 # Harness Execution Topology Flow
@@ -19,8 +19,7 @@ Dedicated Kubernetes replacement stops predecessors first. Failed preparation ca
 - Source: `packages/occ/src/agent-deployment-admission.ts:admitAgentDeployment` and
   `apps/controller/src/worker.ts:ControllerWorker`.
 - Assumptions: authorized actor; ready Namespace; same-Namespace native agent Configuration;
-  explicit execution mode; and a supported `harnessAuth` binding with an authorized
-  OCC Secret or account-owned credential.
+  explicit execution mode and an authorized `harnessAuth` binding.
 
 ## Flow
 
@@ -67,7 +66,9 @@ Docker, SSH and Kubernetes require native HTTP.
 The revision saves [Gateway managed mode](../reference/agent-native-admin.md#gateway-managed-mode),
 native configuration, Harness identity/version/mode, Compute selection, and Agent
 ServicePrincipal. Compute and Sandbox gate the [Harness topology](../reference/harness-execution.md).
-Gateway Source admission requires qualified dedicated delivery and freezes the TokenService instance.
+For Gateway delivery, OCC checks each static Source and records the TokenService
+instance. Kubernetes supports [Embedded OpenClaw](../reference/drivers/kubernetes-compute/gateway-credentials.md#embedded-openclaw)
+for testing. Its Gateway, Harness and tools share the Pod and can read the model key.
 Custom images declare native-worker support. An associated `access_token` requires
 dedicated Codex and an opaque Secret snapshot. Compute resolves overrides before
 admission; OCC saves Harness settings, checks consent, and fingerprints the provider.
@@ -125,7 +126,7 @@ own the operator boundary.
 targets; its storage-role label enables discovery. Two-cluster Gateways retain
 their control-cluster target. Dedicated Gateway/Harness Pods, identities and Compute-owned PVCs remain separate. `deliverGatewaySecrets` validates canonical sources;
 `deliverHarnessAuth` creates selected model/transport projections.
-Worker callbacks recheck the claim, revision, owner, bindings and grants around Gateway Source resolution. Compute stages the credential, authorizes launch and cleans up after Pods stop. Canonical Secrets remain direct references. See [Gateway startup credentials](../reference/drivers/kubernetes-compute/gateway-credentials.md).
+Worker callbacks recheck the claim, revision, owner, bindings and grants around Gateway Source resolution. Compute stages the credential, authorizes launch and cleans up after Pods stop.
 Compute separates transport and Gateway passwords. It retains combined sources for older Pods and copies the password before switching templates. Concurrent creators accept only an identical password with matching ownership.
 [Namespace routing](../reference/drivers/kubernetes-compute/networking-and-isolation.md#namespaces-and-isolation) defines DNS and exact NetworkPolicy/Service selectors. Compute waits for the candidate Harness peer before namespace-routed Gateway cutover. Harness selectors include version and network profile. Gateway selectors omit version.
 `deploy/helm/openclaw-execution/templates/routing.yaml` validates DNS and Envoy peer maps before rendering NetworkPolicies. It names invalid settings and accepts strings or native null.
@@ -155,7 +156,7 @@ before asking Credential Proxy to configure delivery. See the
 `apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts:NATIVE_WORKER_ENTRYPOINT`
 writes capacity/isolation settings and Driver-provided `OPENCLAW_WORKSPACE_DIR`;
 Compute and Sandbox supply private temporary directories.
-`apps/controller/src/drivers/sandbox/openshell.ts:configureAgent` pins default/main workspace to its data mount; file transfer uses that root absent an endpoint override. Node-local snapshots provide models/credentials and authorized workspaces, without an inference file, grant catalog or retired `nativeInferenceConfig`.
+`apps/controller/src/drivers/sandbox/openshell/driver.ts:configureAgent` pins default/main workspace to its data mount; file transfer uses that root absent an endpoint override. Node-local snapshots provide models/credentials and authorized workspaces, without an inference file, grant catalog or retired `nativeInferenceConfig`.
 
 Embedded OpenClaw combines identity and model credentials. Scoped worker permissions deliver Secrets and enrollment; Gateways receive no controller or Harness Kubernetes credentials.
 
@@ -167,7 +168,7 @@ Compute templates, allow policies and peers require the
 Compute checks its Harness Deployment’s network profile, observed generation and ready replicas. For a Sandbox-provisioned Harness with Compute storage, Compute counts all nonterminating Service matches in the complete, valid Pod list. The sole match needs every required label and `Ready=True`. Invalid lists trigger preparation cleanup or block activation before routing. Provider storage requires `observeHarness` to report `running`. [Sandbox provisioning](../reference/drivers/kubernetes-compute.md#sandbox-provisioning).
 
 After authenticated HTTP 101 and accept-key validation,
-`apps/controller/src/drivers/sandbox/openshell-service-transport.ts:serviceWebSocketHandshake`
+`apps/controller/src/backends/openshell/service-transport.ts:serviceWebSocketHandshake`
 sends a masked normal-close frame without a Harness request. Cleanup is bounded.
 
 ### 3. Publish safely and complete activation once
@@ -287,16 +288,10 @@ removal.
 
 [Strands companion](strands-box-companion.md).
 
-- `apps/controller/src/drivers/egress-proxy/openshell-git-runtime.ts:observeHeldPreview`
-  reports `worker.openshell-git-continuity-refused` with the failed comparison.
-  Held-startup comparisons expose SHA-256 hashes through `keyHash`.
-  Sandbox comparisons report restart count, Never-policy result and ID-change result.
-- `apps/controller/src/drivers/compute/harness-egress-enrollment.ts:HARNESS_EGRESS_ENROLLMENT_HELPER`
-  logs `runtime.protected_startup` with the same startup hash.
-  `runtime.process_exit` and `runtime.process_error` report fixed component,
-  exit/signal or spawn-error metadata. Collect these while Pods exist; stop can
-  remove their logs. Reporting failures preserve the guard and restart decisions.
-  A changed startup still requires a new supported lifecycle; never replay its release.
+- `apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts:agentWithNodeEntrypoint`
+  reports `runtime.process_exit` and `runtime.process_error` with the component
+  and exit, signal, or spawn-error metadata. Collect these events while Pods
+  exist. Stop can remove their logs.
 - `codex-plugin-stdio.ts:CODEX_PLUGIN_STDIO_HELPER` reports catalog queue, pipe-write,
   pending and matched-reply flags, plus bounded message and unmatched-ID-type counts.
   Pipe-write completion does not establish native acceptance. Counts retain no ID
@@ -338,6 +333,7 @@ removal.
 
 ## Changelog
 
+- 2026-12-04 22:23: Include Embedded Gateway Source delivery for testing. (authoring-run/0c25eef1-da13-400e-81e4-a4a8b3454d9f - 9fb66bd7866502d31a6250e2d28866a681506839)
 - 2026-11-26 04:59: Explain how Strands selects the revision listener. (authoring-run/2442f94c-71c1-4b08-9bd6-3ca52f354ae2 - 28b1973112c415befd20b168336bbfaa6cbc09fb)
 
 - 2026-11-26 00:44: Trace Gateway Source admission, Worker resolution and Compute delivery in the accompanying implementation. (authoring-run/a081fbd2-5a18-464b-a8e2-3c90fbbda8ce - b120ae9c861223e56109dd28f477efa28866ad4d)

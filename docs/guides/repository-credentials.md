@@ -13,12 +13,81 @@ and do not require the legacy egress proxy.
 
 ## Set GitHub App access for an OpenShell Agent
 
-Select TokenService, the paired OpenShell Sandbox and Credential Proxy, and the
-GitHub Backend with its approved repository registry. Register an eligible GitHub
-App Client, select repositories and access levels on the Agent, then deploy. Follow
-the [native Git walkthrough](repository-credentials/openshell-git-push.md) for setup,
-verification, and renewal. The admitted Repository grant stays valid until withdrawal
-or its explicit deadline; the GitHub installation token has a separate expiry.
+The local OpenShell guide selects the Console-managed GitHub Backend when
+you apply its configuration script. Running `occ dev up` alone skips that step.
+The Kubernetes and EKS guides select the Backend in their shared template.
+For other setups, follow the
+[native Git walkthrough](repository-credentials/openshell-git-push.md).
+
+### Register the App
+
+Install the App on the GitHub account that owns the repositories. Select only
+the repositories you need. For Console-managed access with OCC TokenService,
+use these [repository permissions](../reference/repository-credentials/access-levels.md#console-managed-access).
+
+- To push, file issues and open pull requests, grant **Contents**, **Issues**
+  and **Pull requests** read and write access. Keep **Metadata** read-only.
+- For read-only access, grant **Contents** and **Metadata** read access. To
+  read private issues and pull requests, also grant read access to both
+  **Issues** and **Pull requests**.
+
+An Installation administrator opens **Credentials → Credential clients → Register client**.
+Select **GitHub App**. The available scopes depend on TokenService. OpenShell custody
+requires a ready Namespace.
+
+With OpenShell custody, [review operator access](../reference/credential-sources/openshell.md#github-app-custody)
+before using Console discovery. Helm gives the API and Worker the same operator
+certificate. Enabling Secret reveal lets operators read accessible secrets
+across the Gateway. OCC reads the key into memory. Registration leaves this
+setting unchanged. File-based Git works with reveal disabled.
+
+1. Enter the numeric **GitHub App ID** and choose the private key file. Select **Verify App**.
+   If the form shows a fixed App and token URL, this Installation uses configured
+   Git. Follow the configured registration instructions in the native Git walkthrough.
+2. Check the account names, permissions and exact token URLs. Select the installations
+   to approve. You can cancel here without storing the key. The file selection expires
+   after five minutes.
+3. Select **Register client**. If the reply is lost, check **Credential clients** before
+   retrying. A pending registration can still complete.
+
+### Assign repositories
+
+From the saved Client, select **Manage repositories**. Choose a GitHub account
+if more than one is approved. To change approvals, select **All installations**
+and then **Review installations**. For a new OpenShell token URL, register another
+Client with the key file. **Rotate** replaces the key and keeps the approved URLs.
+
+1. Open a repository, such as `acme/site`. A Namespace Client shows its own
+   Namespace. For a shared Client, add each Namespace that needs access.
+2. Choose **Read** or **Write** for each Namespace. The GitHub App permissions
+   and [optional Installation limits](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients)
+   can restrict the available choices. With **Write**,
+   select pull request creation if the Agent needs to open pull requests. Select
+   **Save repository access**. This changes grants through this Client and
+   GitHub account only.
+3. As an Installation administrator, open **Repositories** on a new or existing
+   Agent draft. Choose the account and Client. To let an editor pick repositories
+   later, check **Assign this account to the Agent** and save the draft. This
+   assignment alone gives the Agent no repository access.
+4. Select repositories by name or ask the authorized editor to select them.
+   Use one account and the same access for every selection. Choose **Read-only Git**
+   for read access. For **Read/write Git**, every repository must grant the
+   Namespace **Write** and have the same pull request creation setting. With
+   OCC TokenService and App **Issues** write access, **Read/write Git** also
+   lets the Agent file issues.
+5. Save the draft. If the Agent is running, select **Stop** and wait until it has
+   no active revision. Select **Deploy new version**. If access changed, review
+   the current choices. Remove obsolete selections and explicitly select any
+   replacements. Verify Git access from the deployed Agent.
+
+If saving repository access reports that the GitHub account assignment changed
+(`409 RESOURCE_CONFLICT`), select **Reload draft**. Review the current assignment
+and choose repositories again before saving. The refused save leaves the current
+assignment and selection intact.
+
+To remove a grant, choose **No access** for the Namespace and save. If GitHub
+is unavailable, open **Review saved access** first. Existing access can continue
+until the Worker completes withdrawal. Revoke access at GitHub for urgent containment.
 
 ## Use the prepared repository sender
 
@@ -61,8 +130,9 @@ docker build -f deploy/runtime/Dockerfile \
   -t openclaw-enterprise-runtime:repository-credentials .
 ```
 
-The image includes Git, the client helper and pinned `gh` 2.103.2. Publish or
-import it, select its digest and configure model authentication.
+Publish or import the image, select its digest and configure model authentication.
+Use Git for repository access and `oce-github pr-create --draft` for a permitted
+draft. The prepared broker does not authenticate stock `gh`.
 
 ### Keep Git access on the same running Agent
 
@@ -224,9 +294,9 @@ selects an admitted binding from the effective HTTPS host and repository path.
 `OCE_REPOSITORY_REF=application` selects among bindings for the same repository;
 it does not override the network destination. Concurrent commands can use
 different bindings without changing shared selection state. Local Git settings,
-identity, hooks and aliases keep their normal behavior. To prevent accidental
-branch pushes, configure the optional
-[push-ref guardrail](../reference/repository-credentials/push-ref-guardrail.md).
+identity, hooks and aliases keep their normal behavior. The broker enforces
+the [approved push ref](../reference/repository-credentials/push-ref-guardrail.md)
+even if the client hook never runs.
 See
 [native routing limits](../reference/repository-credentials.md#client-routing-and-limits)
 for configuration overrides and credential retention.
@@ -255,6 +325,7 @@ also requires a new authorized deployment.
 <a id="container-images"></a>
 <a id="inspect-and-close"></a>
 
-For independent clients outside the OCC Agent lifecycle, use the
-[standalone service guide](repository-credentials/standalone-service.md). It covers prepared sender setup, the explicit development-token option and
-draining an existing signing gateway.
+Use the [standalone service guide](repository-credentials/standalone-service.md)
+to validate the prepared sender configuration or drain an existing signing
+gateway. The sender needs the Worker to authorize requests with a GitHub App
+installation token.

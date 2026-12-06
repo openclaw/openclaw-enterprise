@@ -23,10 +23,11 @@ import {
 
 test("invalid prepared defaults keep bounded cleanup and its failure without starting a child", async (t) => {
   const root = await createRunnerFixture(t);
+  const names = ["clean", "failed-cleanup"];
   await writeRunnerLaneFiles(
     root,
     "invalid-defaults",
-    ["clean", "failed-cleanup"],
+    names,
     'throw new Error("child must not start");\n',
   );
   // Invalid defaults must still leave the runner responsible for both owned paths.
@@ -54,13 +55,24 @@ export async function prepareFile({ file }) {
     summary.files.map((file) => runnerRecord(file.cleanup, "file cleanup").status),
     ["passed", "failed"],
   );
-  assert.equal(summary.issues.filter(({ code }) => code === "prepare-failed").length, 2);
-  assert.equal(summary.issues.filter(({ code }) => code === "cleanup-failed").length, 1);
+  const prepareFailures = summary.issues.filter(({ code }) => code === "prepare-failed");
+  const cleanupFailures = summary.issues.filter(({ code }) => code === "cleanup-failed");
+  assert.equal(prepareFailures.length, names.length);
+  assert.equal(cleanupFailures.length, 1);
+  assert.ok(
+    cleanupFailures[0]?.file === "tests/integration/failed-cleanup.test.mjs",
+    "Expected the cleanup failure on failed-cleanup.test.mjs",
+  );
   for (const file of summary.files) {
     assert.equal(file.nodeExitCode, null);
     assert.equal(runnerArray(file.tests, "file tests").length, 0);
   }
-  for (const name of ["clean", "failed-cleanup"]) {
+  for (const name of names) {
+    const path = `tests/integration/${name}.test.mjs`;
+    assert.ok(
+      prepareFailures.some(({ file }) => file === path),
+      `Missing preparation failure for ${path}`,
+    );
     await assert.rejects(readFile(join(root, name)), { code: "ENOENT" });
   }
 });

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { openShellWorkspaceName } from "../../apps/controller/src/backends/openshell.ts";
+import { openShellWorkspaceName } from "../../apps/controller/src/backends/openshell/backend.ts";
 import {
   KubernetesComputeDriver,
   kubernetesNamespaceName,

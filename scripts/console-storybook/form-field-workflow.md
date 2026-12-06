@@ -10,7 +10,7 @@ each story at 1440 and at 390.
    Model Secret each show "… is required." in red under the control, above
    its help. Focus is on Name. Name, which names the Agent, is a single-line
    input; Model stays a textarea, as any other Preset string may hold several
-   lines. The Preset template select has the same edge and height as the
+   lines. The Preset select has the same edge and height as the
    inputs.
 2. Type a name. Its error clears; the others stay until Use Preset again,
    which moves focus to Model.
@@ -62,8 +62,8 @@ each story at 1440 and at 390.
     both lines are there.
 11. Open **Agent name the API would refuse**. Agent name shows the same Name
     rule and has focus. Open **Initial workspace file the API would refuse**:
-    Advanced settings is open and AGENTS.md shows its 16 KiB error, naming the
-    file, with focus.
+    the Workspace files tab is selected and AGENTS.md shows its 16 KiB error,
+    naming the file, with focus.
 12. With a screen reader, focus each field with an error: it reads the label,
     then the error and the help.
 13. Open **Pages / Create Agent / Edit existing plugin policies**. Choose
@@ -75,6 +75,13 @@ each story at 1440 and at 390.
     with the caret before the curly quote. The message gives its line and
     column and suggests a straight double quote. Press Shift+Right and type
     `"`. The error clears and the rest of the draft stays intact.
+14. Open **Pages / Create Agent / Member with Agent create**. Choose an
+    existing **API key Secret** and choose a model, or use
+    **Enter model ID manually**. In **Agent name**, use an input
+    method to compose part of the name. With **Create Agent** enabled, press
+    Enter to confirm the text. Check that the field keeps the text and focus
+    and that the request log shows no validation or save. Once composition
+    ends, press Enter again. The simulated draft opens with the finished name.
 
 ## Stored Preset refusal
 
