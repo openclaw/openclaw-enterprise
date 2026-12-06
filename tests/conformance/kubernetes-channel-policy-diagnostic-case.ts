@@ -57,23 +57,41 @@ export async function checkChannelPolicyDiagnostic() {
     },
   });
   const conflicting = policy("fixture-conflicting-egress", conflictUid, revision.agentId);
-  const openshellSupervisorEgress = {
+  const openshellSupervisorPolicy = (
+    name: string,
+    uid: string,
+    podSelector: Record<string, unknown>,
+  ) => ({
     kind: "NetworkPolicy",
     metadata: {
-      name: "openshell-sandbox-supervisors",
+      name,
       namespace,
-      uid: "6ac522df-508b-4a76-9b6d-7804f7531c96",
+      uid,
       labels: {
         "openshell.ai/managed-by": "openshell",
         "openshell.ai/component": "sandbox-supervisor-egress",
       },
     },
-    spec: {
-      podSelector: { matchLabels: { "openshell.ai/boundary-role": "supervisor" } },
-      policyTypes: ["Egress"],
-      egress: [{}],
-    },
-  };
+    spec: { podSelector, policyTypes: ["Egress"], egress: [{}] },
+  });
+  const openshellSupervisorPolicies = [
+    openshellSupervisorPolicy(
+      "openshell-sandbox-supervisors",
+      "6ac522df-508b-4a76-9b6d-7804f7531c96",
+      { matchLabels: { "openshell.ai/boundary-role": "supervisor" } },
+    ),
+    // Equivalent positive selectors must remain disjoint from Gateways as well.
+    openshellSupervisorPolicy("openshell-supervisors-in", "19b779be-a737-4c80-8ef6-e681fa6002f1", {
+      matchExpressions: [
+        { key: "openshell.ai/boundary-role", operator: "In", values: ["supervisor"] },
+      ],
+    }),
+    openshellSupervisorPolicy(
+      "openshell-supervisors-exists",
+      "e6c3eaeb-f2ec-459f-b5c5-c067e8f8231c",
+      { matchExpressions: [{ key: "openshell.ai/boundary-role", operator: "Exists" }] },
+    ),
+  ];
   const resources = [
     {
       kind: "Gateway",
@@ -110,7 +128,7 @@ export async function checkChannelPolicyDiagnostic() {
       status: { podIP: "10.0.0.21", conditions: [{ type: "Ready", status: "True" }] },
     },
     policy("fixture-unrelated-egress", ignoredUid, "another-agent"),
-    openshellSupervisorEgress,
+    ...openshellSupervisorPolicies,
     conflicting,
   ];
   for (const object of resources) {
