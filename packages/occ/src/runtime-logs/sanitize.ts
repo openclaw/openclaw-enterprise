@@ -81,6 +81,15 @@ const FAILURE_CLASS_EVENTS: ReadonlySet<string> = new Set([
   "codex.model_probe",
 ]);
 const FAILURE_CLASSES: ReadonlySet<string> = new Set(CODEX_FAILURE_OUTPUT_CLASSES);
+const PROBE_EVENTS = new Set([
+  "none",
+  "started",
+  "failed",
+  "answered",
+  "completed",
+  "other",
+  "invalid",
+]);
 
 // `runtime.gateway_settings_overridden` names (never values) the owner settings a
 // Gateway replaced. A name can carry an owner-typed key, so the list is kept only
@@ -293,6 +302,7 @@ type Classified =
       readonly message: string;
       readonly subsystem?: string;
       readonly fields?: Readonly<Record<string, string | number | boolean>>;
+      readonly probe?: { readonly probeAttempt: number; readonly probeEvents: string };
     }
   | { readonly type: "withheld"; readonly reason: RuntimeLogWithheldReason };
 
@@ -300,6 +310,18 @@ function classifyStructured(value: Readonly<Record<string, unknown>>): Classifie
   const event = value.event;
   if (typeof event === "string" && Object.hasOwn(WRAPPER_FIELDS, event)) {
     let fields = pickFields(value, WRAPPER_FIELDS[event]!);
+    // A classified line can be reused across streams. Check the actual stream
+    // when assembling the record, before exposing this observation.
+    const probe =
+      event === "runtime.startup_phase" &&
+      value.container === "agent" &&
+      value.phase === "model-probe" &&
+      (value.outcome === "failed" || value.outcome === "ok") &&
+      (value.probeAttempt === 1 || value.probeAttempt === 2) &&
+      typeof value.probeEvents === "string" &&
+      PROBE_EVENTS.has(value.probeEvents)
+        ? { probeAttempt: value.probeAttempt, probeEvents: value.probeEvents }
+        : undefined;
     const overridden = event === "runtime.gateway_settings_overridden";
     const settings = overridden ? overriddenSettings(value.settings) : undefined;
     if (settings !== undefined) {
@@ -337,6 +359,7 @@ function classifyStructured(value: Readonly<Record<string, unknown>>): Classifie
       level: failed ? "error" : overridden || retried ? "warn" : "info",
       message: event,
       ...(fields === undefined ? {} : { fields }),
+      ...(probe === undefined ? {} : { probe }),
     };
   }
   if (typeof value.level === "string" && typeof value.message === "string") {
@@ -794,6 +817,12 @@ export function sanitizeRuntimeLogChunk(
       classified.subsystem === undefined
         ? undefined
         : memoText(memo, 1, index, classified.subsystem, MAX_FIELD_CHARS).text;
+    const fields =
+      classified.probe !== undefined &&
+      stream.source === "agent" &&
+      (stream.container === undefined || stream.container === "agent")
+        ? Object.freeze({ ...classified.fields, ...classified.probe })
+        : classified.fields;
     const record: LineRecord = {
       type: "line",
       time,
@@ -804,7 +833,7 @@ export function sanitizeRuntimeLogChunk(
       level: classified.level,
       message: message.text,
       ...(subsystem === undefined ? {} : { subsystem }),
-      ...(classified.fields === undefined ? {} : { fields: classified.fields }),
+      ...(fields === undefined ? {} : { fields }),
       ...(message.truncated ? { truncated: true as const } : {}),
     };
     records.push(brand(record));

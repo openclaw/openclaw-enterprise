@@ -64,10 +64,13 @@ export function gatewayNodeOptionsEnvironment(): string {
 // and a fixed lower-case class of a native process's error output (finding 2017): callers
 // pass only codexFailureOutputClass's literals, and OCC keeps only the contract's list.
 // Date.now() keeps this usable in every wrapper, including stubbed test contexts.
-export function startupPhaseHelper(container: "gateway" | "agent"): string {
+export function startupPhaseHelper(
+  container: "gateway" | "agent",
+  includeProbeEvents = false,
+): string {
   return String.raw`
 const startupPhaseOrigin = Date.now();
-function logStartupPhase(phase, startedAt, outcome = "ok", code, failureClass) {
+function logStartupPhase(phase, startedAt, outcome = "ok", code, failureClass${includeProbeEvents ? ", probeAttempt, probeEvents" : ""}) {
   const now = Date.now();
   const failed = outcome !== "ok";
   console.error(JSON.stringify({
@@ -79,7 +82,7 @@ function logStartupPhase(phase, startedAt, outcome = "ok", code, failureClass) {
     sinceStartMs: now - startupPhaseOrigin,
     ...(failed && typeof code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? { code } : {}),
     ...(failed && typeof failureClass === "string" && /^[a-z][a-z0-9_]{0,31}$/.test(failureClass) ? { failureClass } : {}),
-  }));
+${includeProbeEvents ? "    ...(probeEvents === undefined ? {} : { probeAttempt, probeEvents }),\n" : ""}  }));
 }
 async function timeStartupPhase(phase, run) {
   const startedAt = Date.now();
