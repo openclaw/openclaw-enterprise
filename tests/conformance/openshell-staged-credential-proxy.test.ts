@@ -18,6 +18,7 @@ import {
 } from "../../apps/controller/src/composition/openshell-credential-admission.ts";
 import { restrictRepositoryPullRequestCreation } from "../../apps/controller/src/drivers/repo/access/delivery.ts";
 import {
+  githubCredentialRule,
   githubIssueCreationRequest,
   githubPullRequestCreationRequest,
   resolveGitHubRepositoryBinding,
@@ -6488,7 +6489,7 @@ test("OpenShell preserves Read-only issue and PR families beside a disjoint dire
 async function checkDirectCoexistence(t: TestContext, directExecutable: string, readOnly = false) {
   const f = await fixture(t);
   const grants = [{ repository: "fixture/write", access: readOnly ? "read" : "write" }] as const;
-  const publish: DeploymentRequestMatch = githubPullRequestCreationRequest("fixture/write");
+  const publish = githubPullRequestCreationRequest("fixture/write");
   const metadata: DeploymentRequestMatch = {
     binary: "/usr/local/bin/gh",
     host: "api.github.com",
@@ -6507,22 +6508,24 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http", method: "GET", path: `${base}/**` },
   }));
-  // A retained revision saved both bindings with exact executables: the direct route on
-  // curl and one request per Git executable for each Git path.
   const gitRequests = openShellRepositoryCredentialRequests(grants);
-  const repoRequests: DeploymentRequestMatch[] = [
-    ...(directExecutable === ANY_EXECUTABLE
-      ? gitRequests
-      : RETAINED_GIT_EXECUTABLES.flatMap((binary) =>
-          gitRequests.map(({ host, ports, requestPolicy }) => ({
-            binary,
-            host,
-            ports,
-            ...(requestPolicy && { requestPolicy }),
-          })),
-        )),
-    ...(readOnly ? reads : [publish]),
-  ];
+  const currentRequests = [...gitRequests, ...(readOnly ? reads : [publish])];
+  // Recheck the saved policy against today's admission. Older revisions used curl
+  // for the direct Source, individual Git executables, and gh for publication.
+  const repoRequests: DeploymentRequestMatch[] =
+    directExecutable === ANY_EXECUTABLE
+      ? currentRequests
+      : [
+          ...RETAINED_GIT_EXECUTABLES.flatMap((binary) =>
+            gitRequests.map(({ host, ports, requestPolicy }) => ({
+              binary,
+              host,
+              ports,
+              ...(requestPolicy && { requestPolicy }),
+            })),
+          ),
+          { ...publish, binary: RETAINED_PULL_REQUEST_EXECUTABLE },
+        ];
   const repository = {
     bindingRef: "repository",
     sourceRef: {
@@ -6554,7 +6557,6 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
     requestPolicy: { type: "http", method: "GET", path: "/user" },
   };
   const authorization = { header: "authorization" as const };
-  const gitRules = repoRequests.map((item) => ({ ...item, presentation: authorization }));
   const directRule = { ...directRequest, presentation: authorization };
   const baselineRule = {
     name: "baseline",
@@ -6603,7 +6605,7 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
           injection,
           {
             bindingRef: repository.bindingRef,
-            allowedRequests: gitRules,
+            allowedRequests: repoRequests.map(githubCredentialRule),
           },
           { bindingRef: directBinding.bindingRef, allowedRequests: [directRule] },
         ],
@@ -6614,7 +6616,8 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
   // A direct Source can also use github.com itself. Git revalidation must distinguish
   // its exact request from an extra network grant or a route into the repository.
   const policy = context.revision.credentialDeployment!;
-  const approved = (candidate: typeof policy, rules = gitRules) =>
+  const currentRules = currentRequests.map(githubCredentialRule);
+  const approved = (candidate: typeof policy, rules = currentRules) =>
     stagedRepositoryRequestsApproved(candidate, repository.bindingRef, rules);
   const withDirectPath = (path: string, host = "github.com") => {
     const route: DeploymentRequestMatch = {
@@ -6636,8 +6639,7 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
   assert.equal(approved(disjoint), true);
   if (!readOnly) {
     // The older publication-only revision stays valid when a new deployment would add reads.
-    const alsoReadable = reads.map((r) => ({ ...r, presentation: authorization }));
-    assert.equal(approved(disjoint, [...gitRules, ...alsoReadable]), true);
+    assert.equal(approved(disjoint, [...currentRules, ...reads.map(githubCredentialRule)]), true);
     const frozen = compileOpenShellCredentialPolicy(
       disjoint,
       context.revision.sandboxPolicy!.defaults,
@@ -6655,10 +6657,7 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
     "unbound route",
   );
   assert.equal(
-    approved(
-      disjoint,
-      gitRules.filter(({ host }) => host === "github.com"),
-    ),
+    approved(disjoint, gitRequests.map(githubCredentialRule)),
     false,
     "lost repository API access",
   );
@@ -6942,12 +6941,32 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
     [...(f.sandbox.spec.providers ?? [])].sort(),
     [modelProviderName, repoProviderName].sort(),
   );
+  const remaining = Object.values(
+    record(record(f.state.policyStatus.revision).policy).network_policies as Wire,
+  ).flatMap((rule) =>
+    ((record(rule).endpoints as Wire[] | undefined) ?? []).map((endpoint) => ({
+      endpoint,
+      binaries: record(rule).binaries,
+    })),
+  );
   assert.equal(
-    Object.values(record(record(f.state.policyStatus.revision).policy).network_policies as Wire)
-      .flatMap((rule) => (record(rule).endpoints as Wire[] | undefined) ?? [])
-      .some((endpoint) => endpoint.path === "/user"),
+    remaining.some(({ endpoint }) => endpoint.path === "/user"),
     false,
   );
+  if (!readOnly) {
+    // Removing the direct Source must preserve the revision's publication selector.
+    const publication = remaining.filter(
+      ({ endpoint }) => endpoint.path === publish.requestPolicy.path,
+    );
+    assert.equal(publication.length, 1);
+    assert.deepEqual(publication[0]!.binaries, [
+      {
+        path:
+          directExecutable === ANY_EXECUTABLE ? ANY_EXECUTABLE : RETAINED_PULL_REQUEST_EXECUTABLE,
+      },
+    ]);
+    assert.equal(record(publication[0]!.endpoint.credential_binding).provider, repoProviderName);
+  }
 
   // OpenShell keeps creation baseline in Sandbox.spec across policy updates; restore it before
   // withdrawing repository second, leaving model running live.
