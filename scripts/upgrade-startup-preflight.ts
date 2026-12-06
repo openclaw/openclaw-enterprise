@@ -39,13 +39,45 @@ const draftRefusal = "Agent draft refused:";
 // Kubernetes refuses a Secret whose values exceed 1 MiB in total.
 const secretLimitBytes = 1024 * 1024;
 
-const identityCheck = `
+// A failed first deployment can leave material before activation. Resume can
+// also encounter a restored selection while the API is down. Check all saved
+// managed admissions in the same snapshot as the Installation ID.
+const boxRetirementQuery = `
+SELECT id, EXISTS (
+  WITH managed AS (
+    SELECT a.namespace_id, a.id AS agent_id, a.status,
+           bool_or(r.id = a.active_revision_id) AS selected, max(r.admitted_at) AS admitted
+    FROM occ.agents a
+    JOIN occ.namespaces n ON n.id = a.namespace_id AND n.deleted_at IS NULL
+    JOIN occ.agent_revisions r ON r.namespace_id = a.namespace_id AND r.agent_id = a.id
+    WHERE r.admitted_spec->>'sandbox_driver_id' = 'strands-box-sandbox-stock-model-source-v1'
+    GROUP BY a.namespace_id, a.id, a.status
+  ), stops AS (
+    -- Any outstanding Stop blocks. Otherwise use the latest Stop for this Agent.
+    SELECT DISTINCT ON (w.namespace_id, w.agent_id)
+           w.namespace_id, w.agent_id, w.state, w.created_at
+    FROM occ.controller_work w
+    JOIN managed m USING (namespace_id, agent_id)
+    WHERE w.agent_target = 'stopped'
+    ORDER BY w.namespace_id, w.agent_id, (w.state IN ('queued', 'claimed')) DESC,
+             w.created_at DESC, w.idempotency_key DESC
+  )
+  SELECT 1 FROM managed m LEFT JOIN stops s USING (namespace_id, agent_id)
+  WHERE m.selected OR m.status = 'deleting' OR s.state IS DISTINCT FROM 'succeeded'
+     OR s.created_at <= m.admitted
+)::text AS pending_box FROM occ.installation LIMIT 2`.trim();
+
+function identityCheck(retirement: boolean): string {
+  const query = retirement ? boxRetirementQuery : "SELECT id FROM occ.installation LIMIT 2";
+  return `
 // Use the candidate's connection owner, including its TLS and credential handling.
 // This module predates the upgrade helper. Do not bootstrap or construct State:
 // this check must also work before the candidate's migrations have been applied.
 let identityPool;
 let identityClient;
 let identityMismatch = false;
+let retirementRead = false;
+let retirementPending = false;
 // True while the Pod opens its connection: a failure or the deadline then means the database
 // was not reached (or refused the session), not that its contents are wrong. A dropped
 // connection, such as egress that does not admit the database address, otherwise looks
@@ -54,6 +86,8 @@ let identityConnecting = false;
 const identityFailure = () => {
   process.stderr.write(identityMismatch
     ? "Candidate application database does not identify the incumbent Installation.\\n"
+    : retirementRead
+      ? "Cannot read managed Box retirement state. Check the application database, schema and read permissions.\\n"
     : identityConnecting
       ? "Candidate application database Installation identity could not be verified: this Pod could not open a connection to the database. Check that PostgreSQL is running and that the chart's database egress (database.cidrs) admits its current address; a refused sign-in or a failed TLS handshake also stops here.\\n"
       : "Candidate application database Installation identity could not be verified.\\n");
@@ -81,10 +115,16 @@ try {
   await identityClient.query("BEGIN READ ONLY");
   await identityClient.query("SET LOCAL statement_timeout = '5s'");
   await identityClient.query("SET LOCAL lock_timeout = '5s'");
-  const { rows } = await identityClient.query("SELECT id FROM occ.installation LIMIT 2");
+  retirementRead = ${retirement};
+  const { rows } = await identityClient.query(${JSON.stringify(query)});
   if (rows.length !== 1 || rows[0].id !== expectedId) {
     identityMismatch = true;
     throw new Error();
+  }
+  if (retirementRead) {
+    if (!["true", "false"].includes(rows[0].pending_box)) throw new Error();
+    retirementPending = rows[0].pending_box === "true";
+    retirementRead = false;
   }
   await identityClient.query("ROLLBACK");
   identityClient.release(true);
@@ -96,7 +136,9 @@ try {
   identityFailure();
 }
 clearTimeout(identityDeadline);
+process.stdout.write(retirementPending ? "installation-startup-box-retirement-required\\n" : "installation-startup-ready\\n");
 `;
+}
 
 // Runs inside the controller image. It reads OCC_CONFIG_PATH and the chart's
 // environment, loads Drivers and Preset files, and reads the database identity.
@@ -264,8 +306,6 @@ if (process.env.${draftsVariable} !== undefined) {
     process.stdout.write("agent-drafts-accepted\\n");
   }
 }
-${identityCheck}
-process.stdout.write("installation-startup-ready\\n");
 `;
 
 type JsonValue = string | number | boolean | null | JsonValue[] | JsonObject;
@@ -982,7 +1022,7 @@ function job(
     storedInstallationPath,
     withDrafts,
   ]: JobArguments,
-  check = startupCheck,
+  check: string,
 ): JobManifest {
   if (component === "migration") {
     return migrationJob(renderedPath, name, namespace, release, image, timeoutSeconds);
@@ -1358,7 +1398,7 @@ function podWarning([eventsPath, podUid]: [string, string]): string {
 type Command =
   | { action: "drafts"; input: Parameters<typeof drafts>[0] }
   | { action: "secret"; input: Parameters<typeof secret>[0] }
-  | { action: "job" | "identity-job"; input: JobArguments }
+  | { action: "job" | "identity-job"; input: JobArguments; retirement: boolean }
   | { action: "migration-mode"; input: Parameters<typeof migrationMode>[0] }
   | { action: "migration-database"; input: Parameters<typeof migrationDatabase>[0] }
   | { action: "migration-job"; input: Parameters<typeof migrationJob> }
@@ -1373,6 +1413,10 @@ function parseCommand([action, ...input]: string[]): Command {
   switch (action) {
     case "job":
     case "identity-job": {
+      const retirement = input.length === 12 && input.at(-1) === "--check-box-retirement";
+      if (retirement) {
+        input.pop();
+      }
       const [
         rendered,
         component,
@@ -1386,8 +1430,12 @@ function parseCommand([action, ...input]: string[]): Command {
         stored,
         draftSelection,
       ] = argumentsOf(input, 11);
+      if (retirement && component !== "worker") {
+        return failUsage();
+      }
       return {
         action,
+        retirement,
         input: [
           rendered,
           component,
@@ -1466,14 +1514,10 @@ function run(command: Command): string | number {
     case "secret":
       return JSON.stringify(secret(command.input));
     case "job":
-      return JSON.stringify(job(command.input));
-    case "identity-job":
-      return JSON.stringify(
-        job(
-          command.input,
-          identityCheck + 'process.stdout.write("installation-startup-ready\\n");',
-        ),
-      );
+    case "identity-job": {
+      const startup = command.action === "job" ? startupCheck : "";
+      return JSON.stringify(job(command.input, startup + identityCheck(command.retirement)));
+    }
     case "child":
       return child(command.input);
     case "migration-mode":

@@ -441,6 +441,7 @@ exec "$real_python" "$@"
 
   test("an aliased separate database deployment pauses before Helm and preserves the handoff on resume", async (t) => {
     let databaseId = "ins_test";
+    let pendingBox = false;
     const f = await fixture(t, {
       controllerOnly: true,
       candidates: true,
@@ -449,7 +450,7 @@ exec "$real_python" "$@"
         values: (values) => ({ migrationMode: "separate", ...values }),
         installation: (installation) => installation,
       },
-      databaseAnswer: () => ({ rows: [{ id: databaseId }] }),
+      databaseAnswer: () => ({ rows: [{ id: databaseId, pending_box: String(pendingBox) }] }),
       migrationSecrets: true,
     });
     // This handoff changes migration ownership, not the example's Plugin Drivers.
@@ -685,7 +686,14 @@ exec "$real_python" "$@"
     const refused = await f.state();
     assert.equal(refused.helmSubmissions ?? 0, 0);
     assert.deepEqual([refused.api, refused.worker], [0, 0]);
+    // A restored database can match the Installation but still need the old
+    // Worker. Neither writer is available to refresh the inventory here.
     databaseId = "ins_test";
+    pendingBox = true;
+    await assert.rejects(f.run(...resume), /Cannot confirm managed Box retirement/u);
+    const held = await f.state();
+    assert.deepEqual([held.api, held.worker, held.helmSubmissions ?? 0], [0, 0, 0]);
+    pendingBox = false;
     // A rejected submission leaves both writers fenced at the original Helm revision.
     await f.failNext("reject-helm-submission");
     const rejection = await expectUpgradeFailure(
@@ -1009,7 +1017,7 @@ exec "$real_python" "$@"
     let databaseId = "ins_test";
     const f = await fixture(t, {
       chart: { installation: (installation) => installation },
-      databaseAnswer: () => ({ rows: [{ id: databaseId }] }),
+      databaseAnswer: () => ({ rows: [{ id: databaseId, pending_box: "false" }] }),
     });
     await runWithInjectedFault(f, "fail-scale-worker");
     const path = join(f.evidence, "native-command-failures.tsv");
@@ -1900,6 +1908,55 @@ exec "$real_python" "$@"
       ...reads.map((free) => `gateway-memory ${free}`),
       doctorCommand(384),
     ]);
+  });
+
+  test("rehearsal records unfinished Box cleanup even without an active revision", async (t) => {
+    // The inventory can look stopped throughout cleanup. PostgreSQL coverage
+    // exercises the query. This protocol fixture supplies its unresolved result.
+    const f = await fixture(t, {
+      controllerOnly: true,
+      chart: { installation: (installation) => installation },
+      inventoryNamespaces: [
+        {
+          id: "ns_test",
+          status: "ready",
+          agents: [
+            {
+              id: "agt_test",
+              status: "active",
+              desiredRuntimeState: "stopped",
+              executionMode: "dedicated",
+              deploymentInProgress: false,
+            },
+          ],
+        },
+      ],
+      databaseAnswer: () => ({ rows: [{ id: "ins_test", pending_box: "true" }] }),
+    });
+    await assert.rejects(f.run("--preflight-only"), /Cannot confirm managed Box retirement/u);
+    await assertStoppedBeforeWriters(f);
+    assert.ok(existsSync(join(f.evidence, "startup-preflight-passed")));
+    assert.ok(existsSync(join(f.evidence, "preflight-blocked-original-worker")));
+    assert.equal(existsSync(join(f.evidence, "prepared")), false);
+  });
+
+  test("an unreadable retirement check directs operators to database access", async (t) => {
+    const f = await fixture(t, {
+      controllerOnly: true,
+      chart: { installation: (installation) => installation },
+      databaseAnswer: (sql) =>
+        sql.includes("pending_box")
+          ? { error: "private database diagnostic" }
+          : { rows: [{ id: "ins_test" }] },
+    });
+    await assert.rejects(f.run("--preflight-only"), (error: unknown) => {
+      const { stderr } = readUpgradeFailure(error);
+      assert.match(stderr, /Cannot read managed Box retirement state.*preflight-worker.log/u);
+      assert.doesNotMatch(stderr, /private database diagnostic|correct the Installation/u);
+      return true;
+    });
+    await assertStoppedBeforeWriters(f);
+    assert.equal(existsSync(join(f.evidence, "preflight-blocked-original-worker")), false);
   });
 
   test("candidate database identity refuses an upgrade before writer shutdown", async (t) => {

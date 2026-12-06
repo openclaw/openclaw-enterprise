@@ -366,7 +366,7 @@ def report_status(parser, directory, *, standalone=False):
             print("The upgrade was blocked because retained Agent revisions require their original worker.")
             print(
                 "No deployment was prepared in the recorded preflight. "
-                "Check repository assessments and managedBox revision summaries under inventory/. "
+                "Check inventory/. For controller digest changes, also check preflight-worker.log for a managed Box refusal. "
                 "Resolve the blocker with the original API and Worker, then recheck inventory with fresh upgrade evidence. "
                 "See docs/guides/deploy/production-upgrade.md#rehearse-before-the-maintenance-window."
             )

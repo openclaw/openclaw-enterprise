@@ -1554,6 +1554,9 @@ run_preflight_jobs() {
       builder=("${preflight_action:-job}" "$evidence_dir/preflight-rendered.jsonl"
         "$component" "$job" "$namespace" "$release" "$installation_secret" "$secret"
         "$selected_controller" "$timeout_seconds" "$evidence_dir/installation.json" "$preflight_input")
+      if [[ "$component" == worker && ${selected_controller##*@} != "${current_controller##*@}" ]]; then
+        builder+=(--check-box-retirement)
+      fi
     fi
     node scripts/upgrade-startup-preflight.ts "${builder[@]}" >"$evidence_dir/preflight-$component-job.json" ||
       die "cannot build the $component startup preflight Job from the rendered chart; no ${writer_qualifier}OCC writer was stopped."
@@ -1674,8 +1677,18 @@ run_preflight_jobs() {
               "$evidence_dir/preflight-migration.log" inline >/dev/null 2>&1 ||
               message="the migration preflight did not report a consistent migration.checked result; no additional OCC writer was stopped. Inspect preflight-migration.log in $evidence_dir."
           else
-            grep -qx installation-startup-ready "$evidence_dir/preflight-$component.log" ||
+            local result
+            result=$(grep -Ex 'installation-startup-(ready|box-retirement-required)' "$evidence_dir/preflight-$component.log") || result=
+            if [[ "$component" == worker && "$result" == installation-startup-box-retirement-required ]]; then
+              local blocker="Cannot confirm managed Box retirement. Preserve the evidence and any writer freeze. Check failed deployments, Stop and deletion with the original release. Verify removal of Pods and credential copies before switching controllers. See docs/guides/deploy/production-upgrade.md#prepare-the-release."
+              if ((preflight_only)); then
+                retained_revision_blockers+="${retained_revision_blockers:+$'\n'}$blocker"
+              else
+                message="$blocker No ${writer_qualifier}OCC writer was stopped."
+              fi
+            elif [[ "$result" != installation-startup-ready ]]; then
               message="the $component startup preflight succeeded without its result line; no ${writer_qualifier}OCC writer was stopped."
+            fi
           fi
           if [[ -z "$message" && "$component" == api && -n "$drafts" ]] &&
             grep -qx agent-draft-check-unavailable "$evidence_dir/preflight-api.log"; then
@@ -1779,6 +1792,9 @@ No ${writer_qualifier}OCC writer was stopped; the old release keeps serving. Cor
             [[ -n "${message// /}" ]] || message="no output (see preflight-$component-status.json). "
             if ((resume)); then
               message="the $component application identity preflight failed: ${message}No additional OCC writer was stopped. Preserve the original evidence and writer freeze; reconcile the application connection before --resume."
+            elif [[ "$component" == worker ]] &&
+              grep -q '^Cannot read managed Box retirement state[.]' "$evidence_dir/preflight-worker.log"; then
+              message="Cannot read managed Box retirement state. No OCC writer was stopped. Check the application database, schema and read permissions. See preflight-worker.log in $evidence_dir, then start again with a new evidence directory."
             elif grep -q '^Candidate application database Installation identity could not be verified: this Pod could not open a connection to the database\.' \
               "$evidence_dir/preflight-$component.log"; then
               # Not an Installation refusal: the database, its sign-in or the egress that reaches it.
@@ -3057,7 +3073,7 @@ if ((preflight_only)) && [[ -n "$retained_revision_blockers" ]]; then
     die "cannot record the original-worker blocker in the evidence directory."
   die "Candidate startup and migration checks passed and temporary resources are gone. The upgrade remains blocked because retained Agent revisions require their original worker:
 $retained_revision_blockers
-Resolve the reported blockers with the original API and Worker before retrying. Inspect $inventory for the complete inventory. No OCC writer was stopped. Same-revision continuity is unverified."
+Resolve the reported blockers with the original API and Worker before retrying. Inspect $inventory and preflight-worker.log in $evidence_dir. No OCC writer was stopped. Same-revision continuity is unverified."
 fi
 # Inspect the effective candidate after any staged Installation has been adopted.
 if [[ -n "$runtime_image" ]] && yaml_json "$candidate_installation" 2>/dev/null &&

@@ -34,11 +34,12 @@ For the experimental two-cluster profile, first
 ## Prepare the release
 
 For managed stock Box, [verify retirement](../integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair)
-with the original API and Worker before changing controllers. Check for surviving Pods and credential
-copies even for stopped or deleting Agents. Some releases need the matching companion first.
+with the original API and Worker before switching controllers. Even failed starts
+can leave Pods and credentials. Check removal through Stop and deletion.
+Some releases require the companion first.
 
-For retained conversations, send a unique nonsecret marker through the approved
-interface. Privately record its Agent and location.
+For retained conversations, send a unique nonsecret marker as authorized.
+Privately record its Agent and location.
 
 - [Published](../../release/containers.md#prepare-and-publish) or built images pinned by
   lowercase `@sha256:` digest from the reviewed commit with passing checks.
@@ -82,11 +83,9 @@ release namespace ReplicaSets and runs a read-only worker exec check. Local pref
 admission, image trust, database durability and session disposal separately.
 
 Check [operator access before the freeze](upgrade-checklist.md#check-operator-access).
-The service key needs Installation `read` and `administer`, plus
-`read` on all Namespaces and Agents. Active, desired-running Agents with a
-selected revision and no pending deployment require Agent `deploy` and selected
-AgentRevision `read`. Changing controller digests requires reading every
-selected revision, including during Stop and deletion.
+The service key needs Installation `read` and `administer` and all Namespace and Agent reads.
+For running Agents with a selected revision and no pending deployment, allow Agent `deploy` and revision `read`.
+Controller digest changes require reading every selection, including during Stop and deletion.
 
 Controller-only upgrades require retained running Agents’ saved Harness settings
 (`occ agent revision`) and accepted [repository restart assessments](../../reference/repository-credentials/worker-replacement.md)
@@ -104,8 +103,7 @@ redeployment from reviewed drafts, even with an unchanged runtime image.
 
 In controller-only releases, changed Pod specs restart affected Agent Pods once on the same image. Broker restarts recreate dedicated Codex Pods and can leave sessions the Worker cannot replace. Review the interruption, drafts, deploy grants and authorized replacements. Stop if recovery is unsafe and follow [broker recovery](../repository-credentials/installation.md#install-and-verify).
 
-In the reviewed checkout, use a dedicated Bash shell. Set `OCC_CA_BUNDLE` only
-for a private certificate authority.
+Use a dedicated Bash shell in the reviewed checkout. Set `OCC_CA_BUNDLE` only for a private CA.
 
 ```bash
 umask 077
@@ -211,19 +209,19 @@ Never overwrite a different ID; reconcile cluster and bootstrap records.
 Add `--preflight-only --evidence-dir "${UPGRADE_EVIDENCE}-preflight"` to either
 upgrade command. Preflight checks inputs, image pairs, Helm server dry run,
 Certificate admission, startup and migration compatibility while writers run.
-The migration Job uses the candidate image and the initializer's credential
-and CA. Hook mode uses `--check`. [Separate mode](separate-database-upgrade.md)
+The migration Job uses the candidate image, initializer credential and CA. Hook mode uses `--check`. [Separate mode](separate-database-upgrade.md)
 checks Installation identity with `--check-for-installation`. Both allow
-recognized pending history. The separate Helm hook requires completed history.
+recognized pending history. The separate hook requires completed history.
 Pods retain chart security and NetworkPolicy labels. Cleanup confirms Jobs and
 Pods disappear before Secrets and NetworkPolicies.
 
-Controller-only rehearsal lists up to ten repository blockers.
-Missing or unknown assessments in `inventory/deployment-inventory.json` prevent startup and migration checks.
+Controller-only rehearsal lists ten repository blockers at most. Missing or unknown
+assessments block startup and migration checks.
 For `original-worker-required`, schedule downtime for Stop and cleanup or plan [replacement](#upgrade-agent-runtimes).
 
-Before changing controller digests, retire revisions marked `managedBox` under `inventory/`.
-Either blocker makes rehearsal exit 1 after cleanup.
+Controller digest changes require retiring `managedBox` selections in `inventory/`.
+Either blocker yields exit 1 after cleanup. Worker preflight checks saved managed
+revisions even without a pointer. Inventory can show “stopped” throughout cleanup.
 
 Keep the live immutable Installation Secret or
 [stage a successor](immutable-installation-upgrade.md) before preflight.
