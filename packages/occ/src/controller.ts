@@ -155,7 +155,7 @@ import {
   type UpdateManagedCredentialSourceInput,
 } from "./managed-credential-sources.ts";
 
-import type { AgentAuditSelection } from "./ports/agent-audit.ts";
+import type { AgentAuditSelection, WithAuditSession } from "./ports/agent-audit.ts";
 import {
   type AuthorityFence,
   type AuthorizationSnapshot as DeployAgentAuthorization,
@@ -475,6 +475,7 @@ export class OpenClawController {
     agentId: string,
     selection: AgentAuditSelection,
     holdSession: AuthorityFence,
+    withSession: WithAuditSession,
     disclosure: (count: number, decision: DeployAgentAuthorization) => AuditEvent,
   ) {
     return this.composition.agentAuditReader.listAgentAuditEvents(
@@ -483,6 +484,7 @@ export class OpenClawController {
       agentId,
       selection,
       holdSession,
+      withSession,
       disclosure,
     );
   }
@@ -493,7 +495,7 @@ export class OpenClawController {
     agentId: string,
     auditEventId: string,
     holdSession: AuthorityFence,
-    disclosure?: (decision: DeployAgentAuthorization) => AuditEvent,
+    withSession: WithAuditSession,
   ) {
     return this.composition.agentAuditReader.selectAgentAuditMessage(
       principalId,
@@ -501,7 +503,7 @@ export class OpenClawController {
       agentId,
       auditEventId,
       holdSession,
-      disclosure,
+      withSession,
     );
   }
 

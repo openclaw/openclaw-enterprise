@@ -86,6 +86,7 @@ export interface PostgresDevelopmentConfig {
   /** Default: enabled. `false` makes both runtime routes answer 501. */
   readonly agentRuntimeLogsEnabled?: boolean;
   readonly controlPlaneAuditEnabled?: boolean;
+  readonly localRuntimeEvidenceDirectory?: string;
 }
 
 export type PostgresDevelopmentRuntimeOptions =
@@ -137,6 +138,7 @@ export async function composePostgresDevelopment(
       validateOpenShellAuditPool(pool);
     }
     const state = new PostgresPlatformState(pool, {
+      localRuntimeEvidenceDirectory: config.localRuntimeEvidenceDirectory,
       auditReceiptAuthorizations: auditEnabled,
       ...(auditEnabled ? { auditWriteTimeoutMs: CONTROL_PLANE_AUDIT_WRITE_TIMEOUT_MS } : {}),
     });

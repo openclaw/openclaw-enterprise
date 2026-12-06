@@ -267,6 +267,7 @@ function loadYaml(path: string) {
     ),
   );
   return {
+    on: document.on,
     jobs,
     runs: { steps: runs.steps === undefined ? [] : array(runs.steps).map(workflowStep) },
     inputs,
@@ -3961,6 +3962,38 @@ test("the checked-in suite index and manifests support test-only selection", asy
   const handoffShallow = await shallowBootstrap(handoff);
   const handoffLanes = ["checks-baseline-2", "k3d-fixture-configuration"];
   await settle([handoff.expectTests(handoffLanes), handoffShallow.expectTests(handoffLanes)]);
+});
+
+test("only an opted-in manual CI run exercises local Parquet in First Agent Smoke", () => {
+  const workflow = loadYaml(".github/workflows/ci.yml");
+  const dispatch = record(record(workflow.on).workflow_dispatch);
+  const input = record(record(dispatch.inputs).first_agent_smoke_local_parquet);
+  assert.equal(input.type, "boolean");
+  assert.equal(input.default, false);
+  const smoke = present(workflow.jobs["first-agent-smoke"]);
+  const step = present(
+    smoke.steps.find((step) => step.run === "node scripts/ci/first-agent-smoke.ts run"),
+  );
+  const expression = present(step.env.OCC_FIRST_AGENT_SMOKE_LOCAL_PARQUET).replace(
+    /^\$\{\{\s*|\s*\}\}$/g,
+    "",
+  );
+  for (const [event, enabled, expected] of [
+    ["workflow_dispatch", true, "1"],
+    ["workflow_dispatch", input.default, "0"],
+    ["pull_request", true, "0"],
+    ["push", true, "0"],
+    ["merge_group", true, "0"],
+  ] as const) {
+    assert.equal(
+      evaluateInContext(expression, {
+        github: { event_name: event },
+        inputs: { first_agent_smoke_local_parquet: enabled },
+      }),
+      expected,
+      event,
+    );
+  }
 });
 
 test("shared runtime DAG selects only image consumers while other checks stay independent", async (t) => {

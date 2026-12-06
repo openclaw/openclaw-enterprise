@@ -1,4 +1,5 @@
-import type { AuditEvent } from "@openclaw-enterprise/contracts";
+import { isDeepStrictEqual } from "node:util";
+import type { AgentRevision, AuditEvent } from "@openclaw-enterprise/contracts";
 
 import type {
   AuthorityFence,
@@ -8,10 +9,17 @@ import type {
 import {
   AgentAuditDisclosureUnavailableError,
   AgentAuditRevisionUnavailableError,
+  DependencyUnavailableError,
   NotImplementedError,
   ScopeViolationError,
 } from "./errors.ts";
-import type { AgentAuditSelection, AgentAuditState } from "./ports/agent-audit.ts";
+import type {
+  AgentAuditMaterialization,
+  AgentAuditRead,
+  AgentAuditSelection,
+  AgentAuditState,
+  WithAuditSession,
+} from "./ports/agent-audit.ts";
 import type { PlatformStateStore } from "./ports/platform-state-store.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 
@@ -35,60 +43,97 @@ export function createAgentAuditReader({
     namespaceId: string,
     agentId: string,
     holdSession: AuthorityFence,
+    withSession: WithAuditSession,
     access: "metadata" | "message",
     read: (
       state: AgentAuditState<PlatformUnitOfWork>,
       unit: PlatformUnitOfWork,
-      decision: AuthorizationSnapshot,
-    ) => Promise<{ result: T; disclosure?: AuditEvent }>,
+      materialized?: AgentAuditMaterialization,
+    ) => Promise<AgentAuditRead<T>>,
+    disclose?: (result: T, decision: AuthorizationSnapshot) => AuditEvent,
+    previous?: {
+      readonly identity: string;
+      readonly value: T;
+      readonly materialized: AgentAuditMaterialization | undefined;
+    },
   ) {
     const state = auditState;
-    const driver = authority.authorizationAuthority(principalId);
-    const authorize = driver.authorize;
-    if (
-      state === undefined ||
-      hasAuthorizationOverride ||
-      !state.supportsAuthorization(platformState, driver, authorize)
-    ) {
-      throw new NotImplementedError(
-        "The selected State and IAM Driver do not support Agent audit.",
-      );
-    }
     const target = { kind: "agent", id: agentId, namespaceId } as const;
-    const check = async () => {
-      const metadata = await authority.authorize(
-        principalId,
-        "read_audit",
-        target,
-        driver,
-        authorize,
-      );
-      if (access === "message") {
-        return authority.authorize(principalId, "read_audit_content", target, driver, authorize);
-      }
-      return metadata;
-    };
-    return state.transact(installationId, async (unit) => {
-      await holdSession(unit);
-      // An unauthorized caller cannot lock Agent or Namespace records. Recheck after
-      // taking the locks so no policy change can commit between approval and disclosure.
-      await check();
-      if (!(await state.holdResource(unit, installationId, namespaceId, agentId))) {
-        throw new ScopeViolationError(
-          "The active Agent does not belong to the exact ready Namespace.",
-        );
-      }
-      const { result, disclosure } = await read(state, unit, await check());
-      if (disclosure !== undefined) {
-        try {
-          await unit.audit.append(disclosure);
-        } catch {
-          throw new AgentAuditDisclosureUnavailableError();
+    const phase = (materialized?: AgentAuditMaterialization) =>
+      withSession(async () => {
+        const driver = authority.authorizationAuthority(principalId);
+        const authorize = driver.authorize;
+        if (
+          state === undefined ||
+          hasAuthorizationOverride ||
+          !state.supportsAuthorization(platformState, driver, authorize)
+        ) {
+          throw new NotImplementedError(
+            "The selected State and IAM Driver do not support Agent audit.",
+          );
         }
+        const check = async () => {
+          const metadata = await authority.authorize(
+            principalId,
+            "read_audit",
+            target,
+            driver,
+            authorize,
+          );
+          if (access === "message") {
+            return authority.authorize(
+              principalId,
+              "read_audit_content",
+              target,
+              driver,
+              authorize,
+            );
+          }
+          return metadata;
+        };
+        return state.transact(installationId, async (unit) => {
+          await holdSession(unit);
+          // Check before locking resources and again with the policy barrier held.
+          await check();
+          if (!(await state.holdResource(unit, installationId, namespaceId, agentId))) {
+            throw new ScopeViolationError(
+              "The active Agent does not belong to the exact ready Namespace.",
+            );
+          }
+          const decision = await check();
+          const selected = await read(state, unit, materialized);
+          if (
+            previous !== undefined &&
+            (selected.kind !== "ready" ||
+              selected.identity !== previous.identity ||
+              !isDeepStrictEqual(selected.value, previous.value))
+          ) {
+            throw new DependencyUnavailableError();
+          }
+          if (selected.kind === "ready" && disclose !== undefined) {
+            const disclosure = disclose(selected.value, decision);
+            try {
+              await unit.audit.append(disclosure);
+            } catch {
+              throw new AgentAuditDisclosureUnavailableError();
+            }
+          }
+          await holdSession(unit);
+          return selected;
+        });
+      });
+    let materialized = previous?.materialized;
+    let selected = await phase(materialized);
+    if (selected.kind === "load") {
+      // The transaction committed and the session queue is free. Re-enter both
+      // after I/O, reauthorize and repeat the complete selection before disclosure.
+      materialized = await selected.load();
+      selected = await phase(materialized);
+      if (selected.kind !== "ready") {
+        throw new DependencyUnavailableError();
       }
-      await holdSession(unit);
-      return result;
-    });
+    }
+    return { identity: selected.identity, value: selected.value, materialized };
   }
 
   async function listAgentAuditEvents(
@@ -97,23 +142,24 @@ export function createAgentAuditReader({
     agentId: string,
     selection: AgentAuditSelection,
     holdSession: AuthorityFence,
+    withSession: WithAuditSession,
     disclosure: (count: number, decision: AuthorizationSnapshot) => AuditEvent,
   ) {
-    return withAgentAuditAuthority(
+    const page = await withAgentAuditAuthority(
       principalId,
       namespaceId,
       agentId,
       holdSession,
+      withSession,
       "metadata",
-      async (state, unit, decision) => {
-        const entries = await state.list(unit, namespaceId, agentId, selection);
-        const events = entries.slice(0, selection.limit);
-        return {
-          result: { events, hasNextPage: entries.length > selection.limit },
-          disclosure: disclosure(events.length, decision),
-        };
-      },
+      (state, unit, materialized) =>
+        state.list(unit, namespaceId, agentId, selection, materialized),
+      (entries, decision) => disclosure(Math.min(entries.length, selection.limit), decision),
     );
+    return {
+      events: page.value.slice(0, selection.limit),
+      hasNextPage: page.value.length > selection.limit,
+    };
   }
 
   async function selectAgentAuditMessage(
@@ -122,40 +168,68 @@ export function createAgentAuditReader({
     agentId: string,
     auditEventId: string,
     holdSession: AuthorityFence,
-    disclosure?: (decision: AuthorizationSnapshot) => AuditEvent,
+    withSession: WithAuditSession,
   ) {
-    return withAgentAuditAuthority(
+    let selectedRevision: AgentRevision | undefined;
+    const select = async (
+      state: AgentAuditState<PlatformUnitOfWork>,
+      unit: PlatformUnitOfWork,
+      materialized?: AgentAuditMaterialization,
+    ) => {
+      const selected = await state.findMessageLink(
+        unit,
+        namespaceId,
+        agentId,
+        auditEventId,
+        materialized,
+      );
+      if (selected.kind === "ready" && selected.value === undefined) {
+        throw new ScopeViolationError("The Agent has no current message link for this event.");
+      }
+      const revisionId =
+        selected.kind === "load" ? selected.revisionId : selected.value!.details.agentRevisionId;
+      const agent = await unit.agents.findAgent(namespaceId, agentId);
+      if (agent?.desiredRuntimeState !== "running" || agent.activeRevisionId !== revisionId) {
+        throw new AgentAuditRevisionUnavailableError();
+      }
+      const revision = await unit.revisions.findRevision(namespaceId, agentId, revisionId);
+      if (
+        revision === undefined ||
+        (selectedRevision !== undefined && !isDeepStrictEqual(revision, selectedRevision))
+      ) {
+        throw new AgentAuditRevisionUnavailableError();
+      }
+      if (selected.kind === "load") {
+        selectedRevision = revision;
+        return selected;
+      }
+      return {
+        kind: "ready" as const,
+        identity: selected.identity,
+        value: { event: selected.value!, revision },
+      };
+    };
+    const args = [
       principalId,
       namespaceId,
       agentId,
       holdSession,
+      withSession,
       "message",
-      async (state, unit, decision) => {
-        const event = await state.findMessageLink(unit, namespaceId, agentId, auditEventId);
-        if (event === undefined) {
-          throw new ScopeViolationError("The Agent has no current message link for this event.");
-        }
-        const agent = await unit.agents.findAgent(namespaceId, agentId);
-        if (
-          agent?.desiredRuntimeState !== "running" ||
-          agent.activeRevisionId !== event.details.agentRevisionId
-        ) {
-          throw new AgentAuditRevisionUnavailableError();
-        }
-        const revision = await unit.revisions.findRevision(
-          namespaceId,
-          agentId,
-          event.details.agentRevisionId,
+      select,
+    ] as const;
+    const previous = await withAgentAuditAuthority(...args);
+    return {
+      ...previous.value,
+      release: async (disclose: (decision: AuthorizationSnapshot) => AuditEvent) => {
+        const current = await withAgentAuditAuthority(
+          ...args,
+          (_, decision) => disclose(decision),
+          previous,
         );
-        if (revision === undefined) {
-          throw new AgentAuditRevisionUnavailableError();
-        }
-        return {
-          result: { event, revision },
-          ...(disclosure === undefined ? {} : { disclosure: disclosure(decision) }),
-        };
+        return current.value.event;
       },
-    );
+    };
   }
 
   return { listAgentAuditEvents, selectAgentAuditMessage };

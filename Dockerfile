@@ -88,6 +88,7 @@ COPY --chown=node:node scripts/migration-history-preflight.ts scripts/migration-
 COPY --chown=node:node scripts/bootstrap-installation.mjs scripts/bootstrap-installation.mjs
 COPY --chown=node:node scripts/lib/bootstrap-configuration.ts scripts/lib/bootstrap-configuration.ts
 COPY --chown=node:node scripts/lib/bootstrap-credentials.ts scripts/lib/bootstrap-credentials.ts
+COPY --chown=node:node scripts/publish-runtime-evidence.ts scripts/publish-runtime-evidence.ts
 COPY --chown=node:node scripts/auth-maintain.ts scripts/auth-maintain.ts
 COPY --chown=node:node scripts/lib/auth-maintain-arguments.ts scripts/lib/auth-maintain-arguments.ts
 COPY --chown=node:node deploy/presets deploy/presets

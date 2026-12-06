@@ -26,7 +26,7 @@ type Api = (
   method: string,
   path: string,
   body?: unknown,
-  options?: { signal?: AbortSignal | undefined },
+  options?: { signal?: AbortSignal | undefined; response?: "envelope" },
 ) => Promise<unknown>;
 
 export class MalformedSuccessfulApiReplyError extends Error {}
@@ -247,10 +247,16 @@ export interface Pod {
     labels?: Record<string, string>;
   };
   spec?: {
-    volumes?: { name: string; configMap?: { name?: string }; secret?: { secretName?: string } }[];
+    volumes?: {
+      name: string;
+      configMap?: { name?: string };
+      secret?: { secretName?: string };
+      persistentVolumeClaim?: { claimName: string };
+    }[];
   };
   status?: {
     phase?: string;
+    podIP?: string;
     conditions?: { type: string; status: string; lastTransitionTime?: unknown }[];
     containerStatuses?: {
       name: string;
@@ -415,6 +421,15 @@ export async function signInConsole(
           response.once("error", reject);
           response.once("end", () => {
             const status = response.statusCode ?? 500;
+            if (options?.response === "envelope") {
+              try {
+                const envelope: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+                resolveResponse({ status, envelope });
+              } catch {
+                reject(new Error(`${method} ${url.pathname}: HTTP ${status} without JSON`));
+              }
+              return;
+            }
             if (status < 200 || status >= 300) {
               const error = new Error(`${method} ${url.pathname}: HTTP ${status}`);
               try {
@@ -491,11 +506,15 @@ export async function setLocalSetupAudit(
     { timeout: 6 * minute, ...options },
   );
 
+  await waitForLocalApi(stack, options);
+}
+
+export async function waitForLocalApi(stack: Pick<LocalSetup, "state">, options?: RunOptions) {
   // Helm checks the Pod directly. Wait for the local proxy to reach the
   // replacement API through its Service before sending the next request.
   const ready = new URL("/readyz", localApiOrigin(stack.state.apiPort));
   await waitFor(
-    "the local API after the audit setting changes",
+    "the local API after rollout",
     async () => {
       const timeout = AbortSignal.timeout(3000);
       const signal = options?.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
@@ -514,7 +533,7 @@ export async function setLocalSetupAudit(
 
 type InstalledAuditStack = Pick<LocalSetup, "kubeconfig" | "context" | "state">;
 
-async function queryAudit(
+export async function queryAudit(
   stack: InstalledAuditStack,
   parameters: Record<string, string>,
   query: string,

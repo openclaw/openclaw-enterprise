@@ -330,6 +330,10 @@
                         "label": "Overview"
                       },
                       {
+                        "page": "guides/topics/local-runtime-evidence",
+                        "label": "Local Runtime Evidence"
+                      },
+                      {
                         "page": "guides/topics/agent-runtime-audit",
                         "label": "Tool, Approval, and Send Audit"
                       },
