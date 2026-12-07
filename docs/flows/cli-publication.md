@@ -1,7 +1,7 @@
 ---
 created: 2026-09-28
-updated: "2026-12-04"
-last_updated_session: "authoring-run/4336d758-f7a7-4598-aab9-5f33888c1350"
+updated: "2026-12-06"
+last_updated_session: "authoring-run/ef631b9e-008d-4ae5-9232-db40e2620899"
 ---
 
 # OCC CLI publication flow
@@ -18,6 +18,7 @@ publish those bytes and a checksum file to GitHub Releases.
   with the exact workflow source SHA and successful main-push CI run ID.
 - `.github/workflows/cli-release-prepare.yml:jobs.prepare` builds the artifacts.
   `.github/workflows/cli-release-publish.yml:jobs.publish` publishes them.
+- `install.sh` installs a published binary on the operator’s machine.
 
 ## Flow
 
@@ -85,10 +86,23 @@ already published release.
 This assumes trusted release administrators do not change the tag or draft
 during publication. The workflow concurrency group serializes participating
 jobs but cannot exclude independent GitHub writers. A competing write between
-the asset checks and draft publication could invalidate their binding. Users download binaries from the published release.
+the asset checks and draft publication could invalidate their binding.
+
+### After publication, install the CLI locally
+
+`install.sh:main` checks the selected binary against `SHA256SUMS`. It stages
+that binary and any tools it needs to download in a private directory under
+the installation directory. `prepare_tool` verifies each download against its
+pinned checksum and checks the extracted Helm executable.
+
+`publish_binaries` checks all destinations before the first rename. It replaces
+one file at a time, with `occ` last. A failed rename can leave some tools
+updated. When requested, startup runs after installation succeeds.
 
 ## Debugging and Verification
 
+- `tests/integration/install-script.test.ts` serves local release files and
+  checks that a failed tool download leaves the previous installation intact.
 - Run `node --test tests/integration/cli-release.test.ts` with a writable Go
   cache to build all four binaries, run the native command, and reject a changed
   binary. The retry uses current-directory output in a disposable source fixture.
@@ -112,6 +126,8 @@ the asset checks and draft publication could invalidate their binding. Users dow
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-06 10:54: Trace local verification and replacement of downloaded binaries. (authoring-run/ef631b9e-008d-4ae5-9232-db40e2620899 - cd36f2facf1e8cd080eda6306fd98586de03085d)
 
 - 2026-12-04 23:27: Trace both image references from the prepared chart to the CLI. (authoring-run/4336d758-f7a7-4598-aab9-5f33888c1350 - 6f26b4aea5faaeec5e33c64f4c81f39cab5d9b5e)
 

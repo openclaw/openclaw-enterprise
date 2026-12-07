@@ -1067,7 +1067,9 @@ test("Agent repository recovery with empty current policy requires an explicit n
     ],
     { reloadablePolicy: true },
   );
-  const { page } = await newPage(t, fixture);
+  const { page } = await newPage(t, fixture, {
+    context: { viewport: { width: 1440, height: 900 } },
+  });
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await useDefaultPreset(page);
@@ -1107,7 +1109,9 @@ test("Agent repository recovery with empty current policy requires an explicit n
       namespaces: [{ namespaceId: `ns_${randomUUID()}`, profiles: ["git-read"] }],
     },
   ]);
-  await page.getByRole("button", { name: "Reload repository choices" }).click();
+  const reload = page.getByRole("button", { name: "Reload repository choices" });
+  const startDraft = page.getByRole("button", { name: "Start a new draft" });
+  await reload.click();
   await page.getByText(/Repository choices reloaded/).waitFor();
   assert.equal(await page.locator(".repository-options input").count(), 0);
   assert.equal(await page.getByRole("button", { name: "Create Agent" }).isDisabled(), true);
@@ -1117,8 +1121,29 @@ test("Agent repository recovery with empty current policy requires an explicit n
   await settlePageRequests(page);
   assert.equal(configurationPostRequests(requests, namespace.id).length, 1);
   assert.equal(agentPostRequests(requests, namespace.id).length, 1);
+
+  // Check both recovery actions together before a locator click can scroll either into view.
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  const bar = await page.locator("#create-agent-form ~ .form-actions").boundingBox();
+  assert.ok(bar);
+  for (const action of [reload, startDraft]) {
+    assert.ok(await action.isEnabled(), `${action} must be enabled`);
+    const box = await action.boundingBox();
+    assert.ok(box);
+    assert.ok(
+      box.x >= bar.x && box.x + box.width <= bar.x + bar.width,
+      `${action} must stay within the width of the sticky action bar`,
+    );
+    assert.ok(box.y >= 0 && box.y + box.height <= bar.y, `${action} must clear the bar`);
+    const hit = await action.evaluate(
+      (button, { x, y }) => button.contains(document.elementFromPoint(x, y)),
+      { x: box.x + box.width / 2, y: box.y + box.height / 2 },
+    );
+    assert.ok(hit, `${action} must be the pointer target at its center`);
+  }
+
   page.once("dialog", (dialog) => dialog.accept());
-  await page.getByRole("button", { name: "Start a new draft" }).click();
+  await startDraft.click();
   await useDefaultPreset(page);
   await openCreateTab(page, "repositories");
   await page.getByText(/No approved repositories are available/).waitFor();

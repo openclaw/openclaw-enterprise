@@ -38,6 +38,7 @@ import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.t
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { selection as boxSelection } from "../fixtures/strands-box.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
+import { grantAgentSecretOperate } from "../helpers/postgres-harness-auth.ts";
 import { databaseUrl } from "../helpers/postgres-database.mjs";
 import { waitFor, waitUntil } from "../helpers/wait-for.ts";
 import { digest } from "../helpers/kubernetes-routed-scenarios.mjs";
@@ -343,6 +344,211 @@ test(
       assert.deepEqual(await deploymentEffects(sourceId, targetAgent), before);
       return refused.json().error;
     };
+
+    // Start the dedicated-key Worker before the staged cases. Even a stopped staged
+    // revision requires its selected Credential Proxy to remain installed.
+    for (const change of ["none", "uid", "audit-version"] as const) {
+      await t.test(
+        `stock Box Worker checks the commissioned tenant at placement (drift: ${change})`,
+        async (subtest) => {
+          const uid = randomUUID();
+          const psa = "pod-security.kubernetes.io";
+          const tenant = {
+            ...namespaceObject,
+            metadata: {
+              ...namespaceObject.metadata,
+              uid,
+              labels: {
+                ...namespaceObject.metadata.labels,
+                "kubernetes.io/metadata.name": kubernetesNamespace,
+                "openclaw-enterprise.io/gateway": sha256Hex("occ-system/gateways", 12),
+                [`${psa}/enforce`]: "baseline",
+                [`${psa}/audit`]: "restricted",
+                [`${psa}/warn`]: "restricted",
+                [`${psa}/enforce-version`]: "v1.36",
+                [`${psa}/audit-version`]: "v1.36",
+                [`${psa}/warn-version`]: "v1.36",
+              },
+            },
+          };
+          const commissioned = structuredClone(tenant);
+          core.namespaces.set(kubernetesNamespace, tenant);
+          subtest.after(() => {
+            core.secretUid = undefined;
+            core.namespaces.set(kubernetesNamespace, namespaceObject);
+          });
+          const config = stockBoxInstallation({ providerHarness: "pod-spec" });
+          Object.assign(config.drivers.compute.configuration, {
+            stockTenantAdmission: {
+              namespaceId,
+              namespaceName: kubernetesNamespace,
+              namespaceUid: uid,
+              policyVersion: "v1.36",
+            },
+          });
+          const version = { getCode: async () => ({ gitVersion: "v1.36.0" }) };
+          const box = await mountStockBox(
+            subtest,
+            config,
+            admissionClients.then((clients) => ({ ...clients, version })),
+          );
+          box.controller.installPluginDrivers([new OCCPluginDriver()]);
+          const value = randomUUID();
+          material.push(value);
+          core.secretUid = randomUUID();
+          const secret = await request(
+            "POST",
+            `${base}/secrets`,
+            { name: `Box key ${change}`, value },
+            201,
+            box.app,
+          );
+          core.secretUid = undefined;
+          const agent = await request(
+            "POST",
+            `${base}/agents`,
+            {
+              name: `Box placement ${change}`,
+              configurationId: codexConfiguration.id,
+              executionMode: "dedicated",
+              harnessAuth: { method: "api_key", source: secret.ref },
+            },
+            201,
+            box.app,
+          );
+          await grantAgentSecretOperate(pool, agent, secret.ref.id);
+          const path = `${base}/agents/${agent.id}`;
+          const deployed = await request("POST", `${path}/deploy`, {}, 202, box.app);
+          const revision = await state.read((view) =>
+            view.revisions.findRevision(namespaceId, agent.id, deployed.id),
+          );
+          assert.ok(revision);
+          assert.equal(
+            revision.sandboxDriverId,
+            "strands-box-sandbox-stock-model-credential-preview-v1",
+          );
+          assert.equal(revision.executionAdmission.mode, "unprotected");
+
+          const observations: (typeof namespaceObject.metadata)[] = [];
+          const harness = await attachStagedBoxKubernetesHarness(subtest, {
+            box: box.drivers,
+            namespaceId,
+            kubernetesNamespace,
+            namespaceObject: tenant,
+            placedNamespace,
+            agentId: agent.id,
+            revision,
+            core,
+            placement: {
+              version,
+              async readNamespace(req) {
+                const observed = await core.readNamespace(req);
+                if (req.name === kubernetesNamespace) {
+                  observations.push(observed.metadata);
+                }
+                return observed;
+              },
+            },
+          });
+          const secretWrites = () =>
+            core.calls.createNamespacedSecret +
+            core.calls.replaceNamespacedSecret +
+            core.calls.deleteNamespacedSecret;
+          const before = secretWrites();
+          const queue = new PostgresWorkQueue(pool);
+          const workId = `agent_revision:${revision.id}:reconcile`;
+          const failures: Readonly<Record<string, unknown>>[] = [];
+          let preflight: (typeof observations)[number] | undefined;
+          await withWorker(
+            box.drivers,
+            async () => {
+              const work = await waitFor("the exact placement claim to settle", async () => {
+                const current = await queue.findWork(workId);
+                return current?.state === "succeeded" || current?.state === "failed_permanent"
+                  ? current
+                  : undefined;
+              });
+              assert.deepEqual(preflight, commissioned.metadata);
+              assert.deepEqual(observations[0], tenant.metadata);
+              const saved = await state.read((view) =>
+                view.agents.findAgent(namespaceId, agent.id),
+              );
+              assert.ok(saved);
+              if (change !== "none") {
+                assert.equal(work.state, "failed_permanent");
+                assert.equal(work.attemptCount, 1);
+                assert.equal(saved.activeRevisionId, undefined);
+                assert.equal(failures.length, 1);
+                assert.partialDeepStrictEqual(failures[0], {
+                  namespaceId,
+                  agentId: agent.id,
+                  revisionId: revision.id,
+                  attempt: 1,
+                  candidatePreparationReached: true,
+                  code: "KUBERNETES_OWNERSHIP_CONFLICT",
+                  message:
+                    "Stock tenant identity, lifecycle, Gateway membership or Pod Security does not match the Installation.",
+                });
+                return;
+              }
+              assert.equal(work.state, "succeeded", JSON.stringify(failures));
+              assert.equal(saved.activeRevisionId, revision.id);
+              assert.deepEqual(tenant, commissioned);
+              assert.equal(harness.deployments.length, 1);
+              const [deployment] = harness.deployments;
+              assert.ok(harness.writes.includes("create"));
+              assert.ok(harness.writes.some((name) => name.endsWith("NamespacedSecret")));
+              const labels = {
+                "openclaw.dev/namespace": namespaceId,
+                "openclaw.dev/agent": agent.id,
+                "openclaw.dev/revision": revision.id,
+              };
+              assert.partialDeepStrictEqual(deployment?.metadata, {
+                name: harness.harnessName,
+                namespace: kubernetesNamespace,
+                labels,
+              });
+              assert.partialDeepStrictEqual(deployment?.spec?.template.metadata?.labels, labels);
+              assert.equal(deployment?.spec?.template.spec?.runtimeClassName, "oce-strands-box");
+              const launcher = deployment?.spec?.template.spec?.containers.find(
+                ({ name }) => name === "box-workload",
+              );
+              assert.ok(launcher);
+              assert.ok(launcher.command?.includes("/opt/oce/strands-box/stock-launch.mjs"));
+              const ref = launcher.env?.find(({ name }) => name === "OCE_STRANDS_OPENAI_KEY")
+                ?.valueFrom?.secretKeyRef;
+              assert.ok(ref?.name);
+              const copy = harness.getObject<V1Secret>("Secret", ref.name);
+              assert.partialDeepStrictEqual(copy?.metadata?.labels, labels);
+              assert.equal(copy?.data?.[ref.key], Buffer.from(value).toString("base64"));
+              await request("POST", `${path}/stop`, undefined, 202, box.app);
+              assert.equal((await waitForStopWork(agent.id)).state, "succeeded");
+            },
+            1,
+            (event) => {
+              if (event.event === "worker.started") {
+                preflight = observations.at(-1);
+                observations.length = 0;
+                if (change === "uid") {
+                  tenant.metadata.uid = randomUUID();
+                } else if (change === "audit-version") {
+                  tenant.metadata.labels[`${psa}/audit-version`] = "v1.35";
+                }
+              }
+              if (event.event === "worker.compute-prepare-failed" && event.workId === workId) {
+                failures.push(event);
+              }
+            },
+          );
+          assert.deepEqual(harness.misplacedSecretWrites, []);
+          if (change !== "none") {
+            assert.deepEqual(harness.writes, []);
+            assert.equal(harness.deployments.length, 0);
+            assert.equal(secretWrites(), before);
+          }
+        },
+      );
+    }
 
     await t.test(
       "only the approved saved Agent can deploy a whole-Agent Responses Source",
