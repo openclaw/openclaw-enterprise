@@ -3,16 +3,23 @@ import { spawnSync } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { admitRepositoryNetworkPolicy } from "../../packages/contracts/src/index.ts";
 
-import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
-import type { OpenShellNetworkPolicyRule } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
-import { createOpenShellInstallationConfiguration } from "../helpers/openshell-kubernetes-real.mjs";
+import type {
+  OpenShellNetworkPolicyRule,
+  OpenShellSandboxDriverOptions,
+} from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
+import {
+  openShellWorkspaceChartSkip,
+  renderOpenShellQuickstartInstallation,
+} from "../fixtures/openshell-workspace-chart.ts";
+import { loadInstallationFile } from "../helpers/installation-file.ts";
+import { createOpenShellTokenServiceInstallationConfiguration } from "../helpers/openshell-kubernetes-real.mjs";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
+import { profileChartRouting } from "./profile-renderer-fixture.ts";
 
 const repository = fileURLToPath(new URL("../../", import.meta.url));
 const require = createRequire(join(repository, "apps/controller/package.json"));
@@ -25,19 +32,22 @@ const example = loadYaml(
   ),
 ) as { networkPolicies: OpenShellNetworkPolicyRule[] };
 
-type OpenShellInstallationFixture = ReturnType<typeof createOpenShellInstallationConfiguration> & {
-  backend: Parameters<typeof createOpenShellBackend>[0][];
+type OpenShellInstallationFixture = ReturnType<
+  typeof createOpenShellTokenServiceInstallationConfiguration
+> & {
+  backend: readonly unknown[];
   drivers: {
+    credential_proxy: { id: string; implementation: "openshell" };
     sandbox: {
       id: string;
-      configuration: ConstructorParameters<typeof OpenShellSandboxDriver>[0];
+      configuration: OpenShellSandboxDriverOptions;
     };
   };
 };
 
 function installation(artifactRules: readonly OpenShellNetworkPolicyRule[]) {
   const image = "registry.example/runtime@sha256:" + "a".repeat(64);
-  const base = createOpenShellInstallationConfiguration({
+  const base = createOpenShellTokenServiceInstallationConfiguration({
     authentication: { mode: "inCluster" },
     platformNamespace: "oce-system",
     gatewayImage: image,
@@ -79,6 +89,54 @@ function edit(directory: string) {
   });
 }
 
+async function quickstartSandbox(
+  t: TestContext,
+  configuration: unknown,
+  environment: Record<string, string> = {},
+) {
+  // Let startup select the repository policy and the Sandbox that will enforce it.
+  const runtime = await loadInstallationFile(t, configuration, { environment });
+  assert.ok(runtime?.repositoryAdmission?.live);
+  assert.ok(runtime.nativeCredentialDelivery?.kind === "openshell");
+  const driver = runtime.nativeCredentialDelivery.sandbox;
+  const scope = { pluginArtifactConsumer: null };
+  const modelOnly = driver.admitNetworkPolicy([], 1, undefined, scope);
+  const repositories = admitRepositoryNetworkPolicy([], [])!;
+  assert.deepEqual(
+    driver.admitRepositoryNetworkPolicy(repositories, modelOnly, scope),
+    modelOnly.defaults,
+  );
+  return { driver, modelOnly };
+}
+
+test(
+  "the Kubernetes quickstart loads Console repository policy without a default Git grant",
+  {
+    skip: openShellWorkspaceChartSkip,
+  },
+  async (t) => {
+    // Helm supplies the Gateway routing settings separately from installation.yaml.
+    const { modelOnly } = await quickstartSandbox(t, renderOpenShellQuickstartInstallation(), {
+      OCC_CHART_GATEWAY_ROUTING: profileChartRouting,
+    });
+    // The only permitted default is the package rule, in OpenShell's wire format.
+    const artifacts = example.networkPolicies[0]!;
+    for (const rule of Object.values(modelOnly.defaults)) {
+      assert.deepEqual(rule, {
+        ...artifacts,
+        endpoints: artifacts.endpoints.map(({ host }) => ({
+          host,
+          ports: [443],
+          protocol: "rest",
+          enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+          access: "NETWORK_ACCESS_PRESET_READ_ONLY",
+        })),
+      });
+    }
+    assert.deepEqual(modelOnly.additions, []);
+  },
+);
+
 test("quickstart retains the native Codex artifact network rule without permitting uninspected Git", async (t) => {
   const directory = await temporaryDirectory(t, "oce-quickstart-policy-");
   const file = join(directory, "installation.yaml");
@@ -87,20 +145,17 @@ test("quickstart retains the native Codex artifact network rule without permitti
   const result = edit(directory);
   assert.equal(result.status, 0, result.stderr);
   const output = loadYaml(await readFile(file, "utf8")) as ReturnType<typeof installation>;
+  assert.deepEqual(output.drivers.credential_proxy, {
+    id: input.drivers.sandbox.id,
+    implementation: "openshell",
+  });
   assert.equal(
     output.drivers.sandbox.configuration.policy.networkPolicies.some(
       (rule) => rule.name === "source-control",
     ),
     false,
   );
-  const definition = output.backend[0]!;
-  const backend = createOpenShellBackend(definition);
-  t.after(() => backend.client.close());
-  const driver = new OpenShellSandboxDriver(output.drivers.sandbox.configuration, {
-    id: output.drivers.sandbox.id,
-    backend,
-    stagedRepositoryPolicy: true,
-  });
+  const { driver, modelOnly } = await quickstartSandbox(t, output);
   const admitted = driver.admitNetworkPolicy([], 1);
   assert.ok(Object.hasOwn(admitted.defaults, "codex-plugin-artifacts"));
   assert.equal(Object.hasOwn(admitted.defaults, "source-control"), false);
@@ -108,23 +163,13 @@ test("quickstart retains the native Codex artifact network rule without permitti
 
   // Agents without plugin package access drop the Installation's package rules; the others
   // keep them for every declared Codex executable.
-  const allDefaults = driver.admitNetworkPolicy([], 1).defaults;
-  const modelOnly = driver.admitNetworkPolicy([], 1, undefined, { pluginArtifactConsumer: null });
   const artifactName = "codex-plugin-artifacts";
-  const { [artifactName]: artifactRule, ...otherDefaults } = allDefaults;
+  const { [artifactName]: artifactRule, ...otherDefaults } = admitted.defaults;
   assert.deepEqual(modelOnly.defaults, otherDefaults);
   assert.ok(artifactRule && typeof artifactRule === "object" && !Array.isArray(artifactRule));
   assert.deepEqual(
     (artifactRule as { binaries: unknown }).binaries,
     example.networkPolicies[0]!.binaries,
-  );
-  // Repository revalidation must compare against the same scoped package policy.
-  const repositories = admitRepositoryNetworkPolicy([], [])!;
-  assert.deepEqual(
-    driver.admitRepositoryNetworkPolicy(repositories, modelOnly, {
-      pluginArtifactConsumer: null,
-    }),
-    modelOnly.defaults,
   );
 
   // Applying a saved policy to the running model-only revision must keep its frozen defaults.
@@ -132,6 +177,25 @@ test("quickstart retains the native Codex artifact network rule without permitti
     driver.admitNetworkPolicy([], 2, modelOnly.defaults).defaults,
     modelOnly.defaults,
   );
+});
+
+test("quickstart refuses to replace existing repository settings", async (t) => {
+  const directory = await temporaryDirectory(t, "oce-quickstart-repository-");
+  const file = join(directory, "installation.yaml");
+  const input = installation(example.networkPolicies);
+  for (const settings of [
+    { repository: { id: "existing", configuration: { sessionDurationSeconds: 900 } } },
+    { repositoryNetworkPolicyCeiling: [] },
+    { backend: [...input.backend, { id: "existing", type: "github" }] },
+    { backend: [...input.backend, { id: "github-primary", type: "chatgpt" }] },
+  ]) {
+    const original = dumpYaml({ ...input, ...settings });
+    await writeFile(file, original, { mode: 0o600 });
+    const result = edit(directory);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /without existing GitHub or repository settings/);
+    assert.equal(await readFile(file, "utf8"), original);
+  }
 });
 
 test("quickstart configuration script refuses a missing or ambiguous supplied artifact rule without changing the Installation", async (t) => {

@@ -168,12 +168,16 @@ exact authorized Source.
 
 The default receiver and plain Kubernetes Codex are development exceptions
 to the [Dedicated proxy rule](20261126-credential-source-consolidation.md).
-Replace their old model inputs and the older stock launcher's static key
-with the existing Harness Source reference. Preserve the supported API key
-and imported Codex access token logins. Use the Source preset to distinguish
-them. The Installation selects the stock launcher. Only its trusted
-interceptor gets the key. Keep the child on a placeholder. A missing or
-withdrawn managed grant cannot select this launcher or bypass renewal.
+Use the Harness Source reference for their model inputs. Preserve the
+supported API key and imported Codex access token logins. The Source preset
+distinguishes them.
+
+The stock Strands launcher has two paths. Managed delivery uses the selected
+Credential Proxy. In dedicated-key mode the trusted launcher reads a static key
+and the child gets a placeholder. This protects the value from the child, but
+does not select a Credential Proxy or enforce a managed grant. This RFC leaves
+the future of dedicated-key mode open. A missing or withdrawn managed grant
+must never switch the Agent to that path.
 
 For direct startup delivery from a Source, require an explicit, ready
 **static** Source in the Agent's Namespace. Reject rotating OAuth and GitHub

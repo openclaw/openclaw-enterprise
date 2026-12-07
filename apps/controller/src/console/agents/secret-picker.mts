@@ -1,8 +1,4 @@
-import type {
-  SecretBinding,
-  SecretMetadata,
-  SecretReference,
-} from "@openclaw-enterprise/contracts";
+import type { SecretMetadata, SecretReference } from "@openclaw-enterprise/contracts";
 import {
   ADMINISTRATOR_PATH,
   refusedAsNonAdministrator,
@@ -91,26 +87,11 @@ export function suggestedSecretName(suggestion: string) {
   return `${start.join("").trimEnd()}…${ending.join("").trimStart()}`;
 }
 
-export function secretIdForBinding(binding: unknown) {
-  return secretSourceForBinding(binding)?.id ?? null;
-}
-
-export function secretSourceForBinding(binding: unknown) {
-  return secretSource(responseFields(binding).source);
-}
-
 function secretSource(value: unknown): SecretReference | null {
   const { kind, namespaceId, id } = responseFields(value);
   return kind === "secret" && typeof namespaceId === "string" && typeof id === "string" && id
     ? { kind, namespaceId, id }
     : null;
-}
-
-export function secretBinding(secret: SecretMetadata): SecretBinding {
-  return {
-    source: secret.ref,
-    delivery: { type: "env" },
-  };
 }
 
 export function sameNamespaceSecretHref(value: unknown, namespaceId?: string) {

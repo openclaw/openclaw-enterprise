@@ -40,6 +40,7 @@ import {
   createModelCredentialSecret,
   enterManualModel,
   submitCreateAgent,
+  useDefaultPreset,
 } from "./console-agents-ui-test-support.ts";
 
 const defaultCodexPreset: unknown = JSON.parse(
@@ -425,7 +426,7 @@ test("creating an Agent with a direct Template-associated credential source pers
   await login(page, fixture, createUrl(namespace));
   const requests = apiRequests(page, fixture.origin);
 
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
   await page.getByLabel("Agent name").fill("Reports Assistant");
   await enterManualModel(page, "sk-test-direct-create", "gpt-5.1");
 
@@ -523,7 +524,7 @@ test("the direct API credential picker omits a Source whose Template the server 
 
   const { page } = await newPage(t, fixture);
   await login(page, fixture, createUrl(namespace));
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
   await page.getByRole("button", { name: "Add API credential", exact: true }).click();
   const sourceSelect = page
     .locator("section.direct-credentials-section")
@@ -555,7 +556,7 @@ test("the direct API credential picker says when no readable Template Source can
 
   const { page } = await newPage(t, fixture);
   await login(page, fixture, createUrl(namespace));
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
   await page.getByRole("button", { name: "Add API credential", exact: true }).click();
   const directSection = page.locator("section.direct-credentials-section");
   await directSection

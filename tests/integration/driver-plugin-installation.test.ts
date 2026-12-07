@@ -12,6 +12,7 @@ import {
   loadInstallationConfiguration,
   type InstallationRuntimeDrivers,
 } from "../../apps/controller/src/composition/installation-config.ts";
+import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
 import { withComputeAbortSignal } from "../../apps/controller/src/drivers/compute/operation-context.ts";
 import { createFastifyApp } from "../../apps/controller/src/index.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
@@ -285,23 +286,13 @@ async function authenticatedApplication(t: TestContext, drivers: InstallationRun
         namespaceLifecycleBindings: drivers.namespaceLifecycleBindings,
         recordOperations: false,
       });
-      if (drivers.credentialDeliveryRegistration !== undefined) {
-        // Keep the shared registration owner, as production composition does. Registering
-        // its Sandbox view again would discard the owner of its Namespace binding.
-        controller.installDriver(drivers.credentialDeliveryRegistration, [
-          "sandbox",
-          "credential_proxy",
-        ]);
-      }
+      installSelectedSandboxDrivers(controller, drivers);
       return controller;
     },
     iamDriver,
     computeDriver: drivers.computeDriver,
     configurationDriver: drivers.configurationDriver,
     secretDriver: drivers.secretDriver,
-    ...(drivers.credentialDeliveryRegistration === undefined && drivers.sandboxDriver !== undefined
-      ? { sandboxDriver: drivers.sandboxDriver }
-      : {}),
     resolveHarness: resolveApprovedProductionHarness,
     auditSink,
     development: {
@@ -376,6 +367,7 @@ async function request(
 test("Installation inspection returns accepted Driver values, redacts opaque resources, and rechecks administration", async (t) => {
   const directory = await temporaryDirectory(t, "occ-driver-inspection-");
   const configuration = credentialProxyInstallation();
+  configuration.drivers.credential_proxy.id = "openshell-proxy";
   const privateAnnotation = `private-resource-metadata-${randomUUID()}`;
   configuration.drivers.compute.configuration.network.gatewayPort = 18080;
   configuration.drivers.compute.configuration.runtime.gatewayStorageClassName = "operator-storage";
@@ -425,6 +417,11 @@ test("Installation inspection returns accepted Driver values, redacts opaque res
     configurationDescriptors(inspected).map((descriptor) => [descriptor.capability, descriptor]),
   );
   assert.equal(descriptors.has("credential_gateway"), false);
+  const proxy = record(descriptors.get("credential_proxy"));
+  assert.equal(proxy.driverId, "openshell-proxy");
+  assert.equal(proxy.implementation, "openshell");
+  assert.deepEqual(proxy.startupConfiguration, {});
+  assert.equal(record(descriptors.get("sandbox")).driverId, "openshell-sandbox");
   assert.deepEqual(record(descriptors.get("configuration")).startupConfiguration, {
     authentication: { mode: "inCluster" },
   });

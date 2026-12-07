@@ -907,7 +907,6 @@ export const responseExamples = {
     ...secret,
     consumers: {
       agents: [agentId],
-      configurations: [],
       credentialSources: [],
       provisioningRequests: [],
       unreadable: 0,

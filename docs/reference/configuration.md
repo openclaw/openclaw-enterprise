@@ -213,7 +213,7 @@ permission for the exact Configuration. Unauthenticated requests return `401`.
 
 ## Credentials and channels
 
-Never put plaintext credentials in Configuration values. Use unresolved native SecretRefs and authorized same-Namespace Secret bindings for gateway credentials; select model credentials through Agent `harnessAuth`. See [Configuration secrets and channels](configuration/secrets.md) for binding permissions, complete examples, runtime delivery, and supported Slack/Teams settings.
+Never put plaintext credentials in Configuration values. Bind Gateway environment variables to ready static Credential Sources in the same Namespace. Reference those variables with native SecretRefs. Select model credentials through Agent `harnessAuth`. See [Configuration secrets and channels](configuration/secrets.md) for binding permissions, complete examples, runtime delivery, and supported Slack/Teams settings.
 
 <a id="agent-references-and-immutable-revisions" class="anchor-alias"></a>
 
@@ -300,13 +300,10 @@ The Kubernetes Configuration Driver stores live native documents in tenant Confi
 
 ## Gateway tool policy
 
-Dedicated OpenClaw on Kubernetes and Codex on Kubernetes or Docker apply the
-Gateway policy after plugin grants; embedded OpenClaw applies a policy only when the
-Configuration sets one. Model access requires concrete names in
-`tools.gatewayPolicy.allow`. Plugin approval and `tools.alsoAllow` alone grant
-no model tools.
-
-Select reviewed task tools:
+Dedicated OpenClaw (Kubernetes) and Codex (Kubernetes or Docker) apply your policy
+or the [baseline](../../apps/controller/src/drivers/compute/gateway-tool-policy.ts)
+after plugin grants. Embedded OpenClaw applies only explicit policies.
+Name tools in `tools.gatewayPolicy.allow`. Plugin grants and `tools.alsoAllow` cannot extend it.
 
 ```json
 {
@@ -319,22 +316,25 @@ Select reviewed task tools:
 }
 ```
 
-Enable Diffs as a plugin. Omitting the policy uses the
-[baseline](../../apps/controller/src/drivers/compute/gateway-tool-policy.ts);
-empty `allow` withholds Gateway tools. Action-bearing tools, such as `dashboard`,
-require explicit allowed actions. Save and deployment reject administrative tools and actions outside the baseline.
-Profiles, denies and Codex dynamic-tool exclusions still apply.
+Enable the Diffs plugin. List actions for tools like `dashboard`.
+Save and deployment reject administrative tools and enforce baseline action limits.
+Profiles, denies and Codex dynamic-tool exclusions apply.
 
-The baseline allows `automations.plan` to reserve job names before `automations.add` in the same turn. Planning creates no scheduled jobs.
+The baseline lets `automations.plan` reserve names before `automations.add` in one turn.
+Planning schedules nothing.
+Dedicated Gateways set `tools.gatewayPolicy.automations.scope: "caller"`,
+`tools.gatewayPolicy.automations.allowCommandJobs: false`, `agents.defaults.modelSelectionScope: "session"`
+and `cron.triggers.enabled: false`.
 
-Dedicated composition also sets `automations.scope: "caller"` and
-`allowCommandJobs: false` under `tools.gatewayPolicy`, plus `agents.defaults.modelSelectionScope: "session"` and
-`cron.triggers.enabled: false`.
+`allow: []` denies Gateway task tools. Native Codex subagents may run.
+On supported Harnesses, goals you start in the OpenClaw Control UI can trigger
+follow-up turns. Send `/goal pause` or `/goal complete` in that session.
 
-Deploy a revision to change the saved policy after old work ends.
-[Gateway managed mode](agents/gateway-managed-mode.md) governs local allowlist
-changes. The [deployment flow](../flows/agent-plugins.md#4-prepare-native-runtime-state-and-hand-off-readiness)
-details compatibility checks.
+The baseline permits `get_goal` (read) and `update_goal` (complete or block).
+For model access, append missing names to an explicit `allow` list.
+For `[]`, use `["get_goal", "update_goal"]`. Preserve other settings.
+[Deploy a new revision](../flows/agent-plugins.md#4-prepare-native-runtime-state-and-hand-off-readiness)
+after work ends. [Managed mode](agents/gateway-managed-mode.md) governs local edits.
 
 ## Related
 

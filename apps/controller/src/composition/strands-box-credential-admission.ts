@@ -200,20 +200,36 @@ export function strandsBoxAgentModelGrant({
   return STOCK_RESPONSES_MATCH;
 }
 
-export const supportsStrandsBoxCredentialDeployment: NonNullable<
-  ControllerOptions["supportsCredentialDeployment"]
-> = ({ sandbox, proxy, policy, explain }) => {
-  if (
-    !(sandbox instanceof StrandsBoxSandboxDriver) ||
-    !(proxy instanceof StrandsBoxCredentialProxyDriver)
-  ) {
-    return false;
-  }
-  const grant = sandbox.agentResponsesGrant;
+type DeploymentSupportInput = Parameters<
+  NonNullable<ControllerOptions["supportsCredentialDeployment"]>
+>[0];
+
+export function supportsStrandsBoxCredentialDeployment(input: DeploymentSupportInput): boolean {
+  const { sandbox, proxy } = input;
+  return (
+    sandbox instanceof StrandsBoxSandboxDriver &&
+    proxy instanceof StrandsBoxCredentialProxyDriver &&
+    sandbox.agentResponsesGrant !== undefined &&
+    supportsStrandsBoxPair({ ...input, sandbox, proxy, grant: sandbox.agentResponsesGrant })
+  );
+}
+
+export function supportsStrandsBoxPair({
+  sandbox,
+  proxy,
+  grant,
+  policy,
+  explain,
+}: {
+  sandbox: StrandsBoxSandboxDriver;
+  proxy: StrandsBoxCredentialProxyDriver;
+  grant: NonNullable<StrandsBoxSandboxDriver["agentResponsesGrant"]>;
+  policy: DeploymentSupportInput["policy"];
+  explain?: DeploymentSupportInput["explain"];
+}): boolean {
   const model = policy.bindings.find(({ consumer }) => consumer.kind === "model");
   return (
-    grant !== undefined &&
-    sandbox.id === proxy.id &&
+    proxy.isPairedWith(sandbox) &&
     model?.sourceRef.id === grant.sourceId &&
     policy.bindings.every(
       ({ sourceRef }) => kubernetesNamespaceName(sourceRef.namespaceId) === grant.namespace,
@@ -224,4 +240,4 @@ export const supportsStrandsBoxCredentialDeployment: NonNullable<
       ...(explain ? { explain } : {}),
     })
   );
-};
+}
