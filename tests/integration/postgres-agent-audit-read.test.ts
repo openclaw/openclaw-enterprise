@@ -1,60 +1,98 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import test from "node:test";
 import pg from "pg";
-import type { AgentAuditPage } from "@openclaw-enterprise/contracts";
+import { Check } from "typebox/value";
 
+import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
-import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.mjs";
+import { RequestId, RevisionId, type AgentAuditPage } from "../../packages/contracts/src/index.ts";
+import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
 import { cookieHeaderFromSetCookie } from "../helpers/auth-session.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
-import { databaseUrl, withPool } from "../helpers/postgres-database.mjs";
+import { databaseUrl, disposableMigrationUrl, withPool } from "../helpers/postgres-database.mjs";
+import { grantAgentSecretOperate } from "../helpers/postgres-harness-auth.ts";
+import { readAllAuditEvents } from "../helpers/runtime-audit-harness.ts";
 import { waitUntil } from "../helpers/wait-for.ts";
+import { checkClassifierReads } from "./postgres-agent-audit-content-case.ts";
+import { checkGatewayAudit } from "./postgres-agent-audit-gateway-case.ts";
+import { openShellAuditHeaders } from "./postgres-agent-audit-sandbox-case.ts";
 
 const authSecret = "agent-audit-reader-postgres-auth-secret";
 const migrationUrl = process.env.OCC_TEST_AGENT_AUDIT_READ_MIGRATION_DATABASE_URL;
 const disclosureAction = "openclaw.audit.agent.read";
 
+async function grantAuditRead(
+  { inject, principal }: Awaited<ReturnType<typeof createPostgresAgentApp>>,
+  iamPath: string,
+  agentId: string,
+) {
+  const role = await inject("POST", `${iamPath}/roles`, {
+    permissions: [{ action: "read_audit", resourceKind: "agent" }],
+  });
+  assert.equal(role.statusCode, 201, role.body);
+  const binding = {
+    subjectKind: "identity",
+    subjectId: principal.id,
+    roleId: role.json().data.id,
+    resourceKind: "agent",
+    resourceId: agentId,
+  };
+  const grant = await inject("POST", `${iamPath}/access-bindings`, binding);
+  assert.equal(grant.statusCode, 201, grant.body);
+  return { binding, grant };
+}
+
 test(
   "Agent audit pages require an exact current grant and a committed disclosure",
   {
     skip: migrationUrl ? false : "Prepare the dedicated postgres-platform file fixture.",
-    timeout: 30_000,
+    timeout: 90_000,
   },
   async (t) => {
     // This test rejects audit writes and interrupts COMMIT on its own disposable database.
-    assert.ok(databaseUrl && migrationUrl);
-    const appUrl = new URL(databaseUrl);
-    const migratorUrl = new URL(migrationUrl);
-    assert.ok(
-      [appUrl, migratorUrl].every(
-        (url) =>
-          url.protocol === "postgresql:" &&
-          url.hostname === "127.0.0.1" &&
-          url.port !== "" &&
-          /^\/openclaw_ci_postgres_agent_audit_read_[a-f0-9]{12}$/.test(url.pathname) &&
-          url.search === "" &&
-          url.hash === "",
-      ) &&
-        appUrl.port === migratorUrl.port &&
-        appUrl.pathname === migratorUrl.pathname &&
-        appUrl.username === "occ_app" &&
-        migratorUrl.username === "occ_migrator",
+    const verifiedMigrationUrl = disposableMigrationUrl(
+      migrationUrl,
+      /^\/openclaw_ci_postgres_agent_audit_read_[a-f0-9]{12}$/,
+      "Both roles must use the same disposable Agent audit read database.",
     );
+    assert.ok(databaseUrl);
     const proxy = await commitAckProxy(databaseUrl, {
       transactionStatement: "SELECT occ.hold_agent_audit_policy($1)",
     });
-    const { pool, principal, app, adminAccount, computeDriver, inject, deployAgent } =
-      await createPostgresAgentApp(t, {
-        label: "agent-audit",
-        authSecret,
-        requestAudit: true,
-        transportDatabaseUrl: proxy.url,
-        controllerOptions: { recordOperations: true },
-        stateOptions: { workQueue: { controlPlaneAuditEnabled: true } },
-        appOptions: { agentAuditCursorSecret: authSecret },
-      });
+    const auditGatewayKey = randomUUID();
+    // The API log is where OCC reports OpenShell decisions it could not record.
+    const logLines: string[] = [];
+    const logger = createOccLogger({
+      component: "occ-api",
+      destination: {
+        write(chunk: string) {
+          logLines.push(chunk);
+          return true;
+        },
+      },
+    });
+    const fixture = await createPostgresAgentApp(t, {
+      label: "agent-audit",
+      authSecret,
+      requestAudit: true,
+      openShellAuditHeaders,
+      transportDatabaseUrl: proxy.url,
+      controllerOptions: { recordOperations: true },
+      stateOptions: { workQueue: { controlPlaneAuditEnabled: true } },
+      appOptions: {
+        agentAuditCursorSecret: authSecret,
+        nativeAdmin: { enabled: false, domain: "agent.oce.localhost" },
+        nativeAdminGatewayApiKey: async () => auditGatewayKey,
+        logger,
+      },
+    });
+    const { pool, state, principal, app, adminAccount, computeDriver, inject, deployAgent } =
+      fixture;
     t.after(() => proxy.close());
-    const { agent, namespace, revision } = await deployAgent("Agent Audit Reader");
+    const { agent, namespace, revision, secretRef, createRequestId } =
+      await deployAgent("Agent Audit Reader");
     const other = await deployAgent("Other Agent");
     const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
     const otherPath = `/namespaces/${other.namespace.id}/agents/${other.agent.id}`;
@@ -73,19 +111,7 @@ test(
     const readTwo = await inject("GET", agentPath);
     assert.equal(readTwo.statusCode, 200, readTwo.body);
 
-    const role = await inject("POST", `${iamPath}/roles`, {
-      permissions: [{ action: "read_audit", resourceKind: "agent" }],
-    });
-    assert.equal(role.statusCode, 201, role.body);
-    const binding = {
-      subjectKind: "identity",
-      subjectId: principal.id,
-      roleId: role.json().data.id,
-      resourceKind: "agent",
-      resourceId: agent.id,
-    };
-    const grant = await inject("POST", `${iamPath}/access-bindings`, binding);
-    assert.equal(grant.statusCode, 201, grant.body);
+    const { binding, grant } = await grantAuditRead(fixture, iamPath, agent.id);
     assert.equal((await inject("GET", otherAuditPath)).statusCode, 403);
 
     const first = await inject("GET", `${auditPath}?limit=1`);
@@ -93,7 +119,9 @@ test(
     assert.equal(first.headers["cache-control"], "no-store");
     const firstPage: AgentAuditPage = first.json().data;
     assert.equal(firstPage.events.length, 1);
-    assert.equal(firstPage.events[0]?.operationId, "getAgent");
+    const firstEvent = firstPage.events[0];
+    assert.equal(firstEvent?.event, "api_request");
+    assert.equal(firstEvent.operationId, "getAgent");
     assert.equal(firstPage.events[0]?.requestId, readTwo.json().meta.requestId);
     assert.equal(firstPage.events[0]?.actorId, principal.id);
     assert.ok(firstPage.nextCursor);
@@ -158,7 +186,7 @@ test(
 
     const grantedAgain = await inject("POST", `${iamPath}/access-bindings`, binding);
     assert.equal(grantedAgain.statusCode, 201, grantedAgain.body);
-    await withPool(migrationUrl, async (migrator: pg.Pool) => {
+    await withPool(verifiedMigrationUrl, async (migrator: pg.Pool) => {
       await migrator.query(`ALTER TABLE occ.audit_events ADD CONSTRAINT reject_agent_disclosure
         CHECK (action <> 'openclaw.audit.agent.read') NOT VALID`);
       try {
@@ -198,7 +226,31 @@ test(
     const deploy = await inject("POST", `${agentPath}/deploy`);
     assert.equal(deploy.statusCode, 202, deploy.body);
     const deploymentId = deploy.json().data.id as string;
+    assert.notEqual(deploymentId, revision.id);
+
+    // A reader's exact Agent grant excludes a peer in the same Namespace,
+    // including the peer's revision records.
+    const configuration = await inject("POST", `/namespaces/${namespace.id}/configurations`, {
+      kind: "agent",
+      values: createHarnessConfiguration("codex", "gpt-4.1"),
+    });
+    assert.equal(configuration.statusCode, 201, configuration.body);
+    const peer = await inject("POST", `/namespaces/${namespace.id}/agents`, {
+      name: "Audit peer",
+      configurationId: configuration.json().data.id,
+      executionMode: "dedicated",
+      harnessAuth: { method: "api_key", source: secretRef },
+    });
+    assert.equal(peer.statusCode, 201, peer.body);
+    const peerAgent = peer.json().data;
+    const peerPath = `/namespaces/${namespace.id}/agents/${peerAgent.id}`;
+    await grantAgentSecretOperate(pool, peerAgent, secretRef.id);
+    const peerDeployment = await inject("POST", `${peerPath}/deploy`);
+    assert.equal(peerDeployment.statusCode, 202, peerDeployment.body);
+    assert.equal((await inject("GET", `${peerPath}/audit-events`)).statusCode, 403);
+
     const workKey = `agent_revision:${deploymentId}:reconcile`;
+    const peerWorkKey = `agent_revision:${peerDeployment.json().data.id}:reconcile`;
     const worker = createControllerWorker({
       pool: new pg.Pool({ connectionString: databaseUrl }),
       pollIntervalMs: 20,
@@ -209,38 +261,355 @@ test(
     });
     await worker.start();
     try {
-      await waitUntil("the deployed revision to finish", async () => {
+      // Both revisions share a Namespace. A worker can hold its row until commit,
+      // and an audit read must refuse to wait for a concurrent writer.
+      await waitUntil("both deployed revisions to finish", async () => {
         const result = await pool.query(
-          "SELECT state FROM occ.controller_work WHERE idempotency_key = $1",
-          [workKey],
+          "SELECT state FROM occ.controller_work WHERE idempotency_key = ANY($1::text[])",
+          [[workKey, peerWorkKey]],
         );
-        return result.rows[0]?.state === "failed_permanent";
+        return (
+          result.rowCount === 2 && result.rows.every((row) => row.state === "failed_permanent")
+        );
       });
-      const response = await inject("GET", auditPath);
-      assert.equal(response.statusCode, 200, response.body);
-      const page: AgentAuditPage = response.json().data;
-      const queued = page.events.find(
-        (entry) =>
-          entry.event === "work_queued" && entry.requestId === deploy.json().meta.requestId,
-      );
-      assert.ok(queued?.workId);
-      const claimed = page.events.find(
-        (entry) => entry.event === "work_claimed" && entry.workId === queued.workId,
-      );
-      const completed = page.events.find(
-        (entry) => entry.event === "work_result" && entry.workId === queued.workId,
-      );
-      assert.equal(claimed?.workState, "claimed");
-      assert.equal(claimed?.attemptId, claimed?.id);
-      assert.equal(completed?.workState, "failed_permanent");
-      assert.equal(completed?.outcome, "failure");
-      assert.equal(completed?.attemptId, claimed?.attemptId);
-      assert.ok(!response.body.includes(deploymentId));
-      assert.ok(!response.body.includes(workKey));
-      assert.ok(!response.body.includes("SECRET_DRIVER_MISMATCH"));
-      assert.ok(!response.body.includes(readOther.json().meta.requestId));
     } finally {
       await worker.stop();
     }
+
+    const response = await inject("GET", auditPath);
+    assert.equal(response.statusCode, 200, response.body);
+    const page: AgentAuditPage = response.json().data;
+    const lifecycle = page.events.filter((entry) => entry.event === "agent_lifecycle");
+    const created = lifecycle.find((entry) => entry.requestId === createRequestId);
+    assert.equal(created?.action, "openclaw.agents.create");
+    assert.equal(created.actorId, principal.id);
+    assert.equal(created.agentRevisionId, undefined);
+    const admitted = lifecycle.find(
+      (entry) =>
+        entry.action === "openclaw.agents.deploy" && entry.agentRevisionId === deploymentId,
+    );
+    assert.equal(admitted?.outcome, "success");
+    assert.equal(admitted.actorId, principal.id);
+    assert.equal(admitted.requestId, deploy.json().meta.requestId);
+    const peerRequestIds = [peer.json().meta.requestId, peerDeployment.json().meta.requestId];
+    assert.ok(page.events.every((entry) => !peerRequestIds.includes(entry.requestId)));
+    const queued = page.events.find(
+      (entry) => entry.event === "work_queued" && entry.requestId === deploy.json().meta.requestId,
+    );
+    assert.ok(queued?.event === "work_queued" && queued.workId);
+    const claimed = page.events.find(
+      (entry) => entry.event === "work_claimed" && entry.workId === queued.workId,
+    );
+    const completed = page.events.find(
+      (entry) => entry.event === "work_result" && entry.workId === queued.workId,
+    );
+    assert.ok(claimed?.event === "work_claimed");
+    assert.ok(completed?.event === "work_result");
+    assert.equal(claimed?.workState, "claimed");
+    assert.equal(claimed?.attemptId, claimed?.id);
+    assert.equal(completed?.workState, "failed_permanent");
+    assert.equal(completed?.outcome, "failure");
+    assert.equal(completed?.attemptId, claimed?.attemptId);
+    assert.ok(!JSON.stringify([queued, claimed, completed]).includes(deploymentId));
+    assert.ok(!response.body.includes(workKey));
+    assert.ok(!response.body.includes("SECRET_DRIVER_MISMATCH"));
+    assert.ok(!response.body.includes(readOther.json().meta.requestId));
+
+    let recovered: Awaited<ReturnType<typeof checkGatewayAudit>> | undefined;
+    await t.test("the Gateway can write only for its registered Agent revision", async (child) => {
+      const peerGrant = await inject("POST", `${iamPath}/access-bindings`, {
+        ...binding,
+        resourceId: peerAgent.id,
+      });
+      assert.equal(peerGrant.statusCode, 201, peerGrant.body);
+      recovered = await checkGatewayAudit(child, {
+        app,
+        pool,
+        state,
+        migrationUrl: verifiedMigrationUrl,
+        startCappedApp: async (maxBytes) => {
+          const capped = await createPostgresAgentApp(child, {
+            label: "agent-audit-headroom",
+            authSecret,
+            requestAudit: true,
+            openShellAuditHeaders,
+            appOptions: { logger },
+            poolOptions: { options: `-c occ.control_plane_audit_max_bytes=${maxBytes}` },
+          });
+          return { app: capped.app, state: capped.state, pool: capped.pool };
+        },
+        revision,
+        other: other.revision,
+        codex: peerDeployment.json().data,
+        replacementId: deploymentId,
+        actorId: principal.id,
+        readPage: async (agentId, cursor) => {
+          const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "?limit=100";
+          const response = await inject(
+            "GET",
+            `/namespaces/${namespace.id}/agents/${agentId}/audit-events${query}`,
+          );
+          assert.equal(response.statusCode, 200, response.body);
+          return response.json().data;
+        },
+        warnings: () =>
+          logLines
+            .map((line) => JSON.parse(line) as Record<string, unknown>)
+            .filter((entry) => entry.severity === "WARN"),
+      });
+    });
+
+    await t.test("an analyst can page through a recovered past period", async (child) => {
+      assert.ok(recovered);
+      const evidence = recovered;
+      const end = encodeURIComponent(evidence.end);
+      const current = await inject("GET", auditPath);
+      assert.equal(current.statusCode, 200, current.body);
+      assert.ok(
+        current
+          .json()
+          .data.events.every(
+            (event: { id: string }) =>
+              event.id !== evidence.sessionEventId && event.id !== evidence.turnEventId,
+          ),
+      );
+
+      // These records arrived through signed replay after their producer was revoked.
+      // The first-page end selects the original event time, not the delivery time.
+      const first = await inject("GET", `${auditPath}?end=${end}&limit=1`);
+      assert.equal(first.statusCode, 200, first.body);
+      const page: AgentAuditPage = first.json().data;
+      assert.deepEqual(page.window, {
+        start: new Date(Date.parse(evidence.end) - 24 * 60 * 60 * 1000).toISOString(),
+        end: evidence.end,
+      });
+      assert.deepEqual(
+        page.events.map((event) => event.id),
+        [evidence.sessionEventId],
+      );
+      assert.equal(Date.parse(page.events[0]!.occurredAt), Date.parse(page.window.end));
+      assert.ok(page.nextCursor);
+      const recorded = await disclosure(first.json().meta.requestId);
+      assert.equal(recorded.length, 1);
+      assert.equal(recorded[0].details.windowStart, page.window.start);
+      assert.equal(recorded[0].details.windowEnd, page.window.end);
+      assert.equal(recorded[0].details.returnedCount, 1);
+
+      // A cursor for a past period is valid for 15 minutes after the server issues it.
+      const second = await inject("GET", `${auditPath}?cursor=${page.nextCursor}`);
+      assert.equal(second.statusCode, 200, second.body);
+      const next: AgentAuditPage = second.json().data;
+      assert.deepEqual(next.window, page.window);
+      assert.deepEqual(
+        next.events.map((event) => event.id),
+        [evidence.turnEventId],
+      );
+      assert.equal(Date.parse(next.events[0]!.occurredAt), Date.parse(page.window.start));
+      assert.equal(next.nextCursor, null);
+      assert.equal(
+        (await inject("GET", `${auditPath}?cursor=${page.nextCursor}&end=${end}`)).statusCode,
+        400,
+      );
+      assert.equal(
+        (await inject("GET", `${auditPath}?cursor=${page.nextCursor}&limit=2`)).statusCode,
+        400,
+      );
+      assert.equal((await inject("GET", `${otherAuditPath}?end=${end}`)).statusCode, 403);
+      const future = encodeURIComponent(new Date(Date.now() + 60_000).toISOString());
+      assert.equal((await inject("GET", `${auditPath}?end=${future}`)).statusCode, 400);
+      assert.equal(
+        (await inject("GET", `${auditPath}?end=2026-01-01T00:00:00%2B00:00`)).statusCode,
+        400,
+      );
+      assert.equal(
+        (await inject("GET", `${auditPath}?end=0000-01-01T00:00:00.000Z`)).statusCode,
+        400,
+      );
+      // Pre-epoch window ends cannot form a valid 24-hour range in PostgreSQL; the API must
+      // reject them as 400 INVALID_REQUEST rather than surfacing a 503 storage error.
+      const preEpochEnd = await inject("GET", `${auditPath}?end=0001-01-01T00:00:00.000Z`);
+      assert.equal(preEpochEnd.statusCode, 400, preEpochEnd.body);
+      assert.equal(preEpochEnd.json().error.code, "INVALID_REQUEST");
+      // Advance only the application clock. A valid old-period cursor expires
+      // 15 minutes after issue, even though its selected period ended yesterday.
+      const now = Date.now();
+      child.mock.timers.enable({ apis: ["Date"], now });
+      try {
+        child.mock.timers.setTime(now + 15 * 60 * 1000 + 1);
+        assert.equal(
+          (await inject("GET", `${auditPath}?cursor=${page.nextCursor}`)).statusCode,
+          400,
+        );
+      } finally {
+        child.mock.timers.reset();
+      }
+    });
+
+    await t.test(
+      "an analyst needs both direct grants for turn messages and tool details",
+      async (child) => {
+        assert.ok(recovered);
+        const evidence = recovered;
+        // The tool and turn can fall on different pages as producers report more events.
+        const events = await readAllAuditEvents(async (cursor) => {
+          const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "?limit=100";
+          const page = await inject("GET", auditPath + query);
+          assert.equal(page.statusCode, 200, page.body);
+          return page.json().data as AgentAuditPage;
+        });
+        const turn = events.find((event) => event.id === evidence.linkedTurnEventId);
+        assert.ok(
+          turn?.event === "runtime_activity" && turn.action === "openclaw.runtime.turn.started",
+        );
+        assert.equal(turn.details.messageLink, "linked");
+        const tool = events.find((event) => event.id === evidence.toolLinkEventId);
+        assert.ok(
+          tool?.event === "runtime_activity" &&
+            tool.action === "openclaw.runtime.tool_content.linked",
+        );
+        const toolPath = `${auditPath}/${tool.id}/message`;
+        const readTool = () => inject("GET", toolPath);
+        const path = `${auditPath}/${turn.id}/message`;
+        const read = () => inject("GET", path);
+        assert.equal((await app.inject({ method: "GET", url: path })).statusCode, 401);
+        assert.equal((await read()).statusCode, 403);
+        assert.equal((await app.inject({ method: "GET", url: toolPath })).statusCode, 401);
+        assert.equal((await readTool()).statusCode, 403);
+        const permission = { action: "read_audit_content", resourceKind: "agent" };
+        const contentRole = await inject("POST", `${iamPath}/roles`, { permissions: [permission] });
+        assert.equal(contentRole.statusCode, 201, contentRole.body);
+        const subject = {
+          subjectKind: "identity",
+          subjectId: principal.id,
+          roleId: contentRole.json().data.id,
+        };
+        const bind = async (resourceId: string) => {
+          const response = await inject("POST", `${iamPath}/access-bindings`, {
+            ...subject,
+            resourceKind: "agent",
+            resourceId,
+          });
+          assert.equal(response.statusCode, 201, response.body);
+        };
+        // A peer grant gives no access to this chat, even when the caller knows the event ID.
+        await bind(peerAgent.id);
+        assert.equal((await read()).statusCode, 403);
+        assert.equal((await readTool()).statusCode, 403);
+        const peerToolRead = await inject("GET", `${peerPath}/audit-events/${tool.id}/message`);
+        assert.equal(peerToolRead.statusCode, 404, peerToolRead.body);
+        const peerRead = await inject("GET", `${peerPath}/audit-events/${turn.id}/message`);
+        assert.equal(peerRead.statusCode, 404, peerRead.body);
+
+        // Both exact grants allow the lookup. The old revision is not serving this Agent.
+        await bind(agent.id);
+        const missing = await read();
+        assert.equal(missing.statusCode, 404, missing.body);
+        assert.equal(missing.json().data, undefined);
+        assert.equal(missing.json().error.reason, "revision_unavailable");
+        const oldTool = await readTool();
+        assert.equal(oldTool.statusCode, 404, oldTool.body);
+        assert.equal(oldTool.json().error.reason, "revision_unavailable");
+        assert.equal(oldTool.json().data, undefined);
+        assert.equal((await inject("GET", `${toolPath}?toolCallId=other`)).statusCode, 400);
+        const unknown = await inject("GET", `${auditPath}/${evidence.unlinkedTurnEventId}/message`);
+        assert.equal(unknown.statusCode, 404, unknown.body);
+        assert.equal(unknown.json().error.reason, undefined);
+        assert.equal((await inject("GET", `${path}?messageId=other`)).statusCode, 400);
+        // The peer has both grants. A current revision can open only an approved
+        // reason for an independently recorded automatic decision.
+        await checkClassifierReads(child, fixture, peerPath, auditGatewayKey);
+        const removed = await inject(
+          "DELETE",
+          `${iamPath}/access-bindings/${grantedAgain.json().data.id}`,
+        );
+        assert.equal(removed.statusCode, 204, removed.body);
+        assert.equal((await read()).statusCode, 403);
+        assert.equal((await readTool()).statusCode, 403);
+      },
+    );
+  },
+);
+
+test(
+  "A deploy request identifies its admitted revision after a lost COMMIT reply",
+  {
+    skip: migrationUrl ? false : "Prepare the dedicated postgres-platform file fixture.",
+    timeout: 45_000,
+  },
+  async (t) => {
+    disposableMigrationUrl(migrationUrl, /^\/openclaw_ci_postgres_agent_audit_read_[a-f0-9]{12}$/);
+    assert.ok(databaseUrl);
+    // The POST also commits request audit records. Drop only the reply
+    // to the transaction that inserts the admitted revision.
+    const proxy = await commitAckProxy(databaseUrl, {
+      transactionStatement: `INSERT INTO occ.agent_revisions
+           (id, namespace_id, agent_id, revision_number, backend_id, admitted_spec, gateway_managed_mode, admitted_at, first_deployment_digest,
+            network_proxy_url, network_proxy_credential_source_id, network_proxy_admission, network_proxy_token_service_instance_id)
+           VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, clock_timestamp(), $8, $9, $10, $11, $12)
+           RETURNING admitted_at`,
+    });
+    const fixture = await createPostgresAgentApp(t, {
+      label: "agent-audit",
+      authSecret,
+      requestAudit: true,
+      transportDatabaseUrl: proxy.url,
+      controllerOptions: { recordOperations: true },
+      stateOptions: { workQueue: { controlPlaneAuditEnabled: true } },
+      appOptions: { agentAuditCursorSecret: authSecret },
+    }).finally(() => t.after(() => proxy.close()));
+    const { inject, principal } = fixture;
+    const { namespace, agent, revision } = await fixture.deployAgent("Unconfirmed deployment");
+    const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+    await grantAuditRead(fixture, `/namespaces/${namespace.id}/iam`, agent.id);
+
+    proxy.arm();
+    const uncertain = await inject("POST", `${path}/deploy`);
+    assert.ok(
+      proxy.observedCommit,
+      `No revision COMMIT observed (deploy returned HTTP ${uncertain.statusCode})`,
+    );
+    assert.equal(uncertain.statusCode, 503);
+    const failure = uncertain.json();
+    assert.equal(failure.error.code, "DEPENDENCY_UNAVAILABLE");
+    assert.match(failure.error.message, /outcome is unknown/);
+    const requestId = failure.meta.requestId;
+    assert.ok(Check(RequestId, requestId));
+    assert.equal(uncertain.headers["x-request-id"], requestId);
+
+    // Establish which revision committed before the same user deploys again.
+    const revisions = await inject("GET", `${path}/revisions`);
+    assert.equal(revisions.statusCode, 200, revisions.body);
+    const history = revisions.json().data;
+    assert.equal(history.length, 2);
+    const [admitted, original] = history;
+    assert.equal(original.id, revision.id);
+    assert.ok(Check(RevisionId, admitted.id));
+    assert.notEqual(admitted.id, revision.id);
+
+    const later = await inject("POST", `${path}/deploy`);
+    assert.equal(later.statusCode, 202, later.body);
+    const accepted = later.json();
+    assert.ok(Check(RevisionId, accepted.data.id));
+    assert.notEqual(accepted.data.id, admitted.id);
+    assert.ok(Check(RequestId, accepted.meta.requestId));
+    assert.notEqual(accepted.meta.requestId, requestId);
+
+    const read = await inject("GET", `${path}/audit-events?limit=100`);
+    assert.equal(read.statusCode, 200, read.body);
+    const page: AgentAuditPage = read.json().data;
+    assert.equal(page.nextCursor, null);
+    const deployments = page.events
+      .filter((event) => event.event === "agent_lifecycle")
+      .filter(
+        (event) =>
+          event.action === "openclaw.agents.deploy" &&
+          event.actorId === principal.id &&
+          event.outcome === "success",
+      );
+    const matches = (id: string) =>
+      deployments.filter((event) => event.requestId === id).map((event) => event.agentRevisionId);
+    assert.deepEqual(matches(requestId), [admitted.id]);
+    assert.deepEqual(matches(accepted.meta.requestId), [accepted.data.id]);
+    assert.deepEqual(matches(read.json().meta.requestId), []);
   },
 );

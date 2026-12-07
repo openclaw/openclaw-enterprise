@@ -26,7 +26,7 @@ jobs:
       github.repository == 'openclaw/openclaw-enterprise' &&
       github.workflow_ref == 'openclaw/openclaw-enterprise/.github/workflows/release-oce.yml@refs/heads/main' &&
       github.event_name == 'workflow_dispatch' && github.ref_protected && github.run_attempt == '1' &&
-      contains(fromJSON('["preflight","immutable","aliases"]'), inputs.phase)
+      contains(fromJSON('["preflight","chart"]'), inputs.phase)
     # The caller grants packages:read for preflight and packages:write for transfer.
     environment: container-publish
     runs-on: ubuntu-24.04
@@ -62,7 +62,7 @@ jobs:
           node-version: "24.22.1"
       - uses: ./.github/actions/setup-registry
         with:
-          helm: "true"
+          helm: ${{ inputs.phase == 'chart' && 'true' || 'false' }}
       - name: Download the original chart and image references
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -78,27 +78,11 @@ jobs:
           run-id: ${{ inputs.producer_run_id }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/prepared
-      - name: Download the sealed controller archive
-        if: inputs.phase == 'immutable'
+      - name: Download verified immutable image receipts
+        if: inputs.phase == 'chart'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: container-controller-${{ inputs.producer_run_id }}-${{ inputs.producer_attempt }}
-          run-id: ${{ inputs.producer_run_id }}
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/prepared/container-controller-${{ inputs.producer_run_id }}-${{ inputs.producer_attempt }}
-      - name: Download the sealed runtime archive
-        if: inputs.phase == 'immutable'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: container-runtime-${{ inputs.producer_run_id }}-${{ inputs.producer_attempt }}
-          run-id: ${{ inputs.producer_run_id }}
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/prepared/container-runtime-${{ inputs.producer_run_id }}-${{ inputs.producer_attempt }}
-      - name: Download verified immutable receipts
-        if: inputs.phase == 'aliases'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: release-registry-immutable-${{ github.run_id }}-${{ github.run_attempt }}
+          name: release-registry-images-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/prepared
       - name: Verify and execute the requested registry phase
         env:
@@ -114,20 +98,12 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Retain immutable image and chart receipts
-        if: inputs.phase == 'immutable'
+        if: inputs.phase == 'chart'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: release-registry-immutable-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/prepared/publication.json
             ${{ runner.temp }}/prepared/chart-publication.json
-          if-no-files-found: error
-          retention-days: 30
-      - name: Retain the final image receipt for promotion
-        if: inputs.phase == 'aliases'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: container-publication-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/prepared/publication.json
           if-no-files-found: error
           retention-days: 30

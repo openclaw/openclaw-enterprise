@@ -72,10 +72,33 @@ catalog responses; it does not establish plugin installation or runtime access.
 
 In **Pages / Agent detail / Plugins Search While Loading**, select **Plugins**.
 Open **Configure plugins** and type `Workspace` while the catalog check is pending.
+While **Checking plugin catalog availability…** is visible, **Load plugins** is
+disabled, and neither an unsupported-policy warning nor directions to edit
+**Plugin selections JSON** appear. Actual access failures remain visible.
 Choose **Done**, stay on the Plugins tab, and reopen the picker after the check
 finishes. The search should still say `Workspace` and show Google Workspace without
 Slack. Reset the story and repeat with the picker open. Both paths should show
 the same results.
+
+In **Pages / Agent detail / Plugins Configured While Loading**, select **Plugins**
+and open **Configure plugins** before the catalog check finishes. Type `goo` in
+**Filter configured plugins**. When Google Workspace appears, type `gle`. The
+field should contain `google`, retain focus, and stay on **Configured**. Reset the
+story and open `occ-plugin:google@1.0.0` without typing. Its details should stay
+open when the heading changes to **Google Workspace**. Repeat either action, close
+the picker, and reopen it before the check finishes. The configured filter or
+details should remain visible. Reset again to check that an untouched picker
+switches to **Available** and that choosing **Available** explicitly still works.
+Reset, choose **Configured**, and open `occ-plugin:google@1.0.0` before the check
+finishes. Tab to **Enable plugin**. When the heading changes to **Google Workspace**,
+the focus ring should stay on the checkbox. Press Space to check it.
+Do not save plugin selections.
+
+In **Pages / Agent detail / Plugins Available While Loading**, select **Plugins**
+and open **Configure plugins**. Calendar is saved and disabled. Choose **Available**
+before the 10-second check finishes. Leave the search empty. The first page should
+list Calendar without another click. Reset the story and repeat without choosing a
+tab. The same page should appear. The catalog is simulated. Do not save selections.
 
 ## Recover an unconfirmed template save
 

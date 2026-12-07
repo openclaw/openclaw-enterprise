@@ -5,10 +5,15 @@ import { posix } from "node:path";
 import { authenticatedHeaders, signInWithEmailPassword } from "./auth-session.ts";
 import { createConsoleFixtureTransport } from "./console-fixture-transport.ts";
 import { parseNativeRolloutProvenance } from "./native-rollout-provenance.ts";
+import { requestQaAgentStop } from "./qa-repository.ts";
 import { runQaHttpChatWithCleanup } from "./qa-http-chat-cleanup.ts";
 import { verifyQaHttpChatIsolation } from "./qa-http-chat-isolation.ts";
 import { redactedQaTail, registerQaSecret } from "./qa-secrets.ts";
-import { createQaAgent, type createQaInstallation } from "./qa-installation.mjs";
+import {
+  createQaChatPeer,
+  type createQaAgent,
+  type createQaInstallation,
+} from "./qa-installation.mjs";
 
 type Fixture = Awaited<ReturnType<typeof createQaInstallation>>;
 type Agent = Awaited<ReturnType<typeof createQaAgent>>;
@@ -426,13 +431,15 @@ export async function verifyQaHttpChat(f: Fixture, agent: Agent): Promise<void> 
           text += decoder.decode(chunk, { stream: true });
           check("body-transport");
           if (during !== undefined && !intervened) {
-            intervened = true;
             await during();
+            intervened = true;
           }
         }
       } catch (error) {
         if (
-          during === undefined ||
+          // A reset before the intervention, or from its own request, is
+          // not evidence that the intervention interrupted the chat stream.
+          !intervened ||
           !(error instanceof Error) ||
           !["ECONNRESET", "ERR_STREAM_PREMATURE_CLOSE"].includes(Reflect.get(error, "code"))
         ) {
@@ -756,11 +763,7 @@ export async function verifyQaHttpChat(f: Fixture, agent: Agent): Promise<void> 
         ),
       ).includes(freshMemory),
     );
-    const other = await createQaAgent(f, agent.preset, undefined, `${agent.qaScenario}-other`, {
-      apiKeyAuth: true,
-      httpChat: true,
-    });
-    other.qaScenario = agent.qaScenario;
+    const other = await createQaChatPeer(f, agent);
     const otherPath = `/agents/${other.id}/chat`;
     assert.equal((await send(service, message("Do not execute."), otherPath)).status, 404);
     await f.api("POST", `${base}/iam/access-bindings`, {
@@ -865,7 +868,7 @@ export async function verifyQaHttpChat(f: Fixture, agent: Agent): Promise<void> 
           if (transition === "replace") {
             await f.deployAndWait(agent);
           } else {
-            await f.api("POST", `${base}/agents/${agent.id}/stop`);
+            await requestQaAgentStop(f, agent);
           }
         },
       );
@@ -888,7 +891,7 @@ export async function verifyQaHttpChat(f: Fixture, agent: Agent): Promise<void> 
     });
     await f.deployAndWait(agent);
     assert.equal((await send(rotated, message("Do not execute this request."))).status, 503);
-    await f.api("POST", `${base}/agents/${agent.id}/stop`);
+    await requestQaAgentStop(f, agent);
     assert.equal((await send(rotated, message("Do not execute this request."))).status, 503);
   };
   await runQaHttpChatWithCleanup({

@@ -283,7 +283,8 @@ function credentialReferenceField(
     label: binding.label,
     initial: bindingSource(activeSecretBindings(context)[binding.key], context.namespaceId),
     inputClassName: "channel-field",
-    deliveryHint: "Slack delivery currently requires OCC TokenService and Kubernetes Compute.",
+    deliveryHint:
+      "Slack delivery requires Kubernetes Compute. With OpenShell TokenService, configure operator access for the API and Worker.",
     onChange(source) {
       const next = { ...activeSecretBindings(context) };
       if (source) {
@@ -488,7 +489,7 @@ export const slack = {
   name: "Slack",
   description: "Socket Mode with channel and user settings.",
   setup:
-    "Bind ready static Credential Sources to SLACK_APP_TOKEN and SLACK_BOT_TOKEN before deployment.",
+    "To deploy with Slack enabled, bind ready static Credential Sources to SLACK_APP_TOKEN and SLACK_BOT_TOKEN.",
   plugin: "slack",
   secretBindings: SLACK_SECRET_BINDINGS,
   acceptsBinding: (source, namespaceId) =>

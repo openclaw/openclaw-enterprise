@@ -9,12 +9,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"text/template"
 	"time"
 )
 
@@ -119,6 +121,7 @@ func registryPullCases(cluster, marker, listed string) string {
 	return registryPortsCase(registryTestPorts) + `
 "network connect k3d-` + cluster + ` ` + registryTestContainer + `") : > ` + shellQuote(marker) + ` ;;
 "container inspect --format {{with index .NetworkSettings.Networks \"k3d-` + cluster + `\"}}{{.IPAddress}}{{end}} ` + registryTestContainer + `") if [ -f ` + shellQuote(marker) + ` ]; then echo ` + registryTestAddress + `; fi ;;
+"container inspect --format {{if index .NetworkSettings.Networks \"k3d-` + cluster + `\"}}present{{end}} ` + registryTestContainer + `") if [ -f ` + shellQuote(marker) + ` ]; then echo present; fi ;;
 "network disconnect k3d-` + cluster + ` ` + registryTestContainer + `") /bin/rm ` + shellQuote(marker) + ` ;;
 "image inspect --format {{.Os}}/{{.Architecture}} 127.0.0.1:15001/"*) echo linux/amd64 ;;
 "exec ` + server + ` ctr -n k8s.io images pull --plain-http --platform linux/amd64 ` + registryTestAddress + `:5000/oce-smoke/"*) echo "progress that stays hidden" ;;
@@ -263,9 +266,11 @@ func TestDevelopmentImageRegistryAttachEdgeCases(t *testing.T) {
 	state := kubernetesOnlyOpenShellState(t)
 	network := "k3d-" + state.Cluster
 	inspect := `"container inspect --format {{with index .NetworkSettings.Networks \"` + network + `\"}}{{.IPAddress}}{{end}} ` + registryTestContainer + `")`
+	inspectAttached := `"container inspect --format {{if index .NetworkSettings.Networks \"` + network + `\"}}present{{end}} ` + registryTestContainer + `")`
 	disconnect := `"network disconnect ` + network + ` ` + registryTestContainer + `")`
 	t.Run("an existing connection is reused", func(t *testing.T) {
 		commands := fakeProfileCommands(t, map[string]string{"docker": inspect + ` echo ` + registryTestAddress + ` ;;
+` + inspectAttached + ` echo present ;;
 ` + disconnect + ` ;;`})
 		r := newRegistryTestRunner(state.Repository)
 		if err := r.attachDevelopmentImageRegistry(context.Background(), state); err != nil || r.imageRegistry.address != registryTestAddress {
@@ -282,6 +287,7 @@ func TestDevelopmentImageRegistryAttachEdgeCases(t *testing.T) {
 		marker := filepath.Join(t.TempDir(), "connected")
 		commands := fakeProfileCommands(t, map[string]string{"docker": `"network connect ` + network + ` ` + registryTestContainer + `") : > ` + shellQuote(marker) + ` ;;
 ` + inspect + ` if [ -f ` + shellQuote(marker) + ` ]; then echo fd00::5; fi ;;
+` + inspectAttached + ` if [ -f ` + shellQuote(marker) + ` ]; then echo present; fi ;;
 ` + disconnect + ` /bin/rm ` + shellQuote(marker) + ` ;;`})
 		r := newRegistryTestRunner(state.Repository)
 		err := r.attachDevelopmentImageRegistry(context.Background(), state)
@@ -290,6 +296,24 @@ func TestDevelopmentImageRegistryAttachEdgeCases(t *testing.T) {
 		}
 		if err := r.detachDevelopmentImageRegistry(context.Background()); err != nil || countCalls(commands(), "docker network disconnect ") != 1 {
 			t.Fatalf("a failed attach was not detached: %v %v", err, commands())
+		}
+	})
+	t.Run("stopped container reports invalid IP on Docker 29", func(t *testing.T) {
+		marker := filepath.Join(t.TempDir(), "connected")
+		commands := fakeProfileCommands(t, map[string]string{"docker": `"network connect ` + network + ` ` + registryTestContainer + `") : > ` + shellQuote(marker) + ` ;;
+` + inspect + ` if [ -f ` + shellQuote(marker) + ` ]; then echo 'invalid IP'; fi ;;
+` + inspectAttached + ` if [ -f ` + shellQuote(marker) + ` ]; then echo present; fi ;;
+` + disconnect + ` /bin/rm ` + shellQuote(marker) + ` ;;`})
+		r := newRegistryTestRunner(state.Repository)
+		err := r.attachDevelopmentImageRegistry(context.Background(), state)
+		if err == nil || !strings.Contains(err.Error(), "no IPv4 address") || r.imageRegistry.address != "" {
+			t.Fatalf("want the address refusal without storing an address, got %v (%q)", err, r.imageRegistry.address)
+		}
+		if addr, err := r.registryNetworkAddress(context.Background(), registryTestContainer, network); err != nil || addr != "" {
+			t.Fatalf("registryNetworkAddress returned (%q, %v) for invalid IP, want empty string", addr, err)
+		}
+		if err := r.detachDevelopmentImageRegistry(context.Background()); err != nil || countCalls(commands(), "docker network disconnect ") != 1 {
+			t.Fatalf("stopped attached container was not detached: %v %v", err, commands())
 		}
 	})
 	t.Run("a detach after the caller's context ended", func(t *testing.T) {
@@ -308,7 +332,8 @@ func TestDevelopmentImageRegistryAttachEdgeCases(t *testing.T) {
 	})
 	t.Run("a connect that fails without connecting", func(t *testing.T) {
 		commands := fakeProfileCommands(t, map[string]string{"docker": `"network connect ` + network + ` ` + registryTestContainer + `") exit 1 ;;
-` + inspect + ` ;;`})
+` + inspect + ` ;;
+` + inspectAttached + ` ;;`})
 		r := newRegistryTestRunner(state.Repository)
 		if err := r.attachDevelopmentImageRegistry(context.Background(), state); err == nil {
 			t.Fatal("a failed connect was reported as attached")
@@ -412,6 +437,7 @@ func TestK3dRegistryAttachmentOrdering(t *testing.T) {
 		"git": `"rev-parse --verify HEAD") echo 0123456789abcdef0123456789abcdef01234567 ;;`,
 		"docker": `"version --format {{json .Server}}") echo '{"Platform":{"Name":"Docker"}}' ;;
 "info") ;;
+"volume ls --filter label=k3d.cluster=` + cluster + ` --format {{.Name}}") ;;
 "image inspect --format {{ index .Config.Labels "*) echo 0123456789abcdef0123456789abcdef01234567 ;;
 "exec k3d-` + cluster + `-server-0 nslookup registry-1.docker.io") ;;
 "image inspect ` + registryTestRuntime + `") ;;
@@ -427,8 +453,10 @@ func TestK3dRegistryAttachmentOrdering(t *testing.T) {
 "cluster delete ` + cluster + `") : > ` + shellQuote(filepath.Join(root, "deleted")) + ` ;;`,
 		"kubectl": `"--kubeconfig "*" --context k3d-` + cluster + ` get --raw=/version") ;;
 "create -f "*) while :; do :; done ;;`,
-		"helm": `"show chart "*) exit 45 ;;`,
-		"node": `"scripts/prepare-development-codex-seccomp.ts "*) echo 'sandbox fixture refused' >&2; exit 42 ;;`,
+		"helm":    `"show chart "*) exit 45 ;;`,
+		"python3": "",
+		"yq":      `"-o=json .") echo '{}' ;;`,
+		"node":    `"scripts/prepare-development-codex-seccomp.ts "*) echo 'sandbox fixture refused' >&2; exit 42 ;;`,
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -741,7 +769,7 @@ func TestDevelopmentRegistryImageWithoutALocalCopy(t *testing.T) {
 "exec ` + server0 + ` ctr -n k8s.io images tag "*) ;;
 "exec ` + server0 + ` ctr -n k8s.io images list") echo "` + runtime + ` application/vnd.oci.image.manifest.v1+json ` + digest + `" ;;
 "network disconnect "*) ;;
-"container inspect "*) echo ` + registryTestAddress + ` ;;`})
+"container inspect "*) echo present ;;`})
 		r := newRunner(Options{Repository: state.Repository})
 		r.engine = "docker"
 		r.imageRegistry = server.registry()
@@ -870,7 +898,8 @@ func TestDevelopmentStateRegistryAttachment(t *testing.T) {
 // which keeps a network still in use.
 func TestDownDetachesARecordedRegistryAttachment(t *testing.T) {
 	network := "k3d-occ-dev-recorded"
-	inspect := `"container inspect --format {{with index .NetworkSettings.Networks \"` + network + `\"}}{{.IPAddress}}{{end}} ` + registryTestContainer + `")`
+	inspect := `"container inspect --format {{if index .NetworkSettings.Networks \"` + network + `\"}}present{{end}} ` + registryTestContainer + `")`
+	inspectIP := `"container inspect --format {{with index .NetworkSettings.Networks \"` + network + `\"}}{{.IPAddress}}{{end}} ` + registryTestContainer + `")`
 	disconnect := "docker network disconnect " + network + " " + registryTestContainer
 	k3d := `"cluster list -o json") echo '[{"name":"occ-dev-recorded"}]' ;;
 "cluster delete occ-dev-recorded") ;;`
@@ -879,7 +908,10 @@ func TestDownDetachesARecordedRegistryAttachment(t *testing.T) {
 		disconnects  int
 		recorded     bool
 	}{
-		"attached": {docker: inspect + ` echo ` + registryTestAddress + ` ;;
+		"attached": {docker: inspect + ` echo present ;;
+"network disconnect ` + network + ` ` + registryTestContainer + `") ;;`, disconnects: 1, recorded: true},
+		"stopped container still attached with empty IP": {docker: inspectIP + ` ;;
+` + inspect + ` echo present ;;
 "network disconnect ` + network + ` ` + registryTestContainer + `") ;;`, disconnects: 1, recorded: true},
 		"already detached": {docker: inspect + ` ;;`, recorded: true},
 		"container removed": {docker: inspect + ` echo 'Error: No such container' >&2; exit 1 ;;
@@ -1024,7 +1056,7 @@ func TestComposeRegistryRecoveryDetachesOnlyItsRecordedNetwork(t *testing.T) {
 		t.Fatal(err)
 	}
 	commands := fakeProfileCommands(t, map[string]string{
-		"docker": `"container inspect --format {{with index .NetworkSettings.Networks \"` + network + `\"}}{{.IPAddress}}{{end}} ` + registryTestContainer + `") echo ` + registryTestAddress + ` ;;
+		"docker": `"container inspect --format {{if index .NetworkSettings.Networks \"` + network + `\"}}present{{end}} ` + registryTestContainer + `") echo present ;;
 "network disconnect ` + network + ` ` + registryTestContainer + `") ;;
 "compose "*) ;;`,
 		"k3d": `"cluster list -o json") echo '[]' ;;`,
@@ -1045,4 +1077,71 @@ func TestComposeRegistryRecoveryDetachesOnlyItsRecordedNetwork(t *testing.T) {
 	if _, err := readState(directory); err == nil {
 		t.Fatal("Compose state adopted a foreign k3d network")
 	}
+}
+
+func TestRegistryNetworkAttachedTemplateMatchesStoppedContainer(t *testing.T) {
+	type endpoint struct {
+		IPAddress string
+	}
+	type inspection struct {
+		NetworkSettings struct {
+			Networks map[string]*endpoint
+		}
+	}
+	const network = "k3d-occ-dev-recorded"
+	tmpl, err := template.New("attached").Parse(registryNetworkAttachedFormat(network))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name     string
+		networks map[string]*endpoint
+		want     string
+	}{
+		{name: "running container", networks: map[string]*endpoint{network: {IPAddress: registryTestAddress}}, want: "present"},
+		{name: "stopped container with empty IP", networks: map[string]*endpoint{network: {IPAddress: ""}}, want: "present"},
+		{name: "different network only", networks: map[string]*endpoint{"bridge": {IPAddress: "172.17.0.2"}}, want: ""},
+		{name: "nil networks map", networks: nil, want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var info inspection
+			info.NetworkSettings.Networks = tc.networks
+			var out bytes.Buffer
+			if err := tmpl.Execute(&out, info); err != nil {
+				t.Fatal(err)
+			}
+			if out.String() != tc.want {
+				t.Fatalf("got %q, want %q", out.String(), tc.want)
+			}
+		})
+	}
+	t.Run("Docker 29 zero netip.Addr endpoint", func(t *testing.T) {
+		type netipEndpoint struct {
+			IPAddress netip.Addr
+		}
+		var info struct {
+			NetworkSettings struct {
+				Networks map[string]*netipEndpoint
+			}
+		}
+		info.NetworkSettings.Networks = map[string]*netipEndpoint{network: {}}
+		var attached bytes.Buffer
+		if err := tmpl.Execute(&attached, info); err != nil {
+			t.Fatal(err)
+		}
+		if attached.String() != "present" {
+			t.Fatalf("attached template got %q, want present", attached.String())
+		}
+		addrTmpl, err := template.New("addr").Parse(`{{with index .NetworkSettings.Networks "` + network + `"}}{{.IPAddress}}{{end}}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var addr bytes.Buffer
+		if err := addrTmpl.Execute(&addr, info); err != nil {
+			t.Fatal(err)
+		}
+		if addr.String() != "invalid IP" {
+			t.Fatalf("expected zero netip.Addr to format as invalid IP, got %q", addr.String())
+		}
+	})
 }

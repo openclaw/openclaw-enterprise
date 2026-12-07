@@ -27,6 +27,7 @@ import {
   renderCreateAgent,
   renderAgentDetail,
 } from "./agents.mjs";
+import { agentListScrollPosition, linkFocus } from "./agents/collection.mjs";
 import {
   isAgentPermissionSummary,
   matchesAgentIdentity,
@@ -92,8 +93,25 @@ type Session = {
   user: { id: string; name: string; email: string };
   sessionKey: string;
 };
-type Provider = keyof typeof externalAttemptStorageKeys;
+type OidcRoute = "oidc" | `oidc/${string}`;
+type ProviderRoute = "google" | OidcRoute;
+type ExternalProvider = {
+  route: ProviderRoute;
+  label: string;
+  origin: string;
+  pathname: string;
+};
+type ExternalAttempt = {
+  route: ProviderRoute;
+  label: string;
+  attemptId: string;
+};
 type LoginMessage = string | ((password: boolean) => string);
+type SignInReturn =
+  | { message: LoginMessage; destination: Intent | null }
+  | { attempt: ExternalAttempt; destination: Intent | null }
+  | null;
+type SignInConfirmation = "key" | { email: string };
 type NamespacePermissions = Static<typeof NamespaceCallerPermissionsResponse>["data"];
 type InstallationAccess = { url: string | null; admin: boolean | null; settled: boolean };
 type InstallationAccessProbe = { owner: string | null; answer?: Promise<InstallationAccess> };
@@ -115,10 +133,14 @@ interface MountedView {
   administrationReads: Map<string, AdministrationMode>;
   administrationEnded: Set<() => void>;
   rechecked: Set<AgentRecheckHandler>;
-  deferredConfigurationFocus?: { editor: HTMLTextAreaElement; cancel: AbortController };
+  deferredConfigurationFocus?: {
+    editor: HTMLTextAreaElement;
+    cancel: AbortController;
+    restore?: () => void;
+  };
   deferredAgentSearch?: AgentSearchFocus;
   metaReads: Set<string>;
-  resumeHandlers: Set<() => void>;
+  resumeHandlers: Set<(returning?: { key: string; href: string } | null) => void>;
   revalidators: Set<() => Promise<unknown>>;
   resumeDrafts?: () => void;
   tabNavigation?: TabNavigation;
@@ -129,7 +151,7 @@ interface MountedView {
   diagnostics?: Shell["diagnostics"];
 }
 
-type ReturnFocus = { href: string } | { key: string };
+type ReturnFocus = NonNullable<ReturnType<typeof linkFocus>> | { key: string };
 
 interface RetainedView {
   owner: string;
@@ -139,7 +161,8 @@ interface RetainedView {
   scope: string | null;
   scrollY: number;
   returnFocus: ReturnFocus | null;
-  restoreAgentControl: (() => void) | null;
+  agentReturnControl: ReturnType<typeof rememberAgentControl>;
+  pendingDraftFocus?: () => boolean;
 }
 
 const app = document.querySelector<HTMLElement>("#app")!;
@@ -167,7 +190,7 @@ let administrationConfirmed = false;
 let administrationCheck: Promise<void> | null = null;
 const installationAccessStorageKey = "occ.console.installationAccess";
 const deniedReadsStorageKey = "occ.console.deniedReads";
-// Set once this tab has a session, until it signs out; see rememberSignedIn.
+// "1" remembers expiry. "provider" and "restart" require this tab to confirm a sign-in.
 const signedInStorageKey = "occ.console.signedIn";
 const deniedReadsLimit = 200;
 let loggingOut = false;
@@ -181,15 +204,20 @@ const drafts = createDraftStore();
 let draftUserId: string | null = null;
 // The session this tab signed in to or first observed; see api-client.mjs.
 let pinnedSessionKey: string | null = null;
-let externalSessionBinding = false;
-const externalAttemptStorageKeys = {
-  google: "occ.console.googleAttempt",
-  oidc: "occ.console.oidcAttempt",
-};
-// The last discovered OIDC label, kept per tab so messages after the IdP round trip, which
-// reloads the Console before discovery answers, name the provider the person chose.
-const oidcLabelStorageKey = "occ.console.oidcLabel";
-const loginIntentStorageKey = "occ.console.loginIntent";
+// An in-page Retry keeps the key or, for keyless password replies, the submitted email.
+let confirming: SignInConfirmation | null = null;
+// Only the current proof always has a separate tab guard. Older records must
+// survive until we can save a refusal, even when storage allows removal.
+const externalAttemptStorageKey = "occ.console.providerAttempt";
+const obsoleteAttemptKeys = [
+  "occ.console.externalAttempt",
+  "occ.console.googleAttempt",
+  "occ.console.oidcAttempt",
+  "occ.console.loginIntent",
+];
+const restartFragment = "#restart-sign-in";
+const restartSignIn = "Could not confirm sign-in in this tab. Start sign-in again.";
+const oidcLabelsStorageKey = "occ.console.oidcLabels";
 const loginIntentLifetimeMs = 10 * 60 * 1000;
 let pendingIntent: Intent | null = null;
 // A retained view revalidates each read it made. A paged read keeps its cursor, so it compares
@@ -218,60 +246,121 @@ function settledRefusal(error: unknown): error is { status: 403 | 404 } {
   return status === 403 || status === 404;
 }
 
-const externalProviders: Record<
-  Provider,
-  { label: string; origin: string | null; pathname: string | null }
-> = {
-  google: {
-    label: "Google",
-    origin: "https://accounts.google.com",
-    pathname: "/o/oauth2/v2/auth",
-  },
-  // The operator configures the IdP: discovery supplies its label and authorization
-  // endpoint, and the start URL must use exactly that HTTPS endpoint.
-  oidc: {
-    label: rememberedOidcLabel() ?? "single sign-on",
-    origin: null,
-    pathname: null,
-  },
+const googleProvider: ExternalProvider = {
+  route: "google",
+  label: "Google",
+  origin: "https://accounts.google.com",
+  pathname: "/o/oauth2/v2/auth",
 };
+const oidcKeyPattern = /^[a-z][a-z0-9-]{0,31}$/;
 
-// 1 to 40 code points, as the server's discovery schema allows.
-function validOidcLabel(label: string) {
-  const length = [...label].length;
-  return length > 0 && length <= 40;
+function isOidcRoute(providerRoute: unknown): providerRoute is OidcRoute {
+  return (
+    providerRoute === "oidc" ||
+    (typeof providerRoute === "string" &&
+      providerRoute.startsWith("oidc/") &&
+      oidcKeyPattern.test(providerRoute.slice("oidc/".length)))
+  );
 }
-function rememberedOidcLabel() {
+
+function isProviderRoute(providerRoute: unknown): providerRoute is ProviderRoute {
+  return providerRoute === "google" || isOidcRoute(providerRoute);
+}
+
+// Both discovery and the saved attempt use the controller's printable display name.
+function validOidcLabel(label: string) {
+  return label.trim() === label && /^[^\p{C}\p{Zl}\p{Zp}]{1,40}$/u.test(label);
+}
+
+function validExternalAttemptLabel(providerRoute: ProviderRoute, label: unknown): label is string {
+  return providerRoute === "google"
+    ? label === googleProvider.label
+    : typeof label === "string" && validOidcLabel(label);
+}
+
+// A callback can arrive without a pending attempt. Cached labels are for display only.
+function callbackProviderLabel(route: ProviderRoute): string {
+  if (route === "google") {
+    return googleProvider.label;
+  }
   try {
-    const label = sessionStorage.getItem(oidcLabelStorageKey);
-    return typeof label === "string" && validOidcLabel(label) ? label : null;
+    const labels = storedFields(sessionStorage.getItem(oidcLabelsStorageKey));
+    const label = labels[route];
+    if (typeof label === "string" && validOidcLabel(label)) {
+      return label;
+    }
+  } catch {
+    // Unreadable tab storage falls back to the generic label.
+  }
+  return "single sign-on";
+}
+
+function parseOidcProvider(
+  providerRoute: OidcRoute,
+  label: unknown,
+  authorizationUrl: unknown,
+): ExternalProvider | null {
+  if (typeof label !== "string" || !validOidcLabel(label) || typeof authorizationUrl !== "string") {
+    return null;
+  }
+  try {
+    const endpoint = new URL(authorizationUrl);
+    if (endpoint.protocol !== "https:" || endpoint.username !== "" || endpoint.password !== "") {
+      return null;
+    }
+    return {
+      route: providerRoute,
+      label,
+      origin: endpoint.origin,
+      pathname: endpoint.pathname,
+    };
   } catch {
     return null;
   }
 }
 
-// Adopts discovery's OIDC settings; false when they are missing or malformed.
-function configureOidc(signIn: unknown) {
-  try {
-    const { authorizationUrl, label } = responseFields(signIn);
-    if (typeof authorizationUrl !== "string") {
-      return false;
+// Adopts discovery's OIDC settings in server order, skipping malformed entries.
+function discoverOidcProviders(available: Record<string, unknown>): ExternalProvider[] {
+  const providers: ExternalProvider[] = [];
+  if (Array.isArray(available.oidcProviders)) {
+    const seenRoutes = new Set<string>();
+    for (const entry of available.oidcProviders) {
+      const { key, route: providerRoute, label, authorizationUrl } = responseFields(entry);
+      if (
+        typeof key !== "string" ||
+        !oidcKeyPattern.test(key) ||
+        !isOidcRoute(providerRoute) ||
+        (providerRoute !== "oidc" && providerRoute !== `oidc/${key}`) ||
+        seenRoutes.has(providerRoute)
+      ) {
+        continue;
+      }
+      const parsed = parseOidcProvider(providerRoute, label, authorizationUrl);
+      if (parsed !== null) {
+        seenRoutes.add(parsed.route);
+        providers.push(parsed);
+      }
     }
-    const endpoint = new URL(authorizationUrl);
-    if (endpoint.protocol !== "https:" || typeof label !== "string" || !validOidcLabel(label)) {
-      return false;
+  } else if (available.oidc === true) {
+    const { label, authorizationUrl } = responseFields(available.oidcSignIn);
+    const parsed = parseOidcProvider("oidc", label, authorizationUrl);
+    if (parsed !== null) {
+      providers.push(parsed);
     }
-    externalProviders.oidc = { label, origin: endpoint.origin, pathname: endpoint.pathname };
-    try {
-      sessionStorage.setItem(oidcLabelStorageKey, label);
-    } catch {
-      // Without tab storage, post-redirect messages use the default label.
-    }
-    return true;
-  } catch {
-    return false;
   }
+  try {
+    if (providers.length) {
+      const labels = Object.fromEntries(providers.map(({ route, label }) => [route, label]));
+      sessionStorage.setItem(oidcLabelsStorageKey, JSON.stringify(labels));
+    } else {
+      sessionStorage.removeItem(oidcLabelsStorageKey);
+    }
+  } catch {
+    // The label cache is optional. Saving the selected attempt before redirect is required.
+  }
+  return providers;
 }
+
 const bindingValue = /^[A-Za-z0-9_-]{43}$/;
 
 // Only a tab that had a session says it expired; a first visit to a deep link, or one after
@@ -279,10 +368,10 @@ const bindingValue = /^[A-Za-z0-9_-]{43}$/;
 // after expiry still says it.
 function rememberSignedIn(signedIn: boolean) {
   try {
+    // Once confirmed, even a full store that only permits removal can release the guard.
+    sessionStorage.removeItem(signedInStorageKey);
     if (signedIn) {
       sessionStorage.setItem(signedInStorageKey, "1");
-    } else {
-      sessionStorage.removeItem(signedInStorageKey);
     }
   } catch {
     // Without tab storage a reload after expiry asks to sign in without saying why.
@@ -291,25 +380,9 @@ function rememberSignedIn(signedIn: boolean) {
 
 function recalledSignedIn() {
   try {
-    return sessionStorage.getItem(signedInStorageKey) !== null;
+    return sessionStorage.getItem(signedInStorageKey) === "1";
   } catch {
     return false;
-  }
-}
-
-function pinSessionKey(value: unknown) {
-  pinnedSessionKey = typeof value === "string" && value.length > 0 ? value : null;
-}
-
-// The attemptId is per tab: another tab's provider callback cannot complete this tab's sign-in.
-function rememberExternalAttempt(provider: Provider, attemptId: string) {
-  try {
-    for (const key of Object.values(externalAttemptStorageKeys)) {
-      sessionStorage.removeItem(key);
-    }
-    sessionStorage.setItem(externalAttemptStorageKeys[provider], attemptId);
-  } catch {
-    // Without tab storage the callback still signs in; this tab adopts the session it sees.
   }
 }
 
@@ -734,73 +807,133 @@ function forgetDeniedReads() {
   }
 }
 
-// Returns and clears this tab's pending attempt as { provider, attemptId }, or null.
-function takeExternalAttempt() {
-  let pendingAttempt: { provider: Provider; attemptId: string } | null = null;
-  for (const [provider, key] of Object.entries(externalAttemptStorageKeys)) {
-    try {
-      const attemptId = sessionStorage.getItem(key);
-      sessionStorage.removeItem(key);
-      if (
-        pendingAttempt === null &&
-        hasKey(externalAttemptStorageKeys, provider) &&
-        attemptId !== null &&
-        bindingValue.test(attemptId)
-      ) {
-        pendingAttempt = { provider, attemptId };
-      }
-    } catch {
-      // Unavailable tab storage leaves no attempt to adopt.
-    }
-  }
-  return pendingAttempt;
-}
 const navigation = createNavigation({
   getNamespaceId: () => namespaceId,
   isLoggingOut: () => loggingOut,
   loadPage,
 });
 const { route, pageUrl, captureIntent, validIntent, intentUrl, navigate, replaceUrl } = navigation;
-function forgetLoginIntent() {
+
+function readSignIn() {
+  return {
+    state: sessionStorage.getItem(signedInStorageKey),
+    stored: sessionStorage.getItem(externalAttemptStorageKey),
+    obsolete: obsoleteAttemptKeys.some((key) => sessionStorage.getItem(key) !== null),
+  };
+}
+
+// Consume the one-use proof independently of the tab's sign-in state. Back can
+// restore an earlier login document even when the callback cannot write storage.
+function discardAttempt(keys = [externalAttemptStorageKey, ...obsoleteAttemptKeys]) {
   try {
-    sessionStorage.removeItem(loginIntentStorageKey);
+    for (const key of keys) {
+      sessionStorage.removeItem(key);
+    }
+    return true;
   } catch {
-    // Tab storage is optional; no destination survives the external round trip.
+    return false;
   }
 }
 
-function rememberLoginIntent(intent: Intent | null, attemptId: string) {
-  forgetLoginIntent();
-  if (!validIntent(intent)) {
-    return;
-  }
+function guardSignIn(url: string) {
   try {
-    sessionStorage.setItem(
-      loginIntentStorageKey,
-      JSON.stringify({ intent, attemptId, time: Date.now() }),
-    );
+    sessionStorage.setItem(signedInStorageKey, "restart");
+    discardAttempt();
   } catch {
-    // Sign-in still works without tab storage.
+    // Consume only the proof that already has a guard. The fragment keeps
+    // this refusal on reload even when the tab cannot save a new guard.
+    discardAttempt([externalAttemptStorageKey]);
+    url = "/console/login" + restartFragment;
+  }
+  replaceUrl(url);
+}
+
+function storedFields(raw: string | null): Record<string, unknown> {
+  try {
+    return responseFields(JSON.parse(raw ?? "null"));
+  } catch {
+    return {};
   }
 }
 
-function takeLoginIntent(attemptId: string | undefined) {
-  let stored: Record<string, unknown> = {};
+function takeSignInReturn(current: Route, nativeIntent: Intent | null): SignInReturn {
+  const { pathname, hash, searchParams } = current.url;
+  const root = pathname === "/console" || pathname === "/console/";
+  const errors = searchParams.getAll("authError");
+  const reasons = searchParams.getAll("authReason");
+  const callbackError = root && errors.some(isProviderRoute);
+  const interrupted = pathname === "/console/login" && hash === restartFragment;
+  // Only a new link can supply a destination after refusal. Ignore even a valid
+  // native fragment attached to a callback, and never revive an older destination.
+  const callback = root && (errors.length > 0 || reasons.length > 0);
+  const rejected = {
+    message: restartSignIn,
+    destination: callback ? null : (nativeIntent ?? loginDestination(current)),
+  };
+  let records: ReturnType<typeof readSignIn>;
   try {
-    stored = responseFields(JSON.parse(sessionStorage.getItem(loginIntentStorageKey) ?? "null"));
+    records = readSignIn();
   } catch {
-    // Invalid or unavailable storage cannot supply a destination.
+    return {
+      message: "This tab cannot read site storage. Sign in again or check your browser settings.",
+      destination: rejected.destination,
+    };
   }
-  forgetLoginIntent();
-  const age = Date.now() - Number(stored.time);
-  return attemptId &&
-    stored?.attemptId === attemptId &&
-    Number.isFinite(age) &&
-    age >= 0 &&
-    age <= loginIntentLifetimeMs &&
-    validIntent(stored.intent)
-    ? stored.intent
-    : null;
+  const { state, stored, obsolete } = records;
+  if (
+    state !== "provider" &&
+    state !== "restart" &&
+    stored === null &&
+    !obsolete &&
+    !callbackError &&
+    !interrupted
+  ) {
+    return null;
+  }
+  // A provider attempt already has a tab guard, so consume it now. For an
+  // obsolete record, guardSignIn saves the refusal before removing the evidence.
+  if (
+    (state === "provider" && !discardAttempt()) ||
+    obsolete ||
+    !root ||
+    errors.length > 1 ||
+    reasons.length > 1
+  ) {
+    return rejected;
+  }
+  const error = errors[0];
+  const reason = reasons[0] ?? null;
+  if (stored === null) {
+    // Without the proof, a recognized refusal permits only a display message.
+    return isProviderRoute(error)
+      ? {
+          message: providerCallbackFailure(callbackProviderLabel(error), reason),
+          destination: null,
+        }
+      : rejected;
+  }
+  const { route, label, attemptId, time, intent } = storedFields(stored);
+  if (
+    state !== "provider" ||
+    !isProviderRoute(route) ||
+    !validExternalAttemptLabel(route, label) ||
+    typeof attemptId !== "string" ||
+    !bindingValue.test(attemptId)
+  ) {
+    return rejected;
+  }
+  if (error === route) {
+    return { message: providerCallbackFailure(label, reason), destination: null };
+  }
+  // The controller returns success to the bare Console root.
+  if (current.url.search || hash) {
+    return rejected;
+  }
+  const age = typeof time === "number" ? Date.now() - time : NaN;
+  return {
+    attempt: { route, label, attemptId },
+    destination: age >= 0 && age <= loginIntentLifetimeMs && validIntent(intent) ? intent : null,
+  };
 }
 
 // The recovery fragment contains an opaque key, not an address or authority. Remove it
@@ -910,8 +1043,10 @@ const stillCheckingDelayMs = 1000;
 let mountedRouteKey: string | null = null;
 // The page whose shell is on screen. A held page keeps its own navigation and header.
 let shownFeature: Page | null = null;
-// The shown header's page: an Agent's ({ agentId }), Create Agent ({ creating: true }) or null.
 let shownPage: Exclude<ShellState["page"], undefined> = null;
+// A visible Agent, or the empty header replacing it, belongs to one Namespace.
+// Ordinary collection rows retain their own scope until their replacement is ready.
+let shownAgentScope: string | null | undefined;
 let mountedAgent: AgentRead | null | undefined = null;
 let mountedViewState: MountedView | null = null;
 let resumePending: Promise<void> | null = null;
@@ -1024,32 +1159,64 @@ function clearPasswordInputs() {
     });
 }
 
+function inViewport(control: Element) {
+  const { top, bottom, left, right } = control.getBoundingClientRect();
+  return bottom > 0 && top < window.innerHeight && right > 0 && left < window.innerWidth;
+}
+
 // Detaching the live editor preserves its selection but resets its internal scroll.
 function rememberAgentControl(view: HTMLElement, control: HTMLElement) {
-  const inViewport = () => {
-    const { top, bottom, left, right } = control.getBoundingClientRect();
-    return bottom > 0 && top < window.innerHeight && right > 0 && left < window.innerWidth;
-  };
   const usable = () =>
     view.contains(control) &&
     !control.closest('[inert], :disabled, [aria-disabled="true"], [aria-hidden="true"]') &&
     control.checkVisibility({ checkVisibilityCSS: true, checkOpacity: true });
-  if (!usable() || !inViewport()) {
+  if (!usable() || !inViewport(control)) {
     return null;
   }
-  const { scrollTop, scrollLeft } = control;
-  return () => {
-    if (!usable()) {
-      return;
-    }
-    control.focus({ preventScroll: true });
-    if (document.activeElement === control) {
-      control.scrollTo(scrollLeft, scrollTop);
-      if (!inViewport()) {
-        control.scrollIntoView({ block: "nearest", inline: "nearest" });
+  const { clientHeight, clientWidth, scrollHeight, scrollWidth, scrollTop, scrollLeft } = control;
+  return {
+    element: control,
+    restoreEditorScroll() {
+      if (
+        control instanceof HTMLTextAreaElement &&
+        usable() &&
+        control.clientHeight === clientHeight &&
+        control.clientWidth === clientWidth &&
+        control.scrollHeight === scrollHeight &&
+        control.scrollWidth === scrollWidth
+      ) {
+        control.scrollTo(scrollLeft, scrollTop);
       }
-    }
+    },
+    restore() {
+      if (!usable()) {
+        return;
+      }
+      control.focus({ preventScroll: true });
+      if (document.activeElement === control) {
+        control.scrollTo(scrollLeft, scrollTop);
+        if (!inViewport(control)) {
+          control.scrollIntoView({ block: "nearest", inline: "nearest" });
+        }
+      }
+    },
   };
+}
+
+function cancelOnFocusMove(control: Element | null) {
+  const cancel = new AbortController();
+  // Returning to the tab can focus the same control as the check starts. A different
+  // control taking focus cancels restoration even if focus later falls to the body.
+  document.addEventListener(
+    "focusin",
+    (event) => {
+      if (event.target !== control && event.target !== document.body) {
+        cancel.abort();
+      }
+    },
+    { signal: AbortSignal.any([cancel.signal, lifetime.signal]) },
+  );
+  return cancel;
 }
 
 function retainMountedView(returnControl: Element | null, scrollY = window.scrollY) {
@@ -1062,22 +1229,23 @@ function retainMountedView(returnControl: Element | null, scrollY = window.scrol
   }
   const state =
     mountedViewState?.reusable && mountedViewState.pending === 0 ? mountedViewState : null;
-  let restoreAgentControl: RetainedView["restoreAgentControl"] = null;
+  let agentReturnControl: RetainedView["agentReturnControl"] = null;
   let returnFocus: ReturnFocus | null = null;
   if (returnControl instanceof HTMLElement && view.contains(returnControl)) {
-    if (returnControl instanceof HTMLAnchorElement) {
-      returnFocus = { href: returnControl.dataset.returnFocusHref ?? returnControl.href };
+    const link = linkFocus(returnControl);
+    if (link) {
+      returnFocus = link;
     } else if (returnControl.dataset.refocusKey) {
       returnFocus = { key: returnControl.dataset.refocusKey };
     } else if (state?.agent) {
-      restoreAgentControl = rememberAgentControl(view, returnControl);
+      agentReturnControl = rememberAgentControl(view, returnControl);
     }
   }
-  retainedViews.set(mountedRouteKey, {
+  retainedViews.set(navigation.retainedViewKey(mountedRouteKey), {
     owner,
     snapshot: state ? view : (view.cloneNode(true) as HTMLDivElement),
     state,
-    restoreAgentControl,
+    agentReturnControl,
     title: app.querySelector<HTMLHeadingElement>(".content h1")?.textContent ?? null,
     scope: app.querySelector(".content .scope")?.textContent ?? null,
     scrollY,
@@ -1092,9 +1260,8 @@ function retainMountedView(returnControl: Element | null, scrollY = window.scrol
 // Finds the destination's retained view without removing it. The load forgets it only once it
 // mounts or replaces the view; a load abandoned before then (Forward during a return's
 // recheck, say) leaves it for the next return (finding 1441).
-function peekRetainedView(current: Route) {
+function peekRetainedView(key: string | null) {
   const owner = sessionOwnerKey(session);
-  const key = routeKey(current);
   const retained = key && retainedViews.get(key);
   if (!owner || !retained || retained.owner !== owner) {
     return null;
@@ -1156,6 +1323,7 @@ function holdShownView({ busyCue = true, keepFocus = false } = {}) {
   const shell = renderShell(shownFeature, true, {
     recovery,
     page: shownPage,
+    agentScope: shownAgentScope,
   });
   if (title) {
     app.querySelector<HTMLHeadingElement>(".content h1")!.textContent = title;
@@ -1277,6 +1445,31 @@ function focusSearchRetry(view: HTMLElement, signal: AbortSignal, discard: () =>
   }
 }
 
+function keyedControl(view: HTMLElement, key: string, fallbackKey: string | null) {
+  const controls = Array.from(
+    view.querySelectorAll<HTMLElement & { disabled?: boolean }>("[data-refocus-key]"),
+  );
+  const find = (wanted: string | null) =>
+    controls.find(
+      (item) => item.dataset.refocusKey === wanted && !item.disabled && item.checkVisibility(),
+    );
+  return find(key) ?? find(fallbackKey);
+}
+
+function returnControlIn(view: HTMLElement, target: ReturnFocus) {
+  if ("href" in target && target.pendingLink) {
+    return keyedControl(view, target.pendingLink.key, target.pendingLink.fallbackKey);
+  }
+  const selector =
+    "href" in target ? "a[href], [data-return-focus-href]" : "button[data-refocus-key]";
+  return Array.from(view.querySelectorAll<HTMLElement & { href?: string }>(selector)).find(
+    (item) =>
+      ("href" in target
+        ? (item.dataset.returnFocusHref ?? item.href) === target.href
+        : item.dataset.refocusKey === target.key) && item.checkVisibility(),
+  );
+}
+
 // The control focused in the shown page, which a refocus recheck blurs when it holds the page
 // inert (finding 1654). restore() gives focus back once the page remounts (an input keeps its
 // caret), unless the reader has moved focus since. A deployment link that the list's reread
@@ -1301,43 +1494,46 @@ function focusInShownView() {
   ) {
     return null;
   }
-  const href =
-    (focused instanceof HTMLAnchorElement ? focused.href : undefined) ??
-    focused.dataset.returnFocusHref ??
-    null;
+  const link = linkFocus(focused);
+  const href = link?.href;
   const key = inView ? (focused.dataset?.refocusKey ?? null) : null;
   const fallbackKey = key ? (focused.dataset.refocusFallback ?? null) : null;
+  // A version link can be replaced by a pending control with the same key and a row fallback.
+  const pendingLink = inView ? (link?.pendingLink ?? null) : null;
   return {
-    restore(remounted: HTMLElement, { rebuilt = false } = {}) {
+    pendingLink,
+    restore(remounted: HTMLElement, { rebuilt = false, revealRowTarget = false } = {}) {
       if (!document.hasFocus() || document.activeElement !== document.body) {
         return;
       }
-      const keyed = (wanted: string | null) =>
-        wanted
-          ? Array.from(
-              remounted.querySelectorAll<HTMLElement & { disabled?: boolean }>(
-                "[data-refocus-key]",
-              ),
-            ).find(
-              (item) =>
-                item.dataset.refocusKey === wanted && !item.disabled && item.checkVisibility(),
-            )
-          : undefined;
       const target = rebuilt
         ? key &&
-          (keyed(key) ?? keyed(fallbackKey) ?? app.querySelector<HTMLHeadingElement>(".content h1"))
+          (keyedControl(remounted, key, fallbackKey) ??
+            app.querySelector<HTMLHeadingElement>(".content h1"))
         : shellControl
           ? shellUI.matchingControl(focused)
           : remounted.contains(focused)
             ? focused
-            : href &&
-              Array.from(remounted.querySelectorAll<HTMLElement>("[data-return-focus-href]")).find(
-                (item) => item.dataset.returnFocusHref === href,
-              );
+            : pendingLink
+              ? keyedControl(remounted, pendingLink.key, pendingLink.fallbackKey)
+              : href &&
+                Array.from(
+                  remounted.querySelectorAll<HTMLElement>("[data-return-focus-href]"),
+                ).find((item) => item.dataset.returnFocusHref === href);
       if (!target) {
         return;
       }
-      target.focus({ preventScroll: true });
+      // A second refocus can replace the pending deployment. Carry its reveal
+      // only if the reader stayed where the first one left them.
+      if (!rebuilt && pendingLink && target.dataset.refocusKey === pendingLink.key) {
+        const position = focused.dataset.refocusScroll;
+        if (position !== undefined && position === agentListScrollPosition(target)) {
+          target.dataset.refocusScroll = position;
+        }
+      }
+      // The heading is the fallback when neither the control nor its row survived.
+      const headingFallback = revealRowTarget && target.dataset.refocusKey === undefined;
+      target.focus({ preventScroll: !headingFallback });
       if (
         rebuilt &&
         document.activeElement === target &&
@@ -1358,8 +1554,14 @@ function focusInShownView() {
       // deleting adds its badge above the row's icons. The restored icon then sat cut off at the
       // viewport's bottom with its row note below the fold (finding 2976). Keep the control's
       // area (the cell with its note) in view, moving the page only as far as that needs.
-      if (rebuilt && target.dataset.refocusKey !== undefined) {
+      // If the row is gone, the fallback heading can need the same reveal.
+      if (rebuilt && target.dataset.refocusKey !== undefined && (!pendingLink || revealRowTarget)) {
         (target.closest("[data-refocus-area]") ?? target).scrollIntoView({ block: "nearest" });
+        // The pending revision may hand focus to the Agent name, above it on a phone.
+        // Carry the reveal only while the reader stays where this reveal left them.
+        if (pendingLink && target.dataset.returnFocusHref === pendingLink.href) {
+          target.dataset.refocusScroll = agentListScrollPosition(target);
+        }
       }
     },
   };
@@ -1473,10 +1675,15 @@ function readDebugPreference() {
 function renderShell(
   feature: Page,
   namespaceAdmissionPending = false,
-  { recovery = true, page = headerPage(route()) }: Pick<ShellState, "page" | "recovery"> = {},
+  {
+    recovery = true,
+    page = headerPage(route()),
+    agentScope = page?.agentId ? namespaceId : undefined,
+  }: Pick<ShellState, "page" | "recovery"> & { agentScope?: string | null | undefined } = {},
 ) {
   shownFeature = feature;
   shownPage = page;
+  shownAgentScope = agentScope;
   const shell = shellUI.renderShell(feature, {
     session,
     namespaces,
@@ -1527,19 +1734,20 @@ function showExpiredLogin() {
   showLogin("Your session has expired.", destination);
 }
 
-function showLogin(message: LoginMessage = "", destination: Intent | null = null) {
+function showLogin(message: LoginMessage = "", destination: Intent | null = null, restart = false) {
   // A message may depend on whether ordinary accounts can use a password.
-  const describe = typeof message === "function" ? message : () => message;
+  const initialMessage = typeof message === "string" ? message : "Could not complete sign-in.";
   clearDrafts();
   const loginView = resetReads();
   clearPrivate();
-  pinSessionKey(null);
-  // A pending exchange runs before any login view; an abandoned attempt must not
-  // turn a later password sign-in into a provider failure.
-  takeExternalAttempt();
+  pinnedSessionKey = null;
+  confirming = null;
   pendingIntent = null;
-  forgetLoginIntent();
-  replaceUrl("/console/login");
+  if (restart) {
+    guardSignIn("/console/login");
+  } else {
+    replaceUrl("/console/login");
+  }
   const username = element("input", {
     id: "username",
     name: "username",
@@ -1555,7 +1763,12 @@ function showLogin(message: LoginMessage = "", destination: Intent | null = null
     autocomplete: "current-password",
     required: "",
   });
-  const feedback = statusBlock("danger", null, describe(true));
+  const feedback = statusBlock("danger", null, initialMessage);
+  function describeCallback(password: boolean) {
+    if (typeof message === "function" && feedback.textContent === initialMessage) {
+      feedback.textContent = message(password);
+    }
+  }
   // The page's one line under the title also describes the email field (UX spec 3.12).
   const usernameHint = element(
     "p",
@@ -1579,8 +1792,8 @@ function showLogin(message: LoginMessage = "", destination: Intent | null = null
     feedback,
     submit,
   );
-  const providerButton = (provider: Provider) => {
-    const { label, origin, pathname } = externalProviders[provider];
+  const providerButton = (provider: ExternalProvider) => {
+    const { route: providerRoute, label, origin, pathname } = provider;
     const control = button(`Continue with ${label}`, async () => {
       if (pending) {
         return;
@@ -1589,24 +1802,46 @@ function showLogin(message: LoginMessage = "", destination: Intent | null = null
       setButtonsUnavailable(true);
       feedback.textContent = "";
       try {
-        const result = await request(`/api/auth/providers/${provider}/start`, { method: "POST" });
+        const result = await request(`/api/auth/providers/${providerRoute}/start`, {
+          method: "POST",
+        });
         if (!lifetime.isCurrent(loginView)) {
           return;
         }
         const { url, attemptId } = responseFields(result);
         const authorization = new URL(typeof url === "string" ? url : "");
         if (
-          origin === null ||
           authorization.origin !== origin ||
           authorization.pathname !== pathname ||
-          (externalSessionBinding &&
-            (typeof attemptId !== "string" || !bindingValue.test(attemptId)))
+          authorization.username !== "" ||
+          authorization.password !== "" ||
+          typeof attemptId !== "string" ||
+          !bindingValue.test(attemptId)
         ) {
           throw new Error("Invalid authorization URL");
         }
-        if (externalSessionBinding && typeof attemptId === "string") {
-          rememberExternalAttempt(provider, attemptId);
-          rememberLoginIntent(destination, attemptId);
+        try {
+          const attempt = JSON.stringify({
+            route: providerRoute,
+            label,
+            attemptId,
+            time: Date.now(),
+            intent: validIntent(destination) ? destination : null,
+          });
+          sessionStorage.setItem(signedInStorageKey, "provider");
+          sessionStorage.setItem(externalAttemptStorageKey, attempt);
+          const saved = readSignIn();
+          if (saved.stored !== attempt || saved.state !== "provider" || saved.obsolete) {
+            throw new Error("Unreadable sign-in attempt");
+          }
+        } catch {
+          restart = true;
+          guardSignIn("/console/login");
+          feedback.textContent =
+            "This tab could not save the sign-in attempt. Check your browser's site storage and try again.";
+          pending = false;
+          setButtonsUnavailable(false);
+          return;
         }
         location.assign(authorization.href);
       } catch (error) {
@@ -1618,15 +1853,13 @@ function showLogin(message: LoginMessage = "", destination: Intent | null = null
         setButtonsUnavailable(false);
       }
     });
-    const icon = providerIcon(provider);
+    const icon = providerIcon(providerRoute === "google" ? "google" : "oidc");
     if (icon !== null) {
       control.prepend(icon);
     }
     return control;
   };
-  const google = providerButton("google");
-  // Created once discovery has supplied its label and endpoint.
-  let oidc: HTMLButtonElement | null = null;
+  const providerButtons: HTMLButtonElement[] = [];
   const recovery = button(
     "Recovery sign-in",
     () => {
@@ -1651,9 +1884,8 @@ function showLogin(message: LoginMessage = "", destination: Intent | null = null
   }
   function setButtonsUnavailable(unavailable: boolean) {
     setUnavailable(submit, unavailable, null);
-    setUnavailable(google, unavailable, null);
-    if (oidc !== null) {
-      setUnavailable(oidc, unavailable, null);
+    for (const control of providerButtons) {
+      setUnavailable(control, unavailable, null);
     }
   }
   const providers = element("div", { className: "auth-providers" });
@@ -1666,26 +1898,36 @@ function showLogin(message: LoginMessage = "", destination: Intent | null = null
     pending = true;
     setButtonsUnavailable(true);
     feedback.textContent = "";
-    takeExternalAttempt();
+    const email = username.value;
     const active = lifetime.capture();
     try {
       const signedIn = await request("/api/auth/sign-in/email", {
         method: "POST",
-        body: { email: username.value, password: password.value },
+        body: { email, password: password.value },
       });
       if (!lifetime.isCurrent(active)) {
         return;
       }
-      pinSessionKey(responseFields(signedIn).sessionKey);
+      const { authenticated, sessionKey } = responseFields(signedIn);
+      if (
+        authenticated !== true ||
+        (sessionKey !== undefined &&
+          (typeof sessionKey !== "string" || !bindingValue.test(sessionKey)))
+      ) {
+        showLogin(restartSignIn, null, true);
+        return;
+      }
+      pinnedSessionKey = sessionKey ?? null;
+      confirming = sessionKey === undefined ? { email: email.trim().toLowerCase() } : "key";
       password.value = "";
       pendingIntent = destination;
-      replaceUrl("/console/agents");
+      guardSignIn("/console/agents");
       await loadPage();
     } catch (error) {
       if (!lifetime.isCurrent(active)) {
         return;
       }
-      feedback.textContent = passwordSignInFailure(error, recoveryOnly);
+      feedback.textContent = passwordSignInFailure(error, recoveryOnly, restart);
     } finally {
       if (lifetime.isCurrent(active)) {
         pending = false;
@@ -1711,27 +1953,35 @@ function showLogin(message: LoginMessage = "", destination: Intent | null = null
     .then((data) => {
       const available = responseFields(data);
       if (lifetime.isCurrent(loginView)) {
-        externalSessionBinding = available?.sessionBinding === true;
-        if (available?.google === true) {
-          providers.append(google);
+        const external = discoverOidcProviders(available);
+        if (available.google === true) {
+          external.unshift(googleProvider);
         }
-        if (available?.oidc === true && configureOidc(available.oidcSignIn)) {
-          oidc = providerButton("oidc");
-          setUnavailable(oidc, pending, null);
-          providers.append(oidc);
+        for (const provider of external) {
+          const control = providerButton(provider);
+          setUnavailable(control, pending, null);
+          providerButtons.push(control);
+          providers.append(control);
         }
         // Wait for policy before offering passwords. Recovery remains available
         // during discovery, and an explicitly opened form is never pulled away.
-        if (available?.password === false && (available.google || available.oidc)) {
+        if (available.password === false) {
           recoveryOnly = true;
-          if (feedback.textContent === describe(true)) {
-            feedback.textContent = describe(false);
-          }
           usernameHint.textContent = "Use the recovery account's email.";
-          if (form.hidden) {
-            usernameHint.hidden = true;
+          usernameHint.hidden = form.hidden;
+          if (external.length === 0) {
+            providers.append(
+              element(
+                "p",
+                {},
+                "External sign-in is unavailable. Ask an Installation administrator for help.",
+              ),
+            );
+          } else {
+            describeCallback(false);
           }
         } else {
+          describeCallback(true);
           showPasswordForm();
         }
       }
@@ -1739,6 +1989,7 @@ function showLogin(message: LoginMessage = "", destination: Intent | null = null
     .catch(() => {
       // Password sign-in remains available when provider discovery fails.
       if (lifetime.isCurrent(loginView)) {
+        describeCallback(true);
         showPasswordForm();
       }
     });
@@ -1925,8 +2176,23 @@ async function loadPage({
       ? discardCreationOnExit
       : null;
   const previousMountedRouteKey = mountedRouteKey;
-  // Save/reload actions navigate to the current URL to discard the editor.
-  if (fromNavigation && previousMountedRouteKey === routeKey(current)) {
+  const previousRetainedViewKey =
+    previousMountedRouteKey && navigation.retainedViewKey(previousMountedRouteKey);
+  const targetAddress = routeKey(current, current.namespace);
+  const targetRetainedViewKey = targetAddress && navigation.retainedViewKey(targetAddress);
+  // Capture the current history return before resetting the previous load and its listeners.
+  const continuingDraftFocus =
+    resumingView &&
+    peekRetainedView(targetRetainedViewKey)?.retained.pendingDraftFocus?.() === true;
+  // Save/reload actions discard the editor even when they reorder URL parameters.
+  // History traversal keeps the existing exact-address rule for duplicate entries.
+  if (
+    fromNavigation &&
+    (previousMountedRouteKey === routeKey(current) ||
+      (!restoreHistory &&
+        previousRetainedViewKey !== null &&
+        previousRetainedViewKey === targetRetainedViewKey))
+  ) {
     reuseView = false;
   }
   const agentHistory =
@@ -1991,6 +2257,13 @@ async function loadPage({
     shownFeature === "secrets" &&
     current.agentId &&
     focused?.matches("button[data-refocus-key]");
+  // Forward from the list can revisit the Agent without a new link activation.
+  const historyLink =
+    agentHistory && focused instanceof HTMLElement && focused.closest(".agent-table")
+      ? linkFocus(focused)
+      : null;
+  const leavingAgentLink =
+    historyLink && new URL(historyLink.href).pathname === current.url.pathname;
   const outgoingAgentView =
     fromNavigation &&
     restoreHistory !== null &&
@@ -2006,6 +2279,7 @@ async function loadPage({
     returnControl:
       leavingDraftControl ||
       leavingSecretRow ||
+      leavingAgentLink ||
       (focused instanceof HTMLAnchorElement &&
         (openingAgent || focused.matches("[data-return-focus-href]")))
         ? focused
@@ -2015,10 +2289,12 @@ async function loadPage({
     const creationDrafts = drafts.scope(abandonedCreation.namespaceId, "create");
     creationDrafts.forget("create");
     creationDrafts.forget("channels");
-    retainedViews.delete(previousMountedRouteKey!);
+    if (previousRetainedViewKey !== null) {
+      retainedViews.delete(previousRetainedViewKey);
+    }
     discardCreationOnExit = null;
   }
-  const taken = knownPrivateState ? peekRetainedView(current) : null;
+  const taken = knownPrivateState ? peekRetainedView(targetRetainedViewKey) : null;
   if (!reuseView) {
     // Refresh and save/reload discard the shown view even if the load is abandoned.
     forgetRetainedView(taken);
@@ -2032,11 +2308,34 @@ async function loadPage({
   // takes it: the Agent's heading for an Agent page loading behind it (the new version an
   // admitted deployment opens, say; finding 1626), or the Agent's link on a return to the Agents
   // list (finding 1636). The pending shell also replaces a pressed sidebar link (finding 1653).
-  // On refocus, restore the reader’s place only if we reuse the view (finding 1654).
-  let refocused = resumingView ? focusInShownView() : null;
+  // A tab return can restart navigation before the window gains focus. The heading can be
+  // holding the reader's place for a draft editor or for an Agent in another Namespace.
+  const resumingAgentHeading =
+    continuingDraftFocus ||
+    (resumingView &&
+      !document.hidden &&
+      agentId != null &&
+      shownFeature === "agents" &&
+      shownPage === null &&
+      shownAgentScope === current.namespace &&
+      focused?.matches(".content h1") === true);
+  // Capture the reader's place before the held view blurs its control (finding 1654).
+  let refocused = resumingView && !resumingAgentHeading ? focusInShownView() : null;
   const listRoute =
     current.feature === "agents" && current.namespace && !current.agentId && !current.creating
       ? routeKey(current)
+      : null;
+  // A reader who already scrolled away from the focused row should keep their place.
+  const rowScroll =
+    refocused &&
+    listRoute !== null &&
+    previousMountedRouteKey === listRoute &&
+    focused?.matches(".agent-table [data-refocus-key]") &&
+    inViewport(focused) &&
+    // A pending link continues the previous reveal only if the reader stayed there.
+    (!focused.hasAttribute("data-return-focus-href") ||
+      focused.getAttribute("data-refocus-scroll") === agentListScrollPosition(focused))
+      ? { x: window.scrollX, y: window.scrollY }
       : null;
   const trackDeletionLanding =
     agentsLanding === "deletion-status-unavailable" && listRoute !== null;
@@ -2048,10 +2347,25 @@ async function loadPage({
   let searchForRetry: AgentSearchFocus | null = null;
   let admittedSearch: AgentSearchFocus | null = null;
   const outgoingScrollY = listRoute && outgoingAgentView ? window.scrollY : 0;
-  let shell: LoadingShell | null =
-    knownPrivateState && !openingAgent
-      ? holdShownView({ busyCue: !resumingView, keepFocus: !resumingView })
-      : null;
+  const changingAgentScope =
+    knownPrivateState &&
+    (fromNavigation || restoreHistory !== null) &&
+    !openingAgent &&
+    shownAgentScope !== undefined &&
+    shownAgentScope !== current.namespace;
+  let shell: LoadingShell | null = null;
+  if (changingAgentScope) {
+    // Show the destination without the previous Agent's ID, actions or data.
+    shell = renderShell(privatePage, true, { page: null, agentScope: current.namespace });
+    if (focused?.closest(".content, .sidebar")) {
+      app.querySelector<HTMLElement>(".content h1")!.focus({ preventScroll: true });
+    }
+  } else if (knownPrivateState && !openingAgent) {
+    shell = holdShownView({
+      busyCue: !resumingView,
+      keepFocus: !resumingView || resumingAgentHeading,
+    });
+  }
   const heldAgentReturn =
     listRoute &&
     outgoingAgentView &&
@@ -2059,7 +2373,11 @@ async function loadPage({
     retainedView &&
     retainedFocus &&
     "href" in retainedFocus;
-  const heldAgentShell = heldAgentReturn ? outgoingAgentView.closest(".shell") : null;
+  // An interrupted navigation can clear mountedAgent while the same Agent is still on screen.
+  const heldAgentShell =
+    shell && (heldAgentReturn || (fromNavigation && agentId && shownPage?.agentId === agentId))
+      ? shell.view.closest(".shell")
+      : null;
   if (heldAgentReturn) {
     keepHeldAgentScroll(outgoingAgentView, outgoingScrollY, retainedView.scrollY);
   }
@@ -2071,6 +2389,10 @@ async function loadPage({
     document.activeElement === app.querySelector<HTMLHeadingElement>(".content h1")
       ? document.activeElement
       : null;
+  const heldHeadingHasFocus = () =>
+    heldHeading !== null &&
+    document.activeElement === heldHeading &&
+    (!resumingAgentHeading || (!document.hidden && document.hasFocus()));
   // A reader who moves away and back has still moved on. Exempt only our own heading transfer.
   let expectedHeading: HTMLElement | null = null;
   const trackSecretReturn =
@@ -2080,15 +2402,27 @@ async function loadPage({
     retainedFocus != null &&
     "key" in retainedFocus;
   const returningToDraft =
-    agentHistory &&
+    (agentHistory || continuingDraftFocus) &&
     retainedView?.state?.agent?.id === current.agentId &&
     current.url.searchParams.get("revision") === "draft" &&
     (current.url.searchParams.get("tab") ?? "configuration") === "configuration";
+  const trackReturnFocus =
+    trackSecretReturn ||
+    returningToDraft ||
+    (fromNavigation && restoreHistory && listRoute && retainedFocus);
   let returnFocusMoved = Boolean(returningToDraft && shellHadFocus);
   const mayReturnFocus = () =>
-    !(trackSecretReturn || returningToDraft) ||
+    !trackReturnFocus ||
     (!returnFocusMoved && document.hasFocus() && (!returningToDraft || !document.hidden));
   const onFocus = (event: FocusEvent) => {
+    // Chrome can refocus the same control before or after visibilitychange.
+    // A move to any other control still cancels the return, even if focus comes back here.
+    if (
+      (returningToDraft && event.target === heldHeading) ||
+      (rowScroll && event.target === focused)
+    ) {
+      return;
+    }
     if (event.target !== expectedHeading && event.target !== document.body) {
       returnFocusMoved = true;
       // Both snapshots can return focus to Search if the new control later blurs.
@@ -2100,8 +2434,19 @@ async function loadPage({
       }
     }
   };
-  if (search || trackSecretReturn || returningToDraft || trackDeletionLanding) {
+  if (search || trackReturnFocus || trackDeletionLanding || rowScroll) {
     document.addEventListener("focusin", onFocus, { capture: true, signal: lifetime.signal });
+  }
+  if (returningToDraft && retainedView?.agentReturnControl && shownPage?.agentId === agentId) {
+    // Only the interrupted history load can offer its place to the next check of this draft.
+    retainedView.pendingDraftFocus = () => !returnFocusMoved && heldHeadingHasFocus();
+    lifetime.signal.addEventListener(
+      "abort",
+      () => {
+        delete retainedView.pendingDraftFocus;
+      },
+      { once: true },
+    );
   }
   const pendingSearch = () =>
     search &&
@@ -2123,7 +2468,7 @@ async function loadPage({
   let shownStandIn: { view: HTMLElement } | null = null;
   let standInTitle: string | null = null;
   // The shell that says it is checking Namespace access, while it is the one shown.
-  let pendingNamespaceShell: Shell | null = null;
+  let pendingNamespaceShell: LoadingShell | null = null;
   // When the loading delay put a loading page on screen (performance.now()), or null.
   let loadingShownAt: number | null = null;
   let sessionResolved = false;
@@ -2189,8 +2534,14 @@ async function loadPage({
   // A return or refocus that can reuse its retained view keeps the shown page and, past
   // stillCheckingDelayMs, says it is still checking. Other loads, Refresh included, show
   // loading after loadingDelayMs (finding 1442).
-  const recheck = held && retained && reuseView;
+  const recheck = held && retained && reuseView && !changingAgentScope;
   const loadingDelay = startup ? startupStatusDelayMs : loadingDelayMs;
+  const showReading = (view: HTMLElement, feature: Page) =>
+    panel(
+      view,
+      "Loading…",
+      current.agentId ? "Reading this Agent." : `Reading ${pages[feature].toLowerCase()}.`,
+    );
   let loadingTimer =
     !held && !startup
       ? null
@@ -2212,8 +2563,19 @@ async function loadPage({
             }
             held = false;
             loadingShownAt = performance.now();
+            // The destination header is already in place. Leave its controls and focus alone.
+            if (changingAgentScope && shell) {
+              if (accessResolved) {
+                // The detail may already be rendering in a hidden view behind this header.
+                showReading((shownStandIn ?? shell).view, privatePage);
+              } else {
+                pendingNamespaceShell = shell;
+                panel(shell.view, "Loading…", "Checking Namespace access.");
+              }
+              return;
+            }
             // The loading page's heading takes focus from the held one it replaces.
-            const headingFocused = heldHeading !== null && document.activeElement === heldHeading;
+            const headingFocused = heldHeadingHasFocus();
             const keepHeadingFocus = () => {
               heldHeading = headingFocused
                 ? app.querySelector<HTMLHeadingElement>(".content h1")
@@ -2231,13 +2593,7 @@ async function loadPage({
             // the loading page that now stands in for it (finding 1537).
             const behind = shownStandIn ? shell!.view : null;
             shell = renderShell(privatePage, false);
-            panel(
-              shell.view,
-              "Loading…",
-              current.agentId
-                ? "Reading this Agent."
-                : `Reading ${pages[privatePage].toLowerCase()}.`,
-            );
+            showReading(shell.view, privatePage);
             if (behind) {
               shownStandIn = shell;
               shell.view.after(behind);
@@ -2249,16 +2605,22 @@ async function loadPage({
     clearTimeout(loadingTimer ?? undefined);
     loadingTimer = null;
   };
-  const authError = current.url.searchParams.get("authError");
-  const providerError = hasKey(externalProviders, authError) ? externalProviders[authError] : null;
-  const authReason = current.url.searchParams.get("authReason");
-  const externalAttempt = takeExternalAttempt();
-  const externalIntent = takeLoginIntent(externalAttempt?.attemptId);
-  if (externalAttempt !== null && providerError === null) {
+  // Retry in this document keeps the original expectation and never repeats the exchange.
+  const returning =
+    session === null && confirming === null
+      ? takeSignInReturn(current, pendingIntent?.kind === "native" ? pendingIntent : null)
+      : null;
+  if (returning !== null) {
+    if ("message" in returning) {
+      stopLoadingTimer();
+      showLogin(returning.message, returning.destination, true);
+      return;
+    }
+    const externalAttempt = returning.attempt;
     // Adopt only the session this tab's own provider attempt created.
     try {
       const confirmed = responseFields(
-        await request(`/api/auth/providers/${externalAttempt.provider}/result`, {
+        await request(`/api/auth/providers/${externalAttempt.route}/result`, {
           method: "POST",
           body: { attemptId: externalAttempt.attemptId },
         }),
@@ -2266,54 +2628,62 @@ async function loadPage({
       if (!lifetime.isCurrent(active)) {
         return;
       }
-      if (typeof confirmed?.sessionKey !== "string" || confirmed.sessionKey.length === 0) {
+      if (typeof confirmed.sessionKey !== "string" || !bindingValue.test(confirmed.sessionKey)) {
         throw new Error("Missing session binding");
       }
-      pinSessionKey(confirmed.sessionKey);
-      pendingIntent = externalIntent;
+      pinnedSessionKey = confirmed.sessionKey;
+      confirming = "key";
+      pendingIntent = returning.destination;
     } catch (error) {
       if (lifetime.isCurrent(active)) {
-        showLogin(
-          providerExchangeFailure(error, externalProviders[externalAttempt.provider].label),
-        );
+        stopLoadingTimer();
+        showLogin(providerExchangeFailure(error, externalAttempt.label), null, true);
       }
       return;
     }
   }
   try {
-    // A pinned key alone covers a provider exchange that confirmed a session now missing.
     const hadSession = session !== null || pinnedSessionKey !== null || recalledSignedIn();
     const previousOwner = sessionOwnerKey(session);
     const resolvedSession = await readSession();
     if (!lifetime.isCurrent(active)) {
       return;
     }
-    if (resolvedSession !== null && pinnedSessionKey === null) {
-      pinSessionKey(resolvedSession.sessionKey);
-    } else if (resolvedSession !== null && resolvedSession.sessionKey !== pinnedSessionKey) {
-      // The controller rejects a mismatched key; never act on another session regardless.
+    if (confirming !== null) {
+      const matches =
+        resolvedSession !== null &&
+        (confirming === "key"
+          ? resolvedSession.sessionKey === pinnedSessionKey
+          : resolvedSession.user.email.trim().toLowerCase() === confirming.email);
+      if (!matches) {
+        showLogin(restartSignIn, null, true);
+        return;
+      }
+      confirming = null;
+      discardAttempt();
+    } else if (
+      resolvedSession !== null &&
+      pinnedSessionKey !== null &&
+      resolvedSession.sessionKey !== pinnedSessionKey
+    ) {
+      // The controller rejects a mismatched key. Never act on another session.
       showExpiredLogin();
       return;
     }
     session = resolvedSession;
     if (session === null) {
-      const destination =
-        providerError !== null || current.feature === "login"
-          ? null
-          : (pendingIntent ?? loginDestination(current));
+      const expired =
+        hadSession &&
+        current.feature !== "login" &&
+        current.url.pathname !== "/console/" &&
+        current.url.pathname !== "/console";
       showLogin(
-        providerError !== null
-          ? providerCallbackFailure(providerError.label, authReason)
-          : hadSession &&
-              current.feature !== "login" &&
-              current.url.pathname !== "/console/" &&
-              current.url.pathname !== "/console"
-            ? "Your session has expired."
-            : "",
-        destination,
+        expired ? "Your session has expired." : "",
+        current.feature === "login" ? null : (pendingIntent ?? loginDestination(current)),
       );
       return;
     }
+    pinnedSessionKey = session.sessionKey;
     sessionResolved = true;
     rememberSignedIn(true);
     const owner = sessionOwnerKey(session);
@@ -2433,7 +2803,11 @@ async function loadPage({
       // keeps the scope beside its rows until the destination replaces them. A page held for
       // another page (Agents on the way to Backends, say) keeps its selector disabled: a pick
       // there would open the destination, not the page it heads (finding 1527).
-      shellUI.updateNamespaces(namespaces, { preservePageScope: held });
+      shellUI.updateNamespaces(namespaces, { preservePageScope: held && !changingAgentScope });
+      if (changingAgentScope && pendingNamespaceShell && !scopedNamespaceUnavailable) {
+        showReading(pendingNamespaceShell.view, privatePage);
+        pendingNamespaceShell = null;
+      }
     }
     // The destination's first read runs before its shell renders, so the held page (or
     // loading) is replaced once, by the page itself (finding 1407).
@@ -2555,7 +2929,10 @@ async function loadPage({
           }
           // A denial this tab remembers is audited, so it is not asked again; a rebuild would
           // show the same refusal without asking.
-          if (answer === refusedRead(403) && deniedReads.has(path)) {
+          // The native card can discard a success after a newer permission check. Its
+          // remembered denial still applies even though the view recorded the successful read.
+          const nativeStatus = agentPath !== null && path === `${agentPath}/native-admin`;
+          if ((answer === refusedRead(403) || nativeStatus) && deniedReads.has(path)) {
             refused.set(path, 403);
             return;
           }
@@ -2619,6 +2996,10 @@ async function loadPage({
     ) {
       returnFocus = retainedFocus;
     }
+    const returningRevision =
+      fromNavigation && listRoute && returnFocus && "href" in returnFocus
+        ? returnFocus.pendingLink
+        : null;
     // Move focus to the Agent's heading only if the opening heading still owns it.
     focusAgentResult = document.activeElement === pendingAgentHeading;
     // Holding the page made it inert. If the reader moved on, don't reclaim focus even if
@@ -2654,12 +3035,18 @@ async function loadPage({
         returnFocusMoved = true;
       }
       const headerFocus = versionHeaderFocus();
+      if (resumingAgentHeading && heldHeadingHasFocus()) {
+        focusAgentResult = true;
+      }
       const restoredShell = mountRetainedView(current, retainedView, privatePage);
-      // The shell already restores Namespace focus. Keep that control in view too.
+      // Keep the focused shell control in view when remounting the retained page.
       const keptNamespaceFocus =
         (switchingVersion || (fromNavigation && listRoute !== null)) &&
         restoredShell.scopeSelector?.contains(document.activeElement);
-      if (!headerFocus && !keptNamespaceFocus) {
+      // The shell may already have kept the control, or the refocus check will restore it below.
+      const topbarControl = restoreFocus ? focused : document.activeElement;
+      const keptTopbarFocus = topbarControl?.matches(".mobile-toggle, .topbar-avatar");
+      if (!headerFocus && !keptNamespaceFocus && !keptTopbarFocus) {
         window.scrollTo({ top: retainedView.scrollY, left: 0 });
       }
       shell = restoredShell;
@@ -2673,7 +3060,7 @@ async function loadPage({
       retainedState.resumeDrafts?.();
       // Timers that fired while the view was detached stopped; let them re-arm.
       for (const resume of retainedState.resumeHandlers) {
-        resume();
+        resume(returningRevision ?? undefined);
       }
       navigateAgentTab = retainedState.tabNavigation;
       leaveGuard = retainedState.leaveGuard ?? null;
@@ -2682,14 +3069,34 @@ async function loadPage({
       markMountedRoute(current);
       restoreRefocus = () => {
         (restoreFocus ?? namespaceShellFocus ?? headerFocus)?.restore(restoredShell.view);
-        if (returningToDraft && mayReturnFocus() && document.activeElement === document.body) {
-          retainedView.restoreAgentControl?.();
+        const control = retainedView.agentReturnControl;
+        if (returningToDraft && !returnFocusMoved && document.activeElement === document.body) {
+          if (mayReturnFocus()) {
+            control?.restore();
+            return;
+          }
+          if (control?.element instanceof HTMLTextAreaElement) {
+            // A draft admitted while hidden must pass the foreground recheck before taking focus.
+            retainedState.deferredConfigurationFocus = {
+              editor: control.element,
+              cancel: cancelOnFocusMove(control.element),
+              restore: control.restore,
+            };
+          }
         }
+        // Keep the editor's reading position even if the reader chose another control.
+        control?.restoreEditorScroll();
       };
       return;
     }
     // The destination rebuilds: a retained view that did not match is stale from here on.
     forgetRetainedView(taken);
+    // Check before replacing the list. A shorter list can clamp the scroll position.
+    const revealRefocusTarget =
+      rowScroll !== null &&
+      restoreFocus !== null &&
+      rowScroll.x === window.scrollX &&
+      rowScroll.y === window.scrollY;
     // An Agent page renders hidden behind what is on screen (the opening panel, a held page or
     // a loading status), whose shell stays until the overview reveals. The Agent's shell,
     // heading, toolbar and overview then replace it in one frame, however the Agent was
@@ -2708,15 +3115,14 @@ async function loadPage({
         : startupStandIn
           ? { view: startupStandIn, diagnostics: null }
           : null;
-    // A held return keeps saying it is still checking while the Agent renders (finding 1442), and
-    // a startup status gives way to loading at the delay. Other timers would replace the
-    // stand-in's shell, so they stop here.
-    if (!standIn || !(recheck || startupStandIn)) {
+    // Keep the wait cue alive while the Agent renders behind a retained view (finding 1442),
+    // startup status or a new Namespace header. Other timers would replace the stand-in's shell.
+    if (!standIn || !(recheck || startupStandIn || changingAgentScope)) {
       stopLoadingTimer();
     }
     if (standIn && standIn === pendingNamespaceShell) {
       // Admission is done; the stand-in names the read that remains.
-      panel(standIn.view, "Loading…", "Reading this Agent.");
+      showReading(standIn.view, privatePage);
     }
     if (standIn) {
       const detailView = element("div", { "aria-live": "polite", "aria-busy": "true", hidden: "" });
@@ -2930,6 +3336,8 @@ async function loadPage({
       namespace: namespaces.find((item) => item.id === namespaceId),
       secretsCreateAllowed,
       agentsCreateAllowed,
+      publishPluginsAllowed: () =>
+        namespacePermissions().then((permissions) => permissions?.publishPlugins),
       request: viewRequest,
       mutationVersion: () => viewState.mutations,
       navigate,
@@ -3120,7 +3528,7 @@ async function loadPage({
           // the Agent's heading, focused once under its name.
           const focusHeading =
             document.activeElement === pendingAgentHeading ||
-            (heldHeading !== null && document.activeElement === heldHeading) ||
+            heldHeadingHasFocus() ||
             shownNow.view.contains(document.activeElement);
           const headerFocus = versionHeaderFocus();
           const detailShell = renderShell(privatePage, false);
@@ -3166,7 +3574,11 @@ async function loadPage({
             }
           },
         },
-        { agent: firstAgent, confirmPermissions: confirmDetailPermissions },
+        {
+          agent: firstAgent,
+          confirmPermissions: confirmDetailPermissions,
+          retryDeniedReads: fromRefresh,
+        },
       );
       // The load settles with the Agent's page shown, not its placeholder.
       await revealed;
@@ -3197,6 +3609,10 @@ async function loadPage({
         items,
         permissions: firstPermissions,
         resumed: resumingView,
+        refocusLink:
+          owner === previousOwner && previousMountedRouteKey === listRoute
+            ? (restoreFocus?.pendingLink ?? null)
+            : returningRevision,
       });
       showChatLinkFailure(shell.view, chatLinkFailure);
       updateDeletionStatusNotice(shell.view, showDeletionStatusNotice);
@@ -3205,7 +3621,8 @@ async function loadPage({
       // a row's name or icon returns to the same control in the rebuilt row instead of falling
       // to the body (finding D814).
       const rebuiltView = shell.view;
-      restoreRefocus = () => refocused?.restore(rebuiltView, { rebuilt: true });
+      restoreRefocus = () =>
+        refocused?.restore(rebuiltView, { rebuilt: true, revealRowTarget: revealRefocusTarget });
     } else if (current.feature === "namespaces") {
       renderNamespaces(
         {
@@ -3371,7 +3788,11 @@ async function loadPage({
     forgetRetainedView(taken);
     shownStandIn = null;
     if (status === 401) {
-      showExpiredLogin();
+      if (confirming !== null) {
+        showLogin(restartSignIn, null, true);
+      } else {
+        showExpiredLogin();
+      }
       return;
     }
     if (!accessResolved || privatePage === null) {
@@ -3560,20 +3981,12 @@ async function loadPage({
           (returnFocus && document.activeElement === heldHeading))
       ) {
         const target = returnFocus;
+        const revision = target && "href" in target ? target.pendingLink : null;
         // A deployment being reread can receive return focus, but is not a link until it settles.
         const focusTarget =
           target &&
           (!current.agentId || document.hasFocus()) &&
-          Array.from(
-            shell.view.querySelectorAll<HTMLElement & { href?: string }>(
-              "href" in target ? "a[href], [data-return-focus-href]" : "button[data-refocus-key]",
-            ),
-          ).find(
-            (item) =>
-              ("href" in target
-                ? (item.dataset.returnFocusHref ?? item.href) === target.href
-                : item.dataset.refocusKey === target.key) && item.checkVisibility(),
-          );
+          returnControlIn(shell.view, target);
         // A rebuild started at the top. Restore the snapshot's scroll and let focus
         // bring the shortcut into view if the page changed height.
         const rebuiltList =
@@ -3590,9 +4003,19 @@ async function loadPage({
         if (restoreScroll && retainedView) {
           window.scrollTo({ top: retainedView.scrollY, left: 0 });
         }
+        const revealName =
+          revision && focusTarget && focusTarget.dataset.refocusKey === revision.fallbackKey;
         (focusTarget || app.querySelector<HTMLHeadingElement>(".content h1"))?.focus({
-          preventScroll: !(restoreScroll || revealFallback),
+          preventScroll: !(restoreScroll || revealFallback || revealName),
         });
+        if (
+          revision &&
+          focusTarget &&
+          document.activeElement === focusTarget &&
+          inViewport(focusTarget)
+        ) {
+          focusTarget.dataset.refocusScroll = agentListScrollPosition(focusTarget);
+        }
       }
       if (fromRefresh && document.activeElement === document.body) {
         // The held page's shell, and the Refresh button pressed in it, were replaced.
@@ -3757,28 +4180,13 @@ async function revalidateMountedAgent(current: Route) {
     activeElement === document.body && !previousFocus?.cancel.signal.aborted
       ? previousFocus
       : undefined;
-  const watchFocus = () => {
-    const cancel = new AbortController();
-    // Returning to the tab can focus the same control as the check starts. A different
-    // control taking focus cancels restoration even if focus later falls to the body.
-    document.addEventListener(
-      "focusin",
-      (event) => {
-        if (event.target !== focused && event.target !== document.body) {
-          cancel.abort();
-        }
-      },
-      { signal: AbortSignal.any([cancel.signal, lifetime.signal]) },
-    );
-    return cancel;
-  };
   const recoveryFocus = focused?.matches('#configuration-editor-feedback[role="status"]')
-    ? watchFocus()
+    ? cancelOnFocusMove(focused)
     : undefined;
   // An opted-in panel can outlive its focused action. Capture its tab before inert.
   const focusPanel = focused?.closest('[role="tabpanel"][data-restore-panel-focus]');
   const focusPanelLabel = focusPanel?.getAttribute("aria-labelledby");
-  const panelFocus = focusPanelLabel ? watchFocus() : undefined;
+  const panelFocus = focusPanelLabel ? cancelOnFocusMove(focused) : undefined;
   if (panelFocus) {
     window.addEventListener("blur", () => panelFocus.abort(), {
       signal: AbortSignal.any([panelFocus.signal, lifetime.signal]),
@@ -3791,7 +4199,7 @@ async function revalidateMountedAgent(current: Route) {
     view.contains(focused) &&
     focused.selectionStart !== focused.selectionEnd
   ) {
-    editorFocus = { editor: focused, cancel: watchFocus() };
+    editorFocus = { editor: focused, cancel: cancelOnFocusMove(focused) };
   }
   if (previousFocus !== editorFocus) {
     previousFocus?.cancel.abort();
@@ -4232,7 +4640,11 @@ async function revalidateMountedAgent(current: Route) {
           state.deferredConfigurationFocus = editorFocus;
         } else if (editorFocus === deferredFocus) {
           // The textarea still owns its selection; focusing it need not restore any text or range.
-          editorFocus.editor.focus({ preventScroll: true });
+          if (editorFocus.restore) {
+            editorFocus.restore();
+          } else {
+            editorFocus.editor.focus({ preventScroll: true });
+          }
         }
       }
       if (!document.hidden || !editorFocus) {
@@ -4431,8 +4843,7 @@ function showAdmissionUnavailable(
 async function logout() {
   loggingOut = true;
   pendingIntent = null;
-  forgetLoginIntent();
-  takeExternalAttempt();
+  discardAttempt();
   clearDrafts();
   const active = resetReads();
   clearPrivate();
@@ -4523,6 +4934,8 @@ window.addEventListener("beforeunload", (event) => {
   }
 });
 window.addEventListener("pagehide", () => {
+  confirming = null;
+  pendingIntent = null;
   clearDrafts();
   resetReads();
   clearPrivate();

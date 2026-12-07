@@ -109,7 +109,7 @@ func (s *applyServer) ServeHTTP(writer http.ResponseWriter, request *http.Reques
 			s.deploy(writer)
 			return
 		}
-		reply(202, `{"id":"rev_44444444-4444-4444-8444-444444444444"}`)
+		reply(202, `{"id":"rev_44444444-4444-4444-8444-444444444444","namespaceId":"`+testNamespaceID+`","agentId":"`+testAgentID+`"}`)
 	default:
 		writer.WriteHeader(http.StatusNotFound)
 	}

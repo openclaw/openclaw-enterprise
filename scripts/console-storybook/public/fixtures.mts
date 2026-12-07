@@ -16,6 +16,11 @@ import type {
   SecretReference,
 } from "@openclaw-enterprise/contracts";
 import type { Static } from "typebox";
+import {
+  pendingProviders,
+  type NamedOidcProvider,
+  type PendingSignIn,
+} from "./scenario-groups/sign-in.mts";
 import type { StoredConfiguration } from "./configuration-store.mts";
 import { createConfigurationStore } from "./configuration-store.mts";
 import { candidateDeploymentError } from "./deployment-fixture.mts";
@@ -61,6 +66,7 @@ type FixtureScenario = Parameters<typeof createConfigurationStore>[0] &
     oauthPollCreateDenied?: boolean;
     observabilityUrl?: string;
     repositoryOptions?: readonly RepositoryOption[];
+    pluginImport?: "admin" | "denied" | "invalid";
     pluginDiscovery?: Parameters<typeof servePluginDiscovery>[0];
     pluginCapabilities?: Omit<
       NonNullable<Parameters<typeof installationFixture>[0]["pluginCapabilities"]>,
@@ -88,7 +94,6 @@ type FixtureScenario = Parameters<typeof createConfigurationStore>[0] &
     secretCallerPermissions?: { update?: boolean; delete?: boolean };
     secretConsumers?: {
       agents: readonly string[];
-      configurations: readonly string[];
       credentialSources: readonly string[];
       provisioningRequests: readonly string[];
       unreadable: number;
@@ -96,14 +101,14 @@ type FixtureScenario = Parameters<typeof createConfigurationStore>[0] &
     };
     rules?: Parameters<typeof createFixtureFetch>[0];
     signedOut?: boolean;
-    pendingOidcAttempt?: boolean;
+    pendingSignIn?: PendingSignIn;
     expiredSession?: boolean;
-    pendingGoogleAttempt?: boolean;
     emptyNamespaces?: boolean;
     additionalNamespaceNames?: readonly string[];
     emptyBackends?: boolean;
     harnessGrantMissing?: boolean;
     oidcEnabled?: boolean;
+    oidcProviders?: readonly NamedOidcProvider[];
     googleEnabled?: boolean;
     passwordRecoveryOnly?: boolean;
     namespaceDeleteDenied?: boolean;
@@ -193,25 +198,47 @@ const auth: HarnessAuthBinding = { method: "api_key", source: secretRef("sec_dem
 // This is a presentation fixture, not a controller implementation or backend test double.
 // Every request stays inside this frame. Unsupported requests fail visibly, never go live.
 export function installFixture(scenario: FixtureScenario, evidence: FixtureEvidence) {
+  let publishedPlugin = false;
+  const previewDigest = "4db48de7d3d1e7d2986f913a3687b238d08744b86585a6f14900e5c5c8d47e74";
+  const previewPluginId = "occ-import:" + previewDigest;
+  const previewSource = { id: "cs_00000000-0000-4000-8000-000000000092", name: "Reports account" };
+  // Only Agent-scoped advice counts denied bindings the caller cannot read.
+  const deniedSecrets = scenario.secretOperateDenied ?? [];
+  const operateDenied = deniedSecrets.filter((id) => id !== scenario.unreadableSecretId);
   const namespaceRechecks = [...(scenario.namespaceRechecks ?? [])];
   let podRolloverStatusReads = 0;
   let harnessStatusReads = 0;
   let signedIn = !scenario.signedOut;
   let repositoryDescriptionRequests = 0;
-  if (scenario.pendingOidcAttempt) {
-    // Simulates returning from an OIDC callback started in this tab.
-    sessionStorage.setItem("occ.console.oidcAttempt", "a".repeat(43));
+  // Preview frames share tab storage. Reset only sign-in state, including
+  // records from older previews, before seeding this scenario.
+  for (const key of [
+    "externalAttempt",
+    "providerAttempt",
+    "loginIntent",
+    "googleAttempt",
+    "oidcAttempt",
+    "oidcLabel",
+    "oidcLabels",
+    "signedIn",
+  ]) {
+    sessionStorage.removeItem("occ.console." + key);
   }
-  // Preview frames share tab storage, so every scenario sets the signed-in mark itself: only
-  // one whose tab had a session before it expired keeps it; a first visit has none.
-  if (scenario.expiredSession) {
+  if (scenario.pendingSignIn) {
+    const { route, label } = pendingProviders[scenario.pendingSignIn];
+    sessionStorage.setItem("occ.console.signedIn", "provider");
+    sessionStorage.setItem(
+      "occ.console.providerAttempt",
+      JSON.stringify({
+        route,
+        label,
+        attemptId: "a".repeat(43),
+        time: Date.now(),
+        intent: null,
+      }),
+    );
+  } else if (scenario.expiredSession) {
     sessionStorage.setItem("occ.console.signedIn", "1");
-  } else {
-    sessionStorage.removeItem("occ.console.signedIn");
-  }
-  if (scenario.pendingGoogleAttempt) {
-    // Simulates returning from a Google callback started in this tab.
-    sessionStorage.setItem("occ.console.googleAttempt", "a".repeat(43));
   }
   let serial = 100;
   const nextId = (prefix: string) =>
@@ -249,7 +276,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
   const bindings: StoredIdentity[] = [];
   const session = {
     authenticated: true,
-    sessionKey: "storybook-session",
+    sessionKey: "s".repeat(43),
     user: scenario.sessionUser ?? {
       id: "storybook-operator",
       name: "Demo Operator",
@@ -309,10 +336,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
     {
       id: "sa_demo",
       name: "Research service",
-      credential: {
-        kind: "access_token",
-        sourceId: "cs_00000000-0000-4000-8000-000000000010",
-      },
+      credentialSourceId: "cs_00000000-0000-4000-8000-000000000010",
       backendId: "chatgpt-demo",
       status: "active",
       createdAt,
@@ -440,31 +464,33 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
   const answer = async (url: URL, method: string, body: unknown): Promise<Response> => {
     const path = url.pathname;
     if (path === "/api/auth/providers" && method === "GET") {
+      const named = scenario.oidcProviders;
+      const legacy =
+        named?.find((provider) => provider.route === "oidc") ??
+        (scenario.oidcEnabled
+          ? { label: "single sign-on", authorizationUrl: "https://idp.example.test/authorize" }
+          : undefined);
+      const google = scenario.googleEnabled === true;
       return response({
-        oidc: scenario.oidcEnabled === true,
-        ...(scenario.oidcEnabled
-          ? {
-              oidcSignIn: {
-                label: "single sign-on",
-                authorizationUrl: "https://idp.example.test/authorize",
-              },
-            }
-          : {}),
-        google: scenario.googleEnabled === true,
+        oidc: legacy !== undefined,
+        ...(legacy && {
+          oidcSignIn: { label: legacy.label, authorizationUrl: legacy.authorizationUrl },
+        }),
+        ...(named && { oidcProviders: named }),
+        google,
         password: scenario.passwordRecoveryOnly !== true,
-        sessionBinding: scenario.oidcEnabled === true || scenario.googleEnabled === true,
+        sessionBinding: google || legacy !== undefined || (named?.length ?? 0) > 0,
       });
     }
     if (
-      (path === "/api/auth/providers/oidc/start" || path === "/api/auth/providers/google/start") &&
+      /^\/api\/auth\/providers\/(?:google|oidc(?:\/[a-z][a-z0-9-]{0,31})?)\/start$/.test(path) &&
       method === "POST"
     ) {
       // Keep the preview local; provider navigation needs real backend verification.
       return error(503);
     }
     if (
-      (path === "/api/auth/providers/oidc/result" ||
-        path === "/api/auth/providers/google/result") &&
+      /^\/api\/auth\/providers\/(?:google|oidc(?:\/[a-z][a-z0-9-]{0,31})?)\/result$/.test(path) &&
       method === "POST"
     ) {
       return response({ sessionKey: session.sessionKey });
@@ -479,6 +505,12 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
     if (path === "/api/auth/sign-out" && method === "POST") {
       signedIn = false;
       return response({});
+    }
+    if (
+      scenario.oauthCatalog === "discovery-loading" &&
+      path === "/credential-clients/github-app/preview"
+    ) {
+      return new Promise<Response>(() => {});
     }
     const templateResponse = templates(path, method, body, url.searchParams);
     if (templateResponse) {
@@ -700,6 +732,42 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           /^agents\/[^/]+\/repository-options$/.test(resource)) &&
         method === "GET"
       ) {
+        if (scenario.oauthCatalog === "discovery-agent") {
+          const githubInstallations = [
+            {
+              githubAppClientId: "ccr_00000000-0000-4000-8000-000000000008",
+              clientName: "Release automation",
+              githubInstallationId: "67890",
+              accountLogin: "acme",
+            },
+          ];
+          const choices = url.searchParams.has("githubInstallationId")
+            ? [
+                {
+                  repositoryRef: "7101",
+                  displayName: "Website",
+                  allowedProfiles: ["github-repository"],
+                  githubSelection: {
+                    repository: "acme/site",
+                    access: "write",
+                    review: "a".repeat(64),
+                  },
+                },
+                {
+                  repositoryRef: "7102",
+                  displayName: "acme/docs",
+                  allowedProfiles: ["github-repository"],
+                  githubSelection: {
+                    repository: "acme/docs",
+                    access: "write",
+                    apiLimits: { pull_requests: "write" },
+                    review: "b".repeat(64),
+                  },
+                },
+              ]
+            : [];
+          return response(choices, 200, undefined, { githubInstallations });
+        }
         const options = scenario.repositoryOptions ?? [
           {
             repositoryRef: "application",
@@ -755,6 +823,48 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
         const selectedPreset = presets.find((item) => item.id === resource.split("/")[1]);
         return selectedPreset ? response(selectedPreset) : error(404);
       }
+      if (
+        scenario.pluginImport &&
+        method === "POST" &&
+        (resource === "plugin-releases/preview" || resource === "plugin-releases")
+      ) {
+        if (scenario.pluginImport === "denied") {
+          return error(403, "FORBIDDEN");
+        }
+        if (scenario.pluginImport === "invalid") {
+          return error(422, "INVALID_REQUEST", "The package contains an unsafe relative path.");
+        }
+        const preview = {
+          format: "claude",
+          name: "weekly-reports",
+          version: "1.0.0",
+          description: "Prepare a weekly summary from the reporting service.",
+          digest: previewDigest,
+          archiveSha256: "0".repeat(64),
+          skills: ["weekly-summary"],
+          mcpServers: [
+            { name: "reports", url: "https://reports.example.com/mcp", bearerEnv: "REPORTS_TOKEN" },
+          ],
+          unsupported: [
+            {
+              component: "hooks",
+              reason: "This component does not run on the dedicated OpenClaw worker.",
+            },
+          ],
+        };
+        if (resource === "plugin-releases") {
+          if (
+            typeof body !== "object" ||
+            body === null ||
+            !("digest" in body) ||
+            body.digest !== preview.digest
+          ) {
+            return error(422, "INVALID_REQUEST");
+          }
+          publishedPlugin = true;
+        }
+        return response(preview);
+      }
       if (resource === "agents/plugins" && method === "POST" && scenario.pluginDiscovery) {
         return servePluginDiscovery(scenario.pluginDiscovery, "catalog", body, response, error);
       }
@@ -782,37 +892,6 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
             );
           }
           const input = Object(body) as Record<string, unknown>;
-          if (
-            input.type === "openai" &&
-            scenario.credentialSourceTypes?.some(({ type }) => type === input.type)
-          ) {
-            const refs = Object(input.secrets) as Record<string, unknown>;
-            const key = Object(refs.api_key) as Partial<SecretReference>;
-            const secret = typeof key.id === "string" ? secrets.get(key.id) : undefined;
-            if (
-              typeof input.name !== "string" ||
-              "secret" in input ||
-              key.kind !== "secret" ||
-              key.namespaceId !== namespaceId ||
-              !secret
-            ) {
-              return error(400, "INVALID_REQUEST", "Choose a model Secret in this Namespace.");
-            }
-            const id = nextId("cs");
-            const saved: StoredCredentialSource = {
-              id,
-              namespaceId,
-              name: input.name,
-              type: input.type,
-              ownerCapability: "credential_gateway",
-              config: {},
-              secrets: { api_key: secret.ref },
-              state: "ready",
-              ref: { kind: "credential_source", namespaceId, id },
-            };
-            credentialSources.set(id, saved);
-            return response(saved, 201);
-          }
           const material = input.secret;
           if (
             input.type !== "static" ||
@@ -876,6 +955,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
       }
       if (resource === "permissions" && method === "GET") {
         return response({
+          publishPlugins: scenario.pluginImport === "admin" || scenario.pluginImport === "invalid",
           delete: !scenario.namespaceDeleteDenied && !scenario.namespaceDeleteRestricted,
           agents: {
             create: !scenario.readOnlyPermissionSummary && !scenario.agentCreateRestricted,
@@ -892,7 +972,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
         });
       }
       if (resource === "permissions/secrets" && method === "GET") {
-        return response({ operateDenied: scenario.secretOperateDenied ?? [] });
+        return response({ operateDenied });
       }
       // Members can configure browser access; guided provisioning remains administrator-only.
       if (resource === "agent-capabilities" && method === "GET") {
@@ -932,6 +1012,66 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
                 : scenario.auth === "api-source"
                   ? { hostedCredential: "api_key" }
                   : {}),
+            ...(publishedPlugin && {
+              credentialSlots: [
+                {
+                  pluginId: previewPluginId,
+                  releaseSha256: previewDigest,
+                  id: "reports",
+                  label: "reports",
+                  serverUrl: "https://reports.example.com/mcp",
+                  toolDiscovery: true,
+                  sources: [previewSource],
+                },
+              ],
+            }),
+          });
+        }
+        if (
+          suffix === "/plugins/details" &&
+          method === "POST" &&
+          publishedPlugin &&
+          body &&
+          typeof body === "object" &&
+          "pluginId" in body &&
+          body.pluginId === previewPluginId
+        ) {
+          const connection = "managedConnection" in body ? body.managedConnection : undefined;
+          if (
+            !connection ||
+            typeof connection !== "object" ||
+            !("slot" in connection) ||
+            connection.slot !== "reports" ||
+            !("sourceId" in connection) ||
+            connection.sourceId !== previewSource.id
+          ) {
+            return error(403, "FORBIDDEN");
+          }
+          return response({
+            id: previewPluginId,
+            name: "weekly-reports 1.0.0 (4db48de7d3d1)",
+            tools: [
+              { id: "read_report", name: "read_report", description: "Read this week's report." },
+              {
+                id: "publish_report",
+                name: "publish_report",
+                description: "Publish the reviewed report.",
+              },
+            ],
+          });
+        }
+        if (suffix === "/plugins" && method === "POST" && publishedPlugin) {
+          return response({
+            plugins: [
+              {
+                id: previewPluginId,
+                name: "weekly-reports 1.0.0 (4db48de7d3d1)",
+                description: "Prepare a weekly summary from the reporting service.",
+                selectableWithoutTools: true,
+                tools: [],
+              },
+            ],
+            nextCursor: null,
           });
         }
         if (suffix === "/plugins" && method === "POST" && scenario.pluginDiscovery) {
@@ -960,7 +1100,10 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           );
         }
         if (suffix === "/permissions/secrets" && method === "GET") {
-          return response({ operateDenied: scenario.secretOperateDenied ?? [] });
+          return response({
+            operateDenied,
+            unreadableOperateDenied: deniedSecrets.length - operateDenied.length,
+          });
         }
         if (
           suffix === "/native-admin/launch" &&
@@ -1526,7 +1669,6 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
             consumers: structuredClone(
               scenario.secretConsumers ?? {
                 agents: [],
-                configurations: [],
                 credentialSources: [],
                 provisioningRequests: [],
                 unreadable: 0,
@@ -1547,12 +1689,9 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
             consumers &&
             (consumers.unreadable ||
               consumers.truncated ||
-              [
-                consumers.agents,
-                consumers.configurations,
-                consumers.credentialSources,
-                consumers.provisioningRequests,
-              ].some((ids) => ids.length))
+              [consumers.agents, consumers.credentialSources, consumers.provisioningRequests].some(
+                (ids) => ids.length,
+              ))
           ) {
             return response(undefined, 409, "RESOURCE_CONFLICT");
           }

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
-import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell.ts";
-import type { OpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
-import type { OpenShellSandboxDriverOptions } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
+import type { OpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import type { OpenShellSandboxDriverOptions } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import {
   ConfigurationValidationError,
   type OpenShellBackendConfiguration,
@@ -81,18 +81,21 @@ export async function loadSelectedOpenShellAgentInstallation(
     installation,
     computeId,
     tokenServiceId,
+    proxyId = installation.drivers.sandbox.id,
     core,
     gatewayClient,
   }: {
     installation: ReturnType<typeof buildSandboxInstallation>;
     computeId: string;
     tokenServiceId: string;
+    proxyId?: string | null;
     core: object;
     gatewayClient: OpenShellGatewayClient;
   },
 ) {
   Object.assign(installation.drivers, {
     token_service: { id: tokenServiceId, configuration: {} },
+    ...(proxyId === null ? {} : { credential_proxy: { id: proxyId, implementation: "openshell" } }),
   });
   installation.drivers.compute.id = computeId;
   Reflect.deleteProperty(installation.drivers.compute.configuration.network, "gatewayClients");

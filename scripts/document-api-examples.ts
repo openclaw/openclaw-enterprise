@@ -1,6 +1,7 @@
 import { STATUS_CODES } from "node:http";
 import {
   parameterExamples,
+  repositoryOptionsExamples,
   requestExamples,
   responseExamples,
   errorExamples,
@@ -18,6 +19,9 @@ const rateLimitCodes: Record<string, string | undefined> = {
   createAuthAccount: "RATE_LIMITED",
   signInEmail: "RATE_LIMITED",
   completeNamespaceConnection: "RATE_LIMITED",
+  completeNamespaceConnectionAtCallback: "RATE_LIMITED",
+  previewPluginRelease: "RATE_LIMITED",
+  publishPluginRelease: "RATE_LIMITED",
   getAgentSandboxRecommendations: "RUNTIME_LOGS_RATE_LIMITED",
   getAgentDeploymentRuntime: "RUNTIME_LOGS_RATE_LIMITED",
   getAgentDeploymentRuntimeLogs: "RUNTIME_LOGS_RATE_LIMITED",
@@ -82,12 +86,12 @@ export function documentApiExamples<T>(document: T): T {
         if (typeof parameterName !== "string") {
           throw new Error(`Missing parameter name: ${name}`);
         }
-        const value =
-          parameterName === "cursor"
-            ? Object.hasOwn(cursorExamples, name)
-              ? cursorExamples[name]
-              : undefined
-            : lookup(parameterExamples, parameterName);
+        let value = lookup(parameterExamples, parameterName);
+        if (parameterName === "cursor") {
+          value = lookup(cursorExamples, name);
+        } else if (parameterName === "credentialClientId" && path.includes("/github-app/")) {
+          value = parameterExamples.githubAppClientId;
+        }
         if (value === undefined) {
           throw new Error(`Missing parameter example: ${name}.${parameterName}`);
         }
@@ -149,12 +153,18 @@ export function documentApiExamples<T>(document: T): T {
               value: { error: { code: failure[0], message: failure[1] }, meta },
             };
             content.examples = { example: { $ref: `#/components/examples/${key}` } };
+          } else if (name === "listRepositoryOptions" || name === "listAgentRepositoryOptions") {
+            content.examples = repositoryOptionsExamples;
           } else if (mediaType === "text/event-stream") {
             content.examples = example(
               'data: {"object":"chat.completion.chunk","choices":[{"delta":{"content":"Hello."},"index":0}]}\n\ndata: [DONE]\n\n',
               "Native SSE completion",
             );
-          } else if (name === "completeNamespaceConnection" && mediaType === "text/html") {
+          } else if (
+            (name === "completeNamespaceConnection" ||
+              name === "completeNamespaceConnectionAtCallback") &&
+            mediaType === "text/html"
+          ) {
             content.examples = example(
               "<!doctype html><html>Account connected</html>",
               "Browser consent completion page",

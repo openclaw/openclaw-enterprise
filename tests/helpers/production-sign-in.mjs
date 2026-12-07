@@ -12,14 +12,14 @@ import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import { createInstallationDriverConfiguration } from "./installation-driver-configuration.ts";
 import { createTestConfigurationDriver } from "./configuration-driver.ts";
 import { jsonLineDestination } from "./json-lines.ts";
-import { createTestSecretDriver } from "./secret-driver.mjs";
+import { createTestSecretDriver } from "./secret-driver.ts";
 import {
   privateBootstrapDirectory,
   productionBootstrapEnvironment,
   runBootstrapInstallation,
 } from "./bootstrap-installation.mjs";
 import { cookieHeaderFromSetCookie } from "./auth-session.ts";
-import { createReadyComputeDriver } from "./development.mjs";
+import { createReadyComputeDriver } from "./development.ts";
 import { createOidcProvider } from "./oidc-provider.ts";
 import { composeProduction } from "./password-hasher.ts";
 
@@ -422,7 +422,8 @@ export function fakeOidc(t, { issuer = fixtureOidcIssuer, ...options } = {}) {
   const originalFetch = globalThis.fetch;
   t.mock.method(globalThis, "fetch", (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input);
-    if (url.origin === new URL(fixture.issuer.issuer).origin) {
+    const { issuer, tokenUrl, jwksUrl } = fixture.issuer;
+    if ([issuer, tokenUrl, jwksUrl].some((endpoint) => new URL(endpoint).origin === url.origin)) {
       return fixture.answer(new Request(input, init));
     }
     return originalFetch(input, init);

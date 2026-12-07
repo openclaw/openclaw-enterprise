@@ -15,15 +15,14 @@ import {
   publishWorkflow,
   repository,
   remoteTagDigest,
-  skopeo,
   skopeoLogin,
   validatePackage,
-  verifyGhcr,
   verifyCi,
   verifyEnvironment,
   verifyMainSource,
 } from "./container-release.ts";
 
+import { publishImageVersionTags } from "./container-release/publication.ts";
 import { isReleaseOce } from "./container-release/metadata.ts";
 import { verifyPreparedReleaseChart, readChartVersion } from "./prepare-release-chart.ts";
 
@@ -297,20 +296,6 @@ export async function publishChart(
       authfile,
       existingCharts.length > 0,
     );
-    const imageTags = [];
-    for (const image of images) {
-      const listed = await verifyGhcr(image.destination, image.digest, version);
-      const actual = remoteTagDigest(image.destination, version, authfile, listed);
-      if (actual) {
-        assert.equal(actual, image.digest, "Existing image release tag has different bytes.");
-      }
-      assert.equal(
-        inspectDigest(`docker://${image.destination}:sha-${env.SOURCE_SHA}`, authfile),
-        image.digest,
-        "Source image tag does not match the publication receipt.",
-      );
-      imageTags.push({ ...image, exists: Boolean(actual) });
-    }
     if (existingChartDigest) {
       const pulled = join(temporary, "existing");
       await mkdir(pulled);
@@ -329,39 +314,16 @@ export async function publishChart(
         "Existing chart version has different packaged content.",
       );
     }
-    for (const image of imageTags) {
-      if (image.exists) {
-        continue;
+    if (exactArchive) {
+      // The qualified release has already published both immutable version tags.
+      for (const image of images) {
+        assert.equal(
+          inspectDigest(`docker://${image.destination}:${version}`, authfile),
+          image.digest,
+        );
       }
-      await verifyPublication();
-      const listed = await verifyGhcr(image.destination, image.digest, version);
-      assert.equal(
-        remoteTagDigest(image.destination, version, authfile, listed),
-        null,
-        "Image release tag appeared before publication.",
-      );
-      skopeo(
-        [
-          "copy",
-          "--all",
-          "--preserve-digests",
-          "--authfile",
-          authfile,
-          `docker://${image.destination}@${image.digest}`,
-          `docker://${image.destination}:${version}`,
-        ],
-        { stdio: "inherit" },
-      );
-      assert.equal(
-        inspectDigest(`docker://${image.destination}:${version}`, authfile),
-        image.digest,
-      );
-    }
-    for (const image of images) {
-      assert.equal(
-        inspectDigest(`docker://${image.destination}:${version}`, authfile),
-        image.digest,
-      );
+    } else {
+      await publishImageVersionTags(images, env.SOURCE_SHA, version, authfile, verifyPublication);
     }
     let pushedChartDigest: string | undefined;
     if (!existingChartDigest) {

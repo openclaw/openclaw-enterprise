@@ -16,6 +16,7 @@ import {
   element,
   focusSaveOutcome,
   jsonObjectDiagnostic,
+  revealEditorError,
   revealStatus,
   setHidden,
   setText,
@@ -24,12 +25,15 @@ import {
   validateFields,
 } from "../dom.mjs";
 import { type PluginDiscoveryContext, createPluginDiscovery } from "./plugin-discovery.mjs";
+import { pluginImportControl } from "../plugin-import.mjs";
 import {
   pluginConnectionControl,
+  retireChangedPluginConsent,
+  retirePluginConsent,
   type PluginAccountSlot,
   type SlotConnection,
 } from "./plugin-connection.mjs";
-import { isPluginSelections } from "./plugin-fields.mjs";
+import { bindPluginAccount, isPluginSelections } from "./plugin-fields.mjs";
 import { createSlackApproverField } from "./slack-approvers.mjs";
 import {
   SAVE_REFUSALS,
@@ -123,6 +127,7 @@ interface PluginEditorOptions {
   onState(
     state: Pick<PluginDraft, "dirty" | "outcomeUnknown" | "reloadRequired"> & { saving: boolean },
   ): void;
+  onAccountAttached(plugins: NonNullable<PluginAgent["plugins"]>, configurationId: string): void;
   /** Receives the confirmed PATCH response. */
   onSaved(savedAgent: Readonly<Record<string, unknown>>): void;
   onReload(): void;
@@ -198,6 +203,7 @@ export function pluginWarningText(warning: PluginDeploymentWarning) {
 export function renderAgentPlugins(
   context: PluginDiscoveryContext & {
     agentId: string;
+    publishPluginsAllowed?(): Promise<boolean | undefined>;
     drafts: Pick<DraftScope, "get" | "track" | "forget">;
   },
   {
@@ -206,6 +212,7 @@ export function renderAgentPlugins(
     draft,
     path,
     onState,
+    onAccountAttached,
     onSaved,
     onReload,
     savedNotice = "",
@@ -262,7 +269,8 @@ export function renderAgentPlugins(
   let initialCapabilities: PluginCapabilities | undefined;
   // The failed capabilities read's reason, shown once under the policy controls.
   let catalogCapabilityError: "missing" | "unreadable" | undefined;
-  const codex = configuredHarnessId(snapshot.values) === "codex";
+  const harnessId = configuredHarnessId(snapshot.values);
+  const codex = harnessId === "codex";
   // The saved capabilities already resolve the OpenClaw Harness, including the default.
   let openClawDriver = false;
   // Codex serves curated plugins only to ChatGPT logins; an API-key Agent gets each
@@ -304,16 +312,24 @@ export function renderAgentPlugins(
       };
       discovery.fields.refresh();
     },
+    clearPendingFeedback() {
+      if (connectionNotice?.retry) {
+        connectionNotice = undefined;
+      }
+    },
     unavailable() {
       if (updateDenied || pending || outcomeUnknown || reloadRequired) {
         return "Reload this Agent and check your update access before connecting an account.";
       }
       return undefined;
     },
-    async refreshSlot(slot) {
+    async refreshSlot(slot, isCurrent) {
       const capabilities = (await context.request(
         `${path}/plugins/capabilities`,
       )) as PluginCapabilities;
+      if (!isCurrent()) {
+        return undefined;
+      }
       initialCapabilities = capabilities;
       discovery.fields.setCapabilities(capabilities);
       return capabilities.credentialSlots?.find(
@@ -323,13 +339,15 @@ export function renderAgentPlugins(
           candidate.releaseSha256 === slot.releaseSha256,
       ) as PluginAccountSlot | undefined;
     },
-    async attach(slot, sourceId, stage) {
-      const draft = jsonObjectDiagnostic(input.value);
-      if (
-        !agent.plugins?.[slot.pluginId]?.enabled ||
-        draft.kind !== "valid" ||
-        !sameValue(draft.value[slot.pluginId], agent.plugins[slot.pluginId])
-      ) {
+    async attach(slot, sourceId, stage, isCurrent) {
+      const matchesSavedPlugin = () => {
+        const draft = jsonObjectDiagnostic(input.value);
+        const saved = agent.plugins?.[slot.pluginId];
+        return (
+          saved?.enabled && draft.kind === "valid" && sameValue(draft.value[slot.pluginId], saved)
+        );
+      };
+      const stageForSave = () => {
         connectionNotice = {
           pluginId: slot.pluginId,
           slotId: slot.id,
@@ -339,8 +357,14 @@ export function renderAgentPlugins(
           return "The account was saved, but this plugin selection changed. Choose the account again.";
         }
         return connectionNotice.message;
+      };
+      if (!matchesSavedPlugin()) {
+        return stageForSave();
       }
       const fresh = responseFields(await context.request(path));
+      if (!isCurrent()) {
+        return undefined;
+      }
       const savedPlugins = fresh.plugins;
       if (
         fresh.id !== agent.id ||
@@ -362,23 +386,12 @@ export function renderAgentPlugins(
       ) {
         return "The account was saved, but the plugin release changed. Reload its plugin selections.";
       }
-      const policy: Record<string, unknown> = {
-        ...selection.driverPolicy,
-        releaseSha256: slot.releaseSha256,
-      };
-      const credentials = responseFields(policy.credentials);
-      const attachedSelection = { ...selection };
-      if (slot.toolDiscovery && credentials[slot.id] !== sourceId) {
-        delete policy.toolNames;
-        delete attachedSelection.tools;
+      if (!matchesSavedPlugin()) {
+        return stageForSave();
       }
-      const plugins = {
-        ...savedPlugins,
-        [slot.pluginId]: {
-          ...attachedSelection,
-          driverPolicy: { ...policy, credentials: { ...credentials, [slot.id]: sourceId } },
-        },
-      };
+      const attachedSelection = { ...selection };
+      bindPluginAccount(attachedSelection, slot, sourceId);
+      const plugins = { ...savedPlugins, [slot.pluginId]: attachedSelection };
       pending = true;
       updateState();
       let patchAccepted = false;
@@ -407,13 +420,21 @@ export function renderAgentPlugins(
         };
         pending = false;
         updateState();
-        if (!stage(sourceId)) {
+        // Stage the same binding in the clean editor text. The confirmed GET can reorder
+        // keys, and the live draft can contain other edits that have not been saved.
+        const cleanPlugins: unknown = JSON.parse(initialText);
+        const cleanSelection = isPluginSelections(cleanPlugins)
+          ? cleanPlugins[slot.pluginId]
+          : undefined;
+        if (!cleanSelection || !stage(sourceId)) {
           reloadRequired = true;
           return "Account attached. Reload plugin selections to reconcile your draft.";
         }
+        bindPluginAccount(cleanSelection, slot, sourceId);
         baseline.plugins = confirmedPlugins;
-        initialText = JSON.stringify(confirmedPlugins, null, 2);
+        initialText = JSON.stringify(cleanPlugins, null, 2);
         agent = { ...agent, plugins: confirmedPlugins };
+        onAccountAttached(confirmedPlugins, baseline.configurationId);
         return connectionNotice.message;
       } catch (cause) {
         const { status } = requestFailure(cause);
@@ -427,14 +448,17 @@ export function renderAgentPlugins(
       }
     },
   };
+  // Retire before the picker renders this edit, even if a later edit restores the same account.
+  input.addEventListener("input", () => retireChangedPluginConsent(slotConnection));
   const discovery = createPluginDiscovery({
     context,
     input,
     savedAgent: true,
+    isCheckingCapabilities: () => !updateDenied && !catalogCapabilityChecked,
     catalogPath: `${path}/plugins`,
     requestBody: (body) => body,
-    renderAccountConnection: (slot, stage) =>
-      pluginConnectionControl(context, slot, slotConnection, stage),
+    renderAccountConnection: (slot, stage, canStage) =>
+      pluginConnectionControl(context, slot, slotConnection, stage, canStage),
     canDiscover: () =>
       !updateDenied &&
       (openClawDriver
@@ -533,6 +557,25 @@ export function renderAgentPlugins(
     saveError,
   );
 
+  let importVisible = false;
+  function showNamespaceImport(anchor: HTMLElement) {
+    if (agent.executionMode === "dedicated" && !importVisible) {
+      void context.publishPluginsAllowed?.().then((allowed) => {
+        if (context.isCurrent() && allowed === true && !importVisible) {
+          importVisible = true;
+          anchor.after(
+            pluginImportControl(context, () => {
+              discovery.reset();
+              if (!updateDenied) {
+                readCapabilities();
+              }
+            }),
+          );
+        }
+      });
+    }
+  }
+
   context.drafts.track("plugins", (): PluginDraft | undefined => {
     const dirty = input.value !== initialText || approversChanged();
     return dirty || pending || outcomeUnknown || reloadRequired
@@ -623,18 +666,28 @@ export function renderAgentPlugins(
     }
     const diagnostic = jsonObjectDiagnostic(input.value);
     if (diagnostic.kind !== "valid") {
+      const offset = diagnostic.kind === "invalid-json" ? diagnostic.offset : undefined;
       input.setCustomValidity(
-        diagnostic.kind === "number-range"
+        diagnostic.kind === "number-range" || offset !== undefined
           ? diagnostic.message
           : "Enter a valid Plugin selections JSON object.",
       );
+      if (offset !== undefined) {
+        // validateFields focuses the editor, which scrolls the selected position into view.
+        input.setSelectionRange(offset, offset);
+      }
       // The error goes under the field, opening its section, without the browser's bubble; the
       // status line does not repeat it.
       validateFields([input]);
       feedback.textContent = "";
+      if (offset !== undefined) {
+        revealEditorError(input);
+      }
       return;
     }
     const plugins = diagnostic.value;
+    // Save claims the whole plugin plan before its first read. A pending sign-in cannot amend it.
+    retirePluginConsent(slotConnection);
     pending = true;
     saveError.textContent = "";
     feedback.textContent = "Checking saved plugin selections…";
@@ -776,6 +829,9 @@ export function renderAgentPlugins(
           catalogCredential = capabilities.discoveryCredential;
           openClawDriver = capabilities.driver?.implementation === "occ/openclaw-plugin";
           catalogCapabilityChecked = true;
+          if (openClawDriver) {
+            showNamespaceImport(discovery.fields.section);
+          }
           sourceNotice.hidden = !hasCodexAccount();
           apiKeyNotice.hidden = !apiKeyAuth();
           discovery.fields.setCapabilities(capabilities);
@@ -866,6 +922,15 @@ export function renderAgentPlugins(
       ),
       saveReason,
     );
+    // A reader cannot fetch Agent plugin capabilities. Without Agent or model settings,
+    // OCC defaults to OpenClaw. Incomplete model selections can still be saved as drafts.
+    const values = snapshot.values;
+    if (
+      harnessId === "openclaw" ||
+      (values !== undefined && values.agents === undefined && values.models === undefined)
+    ) {
+      showNamespaceImport(saveReason);
+    }
   });
   return section;
 }

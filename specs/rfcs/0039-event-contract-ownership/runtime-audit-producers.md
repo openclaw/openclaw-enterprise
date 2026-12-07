@@ -1,0 +1,116 @@
+---
+rfc: index.md
+---
+
+# Milestone 2 runtime audit
+
+An Installation administrator enables Control Plane audit once. Users deploy
+Agent revisions and send messages as usual. An authorized audit reader can
+find the session, turn, and model calls for each audited revision.
+
+## Kubernetes Compute Driver
+
+Use the existing Installation audit setting to select runtime audit.
+Installation composition supplies the Kubernetes Compute Driver with the
+managed audit endpoint, its TLS trust configuration, and access to register
+and revoke audit producers. The endpoint is private to the Installation.
+Users supply no audit endpoint or credential when they deploy a revision.
+
+Before starting an audited revision, Compute must register its producer with
+OpenClaw Control Plane (OCC). Registration identifies the exact Installation,
+Namespace, Agent, revision, and producer. Compute provisions a credential for
+that registration and gives it to the reporting component. It can retry
+preparation for the same revision without creating a second registration.
+Compute revokes the registration when it stops or retires the revision.
+Changing `controlPlaneAudit.enabled` takes effect when Agents are deployed or
+redeployed.
+
+## Event producers
+
+Use the existing runtime image for each mode. Add a recorder where the
+runtime starts a turn or observes model execution. Link each model observation
+to the turn that caused it. Give each HTTP attempt a distinct ID, keeping the
+call ID across retries within a call when the runtime reports them.
+
+- Embedded OpenClaw runs the turn and sends model requests inside the Gateway,
+  reporting sessions, turns, model calls, and HTTP attempts.
+- Dedicated OpenClaw runs in a Sandbox. The worker publishes model call and
+  attempt events on `openclaw.worker.model` to the Gateway and commits saved
+  model responses and assistant errors with turn metadata.
+- Dedicated Codex sends model requests from the App Server. Its connection to
+  the Gateway reports sessions, turns, and observed model responses.
+
+Compute gives the credential to the Gateway. The credential identifies one
+revision. OCC trusts that revision to report its own activity. Code with the
+same operating system identity as a reporter can affect its records. This
+includes tools that run under that identity. A compromised revision can
+omit or falsify its own observations. OCC must prevent it from writing for
+another revision or using the credential to read records.
+
+## Write and read behavior
+
+OCC authenticates each producer and obtains its scope from the saved
+registration. It rejects events for another revision and actions outside the
+producer's role. OCC uses the existing PostgreSQL audit log, stopping Gateway
+runtime inserts at 90 % of the shared audit storage limit so control-plane
+records retain headroom.
+
+For [HTTP chat](../0040-agent-chat-completions.md#iam-trusted-proxy-and-audit),
+OCC writes `openclaw.agents.chat.*` directly to the PostgreSQL audit log.
+OCC must save the [required admission records](index.md#3-reuse-state-and-postgresql)
+before forwarding the message, and stops the relay if it cannot verify access
+or the running revision. OCC never repeats a chat request to recover an event.
+
+The Gateway queues runtime events on the Agent's persistent Gateway volume
+and sends them to OCC in the background. The turn can start without
+confirmation from PostgreSQL. The queue survives Pod replacement.
+Deleting the Agent removes the queue.
+
+Send an event only for its original revision, source, and endpoint. Remove
+it when OCC confirms delivery. Retry network errors and HTTP 401, 408, 429,
+and 5xx. Hold other refusals for manual retry.
+
+Refuse a new event if at least 256 are pending for its revision, source, and
+endpoint, or at least 512 are pending for the Agent. Keep up to 64 held events
+separately. Discard held events in the order they entered the queue. Manual
+retry moves a held event back to pending even at capacity. If the queue is
+full or unavailable, chat continues. The Gateway warns that events may be
+missing.
+
+Report a session start when OpenClaw emits `session_start` for a new session.
+An empty chat or a first message can create a session without this event.
+Record each observed turn start and result with its session and turn IDs.
+
+Give each execution attempt a new ID. Keep the event ID when retrying
+delivery. OCC accepts identical copies as one record and rejects a different
+record with the same ID. A missing turn result leaves the outcome unknown.
+
+Return runtime records through the Agent audit API. Keep the exact Agent grant
+check and save a disclosure record before returning each page. The payload
+contains event metadata. The parent RFC defines the separate work for
+protected prompt and response storage.
+
+## Acceptance criteria
+
+1. Enable audit once in a disposable installation. Deploy and chat with an
+   embedded OpenClaw Agent, a dedicated OpenClaw Agent, and a dedicated Codex
+   Agent. Repeat after deploying a new revision of each Agent.
+2. Use the Agent audit API to find the exact revision, session, turn, and model
+   observations from the normal chat workflow (model calls and HTTP attempts for
+   embedded and dedicated OpenClaw; model responses for dedicated OpenClaw and
+   dedicated Codex). Confirm the same events in PostgreSQL. Confirm that a
+   reader without the Agent grant receives no page.
+3. Cancel a real turn and interrupt a producer during delivery. Restart the
+   producer and retry a delivery. Confirm that a repeated delivery keeps the
+   event ID, a new model attempt has a new ID, and a missing result remains
+   unknown.
+4. Reject a write for another revision and a write after revocation. Check
+   that the credential gives no read access.
+5. Temporarily refuse the PostgreSQL write for `openclaw.runtime.turn.started`.
+   Confirm that the user receives a reply. Restore writes. Confirm that
+   the API returns the original event ID once, with no extra model request.
+6. Replace the Gateway Pod with an event held for retry. Confirm that the
+   operator can retry delivery for the original revision only. Fill the
+   queue and confirm that chat continues with a Gateway warning.
+7. Disable audit, deploy a new revision, and repeat the normal chat workflow.
+   Confirm that the workflow succeeds and creates no runtime audit records.

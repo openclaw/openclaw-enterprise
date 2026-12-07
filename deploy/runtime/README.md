@@ -1,7 +1,6 @@
 # Runtime image recipe
 
-Build the OpenClaw Enterprise runtime image for local quickstart and integration
-tests. The image provides these entrypoints.
+The runtime image provides three entrypoints.
 
 - OpenClaw gateway: `node /app/openclaw.mjs`.
 - Dedicated OpenClaw node: `node /app/openclaw.mjs connect --target-file <private-file> --ephemeral --pair-or-reconnect`.
@@ -10,6 +9,8 @@ tests. The image provides these entrypoints.
 `NPM_CONFIG_UPDATE_NOTIFIER=false` disables npm's background version check.
 Package installation and explicit network requests still use the configured
 network policy.
+
+Managed Gateways load the [OCE plugin](managed-runtime-audit/) when [runtime audit](../../docs/guides/topics/audit-log.md#agent-runtime-activity) is on.
 
 The Dockerfile uses a verified public OpenClaw archive, its pinned package
 manager, frozen lockfile, and upstream Docker assembly. A registry mirror
@@ -57,6 +58,12 @@ and pairing recovery. Remove this bridge once the source provides that contract.
 OCE omits restart scopes and keeps upstream policy unchanged.
 Previously scoped work may be refused; see
 [interrupted turns](../../docs/reference/agents/interrupted-turns.md).
+
+The last three patches backport
+[#210419](https://github.com/openclaw/openclaw/pull/210419),
+[#210400](https://github.com/openclaw/openclaw/pull/210400) and
+[#210409](https://github.com/openclaw/openclaw/pull/210409); remove each once pinned.
+
 Provenance `patches` records each patch's SHA-256 in order; tests compare
 `scripts/build-runtime-assets.ts` with the Dockerfile.
 
@@ -165,21 +172,22 @@ Corepack or pnpm certificate errors: use
 [`build-ca`](../../docs/guides/deploy/production-installation-preparation.md#build-and-publish-production-images);
 verify TLS. Image registries use builder trust.
 
-Set `OCC_DOCKER_RUNTIME_IMAGE=openclaw-enterprise-runtime:quickstart` for the
-Compose quickstart. The Docker Compute Driver uses the same image for embedded
-OpenClaw gateways and dedicated Codex app-server containers.
+Set `OCC_DOCKER_RUNTIME_IMAGE=openclaw-enterprise-runtime:quickstart` for Compose.
+Docker uses this image for OpenClaw Gateways and Codex app-server containers.
 
-The image preserves the assembled OpenClaw runtime under
-`/app/node_modules/openclaw` and exposes `/app/openclaw.mjs` and `/app/dist` as
-symlinks into that package. `/app/skills` is copied into a real directory so each
-Kubernetes runtime can initialize its own bundled Skill assets. Gateway and
-Harness do not share a runtime-assets volume. Do not flatten `/app/dist`; OpenClaw resolves
-package-local runtime dependencies from its installed package root.
+The Kubernetes runtime starts the Gateway through `/app/openclaw.mjs`.
+For dedicated Codex, this launcher declares the workspace remote before
+startup. Keep the Node compile cache disabled with `NODE_DISABLE_COMPILE_CACHE=1`,
+including for `gateway --help` in that environment. The standalone `openclaw`
+executable skips this declaration. Docker Gateways using shared local volumes
+retain local file access.
 
-Codex and Slack are packaged under `/app/dist/extensions/` with their runtime
-dependencies. They must load from a fresh runtime home without downloading or
-installing packages at gateway startup. Slack credentials remain operator-owned
-runtime Secrets; do not put them in the image.
+`/app/openclaw.mjs` and `/app/dist` link into `/app/node_modules/openclaw`.
+Keep `/app/dist` intact for package-root dependency resolution. Each Kubernetes
+runtime initializes its own copied `/app/skills` directory. Gateway and Harness
+do not share a runtime-assets volume. Codex and Slack load from `/app/dist/extensions/`
+in a fresh runtime home without startup downloads or installations. Keep Slack
+credentials in operator-owned runtime Secrets.
 
 The `matrix-sdk-crypto` stage fetches the Matrix crypto library with the retrying,
 checksum-verifying download helper, and both installs read it from a loopback server
@@ -228,11 +236,9 @@ configuration.
 
 ## Review the managed Google plugin pin
 
-The [managed Google release](../../apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/release.json)
-links Peter Steinberger's [gog skill on ClawHub](https://clawhub.ai/steipete/skills/gog)
-to its reviewed `SKILL.md` bytes at an immutable OpenClaw commit.
-When updating the pin, check the publisher, read the selected version, and compare
-its file digest with the manifest from the repository root.
+Before you update the [Google release](../../apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/release.json),
+verify the publisher and review the [gog skill](https://clawhub.ai/steipete/skills/gog).
+Compare its digest with the pin from the repository root.
 
 ```bash
 manifest=apps/controller/plugins/oce-google-workspace/ai.openclaw.oce/release.json
@@ -242,21 +248,19 @@ clawhub inspect "$(jq -r .clawhub.skill "$manifest")" \
     'any(.version.files[]; .path == "SKILL.md" and .sha256 == $sha)'
 ```
 
-The build verifies the upstream skill pin, the packaged `oce-google` instructions, the
-[gog CLI archive](https://github.com/openclaw/gogcli/releases/tag/v0.46.0) for the
-image architecture, and the executable’s checksum and reported version. The binary
-lives under `/usr/local/lib/oce/plugins/google/bin`, outside the image’s default PATH.
+The build checks both skills, the platform [archive](https://github.com/openclaw/gogcli/releases/tag/v0.46.0),
+and the binary digest and version.
 
-A selected dedicated OpenClaw worker verifies the bundled release and binary before
-enrollment, then adds that directory to its PATH. The Gateway verifies the bundled
-skill and adds it to native skill discovery. OpenClaw’s usual precedence applies if
-the workspace contains another skill with the same name. Run `gog --version` in the
-worker to check the installation.
+After [Plugin selection](../../docs/guides/topics/plugins-configure.md#use-the-console),
+run `gog --version` on the Dedicated OpenClaw worker. The worker verifies the
+release and binary. With a bound account, it checks the Provider key, passes
+the placeholder through worker tool data and adds the [launcher](managed-cli.cjs)
+to PATH. The launcher sets `GOG_ACCESS_TOKEN` for the binary. Without a binding,
+PATH selects the binary directly. An explicit direct grant can still supply its
+own placeholder.
 
-For account selection and deployment, see [Configure Agent plugins](../../docs/guides/topics/plugins-configure.md#use-the-console).
-
-OCE grants its workspace node read access to the selected skill. If you supply a
-custom file-transfer policy for that node, allow reads of
+The Gateway verifies the bundled skill. Workspace skills retain normal precedence.
+Custom file-transfer policies must let the workspace node read
 `/usr/local/lib/oce/plugins/google/skills`, its `oce-google` directory and
 `oce-google/SKILL.md`.
 
@@ -332,7 +336,7 @@ OPENCLAW_ENTERPRISE_CI_STATE=/tmp/images-runtime-startup.json \
     tests/integration/runtime-image-state-migration.test.ts \
     tests/integration/runtime-image-managed-files.test.ts \
     tests/integration/runtime-image-native-listener.test.ts \
-    tests/integration/runtime-image-startup-probe.test.mjs \
+    tests/integration/runtime-image-startup-probe.test.ts \
     tests/integration/runtime-image-startup-termination.test.ts \
     tests/integration/runtime-image-gateway-unclean-restart.test.ts \
     tests/integration/runtime-image-gateway-retained-state.test.ts \
