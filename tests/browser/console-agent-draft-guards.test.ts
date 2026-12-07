@@ -1253,6 +1253,16 @@ async function openRepositoryCreate(
   return { ...setup, page, requests, agents, mode };
 }
 
+async function expectLockedRepositoryChoice(page: Page, choice: Locator, prompt: Locator) {
+  assert.ok(await choice.isDisabled());
+  assert.deepEqual(await prompt.allInnerTexts(), [], "The locked picker still invites edits");
+  const lock = page
+    .getByRole("region", { name: "Repository access", exact: true })
+    .getByRole("status")
+    .filter({ hasText: "Repository choices are locked." });
+  assert.ok(await lock.isVisible());
+}
+
 const firstRepositoryDeploymentWarning =
   /Deploying without a repository policy can require a new Agent to add per-repository access later\./;
 
@@ -1429,8 +1439,16 @@ test("Console saves, reopens, and edits GitHub repository access through Agent-s
   await page.getByRole("button", { name: "Remove example/outside", exact: true }).press("Enter");
   await waitForEnabled(save);
   assert.equal(await accessibleDescription(save), "");
-  const created = responseTo(page, "POST", `${fixture.origin}${agents}`);
+  const prompt = page.getByRole("status").filter({ hasText: "Select approved repositories" });
+  assert.ok(await prompt.isVisible());
+  // Keep the form open long enough to inspect the picker before the new draft opens.
+  const url = fixture.origin + agents;
+  const pending = await holdRequests(t, page, url, { method: "POST", once: true });
   await save.click();
+  await pending.requested;
+  await expectLockedRepositoryChoice(page, clientSelect, prompt);
+  const created = responseTo(page, "POST", url);
+  pending.release();
   const response = await created;
   assert.equal(response.status(), 201, await response.text());
   const agent = (await response.json()).data;
@@ -1616,7 +1634,15 @@ test("Console approves a discovered GitHub account and saves only assigned repos
     } finally {
       liftRestriction(fixture.policy, denial);
     }
-    await page.getByRole("button", { name: "Reload repository choices" }).click();
+    const reload = page.getByRole("button", { name: "Reload repository choices" });
+    await reload.waitFor();
+    const prompt = page
+      .getByRole("status")
+      .filter({ hasText: "Select repositories for this Agent" });
+    assert.ok(await site.isChecked());
+    await expectLockedRepositoryChoice(page, site, prompt);
+    await reload.click();
+    await prompt.waitFor();
     await page.getByText(/Repository choices reloaded/).waitFor();
     await openCreateTab(page, "repositories");
     await page.getByRole("button", { name: "Remove acme/site" }).click();
@@ -2058,8 +2084,19 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   await account.selectOption({ label: "No GitHub account" });
   await openCreateTab(draftPage, "basics");
   await draftPage.getByLabel("Agent name", { exact: true }).fill("Model only");
-  const modelOnly = responseTo(draftPage, "POST", fixture.origin + agents);
+  await openCreateTab(draftPage, "repositories");
+  const accountPrompt = draftPage
+    .getByRole("status")
+    .filter({ hasText: "Choose a GitHub account" });
+  await accountPrompt.waitFor();
+  // Even a model-only save locks the account selector.
+  const modelOnlyUrl = fixture.origin + agents;
+  const pending = await holdRequests(t, draftPage, modelOnlyUrl, { method: "POST", once: true });
   await saveDraft.click();
+  await pending.requested;
+  await expectLockedRepositoryChoice(draftPage, account, accountPrompt);
+  const modelOnly = responseTo(draftPage, "POST", modelOnlyUrl);
+  pending.release();
   const result = await modelOnly;
   assert.equal(result.status(), 201, await result.text());
   const modelAgent = (await result.json()).data;

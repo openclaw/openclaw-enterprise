@@ -2047,6 +2047,7 @@ export const createAgentProvisioningScenarios = {
     path: create,
     ...repositoryPreset,
     oauthCatalog: "ready",
+    rules: [rejectFirstAgentSave],
     repositoryDescriptionsPending: false,
     repositoryOptions: ["application", "tooling"].map((name) => ({
       repositoryRef: name,
@@ -2064,12 +2065,13 @@ export const createAgentProvisioningScenarios = {
       { selector: 'input[data-repository-ref="tooling"]', click: true },
     ],
     description:
-      "The Research assistant Preset supplies the model credential. With repositories selected, save a draft. Clear both to see the warning before deployment.",
+      "The Research assistant Preset supplies the model credential. Clear both repositories to see the deployment warning. With a repository selected, try saving a draft. The simulated API refuses the first save.",
     steps: [
       "Check that application allows only Read-only Git and tooling starts at Read/write Git. Read the hint about public metadata and pull requests.",
       "Choose Repository automation as the GitHub App Client. Check that Save Agent draft becomes available, but leave the form open.",
       "Change tooling to Read-only Git. Remove it and select Undo. Check that it returns with Read-only Git.",
       "Uncheck both repositories. Read the warning beside Create Agent. Switch to Access profiles and back, then reselect application. Save Agent draft returns and the warning disappears.",
+      "Select Save Agent draft. Check that the status says the choices are locked. Select Reload repository choices, review the access and save again.",
     ],
   },
   createGitHubClient: {
@@ -2339,12 +2341,12 @@ export const createAgentProvisioningScenarios = {
       ...selectAssignedSite,
       { selector: 'select[aria-label="GitHub access for acme/site"]', value: "read" },
       click("Save Agent draft"),
-      click("Reload repository choices"),
-      { selector: 'button[aria-label="Remove acme/site"]', click: true },
+      { selector: "#create-recovery-message" },
     ],
     description:
-      "The simulated API saved the Configuration and refused the first Agent save. The preview reloaded the choices and removed acme/site, the only selected repository.",
+      "The simulated API saved the Configuration and refused the first Agent save. Check the locked choices before removing the last repository.",
     steps: [
+      "Check that the status says the choices are locked. Select Reload repository choices. Check that acme/site stays selected with Read-only Git, then remove it.",
       "Tab to Save Agent draft. Check that it explains why you need a repository to retry.",
       "Select Undo. Check that acme/site returns with Read-only Git.",
       "Scroll to the bottom. Check that both recovery buttons appear together above the Save bar. Save the draft using the same Configuration.",

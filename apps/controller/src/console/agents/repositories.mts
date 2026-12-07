@@ -1803,13 +1803,13 @@ export function createRepositoryFields(
     }
   }
 
-  function accountStatus(accounts: GitHubInstallation[]) {
+  function accountStatus(accounts: GitHubInstallation[], lockMessage: string | undefined) {
     if (!accounts.length) {
       const next = requiresRepositories() ? "" : " You can continue without repositories.";
       return `No GitHub account is available. Ask an Installation administrator to assign access.${next}`;
     }
     if (!selectedInstallationId) {
-      return "Choose a GitHub account to see permitted repositories.";
+      return lockMessage ?? "Choose a GitHub account to see permitted repositories.";
     }
     if (!accounts.some(assigned)) {
       return "The saved GitHub account is unavailable. Remove its selections or ask an Installation administrator to review access.";
@@ -1817,23 +1817,28 @@ export function createRepositoryFields(
     if (!state.options.length) {
       return "No repositories are available for this account in this Namespace.";
     }
-    return "Select repositories for this Agent. Each starts with Read-only Git. Deployment checks access again.";
+    return (
+      lockMessage ??
+      "Select repositories for this Agent. Each starts with Read-only Git. Deployment checks access again."
+    );
   }
 
   function showReadyStatus() {
+    // A refused or unconfirmed save can keep the picker locked. The form owns recovery.
+    const lockMessage =
+      !initial.agentId && state.disabled ? "Repository choices are locked." : undefined;
     if (installations) {
-      status.textContent = accountStatus(installations);
+      setText(status, accountStatus(installations, lockMessage));
       const conflict = permissionConflict();
       validation.textContent = conflict ?? "";
       validation.hidden = !conflict;
     } else if (!state.options.length) {
       const next = requiresRepositories() ? "" : " You can continue without repository access.";
       status.textContent = `No approved repositories are available for this Namespace. Ask your Namespace operator about missing repositories.${next}`;
+    } else if (lockMessage) {
+      setText(status, lockMessage);
     } else if (scoped()) {
       status.textContent = "Select approved repositories and choose Git read or write access.";
-    } else if (!initial.agentId && state.disabled) {
-      // A refused or unconfirmed save can keep the picker locked. The form owns recovery.
-      setText(status, "Repository choices are locked.");
     } else {
       status.textContent = requiresRepositories()
         ? "Select current repositories and an authorization level."

@@ -55,8 +55,9 @@ Configuration and refused the Agent save.
 
 Open **Pages / Create Agent / Retry after removing the last GitHub repository**
 (`createAssignedGitHubRecovery`). The simulated API saved the Configuration and
-refused the first Agent save. The preview reloaded the choices and removed
-`acme/site`, the only selected repository.
+refused the first Agent save. In **Repositories**, check that the status says
+the choices are locked. Select **Reload repository choices**. Check that you
+can edit `acme/site` again and that it still has **Read-only Git**. Remove it.
 
 1. Check that `acme` is still selected and **Assign this account…** is absent.
    Tab to **Save Agent draft**. Its explanation should tell you to select a
@@ -233,9 +234,12 @@ the model credential. Leave the form open while you compare these choices.
    again. The warning disappears and **Save Agent draft** returns.
 
 To try the simulated save, reset the story, repeat step 1 and save the draft.
-The Agent request carries the Client and repository grants. In the preview
-frame, check `window.__consoleStory.requests` for the Agent creation request
-and no Credential Source creation request.
+The simulated API refuses the first save. Check that the status says the
+choices are locked. Select **Reload repository choices**. Check that both
+repositories still have **Read-only Git** and you can edit them again. Save
+the draft. Both Agent requests carry the Client and repository grants. In
+the preview frame, check `window.__consoleStory.requests` for two Agent
+creation requests and no Credential Source creation request.
 
 Open **GitHub repository access with a registered App** (`createGitHubClient`)
 to inspect the selected application repository. The **GitHub App Client** list
