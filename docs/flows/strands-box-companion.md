@@ -1,7 +1,7 @@
 ---
 created: "2026-11-18"
-updated: "2026-12-06"
-last_updated_session: "authoring-run/f700ba69-a99d-4738-8724-15f9b53fafd5"
+updated: "2026-12-07"
+last_updated_session: "authoring-run/ac4dd0e1-5899-4595-95a6-87bba0e61a60"
 ---
 
 # Run the Strands Box companion
@@ -18,7 +18,7 @@ Build the provider layer from [its Dockerfile](../../deploy/runtime/strands-box/
 
 ## Flow
 
-Endpoint discovery can precede workload readiness.
+Discovery checks the Harness Service even before workload readiness.
 
 ```mermaid
 graph TD
@@ -156,9 +156,10 @@ ownership and the verified expiry without rereading Source values. Expiry yields
 normally times out in 15 minutes.
 
 Credential Proxy verifies stored material after a lost reply. Sandbox can adopt a
-matching release after expiry. Replacement launchers reject it. A [late release](https://github.com/openclaw/openclaw-enterprise/pull/8211)
-can still start a held Agent after Stop. Replace the seed by stopping and redeploying.
-Confirm Pod and credential removal before settling withdrawal.
+matching release after expiry. Replacement launchers reject it. After a POST starts,
+[Stop or withdrawal](../../specs/rfcs/20261118-strands-box/strands-box-held-launch.md#authorization-at-send)
+can still race with material delivery or Box startup. Stop and redeploy to
+replace the seed. Confirm Pod and credential removal before settling withdrawal.
 
 ### Git renewal after release
 
@@ -214,11 +215,13 @@ The [Worker](../../apps/controller/src/worker.ts) defers pending startup, and th
 
 ## Resource adoption and endpoint refresh
 
-Before creating a Deployment, the [Sandbox Driver](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts) verifies resource names, kind, namespace, owner, Agent, revision, input hash and deletion state across read or created resources (including existing objects after create conflicts). ConfigMaps must be immutable and match rendered files without extra binary data.
+Before creating a Deployment, the [Sandbox Driver](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts) verifies name, kind, namespace, owner, Agent, revision, input hash and deletion state on reads and creates, including conflict recovery. ConfigMaps must be immutable, match rendered files and omit binary data.
+
+Both Services require `ClusterIP`, the revision selector and one TCP port matching its expected number and target. Only the diagnostic Service publishes unready Pods. Discovery rechecks each route.
 
 The Driver normalizes the live NetworkPolicy to its [wire representation](../../apps/controller/src/drivers/kubernetes/network-policy.ts) and matches selector, policy types, ingress and static egress to the [rendered policy](../../apps/controller/src/drivers/sandbox/strands-box/resources.ts). Endpoint rules must use IPv4 `/32` or IPv6 `/128` addresses and approved TCP ports. It updates stale endpoint rules using UID and `resourceVersion` and verifies the full returned spec. See [adoption tests](../../tests/conformance/strands-box-adoption.test.ts).
 
-On existing Deployments, it checks metadata, refreshes network policy and verifies the diagnostic Service without re-rendering the ConfigMap or comparing the full Pod template. Separate API responses mean concurrent writes or extra policies can still apply between checks; refusals preserve existing workloads and stored mutations.
+With an existing Deployment, the Driver checks metadata, refreshes policy and verifies or recreates the diagnostic Service. It skips ConfigMap rendering and full Pod template comparison. Concurrent writes and extra policies remain possible. Refusal preserves workloads and stored mutations.
 
 ## Inspect standalone Git routes
 
@@ -255,10 +258,9 @@ Configure branch and repository rules at the Git host.
 
 ## Debugging and Verification
 
-Check transport, cancellation and framing.
-
 ```sh
-node --test tests/conformance/strands-box-transport.test.ts \
+node --test tests/conformance/strands-box-adoption.test.ts \
+  tests/conformance/strands-box-transport.test.ts \
   tests/conformance/strands-box-runtime-guards.test.ts
 ```
 
@@ -277,10 +279,7 @@ Inspect revision and Pod status. Keep bearer headers and Secret values out of lo
 
 ## Changelog
 
-- 2026-12-06 06:23: Keep startup cancellation and staged dispatch checks together. (authoring-run/f700ba69-a99d-4738-8724-15f9b53fafd5 - 6bc394b899ed056b4390c4d302a4dae29930aaeb)
-- 2026-12-06 01:22: Explain startup cancellation and credential limits (authoring-run/44368e55-3c0c-4437-b2bc-ff8b1448e9e0 - db47e03a14009e9f130e3c21e6282731c7176f23)
-- 2026-12-04 23:27: Document the enclosing Worker commit required before fresh Box SDK preparation. (authoring-run/f2d881ba-639a-4942-a0f8-c589804968b2 - 242fc27b89d9f87b629bee77b8f5916ed0371dcc)
-- 2026-12-04 21:32: Document staged Box dispatch checks and the remaining release condition. (authoring-run/8e8cc703-1bba-4379-b538-c7aa1153dbfb - 30f9db8f151eb15bcab682c414e7dcd707abb132)
-- 2026-12-03 07:05: Describe optional GitHub API admission for Git deployments (authoring-run/4611a532-4905-48ed-9509-769ac8105948 - 17858f33e3071486ef9fc085c7736e7902e80925)
+- 2026-12-07 07:08: Preserve Service checks and distinguish dispatch from delivery and launch. (authoring-run/ac4dd0e1-5899-4595-95a6-87bba0e61a60 - 40542e617100618b05c0052ba4c718082bb56959)
+- 2026-12-07 05:14: Check Service routing during preparation (authoring-run/371406cf-a6ff-445f-bb22-33399e522351 - e4c6f6938226d6bd67cd4cad56ca6b0e9c8cf2c0)
 
-Earlier entries are preserved in [Strands Box companion documentation history](strands-box-companion/history.md).
+[Earlier entries](strands-box-companion/history.md).

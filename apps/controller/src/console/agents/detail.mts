@@ -1897,12 +1897,16 @@ export async function renderAgentDetail(
     role: "tablist",
     "aria-label": "Agent configuration views",
   });
-  function inUseTabStripTop() {
-    if (!detailShown || !tabs.querySelector("button:hover, button:focus-visible")) {
+  function inUseTabStripTop(tabSelector = "button:hover, button:focus-visible") {
+    if (!detailShown || !tabs.querySelector(tabSelector)) {
       return null;
     }
     const bounds = tabs.getBoundingClientRect();
     return bounds.bottom > 0 && bounds.top < window.innerHeight ? bounds.top : null;
+  }
+  function fullyVisibleTop(node: Element) {
+    const { top, bottom } = node.getBoundingClientRect();
+    return top >= 0 && bottom <= window.innerHeight ? top : null;
   }
   function inUseSnapshotAction() {
     // Keep a tab under the pointer even if a snapshot link still has keyboard focus.
@@ -3260,19 +3264,42 @@ export async function renderAgentDetail(
   }
 
   function renderLatestDeployment() {
-    // Recovery can change when the outcome arrives, or later when permissions or revision details
-    // arrive. Keep an in-use tab in place while that content above it is rendered.
-    const stripTop =
-      latestDeploymentStatus !== null && !deploymentPending(latestDeploymentStatus)
-        ? inUseTabStripTop()
-        : null;
     const active = document.activeElement;
+    const keyboardFocus = active?.matches(":focus-visible") ? active : null;
+    const focusOutsideTabs = keyboardFocus !== null && !tabs.contains(keyboardFocus);
+    const pending = deploymentPending(latestDeploymentStatus);
+    let stripTop: number | null = null;
+    let focusedTop: number | null = null;
+    if (!pending && latestDeploymentStatus !== null) {
+      // Recovery can move an in-use tab as the outcome, permissions or revision details arrive.
+      stripTop = inUseTabStripTop();
+      if (stripTop !== null && focusOutsideTabs) {
+        focusedTop = fullyVisibleTop(keyboardFocus);
+      }
+    } else if (pending && deploymentAttention.hidden && detailShown && !focusOutsideTabs) {
+      // Keep a parked pointer on its tab unless keyboard focus is elsewhere on the page.
+      stripTop = inUseTabStripTop("button:enabled:hover");
+      if (stripTop === null && keyboardFocus) {
+        focusedTop = fullyVisibleTop(keyboardFocus);
+      }
+    }
     const shortcut =
       active instanceof HTMLAnchorElement && deploymentAttention.contains(active) ? active : null;
     const shortcutBounds = shortcut?.getBoundingClientRect();
 
     updateLatestDeployment();
-    restoreVerticalPosition(stripTop);
+    if (!pending || !deploymentAttention.hidden) {
+      restoreVerticalPosition(stripTop);
+      // Follow the same control only if the update or the tab scroll pushed it out of view.
+      if (
+        focusedTop !== null &&
+        active &&
+        document.activeElement === active &&
+        fullyVisibleTop(active) === null
+      ) {
+        restoreVerticalPosition(focusedTop, active);
+      }
+    }
 
     if (
       !shortcut ||
@@ -8066,6 +8093,7 @@ export async function renderAgentDetail(
       saveState = "saving";
       update();
       let mutationStarted = false;
+      let submittedGitHubAccount = false;
       let saved = false;
       try {
         const fresh = await readAgent();
@@ -8087,6 +8115,7 @@ export async function renderAgentDetail(
         const repositoryAccess = fields.access();
         const expectedRepositoryAssignmentVersion = agent.repositoryAssignmentVersion;
         mutationStarted = true;
+        submittedGitHubAccount = repositoryAccess.githubInstallationId !== undefined;
         const savedAgent = agentForPage(
           await request(path, {
             method: "PATCH",
@@ -8116,12 +8145,12 @@ export async function renderAgentDetail(
           return;
         }
         const failure = requestFailure(error);
+        const conflict = failure.status === 409 && failure.code === "RESOURCE_CONFLICT";
         if (failure.status === 401) {
           context.onExpired();
         } else if (
           mutationStarted &&
-          failure.status === 409 &&
-          failure.code === "RESOURCE_CONFLICT" &&
+          conflict &&
           requestErrorDetails(error).some(
             ({ path, code }) =>
               path === "/expectedRepositoryAssignmentVersion" && code === "INVALID_VALUE",
@@ -8129,6 +8158,12 @@ export async function renderAgentDetail(
         ) {
           saveState = "conflict";
           refuse("The GitHub account assignment changed. Reload this draft before saving.");
+        } else if (submittedGitHubAccount && !saved && conflict) {
+          // A changed GitHub approval can leave the assignment version intact. Other
+          // conflicts have the same response, so let the editor choose whether to reload.
+          refuse(
+            "Repository access was not saved. Your edits are still here. Cancel discards them and reloads the GitHub account and repository choices.",
+          );
         } else {
           refuse(
             rejectionMessage(

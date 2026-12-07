@@ -25,9 +25,15 @@ Replace `vX.Y.Z` with your tag. Run the installer from the checkout root.
 bash ./install.sh --version vX.Y.Z --bin-dir "$HOME/.local/bin"
 ```
 
-The script replaces `occ`, prepares `kubectl`, `k3d`, and `helm`, then runs
-`occ dev up`. Use `--no-open` to skip opening a browser on versions that support
-it.
+This installer verifies all downloads before it replaces any binaries. It
+prepares `kubectl`, `k3d` and `helm`, replaces `occ` last, then runs
+`occ dev up`. Use `--no-open` to skip opening a browser on versions that
+support it.
+
+The installer replaces one file at a time. An interruption can leave a mix of
+versions. Older installers can also replace files before a download fails.
+In either case, check the installed versions, fix the error and rerun the same
+script with the same version, directory and tool options.
 
 For normal shutdown or recovery, run the printed cleanup command from the same
 checkout and account. Keep its state directory and environment settings. If it

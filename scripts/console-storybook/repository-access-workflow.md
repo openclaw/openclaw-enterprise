@@ -36,6 +36,32 @@ Never enter a real key. Repeat the account review and repository edit at phone w
    Select **No GitHub account** to clear the choices. Selecting `acme` again
    loads its repositories without granting access.
 
+## Retry after removing the last GitHub repository
+
+Open **Pages / Create Agent / Retry after removing the last GitHub repository**
+(`createAssignedGitHubRecovery`). The simulated API saved the Configuration and
+refused the first Agent save. The preview reloaded the choices and removed
+`acme/site`, the only selected repository.
+
+1. Check that `acme` is still selected and **Assign this account…** is absent.
+   Tab to **Save Agent draft**. Its explanation should tell you to select a
+   repository or start a new draft. Press Enter and check that the preview sends
+   no new save request.
+2. Select **Undo**. Check that `acme/site` returns with **Read-only Git** and
+   **Save Agent draft** becomes available.
+3. At desktop and phone widths, scroll to the bottom. The recovery card should
+   match the width of the Save bar. Check that **Reload repository choices**
+   and **Start a new draft** are both visible above the bar. Tab to each button
+   and check that you can see its focus ring.
+4. Save the draft. In the preview frame, `window.__consoleStory.requests` should
+   show one Configuration POST and two Agent POSTs to the collection, including
+   the first refusal.
+5. Reset the story. Select **Start a new draft** and accept the reminder that
+   the original Configuration will remain saved. Choose the **Research assistant**
+   Preset, fill in its name and model, then select **Use Preset**.
+   In **Repositories**, select `acme` and leave both repositories unchecked.
+   **Assign this account…** should now let you save just the account on the draft.
+
 ## Reload after a stale Clear
 
 In **Pages / Agent detail / Reload after a stale GitHub account Clear**
@@ -59,6 +85,21 @@ Select **Reload draft** and confirm that only `acme/docs` is selected. Select
 **Website** (`acme/site`) again, choose **Read-only Git** if needed, then
 select **Save repository access**. Confirm **Repository access saved.** and both
 selections. The preview simulates the API and keeps its state in memory.
+
+## Review GitHub choices after a refused save
+
+Open **Pages / Agent detail / Review GitHub choices after a refused save**
+(`pages-agent-detail--repository-approval-conflict`). Select **Website**
+(`acme/site`) and **Save repository access**. The preview refuses the first
+save without reporting an assignment change. Check that **Website** stays
+selected and the message explains that **Cancel** discards your edits. The
+message should omit the preview's simulated error text.
+
+Select **Cancel**. The account stays assigned and the **Website** checkbox
+clears. In the preview frame, check that `window.__consoleStory.requests`
+shows only one Agent PATCH. Select **Website** again and save. Check for
+**Repository access saved.** The preview keeps the same choices. The browser
+test changes the approval through the Controller.
 
 ## Repository profiles
 
@@ -177,21 +218,30 @@ stays checked and focused. Press Space to uncheck it. Press Enter on
 ## First-deployment warning
 
 Open **GitHub repository access** under **Pages / Create Agent**
-(`createGitHubRepositoryGrants`). The story starts with two repositories
-selected. Change one from **Read/write Git** to **Read-only Git** and back.
-Check that the hint describes public metadata reads without credentials and
-the additional requirements for opening pull requests. Choose a registered
-**GitHub App Client** before saving the draft. The
-Client and selected repository access are saved on the Agent; the Console does
-not create a GitHub credential Source. Uncheck both. Before **Create Agent**,
-check the warning about deployment without a repository policy. Select a repository
-again. The warning disappears and **Save Agent draft** returns. **Access profiles**
-retains its existing hint. Open **GitHub repository access with a registered App**
-(`createGitHubClient`) to inspect the selected application repository. The
-**GitHub App Client** list offers the Installation-wide Client and the Client
-registered in Engineering. Select **Engineering repository App** and save the
-draft. This story simulates the Console. It does not mint a token or deploy a
-Source.
+(`createGitHubRepositoryGrants`). The **Research assistant** Preset supplies
+the model credential. Leave the form open while you compare these choices.
+
+1. Choose **Repository automation** as the **GitHub App Client**. Check that
+   **Save Agent draft** becomes available. Read the hint about public metadata
+   and pull requests. Only **Read-only Git** is available for `example/application`.
+   Give `example/tooling` **Read-only Git**, remove it and select **Undo**.
+   Check that it returns with the narrower access.
+2. Uncheck both repositories. **Create Agent** now requests deployment. Check
+   the warning that adding per-repository access later may require a new Agent.
+   Switch to **Access profiles** and read its hint. Return to **Per-repository
+   access** and check that the warning returns. Select `example/application`
+   again. The warning disappears and **Save Agent draft** returns.
+
+To try the simulated save, reset the story, repeat step 1 and save the draft.
+The Agent request carries the Client and repository grants. In the preview
+frame, check `window.__consoleStory.requests` for the Agent creation request
+and no Credential Source creation request.
+
+Open **GitHub repository access with a registered App** (`createGitHubClient`)
+to inspect the selected application repository. The **GitHub App Client** list
+offers the Installation-wide Client and the Client registered in Engineering.
+Select **Engineering repository App** and save the draft. This story simulates
+the Console. It does not mint a token or deploy a Source.
 
 Open **Set permissions on a saved draft** under **Pages / Agent detail**
 (`repositoryPermissionsDraft`). Read the conditional warning before **Deploy new

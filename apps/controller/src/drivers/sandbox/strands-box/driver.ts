@@ -1311,6 +1311,11 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     ) {
       throw new Error("Strands Box resource identity differs from the request.");
     }
+    if (desired.kind === "Service") {
+      const diagnostic =
+        desired.metadata?.name === `${this.harnessResource(context).resourceName}-status`;
+      this.requireHarnessServicePort(context, current, diagnostic);
+    }
     if (desired.kind === "ConfigMap") {
       // The annotation identifies the requested inputs. Admission can still change
       // the files that Box mounts before Kubernetes makes the ConfigMap immutable.
@@ -1541,6 +1546,16 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       throw new Error("Strands Box Harness Service is unavailable.");
     }
     owned(service, context.namespace.id, this.id);
+    const port = this.requireHarnessServicePort(context, service, diagnostic, retainedPort);
+    return `${serviceName}.${ref.namespaceName}.svc:${port}`;
+  }
+
+  private requireHarnessServicePort(
+    context: ExecutionContext & Partial<Pick<SandboxHarnessContext, "requirements">>,
+    service: KubernetesObject,
+    diagnostic: boolean,
+    retainedPort?: number,
+  ): number {
     const expectedPort = context.requirements?.environment.find(
       (entry) => entry.name === "APP_SERVER_PORT",
     );
@@ -1564,7 +1579,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     ) {
       throw new Error("Strands Box Harness Service differs from the revision.");
     }
-    return `${serviceName}.${ref.namespaceName}.svc:${port}`;
+    return port;
   }
 
   private pinnedListener(

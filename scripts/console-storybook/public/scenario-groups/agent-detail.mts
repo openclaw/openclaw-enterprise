@@ -251,6 +251,12 @@ export function createAgentDetailScenarios({
     "group" | "path" | "configurationChangedElsewhere" | "actions"
   >;
 
+  const admissionFailure = {
+    code: "EXECUTION_ADMISSION_UNAVAILABLE",
+    message:
+      "This version was admitted for protected execution that the Installation can no longer provide, for example after its Credential Proxy changed. Deploy again; if the deploy is refused, ask an Installation administrator to check the Credential Proxy.",
+  } satisfies AgentDeploymentStatusWire["error"];
+
   const runtimeLogsPage = {
     group: "Pages/Agent detail",
     path: `${candidateVersion}&tab=logs`,
@@ -2346,6 +2352,31 @@ export function createAgentDetailScenarios({
           "Open draft and check the hint beside the enabled Deploy new version button. It reads “v7 was queued at the last check.”",
         ],
       },
+      deploymentPendingTabs: {
+        group: "Pages/Agent detail",
+        name: "Plugins while deployment status loads",
+        path: `${candidateVersion}&tab=configuration`,
+        scrollToTabs: false,
+        deployed: true,
+        candidateDeploymentStatus: "queued",
+        candidateSelected: true,
+        rules: [
+          {
+            suffix: "/deployments/rev_00000000-0000-4000-8000-000000000007",
+            once: true,
+            delayMs: 10_000,
+          },
+        ],
+        description:
+          "The first simulated deployment read takes ten seconds. Configuration opens while the Console waits for v7’s status.",
+        steps: [
+          "Open the preview in its own tab. While Latest visible deployment shows Loading, point at Plugins.",
+          "Wait for Queued and the notice above the summary. Click without moving. Plugins should open for v7.",
+          "Repeat at 390 px. Scroll to the tabs if needed.",
+          "In a short window, focus Configuration and press Right Arrow while the status loads. When Queued appears, Plugins should still be visible. Press Enter to open it.",
+          "Reload at the top and leave the pointer away from the tabs. The notice should appear without scrolling the page.",
+        ],
+      },
       deploymentRunning: {
         group: "Pages/Agent detail",
         name: "New version in progress",
@@ -2928,6 +2959,31 @@ export function createAgentDetailScenarios({
           "At phone width, the failure, both recovery links, and selected version are still near the top.",
         ],
       },
+      deploymentFailureFocus: {
+        group: "Pages/Agent detail",
+        name: "Refresh stays in view when deployment fails",
+        path: `${candidateVersion}&tab=configuration`,
+        scrollToTabs: false,
+        deployed: true,
+        candidateDeploymentStatus: "queued",
+        candidateFailsOnPoll: true,
+        candidateFailure: admissionFailure,
+        rules: [
+          {
+            suffix: "/deployments/rev_00000000-0000-4000-8000-000000000007",
+            skip: 1,
+            once: true,
+            delayMs: 10_000,
+          },
+        ],
+        description:
+          "The first poll waits ten extra seconds so you can position the pointer and move focus before the simulated failure.",
+        steps: [
+          "Open the preview in its own tab. While v7 is queued, use the keyboard to focus Refresh. Scroll until Refresh is near the top and point at Plugins.",
+          "Without moving the pointer, press Tab and then Shift+Tab. When v7 fails, Refresh should still be visible with its focus outline. Press Enter to refresh v7.",
+          "Reload and only point at Plugins. When v7 fails, click without moving. Plugins should open for v7. Repeat both checks at phone width.",
+        ],
+      },
       deploymentFailsWhileWatching: {
         group: "Pages/Agent detail",
         name: "Deployment fails while watching",
@@ -3054,11 +3110,7 @@ export function createAgentDetailScenarios({
         path: candidateVersion,
         deployed: true,
         candidateDeploymentStatus: "failed",
-        candidateFailure: {
-          code: "EXECUTION_ADMISSION_UNAVAILABLE",
-          message:
-            "This version was admitted for protected execution that the Installation can no longer provide, for example after its Credential Proxy changed. Deploy again; if the deploy is refused, ask an Installation administrator to check the Credential Proxy.",
-        },
+        candidateFailure: admissionFailure,
         description:
           "v7 failed because the Installation's protected execution changed after admission. OCC's step table says deploying again can help, so the recovery offers Deploy again first and adds no logs advice.",
         steps: [
@@ -4637,6 +4689,13 @@ export function createAgentDetailRepositoryScenarios(
       "Reset, remove example/application, and select example/handbook. Save succeeds with inherited Read-only access.",
     ],
   } satisfies AgentDetailScenario;
+  const repositorySaveConflict = {
+    path: "/namespaces/ns_00000000-0000-4000-8000-000000000001/agents/agt_00000000-0000-4000-8000-000000000001",
+    method: "PATCH",
+    status: 409,
+    code: "RESOURCE_CONFLICT",
+    once: true,
+  };
   const staleGitHubAccountClear = {
     ...repositoryEditor,
     name: "Reload after a stale GitHub account Clear",
@@ -4650,12 +4709,8 @@ export function createAgentDetailRepositoryScenarios(
     repositoryAssignmentVersion: "a".repeat(32),
     rules: [
       {
-        path: "/namespaces/ns_00000000-0000-4000-8000-000000000001/agents/agt_00000000-0000-4000-8000-000000000001",
-        method: "PATCH",
-        status: 409,
-        code: "RESOURCE_CONFLICT",
+        ...repositorySaveConflict,
         details: [{ path: "/expectedRepositoryAssignmentVersion", code: "INVALID_VALUE" }],
-        once: true,
       },
     ],
     description:
@@ -4703,5 +4758,18 @@ export function createAgentDetailRepositoryScenarios(
     repositoryCollaboratorReadOnly,
     staleGitHubAccountClear,
     staleRepositorySelection,
+    repositoryApprovalConflict: {
+      ...staleGitHubAccountClear,
+      name: "Review GitHub choices after a refused save",
+      rules: [repositorySaveConflict],
+      description:
+        "The first repository save conflicts with the saved state. The response does not identify an assignment change.",
+      steps: [
+        "Select Website (acme/site) and save repository access. Check that the selection stays visible and the message explains Cancel.",
+        "Select Cancel. Check that the account stays assigned and Website is no longer selected.",
+        "Select Website again and save. Check for Repository access saved.",
+      ],
+      gap: "The preview simulates the refusal and keeps the same choices. The Controller-backed browser test changes the GitHub approval.",
+    } satisfies AgentDetailScenario,
   };
 }
