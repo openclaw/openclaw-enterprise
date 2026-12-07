@@ -89,7 +89,7 @@ config:
     padding: 12
 ---
 flowchart TB
-  Start["Worker deploys a held child"] -.->|stale copy or version| Held["Keep child held"]
+  Start["Worker deploys a held child"] -.->|copy mismatch, static drift or passed deadline| Held["Keep child held"]
   Start -.->|verified release and activation| Work["Agent pushes and opens a draft PR"]
   Work -.->|operator withdraws Git or stops Agent| Remove["Pending<br/>Block issuance, renewal and delivery"]
   Remove -.->|Stop and verify retirement| Stopped["Stopped"]
@@ -174,11 +174,11 @@ credentials.
 
 - **AC-2** ([Startup](#goal-startup)). Verify all staged Source versions (model, Git, and any
   approved API Sources) against TokenService for one execution and recipient. Hold startup after an
-  unseen commit even if all copies agree, except a GitHub App or OAuth renewal, which
-  [releases](strands-box-held-launch.md#ownership-and-release) on the unexpired staged token.
-  Reject stale releases at use. Test one stale copy and a lost reply. Order actual Box spawn and
-  initial material delivery with Stop or withdrawal admission. Verify both outcomes independently
-  after dispatch.
+  unseen commit even if all copies agree, except a GitHub App or OAuth version change, which
+  [releases](strands-box-held-launch.md#ownership-and-release) on the staged token before its
+  deadline. Reject stale releases at use. Test one stale copy and a lost reply. Order actual Box
+  spawn and initial material delivery with Stop or withdrawal admission. Verify both outcomes
+  independently after dispatch.
 
 <a id="ac-3"></a>
 
