@@ -33,6 +33,7 @@ import {
   expectPersistedRuntimeAudit,
   clusterName,
   routeModelProvider,
+  setLocalSetupAudit,
   startLocalSetup,
   type SmokeAgent,
   type SmokeStack,
@@ -369,7 +370,7 @@ async function smoke() {
           await expectPersistedRuntimeAudit(stack, codexRevision.id, await readCodexAudit());
         },
       ]);
-      // withRefusedToolAdmission alters occ.audit_events; run it only after Codex writes settle.
+      // withRefusedToolWrite alters occ.audit_events; run it only after Codex writes settle.
       await proveEmbeddedFileToolAudit(stack, embedded.agent, embeddedRevision, embeddedReader, [
         "admission-refused",
       ]);
@@ -394,6 +395,19 @@ async function smoke() {
     await smokeStep("controlled-channel-proxy", async () => {
       await proveControlledChannelProxy(stack, [codex, control], modelDirectory, workspaceReads);
       workspaceReads.assertComplete();
+    });
+    await step("opt in to async tool audit and deploy a new embedded revision", async () => {
+      await setLocalSetupAudit(stack, true, undefined, undefined, "async");
+      // The running revision must still refuse a tool when its required write fails.
+      await proveEmbeddedFileToolAudit(stack, embedded.agent, embeddedRevision, embeddedReader, [
+        "admission-refused",
+      ]);
+      const next = await deployAgent(stack, embedded.agent);
+      assert.notEqual(next, embeddedRevision);
+      await proveEmbeddedFileToolAudit(stack, embedded.agent, next, embeddedReader, [
+        "async-success",
+      ]);
+      await expectPersistedRuntimeAudit(stack, next, await readEmbeddedAudit());
     });
   } catch (error) {
     await diagnostics(installed);

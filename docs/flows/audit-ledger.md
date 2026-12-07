@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: 2026-12-04
-last_updated_session: authoring-run/19a661a6-7191-4460-9b04-08ac601c7ee0
+updated: 2026-12-07
+last_updated_session: authoring-run/55871333-f519-40bb-863c-3be5fa894e52
 ---
 
 # Audit ledger flow
@@ -70,10 +70,14 @@ graph TD
   Linked["Open a linked message"] -->|Both grants| Lookup["Read the saved message"]
   Lookup -->|Recheck access| Disclose["Commit the disclosure"]
   Disclose -->|Confirmed| Text["Return permitted fields"]
-  Tool["Covered tool request"] --> ToolGate{"OCC saved admission?"}
+  Tool["Covered tool request"] --> Mode{"Tool delivery mode?"}
+  Mode -->|require_ack| ToolGate{"OCC acknowledged<br/>required records?"}
   ToolGate -->|Yes| Dispatch["Continue tool checks"]
   ToolGate -->|No| RefuseTool["Refuse this tool"]
-  Dispatch -->|Observed result| Gateway
+  Mode -->|async| QueueTool["Try to queue<br/>tool observations"]
+  QueueTool -->|Regardless of receipt| Dispatch
+  Mode -->|none| Dispatch
+  Dispatch -->|Observed result if collecting| Gateway
   Supervisor["OpenShell network decision"] -->|Enrolled Sandbox| Ledger
   Embedded["OpenClaw embedded or dedicated worker"] -->|Model calls and attempts| Gateway
   Codex["Dedicated Codex"] -->|Sessions, turns, responses| Gateway
@@ -219,11 +223,9 @@ A failed check withholds the result. If the initial link check fails, OCC does n
 and `apps/controller/src/http/runtime-audit.ts`
 
 With audit and managed routing, Helm adds a private HTTPS listener. Compute
-mounts the revision token and CA, allows egress, and registers the token hash
-and replay verifier (replacing stale grants while keeping any live
-`sandbox_runtime_audit_bindings` row across Secret rotation). Stop revokes the
-grant; retirement deletes the Secret. `controlPlaneAudit.enabled` changes apply
-on deploy or redeploy.
+mounts the token and CA, permits egress and registers the token hash and replay verifier.
+Rotation replaces stale grants but preserves live `sandbox_runtime_audit_bindings`.
+Stop revokes the grant. Retirement deletes the Secret.
 
 `deploy/runtime/managed-runtime-audit/index.mjs:recordLifecycle` records
 `session_start`, `session_end` (`deleted`), and turns without blocking on OCC:
@@ -242,8 +244,11 @@ on deploy or redeploy.
 (`/home/node/.openclaw/state/pending-runtime-audit/observations.sqlite`) so a
 replacement Gateway relays them over a keep-alive HTTPS agent. It honors HTTP
 `429` `Retry-After` (`1s`–`15s`) and retries other transient failures after 15 s.
-OCC verifies scope and signature before committing (HTTP 204; past 90 %,
-`gateway_runtime_audit_headroom` returns `503`). See
+OCC checks scope, replay signatures and the producing revision.
+`packages/occ/src/state/postgres-state.ts:appendGatewayRuntimeAuditReplay`
+joins the original verifier to that revision. Compute decodes its admission.
+The listener rejects ineligible events with HTTP 403. Commit returns 204.
+Past 90 %, `gateway_runtime_audit_headroom` returns 503. See
 [runtime event recovery](../guides/topics/audit-log.md#recover-delayed-runtime-events).
 
 <a id="8-an-analyst-opens-the-user-message-for-a-turn"></a>
@@ -280,27 +285,41 @@ IDs (`turnId` may be hashed).
 `registerCodexGuardianSubscription`), `managed-mcp.ts:registerManagedMcpAudit`,
 and `tool-content.ts:createToolContentLinks`
 
-The runtime image copies the plugin directory, Node.js loads these TypeScript
-modules directly, and CI checks their types through `tests/tsconfig.json`.
+Node.js loads the packaged TypeScript modules directly. CI checks their types
+with `tests/tsconfig.json`.
 
-Gateway-gated calls—`before_tool_call` in embedded OpenClaw, dedicated Codex,
-and Gateway-hosted dedicated OpenClaw tools—wait for synchronous
-`tool_attempt.admitted` via `sink.requireRecord`; managed MCP calls also require
-synchronous request, policy, `approval.requested`, and `allow-once`
-`approval.resolved` writes. Failure refuses dispatch, and replay cannot release
-a tool. Dedicated OpenClaw Sandbox tools are only observed asynchronously
-(`runtime`). Revision, session, turn, and `toolCallId` (`local-` UUID when
-managed MCP lacks a verified native ID) identify calls; attempts use `attemptId`
-and reviews use `approvalId`. Codex Guardian (folded into `tools.ts`) watches
-`command`, `applyPatch`, and `mcpToolCall` targets with
-`reviewTrigger: "unavailable"`.
+Kubernetes Compute saves the collection choice in `admitRevision`. Collection
+requires the receiver. Disabling it omits the plugin and transport. Older
+revisions without a saved choice follow receiver availability. Before grant
+registration, `prepareRevisionWorkloads` checks the immutable Gateway ConfigMap.
+A retained configuration with the earlier Codex REST skill must match the
+audit setting. Explicit modes cannot use this exception.
 
-Async records share the single `observations.sqlite` spool (`sink.mjs`). Native
-OpenClaw attempt transitions (`pending -> admitted/refused -> started -> completed`)
-live in a bounded in-memory `Map` (4,096 entries), and deterministic UUID-v4
-`eventId`s (`util.mjs:stableId`) let PostgreSQL deduplicate retries. Duplicate
-native attempts emit a `gateway_tool_audit` denial unless aborted, leaving the
-original running. `tools.ts` ignores plugin-tagged events
+Only explicit `controlPlaneAudit.toolDelivery` adds the compatibility key
+and read-only `tool-delivery.json`. Both plugins read mode and identity
+from this file independently of the destination, key and queue.
+Agents cannot select the mode. Audited revisions default to `require_ack`.
+In `async`, both plugins try to queue observations and decisions. Neither
+records admission or retries tools. In `none`, they omit tool records. Approvals, native duplicate
+checks and session, turn and model reporting continue.
+
+In `require_ack`, `before_tool_call` waits for `tool_attempt.admitted` through
+`sink.requireRecord` on embedded OpenClaw, dedicated Codex and Gateway-hosted
+OpenClaw tools. Managed MCP also requires synchronous request, policy and
+applicable approval writes (`approval.requested`, `allow-once` resolution).
+Failure blocks dispatch. Replay cannot release tools. Dedicated OpenClaw
+Sandbox tools report asynchronously (`runtime`).
+
+Calls use revision, session, turn and `toolCallId` (managed MCP substitutes
+a `local-` UUID for unverified IDs). Attempts use `attemptId`, reviews
+`approvalId`. Codex Guardian watches `command`, `applyPatch` and `mcpToolCall`
+with `reviewTrigger: "unavailable"`.
+
+OpenClaw tracks up to 4,096 native attempts in memory
+(`pending -> admitted/refused -> started -> completed`). PostgreSQL deduplicates
+retries by deterministic UUID-v4 `eventId` (`util.mjs:stableId`). Duplicate
+native attempts leave the original running and emit a `gateway_tool_audit`
+denial unless aborted. `tools.ts` ignores plugin-tagged events
 (`pluginId !== undefined`) except Codex Guardian (`pluginId === "codex"`). Human
 `approval.resolved` comes only from private `onApprovalDecision` (requiring
 `sessionId`, skipping `oce-managed-mcp-policy`) or `managed-mcp.ts`
@@ -371,10 +390,12 @@ do not issue those receipts.
 
 ## Changelog
 
+- 2026-12-07 01:01: Check observations against the producing revision. (authoring-run/55871333-f519-40bb-863c-3be5fa894e52 - 0659012cf623ce6e12f79c509bb432c2b230215d)
+- 2026-12-07 00:50: Check retained Gateway collection before enrollment. (authoring-run/42bd9bcb-762e-411f-b064-345b30a84c53 - ef2966ddb11c03f1c75105e097a6cfe09aeefa68)
 - 2026-12-04 10:30: Trace the PostgreSQL runtime evidence read for pages and linked messages. (authoring-run/19a661a6-7191-4460-9b04-08ac601c7ee0 - 00cd8bbeae5478bd83f457bfc6479e2ea328af3f)
 
 - 2026-12-04 04:42: Distinguish Repository broker receipts from retired Proxy records. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb7aac940e796b84c6c0ed609d96cb7834)
-
+- 2026-12-04 00:00: Trace how Compute saves the tool delivery mode and how the Gateway applies it. (authoring-run/d7206df1-e117-40a9-9e0e-a912eef46184 - c101f83e19a9090acb3a157198d588c2918aaef3)
 - 2026-12-03: Trace tool admission, approvals, linked tool content, single-spool deduplication, OpenShell network enrollment, and send-receipt authorization. (authoring-run/3aa6a9c1-7c85-46e2-b8f5-c6a60134905f)
 - 2026-12-02 21:00: Trace runtime audit enrollment, embedded/dedicated OpenClaw and Codex reporting, headroom limits, signed replay, HTTP chat turn links, and message disclosure. (authoring-run/9b482bb7-9cf2-48e0-99d5-a644354a3cfe)
 - 2026-11-24 01:02: Describe how shutdown waits for request result audits after a disconnect. (authoring-run/57f5eb0a-0165-4fce-afd2-db468006930b - 04dc50d43cda589166b395f130b01b5a60015c20)

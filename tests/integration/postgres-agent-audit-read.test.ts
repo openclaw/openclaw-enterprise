@@ -15,6 +15,7 @@ import { grantAgentSecretOperate } from "../helpers/postgres-harness-auth.ts";
 import { readAllAuditEvents } from "../helpers/runtime-audit-harness.ts";
 import { waitUntil } from "../helpers/wait-for.ts";
 import { checkClassifierReads } from "./postgres-agent-audit-content-case.ts";
+import { checkGatewayCollection } from "./postgres-agent-audit-delivery-case.ts";
 import { checkGatewayAudit } from "./postgres-agent-audit-gateway-case.ts";
 import { openShellAuditHeaders } from "./postgres-agent-audit-sandbox-case.ts";
 
@@ -515,6 +516,14 @@ test(
         assert.equal(removed.statusCode, 204, removed.body);
         assert.equal((await read()).statusCode, 403);
         assert.equal((await readTool()).statusCode, 403);
+      },
+    );
+
+    await t.test(
+      "the receiver enforces the producing revision's collection choice",
+      async (child) => {
+        const owner = await deployAgent("Gateway collection");
+        await checkGatewayCollection(child, app, state, pool, owner.revision);
       },
     );
   },

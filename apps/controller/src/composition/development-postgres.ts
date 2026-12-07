@@ -17,6 +17,7 @@ import {
   CONTROL_PLANE_AUDIT_WRITE_TIMEOUT_MS,
   controlPlaneAuditDatabaseOptions,
   postgresAgentAuditState,
+  postgresGatewayRuntimeAuditWriter,
   validateOpenShellAuditPool,
 } from "./control-plane-audit.ts";
 import type { AuditEventFactory } from "@openclaw-enterprise/audit";
@@ -347,7 +348,9 @@ export async function composePostgresDevelopment(
         ? {
             durableRequestAuditSink: state.auditSink,
             agentAuditCursorSecret: config.authSecret,
-            ...(config.privateGatewayRuntimeAudit ? { gatewayRuntimeAuditWriter: state } : {}),
+            ...(config.privateGatewayRuntimeAudit
+              ? { gatewayRuntimeAuditWriter: postgresGatewayRuntimeAuditWriter(state) }
+              : {}),
             ...(openShellAuditHeaders === undefined
               ? {}
               : { openShellRuntimeAudit: { writer: state, headers: openShellAuditHeaders } }),

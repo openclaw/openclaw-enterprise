@@ -9,6 +9,7 @@ import type {
   ToolIdentity,
   ToolScope,
 } from "./tool-audit-types.ts";
+import type { ToolDelivery } from "./tool-delivery.ts";
 import { createToolContentLinks } from "./tool-content.ts";
 import { remember, stableId } from "./util.mjs";
 
@@ -167,7 +168,17 @@ export const toolAdmissionRefused = Object.freeze({
 
 // A dedicated OpenClaw worker runs shell and file tools in its Sandbox. The
 // pinned worker runs no Gateway hook first, so the Gateway only observes them.
-export function toolAuditStartedMessage(source: string, workerRunsTools: boolean) {
+export function toolAuditStartedMessage(
+  source: string,
+  workerRunsTools: boolean,
+  delivery: ToolDelivery = "require_ack",
+) {
+  if (delivery === "none") {
+    return `Runtime audit started for ${source}. Tool audit is off.`;
+  }
+  if (delivery === "async") {
+    return `Runtime audit started for ${source}. Tool audit uses the local queue without waiting for a control plane receipt.`;
+  }
   return workerRunsTools
     ? `Runtime audit started for ${source}. Gateway tool calls require audit admission. ` +
         "Worker tools run without it and are recorded after they start."
@@ -318,18 +329,22 @@ export function registerCodexGuardianSubscription(
 }
 
 export function createToolAudit(
-  sink: ToolAuditSink,
+  recording: ToolAuditSink,
   readMessageId?: (sessionId: string, runId: string) => string | undefined,
   isManagedMcpTool: (toolName: string) => boolean = () => false,
-  admissionBudgetMs = toolAdmissionBudgetMs,
+  admissionBudgetMs: number | (() => number) = toolAdmissionBudgetMs,
   sessionFor: (runId: string) => string | undefined = () => undefined,
   workerRunsTools = false,
+  delivery: ToolDelivery = "require_ack",
 ) {
+  // Even with capture off, retain the native attempt state and scope checks.
+  const sink = delivery === "none" ? { ...recording, emit() {} } : recording;
   const revisionId = sink.revisionId ?? "";
   const calls = new Map<string, TrackedCall>();
   const pendingApprovals = new Map<string, PendingApprovals>();
   const nativeAttempts = new Map<string, NativeAttempt>();
-  const { observeTranscript } = createToolContentLinks(sink);
+  const observeTranscript =
+    delivery === "none" ? () => {} : createToolContentLinks(sink).observeTranscript;
 
   function normalizedToolName(toolName: string) {
     return normalizeRuntimeToolName(sink.source, toolName);
@@ -748,34 +763,52 @@ export function createToolAudit(
       if (attemptKey) {
         call.native = true;
       }
-      const deadline = AbortSignal.timeout(admissionBudgetMs);
+      const deadline = AbortSignal.timeout(
+        typeof admissionBudgetMs === "function" ? admissionBudgetMs() : admissionBudgetMs,
+      );
       const callerSignal = context?.abortSignal;
       const signal = callerSignal ? AbortSignal.any([callerSignal, deadline]) : deadline;
       ++call.attempts;
       try {
-        if (!call.requestAcknowledged) {
-          await sink.requireRecord(call.request, signal);
-          call.requestAcknowledged = true;
-        }
-        await sink.requireRecord(
-          {
-            action: "openclaw.runtime.tool_attempt.admitted",
-            eventId: stableId(
-              "tool_attempt.admitted",
-              revisionId,
-              call.identity.sessionId,
-              call.identity.turnId,
-              call.identity.messageId ?? "",
-              call.identity.toolCallId,
-              call.identity.toolName,
+        if (delivery === "require_ack") {
+          if (!call.requestAcknowledged) {
+            await sink.requireRecord(call.request, signal);
+            call.requestAcknowledged = true;
+          }
+          await sink.requireRecord(
+            {
+              action: "openclaw.runtime.tool_attempt.admitted",
+              eventId: stableId(
+                "tool_attempt.admitted",
+                revisionId,
+                call.identity.sessionId,
+                call.identity.turnId,
+                call.identity.messageId ?? "",
+                call.identity.toolCallId,
+                call.identity.toolName,
+                attemptId,
+              ),
+              ...call.identity,
+              observedBy: "gateway_hook",
               attemptId,
-            ),
-            ...call.identity,
-            observedBy: "gateway_hook",
-            attemptId,
-          },
-          signal,
-        );
+            },
+            signal,
+          );
+        } else {
+          if (!call.requestQueued) {
+            call.requestQueued = true;
+            sink.emit(call.request);
+          }
+          if (!signal.aborted) {
+            sink.emit({
+              action: "openclaw.runtime.policy.decided",
+              ...call.identity,
+              observedBy: "gateway_hook",
+              policy: "gateway_tool_audit",
+              decision: "allow",
+            });
+          }
+        }
         signal.throwIfAborted();
         if (attemptKey) {
           if (!recordNativeAttempt(attemptKey, call.identity.toolName, "admitted")) {
