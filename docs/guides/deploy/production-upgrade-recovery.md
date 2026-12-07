@@ -179,7 +179,7 @@ saved no revision. Correct each cause.
 - For an OCC refusal such as `HTTP 400 ... must use reviewed task actions`,
   correct the draft with `occ configuration update`.
 - If `occ` could not determine the active revision's Harness overrides, it sent
-  no request. Resolve the reported error.
+  no deployment request. Resolve the reported error.
 - If OCC rejected the service key, point `OCC_SERVICE_KEY_FILE` at a new key.
 
 Use the [profile resume command](production-upgrade-command.md#recover-an-interrupted-run)
