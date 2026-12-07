@@ -1,6 +1,6 @@
 ---
 created: 2026-10-15
-updated: 2026-11-24
+updated: 2026-12-07
 last_updated_session: authoring-run/9f7e7f75-a9d9-41c1-9261-57b348b67fa5
 ---
 
@@ -65,13 +65,16 @@ takes the status over in place while checking the session and announces
 and name. If the reply is malformed, the console shows **Session unavailable**
 and withholds private content and reads. **Retry** repeats the session check.
 
-`showLogin` reads `GET /api/auth/providers`; a true `google` flag adds its **Continue
-with Google** button, and discovery failure keeps password login. A true `oidc` flag adds a button
-labelled from `oidcSignIn.label` only when `oidcSignIn.authorizationUrl` is `https:`; its start
-URL must use that endpoint's origin and path, as Google's must use its fixed endpoint.
-An explicit `password: false` makes the form recovery-only and changes the
-provider-error advice from "use your password" to asking an administrator. The
-console keeps the password form behind **Recovery sign-in** while discovery is
+`showLogin` reads `GET /api/auth/providers`; a true `google` flag adds **Continue
+with Google**, and discovery failure keeps password login. When `oidcProviders` is
+an array, `discoverOidcProviders` adopts entries in server order—skipping malformed,
+non-`https:`, credential-bearing, or duplicate routes (`oidc` or `oidc/<key>`)—and
+otherwise reads `oidc: true` with `oidcSignIn`. Each button posts to
+`/api/auth/providers/<route>/start` and pins its start URL to that provider's endpoint
+origin and path without credentials (Google uses its fixed endpoint). With Google or
+any valid OIDC provider (even when `oidc: false`), an explicit `password: false` makes
+the form recovery-only and changes provider-error advice from "use your password" to
+asking an administrator. The console keeps the password form behind **Recovery sign-in** while discovery is
 pending, so early focus or autofill cannot make it the default sign-in method.
 Selecting recovery opens the form immediately; a later discovery reply preserves
 that choice, its input, and keyboard focus. Discovery that permits passwords or
@@ -81,8 +84,12 @@ keyboard focus, focus moves to Email when the form replaces it.
 While sign-in is pending, the console ignores repeat password submissions and
 provider activations. Keyboard focus stays on the control that started the
 request unless the reader moves it. Generations reject late redirects. With
-`sessionBinding`, `loadPage`
-exchanges the button's stored `attemptId` once for its key. Tabs then send
+`sessionBinding`, starting external login stores `{ route, label, attemptId }` in
+`occ.console.externalAttempt`, and `loadPage` posts `attemptId` once to
+`/api/auth/providers/<route>/result` for its key. Without a valid current record,
+obsolete per-provider keys (`occ.console.googleAttempt`, `occ.console.oidcAttempt`)
+or malformed stored attempts are discarded with any stored intent, returning to login
+to restart sign-in without calling `/result` or adopting a session. Tabs then send
 their pinned `x-occ-session-key`, so a replaced cookie yields login.
 A refused callback returns with `authError` and makes no exchange, so a failed
 exchange (`providerExchangeFailure`) reports a rate limit, an outage, the
@@ -116,7 +123,7 @@ confirmation with `GET /native-admin/return/:key`.
 A valid authorized response routes to ordinary Agent detail; failed or malformed
 responses open Agents, and a failed lookup says so once. The [native Agent host](../agent-native-admin.md) redirects
 a qualifying root or chat navigation here. Opening native chat still requires a separate user action.
-`authError=<provider>` shows a generic, one-time error. With Google or OIDC,
+`authError=<route>` (`google`, `oidc`, or `oidc/<key>`) names the provider and shows a generic, one-time error. With Google or OIDC,
 `account-disabled` says the account is disabled and to ask
 an administrator to enable it; `provider-unavailable` and `unavailable` say to try again
 later. The

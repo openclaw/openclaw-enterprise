@@ -1807,7 +1807,12 @@ test("an abandoned Google attempt does not turn password sign-in into a Google f
   await page.goto(`${fixture.origin}/console/login`);
   await page.getByLabel("Email", { exact: true }).waitFor();
   // Models returning from accounts.google.com without completing the callback.
-  await page.evaluate(() => sessionStorage.setItem("occ.console.googleAttempt", "a".repeat(43)));
+  await page.evaluate(() =>
+    sessionStorage.setItem(
+      "occ.console.externalAttempt",
+      JSON.stringify({ route: "google", label: "Google", attemptId: "a".repeat(43) }),
+    ),
+  );
   await page.getByLabel("Email", { exact: true }).fill(fixture.credentials.email);
   await page.getByLabel("Password").fill(fixture.credentials.password);
   await page.getByRole("button", { name: "Sign in" }).click();
@@ -2375,6 +2380,137 @@ test("named OIDC callback errors name the provider, ignore invalid routes, and h
   await expectNoText(page, /Could not sign in|disabled|single sign-on/, () =>
     waitForIdleFetches(page),
   );
+});
+
+test("obsolete or malformed pending sign-in attempts are discarded without confirming or adopting a session", async (t) => {
+  const fixture = await createConsoleAppFixture(t);
+  await fixture.bootstrap();
+  const namespace = namedResource(
+    await fixture.createNamespace("Obsolete attempt", { ready: true }),
+  );
+  const agent = namedResource(await fixture.createAgent(namespace.id, "Obsolete Attempt Agent"));
+  const { page } = await newPage(t, fixture);
+  await trackSettledFetches(page);
+  const requests: string[] = [];
+  page.on("request", (request) => requests.push(new URL(request.url()).pathname));
+  await page.route("**/api/auth/providers", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: { google: true, password: true, sessionBinding: true },
+        meta: { requestId: "browser-obsolete-attempt" },
+      }),
+    }),
+  );
+
+  // Land on the Console origin while signed out, then issue a real session cookie to model
+  // returning from an external callback after a Console update changed attempt storage.
+  await page.goto(`${fixture.origin}/console/login`);
+  await page.getByLabel("Email", { exact: true }).waitFor();
+  const signedIn = await page.context().request.post(`${fixture.origin}/api/auth/sign-in/email`, {
+    headers: { origin: fixture.origin },
+    data: { email: fixture.credentials.email, password: fixture.credentials.password },
+  });
+  assert.equal(signedIn.status(), 200);
+
+  const attemptId = "a".repeat(43);
+  const storedIntent = () =>
+    JSON.stringify({
+      attemptId,
+      time: Date.now(),
+      intent: {
+        kind: "console",
+        feature: `agents/${agent.id}`,
+        namespaceId: namespace.id,
+        revision: null,
+        tab: null,
+      },
+    });
+  const readStorage = () =>
+    page.evaluate(() => ({
+      external: sessionStorage.getItem("occ.console.externalAttempt"),
+      google: sessionStorage.getItem("occ.console.googleAttempt"),
+      oidc: sessionStorage.getItem("occ.console.oidcAttempt"),
+      intent: sessionStorage.getItem("occ.console.loginIntent"),
+    }));
+
+  for (const seed of [
+    { key: "occ.console.googleAttempt", value: attemptId },
+    { key: "occ.console.oidcAttempt", value: attemptId },
+    {
+      key: "occ.console.externalAttempt",
+      value: JSON.stringify({ provider: "google", attemptId }),
+    },
+  ]) {
+    await page.evaluate(
+      ({ key, value, intent }) => {
+        sessionStorage.setItem(key, value);
+        sessionStorage.setItem("occ.console.loginIntent", intent);
+      },
+      { key: seed.key, value: seed.value, intent: storedIntent() },
+    );
+    requests.length = 0;
+    await page.goto(`${fixture.origin}/console/`);
+    await page.waitForURL(/\/console\/login$/);
+    await page
+      .getByText(
+        "Could not finish signing in. The pending sign-in in this tab is unsupported and was cleared. Start sign-in again.",
+        { exact: true },
+      )
+      .waitFor();
+    await waitForIdleFetches(page);
+    assert.equal(
+      requests.some((path) => path.includes("/api/auth/providers/") && path.endsWith("/result")),
+      false,
+    );
+    assert.equal(requests.includes("/api/auth/session"), false);
+    assert.equal(
+      requests.some((path) => path === "/namespaces" || path.startsWith("/namespaces/")),
+      false,
+    );
+    assert.deepEqual(await readStorage(), {
+      external: null,
+      google: null,
+      oidc: null,
+      intent: null,
+    });
+    assert.equal(await page.getByText("Obsolete Attempt Agent").count(), 0);
+  }
+
+  // A callback error paired with an obsolete key also refuses to adopt the session cookie.
+  await page.evaluate(
+    ({ attemptId, intent }) => {
+      sessionStorage.setItem("occ.console.googleAttempt", attemptId);
+      sessionStorage.setItem("occ.console.loginIntent", intent);
+    },
+    { attemptId, intent: storedIntent() },
+  );
+  requests.length = 0;
+  await page.goto(`${fixture.origin}/console/?authError=google`);
+  await page.waitForURL(/\/console\/login$/);
+  await page
+    .getByText("Could not sign in with Google. Try again or use your password.", { exact: true })
+    .waitFor();
+  await waitForIdleFetches(page);
+  assert.equal(
+    requests.some((path) => path.includes("/api/auth/providers/") && path.endsWith("/result")),
+    false,
+  );
+  assert.equal(requests.includes("/api/auth/session"), false);
+  assert.deepEqual(await readStorage(), {
+    external: null,
+    google: null,
+    oidc: null,
+    intent: null,
+  });
+
+  // Starting a fresh sign-in lands on the default Agents view instead of the discarded intent.
+  await page.getByLabel("Email", { exact: true }).fill(fixture.credentials.email);
+  await page.getByLabel("Password").fill(fixture.credentials.password);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.waitForURL(/\/console\/agents(?:\?|$)/);
+  assert.equal(new URL(page.url()).pathname, "/console/agents");
 });
 
 test("unknown provider callback reasons keep the generic refusal", async (t) => {
@@ -3426,7 +3562,10 @@ test("login restores a scrubbed Agent destination only after the tab confirms it
   ]) {
     await page.evaluate(
       ({ attemptId, stored }) => {
-        sessionStorage.setItem("occ.console.googleAttempt", attemptId);
+        sessionStorage.setItem(
+          "occ.console.externalAttempt",
+          JSON.stringify({ route: "google", label: "Google", attemptId }),
+        );
         sessionStorage.setItem("occ.console.loginIntent", JSON.stringify(stored));
       },
       { attemptId, stored },

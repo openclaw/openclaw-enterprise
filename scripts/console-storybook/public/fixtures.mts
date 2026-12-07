@@ -207,20 +207,30 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
   let harnessStatusReads = 0;
   let signedIn = !scenario.signedOut;
   let repositoryDescriptionRequests = 0;
+  // Preview frames share tab storage, so every scenario sets pending-attempt and signed-in
+  // marks itself rather than inheriting them from an earlier preview.
   if (scenario.pendingOidcAttempt) {
+    const label =
+      scenario.oidcProviders?.find((provider) => provider.route === "oidc")?.label ??
+      "single sign-on";
     // Simulates returning from an OIDC callback started in this tab.
-    sessionStorage.setItem("occ.console.oidcAttempt", "a".repeat(43));
+    sessionStorage.setItem(
+      "occ.console.externalAttempt",
+      JSON.stringify({ route: "oidc", label, attemptId: "a".repeat(43) }),
+    );
+  } else if (scenario.pendingGoogleAttempt) {
+    // Simulates returning from a Google callback started in this tab.
+    sessionStorage.setItem(
+      "occ.console.externalAttempt",
+      JSON.stringify({ route: "google", label: "Google", attemptId: "a".repeat(43) }),
+    );
+  } else {
+    sessionStorage.removeItem("occ.console.externalAttempt");
   }
-  // Preview frames share tab storage, so every scenario sets the signed-in mark itself: only
-  // one whose tab had a session before it expired keeps it; a first visit has none.
   if (scenario.expiredSession) {
     sessionStorage.setItem("occ.console.signedIn", "1");
   } else {
     sessionStorage.removeItem("occ.console.signedIn");
-  }
-  if (scenario.pendingGoogleAttempt) {
-    // Simulates returning from a Google callback started in this tab.
-    sessionStorage.setItem("occ.console.googleAttempt", "a".repeat(43));
   }
   let serial = 100;
   const nextId = (prefix: string) =>

@@ -106,6 +106,8 @@ type ExternalAttempt = {
   label: string;
   attemptId: string;
 };
+type PendingExternalAttempt =
+  { kind: "none" } | { kind: "valid"; attempt: ExternalAttempt } | { kind: "unsupported" };
 type LoginMessage = string | ((password: boolean) => string);
 type NamespacePermissions = Static<typeof NamespaceCallerPermissionsResponse>["data"];
 type InstallationAccess = { url: string | null; admin: boolean | null; settled: boolean };
@@ -201,10 +203,12 @@ let draftUserId: string | null = null;
 let pinnedSessionKey: string | null = null;
 let externalSessionBinding = false;
 const externalAttemptStorageKey = "occ.console.externalAttempt";
-const legacyExternalAttemptStorageKeys = {
-  google: "occ.console.googleAttempt",
-  oidc: "occ.console.oidcAttempt",
-} as const;
+const obsoleteExternalAttemptStorageKeys = [
+  "occ.console.googleAttempt",
+  "occ.console.oidcAttempt",
+] as const;
+const unsupportedExternalAttemptMessage =
+  "Could not finish signing in. The pending sign-in in this tab is unsupported and was cleared. Start sign-in again.";
 // The last discovered OIDC labels, kept per tab so messages after the IdP round trip, which
 // reloads the Console before discovery answers, name the provider the person chose.
 const oidcLabelStorageKey = "occ.console.oidcLabel";
@@ -439,7 +443,7 @@ function pinSessionKey(value: unknown) {
 function rememberExternalAttempt(provider: ExternalProvider, attemptId: string) {
   try {
     sessionStorage.removeItem(externalAttemptStorageKey);
-    for (const key of Object.values(legacyExternalAttemptStorageKeys)) {
+    for (const key of obsoleteExternalAttemptStorageKeys) {
       sessionStorage.removeItem(key);
     }
     sessionStorage.setItem(
@@ -872,13 +876,30 @@ function forgetDeniedReads() {
   }
 }
 
-// Returns and clears this tab's pending attempt as { route, label, attemptId }, or null.
-function takeExternalAttempt(): ExternalAttempt | null {
-  let pendingAttempt: ExternalAttempt | null = null;
+// Returns and clears this tab's pending attempt as { route, label, attemptId }.
+// Obsolete per-provider keys or malformed stored attempts without a valid current record
+// are discarded and reported as unsupported so loadPage asks the user to restart sign-in.
+function takeExternalAttempt(): PendingExternalAttempt {
+  let stored: string | null = null;
+  let sawUnsupported = false;
   try {
-    const stored = sessionStorage.getItem(externalAttemptStorageKey);
+    stored = sessionStorage.getItem(externalAttemptStorageKey);
     sessionStorage.removeItem(externalAttemptStorageKey);
-    if (stored !== null) {
+  } catch {
+    // Unavailable tab storage leaves no stored attempt to confirm or clear.
+  }
+  for (const key of obsoleteExternalAttemptStorageKeys) {
+    try {
+      if (sessionStorage.getItem(key) !== null) {
+        sawUnsupported = true;
+      }
+      sessionStorage.removeItem(key);
+    } catch {
+      // Unavailable tab storage leaves no obsolete key to clear.
+    }
+  }
+  if (stored !== null) {
+    try {
       const { route: providerRoute, label, attemptId } = responseFields(JSON.parse(stored));
       if (
         isProviderRoute(providerRoute) &&
@@ -886,36 +907,14 @@ function takeExternalAttempt(): ExternalAttempt | null {
         typeof attemptId === "string" &&
         bindingValue.test(attemptId)
       ) {
-        pendingAttempt = { route: providerRoute, label, attemptId };
-      }
-    }
-  } catch {
-    // Corrupted or unavailable tab storage leaves no structured attempt to adopt.
-  }
-  for (const [provider, key] of Object.entries(legacyExternalAttemptStorageKeys)) {
-    try {
-      const attemptId = sessionStorage.getItem(key);
-      sessionStorage.removeItem(key);
-      if (
-        pendingAttempt === null &&
-        hasKey(legacyExternalAttemptStorageKeys, provider) &&
-        attemptId !== null &&
-        bindingValue.test(attemptId)
-      ) {
-        pendingAttempt = {
-          route: provider,
-          label:
-            provider === "google"
-              ? googleProvider.label
-              : (rememberedOidcLabel() ?? "single sign-on"),
-          attemptId,
-        };
+        return { kind: "valid", attempt: { route: providerRoute, label, attemptId } };
       }
     } catch {
-      // Unavailable tab storage leaves no attempt to adopt.
+      // Malformed JSON falls through as unsupported pending state.
     }
+    sawUnsupported = true;
   }
-  return pendingAttempt;
+  return sawUnsupported ? { kind: "unsupported" } : { kind: "none" };
 }
 const navigation = createNavigation({
   getNamespaceId: () => namespaceId,
@@ -2599,9 +2598,19 @@ async function loadPage({
   };
   const authError = current.url.searchParams.get("authError");
   const authReason = current.url.searchParams.get("authReason");
-  const externalAttempt = takeExternalAttempt();
+  const pendingAttempt = takeExternalAttempt();
+  const externalAttempt = pendingAttempt.kind === "valid" ? pendingAttempt.attempt : null;
   const providerErrorLabel = callbackProviderLabel(authError, externalAttempt);
   const externalIntent = takeLoginIntent(externalAttempt?.attemptId);
+  if (pendingAttempt.kind === "unsupported") {
+    stopLoadingTimer();
+    showLogin(
+      providerErrorLabel !== null
+        ? providerCallbackFailure(providerErrorLabel, authReason)
+        : unsupportedExternalAttemptMessage,
+    );
+    return;
+  }
   if (externalAttempt !== null && providerErrorLabel === null) {
     // Adopt only the session this tab's own provider attempt created.
     try {
