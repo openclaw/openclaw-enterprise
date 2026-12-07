@@ -1642,7 +1642,7 @@ test(
     );
     const revision = await controller.deployAgent(
       fixture.actor.id,
-      { namespaceId, agentId: owner.id },
+      { development: true, namespaceId, agentId: owner.id },
       resolveApprovedHarness,
     );
     assert.equal(revision.repositoryCredentials, undefined);

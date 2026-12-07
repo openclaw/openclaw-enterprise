@@ -357,7 +357,7 @@ test(
         : "the ARM64 receiver delivers the selected model only with development enabled";
       await t.test(scenario, async (subtest) => {
         const config = stockBoxInstallation({ stockLauncher, providerHarness: "pod-spec" });
-        let box = await mountStockBox(subtest, config);
+        const box = await mountStockBox(subtest, config);
         const secret = randomUUID();
         const model = await createStaticSource(`${recipient} model`, { secret }, box.app);
         const target = await createDedicatedAgent(
@@ -367,12 +367,16 @@ test(
         );
         if (!stockLauncher) {
           const refusal = await assertRefusedBoxDeploy(target, box.app, model.id);
-          assert.match(refusal.message, /occ\.development/);
-          const development = { ...config, occ: { ...config.occ, development: true } };
-          box = await mountStockBox(subtest, development);
+          assert.match(refusal.message, /development/);
         }
         const path = `${base}/agents/${target.id}`;
-        const deployed = await request("POST", `${path}/deploy`, {}, 202, box.app);
+        const deployed = await request(
+          "POST",
+          `${path}/deploy`,
+          stockLauncher ? {} : { development: true },
+          202,
+          box.app,
+        );
         const revision = await state.read((view) =>
           view.revisions.findRevision(namespaceId, target.id, deployed.id),
         );

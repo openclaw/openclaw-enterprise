@@ -86,7 +86,7 @@ Harness configuration selects the Agent's execution topology:
   in `/v1`. Model URLs reject credentials, queries, fragments and wildcards.
 
 Direct model delivery requires
-[development mode](../settings.md#allow-agent-tools-to-read-credentials-in-a-test-installation).
+[development mode](../agents/deployment.md#development-mode).
 Agent tools can read the credential. A separate Gateway never receives
 the Harness model binding.
 

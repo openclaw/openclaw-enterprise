@@ -89,6 +89,7 @@ export async function prepareFixture({
   const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
   const intent: FirstDeploymentIntent = {
     key: "review-1",
+    development: true,
     expectedConfigurationId: agent.configurationId,
     expectedGeneration: 1,
   };
@@ -113,7 +114,7 @@ export async function firstDeploymentFixture(options: FirstDeploymentFixtureOpti
   ) =>
     controller.request(
       "GET",
-      `${path}/deploy-first/${body.key}/${body.expectedConfigurationId}/${body.expectedGeneration}`,
+      `${path}/deploy-first/${body.key}/${body.expectedConfigurationId}/${body.expectedGeneration}?development=${body.development === true}`,
       requestOptions,
     );
   const listRevisions = () =>

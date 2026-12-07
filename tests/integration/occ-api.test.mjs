@@ -102,7 +102,10 @@ import { servedAs } from "../helpers/agent-identity.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 import { admittedConfiguration } from "../helpers/admitted-configuration.ts";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
-import { prepareFixture, slackFirstDeploymentFixture } from "./occ-api-first-deployment-fixture.ts";
+import {
+  firstDeploymentFixture,
+  slackFirstDeploymentFixture,
+} from "./occ-api-first-deployment-fixture.ts";
 
 const repository = fileURLToPath(new URL("../..", import.meta.url));
 const entrypoint = fileURLToPath(new URL("../../apps/controller/src/server.mjs", import.meta.url));
@@ -328,43 +331,6 @@ async function configuredController(options = {}) {
 async function readyNamespaceFixture(namespaceName, controllerOptions, bootstrapName) {
   const controller = await configuredController(controllerOptions);
   return bootstrapReadyNamespace(controller, namespaceName, bootstrapName);
-}
-
-async function firstDeploymentFixture({ ready = true, slackFetch } = {}) {
-  const { controller, namespace, agent, path, intent, sourceReads, channelDriver, providerCalls } =
-    await prepareFixture({ ready, slackFetch });
-  const recover = (body = intent, options = {}) =>
-    controller.request(
-      "GET",
-      `${path}/deploy-first/${body.key}/${body.expectedConfigurationId}/${body.expectedGeneration}`,
-      options,
-    );
-  const listRevisions = () =>
-    controller.fixture.platformState.read((state) =>
-      state.revisions.listRevisions(namespace.id, agent.id),
-    );
-  const listRevisionMetadata = () =>
-    controller.fixture.platformState.read((state) =>
-      state.revisions.listRevisionMetadata(namespace.id, agent.id),
-    );
-  const work = () =>
-    controller.fixture.platformState
-      .pendingOperations()
-      .filter((entry) => entry.kind === "agent_revision");
-  return {
-    controller,
-    namespace,
-    agent,
-    path,
-    intent,
-    recover,
-    listRevisions,
-    listRevisionMetadata,
-    work,
-    sourceReads,
-    channelDrivers: [{ provider: "slack", driver: channelDriver }],
-    providerCalls,
-  };
 }
 
 test("guarded first deployment returns 409 and audits an unready Namespace without credential or work effects", async () => {
@@ -686,7 +652,6 @@ test("Installation API exposes Agent provisioning capabilities without configure
   // without any Sandbox Driver, Embedded OpenClaw can (#2670). Bootstrap reports neither.
   assert.deepEqual(installation.data.capabilities, {
     ...bootstrapped.capabilities,
-    development: true,
     openclaw: { executionModes: ["embedded"] },
   });
 
@@ -776,7 +741,9 @@ test("a saved Google package refuses an incompatible Agent mode, Harness or Comp
     assert.equal(changed.status, 200, JSON.stringify(changed.body));
   };
   await changeHarness("codex");
-  const deploy = await controller.request("POST", `${path}/deploy`);
+  const deploy = await controller.request("POST", `${path}/deploy`, {
+    body: { development: true },
+  });
   assert.equal(deploy.status, 400, JSON.stringify(deploy.body));
   assert.match(deploy.body.error.message, /Clear the Agent's existing plugin selections/);
   // Clearing the old selection uses its saved Driver, even after the Configuration names a new Harness.
@@ -798,6 +765,7 @@ test("a saved Google package refuses an incompatible Agent mode, Harness or Comp
   const codexRevision = await controller.request(
     "POST",
     `${agentsPath}/${codexAgent.data.id}/deploy`,
+    { body: { development: true } },
   );
   assert.equal(codexRevision.status, 202, JSON.stringify(codexRevision.body));
   assert.equal(codexRevision.data.plugins.driver.id, "codex-plugin");
@@ -815,13 +783,17 @@ test("a saved Google package refuses an incompatible Agent mode, Harness or Comp
   });
   controller.fixture.controller.registerDriver(unsupportedCompute);
   controller.fixture.controller.selectDriver("compute", unsupportedCompute.id);
-  const unsupported = await controller.request("POST", `${path}/deploy`);
+  const unsupported = await controller.request("POST", `${path}/deploy`, {
+    body: { development: true },
+  });
   assert.equal(unsupported.status, 400, JSON.stringify(unsupported.body));
   assert.equal(unsupported.body.error.message, "Google Workspace requires Kubernetes Compute.");
   assert.deepEqual((await controller.request("GET", `${path}/revisions`)).data, []);
 
   controller.fixture.controller.selectDriver("compute", kubernetes.id);
-  const admitted = await controller.request("POST", `${path}/deploy`);
+  const admitted = await controller.request("POST", `${path}/deploy`, {
+    body: { development: true },
+  });
   assert.equal(admitted.status, 202, JSON.stringify(admitted.body));
   assert.deepEqual(admitted.data.plugins, {
     driver: { id: driver.id, implementation: driver.implementation },
@@ -1106,7 +1078,9 @@ test("a Namespace publisher admits an immutable plugin release only for Agents i
   await bindHarnessKey(controller.fixture, ns.id, agent.data);
   // Deployment records only the selected release identity. The worker loads the reviewed files
   // from the Namespace-owned archive, even if another release with the same name is published.
-  const deployed = await controller.request("POST", `${nsPath}/agents/${agent.data.id}/deploy`);
+  const deployed = await controller.request("POST", `${nsPath}/agents/${agent.data.id}/deploy`, {
+    body: { development: true },
+  });
   assert.equal(deployed.status, 202, JSON.stringify(deployed.body));
   const reviewedNext = await preview(nsPath, v2);
   assert.equal(reviewedNext.status, 200, JSON.stringify(reviewedNext.body));
@@ -1440,6 +1414,7 @@ test("two Namespaces become independently ready and deletion tombstones only its
     "configurationKind",
     "createdAt",
     "credentialSources",
+    "development",
     "gatewayManagedMode",
     "harness",
     "harnessAuth",
@@ -1644,11 +1619,15 @@ test("Slack validation rejects swapped credentials and preserves authorization",
   const agent = await createAgent("slack-agent", config.id);
   await bindSlackDeploymentCredentials(fixture, namespace.id, agent, { app, bot });
   response = { ok: false, error: "invalid_auth" };
-  const deploy = await controller.request("POST", `${base}/agents/${agent.id}/deploy`);
+  const deploy = await controller.request("POST", `${base}/agents/${agent.id}/deploy`, {
+    body: { development: true },
+  });
   assert.equal(deploy.status, 400, JSON.stringify(deploy.body));
   assert.equal(deploy.body.error.details[0].path, "/channels/slack/botToken");
   response = enterprise;
-  const good = await controller.request("POST", `${base}/agents/${agent.id}/deploy`);
+  const good = await controller.request("POST", `${base}/agents/${agent.id}/deploy`, {
+    body: { development: true },
+  });
   assert.equal(good.status, 202, JSON.stringify(good.body));
   response = { ...enterprise, enterprise_id: "invalid", team_id: "T123" };
   assert.equal((await provision(configuration)).body.error.code, "CHANNEL_CREDENTIAL_UNAVAILABLE");
@@ -1734,7 +1713,9 @@ test("Slack validation reads a whole ${NAME} token as the env SecretRef it binds
   assert.equal(config.values.channels.slack.botToken, "${SLACK_BOT_TOKEN}");
   const agent = await createAgent("slack-whole-reference", config.id);
   await bindSlackDeploymentCredentials(fixture, namespace.id, agent, { app, bot });
-  const deploy = await controller.request("POST", `${base}/agents/${agent.id}/deploy`);
+  const deploy = await controller.request("POST", `${base}/agents/${agent.id}/deploy`, {
+    body: { development: true },
+  });
   assert.equal(deploy.status, 202, JSON.stringify(deploy.body));
   assert.deepEqual(tokens, ["Bearer xoxb-synthetic-bot", "Bearer xoxb-synthetic-bot"]);
 });
@@ -1778,7 +1759,9 @@ test("Slack activation without managed egress fails before provider transport", 
   const config = await saveConfiguration(configuration);
   const agent = await createAgent("slack-no-route", config.id);
   await bindSlackDeploymentCredentials(fixture, namespace.id, agent, { app, bot });
-  const deploy = await controller.request("POST", `${base}/agents/${agent.id}/deploy`);
+  const deploy = await controller.request("POST", `${base}/agents/${agent.id}/deploy`, {
+    body: { development: true },
+  });
   assertApiError(deploy, 409, "RESOURCE_CONFLICT");
   assert.equal(deploy.body.error.message, noRoute);
   assert.equal(calls, 0);

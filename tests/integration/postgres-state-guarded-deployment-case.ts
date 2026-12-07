@@ -158,7 +158,7 @@ export async function persistGuardedDeployment(context: TestContext, databaseUrl
       details: { iamEvidence: authorization.decision.evidence },
       iamDriverId: authorization.decision.driverId,
     });
-  const input = { namespaceId: namespace.id, agentId: agent.id };
+  const input = { namespaceId: namespace.id, agentId: agent.id, development: true };
   const intent: FirstDeploymentIntent = {
     key: "reviewed-first",
     expectedConfigurationId: configuration.id,
@@ -261,9 +261,9 @@ export async function persistGuardedDeployment(context: TestContext, databaseUrl
     await assert.rejects(
       pool.query(
         `INSERT INTO occ.agent_revisions
-         (id, namespace_id, agent_id, revision_number, backend_id, admitted_spec,
+         (id, namespace_id, agent_id, revision_number, backend_id, admitted_spec, development,
           gateway_managed_mode, admitted_at, first_deployment_digest)
-         SELECT $1, namespace_id, $2, $3, backend_id, admitted_spec,
+         SELECT $1, namespace_id, $2, $3, backend_id, admitted_spec, development,
                 gateway_managed_mode, admitted_at, $4
          FROM occ.agent_revisions WHERE id = $5`,
         [`rev_${randomUUID()}`, agentId, revisionNumber, digest, receipt.revisionId],

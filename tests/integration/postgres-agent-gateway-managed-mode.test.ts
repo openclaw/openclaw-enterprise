@@ -71,7 +71,7 @@ test(
     assert.equal(ordinarySave.gatewayManagedMode, false);
     const admitted = await controller.deployAgent(
       member.principal.id,
-      agentIdentity,
+      { ...agentIdentity, development: true },
       resolveApprovedHarness,
     );
     const versions = await Promise.all(

@@ -382,8 +382,6 @@ export interface BackendSummary {
 }
 
 export interface InstallationCapabilities {
-  /** The running Installation allows development deployments that expose usable credentials to Agent tools. */
-  readonly development?: true;
   /** The API can configure Agent browser access during creation or provisioning. */
   readonly nativeAdmin?: true;
   readonly agentProvisioning?: ComputeAgentProvisioningCapabilities;
@@ -1454,6 +1452,8 @@ export interface AgentRevision extends Scope {
   readonly configurationKind: ConfigurationKind;
   readonly configurationGeneration: number;
   readonly configuration: OpenClawConfigurationDocument;
+  /** Explicit opt-in for this deployment, independent of the editable Agent. */
+  readonly development: boolean;
   readonly gatewayManagedMode: boolean;
   readonly harness: RevisionHarnessDescriptor & {
     readonly overrides: Readonly<Record<string, unknown>>;
@@ -1495,7 +1495,7 @@ export interface FirstDeploymentReceipt {
 
 export type AgentRevisionMetadata = Pick<
   AgentRevision,
-  "id" | "namespaceId" | "agentId" | "revision" | "backendId" | "createdAt"
+  "id" | "namespaceId" | "agentId" | "revision" | "backendId" | "development" | "createdAt"
 >;
 
 /**

@@ -569,6 +569,7 @@ export async function runProvisioningApiCase(
     202,
     "POST",
     `${legacyPath}/deploy`,
+    { development: true },
   );
 
   // The fixture cannot reach runtime readiness. The Worker retires this Source-backed
@@ -666,6 +667,7 @@ export async function runProvisioningApiCase(
     202,
     "POST",
     `${provisionedPath}/deploy`,
+    { development: true },
   );
 
   assert.notEqual(replacement.data.id, provisioned.revisionId);
@@ -799,6 +801,7 @@ export async function runProvisioningApiCase(
     202,
     "POST",
     `${mismatchedPath}/deploy`,
+    { development: true },
   );
 
   await fixture.startWorker();

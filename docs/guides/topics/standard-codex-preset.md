@@ -62,7 +62,7 @@ create remains in Credentials even if you cancel Agent setup.
 
 For plain Kubernetes without a Credential Proxy, the Harness can read the key.
 Use this setup only for testing with
-[development enabled](../../reference/settings.md#allow-agent-tools-to-read-credentials-in-a-test-installation).
+[development enabled](../../reference/agents/deployment.md#development-mode).
 
 Select **Create Agent**. If Console starts provisioning, check the first
 deployment on the Agent page. If Console saves a draft, follow the

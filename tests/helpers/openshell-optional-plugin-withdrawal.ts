@@ -168,6 +168,11 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
     codexImage,
     cluster: kubernetesContext.replace(/^k3d-/, ""),
   });
+  // The Agent Gateway (4 GiB), OpenShell Gateway (2 GiB), Harness (2 GiB) and
+  // dedicated supervisor (1 GiB from the LimitRange) share this Namespace.
+  Object.assign(configuration.drivers.compute.configuration.resources.namespace.quota, {
+    "limits.memory": "9Gi",
+  });
   const startup = asRecord(configuration)!;
   const drivers = asRecord(startup.drivers)!;
   const backend = asRecord((startup.backend as unknown[])[0])!;

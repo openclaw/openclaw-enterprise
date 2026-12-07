@@ -3613,7 +3613,6 @@ Get the singleton Installation
 | `data.capabilities.agentProvisioning` | `object` | No | — |
 | `data.capabilities.agentProvisioning.executionModes` | `array<"embedded" or "dedicated">` | Yes | min items: 1; max items: 2 |
 | `data.capabilities.dedicatedModelDelivery` | `"direct" or "interceptor" or "proxy"` | No | — |
-| `data.capabilities.development` | `true` | No | Present when the running Installation allows development deployments that expose usable credentials to Agent tools. Other deployment checks still apply. |
 | `data.capabilities.deviceAuthorization` | `true` | No | — |
 | `data.capabilities.modelCredentialSourcePresets` | `array<"openai" or "codex-pat">` | No | — |
 | `data.capabilities.nativeAdmin` | `true` | No | — |
@@ -3721,7 +3720,6 @@ Example request
 | `data.capabilities.agentProvisioning` | `object` | No | — |
 | `data.capabilities.agentProvisioning.executionModes` | `array<"embedded" or "dedicated">` | Yes | min items: 1; max items: 2 |
 | `data.capabilities.dedicatedModelDelivery` | `"direct" or "interceptor" or "proxy"` | No | — |
-| `data.capabilities.development` | `true` | No | Present when the running Installation allows development deployments that expose usable credentials to Agent tools. Other deployment checks still apply. |
 | `data.capabilities.deviceAuthorization` | `true` | No | — |
 | `data.capabilities.modelCredentialSourcePresets` | `array<"openai" or "codex-pat">` | No | — |
 | `data.capabilities.nativeAdmin` | `true` | No | — |
@@ -4785,7 +4783,6 @@ Report the Installation capabilities that Agent creation in this Namespace needs
 | `data` | `object` | Yes | — |
 | `data.capabilities` | `object` | Yes | The Installation capabilities that apply to Agent creation in this Namespace, as GET /installation reports them. It includes browser-access availability and omits agentProvisioning, which needs Installation administration. |
 | `data.capabilities.dedicatedModelDelivery` | `"direct" or "interceptor" or "proxy"` | No | — |
-| `data.capabilities.development` | `true` | No | Present when the running Installation allows development deployments that expose usable credentials to Agent tools. Other deployment checks still apply. |
 | `data.capabilities.deviceAuthorization` | `true` | No | — |
 | `data.capabilities.modelCredentialSourcePresets` | `array<"openai" or "codex-pat">` | No | — |
 | `data.capabilities.nativeAdmin` | `true` | No | — |
@@ -6106,6 +6103,7 @@ Create a new Agent and queue first-time provisioning
 | `configuration.kind` | `"agent"` | Yes | — |
 | `configuration.secretBindings` | `object<string, object>` | No | max properties: 64; Bind up to 64 Gateway environment variables. Admission rejects reserved names, including platform, model authentication and proxy settings. Use Agent.harnessAuth for model credentials. |
 | `configuration.values` | `object<string, SafeJsonValue>` | Yes | A native OpenClaw configuration document. |
+| `development` | `boolean` | No | default: false; Opt in for this deployment only. Required for Embedded execution, execution without a Sandbox, or delivery that lets Agent code read a usable credential. All other access checks still apply. |
 | `executionMode` | `"embedded" or "dedicated"` | No | — |
 | `gatewayManagedMode` | `boolean` | No | Whether OCE restricts Gateway-local administration. Defaults on when the selected Compute Driver supports it, otherwise off. Changing the setting requires Installation administer permission and takes effect on deployment. |
 | `harnessAuth` | `object or object or object or null` | No | Use `credential_source` with the ID of a ready Source that the caller can operate and the deployment supports. For an issued ServiceAccount, select its Source. Passing the same-Namespace ServiceAccount directly as `codex_pat` returns 409. A missing value, null, `runtime` or a cross-Namespace account returns 400. |
@@ -6212,6 +6210,7 @@ Example request
       }
     }
   },
+  "development": true,
   "executionMode": "dedicated",
   "harnessAuth": {
     "method": "credential_source",
@@ -6597,6 +6596,7 @@ Check an unsaved Agent Configuration, plugin selections, initial workspace files
 | `configuration.kind` | `"agent"` | Yes | — |
 | `configuration.secretBindings` | `object<string, object>` | No | max properties: 64; Bind up to 64 Gateway environment variables. Admission rejects reserved names, including platform, model authentication and proxy settings. Use Agent.harnessAuth for model credentials. |
 | `configuration.values` | `object<string, SafeJsonValue>` | Yes | A native OpenClaw configuration document. |
+| `development` | `boolean` | No | Omit to validate a stopped draft. Send true or false to check the proposed deployment choice as well. Validation does not save the choice. |
 | `executionMode` | `"embedded" or "dedicated"` | No | — |
 | `gatewayManagedMode` | `boolean` | No | Whether OCE restricts Gateway-local administration. Defaults on when the selected Compute Driver supports it, otherwise off. Changing the setting requires Installation administer permission and takes effect on deployment. |
 | `harnessAuth` | `object or object or object or object or null` | No | Send the selected binding or just its planned login method before creating a Credential Source. Omit it or send null to skip the authentication check. |
@@ -6690,6 +6690,7 @@ Example request
       }
     }
   },
+  "development": true,
   "executionMode": "dedicated",
   "harnessAuth": {
     "method": "credential_source",
@@ -7926,12 +7927,15 @@ Save an Agent revision from the Agent's saved settings
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
+| `development` | `boolean` | No | default: false; Opt in for this deployment only. Required for Embedded execution, execution without a Sandbox, or delivery that lets Agent code read a usable credential. All other access checks still apply. |
 | `expectedRepositoryPolicyVersion` | `integer or null` | No | Send the reviewed networking policy version to require a saved repository policy at that version. Send null to require no saved repository policy. Omit to skip this check. A version or a saved repository policy requires SandboxPolicy read. An authorized mismatch returns HTTP 409. |
 | `harnessOverrides` | `object<string, any>` | No | Nonsecret settings owned and validated by the selected Compute Driver. |
 
 Example request
 ```json
-{}
+{
+  "development": true
+}
 ```
 
 ##### Responses
@@ -7967,6 +7971,7 @@ Example request
 | `data.credentialSources` | `array<object>` | No | max items: 64; unique items: true; Credential Source bindings selected for the Agent. A credential_source harnessAuth binding selects one listed sourceId. Direct template-associated Sources include a placeholder environment variable name. OCC authorizes each Source and requires a supported delivery path at deployment. This field contains no credential values. |
 | `data.credentialSources[].environment` | `string` | No | min length: 1; max length: 128; pattern: `^[A-Z][A-Z0-9_]*$`; Caller-chosen placeholder environment variable name for a direct template-associated Credential Source. Must match ^[A-Z][A-Z0-9_]*$, be at most 128 characters, and avoid reserved runtime, OS, and driver variable names. |
 | `data.credentialSources[].sourceId` | `string` | Yes | pattern: `^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+| `data.development` | `boolean` | Yes | Whether the deployer opted in to development mode for this revision. |
 | `data.gatewayManagedMode` | `boolean` | Yes | Gateway managed mode requested for this Agent version. It does not report Gateway runtime state. |
 | `data.harness` | `object` | Yes | — |
 | `data.harness.configuration` | `object<string, any>` | Yes | Nonsecret settings owned and validated by the selected Compute Driver. |
@@ -8094,6 +8099,7 @@ Example response
         "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
       }
     ],
+    "development": true,
     "gatewayManagedMode": true,
     "harness": {
       "configuration": {
@@ -8160,6 +8166,7 @@ Admit the first deployment of an exact reviewed Configuration; requires Configur
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
+| `development` | `boolean` | No | default: false; Opt in for this deployment only. Required for Embedded execution, execution without a Sandbox, or delivery that lets Agent code read a usable credential. All other access checks still apply. |
 | `expectedConfigurationId` | `string` | Yes | pattern: `^cfg_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
 | `expectedGeneration` | `integer` | Yes | minimum: 1; maximum: 9007199254740991 |
 | `harnessOverrides` | `object<string, any>` | No | Nonsecret settings owned and validated by the selected Compute Driver. |
@@ -8168,6 +8175,7 @@ Admit the first deployment of an exact reviewed Configuration; requires Configur
 Example request
 ```json
 {
+  "development": true,
   "expectedConfigurationId": "cfg_123e4567-e89b-42d3-a456-426614174000",
   "expectedGeneration": 1,
   "key": "review-1"
@@ -8239,6 +8247,7 @@ Read an exact first-deployment receipt; null does not prove failure; requires Co
 
 | Name | In | Type | Required | Constraints | Example |
 | --- | --- | --- | --- | --- | --- |
+| `development` | query | `"true" or "false"` | No | — | "true" |
 | `harnessOverrides` | query | `string` | No | max length: 8192 | "{}" |
 | `namespaceId` | path | `string` | Yes | pattern: `^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "ns_123e4567-e89b-42d3-a456-426614174000" |
 | `agentId` | path | `string` | Yes | pattern: `^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` | "agt_123e4567-e89b-42d3-a456-426614174000" |
@@ -8918,7 +8927,6 @@ Report advisory primary IAM permissions on a readable Agent, not authorization f
 | `data.deploy` | `boolean` | Yes | Whether the selected IAM Driver allows Agent deploy now. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation. |
 | `data.modelDelivery` | `object` | No | Current model delivery options for callers who can update or deploy this Agent. Each Source operation and deployment still requires authorization. |
 | `data.modelDelivery.dedicatedModelDelivery` | `"direct" or "interceptor" or "proxy"` | No | — |
-| `data.modelDelivery.development` | `true` | No | Present when the running Installation allows development deployments that expose usable credentials to Agent tools. Other deployment checks still apply. |
 | `data.modelDelivery.deviceAuthorization` | `true` | No | — |
 | `data.modelDelivery.openclaw` | `object` | No | — |
 | `data.modelDelivery.openclaw.embeddedModelSources` | `true` | No | The selected Compute and TokenService can deliver static model Credential Sources to embedded OpenClaw. |
@@ -11265,6 +11273,7 @@ List Agent revision summaries that you can read for the requested Agent, newest 
 | `data[].createdAt` | `string (date-time)` | Yes | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
 | `data[].deploymentErrorCode` | `string or null` | Yes | The `error.code` that reading this revision's deployment would report, or `null` when it reports no error. It tells a failure from a deployment that a newer version or a Stop ended. |
 | `data[].deploymentStatus` | `"queued" or "running" or "succeeded" or "failed" or null` | Yes | The status that reading this revision's deployment would report, or `null` when OCC has no deployment record for it. |
+| `data[].development` | `boolean` | Yes | Whether the deployer opted in to development mode for this revision. |
 | `data[].harness` | `object` | Yes | Older revisions omit overrides and configuration when Harness settings were not recorded. |
 | `data[].harness.configuration` | `object<string, any>` | No | Nonsecret settings owned and validated by the selected Compute Driver. |
 | `data[].harness.id` | `string` | Yes | min length: 1 |
@@ -11305,6 +11314,7 @@ Example response
       "createdAt": "2026-10-01T12:00:00.000Z",
       "deploymentErrorCode": null,
       "deploymentStatus": "succeeded",
+      "development": true,
       "harness": {
         "configuration": {
           "modelProvider": {
@@ -11460,6 +11470,7 @@ Example response
         "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000"
       }
     ],
+    "development": true,
     "gatewayManagedMode": true,
     "harness": {
       "configuration": {

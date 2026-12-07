@@ -53,7 +53,6 @@ type AgentDetailScenario = {
   dedicatedModelDelivery?: "direct" | "interceptor" | "proxy";
   agentExecutionMode?: "embedded";
   embeddedModelSources?: true;
-  development?: true;
   agentPlugins?: PluginDesiredState;
   agentPluginApprovers?: PluginApprovers;
   agentNetworkProxy?: AgentNetworkProxy;
@@ -168,6 +167,7 @@ export function createAgentDetailScenarios({
     namespaceId: "ns_00000000-0000-4000-8000-000000000001",
     agentId: "agt_00000000-0000-4000-8000-000000000001",
     revision: 8,
+    development: false,
     backendId: null,
     configurationId: "cfg_00000000-0000-4000-8000-000000000001",
     configurationGeneration: 2,
@@ -461,7 +461,6 @@ export function createAgentDetailScenarios({
         path: draft,
         deployed: true,
         auth: "api-source",
-        development: true,
         dedicatedModelDelivery: "direct",
         actions: [
           {
@@ -474,6 +473,8 @@ export function createAgentDetailScenarios({
           "The startup API key uses the Installation destination and offers no model provider override.",
         steps: [
           "Open Harness destination and confirm the Installation destination notice appears without an override control.",
+          "Development mode starts unchecked. Try Deploy new version and read the refusal.",
+          "Select Development mode, deploy and check that the saved version shows Development mode on. Open the draft again. Development mode starts unchecked.",
         ],
         gap: "This is simulated UI proof; deployment admission and runtime delivery are separate checks.",
       },
@@ -484,7 +485,6 @@ export function createAgentDetailScenarios({
         auth: "api-source",
         harnessId: "openclaw",
         agentExecutionMode: "embedded",
-        development: true,
         embeddedModelSources: true,
         dedicatedModelDelivery: "proxy",
         actions: [
@@ -1285,7 +1285,7 @@ export function createAgentDetailScenarios({
         steps: [
           "On Configuration the hint reads Configuration setting gateway.auth.password is a SecretRef without a provider: add provider default, then says to enable access, save and deploy.",
           "In Prepare this version, the first step reads Fix the gateway password and Deploy new version is disabled with the same refusal.",
-          "Select Enable gateway password access and Save Configuration: the hint says access is enabled and the status returns to Ready to deploy.",
+          "Select Enable gateway password access and Save Configuration: the hint says access is enabled and the status returns to Credentials ready.",
         ],
         gap: "The stored reference is simulated; this story does not call OCC's save or deploy admission or start a Gateway.",
       },
@@ -1517,7 +1517,7 @@ export function createAgentDetailScenarios({
         description:
           "An older release saved a plugins.entries.File-Transfer entry, and the Namespace permission answer says this caller may not create Agents. Create Agent's preflight needs that permission, so the page does not ask it and holds nothing. Deploy stays the authority and gives Kubernetes Compute's refusal, if any.",
         steps: [
-          "Deploy new version is enabled and the draft reads Ready to deploy.",
+          "Deploy new version is enabled and the draft reads Credentials ready.",
           "The fixture would refuse the preflight, yet no refusal is shown: the page never sent it.",
         ],
         gap: "The permission answer is simulated; tests/browser/console-agent-detail.test.mjs covers a member without Agent create against the real API, with no preflight request and no audited denial.",
@@ -2913,11 +2913,11 @@ export function createAgentDetailScenarios({
         deployed: true,
         retiredSetting: true,
         description:
-          "An older release saved this draft's security.preset, which the pinned OpenClaw has since retired. OCC refuses to deploy it, so Prepare this version shows OCC's refusal beside a disabled Deploy instead of Ready to deploy.",
+          "An older release saved this draft's security.preset, which the pinned OpenClaw has since retired. OCC refuses to deploy it, so Prepare this version shows OCC's refusal beside a disabled Deploy instead of Credentials ready.",
         steps: [
           "In Prepare this version, the first step has an open ring with the detail Remove the retired setting.",
           "Beside Deploy new version the status reads Configuration setting security.preset must be removed: the OpenClaw runtime retired it (configure the individual security controls explicitly). Deploy is disabled.",
-          "Open Configuration, remove security.preset and save: the status returns to Ready to deploy.",
+          "Open Configuration, remove security.preset and save: the status returns to Credentials ready.",
         ],
         gap: "The stored setting is simulated; this story does not call OCC's deploy admission.",
       },

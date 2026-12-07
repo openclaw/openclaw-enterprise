@@ -95,6 +95,7 @@ const revisionSummary = (
   id: revision.id,
   namespaceId: revision.namespaceId,
   agentId: revision.agentId,
+  development: revision.development,
   revision: revision.revision,
   backendId: revision.backendId,
   configurationId: revision.configurationId,
@@ -428,6 +429,7 @@ stateCase(
       process,
       "POST",
       `/namespaces/${namespace.data.id}/agents/${first.data.id}/deploy`,
+      { development: true },
     );
     assert.equal(deployment.status, 202);
     const revision = deployment.data;
@@ -635,6 +637,7 @@ stateCase(
       api,
       "POST",
       `/namespaces/${retained.data.id}/agents/${agent.id}/deploy`,
+      { development: true },
     );
     assert.equal(deployment.status, 202);
     const revision = deployment.data;
@@ -881,6 +884,7 @@ stateCase(
       api,
       "POST",
       `/namespaces/${namespaceA}/agents/${restricted.id}/deploy`,
+      { development: true },
     );
     assert.equal(deniedDeployment.status, 403);
     const deniedMutation = await pool.query<{
@@ -904,6 +908,7 @@ stateCase(
       api,
       "POST",
       `/namespaces/${namespaceA}/agents/${primary.id}/deploy`,
+      { development: true },
     );
     assert.equal(firstDeployment.status, 202);
     const firstRevision = firstDeployment.data;
@@ -1058,9 +1063,15 @@ stateCase(
     assert.equal(replacement.generation, 3);
 
     const [secondDeployment, siblingDeployment, foreignDeployment] = await Promise.all([
-      request<Revision>(api, "POST", `/namespaces/${namespaceA}/agents/${primary.id}/deploy`),
-      request<Revision>(api, "POST", `/namespaces/${namespaceA}/agents/${sibling.id}/deploy`),
-      request<Revision>(api, "POST", `/namespaces/${namespaceB}/agents/${foreign.id}/deploy`),
+      request<Revision>(api, "POST", `/namespaces/${namespaceA}/agents/${primary.id}/deploy`, {
+        development: true,
+      }),
+      request<Revision>(api, "POST", `/namespaces/${namespaceA}/agents/${sibling.id}/deploy`, {
+        development: true,
+      }),
+      request<Revision>(api, "POST", `/namespaces/${namespaceB}/agents/${foreign.id}/deploy`, {
+        development: true,
+      }),
     ]);
     for (const deployment of [secondDeployment, siblingDeployment, foreignDeployment]) {
       assert.equal(deployment.status, 202);

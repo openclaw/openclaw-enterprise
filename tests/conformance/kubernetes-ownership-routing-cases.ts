@@ -209,6 +209,7 @@ function admittedRevision(driver: KubernetesComputeDriver, routed: boolean): Age
     id: revisionId,
     agentId,
     namespaceId,
+    development: true,
     revision: 1,
     backendId: null,
     executionAdmission: { version: 2, mode: "unprotected" },

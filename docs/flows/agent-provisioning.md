@@ -1,7 +1,7 @@
 ---
 created: "2026-09-23"
-updated: 2026-12-05
-last_updated_session: authoring-run/4f6c8999-e011-45e6-b783-bd3bf0d624ad
+updated: 2026-12-07
+last_updated_session: authoring-run/b524071a-ca00-4be7-932b-b5ee0eea679c
 ---
 
 # Agent provisioning flow
@@ -75,8 +75,8 @@ Draft creation saves the Configuration and Agent. At deployment, admission check
 `packages/occ/src/agent-provisioning-requests.ts:provisionAgent`
 
 [OCC checks](../../packages/occ/src/agent-credential-delivery.ts)
-[development mode](../reference/settings.md#allow-agent-tools-to-read-credentials-in-a-test-installation) for Agent-readable credentials
-at admission and when resuming work. The Worker checks each launch or repair
+[the deployment choice](../reference/agents/deployment.md#development-mode). Guided creation saves it in the plan.
+A retry must match. Each new deployment defaults to off. The Worker checks each launch or repair
 before fetching credentials or stopping a predecessor. Stop and cleanup remain available.
 
 `apps/controller/src/http/agents.ts:createAgentHandlers` takes the Namespace from the route and records the audit event in the controller transaction.
@@ -240,6 +240,8 @@ remain; for migration `0049` blockers, see [legacy bindings](../reference/settin
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 22:34: Record the explicit deployment choice on guided plans and revisions. (authoring-run/b524071a-ca00-4be7-932b-b5ee0eea679c - cf05ac70fe37e165ddec22b873720724e2b373c3)
 
 - 2026-12-05 05:40: Trace model Source selection, the draft decision and retry after Source deletion. (authoring-run/4f6c8999-e011-45e6-b783-bd3bf0d624ad - 88d2605f75f97a7df82fa0d3e09a9ffd4bd655c8)
 

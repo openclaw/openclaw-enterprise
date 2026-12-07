@@ -129,6 +129,7 @@ function clientRevision(revision: Readonly<AgentRevisionRead>): Record<string, u
     configurationKind: revision.configurationKind,
     configurationGeneration: revision.configurationGeneration,
     backendId: revision.backendId,
+    development: revision.development,
     gatewayManagedMode: revision.gatewayManagedMode,
     networkProxy: revision.networkProxy,
     configuration: revision.configuration,
@@ -626,14 +627,16 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
       mutationEvent,
     }) {
       try {
+        const intent = request.body as FirstDeploymentIntent;
         const receipt = await controller.deployAgentFirst(
           context.actorId,
           {
             namespaceId,
             agentId: params.agentId!,
-            harnessOverrides: (request.body as FirstDeploymentIntent).harnessOverrides,
+            development: intent.development,
+            harnessOverrides: intent.harnessOverrides,
           },
-          request.body as FirstDeploymentIntent,
+          intent,
           options.resolveHarness,
           (admitted) =>
             mutationEvent(
@@ -659,7 +662,7 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
       namespaceId,
     }) {
       let harnessOverrides: DeployAgentInput["harnessOverrides"];
-      const query = request.query as { harnessOverrides?: string };
+      const query = request.query as { development?: "true" | "false"; harnessOverrides?: string };
       if (query.harnessOverrides !== undefined) {
         try {
           harnessOverrides = JSON.parse(query.harnessOverrides);
@@ -670,7 +673,12 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
       reply.header("cache-control", "no-store");
       const receipt = await controller.recoverAgentFirstDeployment(
         context.actorId,
-        { namespaceId, agentId: params.agentId!, harnessOverrides },
+        {
+          namespaceId,
+          agentId: params.agentId!,
+          development: query.development === "true",
+          harnessOverrides,
+        },
         {
           key: params.key!,
           expectedConfigurationId: params.expectedConfigurationId!,
@@ -688,6 +696,7 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
           {
             namespaceId,
             agentId,
+            development: body?.development,
             harnessOverrides: body?.harnessOverrides,
             expectedRepositoryPolicyVersion: body?.expectedRepositoryPolicyVersion,
           },
@@ -744,6 +753,7 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
           namespaceId: summary.namespaceId,
           agentId: summary.agentId,
           revision: summary.revision,
+          development: summary.development,
           backendId: summary.backendId,
           configurationId: summary.configurationId,
           configurationGeneration: summary.configurationGeneration,

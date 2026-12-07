@@ -115,7 +115,7 @@ Its Credential Proxy supplies the model key to approved requests. The
 examples below also cover two test placements. Embedded OpenClaw runs
 inside the Gateway, and plain Kubernetes runs Dedicated Codex without a
 Sandbox. Both give the model key to the workload and its tools. They require
-[`occ.development: true`](../../reference/settings.md#allow-agent-tools-to-read-credentials-in-a-test-installation).
+[development mode](../../reference/agents/deployment.md#development-mode).
 
 Both examples enable Control UI. Their explicit loopback origins allow the first
 version to start without trusting an arbitrary browser host. After deployment,
@@ -415,11 +415,12 @@ read -r -p 'Reviewed Configuration generation: ' CONFIGURATION_GENERATION
 FIRST_DEPLOYMENT_KEY=production-agent-first
 ```
 
-Submit the guarded first deployment once. OCC checks that the Agent has no
+For these two test placements, include `--development` on deployment and recovery.
+Omit it for an isolated production Agent. Submit the guarded first deployment once. OCC checks that the Agent has no
 revision history and still uses the Configuration and generation you reviewed.
 
 ```bash
-REVISION_RESPONSE="$(occ agent deploy-first "$AGENT_ID" --configuration "$CONFIGURATION_ID" \
+REVISION_RESPONSE="$(occ agent deploy-first "$AGENT_ID" --development --configuration "$CONFIGURATION_ID" \
   --generation "$CONFIGURATION_GENERATION" --key "$FIRST_DEPLOYMENT_KEY" --output json)" &&
 REVISION_ID="$(printf '%s' "$REVISION_RESPONSE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["revisionId"])')" &&
 export REVISION_ID &&

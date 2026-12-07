@@ -75,6 +75,7 @@ export function provisioningRequestBody({
 }) {
   const model = `codex/${defaultAgentModel}`;
   return {
+    development: true,
     requestId: `req_${randomUUID()}`,
     name: `Kubernetes provisioned ${randomUUID().slice(0, 8)}`,
     executionMode: "dedicated",
@@ -117,7 +118,7 @@ function runtimeDrivers(
 ): InstallationRuntimeDrivers {
   return {
     installation: {
-      occ: { cluster: "kubernetes-agent-provisioning", development: true },
+      occ: { cluster: "kubernetes-agent-provisioning" },
       logging: { level: "info" },
       backend: [],
       drivers: {

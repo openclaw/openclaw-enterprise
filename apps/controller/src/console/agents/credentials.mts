@@ -555,6 +555,8 @@ function renderSlackBindings(state: ChannelState) {
 export const CHECKING_CREDENTIAL_ACCESS =
   "Checking this Agent's credential access before deploying.";
 
+export const CREDENTIALS_READY = "Credentials ready.";
+
 // Configuration saves require update and exact operate on every submitted Credential Source.
 export const CHANNEL_CREDENTIALS_CONFIGURATION_READ_ONLY =
   "Your access does not include editing this Configuration, so its channel credentials are read-only.";
@@ -779,7 +781,7 @@ export function createChannelCredentialsPanel({
     if (state.unsavedSources) {
       return "Save the channel Credential Source choices before deploying, or reload the page to discard unsaved changes.";
     }
-    return "Ready to deploy.";
+    return CREDENTIALS_READY;
   }
 
   function render() {

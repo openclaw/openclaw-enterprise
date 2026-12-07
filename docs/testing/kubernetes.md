@@ -478,8 +478,7 @@ Follow [production installation](../guides/deploy/production-installation.md)
 for CP. Precreate the bootstrap Secret. On failure, check commit state before
 recovery. Preserve the database and protected inputs.
 
-Set [`occ.development: true`](../reference/settings.md#allow-agent-tools-to-read-credentials-in-a-test-installation)
-for API and Worker. Use a test credential. Without a Sandbox, Codex and its
+Request [development mode](../reference/agents/deployment.md#development-mode) on deployment. Use a test credential. Without a Sandbox, Codex and its
 tools can read it.
 
 Grant the DP tenant worker and API bindings and the three CP bindings in

@@ -41,7 +41,7 @@ Credential Source from the Agent Namespace. Deployment and dispatch check
 both the deployer and the Agent service principal for `operate` on that Source.
 
 - **Direct delivery** requires a static Source and
-  [development mode](../settings.md#allow-agent-tools-to-read-credentials-in-a-test-installation).
+  [development mode](../agents/deployment.md#development-mode).
   The receiving workload and its tools can read the key. Embedded OpenClaw
   receives it in the combined Gateway and Harness. With plain Kubernetes
   Codex or the default Strands receiver, only the Dedicated Harness receives it.

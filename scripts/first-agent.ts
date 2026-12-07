@@ -37,6 +37,7 @@ type Options = {
   name: string;
   harness: Harness;
   controlUi: boolean;
+  development: boolean;
   prompt: string | undefined;
   replaceKey: boolean;
 };
@@ -116,7 +117,7 @@ const failureState: { diagnostics?: () => Promise<string> } = {};
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 
 function usage() {
-  return `Usage: node scripts/first-agent.ts <name> [--harness openclaw|codex] [--control-ui] [--prompt <text>] [--replace-key]
+  return `Usage: node scripts/first-agent.ts <name> [--harness openclaw|codex] [--control-ui] [--development] [--prompt <text>] [--replace-key]
 
 Create and deploy an Agent in the local Kubernetes installation started by
 ./bin/occ dev up, then ask the actual model to return a random value.
@@ -125,6 +126,8 @@ another prompt or verify it again.
 
   --harness <id>  Use embedded OpenClaw (default) or dedicated Codex.
   --control-ui    Enable durable native Control UI access through OCC.
+  --development    Allow this deployment to expose the model key to Agent tools.
+                   Required for Embedded or Codex without a Sandbox. Use test keys only.
   --prompt <text>  Ask the Agent an additional question and print its response.
   --replace-key    Replace this Agent's saved model key and deploy a new revision.
 
@@ -147,6 +150,7 @@ function parseArguments(argv: string[]): Options | undefined {
     name: undefined,
     harness: "openclaw",
     controlUi: false,
+    development: false,
     prompt: undefined,
     replaceKey: false,
   };
@@ -157,6 +161,8 @@ function parseArguments(argv: string[]): Options | undefined {
     }
     if (value === "--replace-key" && !result.replaceKey) {
       result.replaceKey = true;
+    } else if (value === "--development" && !result.development) {
+      result.development = true;
     } else if (value === "--control-ui" && !result.controlUi) {
       result.controlUi = true;
     } else if (value === "--harness") {
@@ -1015,10 +1021,13 @@ async function main(options: Options) {
       "The running controller does not offer Embedded OpenClaw model Sources. Check your Local Setup before retrying.",
     );
   }
-  if (local.sandboxDriver === "none" && capabilities.development !== true) {
-    throw new Error(
-      "This Agent can expose the model key to its tools. For testing, enable occ.development in the Installation and restart the API and Worker. Use test credentials only.",
-    );
+  const requiresDevelopment = options.harness === "openclaw" || local.sandboxDriver === "none";
+  function checkDeploymentChoice() {
+    if (requiresDevelopment && !options.development) {
+      throw new Error(
+        "This deployment lets Agent tools read the model key. To test it, rerun with --development and use a test key.",
+      );
+    }
   }
   const namespaces = await api("GET", "/namespaces");
   const namespace = findFields(namespaces, "namespaces", "name", ({ name }) => name === "default");
@@ -1219,6 +1228,10 @@ async function main(options: Options) {
         "The model Source was removed. Run first-Agent with a new Agent name and enroll the credential through TokenService.",
       );
     }
+    // A retry can recover an existing revision without opting in to a new deployment.
+    if (!existingSource || options.replaceKey) {
+      checkDeploymentChoice();
+    }
     let enteredCredential: string | undefined;
     let modelCredential = existingSource;
     if (!modelCredential) {
@@ -1317,6 +1330,7 @@ async function main(options: Options) {
       if (latest && latest.id !== record.previousRevisionId) {
         record.revisionId = latest.id;
       } else {
+        checkDeploymentChoice();
         const beforeDeploy = await objectResponse(
           api,
           "id",
@@ -1329,7 +1343,9 @@ async function main(options: Options) {
           await saveOpenShellModelNetwork(api, local.kubectl, agentPath, authMethod);
         }
         progress("Deploying the Agent to local Kubernetes...");
-        const revision = await objectResponse(api, "configuration", "POST", `${agentPath}/deploy`);
+        const revision = await objectResponse(api, "configuration", "POST", `${agentPath}/deploy`, {
+          development: options.development,
+        });
         assertManagedRevision(revision, record, expectedConfiguration);
         record.revisionId = revision.id;
       }
@@ -1371,7 +1387,7 @@ async function main(options: Options) {
       const observed = fields(observedValue, "desiredRuntimeState");
       if (observed.desiredRuntimeState === "stopped") {
         throw new Error(
-          `Agent ${options.name} is stopped. Run "occ --namespace ${namespace.id} agent deploy ${agent.id}" to start it, then rerun this command with the same Agent name.`,
+          `Agent ${options.name} is stopped. Run "occ --namespace ${namespace.id} agent deploy ${agent.id}${requiresDevelopment ? " --development" : ""}" to start it, then rerun this command with the same Agent name.`,
         );
       }
       const deployment = fields(deploymentValue, "status");

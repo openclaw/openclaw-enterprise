@@ -93,6 +93,7 @@ export function provisioningRequestBody(
   overrides: Record<string, unknown> = {},
 ): ProvisioningBody {
   return {
+    development: true,
     requestId: `req_${randomUUID()}`,
     name: `Provisioned Agent ${randomUUID().slice(0, 8)}`,
     executionMode: "dedicated",
@@ -694,7 +695,9 @@ export async function runChannelReferenceRefusals(
       values: { ...values, channels: { slack: { ...values.channels.slack, botToken } } },
     });
     const refused = checkedErrorReply(
-      await controller.request("POST", `${base}/agents/${agent.id}/deploy`),
+      await controller.request("POST", `${base}/agents/${agent.id}/deploy`, {
+        body: { development: true },
+      }),
     );
     assertApiError(refused, 400, "INVALID_REQUEST");
     assert.equal(refused.body.error.message, message, botToken);

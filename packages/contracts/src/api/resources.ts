@@ -378,12 +378,6 @@ const InstallationPluginDiscoverySchema = Type.Object(
 
 const InstallationCapabilitiesSchema = Type.Object(
   {
-    development: Type.Optional(
-      Type.Literal(true, {
-        description:
-          "Present when the running Installation allows development deployments that expose usable credentials to Agent tools. Other deployment checks still apply.",
-      }),
-    ),
     nativeAdmin: Type.Optional(Type.Literal(true)),
     deviceAuthorization: Type.Optional(Type.Literal(true)),
     dedicatedModelDelivery: Type.Optional(
@@ -876,7 +870,7 @@ export const AgentCallerPermissionsResponse = Type.Object(
         modelDelivery: Type.Optional(
           Type.Pick(
             InstallationCapabilitiesSchema,
-            ["development", "dedicatedModelDelivery", "deviceAuthorization", "openclaw"],
+            ["dedicatedModelDelivery", "deviceAuthorization", "openclaw"],
             {
               description:
                 "Current model delivery options for callers who can update or deploy this Agent. Each Source operation and deployment still requires authorization.",
@@ -1471,6 +1465,9 @@ export const RepositoryRevisionStateSchema = Type.Object(
 export const AgentRevisionSchema = Type.Object(
   {
     id: RevisionId,
+    development: Type.Boolean({
+      description: "Whether the deployer opted in to development mode for this revision.",
+    }),
     namespaceId: NamespaceId,
     agentId: AgentId,
     revision: Type.Integer({ minimum: 1 }),
@@ -1556,6 +1553,7 @@ export const AgentRevisionReadSchema = Type.Union(
           "namespaceId",
           "agentId",
           "revision",
+          "development",
           "backendId",
           "createdAt",
         ]).properties,
@@ -1584,6 +1582,7 @@ export const AgentRevisionSummarySchema = Type.Object(
       "namespaceId",
       "agentId",
       "revision",
+      "development",
       "backendId",
       "configurationId",
       "configurationGeneration",

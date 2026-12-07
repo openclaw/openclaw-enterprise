@@ -1,7 +1,7 @@
 ---
 created: 2026-10-20
-updated: 2026-12-04
-last_updated_session: authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82
+updated: 2026-12-07
+last_updated_session: authoring-run/18e3f57f-f405-4556-99ad-9fe40049c439
 ---
 
 # Console Agent creation
@@ -157,13 +157,16 @@ a new Agent. Deployment rejects stale policy versions with `409`.
 Guided provisioning requires Dedicated support and a ready Namespace. It accepts
 a selected or fixed Preset model Source and Configuration bindings. Binding a Plugin
 account, setting other `agent.credentialSources` directly or adding scoped Git saves a draft.
+Guided creation sends the unchecked-by-default **Development mode** choice to
+`/agents/provision` and to any deployment preflight before Source enrollment.
+Saving a stopped draft omits the choice. A Preset cannot set it.
 **Retry provisioning request** calls `/retry` for a known job or resends the request.
-Recovery reuses the request ID. Retrying a failed job after `409` uses a new ID.
+Recovery reuses the request ID and the original development choice. Retrying a failed job after `409` uses a new ID.
 
 **Model credential** lists readable, ready Namespace Sources.
 
 - Dedicated filters by the selected delivery profile and authentication method. Proxy uses its managed presets, interceptor API keys use plain static Sources, and direct Codex supports static keys or imported `codex-pat` Sources. Built-in Codex device login remains available where supported.
-- With development enabled and `openclaw.embeddedModelSources`, Embedded accepts static Sources, including
+- With `openclaw.embeddedModelSources`, Embedded accepts static Sources, including
   Connection Template Sources. This testing mode gives the Gateway the key directly.
   Redeploy after rotation.
 
@@ -223,7 +226,7 @@ if an authorized request names a missing Namespace. The lookup needs no
 Namespace `read` grant.
 
 The form applies these capabilities as it applies the Installation's. The
-Namespace response retains the selected model delivery hint, development eligibility, `modelCredentialSourcePresets` and device authorization, but
+Namespace response retains the selected model delivery hint, `modelCredentialSourcePresets` and device authorization, but
 omits `agentProvisioning`, so the form saves a draft. When browser access is enabled,
 the response includes `nativeAdmin` and the form offers **Enable browser chat**.
 [Agent browser access](../../reference/agent-native-admin.md) owns the later
@@ -261,6 +264,7 @@ Switching methods hides that feedback without changing the lookup or saved choic
 
 ## Changelog
 
+- 2026-12-07 22:26: Trace development opt-in during guided creation and recovery. (authoring-run/18e3f57f-f405-4556-99ad-9fe40049c439 - cf05ac70fe37e165ddec22b873720724e2b373c3)
 - 2026-12-04 16:47: Trace Configuration Source selection and preserve guided Preset provisioning. (authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82 - 30f02fe5be7b2bd8c4220b0b4a4ea361c926c695)
 - 2026-12-04 16:47: Explain Embedded model Source selection and keep guided Preset eligibility. (authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82 - 30f02fe5be7b2bd8c4220b0b4a4ea361c926c695)
 - 2026-12-04 08:00: Trace fixed model Sources. (authoring-run/1e6a74c3-3a5f-4c42-90aa-77cbec6d6150 - 204c08269b31b4e90eacaea8c68c4ba249dc6910)

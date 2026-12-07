@@ -146,6 +146,7 @@ async function admittedDeploymentFixture(
   const response = await controller.request(
     "POST",
     `/namespaces/${namespace.id}/agents/${agent.id}/deploy`,
+    { body: { development: true } },
   );
   const body = checkedInjectedBody(response, 202, AgentRevisionResponse);
   const admitted = { ...response, body, data: body.data };

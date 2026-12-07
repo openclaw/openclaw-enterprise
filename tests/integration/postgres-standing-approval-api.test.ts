@@ -153,7 +153,6 @@ test(
       );
       const options = {
         gatewayStartupSourceDelivery: () => true,
-        development: true,
         state,
         now: () => new Date(controllerTime ?? Date.now()),
         backends: [backend],
@@ -331,7 +330,7 @@ test(
           );
           assert.equal(stored!.id, approvalId);
           assert.deepEqual(stored!.scope, scope.scope);
-          const deployed = await request("POST", path + "/deploy");
+          const deployed = await request("POST", path + "/deploy", { development: true });
           assert.equal(deployed.statusCode, 202, deployed.body);
           const revision = await state.read((v) =>
             v.revisions.findRevision(namespaceId, agent.id, deployed.json().data.id),
@@ -346,7 +345,7 @@ test(
           // another deployment using it, even though the exact finite grant is unchanged.
           const { allowStandingApprovals: _standing, ...finite } = selectedRegistry;
           await selectRepo(finite, "registry", { bundled: true });
-          const denied = await request("POST", path + "/deploy");
+          const denied = await request("POST", path + "/deploy", { development: true });
           assert.equal(denied.statusCode, 409, denied.body);
           assert.equal(denied.json().error.message, STANDING_APPROVAL_POLICY_CHANGED);
           await selectRepo(selectedRegistry, "registry", { bundled: true });
@@ -664,7 +663,7 @@ test(
               : undefined;
           calls = 0;
           // Count only deployment admission; Agent save is checked separately above.
-          const deployed = await request("POST", finitePath + "/deploy");
+          const deployed = await request("POST", finitePath + "/deploy", { development: true });
           assert.equal(deployed.statusCode, 202, deployed.body);
           const revision = await state.read((v) =>
             v.revisions.findRevision(namespaceId, finiteAgent.id, deployed.json().data.id),
@@ -735,7 +734,7 @@ test(
               const unavailable = await request("GET", pickerPath);
               assert.equal(unavailable.statusCode, 503, unavailable.body);
               assert.equal(unavailable.json().data, undefined);
-              const refused = await request("POST", finitePath + "/deploy");
+              const refused = await request("POST", finitePath + "/deploy", { development: true });
               assert.equal(refused.statusCode, 503, refused.body);
               assert.equal(refused.json().error.code, "DEPENDENCY_UNAVAILABLE");
               await assert.rejects(controller.validateBackendConfiguration(), {
@@ -793,7 +792,7 @@ test(
             controller.registerDriver(replacement);
             controller.selectDriver("repo", replacement.id);
             const deploy = t.mock.method(controller, "deployAgentWithAuthorization");
-            const denied = await request("POST", finitePath + "/deploy");
+            const denied = await request("POST", finitePath + "/deploy", { development: true });
             assert.equal(denied.statusCode, 503, denied.body);
             assert.equal(denied.json().error.code, "DEPENDENCY_UNAVAILABLE");
             assert.equal(deploy.mock.callCount(), 1);
@@ -822,7 +821,7 @@ test(
             assert.equal(snapshot.bindings[0]?.grant.grantId, "custom-finite-grant");
             assert.equal(snapshot.deadlineWallMs, controllerTime + 47_000);
             refuse = true;
-            const denied = await request("POST", finitePath + "/deploy");
+            const denied = await request("POST", finitePath + "/deploy", { development: true });
             assert.equal(denied.statusCode, 409, denied.body);
             assert.equal(calls, 2, "the in-process extension still decides refusal");
             assert.equal(
@@ -1229,7 +1228,7 @@ test(
     );
     for (const eligibility of [false, "absent"] as const) {
       await selectRepo(registry, eligibility);
-      const denied = await request("POST", path + "/deploy");
+      const denied = await request("POST", path + "/deploy", { development: true });
       assert.equal(denied.statusCode, 409, denied.body);
       assert.equal(denied.json().error.message, STANDING_APPROVAL_POLICY_CHANGED);
       assert.deepEqual(await read(), [first], "deploy refusal does not rewrite approval");
@@ -1240,7 +1239,7 @@ test(
       );
     }
     await selectRepo(registry, true);
-    const deployment = await request("POST", path + "/deploy");
+    const deployment = await request("POST", path + "/deploy", { development: true });
     assert.equal(deployment.statusCode, 202, deployment.body);
     const revision = await state.read((v) =>
       v.revisions.findRevision(namespaceId, agent.id, deployment.json().data.id),
@@ -1282,7 +1281,7 @@ test(
           state.read((v) => v.repositorySessions.listStandingApprovals(namespaceId, agent.id));
         const beforeRevisionIds = await revisionIds();
         const beforeApprovals = await approvals();
-        const denied = await request("POST", path + "/deploy");
+        const denied = await request("POST", path + "/deploy", { development: true });
         assert.equal(resolutions, 2);
         assert.equal(denied.statusCode, 409, denied.body);
         assert.equal(denied.json().error.message, STANDING_APPROVAL_POLICY_CHANGED);
@@ -1327,6 +1326,7 @@ test(
       const deployed = await request(
         "POST",
         `/namespaces/${namespaceId}/agents/${finiteAgent.id}/deploy`,
+        { development: true },
       );
       assert.equal(deployed.statusCode, 202, deployed.body);
       assert.deepEqual(statusCalls, [finiteAgent.id]);
@@ -1374,7 +1374,7 @@ test(
       );
       statusCalls.length = 0;
       provisionCalls.length = 0;
-      const denied = await request("POST", path + "/deploy");
+      const denied = await request("POST", path + "/deploy", { development: true });
       assert.deepEqual(statusCalls, [], "late veto precedes credential status inspection");
       assert.deepEqual(provisionCalls, [], "late veto precedes credential provisioning");
       assert.deepEqual(await operations(), beforeOperations, "no work added in this Namespace");
@@ -1421,7 +1421,7 @@ test(
         return result;
       });
       try {
-        const changed = await request("POST", path + "/deploy");
+        const changed = await request("POST", path + "/deploy", { development: true });
         assert.equal(changed.statusCode, 503, changed.body);
         assert.ok(controller.selectedDriver("repo") === other);
         assert.equal(
@@ -1465,7 +1465,7 @@ test(
     assert.equal(broaden.json().error.message, STANDING_APPROVAL_SCOPE_CHANGED);
     assert.deepEqual(await read(), [first]);
     // Deploy refuses the approval that no longer matches policy and says how to recover.
-    const staleDeploy = await request("POST", path + "/deploy");
+    const staleDeploy = await request("POST", path + "/deploy", { development: true });
     assert.equal(staleDeploy.statusCode, 409, staleDeploy.body);
     assert.equal(staleDeploy.json().error.message, STANDING_APPROVAL_POLICY_CHANGED);
     assert.doesNotMatch(staleDeploy.body, new RegExp(approvalId));

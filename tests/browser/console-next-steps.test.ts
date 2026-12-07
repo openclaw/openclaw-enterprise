@@ -517,6 +517,7 @@ test("a rejected credential names the grant a member lacks and what deploying ne
             `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/deploy` &&
           response.request().method() === "POST",
       );
+      await page.getByLabel("Development mode").check();
       await deploy.click();
       assert.equal((await deployResponse).status(), 202);
     }
@@ -525,7 +526,7 @@ test("a rejected credential names the grant a member lacks and what deploying ne
 
 // The deployment record keeps the API's next step for a caller who may change the credential.
 // Once the Agent binds another credential, the failure no longer asks for anything: it is not an
-// alert next to "Ready to deploy." (finding D752).
+// alert next to "Credentials ready." (finding D752).
 test("a rejected credential's record stops alerting once the Agent binds another credential", async (t) => {
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
@@ -675,6 +676,7 @@ test("a member's own deploy of a version she cannot read is accepted, not possib
     detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"),
     deployer.credentials,
   );
+  await page.getByLabel("Development mode").check();
   await page.getByRole("button", { name: "Deploy new version" }).click();
   await page.waitForURL(/revision=rev_/);
   const [id] = deployed;
@@ -787,6 +789,7 @@ async function redeployUnreadable(t: TestContext, name: string, { paged = false 
   );
   await waitForEnabled(stop);
 
+  await page.getByLabel("Development mode").check();
   await page.getByRole("button", { name: "Deploy new version" }).click();
   await page.waitForURL(/revision=rev_/);
   const [id] = deployed;

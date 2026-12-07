@@ -4,7 +4,6 @@ import {
   type Configuration,
   type HarnessAuthBinding,
   type PlannedModelAuth,
-  type SecretBindings,
   type HarnessDescriptor,
   type HarnessExecutionMode,
   type LoggingLevel,
@@ -352,7 +351,7 @@ export function createSavedAgentTopologyValidator(dependencies: AgentHarnessTopo
     agent: {
       readonly executionMode: HarnessExecutionMode;
       readonly harnessAuth: HarnessAuthBinding | PlannedModelAuth | null | undefined;
-      readonly preflight?: { readonly secretBindings: SecretBindings | undefined };
+      readonly development?: boolean | undefined;
       readonly repositoryAccess: RepositoryAccess | undefined;
       readonly workspaceSetup: boolean;
       readonly plugins: PluginDesiredState | undefined;
@@ -368,7 +367,7 @@ export function createSavedAgentTopologyValidator(dependencies: AgentHarnessTopo
       agent.executionMode === "dedicated"
         ? dependencies.credentialPolicy.dedicatedModelDelivery?.(sandbox)
         : undefined;
-    if (agent.preflight) {
+    if (agent.development !== undefined) {
       requireCredentialDelivery(
         dependencies.credentialPolicy,
         sandbox,
@@ -376,15 +375,15 @@ export function createSavedAgentTopologyValidator(dependencies: AgentHarnessTopo
           executionMode: agent.executionMode,
           harnessAuth: auth?.method === "planned" ? { method: "credential_source" } : auth,
         },
-        agent.preflight.secretBindings,
+        agent.development,
       );
-      if (
-        auth?.method === "planned" &&
-        auth.loginMode === "codex_pat" &&
-        delivery === "interceptor"
-      ) {
-        throw new ResourceStateConflictError("The stock interceptor requires a static API key.");
-      }
+    }
+    if (
+      auth?.method === "planned" &&
+      auth.loginMode === "codex_pat" &&
+      delivery === "interceptor"
+    ) {
+      throw new ResourceStateConflictError("The stock interceptor requires a static API key.");
     }
     const compute = dependencies.selectedCompute();
     if (resolveHarness === undefined || compute === undefined) {

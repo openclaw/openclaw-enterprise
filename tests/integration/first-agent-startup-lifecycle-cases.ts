@@ -12,7 +12,6 @@ import { servedAs } from "../helpers/agent-identity.ts";
 import { withGatewaySecurityDefaults } from "../helpers/admitted-configuration.ts";
 
 export const directModelCapabilities = {
-  development: true,
   dedicatedModelDelivery: "direct",
   openclaw: { executionModes: ["embedded"], embeddedModelSources: true },
 };
@@ -281,6 +280,7 @@ export function registerFirstAgentDeploymentCases({
                 data = { version: 2, additions: savedGrants };
                 break;
               case `POST ${agentPath}/deploy`: {
+                assert.deepEqual(body, { development: !proxied });
                 if (replaced) {
                   response.writeHead(503, { "content-type": "application/json" });
                   response.end(JSON.stringify({ error: { code: "DEPENDENCY_UNAVAILABLE" }, meta }));
@@ -308,6 +308,7 @@ export function registerFirstAgentDeploymentCases({
                 }
                 revision = {
                   id: revisionId,
+                  development: !proxied,
                   agentId: agent.id,
                   namespaceId: namespaceId,
                   configurationId: configuration.id,
@@ -440,12 +441,9 @@ export function registerFirstAgentDeploymentCases({
           incompleteLookup = false;
         }
         if (embedded) {
-          capabilities = { ...directModelCapabilities, development: undefined };
-          // A local state file is insufficient. The running API must allow this placement.
-          assert.match(await runFirstAgentAsync(env), /enable occ\.development/);
+          assert.match(await runFirstAgentAsync(env), /rerun with --development/);
           assert.equal(source, undefined);
-          capabilities = expectedCapabilities;
-          const enrolled = await runFirstAgentAsync(env);
+          const enrolled = await runFirstAgentAsync(env, "--development");
           assert.match(enrolled, /did not answer POST .*\/deploy/);
           assert.ok(binding);
           assert.equal(binding.subjectId, "sp_agent");
@@ -458,29 +456,32 @@ export function registerFirstAgentDeploymentCases({
           // The concurrent revision can still use the old key. Retry its replacement
           // after Deploy refuses, without asking for or saving the credential again.
           await writeFile(credentialFile, "replacement-model-key");
-          capabilities = { development: true, openclaw: { executionModes: ["embedded"] } };
+          capabilities = { openclaw: { executionModes: ["embedded"] } };
           assert.match(
             await runFirstAgentAsync(env, "--replace-key"),
             /Embedded OpenClaw model Sources/,
           );
           assert.equal(replaced, false);
           capabilities = expectedCapabilities;
+          assert.match(await runFirstAgentAsync(env, "--replace-key"), /rerun with --development/);
+          assert.equal(replaced, false);
           incompleteLookup = true;
           assert.match(
-            await runFirstAgentAsync(env, "--replace-key"),
+            await runFirstAgentAsync(env, "--replace-key", "--development"),
             /incomplete Credential Source list/,
           );
           assert.equal(replaced, false);
           incompleteLookup = false;
           const refused = /rejected POST .*\/deploy \(HTTP 503 DEPENDENCY_UNAVAILABLE/;
-          const replacement = await runFirstAgentAsync(env, "--replace-key");
+          const replacement = await runFirstAgentAsync(env, "--replace-key", "--development");
           assert.match(replacement, refused);
           assert.doesNotMatch(
             enrolled + replacement + (await readFile(recordPath, "utf8")),
             /synthetic-model-key|replacement-model-key/,
           );
           await unlink(credentialFile);
-          assert.match(await runFirstAgentAsync(env), refused);
+          assert.match(await runFirstAgentAsync(env), /rerun with --development/);
+          assert.match(await runFirstAgentAsync(env, "--development"), refused);
           assert.deepEqual(unexpected, []);
           return;
         }
@@ -505,7 +506,12 @@ export function registerFirstAgentDeploymentCases({
             "refused draft retry must not create credentials",
           );
         }
-        const output = await runFirstAgentAsync(env, "--harness", "codex");
+        const output = await runFirstAgentAsync(
+          env,
+          "--harness",
+          "codex",
+          ...(proxied ? [] : ["--development"]),
+        );
         assert.match(output, new RegExp(`The Agent deployment failed \\(${code}\\)`));
         assert.doesNotMatch(
           output,

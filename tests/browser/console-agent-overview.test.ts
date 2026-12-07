@@ -3952,7 +3952,7 @@ test("Draft shows deployment in progress for the selected version until it compl
   deployment = deploymentStatusResponse(revision, { status: "succeeded" });
   await pollDeployment(page, recordUrl, DEPLOYMENT_POLL_MS);
   await expectDeploymentOutcome(page, "Completed", { reveal: false });
-  await status.filter({ hasText: /^Ready to deploy\.$/ }).waitFor();
+  await status.filter({ hasText: /^Credentials ready\.$/ }).waitFor();
   assert.equal(await deploy.getAttribute("aria-description"), null);
 });
 
@@ -5894,7 +5894,7 @@ for (const viewport of [
       detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"),
     );
     const card = page.locator(".agent-draft-actions");
-    await card.getByText("Ready to deploy.", { exact: true }).waitFor();
+    await card.getByText("Credentials ready.", { exact: true }).waitFor();
     await page.locator('.content [aria-live="polite"][aria-busy="false"]').waitFor();
     assert.equal(await page.evaluate(() => globalThis.scrollY), 0);
 

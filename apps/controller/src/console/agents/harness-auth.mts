@@ -282,11 +282,9 @@ export function createHarnessAuthFields(
   const delivery = options.capabilities?.dedicatedModelDelivery;
   const startupDelivery = delivery === "direct" || delivery === "interceptor";
   const placementUnavailable =
-    (delivery === "direct" && options.capabilities?.development !== true) ||
-    (embedded &&
-      options.capabilities !== undefined &&
-      (options.capabilities.development !== true ||
-        options.capabilities.openclaw?.embeddedModelSources !== true));
+    embedded &&
+    options.capabilities !== undefined &&
+    options.capabilities.openclaw?.embeddedModelSources !== true;
   let initialPurpose: ModelSourcePurpose | undefined;
   if (embedded) {
     initialPurpose = "embedded";
@@ -480,7 +478,7 @@ export function createHarnessAuthFields(
     currentSourceHint.hidden = !picksSource;
     if (placementUnavailable) {
       currentSourceHint.textContent =
-        "The Installation does not enable this model credential placement. Ask an operator to configure a supported placement.";
+        "This Installation does not support Embedded model credential delivery.";
     } else if (embedded) {
       currentSourceHint.textContent = `${EMBEDDED_SOURCE_HINT} Saving changes the draft; deployment checks Source delivery.`;
     } else if (directApiKey || directPat) {

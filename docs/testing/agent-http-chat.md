@@ -9,7 +9,7 @@ private Kubernetes proxy and pinned runtime. It does not use fake completions.
 Prepare the [Kubernetes test tools](kubernetes.md), source-built QA images and
 an authorized test key in an owner-readable file. Keep it out of logs and
 command arguments. The QA workflow enrolls a static Credential Source and
-enables [development mode](../reference/settings.md#allow-agent-tools-to-read-credentials-in-a-test-installation).
+enables [development mode](../reference/agents/deployment.md#development-mode).
 In this setup, Embedded OpenClaw reads the key in the Agent’s Gateway.
 Dedicated Codex reads it in its separate Harness Pod.
 

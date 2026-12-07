@@ -166,6 +166,7 @@ async function slackChannelSourceFixture(fixture: RevisionFixture, context: Test
   const botGrant = await grant(bot.id);
   const request = () => ({
     namespaceId,
+    development: true,
     requestId: `req_${randomUUID()}`,
     name: `Slack Gateway Source ${randomUUID()}`,
     configuration,
@@ -221,20 +222,8 @@ async function slackChannelSourceFixture(fixture: RevisionFixture, context: Test
 cases.revisionTest(
   "Slack Sources validate app and bot and bind Gateway-only fields during provisioning and deployment",
   async (fixture, context) => {
-    const {
-      controller,
-      controllerFor,
-      restricted,
-      channel,
-      configurationDriver,
-      namespaceId,
-      bot,
-      configuration,
-      harnessAuth,
-      callerId,
-      request,
-      effects,
-    } = await slackChannelSourceFixture(fixture, context);
+    const { controller, namespaceId, bot, configuration, harnessAuth, callerId, request, effects } =
+      await slackChannelSourceFixture(fixture, context);
     // Gateway-only Slack fields use the same binding contract as app/bot. Explicit Source reuse
     // is allowed by IAM; this fixture proves admission and delivery metadata, not Slack semantics.
     const allFields = {
@@ -279,6 +268,10 @@ cases.revisionTest(
     // An accepted replay reuses the original work rather than authenticating with Slack again.
     const replay = await controller.provisionAgent(callerId, provisioningRequest);
     assert.equal(replay.provisioning.workId, accepted.provisioning.workId);
+    await assert.rejects(
+      controller.provisionAgent(callerId, { ...provisioningRequest, development: false }),
+      /different plan/,
+    );
     assert.equal(effects.providerCalls, 1, "accepted replay does not repeat Slack provider I/O");
     const agent = await controller.createAgent(
       fixture.actor.id,
@@ -292,18 +285,14 @@ cases.revisionTest(
       },
       resolveApprovedHarness,
     );
-    const restrictedApi = await controllerFor(restricted);
-    restrictedApi.registerDriver(configurationDriver);
-    restrictedApi.selectDriver("configuration", configurationDriver.id);
-    restrictedApi.installChannelDrivers([{ provider: "slack", driver: channel }]);
     const before = { ...effects };
     await assert.rejects(
-      restrictedApi.deployAgent(
+      controller.deployAgent(
         fixture.actor.id,
         { namespaceId, agentId: agent.id },
         resolveApprovedHarness,
       ),
-      /occ\.development/,
+      /development: true/,
     );
     assert.deepEqual(
       effects,
@@ -313,7 +302,7 @@ cases.revisionTest(
 
     const revision = await controller.deployAgent(
       fixture.actor.id,
-      { namespaceId, agentId: agent.id },
+      { namespaceId, agentId: agent.id, development: true },
       resolveApprovedHarness,
     );
     assert.equal(revision.secretBindings?.SLACK_BOT_TOKEN?.source.id, bot.id);
@@ -381,6 +370,7 @@ cases.revisionTest(
         headers,
         payload: {
           requestId: `req_${randomUUID()}`,
+          development: true,
           name: `Unsupported managed Harness ${randomUUID()}`,
           configuration,
           executionMode: "dedicated",
@@ -402,6 +392,7 @@ cases.revisionTest(
         headers,
         payload: {
           requestId: `req_${randomUUID()}`,
+          development: true,
           name: `Unsupported native Harness ${randomUUID()}`,
           configuration: {
             ...configuration,
@@ -642,7 +633,7 @@ cases.revisionTest(
     await assert.rejects(
       controller.deployAgent(
         fixture.actor.id,
-        { namespaceId, agentId: embeddedAgent.id },
+        { namespaceId, agentId: embeddedAgent.id, development: true },
         resolveApprovedHarness,
       ),
       { message: "Channel Source bindings require a dedicated Agent workload." },
@@ -668,7 +659,7 @@ cases.revisionTest(
     const gate = pauseBot();
     const changedDeploy = controller.deployAgent(
       fixture.actor.id,
-      { namespaceId, agentId: agent.id },
+      { namespaceId, agentId: agent.id, development: true },
       resolveApprovedHarness,
     );
     try {
@@ -745,7 +736,7 @@ cases.revisionTest(
     );
     const revision = await controller.deployAgent(
       fixture.actor.id,
-      { namespaceId, agentId: agent.id },
+      { namespaceId, agentId: agent.id, development: true },
       resolveApprovedHarness,
     );
     placeholder.id = revision.id;
@@ -880,7 +871,7 @@ cases.revisionTest(
     );
     const revision = await controller.deployAgent(
       fixture.actor.id,
-      { namespaceId, agentId: agent.id },
+      { namespaceId, agentId: agent.id, development: true },
       resolveApprovedHarness,
     );
     placeholder.id = revision.id;
@@ -931,7 +922,7 @@ async function gatewaySourceCandidate(
   );
   const revision = await controller.deployAgent(
     fixture.actor.id,
-    { namespaceId, agentId: agent.id },
+    { namespaceId, agentId: agent.id, development: true },
     resolveApprovedHarness,
   );
   scenario.placeholder.id = revision.id;
@@ -995,7 +986,11 @@ for (const timing of ["before", "during"] as const) {
             },
             resolveApprovedHarness,
           );
-          newer = await controller.deployAgent(actor, target, resolveApprovedHarness);
+          newer = await controller.deployAgent(
+            actor,
+            { ...target, development: true },
+            resolveApprovedHarness,
+          );
           if (timing === "before") {
             await removeSourceGrant(fixture, agent, source.id);
           }
@@ -1143,7 +1138,7 @@ cases.revisionTest(
     // Withdraw while the previous revision is serving and its successor is queued.
     const revision = await controller.deployAgent(
       fixture.actor.id,
-      { namespaceId, agentId: agent.id },
+      { namespaceId, agentId: agent.id, development: true },
       resolveApprovedHarness,
     );
     const withdrawal = await controller.withdrawAgentCredentialSource(fixture.actor.id, {
@@ -1253,7 +1248,7 @@ test(
     );
     const prior = await controller.deployAgent(
       fixture.actor.id,
-      { namespaceId, agentId: agent.id },
+      { namespaceId, agentId: agent.id, development: true },
       resolveApprovedHarness,
     );
     let preparationCompleted = false;
@@ -1310,7 +1305,7 @@ test(
     const priorLaunches = transport.templates.filter(({ name }) => name === gatewayName).length;
     const revision = await controller.deployAgent(
       fixture.actor.id,
-      { namespaceId, agentId: agent.id },
+      { namespaceId, agentId: agent.id, development: true },
       resolveApprovedHarness,
     );
     placeholder.id = revision.id;
@@ -2186,7 +2181,7 @@ cases.revisionTest(
       method: "POST",
       url: `/namespaces/${namespaceId}/agents/${agent.id}/deploy`,
       headers,
-      payload: {},
+      payload: { development: true },
     });
     assert.equal(deployed.statusCode, 409, deployed.body);
     assert.equal(
@@ -2211,10 +2206,6 @@ cases.revisionTest(
     const {
       compute,
       controller,
-      controllerFor,
-      restricted,
-      core,
-      beforeEnrollment,
       runtime,
       transport,
       namespace,
@@ -2287,24 +2278,17 @@ cases.revisionTest(
       return readyServiceEndpointSliceList(query.labelSelector.split("=")[1]!);
     };
     const deploy = async () => {
-      const revision = await request<AgentRevision>("POST", `${agentPath}/deploy`, 202, {});
+      const revision = await request<AgentRevision>("POST", `${agentPath}/deploy`, 202, {
+        development: true,
+      });
+      assert.equal(revision.development, true);
       placeholder.id = revision.id;
       return revision.id;
     };
     const active = (id: string) =>
       fixture.work({ id, idempotencyKey: `agent_revision:${id}:reconcile` }, "succeeded");
     const encoded = (value: string) => Buffer.from(value).toString("base64");
-    const restrictedApi = await controllerFor(restricted);
-    const deployWithoutOptIn = () =>
-      restrictedApi.deployAgent(
-        fixture.actor.id,
-        { namespaceId, agentId: agent.id },
-        resolveApprovedHarness,
-      );
-    await assert.rejects(
-      deployWithoutOptIn(),
-      /Harness can read the model credential.*occ\.development/,
-    );
+    await request("POST", `${agentPath}/deploy`, 409, {});
     const first = await deploy();
     // Editing the next draft does not change this revision's placement or withdraw its Source.
     const draft = await request<{ id: string }>("POST", "/configurations", 201, {
@@ -2347,43 +2331,40 @@ cases.revisionTest(
     assert.deepEqual(staged(firstStage), { [variable]: encoded(firstKey) });
     const hookValue = randomUUID();
     const hook = await enroll(hookValue, null);
+    // Check the shared webhook with no model credential. A draft is allowed, but
+    // a proposed Embedded deployment must explicitly accept the shared process.
+    const webhook = {
+      namespaceId,
+      executionMode: "embedded" as const,
+      configuration: {
+        kind: "agent" as const,
+        values: { cron: { webhookToken: "${GW_HOOK_TOKEN}" } },
+        secretBindings: { GW_HOOK_TOKEN: { source: hook.ref } },
+      },
+    };
+    await controller.validateAgentCreate(fixture.actor.id, webhook, resolveApprovedHarness);
+    await assert.rejects(
+      controller.validateAgentCreate(
+        fixture.actor.id,
+        { ...webhook, development: false },
+        resolveApprovedHarness,
+      ),
+      /Embedded Agents share the Gateway/,
+    );
+    await controller.validateAgentCreate(
+      fixture.actor.id,
+      { ...webhook, development: true },
+      resolveApprovedHarness,
+    );
     await controller.updateConfiguration(fixture.actor.id, {
       namespaceId,
       configurationId: configuration.id,
-      values: { ...values, cron: { webhookToken: "${GW_HOOK_TOKEN}" } },
-      secretBindings: { GW_HOOK_TOKEN: { source: hook.ref } },
+      values: { ...values, ...webhook.configuration.values },
+      secretBindings: webhook.configuration.secretBindings,
     });
-    // The shared webhook is independently readable, even when the model also needs opt-in.
-    await assert.rejects(
-      deployWithoutOptIn(),
-      /Embedded Agent tools can read Gateway credentials.*occ\.development/,
-    );
-
-    // Restart with the default setting after acceptance. Keep the serving revision intact.
-    await fixture.stop();
-    const gateway = transport.templates.find(({ name }) => name.startsWith("gateway-"));
-    assert.ok(gateway);
-    const serving = transport.read("Deployment", gateway.name, namespace);
-    const custody = new Set([...core.secrets.keys()].filter((key) => !beforeEnrollment.has(key)));
-    assert.equal(custody.size, 2);
-    const reads = context.mock.method(core, "readNamespacedSecret");
-    const refused = await deploy();
-    await fixture.start(compute, { transformDrivers: () => restricted });
-    const work = { id: refused, idempotencyKey: `agent_revision:${refused}:reconcile` };
-    await fixture.work(work, "failed_permanent");
-    const status = await controller.getDeploymentStatus(
-      fixture.actor.id,
-      namespaceId,
-      agent.id,
-      refused,
-    );
-    assert.equal(status.error?.code, "DEVELOPMENT_MODE_REQUIRED");
-    assert.match(status.error.message, /occ\.development/u);
-    assert.ok(
-      !reads.mock.calls.some(({ arguments: [ref] }) => custody.has(`${ref.namespace}/${ref.name}`)),
-    );
-    reads.mock.restore();
-    assert.deepEqual(transport.read("Deployment", gateway.name, namespace), serving);
+    // A new deployment cannot inherit the serving revision's opt-in. The shared
+    // webhook and model key go to the next Gateway only after an explicit choice.
+    await request("POST", `${agentPath}/deploy`, 409, { development: false });
     assert.deepEqual(stagedWrites, [firstStage]);
     assert.deepEqual(staged(firstStage), { [variable]: encoded(firstKey) });
     assert.equal(
@@ -2391,8 +2372,8 @@ cases.revisionTest(
       first,
     );
     await fixture.stop();
-    await fixture.start(compute, { transformDrivers: () => runtime });
     const next = await deploy();
+    await fixture.start(compute, { transformDrivers: () => runtime });
     await active(next);
     assert.equal(signsOwner(), false);
     const nextStage = stagedWrites[1]!;
@@ -2618,6 +2599,7 @@ cases.revisionTest(
           : undefined;
       }),
     );
+    assert.equal(revision.development, false, "the isolated Harness needs no opt-in");
     assert.deepEqual(revision.credentialDeployment?.bindings[0]?.sourceRef, model.ref);
     assert.deepEqual(revision.harnessAuth, {
       ...harnessAuth,
@@ -3595,7 +3577,7 @@ cases.revisionTest(
         method: "POST",
         url: `${path}/deploy`,
         headers,
-        payload: {},
+        payload: { development: true },
       });
     await controller.deleteIAMAccessBinding(actorId, namespaceId, sourceGrant.id);
     const denied = await deploy();

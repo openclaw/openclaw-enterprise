@@ -219,7 +219,6 @@ export async function createInjectedControllerFixture(
               platformState = adapters.wrapPlatformState(baseState);
               controller = new OpenClawController(installation, {
                 ...options.modelOptions,
-                development: true,
                 state: platformState,
                 recordOperations: options.recordOperations ?? false,
                 gatewayStartupSourceDelivery:
