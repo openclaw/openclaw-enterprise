@@ -1232,6 +1232,11 @@ exec "$0.fixture" "$@"
           JSON.stringify({
             ...failed,
             preflightResults: {
+              // After verification, resume checks an older copy of the same Installation.
+              "--check-for-installation": {
+                phase: "Succeeded",
+                log: '{"event":"migration.checked-for-installation","history":"providerCompleted"}\n',
+              },
               "--require-current-for-installation": {
                 phase: "Succeeded",
                 log: '{"event":"migration.checked","history":"completed"}\n',
@@ -1252,8 +1257,7 @@ exec "$0.fixture" "$@"
           [...selectedImageMigrationEntry, "--require-current-for-installation", "ins_test"],
         );
 
-        // The migrator can now reach an older copy of the same Installation.
-        // Its pending history contradicts the successful verification on disk.
+        // Even an explicit attestation cannot override the pending history.
         const resume = ["--resume", "--migration-history-checked"];
         const values = join(f.directory, "values.json");
         const originalValues = await stat(values);
@@ -1282,16 +1286,39 @@ exec "$0.fixture" "$@"
         assert.deepEqual(afterJobs.created, priorJobs.created);
         assert.deepEqual(afterJobs.deleted, priorJobs.deleted);
         assert.deepEqual(await readFile(journal), verified);
-        await assert.rejects(f.run("--resume"), {
-          code: 3,
-          stderr: /An earlier verification Job reported completed history/,
-        });
-        const paused = await f.state();
-        assert.deepEqual([paused.api, paused.worker, paused.helmSubmissions ?? 0], [0, 0, 0]);
-        assert.equal(existsSync(join(f.evidence, "helm-started")), false);
-        assert.deepEqual(await readFile(journal), verified);
 
-        // Resume the same attempt once the database reports the completed history.
+        const pauseWithoutAttestation = async () => {
+          const { code, stderr } = await runForFailure(f.run, "--resume");
+          assert.equal(code, 3);
+          assert.match(stderr, /An earlier verification Job reported completed history/);
+          const paused = await f.state();
+          assert.deepEqual([paused.api, paused.worker, paused.helmSubmissions ?? 0], [0, 0, 0]);
+          assert.equal(existsSync(join(f.evidence, "helm-started")), false);
+          assert.equal((await stat(values)).ino, originalValues.ino);
+          assert.deepEqual(paused.secret, stopped.secret);
+          assert.deepEqual(requireRecoveryPreflight(paused).jobs, {});
+          assert.deepEqual(await readFile(journal), verified);
+          return { paused, stderr };
+        };
+
+        // A previous refusal left a matching log. Name this check without exposing
+        // the private directory or the migration output.
+        const beforePause = new Set(await readdir(f.evidence));
+        const { paused, stderr } = await pauseWithoutAttestation();
+        const current = (await readdir(f.evidence)).find(
+          (name) => name.startsWith("upgrade-preflight-resume.") && !beforePause.has(name),
+        );
+        assert.ok(current);
+        const log = join(current, "preflight-migration.log");
+        assert.match(await f.readEvidence(log), /providerCompleted/);
+        assert.ok(stderr.includes(log), stderr);
+        assert.ok(!stderr.includes(join(f.evidence, log)));
+        assert.match(stderr, /This resume found pending migrations/);
+        assert.match(stderr, /Reconcile the database target and history/);
+        assert.match(stderr, /--require-current-for-installation/);
+        assert.doesNotMatch(stderr, /providerCompleted|--migration-history-checked/);
+
+        // Completed history still needs the operator's confirmation before Helm.
         await writeFile(
           statePath,
           JSON.stringify({
@@ -1304,6 +1331,14 @@ exec "$0.fixture" "$@"
             },
           }),
         );
+        const completedPause = await pauseWithoutAttestation();
+        assert.match(
+          completedPause.stderr,
+          /Confirm the selected database and its current history/,
+        );
+        assert.match(completedPause.stderr, /--migration-history-checked/);
+        assert.doesNotMatch(completedPause.stderr, /pending migrations/);
+
         const created = async () =>
           list(requireRecoveryPreflight(await f.state()).created, "preflight creations").length;
         const beforeRejection = await created();

@@ -1320,6 +1320,7 @@ print(json.dumps(parameters, sort_keys=True))
 PYTHON
 )
 migration_progress='{}'
+pending_resume_log=
 if ((resume)); then
   [[ "$parameters" == "$original_parameters" ]] || die "resume evidence directory, inputs, kubeconfig, CA, scripts, image rule, chart, or flow changed; use the original evidence directory and investigate before continuing."
   [[ ! -e "$evidence_dir/completed" && ! -L "$evidence_dir/completed" ]] ||
@@ -1666,6 +1667,8 @@ run_preflight_jobs() {
             elif ((migration_history_checked)) && [[ "$history" != completed &&
               ( -f "$upgrade_evidence_dir/database-migration-handoff.json" || -f "$upgrade_evidence_dir/helm-started" ) ]]; then
               message="the separate database deployment still has pending migrations. This resume did not submit Helm. Keep the maintenance freeze and do not restart any stopped writers. Reconcile the selected database and migration history before retrying. Inspect preflight-migration.log in $evidence_dir."
+            elif ((resume)) && [[ "$history" != completed ]]; then
+              pending_resume_log="${evidence_dir##*/}/preflight-migration.log"
             fi
           elif [[ "$component" == migration ]]; then
             # Standalone checks validate installed history after cleanup.
@@ -2481,7 +2484,8 @@ run_migration_stage() {
     die "the migration verification Job did not report completed history. Keep writers stopped. After investigating, repeat migration apply to retry verification only."
 }
 
-recorded_migration_guidance="An earlier verification Job reported completed history. Confirm the selected database and its current history before resuming the original upgrade with --migration-history-checked."
+recorded_verification="An earlier verification Job reported completed history."
+recorded_migration_guidance="$recorded_verification Confirm the selected database and its current history before resuming the original upgrade with --migration-history-checked."
 
 apply_database_migration() {
   # Recovery can finish observing or cleaning up a Job that an earlier command started.
@@ -3547,7 +3551,13 @@ PYTHON
       mv "$staged_handoff" "$handoff"
     fi
     if jq -e '.verify.history == "completed"' <<<"$migration_progress" >/dev/null; then
-      migration_instruction=$recorded_migration_guidance
+      if [[ -n "$pending_resume_log" ]]; then
+        migration_instruction="$recorded_verification This resume found pending migrations. Keep both writers stopped."
+        migration_instruction+=" Inspect $pending_resume_log in the evidence directory. Reconcile the database target and history."
+        migration_instruction+=" Before resuming, run the selected image with --require-current-for-installation and the original Installation ID. Confirm completed history and Job cleanup."
+      else
+        migration_instruction=$recorded_migration_guidance
+      fi
     else
       migration_instruction="Use occ installation upgrade migration apply RUN --profile PROFILE with the original evidence directory and candidate options."
       if ((channel_egress_one_off)); then

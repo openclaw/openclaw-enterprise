@@ -24,8 +24,17 @@ release may no longer support the database after a migration.
 
 ## Apply and verify the prepared migration
 
-After exit **3**, keep the maintenance window active. Use the same profile,
-checkout, evidence directory, and candidate options as the original upgrade.
+Confirm that the upgrade reported the separate migration pause and that both
+writers are stopped. Other failures can also exit with status **3**. If you
+missed the result, [reconcile the original run](production-upgrade-recovery.md)
+before continuing.
+
+If resume reports pending migrations after verification,
+[check the current database](#check-current-history). Repeating a completed
+apply returns the earlier result.
+
+For a new handoff, use the original profile, checkout, evidence directory and
+candidate options.
 
 ```sh
 occ installation upgrade migration apply /secure/occ/upgrade-1 \
@@ -50,10 +59,18 @@ image that supports both guarded commands.
 Keep the API and Worker stopped. Wait for `migration apply` to succeed and
 confirm that its Jobs and Pods are gone.
 
-Check the database again if `migration apply` reports **No new verification
-Job was submitted** or if resume reports that an earlier Job verified the
-history. A restored database can have the original Installation ID and still
-need migrations. Before you resume, complete both steps.
+### Check current history
+
+A restore can preserve the Installation ID and leave migrations pending.
+If resume reports this, inspect the private log it names in the evidence directory.
+
+`migration apply` can report **No new verification Job was submitted**.
+Resume can also cite an earlier verification. In either case, check the database
+again. Do the same if you missed the result or cannot confirm verification since
+the last restore or target change.
+
+First reconcile any Jobs with uncertain outcomes and confirm cleanup. Then
+complete both steps before you resume.
 
 1. Confirm that the migrator, API and Worker all target the intended database.
 2. Follow the [selected-image procedure](#run-a-selected-image-migration).
@@ -63,8 +80,7 @@ need migrations. Before you resume, complete both steps.
 
 If the check or resume reports pending migrations, keep both writers stopped.
 Reconcile the database target and history, then repeat the read-only check
-before you resume. Repeating a completed `migration apply` returns the earlier
-result.
+before you resume.
 
 ### Resume the original upgrade
 
@@ -199,9 +215,10 @@ heredoc: Bash would change the program's escapes. Keep `--` so the arguments
 match the chart invocation, including for apply. For a check mode, a missing or
 extra separator fails before migration.
 
-For the Installation check, save the Job log with the original evidence.
-Require exit zero and `{"event":"migration.checked","history":"completed"}`.
-Delete the check Job and confirm that it and its Pods are gone before you
+For each Installation check, save the Job and Pod UIDs, image and log with
+the original evidence. Require exit zero and
+`{"event":"migration.checked","history":"completed"}`.
+Delete the check Job. Confirm and record that it and its Pods are gone before you
 [resume the original upgrade](#resume-the-original-upgrade).
 If you cannot confirm the target, result or cleanup, leave both writers stopped.
 
