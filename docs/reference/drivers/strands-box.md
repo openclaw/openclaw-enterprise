@@ -165,20 +165,25 @@ deletion steps.
 
 ## Stock launcher preview
 
-Use a separate, operator-controlled installation. The launcher accepts one
-Kubernetes namespace and rejects others (`SANDBOX_HARNESS_UNSUPPORTED`).
-In managed Source mode, `agentGrants` allows **one Agent per installation**,
-even if Agents share a Source.
+On EKS 1.36, follow the [EKS guide](../../guides/deploy/strands-box-installation.md)
+for an OCE-managed tenant. Verify the independent
+[all-Pod guard](kubernetes-compute/configuration.md#guarded-stock-box-tenant)
+before switching to Baseline, and keep the RuntimeClass exemption off.
+
+For self-managed Kubernetes 1.35, use an isolated, operator-controlled
+installation. The launcher rejects requests outside its single Kubernetes namespace
+(`SANDBOX_HARNESS_UNSUPPORTED`). In managed Source mode, `agentGrants` allows
+**one Agent per installation**, even with a shared Source.
 
 [Build and verify the companion](../../guides/integrations/build-strands-box-companion.md).
-Run the Worker to create a managed tenant. During setup, allow only operator
-access, block deployments and keep the RuntimeClass exemption off.
+Run the Worker to create a managed tenant. Restrict access to operators, block
+deployments and keep the RuntimeClass exemption off during setup.
 
 [Install](../../guides/deploy/production-installation.md) with the stock settings
-below. For `stockLauncher.namespace`, choose an unused name outside `oce-`
-that differs from the control-plane namespace. Never create or adopt it.
-Start in dedicated-key mode. Omit `agentGrants`, the GitHub Backend,
-`repository` and its ceiling. Allow only `api.openai.com:443`.
+below. For `stockLauncher.namespace`, pick an unused name outside `oce-`
+that differs from the control-plane namespace; never create or adopt it.
+Start in dedicated-key mode (omit `agentGrants`, the GitHub Backend,
+`repository` and its ceiling; allow only `api.openai.com:443`).
 For managed Sources, select the `occ` TokenService now and follow the
 [managed Source setup](#use-a-managed-openai-source).
 
@@ -187,7 +192,7 @@ For managed Sources, select the `occ` TokenService now and follow the
    - Existing Kubernetes namespace: [prepare it for Compute](kubernetes-compute/networking-and-isolation.md#namespaces-and-isolation) with the external ownership annotation, Restricted labels and tenant RoleBindings, then register via [`existingNamespace`](../namespaces.md#ownership-and-supported-operations).
      Never pass the OCE display name (for example, `team-test`) or `controlPlanePeer.namespace`.
 
-2. For a Restricted Namespace, install the rendered [admission policy and deny binding](../../flows/strands-box-companion.md#stock-launcher) before enabling the RuntimeClass exemption. Verify tenant RBAC and exclude alternate writers first. For Kubernetes 1.36 with Baseline enforcement, follow the [guarded tenant procedure](kubernetes-compute/configuration.md#guarded-stock-box-tenant) and verify its independently supplied all-Pod guard before switching enforcement.
+2. Install the rendered [admission policy and deny binding](../../flows/strands-box-companion.md#self-managed-admission) before enabling the RuntimeClass exemption. Verify tenant RBAC and exclude alternate writers first.
 3. Configure `drivers.compute.configuration` and `strands-box-sandbox` with the Compute settings, `network.providerHarness` supervisor route, matching `kubernetes.io/arch` (`arm64` or `amd64`) and node seccomp profile, and control-plane peer. Replace `oce-0123456789abcde` with your Kubernetes namespace name:
 
 ```yaml
@@ -216,11 +221,11 @@ drivers:
 
 Keep `agentGrants` omitted for a dedicated key; add the [saved pair](#use-a-managed-openai-source) for a managed Source.
 
-[Apply changes](../../guides/deploy/production-installation-changes.md) with matching chart and images. On an immutable startup Secret, stage a successor Secret (`installation.secretName`, same Installation ID and key) and retain the original until rollout and API/Worker startup checks pass.
+[Apply changes](../../guides/deploy/production-installation-changes.md) with matching chart and images. On an immutable startup Secret, stage a successor Secret (`installation.secretName`, same Installation ID and key) and keep the original until rollout checks pass.
 
-Keep workload identity disabled (`servicePrincipalCredentials: { mode: disabled }`; the stock launcher rejects projected service account tokens) and use the OpenAI defaults above rather than a custom receiver `baseUrl`.
+Keep workload identity disabled (`servicePrincipalCredentials: { mode: disabled }`; stock rejects projected tokens) and use the OpenAI defaults above rather than a receiver `baseUrl`.
 
-Dedicated-key mode serves a dedicated Codex Agent with a static OpenAI API key on unmodified Box 0.3.3 (`EXPERIMENTAL_LINUX_SUPPORT=TRUE`). Verify release artifacts and requalify profiles per [stock launcher requirements](../../flows/strands-box-companion.md#stock-launcher). Box issues a placeholder substituted only on `POST api.openai.com/v1/responses`; set OpenAI spending limits since every container process can call it. It uses `unprotected` admission (no Git, extra endpoints, standalone search or managed plugins). When migrating from another launcher, stop old revisions first using a fresh Agent and key while retaining the original Worker for cleanup. Stop halts execution; rotate static keys after retirement or revoke immediately at OpenAI. Omit `stockLauncher` to keep the receiver.
+Dedicated-key mode serves a dedicated Codex Agent with a static OpenAI API key on unmodified Box 0.3.3 (`EXPERIMENTAL_LINUX_SUPPORT=TRUE`). Verify release artifacts and requalify profiles per [stock launcher requirements](../../flows/strands-box-companion.md#stock-launcher). Box substitutes its placeholder only on `POST api.openai.com/v1/responses`; set OpenAI spending limits since every container process can call it. It uses `unprotected` admission (no Git, extra endpoints, standalone search or managed plugins). When migrating launchers, stop old revisions first with a fresh Agent/key while retaining the original Worker for cleanup. Stop halts execution; rotate or revoke static keys after retirement. Omit `stockLauncher` to keep the receiver.
 
 ### Use a managed OpenAI Source
 
@@ -245,6 +250,7 @@ Only the named Agent uses this Source under `v8` `standalone` admission. Leave `
 
 - **Git.** Set `allowRepositoryAccess: true`, add `github.com:443` to `policy.network.endpoints`, [configure the GitHub Backend](../backends.md#github-repository-credentials) and approve repositories, then configure the stopped Agent's `repositoryAccess` (never attach installation Sources directly). See [Remove Git write access](../credential-sources/withdrawal.md#remove-git-write-access-from-one-strands-box-agent).
 - **GitHub API.** Omit `api.github.com:443` for Git alone. With it, Agents can read metadata without credentials (`GET /repos/{owner}/{repo}`) and open pull requests (`POST /repos/{owner}/{repo}/pulls`) when the Source and Namespace authorize `write`.
+- **Read issues and pull requests.** With that endpoint and [both read permissions](../repository-credentials/access-levels.md#reading-private-issues-and-pull-requests), any process in the Agent revision can read by repository name or ID. Box rejects paths containing `%`, `;`, or `//`. After `/issues/` or `/pulls/`, it also rejects `..` or `.+` followed by another dot. These checks ignore the query string.
 - **Issue creation.** With that endpoint, [Console-managed access](../repository-credentials/access-levels.md#console-managed-access) through OCC TokenService can also let any process in the Agent revision file issues (`POST /repos/{owner}/{repo}/issues`). The reviewed selection must permit issue creation. The App and Source must allow Issues write, and every repository on the token must have Write access.
 - **No repository access.** Omit `allowRepositoryAccess` and leave `repositoryNetworkPolicyCeiling` empty.
 - **Direct API Sources.** Attach `static` or configured `manual` OAuth Sources in `agent.credentialSources` with safe placeholder names, list each DNS host on port `443` in `policy.network.endpoints` (no IPv4 literals or wildcards), and make sure no path covers another binding's path or a public route on the same host, including `github.com`/`api.github.com` (prefer Repository Access for repository workflows); sibling paths such as `/v1/reports/**` and `/v1/reports-archive/**` do not overlap. Box admits `/usr/bin/curl` only with direct API or repository bindings and serves each over `credsd://api_<N>` (`secret-sources = true`), never the launcher environment. Static keys omit `expires_at` and `-refresh` (verified via `materialProof`); OAuth hot-reloads via `-refresh`. Adding endpoints stops refresh on running revisions until redeploy.
