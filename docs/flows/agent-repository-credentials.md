@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
-updated: "2026-12-06"
-last_updated_session: "authoring-run/913380e3-d6b1-4bd8-826f-73d2fad5b043"
+updated: "2026-12-07"
+last_updated_session: "authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667"
 ---
 
 # Agent repository credential flow
@@ -352,7 +352,8 @@ records withdrawal. OpenShell can remove the binding’s Git and publication rul
 
 `ControllerWorker.processAgentDeletion` retires Compute and queues version-keyed cleanup
 without waiting for sessions. `PostgresWorkQueue.completeAgentDeletion`
-calls `occ.finalize_agent_deletion` to atomically detach attempts, delete live rows and audit.
+calls `occ.finalize_agent_deletion_result` to detach attempts and delete live rows
+atomically. [Audit delivery](audit-ledger.md) follows confirmed commit.
 Unresolved provisioning defers completion without consuming retries.
 
 Compute waits for owned Pods to stop and preserves Secrets used by Pods or current Deployments.
@@ -388,6 +389,8 @@ See [repository credential tests](../testing/repository-credentials.md).
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
 
 - 2026-12-06 17:06: Clarify Git delivery and withdrawal. (authoring-run/913380e3-d6b1-4bd8-826f-73d2fad5b043 - e67c0f6ed89faa8e563e35dc6bcdaa5d94eeb5fb)
 - 2026-12-04 23:45: Explain when Compute loads the GitHub REST skill for Source grants. (authoring-run/a078fc36-c196-4fa5-898a-090572529bbd - 8e16945c9ed3cb0a857b7423ede9528dedf5aa96)

@@ -1,7 +1,7 @@
 ---
 created: "2026-09-23"
-updated: 2026-12-02
-last_updated_session: authoring-run/2223a603-f90c-4a96-b565-5433a4d4fb6a
+updated: "2026-12-07"
+last_updated_session: "authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667"
 ---
 
 # Agent provisioning flow
@@ -73,7 +73,7 @@ Draft creation saves the Configuration and Agent. At deployment, admission check
 
 `packages/occ/src/agent-provisioning-requests.ts:provisionAgent`
 
-`apps/controller/src/http/agents.ts:createAgentHandlers` takes the Namespace from the route and records the audit event in the controller transaction.
+`apps/controller/src/http/agents.ts:createAgentHandlers` takes the Namespace from the route and stages the audit event in the controller transaction.
 
 OCC requires Agent `create`, Configuration `create`, and Installation `administer` for the Namespace; status and retry require the same grants or return `403`. It validates Configuration, references, workspace inputs, execution mode, and authority. A taken Agent name returns `409`; reserved Secret destinations, cross-Namespace references, or missing/`runtime` Harness authentication return `400 INVALID_REQUEST` naming the rule. An absent Secret returns `404`. Before Compute planning, Secret bindings receive Agent save’s Harness authentication check and named `400`.
 
@@ -129,8 +129,8 @@ Kubernetes Configuration requests.
 Handoff records the first revision in its Read Committed admission transaction.
 Provisioning waits without using attempts. On success, PostgreSQL
 marks provisioning `succeeded`.
-If the claim has an audit attempt ID, PostgreSQL saves `openclaw.controller_work.completed`
-in the same transaction.
+If the claim has an audit attempt ID, State stages `openclaw.controller_work.completed`
+for [delivery after commit](audit-ledger.md).
 
 The job reports the wait, success, or a safe deployment error. During rollout,
 Stop gives `REVISION_STOPPED`. Stop or Delete before handoff gives
@@ -196,7 +196,7 @@ Only pre-record Configuration refusals roll back, deleting the written Configura
 or marking it for later cleanup.
 
 Provisioning blocks conflicting edits and manual deployment. Stale workers
-cannot hand off. Stop or Delete saves `openclaw.agents.provision.cancelled`
+cannot hand off. Stop or Delete stages `openclaw.agents.provision.cancelled`
 with cancellation if request audit is enabled or the claim has an audit
 attempt ID. The event saves `workId` and available request and attempt IDs.
 
@@ -232,6 +232,8 @@ remain; for migration `0049` blockers, see [legacy bindings](../reference/settin
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
 
 - 2026-12-02 19:57: Include both Gateway Source owners in Slack validation. (authoring-run/2223a603-f90c-4a96-b565-5433a4d4fb6a - 7d7b1952e62c86c89c06827361c3d8fbf1bd0699)
 - 2026-11-26 17:31: Trace guided dedicated model Source admission and the Worker handoff. (authoring-run/df278eec-7f07-446e-a801-052ffa4e5fda - 972a23356848ff30bc40eaa375536eb1424eddca)

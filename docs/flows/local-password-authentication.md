@@ -1,7 +1,7 @@
 ---
 created: 2026-08-24
-updated: "2026-11-18 20:21"
-last_updated_session: "authoring-run/b1e7eb2d-074c-4160-95df-a704f3d29ce9"
+updated: "2026-12-07"
+last_updated_session: "authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667"
 ---
 
 # Bootstrap and human authentication flow
@@ -33,7 +33,7 @@ graph TD
     A -->|Fresh| I["Read and validate both supplied credential files"]
     I --> C["Create human and native IAM seed with service administrator"]
     C --> D["Better Auth registers supplied service-key hash"]
-    D --> F["Commit Installation, IAM seed, and audit"]
+    D --> F["Commit Installation and IAM seed"]
   end
   F --> G["Complete startup"]
   B --> G
@@ -42,9 +42,9 @@ graph TD
     G --> P["Verify password or external identity"]
     P -->|OIDC enrollment configured| T["Check signed admission; enroll account and grants"]
     T --> Q
-    P -->|External profile enabled| Q["State rechecks account, method and recovery eligibility; commits session and audit"]
+    P -->|External profile enabled| Q["Recheck account, method and recovery eligibility before committing the session"]
     Q --> J["Release session cookie"]
-    P -->|Password-only PostgreSQL| V["Commit session and audit"]
+    P -->|Password-only PostgreSQL| V["Commit session"]
     V --> J
     V -->|Commit failure| R
     Q -->|Disabled, stale proof, or commit failure| R["Reject login; no cookie"]
@@ -95,7 +95,8 @@ only during install, read-only at `/run/openclaw-bootstrap`; Compose mounts inpu
 files as secrets. Migration, API and worker containers receive neither input.
 No plaintext reaches logs, audit or the bootstrap result.
 
-Singleton constraints reject competing Installation/IAM/audit commits. API startup
+Singleton constraints reject competing Installation and IAM seeds.
+PostgreSQL starts [audit delivery](audit-ledger.md) after confirmed commit. API startup
 verifies committed state without `POST /installation/bootstrap`.
 
 Errors record `installation.bootstrap-failed` with available non-secret IDs and
@@ -119,9 +120,8 @@ The session token stays in an HttpOnly cookie. The
 [Console](platform-console.md#2-resolve-the-session-before-private-reads)
 clears retained views and drafts when the session key changes.
 `apps/controller/src/auth/password-sign-out.ts:createPasswordSignOut` clears the
-cookie after it confirms session deletion. In PostgreSQL, State commits the
-deletion and the `authentication.logout` record together. Storage failure
-returns `503` and leaves the cookie intact for retry.
+cookie after it confirms session deletion. State stages `authentication.logout` during
+deletion. If deletion fails, OCC returns `503` and leaves the cookie intact.
 `auth/admission.ts:passwordFailureAdmission` counts failures and reports
 `authentication.sign-in-limited` once per lane and window. Fast success clears
 the selected identity's count. The email-bound MAC selects the
@@ -132,7 +132,7 @@ Password-only admission captures issuance state before credentials so resets
 invalidate stale state. Success may reissue it. With password-only PostgreSQL
 State, `apps/controller/src/auth/password-sessions.ts` passes the session
 insert to `packages/occ/src/state/human-authentication.ts:issuePasswordSession`.
-State commits the session and `authentication.login` together. The API
+State stages `authentication.login` when saving the session. The API
 returns `503` without a cookie if it cannot confirm the commit.
 `DenialAuditUnavailable` counts as a credential failure, as does
 `PASSWORD_DENIAL_AUDIT_UNAVAILABLE` from guarded `/oce/password`. See
@@ -158,8 +158,8 @@ Password verification finishes before `issueSession` starts its `READ COMMITTED`
 transaction. That transaction takes the Installation recovery advisory lock before
 user locks, compares the proof's user, Principal and method with the current
 designation, then rechecks account and credential versions. It holds the lock
-through session, binding and success-audit commit. If replacement commits first,
-the former holder receives an audited `401` for bad credentials. If session
+through the session and binding commit. If replacement commits first,
+the former holder receives `401` for bad credentials. If session
 creation commits first, that session survives the move. Lock failure or uncertain
 `COMMIT` returns `503` without a cookie or session key. Admission reads the durable
 holder for the reserved password lane. Session reads still
@@ -241,7 +241,7 @@ waits. `NOWAIT` contention returns retryable `503`. HTTP audits after denial rol
 Attaching, disabling or revoking advances the account version and ends target sessions
 and proofs. IAM grants persist. Unknown outcomes return a dependency failure.
 Resolve them before another action, without replay or compensation.
-Logout commits deletion and audit before clearing the cookie.
+Logout commits session deletion before clearing the cookie.
 
 ### 4. Admit and authorize protected API calls
 
@@ -266,7 +266,7 @@ holds the original session, shared IAM configuration, and Native IAM
 account-administration policy, in order, through the original State
 `READ COMMITTED` commit. The originally selected IAM Driver rechecks
 `administer` on the same Installation. State revalidates the requested Role and atomically writes the
-account, password method, Principal, grants, enrollment, and final success audit.
+account, password method, Principal, grants and enrollment.
 Earlier session revocation, expiry by `COMMIT`, or a denied final IAM decision
 rolls back creation. With Native IAM, a policy withdrawal that commits first is
 visible to that decision.
@@ -295,7 +295,7 @@ attempt-currentness and disabled-status checks; new identities reuse
 `insertPasswordAccount`. Only the inserting transaction can snapshot new methods
 without an older attempt timestamp. State writes the actual verification boolean
 to `email_verified`. Account, Principal, external method, initial Role binding,
-Group memberships and audits commit together. Existing accounts receive only
+Group memberships commit together. Existing accounts receive only
 missing Group memberships. The session transaction rechecks the proof before
 issuing its cookie.
 
@@ -350,6 +350,8 @@ issuing its cookie.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
 
 - 2026-11-18 20:21: Trace the PostgreSQL password session and audit commit. (authoring-run/b1e7eb2d-074c-4160-95df-a704f3d29ce9 - 86265b4ed8e8b22ae3882889d4febccdef1b5f65)
 

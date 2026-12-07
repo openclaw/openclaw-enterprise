@@ -7,7 +7,7 @@ current behavior from remaining design work.
 ## Implementation status
 
 Secret storage, exact binding authorization, delivery for one Agent revision, and
-transactional mutation audit are implemented. With Kubernetes, canonical Secrets
+[asynchronous mutation audit](../flows/audit-ledger.md) are implemented. With Kubernetes, canonical Secrets
 live in the tenant storage namespace; the worker materializes admitted
 runtime Secrets for the exact consumer of direct delivery. Managed Proxy
 delivery keeps the real model credential outside the Harness. General model
