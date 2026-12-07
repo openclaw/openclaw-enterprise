@@ -42,12 +42,15 @@ See [routing ownership, credentials and TLS](../../reference/gateway-routing.md)
 
 Provide Kubernetes enforcing NetworkPolicies,
 [Envoy Gateway](https://gateway.envoyproxy.io/docs/tasks/quickstart/) (tested v1.6.7),
-Gateway API and Envoy Gateway CRDs, [cert-manager](https://cert-manager.io/docs/installation/)
-and its CRDs, and an Envoy GatewayClass. Before installing OCE, confirm the CRDs
-are Established, both controllers are ready, and the GatewayClass is Accepted.
-Operate these controllers separately. The chart defaults create
+Gateway API and Envoy Gateway CRDs, an Envoy GatewayClass, and (for the default
+`gatewayRouting.private.tlsMode: cert-manager`) [cert-manager](https://cert-manager.io/docs/installation/)
+and its CRDs. Before installing OCE, confirm the required CRDs
+are Established, the controllers are ready, and the GatewayClass is Accepted.
+Operate these controllers separately. Default `cert-manager` mode creates
 a namespaced SelfSigned Issuer, root CA Certificate, CA Issuer, shared Gateway,
-ClusterIP EnvoyProxy and API-key SecurityPolicy; cert-manager generates certificates.
+ClusterIP EnvoyProxy and API-key SecurityPolicy; cert-manager generates and renews certificates.
+Setting `tlsMode: existingSecret` omits cert-manager resources and reuses
+pre-created `tlsSecretName` (plus optional `caSecretName`/`caSecretKey`).
 The default has no public listener. Chart operators need infrastructure permissions;
 the OCC API does not.
 
@@ -119,8 +122,8 @@ To use an existing issuer instead of creating a CA, set
 `group` (default `cert-manager.io`). If OCC needs additional trust for that
 issuer, create a Secret containing only the public CA bundle and set both
 `gatewayRouting.private.caSecretName` and `gatewayRouting.private.caSecretKey`. Leave both empty when Node
-already trusts the issuing CA. Explicit CA trust requires an explicit issuer;
-it cannot replace the chart's generated CA bundle in automatic mode.
+already trusts the issuing CA. Explicit CA trust requires an explicit issuer or
+`tlsMode: existingSecret`; it cannot replace the chart's generated CA bundle in automatic `cert-manager` mode.
 Root and leaf certificate outputs must use different Secrets, separate from
 Installation, database, auth, provider, and service-key Secrets. An external
 CA trust bundle must also remain separate from those credentials and the leaf
@@ -336,9 +339,12 @@ before retrying. Verify existing PVC identities, sessions and channels after cut
 4. Remove the old key. Confirm Envoy rejects it and accepts the new key.
    Read a workspace file through OCC.
 
-**Renewal.** The generated ten-year root reuses its key. The leaf lasts 90 days.
-cert-manager renews both 30 days before expiry. Leaf renewal under the trusted
-CA needs no restart.
+**Renewal.** In default `cert-manager` mode, the generated ten-year root reuses
+its key, the leaf lasts 90 days, and cert-manager renews both 30 days before
+expiry. With `tlsMode: existingSecret`, Helm creates no Issuers or Certificates;
+the operator or local launcher supplies `tlsSecretName` (`tls.crt`, `tls.key`)
+and optional `caSecretName`/`caSecretKey`, and owns provisioning, trust
+distribution, and renewal. Leaf renewal under the trusted CA needs no restart.
 
 **CA rollover.** Back up the signing Secret. A separate trust bundle requires an
 [explicit issuer](../../reference/gateway-routing.md#tls-and-certificate-lifecycle).

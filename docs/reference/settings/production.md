@@ -134,6 +134,11 @@ before enablement. Rejected requests can fill the ledger.
 With Helm-managed routing and Control Plane audit enabled, Helm sets
 `OCC_CHART_RUNTIME_AUDIT` on the API and worker with the private runtime
 audit listener's service identity and ports. Not an operator input.
+`controlPlaneAudit.tlsMode` defaults to `cert-manager` (auto-provisioned and
+renewed Issuers/Certificates); `existingSecret` reuses pre-created
+`openclaw-enterprise-runtime-audit-tls` (`tls.crt`, `tls.key`) and
+`openclaw-enterprise-runtime-audit-root` (`tls.crt`), delegating provisioning,
+trust distribution, and rotation to the operator or local launcher.
 Changing `controlPlaneAudit.enabled` takes effect when Agents are deployed
 or redeployed. See
 [Agent runtime audit](../../guides/topics/audit-log.md#agent-runtime-activity).
