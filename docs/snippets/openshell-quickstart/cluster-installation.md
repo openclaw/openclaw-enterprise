@@ -4,7 +4,9 @@ published: false
 
 ## 2. Install OpenShell and bootstrap OCC
 
-Staged policies require release `oce`, OpenShell release `openshell-gateway`, namespace `oce-system`, GatewayClass `eg`, and Envoy namespace `envoy-gateway-system`.
+Staged policies require release `oce`, OpenShell release name `openshell-gateway`, namespace `oce-system`, GatewayClass `eg`, and Envoy namespace `envoy-gateway-system`.
+
+If [Argo CD](../../guides/deploy/argocd.md) manages OpenShell, confirm the cluster domain below, then skip the OpenShell values and Helm commands. Continue at **Prepare OCC after OpenShell is ready**.
 
 Exclude concurrent install, upgrade, and Job writers. Use a local chart with its matching CLI.
 Retain `$RUN_DIR/install-receipt` for [read-only handoff](production-handoff.md#resume-an-installation-in-progress);
@@ -44,6 +46,12 @@ to reach the Gateway on TCP 8080. The certificate Job is a Helm pre-install hook
 ```bash
 helm upgrade --install openshell-gateway "${OPENSHELL_CHART:?}" \
   -n "$PLATFORM_NS" -f "$RUN_DIR/openshell.json" --wait
+```
+
+### Prepare OCC after OpenShell is ready
+
+```bash
+assets="$RUN_DIR/kubernetes"
 os_ip=$(kubectl -n "$PLATFORM_NS" get svc openshell-gateway -o jsonpath='{.spec.clusterIP}')
 route_host="occ-gateway-362888b35fce.envoy-gateway-system.svc.${CLUSTER_DOMAIN:?}"
 
