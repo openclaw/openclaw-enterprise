@@ -374,7 +374,8 @@
     {
       "path": "tests/integration/postgres-agent-audit-read.test.ts",
       "expectedTests": [
-        "Agent audit pages require an exact current grant and a committed disclosure"
+        "Agent audit pages require an exact current grant and a committed disclosure",
+        "A deploy request identifies its admitted revision after a lost COMMIT reply"
       ]
     },
     {
