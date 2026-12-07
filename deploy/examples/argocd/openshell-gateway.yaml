@@ -87,4 +87,5 @@ spec:
               - app.kubernetes.io/managed-by
   syncPolicy:
     syncOptions:
+      - ServerSideApply=true
       - FailOnSharedResource=true

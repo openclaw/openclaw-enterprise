@@ -20,7 +20,7 @@ Check these cluster requirements before syncing.
 - Prepare PostgreSQL, storage, enforced network policy, cert-manager, Gateway API and Envoy Gateway with an accepted `eg` GatewayClass. On EKS, check [service port and egress restrictions](eks-openshell-installation.md#check-network-policy-coverage). For k3d use a disposable cluster and test storage. Local success cannot establish EKS isolation.
 - Use an Argo CD instance on the target cluster and a matching, authenticated `argocd` CLI. The example targets Argo CD 3.6.4, namespace `argocd`. Restrict changes and sync access to trusted platform operators. Both dependency charts grant cluster permissions.
 - Use the example project or an equivalent policy. Review the cluster roles, bindings and custom resource definitions (CRDs). **If another team owns the Sandbox APIs or conversion webhook, skip the entire Agent Sandbox Application.** Its controller patches the conversion service and CA on all four webhook CRDs, even if you skip rendering CRDs. Leave extensions unused in this example.
-- Prepare `agent-sandbox-system` and `oce-system` once. Keep the names and the `cluster.local` DNS domain. The webhook, Gateway callback and certificates depend on them.
+- Prepare `agent-sandbox-system` and `oce-system` once before syncing. Both Applications leave namespace creation off. Keep the names and the `cluster.local` DNS domain. The webhook, Gateway callback and certificates depend on them.
 - Allow DNS and Kubernetes API traffic for both controllers and the OpenShell certificate Job. In `oce-system`, select `app.kubernetes.io/instance=openshell-gateway` with `app.kubernetes.io/name=openshell` for the Gateway or `openshell-certgen` for the Job. Permit both sides of OCC API and worker traffic to the Gateway on TCP 8080. Neither Application installs these policies.
 - Allow API server access to the Sandbox webhook. On EKS, verify the Service port 443 to Pod port 9443 mapping with your policy engine. Check actual conversion and permitted and denied connectivity before relying on isolation.
 
@@ -41,6 +41,7 @@ Define `k` even if you reuse a dependency. Set `APPS` to the directory with your
 
 ```bash
 k=(kubectl --kubeconfig "${KUBECONFIG:?}" --context "${CONTEXT:?}")
+"${k[@]}" get namespace agent-sandbox-system oce-system -o name
 "${k[@]}" create -f "${APPS:?}/project.yaml"
 ```
 
@@ -58,17 +59,18 @@ argocd app wait agent-sandbox --operation --sync --health --timeout 600
   jq -e '(.spec.conversion.webhook.clientConfig.caBundle | length) > 0'
 "${k[@]}" -n agent-sandbox-system get endpointslice \
   -l kubernetes.io/service-name=agent-sandbox-webhook-service -o json |
-  jq -e 'any(.items[].endpoints[]; .conditions.ready == true)'
+  jq -e 'any(.items[]?.endpoints[]?; .conditions.ready == true)'
 ```
 
-Match the synced revision to the Application’s pinned commit. The controller maintains the webhook CA. Preserve it across syncs. After an Agent creates a Sandbox, read the same object through both served API versions to exercise conversion. Resolve errors before relying on the webhook.
+Match the synced revision to the Application's pinned commit. The controller maintains the webhook CA. Preserve it across syncs. After an Agent creates a Sandbox, read the same object through both served API versions to exercise conversion. Resolve errors before relying on the webhook.
 
 ## Sync OpenShell
 
 Provision a stable Secret named `openshell-kek` in `oce-system` through your secret manager. Its `key-encryption-key` field must contain the **base64 text of 32 random bytes** after Kubernetes decodes the field. Back it up with the Gateway database. The stock chart can generate a different key on each offline render. The example references the external key through `server.credentialStorage.existingSecret`.
 
 ```bash
-"${k[@]}" -n oce-system get secret openshell-kek -o name
+"${k[@]}" -n oce-system get secret openshell-kek -o jsonpath='{.data.key-encryption-key}' |
+  base64 -d | tr -d '\r\n' | base64 -d | wc -c | grep -qx 32
 "${k[@]}" apply -f "$APPS/openshell-gateway.yaml"
 argocd app sync openshell-gateway
 argocd app wait openshell-gateway --operation --sync --health --timeout 600
@@ -82,7 +84,7 @@ Match the synced revision to the pinned commit and confirm a bound data claim. I
 
 ## Install OCC once
 
-Finish the cluster checks in your setup guide. On EKS, run [prerequisite diagnosis](eks-openshell-setup.md#check-the-prepared-resources) with the installed controller names. In step 2 of [EKS installation](eks-openshell-installation.md#2-install-openshell-and-bootstrap-occ) or [Kubernetes setup](kubernetes-setup.md#2-install-openshell-and-bootstrap-occ), set `CLUSTER_DOMAIN` and continue at **Prepare OCC after OpenShell is ready**. On GitHub, open `docs/snippets/openshell-quickstart/cluster-installation.md` in the same checkout.
+Finish the cluster checks in your setup guide. You can omit `OPENSHELL_CHART`, `SANDBOX_REGISTRY` and `SANDBOX_REPOSITORY` when Argo CD manages OpenShell. On EKS, run [prerequisite diagnosis](eks-openshell-setup.md#check-the-prepared-resources) with the installed controller names. In step 2 of [EKS installation](eks-openshell-installation.md#2-install-openshell-and-bootstrap-occ) or [Kubernetes setup](kubernetes-setup.md#2-install-openshell-and-bootstrap-occ), set `CLUSTER_DOMAIN` and continue at **Prepare OCC after OpenShell is ready**. On GitHub, open `docs/snippets/openshell-quickstart/cluster-installation.md` in the same checkout.
 
 The guide builds the Installation and Helm values from the live Gateway address and your network inventory. Review them before running `occ installation install`. Let the CLI create the bootstrap Secret once and preserve the owner files it writes. Supply database URLs, CA, authentication and routing keys outside Git. Leave the live Installation Secret under the release operator's control.
 
@@ -96,4 +98,4 @@ Finish the routing and Namespace steps before [deploying an Agent](deploy-first-
 
 ## Remove the example
 
-Delete the Agent first. In the platform cleanup, keep the OCC, listener and policy steps. Skip `helm uninstall openshell-gateway` and its Helm verification when Argo owns OpenShell. Retire OpenShell before Agent Sandbox, after checking all consumers. Remove the Application definitions from any parent first. Use non-cascading deletion to retain resources for individual review. Cascading deletion can remove shared CRDs and their instances. Preserve namespaces, claims, databases and matching keys until their owners approve disposal.
+Delete the Agent first. In the platform cleanup, keep the OCC, listener and policy steps. Skip `helm uninstall openshell-gateway` and its Helm verification when Argo owns OpenShell. Retire OpenShell before Agent Sandbox, after checking all consumers. Remove the Application definitions from any parent first. Use non-cascading deletion (`argocd app delete <app> --cascade=false`) to retain resources for individual review. Cascading deletion can remove shared CRDs and their instances. Preserve namespaces, claims, databases and matching keys until their owners approve disposal.
