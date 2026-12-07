@@ -283,11 +283,12 @@ Codex checks the named profile at thread start, resume, fork and turns.
 ### 5. Authenticate native Git and route GitHub CLI commands
 
 `projectGatewayRevision` disables bundled `github` for Dedicated TokenService Git.
-Compute loads `github-repository-rest` from `/usr/local/lib/oce/skills` when
-the Source grant permits issue or pull request creation or private reads.
-It remaps `github` selections. Both Harnesses use the catalog. Codex calls
-`skills_read`. The binding supplies the placeholder.
-A retained revision with the skill keeps its ConfigMap.
+For issue creation, pull request creation or private reads, Compute maps
+`github` to `github-repository-rest` in `/usr/local/lib/oce/skills`.
+With Box, both Pods copy the skills to `/home/node/.oce/skills` so the
+Gateway can list the path that the Shell reads. [Retire managed Box revisions
+before replacing the controller](../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair).
+Codex calls `skills_read`. The binding supplies the placeholder.
 
 Configuration routes canonical HTTPS hosts to the Gateway. The helper checks
 host, path, generation and deadline before returning a bearer.
@@ -393,5 +394,6 @@ See [repository credential tests](../testing/repository-credentials.md).
 
 - 2026-12-07 09:57: Move earlier entries to the linked history. (authoring-run/5aa6d391-1a79-4599-bac8-6d83cc720830 - 3c388ae33ffa58cb96713e585fa1cf11940f44c0)
 - 2026-12-07 01:37: Show issue creation in GitHub choices. (authoring-run/f39811e4-45f0-4d6b-854b-57d901b8ecf6 - ff6135a9cb7a57753599d763a305df4b844fe512)
+- 2026-12-07 00:12: Trace Box skill copies. (authoring-run/304fd23c-463b-4e60-8f98-80d6b6ef33f5 - 2c53f2c50030ecd2a54e8f5594923bec56e2d9d1)
 
 [Earlier changes](agent-repository-credentials/history.md)

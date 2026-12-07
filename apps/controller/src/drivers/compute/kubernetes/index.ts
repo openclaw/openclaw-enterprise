@@ -390,11 +390,14 @@ import {
   withoutNetworkProfile,
 } from "./resources/network.ts";
 import {
+  BOX_SKILLS_DIRECTORY,
+  copyImageSkills,
   includeDirectCredentialSkill,
   includeRepositoryRestSkill,
   REPOSITORY_CLIENT_BIN,
   repositoryNativeConfiguration,
   repositoryRestSkillConfiguration,
+  usesBoxRepositoryRestSkill,
 } from "./repository-native-configuration.ts";
 import {
   githubPullRequestCreationRequest,
@@ -732,6 +735,8 @@ interface GatewayConfigurationSnapshot {
   readonly workspace: unknown;
   readonly nativeWorkerProfile?: string;
   readonly nativeWorkerNodeId?: string;
+  /** The skill list names the Box Pod's skills copy, so the Gateway Pod makes it too. */
+  readonly boxSkills?: true;
 }
 
 interface GatewaySecretEnvironmentProjection {
@@ -14928,6 +14933,11 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         }),
       ...(harnessNamespace === undefined ? {} : { harnessNamespace }),
       usesGatewayPasswordEnv,
+      ...(revision.credentialDeployment?.driver.implementation === "strands-box" &&
+      isNativeStagedRepositoryRevision(revision) &&
+      usesBoxRepositoryRestSkill(revision.configuration)
+        ? { boxSkills: true as const }
+        : {}),
       usesWritableNativeAdminConfig: this.usesWritableNativeAdminConfig(nativeConfiguration),
       annotations: {
         "openclaw.dev/configuration-id": revision.configurationId,
@@ -15090,6 +15100,11 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       repositoryRole !== "gateway"
         ? revision.configuration
         : repositoryNativeConfiguration(revision.configuration);
+    // Box's Shell cannot open image paths, so a Box Harness reads the Pod's copy.
+    const skillsDirectory =
+      revision.credentialDeployment?.driver.implementation === "strands-box"
+        ? BOX_SKILLS_DIRECTORY
+        : undefined;
     if (isNativeStagedRepositoryRevision(revision)) {
       const injection = revision.credentialDeployment?.injectionPolicies.find(
         ({ bindingRef }) => bindingRef === "repository",
@@ -15118,6 +15133,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
               isGitHubIssueCreationRequest(injectionRequestMatch(rule)) ||
               isGitHubRepositoryReadRequest(injectionRequestMatch(rule)),
           ) === true,
+        skillsDirectory,
       );
     } else if (
       revision.harness.id === "codex" &&
@@ -15126,7 +15142,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       revision.repositoryCredentials !== undefined &&
       revision.repositoryCredentials.authorization === undefined
     ) {
-      nativeConfiguration = includeRepositoryRestSkill(nativeConfiguration);
+      nativeConfiguration = includeRepositoryRestSkill(nativeConfiguration, skillsDirectory);
     }
     // Dedicated OpenClaw tools on OpenShell reach direct credentials only through the packaged reader.
     const deployment = revision.credentialDeployment;
@@ -17458,6 +17474,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     embedded: boolean,
     writableConfiguration = false,
     projectedSkillPath?: string,
+    boxSkills = false,
   ): KubernetesRecord {
     const directories = this.privateStateDirectories(role, projectedSkillPath);
     const volumeMounts: V1VolumeMount[] = [
@@ -17502,6 +17519,14 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
               `${MANAGED_CONFIGURATION_DIRECTORY}/${CONFIGURATION_DOCUMENT}`,
             )}, ${JSON.stringify(writableConfigurationInitPath)});`,
             `chmodSync(${JSON.stringify(writableConfigurationInitPath)}, 0o600);`,
+          ]
+        : []),
+      // The Gateway builds the catalog before Box reads the same path in its own home.
+      ...(role === "gateway" && boxSkills
+        ? [
+            copyImageSkills(
+              BOX_SKILLS_DIRECTORY.replace(/^\/home\/node(?=\/)/u, "/runtime-state/home"),
+            ),
           ]
         : []),
     ].join("\n");
@@ -19113,6 +19138,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
             embedded,
             writableConfiguration,
             publicGithubRead?.skillPath,
+            configuration?.boxSkills,
           ),
         ]
       : [];
