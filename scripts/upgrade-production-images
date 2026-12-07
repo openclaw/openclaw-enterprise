@@ -1484,8 +1484,10 @@ PYTHON
 }
 
 acknowledge_preflight_check() {
-  acknowledge_preflight "$@" ||
-    die "preflight create acknowledged, but local identity evidence could not be confirmed; no OCC writer was stopped."
+  acknowledge_preflight "$@" && return 0
+  local observation="preflight create acknowledged"
+  [[ "$1" != *-pod ]] || observation="preflight child Pod observed"
+  die "$observation, but local identity evidence could not be confirmed (preflight-$1-identity.json). This check did not stop any OCC writers. Verify the API and Worker state and keep previously stopped writers offline. Preserve the original evidence directory and any sibling journals. Confirm cleanup of temporary preflight resources before continuing."
 }
 source scripts/lib/upgrade-preflight-cleanup.sh
 if ((migration_apply_only == 0)); then
