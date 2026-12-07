@@ -133,7 +133,7 @@ To offer up to eight IdPs, configure `auth.oidc.providers.<key>` instead of the
 top-level single-provider fields (`auth.oidc.enabled: true` and any shared
 `caSecretName`/`caSecretKey` stay under `auth.oidc`). Each provider requires its own
 dedicated `secretName`, a distinct `(issuer, clientId)` pair, and a distinct
-case-insensitive label (including against `"Google"` when Google sign-in is enabled).
+label after ignoring case and collapsing repeated spaces (including “Google” when enabled).
 Register `<OCC_AUTH_BASE_URL>/api/auth/providers/oidc/<key>/callback` on each IdP
 client, or set `legacyCallback: true` on at most one migrated provider to retain
 `/api/auth/providers/oidc/callback`. Attach subjects to a named provider with
@@ -286,25 +286,50 @@ OCE identifies an IdP account only by the ID token's `sub` claim for this issuer
 
 As a human Installation administrator, [sign in as a human administrator](../../reference/authentication/service-api-keys.md#sign-in-as-a-human-administrator)
 so `OCC_URL`, `OCC_ORIGIN` and `OCC_SESSION_COOKIE_JAR` are set, and set `USER_ID` to the
-account's `id`. Read the account version, then attach:
+account's `id`. Set `SUBJECT` to the person's exact `sub`.
+
+For a **named provider**, use its key even if it keeps the legacy callback. Verify
+the subject, issuer and client ID together in the IdP. Set `ISSUER` and
+`CLIENT_ID` to those exact values, including any trailing slash in the issuer.
+Never send the client secret. This example uses the key `partner`.
+
+```bash
+PROVIDER=oidc/partner
+IDENTITY="$(jq -n --arg subject "$SUBJECT" --arg issuer "$ISSUER" \
+  --arg client "$CLIENT_ID" \
+  '{subject: $subject, expectedIssuer: $issuer, expectedClientId: $client}')"
+```
+
+For **flat single-provider configuration**, use the following settings instead.
+Keep configuration stable until attachment completes. This route targets the
+current legacy provider, including a named provider with `legacyCallback: true`,
+without checking issuer or client ID.
+
+```bash
+PROVIDER=oidc
+IDENTITY="$(jq -n --arg subject "$SUBJECT" '{subject: $subject}')"
+```
+
+Read the account version and attach the identity.
 
 ```bash
 VERSION="$(curl --fail-with-body --silent --show-error \
   --cookie "$OCC_SESSION_COOKIE_JAR" -H "Origin: $OCC_ORIGIN" \
   "$OCC_URL/api/auth/accounts/$USER_ID" | jq -er .data.version)" &&
-jq -n --arg subject '<sub>' --argjson version "$VERSION" \
-  '{subject: $subject, expectedVersion: $version}' |
+jq --argjson version "$VERSION" '. + {expectedVersion: $version}' <<<"$IDENTITY" |
   curl --fail-with-body --silent --show-error \
     --cookie "$OCC_SESSION_COOKIE_JAR" -H "Origin: $OCC_ORIGIN" \
     -H 'Content-Type: application/json' --data-binary @- \
-    "$OCC_URL/api/auth/accounts/$USER_ID/providers/oidc"
+    "$OCC_URL/api/auth/accounts/$USER_ID/providers/$PROVIDER"
 ```
 
 The subject is 1–255 printable ASCII characters without spaces. The call returns `409`
-when OIDC is off, the version is stale, the account is disabled, or another account
+when the named provider no longer matches, OIDC is off, the version is stale,
+the account is disabled, or another account
 holds the subject ("The external identity is already assigned."). Attachment advances
 the account version and ends the account's sessions. The method's `providerId` starts
-with `oidc:`.
+with `oidc:`. If the provider changed, verify the subject again under the intended
+issuer and client before preparing a new request.
 
 Before detaching an identity, have the person start a new session on the same
 account with a sign-in method they will keep. If they cannot sign in, stop.

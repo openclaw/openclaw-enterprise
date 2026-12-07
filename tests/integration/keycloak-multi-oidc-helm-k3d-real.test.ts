@@ -1601,6 +1601,8 @@ test(
       headers: singleAdmin.headers,
       body: {
         subject: partnerAlice.id,
+        expectedIssuer: partnerRealm.issuer,
+        expectedClientId: partnerClient.clientId,
         expectedVersion: await readAliceVersion(singleAdmin.headers),
       },
       expectedStatus: 200,

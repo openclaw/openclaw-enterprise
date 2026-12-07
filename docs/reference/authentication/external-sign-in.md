@@ -32,7 +32,11 @@ sign in. Account creation remains available after activation.
 A human administrator explicitly attaches the provider's immutable subject to an
 existing OCE account (`POST /api/auth/accounts/:userId/providers/oidc` for
 single-provider OIDC or `POST /api/auth/accounts/:userId/providers/oidc/:providerKey`
-for a named provider under `auth.oidc.providers.<key>`). Each OIDC identity is
+for a named provider under `auth.oidc.providers.<key>`). The named route requires
+`expectedIssuer` and `expectedClientId` alongside `subject` and `expectedVersion`.
+A mismatch returns `409` before attachment. Use this route even when the named
+provider keeps the legacy callback. The unkeyed route targets the current legacy
+provider without checking the expected instance. Each OIDC identity is
 scoped to `(issuer, clientId, subject)` through the derived provider instance ID,
 isolating identities across configured providers even when subjects or issuers
 overlap. Attachment keeps the account's user ID, Principal and grants, advances

@@ -7248,16 +7248,31 @@
               "examples": {
                 "example": {
                   "summary": "Example request",
-                  "value": { "expectedVersion": 1, "subject": "provider-subject-docs-admin" }
+                  "value": {
+                    "expectedClientId": "console",
+                    "expectedIssuer": "https://idp.example.test/",
+                    "expectedVersion": 1,
+                    "subject": "provider-subject-docs-admin"
+                  }
                 }
               },
               "schema": {
                 "additionalProperties": false,
                 "properties": {
+                  "expectedClientId": {
+                    "description": "Exact client ID for this subject. Never send the client secret.",
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "expectedIssuer": {
+                    "description": "Exact issuer for this subject. A provider mismatch returns 409.",
+                    "minLength": 1,
+                    "type": "string"
+                  },
                   "expectedVersion": { "maximum": 2147483647, "minimum": 1, "type": "integer" },
                   "subject": { "pattern": "^[\\x21-\\x7E]{1,255}$", "type": "string" }
                 },
-                "required": ["subject", "expectedVersion"],
+                "required": ["subject", "expectedVersion", "expectedIssuer", "expectedClientId"],
                 "type": "object"
               }
             }

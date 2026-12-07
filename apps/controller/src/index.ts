@@ -3417,11 +3417,20 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
               throw failure(409, "RESOURCE_CONFLICT", "OIDC sign-in is not configured.");
             }
             const { subject } = request.body as { subject: string };
-            const providerKey =
-              operationName === "oidc-named"
-                ? (request.params as { providerKey: string }).providerKey
-                : undefined;
-            await options.auth.attachOidc(userId, subject, actor, expectedVersion, providerKey);
+            if (operationName === "oidc-named") {
+              const { providerKey } = request.params as { providerKey: string };
+              const { expectedIssuer, expectedClientId } = request.body as {
+                expectedIssuer: string;
+                expectedClientId: string;
+              };
+              await options.auth.attachOidc(userId, subject, actor, expectedVersion, {
+                key: providerKey,
+                issuer: expectedIssuer,
+                clientId: expectedClientId,
+              });
+            } else {
+              await options.auth.attachOidc(userId, subject, actor, expectedVersion);
+            }
           } else if (operationName === "detach") {
             if (!options.auth.detachMethod) {
               throw dependencyUnavailable();

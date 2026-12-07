@@ -1664,9 +1664,9 @@ test(
       password: randomBytes(24).toString("base64url"),
     });
     const aliceMultiPrincipalId = await accountPrincipalId(prepared.pool, aliceMulti.id);
-    for (const [providerKey, subject] of [
-      ["corp", corpUser.id],
-      ["partner", partnerUser.id],
+    for (const [providerKey, subject, expectedIssuer, expectedClientId] of [
+      ["corp", corpUser.id, prepared.endpoints.issuer, corpClient.clientId],
+      ["partner", partnerUser.id, partnerRealm.issuer, partnerClient.clientId],
     ]) {
       const attached = await app.inject({
         method: "POST",
@@ -1674,6 +1674,8 @@ test(
         headers: adminHeaders,
         payload: {
           subject,
+          expectedIssuer,
+          expectedClientId,
           expectedVersion: integer(
             record(await readAccount(app, adminHeaders, aliceMulti.id)).version,
           ),
@@ -2366,6 +2368,8 @@ test(
       headers: adminHeaders,
       payload: {
         subject: corpUser.id,
+        expectedIssuer: prepared.endpoints.issuer,
+        expectedClientId: corpClient.clientId,
         expectedVersion: integer(
           record(await readAccount(app, adminHeaders, crossAccount.id)).version,
         ),
@@ -2595,9 +2599,9 @@ test(
       password: randomBytes(24).toString("base64url"),
     });
     const aliceRotPrincipalId = await accountPrincipalId(prepared.pool, aliceRot.id);
-    for (const [providerKey, subject] of [
-      ["corp", corpUser.id],
-      ["partner", partnerUser.id],
+    for (const [providerKey, subject, expectedIssuer, expectedClientId] of [
+      ["corp", corpUser.id, prepared.endpoints.issuer, corpClient.clientId],
+      ["partner", partnerUser.id, partnerRealm.issuer, partnerClient.clientId],
     ]) {
       const attached = await app.inject({
         method: "POST",
@@ -2605,6 +2609,8 @@ test(
         headers: adminHeaders,
         payload: {
           subject,
+          expectedIssuer,
+          expectedClientId,
           expectedVersion: integer(
             record(await readAccount(app, adminHeaders, aliceRot.id)).version,
           ),

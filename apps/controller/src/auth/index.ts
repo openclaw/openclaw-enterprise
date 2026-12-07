@@ -410,6 +410,12 @@ export {
   type AuthPrincipalSeedOptions,
 } from "@openclaw-enterprise/iam";
 
+interface NamedOidcAttachment {
+  readonly key: string;
+  readonly issuer: string;
+  readonly clientId: string;
+}
+
 export interface NamedOidcSignInProvider {
   readonly key: string;
   readonly route: string;
@@ -464,7 +470,7 @@ export interface ControllerAuth {
     subject: string,
     actor: HumanAuthenticationActor,
     expectedVersion: number,
-    providerKey?: string,
+    expectedProvider?: NamedOidcAttachment,
   ): Promise<unknown>;
   changeAccount?(
     userId: string,
@@ -2371,19 +2377,31 @@ export async function createPostgresControllerAuth(
                   subject: string,
                   actor: HumanAuthenticationActor,
                   expectedVersion: number,
-                  providerKey?: string,
+                  expectedProvider?: NamedOidcAttachment,
                 ) => {
                   const provider =
-                    providerKey === undefined
+                    expectedProvider === undefined
                       ? humanLogin.oidcProviders.find((entry) => entry.route === "oidc")
-                      : humanLogin.oidcProviders.find((entry) => entry.key === providerKey);
+                      : humanLogin.oidcProviders.find(
+                          (entry) => entry.key === expectedProvider.key,
+                        );
                   if (provider === undefined) {
                     throw failure(
                       409,
                       "RESOURCE_CONFLICT",
-                      providerKey === undefined
+                      expectedProvider === undefined
                         ? "OIDC sign-in is not configured."
-                        : `OIDC sign-in provider "${providerKey}" is not configured.`,
+                        : `OIDC sign-in provider "${expectedProvider.key}" is not configured.`,
+                    );
+                  }
+                  if (
+                    expectedProvider !== undefined &&
+                    oidcProviderId(expectedProvider) !== provider.providerId
+                  ) {
+                    throw failure(
+                      409,
+                      "RESOURCE_CONFLICT",
+                      "The OIDC issuer or client ID does not match the selected provider.",
                     );
                   }
                   return persistence!.attachExternal(

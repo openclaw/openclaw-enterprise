@@ -22,6 +22,7 @@ import {
 } from "../helpers/postgres-sign-in-installation.ts";
 import {
   accountPrincipalId,
+  attachOidc,
   first,
   oidcSignIn,
   passwordSignIn,
@@ -401,20 +402,26 @@ test(
 
         await restartNamed();
         const recoveryHeaders = await signedInHeaders(runningApp(), origin, admin, address());
-        await assertProviderAttached(
+        const corpAttachment = await attachOidc(
           runningApp(),
           recoveryHeaders,
           member.id,
-          "oidc/corp",
           "corp-session-sub",
+          { key: "corp", expectedIssuer: corpIssuer.issuer, expectedClientId: corpClientId },
         );
-        await assertProviderAttached(
+        assert.equal(corpAttachment.statusCode, 200, corpAttachment.body);
+        const partnerAttachment = await attachOidc(
           runningApp(),
           recoveryHeaders,
           member.id,
-          "oidc/partner",
           "partner-session-sub",
+          {
+            key: "partner",
+            expectedIssuer: partnerIssuer.issuer,
+            expectedClientId: partnerClientId,
+          },
         );
+        assert.equal(partnerAttachment.statusCode, 200, partnerAttachment.body);
         const corpCallback = await finishNamedAttempt(
           await startNamedAttempt("oidc/corp", corpIdp, "corp-session-sub"),
         );

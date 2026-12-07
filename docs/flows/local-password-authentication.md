@@ -1,7 +1,7 @@
 ---
 created: 2026-08-24
-updated: "2026-12-07 01:01"
-last_updated_session: "authoring-run/f57f2123-d699-4d69-ab39-568f7ebdc202"
+updated: "2026-12-07 01:02"
+last_updated_session: "authoring-run/8c352bf0-f3d4-4429-b5ae-afffd004db8f"
 ---
 
 # Bootstrap and human authentication flow
@@ -174,6 +174,11 @@ Groups. The Console uses labels and routes from `GET /api/auth/providers`.
 `auth/index.ts:resolveOidcRoutes` selects the exact route for start, callback,
 and result. Named providers use `oidc/<key>`. One can keep `oidc` instead with
 `legacyCallback: true`.
+
+For named attachment, `apps/controller/src/index.ts:humanAccountActor`
+checks the administrator and target grants. `auth/index.ts:attachOidc`
+compares the expected issuer and client ID with the selected provider instance.
+A mismatch returns `409` before State can attach the subject or end sessions.
 
 `auth/human-login.ts:oidcProvider` binds the callback URL to that route.
 The five-minute attempt binds issuer, client ID, client-secret and policy
@@ -353,6 +358,7 @@ issuing its cookie.
 
 ## Changelog
 
+- 2026-12-07 01:02: Trace the named attachment check before account mutation. (authoring-run/8c352bf0-f3d4-4429-b5ae-afffd004db8f - 5061650c91df8fb2ce8aa04de4195ea40b696ecb)
 - 2026-12-07 01:01: Trace literal Helm inputs and named provider audit attribution. (authoring-run/f57f2123-d699-4d69-ab39-568f7ebdc202 - 513f5b07ec7051ff4fedc5f909d1695d3f461e43)
 - 2026-12-03 22:39: Trace named OIDC routing and callback limits. (authoring-run/bb414793-18af-46f2-bb46-fbf10aa5361a - 2c3c13eec6e1c03d6f58785d5baf062100cf990a)
 
@@ -369,28 +375,5 @@ issuing its cookie.
 - 2026-11-16 09:42: Align verification pointers with supplied-input parsing; no runtime suites run for this documentation pass. (authoring-run/e8039d10-1e3b-41aa-82f2-0d2c709b421f - 81ab0a9fbe38cd2eea88f599a5e0ac9aad9c4f92)
 
 - 2026-11-16 09:39: Trace supplied bootstrap inputs and server-only key registration in the accompanying changes. (pi/01a1e4f4-3138-71b5-b224-7ecf7ed57406 - 81ab0a9fbe38cd2eea88f599a5e0ac9aad9c4f92)
-
-- 2026-11-12 09:36: Clarify the Native IAM account-creation guarantee. (authoring-run/a948a3cb-f16f-4bfd-bcb8-6dcebafc7e37 - affc6f39cf54a1da65b7f1121c83fb74f55c433e)
-- 2026-11-12 09:25: Retain account authority through commit. (authoring-run/276118f6-2838-4088-8f68-2deba06ca89d - affc6f39cf54a1da65b7f1121c83fb74f55c433e)
-
-- 2026-11-11 10:23: Document exact scalar group admission and creation-only email verification policy. (authoring-run/4ed1deac-0365-4912-90fb-946108b6abaa - 1fefb0644)
-
-- 2026-11-11 09:25: Document how a session check preserves a newer browser cookie. (authoring-run/020599f2-46fb-4eca-94b0-53f51af3deca - f0b9c002c0577bcc8854913b0eafa5449bd5fbe3)
-
-- 2026-11-09 16:10: Trace startup policy resolution and the single external identity lookup. (authoring-run/17c43ed1-f4cd-439d-adb5-d2532f4e7755 - 65aa5bd78)
-
-- 2026-11-09 15:02: Trace OIDC admission, initial grants and native GitHub retirement in the accompanying changes. (authoring-run/fa345547-f102-4631-804e-25fc90a46621 - daecab29c452af39945f5526257288771a77bdfc)
-
-- 2026-11-06 19:16: Preserve team enrollment and host-only browser access; trace configured account memberships. (authoring-run/58e06c73-4f86-4a03-b654-b9af9a6429d1 - 491908448534fbcee539aac386180fbf9268d59b)
-
-- 2026-11-06 08:56: Document host-only GitHub native administration. (authoring-run/2205da1f-3410-4bcb-9697-f2bbb5ebc49a - 4d7abb4a7f48c9dddf19afe87bbedfa1807a5749)
-
-- 2026-11-06 02:07: Trace opt-in GitHub team enrollment and transactional identity creation. (authoring-run/8d231212-5a96-46b9-8dee-2eac79700e32 - 201eed939abe18e2d522f2b2ead5047626ade755)
-
-- 2026-11-04 11:22: Record durable password-only session revocation and storage failure handling. (authoring-run/d3b76aba-07fb-422b-b0fd-f5957926b7b8 - 0c7126dc16df1a01e2242e9bd35f9e742d6cee56)
-
-- 2026-10-15 18:55: Record verified GitHub identity and correlate matched sign-in attempts in audit. (authoring-run/b841a0a4-490b-486f-ab3c-2074d75f0ee6 - aad21c63837ef24f9f9bae152877812abe9b1abd)
-
-- 2026-10-10 20:56: Reject unstorable email before State reads while preserving denial audits and admission. (authoring-run/6a102658-a68a-460f-bb67-be99a2490d8d - f6526eed518b689cc99e70f2c8ad349c500e936d)
 
 [Bootstrap and human authentication documentation history](local-password-authentication/history.md) preserves older entries.

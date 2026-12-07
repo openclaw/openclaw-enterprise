@@ -211,8 +211,28 @@ export function createAuthRouteSchemas() {
     operation: AuthOperation,
     operationName: "google" | "oidc" | "oidc-named" | "disable" | "enable" | "revoke" | "detach",
   ) {
-    const attachesIdentity =
-      operationName === "google" || operationName === "oidc" || operationName === "oidc-named";
+    const version = { expectedVersion: expectedVersion() };
+    const identity = { ...version, subject: { type: "string", pattern: "^[\\x21-\\x7E]{1,255}$" } };
+    const attachesIdentity = operationName === "google" || operationName === "oidc";
+    const body = attachesIdentity
+      ? closedObject(["subject", "expectedVersion"], identity)
+      : closedObject(["expectedVersion"], version);
+    const namedAttachment = closedObject(
+      ["subject", "expectedVersion", "expectedIssuer", "expectedClientId"],
+      {
+        ...identity,
+        expectedIssuer: {
+          type: "string",
+          minLength: 1,
+          description: "Exact issuer for this subject. A provider mismatch returns 409.",
+        },
+        expectedClientId: {
+          type: "string",
+          minLength: 1,
+          description: "Exact client ID for this subject. Never send the client secret.",
+        },
+      },
+    );
     return {
       ...installationAdminMetadata(
         operation,
@@ -224,12 +244,7 @@ export function createAuthRouteSchemas() {
           : operationName === "oidc-named"
             ? namedOidcAccountParams
             : accountParams,
-      body: closedObject(attachesIdentity ? ["subject", "expectedVersion"] : ["expectedVersion"], {
-        expectedVersion: expectedVersion(),
-        ...(attachesIdentity
-          ? { subject: { type: "string", pattern: "^[\\x21-\\x7E]{1,255}$" } }
-          : {}),
-      }),
+      body: operationName === "oidc-named" ? namedAttachment : body,
       response: {
         ...responses(closedObject(["userId"], { userId: { type: "string" } })),
         ...resourceErrors(),

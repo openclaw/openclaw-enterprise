@@ -551,28 +551,80 @@ test(
           OCC_AGENT_NATIVE_ADMIN_DOMAIN: "agents.oce.example.internal",
           OCC_GATEWAY_API_KEY_PATH: "/etc/openclaw/gateway-api-key/key",
         };
-        const multiApp = await composeApp(multiSettings, {
-          secrets: {
-            "occ-auth/secret": "attach-admin-auth-test-secret-at-least-32-bytes",
-            "occ-oidc-corp/client-id": corpClientId,
-            "occ-oidc-corp/client-secret": corpClientSecret,
-            "occ-oidc-partner/client-id": partnerClientId,
-            "occ-oidc-partner/client-secret": partnerClientSecret,
+        const multiSecrets = {
+          "occ-auth/secret": "attach-admin-auth-test-secret-at-least-32-bytes",
+          "occ-oidc-corp/client-id": corpClientId,
+          "occ-oidc-corp/client-secret": corpClientSecret,
+          "occ-oidc-partner/client-id": partnerClientId,
+          "occ-oidc-partner/client-secret": partnerClientSecret,
+        };
+        const previousApp = await composeApp(
+          {
+            ...multiSettings,
+            OCC_AUTH_OIDC_PARTNER_ISSUER: "https://previous.idp.example.test/",
           },
-        });
-        apps.push(multiApp);
-        const multiAdminHeaders = await signedInHeaders(multiApp, origin, admin, address());
-        const namedUser = await createAccount(multiApp, multiAdminHeaders, {
+          { secrets: multiSecrets },
+        );
+        apps.push(previousApp);
+        const multiAdminHeaders = await signedInHeaders(previousApp, origin, admin, address());
+        const namedUser = await createAccount(previousApp, multiAdminHeaders, {
           email: "attach-named-oidc@example.test",
           password,
           roleId: roles.reader.id,
         });
+        const initial = await readAccount(previousApp, multiAdminHeaders, namedUser.id);
+        const readerHeaders = await signedInHeaders(previousApp, origin, namedUser, address());
+        const stale = {
+          subject: "partner-sub-1",
+          expectedVersion: initial.version,
+          expectedIssuer: "https://previous.idp.example.test/",
+          expectedClientId: partnerClientId,
+        };
+        await previousApp.close();
+        apps.pop();
+        const multiApp = await composeApp(multiSettings, { secrets: multiSecrets });
+        apps.push(multiApp);
+        const partner = { expectedIssuer: partnerIssuer.issuer, expectedClientId: partnerClientId };
+        const corp = { expectedIssuer: corpIssuer.issuer, expectedClientId: corpClientId };
+        const submit = (body: Record<string, unknown>, headers = multiAdminHeaders) =>
+          injectLocalhost(
+            multiApp,
+            "POST",
+            `/api/auth/accounts/${namedUser.id}/providers/oidc/partner`,
+            { headers, body },
+          );
+
+        // The administrator and account version survive a remap of the same provider key.
+        assertApiError(await submit(stale, readerHeaders), 403, "FORBIDDEN");
+        assertApiError(await submit(stale), 409, "RESOURCE_CONFLICT");
+        assertApiError(
+          await submit({
+            ...stale,
+            expectedIssuer: partnerIssuer.issuer,
+            expectedClientId: "previous-client",
+          }),
+          409,
+          "RESOURCE_CONFLICT",
+        );
+        assert.equal(
+          (await submit({ subject: stale.subject, expectedVersion: initial.version })).statusCode,
+          400,
+        );
+        assert.deepEqual(await readAccount(multiApp, multiAdminHeaders, namedUser.id), initial);
+        assert.ok(await currentSession(multiApp, readerHeaders.cookie));
+        const attachments = (await state.transact((unit) => unit.audit.list())).filter(
+          ({ action, details }) =>
+            action === "authentication.method.attach" && details?.userId === namedUser.id,
+        );
+        assert.deepEqual(attachments, []);
+
         const attachPath = (
           headers: Record<string, string>,
           userId: string,
           providerPath: string,
           subject: string,
           expectedVersion: number,
+          expectedProvider?: typeof partner,
         ) =>
           injectLocalhost(
             multiApp,
@@ -580,7 +632,7 @@ test(
             `/api/auth/accounts/${userId}/providers/${providerPath}`,
             {
               headers,
-              body: { subject, expectedVersion },
+              body: { ...expectedProvider, subject, expectedVersion },
             },
           );
         const namedSignIn = async (
@@ -612,22 +664,22 @@ test(
         };
 
         // Refusing unknown :providerKey and unauthorized caller writes no state.
-        const initial = await readAccount(multiApp, multiAdminHeaders, namedUser.id);
         const unknown = await attachPath(
           multiAdminHeaders,
           namedUser.id,
           "oidc/unknown",
           "unknown-sub",
           initial.version,
+          partner,
         );
         assertApiError(unknown, 409, "RESOURCE_CONFLICT");
-        const readerHeaders = await signedInHeaders(multiApp, origin, namedUser, address());
         const forbidden = await attachPath(
           readerHeaders,
           namedUser.id,
           "oidc/partner",
           "partner-sub-1",
           initial.version,
+          partner,
         );
         assertApiError(forbidden, 403, "FORBIDDEN");
         assert.deepEqual(await readAccount(multiApp, multiAdminHeaders, namedUser.id), initial);
@@ -639,10 +691,12 @@ test(
           "oidc/partner",
           "partner-sub-1",
           initial.version,
+          partner,
         );
         assert.equal(partnerAttached.statusCode, 200, partnerAttached.body);
         const afterPartner = await readAccount(multiApp, multiAdminHeaders, namedUser.id);
         assert.equal(afterPartner.version, initial.version + 1);
+        assert.equal(await currentSession(multiApp, readerHeaders.cookie), null);
         assert.ok(
           afterPartner.methods.some(
             (m) => m.providerId === partnerProviderId && m.subject === "partner-sub-1",
@@ -661,6 +715,7 @@ test(
           "oidc/corp",
           "corp-sub-1",
           afterPartner.version,
+          corp,
         );
         assert.equal(corpAttachedByKey.statusCode, 200, corpAttachedByKey.body);
         const afterCorpByKey = await readAccount(multiApp, multiAdminHeaders, namedUser.id);
@@ -724,6 +779,7 @@ test(
           "oidc/corp",
           "corp-sub-2",
           memberAccount.version,
+          corp,
         );
         assertApiError(dupCorp, 409, "RESOURCE_CONFLICT");
 

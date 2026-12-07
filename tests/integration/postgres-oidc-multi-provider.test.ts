@@ -11,6 +11,7 @@ import { databaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs"
 import { preparePostgresSignInInstallation } from "../helpers/postgres-sign-in-installation.ts";
 import {
   accountPrincipalId,
+  attachOidc,
   injectLocalhost,
   integer,
   parseAuthResponse,
@@ -265,28 +266,12 @@ test(
       return { start, callback, attemptId, url, state: attemptState, code, bindingCookie };
     }
 
-    async function attachNamed(
-      adminHeaders: Record<string, string>,
-      userId: string,
-      providerPath: string,
-      subject: string,
-    ) {
-      const account = responseData(
-        "read account",
-        response(
-          await activeApp().inject({ url: `/api/auth/accounts/${userId}`, headers: adminHeaders }),
-        ),
-      );
-      return injectLocalhost(
-        activeApp(),
-        "POST",
-        `/api/auth/accounts/${userId}/providers/${providerPath}`,
-        {
-          headers: adminHeaders,
-          body: { subject, expectedVersion: integer(account.version) },
-        },
-      );
-    }
+    const corp = { key: "corp", expectedIssuer: corpIssuer.issuer, expectedClientId: corpClientId };
+    const partner = {
+      key: "partner",
+      expectedIssuer: partnerIssuer.issuer,
+      expectedClientId: partnerClientId,
+    };
 
     await t.test(
       "discovery, routing, unknown/legacy-route refusals, and all-named host-only-exchange",
@@ -353,7 +338,10 @@ test(
           );
           assert.equal(refusedResult.statusCode, 403, `result oidc/${badKey}`);
         }
-        const unknownAttach = await attachNamed(adminHeaders, alice.id, "oidc/unknown", "sub-x");
+        const unknownAttach = await attachOidc(activeApp(), adminHeaders, alice.id, "sub-x", {
+          ...partner,
+          key: "unknown",
+        });
         assertApiError(unknownAttach, 409, "RESOURCE_CONFLICT");
         assert.deepEqual(await stateCounts(), before, "refused routes wrote zero state");
 
@@ -423,7 +411,7 @@ test(
           403,
         );
         assertApiError(
-          await attachNamed(allNamedAdminHeaders, alice.id, "oidc", "legacy-refused"),
+          await attachOidc(activeApp(), allNamedAdminHeaders, alice.id, "legacy-refused"),
           409,
           "RESOURCE_CONFLICT",
         );
@@ -431,7 +419,7 @@ test(
 
         // Signing in via named provider under host-only-exchange issues a host-only session cookie.
         assert.equal(
-          (await attachNamed(allNamedAdminHeaders, bob.id, "oidc/partner", "shared-sub-001"))
+          (await attachOidc(activeApp(), allNamedAdminHeaders, bob.id, "shared-sub-001", partner))
             .statusCode,
           200,
         );
@@ -487,7 +475,8 @@ test(
 
         // Attach the exact same subject string to alice (corp) and bob (already attached on partner).
         assert.equal(
-          (await attachNamed(adminHeaders, alice.id, "oidc/corp", "shared-sub-001")).statusCode,
+          (await attachOidc(activeApp(), adminHeaders, alice.id, "shared-sub-001", corp))
+            .statusCode,
           200,
         );
         const aliceSignIn = await signInRoute("oidc", corpIdp, { subject: "shared-sub-001" });
@@ -568,11 +557,12 @@ test(
         );
 
         assert.equal(
-          (await attachNamed(adminHeaders, dual.id, "oidc", "dual-corp-sub")).statusCode,
+          (await attachOidc(activeApp(), adminHeaders, dual.id, "dual-corp-sub")).statusCode,
           200,
         );
         assert.equal(
-          (await attachNamed(adminHeaders, dual.id, "oidc/partner", "dual-partner-sub")).statusCode,
+          (await attachOidc(activeApp(), adminHeaders, dual.id, "dual-partner-sub", partner))
+            .statusCode,
           200,
         );
 

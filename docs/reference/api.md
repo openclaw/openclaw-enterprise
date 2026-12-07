@@ -739,12 +739,16 @@ Attach an exact named OIDC identity to an existing account
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
+| `expectedClientId` | `string` | Yes | min length: 1; Exact client ID for this subject. Never send the client secret. |
+| `expectedIssuer` | `string` | Yes | min length: 1; Exact issuer for this subject. A provider mismatch returns 409. |
 | `expectedVersion` | `integer` | Yes | minimum: 1; maximum: 2147483647 |
 | `subject` | `string` | Yes | pattern: `^[\x21-\x7E]{1,255}$` |
 
 Example request
 ```json
 {
+  "expectedClientId": "console",
+  "expectedIssuer": "https://idp.example.test/",
   "expectedVersion": 1,
   "subject": "provider-subject-docs-admin"
 }
