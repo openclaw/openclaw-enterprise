@@ -13,10 +13,11 @@ Enable Control Plane audit and set `controlPlaneAudit.localRuntimeEvidenceClaim`
 to an operator-managed, private ReadWriteOnce claim in the release Namespace.
 See [chart settings](../../reference/settings/production.md). The setting is empty
 by default. Use a local filesystem that supports hard links and directory sync.
-Only the one-shot publisher needs write access. The API mounts the same claim
-read-only. Both processes need the same file owner. Keep the claim and database
-together through restarts. Delete them together when you remove the disposable
-installation.
+Only the one-shot publisher needs write access. The API mounts the claim
+read-only. The chart sets `OCC_LOCAL_RUNTIME_EVIDENCE_DIRECTORY` to
+`/var/lib/openclaw/runtime-evidence` for both processes. Both run as UID 1000
+and need the same file owner. Keep the claim and database together through restarts.
+Delete them together when you remove the disposable installation.
 
 Publish only after every API reader understands bindings. Do not downgrade a reader
 against this database after publication. Older readers would serve the retained SQL copy.
@@ -26,22 +27,37 @@ against this database after publication. Older readers would serve the retained 
 In the signed-in [Agent audit timeline](audit-log.md#read-an-agents-audit-events),
 record a fixed window end, the page, and an earlier linked message. Select 1–256
 committed OpenClaw or Codex runtime event IDs for that one active Agent. Choose
-a fresh batch UUID and save it before starting. Each batch accepts at most 1 MiB
-of serialized rows and produces one bounded Zstandard-compressed segment.
+a fresh lowercase batch UUID and save it before starting. Each batch accepts
+at most 1 MiB of serialized rows and produces one Zstandard-compressed segment.
 
-Use [the one-shot publisher Pod](../../testing/ci/first-agent-smoke.md#run-the-publisher-directly)
-to instantiate the chart template with `kubectl` and `jq`. The template supplies the Node entry point, private mount
-and migration database connection. Pass `publish`, the batch UUID, Installation,
-Namespace, Agent and event IDs as arguments. Keep credentials out of the
-command and logs.
+Only operators trusted with the migration credential and write access to the
+volume should start the publisher. The chart supplies both through a Pod
+template. Keep credentials out of commands and logs.
 
-The publisher verifies the file, checks the source rows again, and commits every
-binding together. Success
-returns the batch ID, the sorted event IDs and `retired: false`. If the command
-loses its connection, run `status` for that batch before taking further action.
-A null publication means the query saw no committed batch. Confirm the original
-publisher has stopped before deciding to retry. A file alone never makes a
-batch visible.
+Point `kubectl` at the disposable cluster. In Bash, set `NS` to the release
+namespace, `BATCH` to the saved UUID and the ID variables to the selected
+resources. For multiple events, append each additional event ID as a separate
+argument. The function uses `jq` to set the arguments and `kubectl` to create the Pod.
+
+```bash
+evidence_pod() {
+  kubectl -n "$NS" get podtemplate openclaw-runtime-evidence-publisher -o json |
+    jq --args '.template | {apiVersion:"v1",kind:"Pod",metadata:{generateName:"evidence-",labels:.metadata.labels},spec}
+      | .spec.containers[0].args = $ARGS.positional' -- "$@" |
+    kubectl -n "$NS" create -f -
+}
+evidence_pod publish "$BATCH" "$INSTALLATION_ID" "$NAMESPACE_ID" "$AGENT_ID" "$EVENT_ID"
+```
+
+Check the Pod phase and logs. The publisher verifies the file, checks the
+source rows again and commits all bindings together. On success, the logs
+show the batch ID, sorted event IDs and `retired: false`.
+
+If the result is uncertain, run `evidence_pod status "$BATCH"` and inspect
+the new Pod's logs. A null publication means the query saw no committed
+batch. Confirm the original publisher has stopped before deciding to retry.
+A file alone never makes a batch visible. Save the results, delete completed
+operator Pods and keep the volume claim.
 
 ## Verify and recover
 

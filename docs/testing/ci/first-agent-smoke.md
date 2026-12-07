@@ -119,32 +119,8 @@ both reads match, the check logs `local Parquet recovery verified`.
 
 #### Run the publisher directly
 
-[Prepare the private volume and select events](../../guides/topics/local-runtime-evidence.md#prepare-the-private-volume).
-Upgrade every reader before publication. Keep the files and do not downgrade
-readers on this database. Older readers can disclose retained SQL copies.
-
-The API mounts `/var/lib/openclaw/runtime-evidence` read-only
-(`OCC_LOCAL_RUNTIME_EVIDENCE_DIRECTORY`). The API and publisher run as UID 1000.
-Only operators trusted with the migration credential and write access to
-the volume should start the publisher.
-
-Point `kubectl` at the disposable cluster. Set `NS` to the release namespace.
-Pass a fresh batch UUID and the selected IDs with Bash and `jq`.
-
-```bash
-evidence_pod() {
-  kubectl -n "$NS" get podtemplate openclaw-runtime-evidence-publisher -o json |
-    jq --args '.template | {apiVersion:"v1",kind:"Pod",metadata:{generateName:"evidence-",labels:.metadata.labels},spec}
-      | .spec.containers[0].args = $ARGS.positional' -- "$@" |
-    kubectl -n "$NS" create -f -
-}
-evidence_pod publish "$BATCH" "$INSTALLATION_ID" "$NAMESPACE_ID" "$AGENT_ID" "$EVENT_ID"
-```
-
-Check the Pod phase and logs for the batch and committed event IDs. If
-uncertain, run `evidence_pod status "$BATCH"`. Inspect that Pod and confirm
-the original publisher stopped before deciding whether to retry. Collect
-results, delete completed operator Pods and keep the PVC.
+To publish selected events or check a batch after an interrupted command,
+see [Publish one batch](../../guides/topics/local-runtime-evidence.md#publish-one-batch).
 
 ### Find the registry after a failed image build
 
