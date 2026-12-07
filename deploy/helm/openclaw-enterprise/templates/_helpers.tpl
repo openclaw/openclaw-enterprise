@@ -213,6 +213,16 @@ true
 {{- /* Allowlists are checked whether or not their provider is enabled, as the API does, and
 an allowlist without its provider is refused: the API treats it as a startup error. */ -}}
 {{- $googleLists := default dict $google -}}
+{{- $workerTenant := get (default dict .Values.namespaceWorker) "tenantNamespace" -}}
+{{- include "openclaw.requireString" (dict "label" "namespaceWorker.tenantNamespace" "value" $workerTenant) -}}
+{{- if $workerTenant -}}
+{{- if not (regexMatch "^oce-[0-9a-f]{15}$" $workerTenant) -}}
+{{- fail "namespaceWorker.tenantNamespace must be the Kubernetes name of the existing OCE Namespace (oce- followed by 15 hexadecimal digits)" -}}
+{{- end -}}
+{{- if .Values.preprovisionedNamespace -}}
+{{- fail "namespaceWorker.tenantNamespace cannot be combined with preprovisionedNamespace" -}}
+{{- end -}}
+{{- end -}}
 {{- with $binding := .Values.preprovisionedNamespace -}}
 {{- if or (ne (len $binding) 2) (not (regexMatch "^ns_[a-zA-Z0-9_-]{1,60}$" (toString $binding.namespaceId))) (not (regexMatch "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$" (toString $binding.uid))) -}}
 {{- fail "preprovisionedNamespace requires exactly namespaceId and Kubernetes uid" -}}
