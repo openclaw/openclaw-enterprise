@@ -67,6 +67,7 @@ import {
 } from "./runner-preparation.ts";
 import { jobCancelling, killDescendants, runNode, type NodeResult } from "./runner-process.ts";
 import {
+  logCaseFailure,
   splitCaseFailure,
   readFileEvidence,
   validateExpectedTests,
@@ -447,10 +448,11 @@ async function runFile(
     openShellReplacement,
     testRunExercised,
   } = evidence;
+  const literalTests = tests.filter((testCase) => !testCase.nameWasAbsolutePath);
   if (
     nodeResult &&
     (tests.length === 0 ||
-      (testName !== undefined && !tests.some((testCase) => testCase.name === testName)))
+      (testName !== undefined && !literalTests.some((testCase) => testCase.name === testName)))
   ) {
     issues.push(
       issue("selected-zero", `selected file produced no test cases: ${relativePath}`, {
@@ -488,14 +490,33 @@ async function runFile(
     );
   }
 
+  const nodeExitCode = nodeResult ? (nodeResult.status ?? (nodeResult.signal ? 1 : 0)) : null;
   if (nodeResult) {
     validateExpectedTests(relativePath, file.expectedTests, tests, issues);
+  }
 
+  // Keep full details for independent failures, including zero literal
+  // cases. A file label can itself be the only extra focused selection.
+  const onlyRequestedLiteral =
+    testName !== undefined && literalTests.length === 1 && literalTests[0]?.name === testName;
+  const fullDiagnostics =
+    nodeExitCode !== 0 ||
+    literalTests.length === 0 ||
+    evidence.skippedPass ||
+    issues.some(({ code }) => code !== "unexpected-test-selection" || !onlyRequestedLiteral);
+  const report = fullDiagnostics ? details : evidence.directiveDetails;
+
+  if (nodeResult) {
     for (const skipped of tests.filter((testCase) =>
       ["skipped", "todo"].includes(testCase.status),
     )) {
+      // Keep a throwing case's name escaped as in its existing failure log.
+      const label =
+        skipped[logCaseFailure] && typeof skipped.name === "string"
+          ? JSON.stringify(skipped.name).slice(1, -1)
+          : skipped.name;
       issues.push(
-        issue("unexpected-skip", `selected test did not run to completion: ${skipped.name}`, {
+        issue("unexpected-skip", `selected test did not run to completion: ${label}`, {
           file: relativePath,
           name: skipped.name,
           status: skipped.status,
@@ -518,10 +539,9 @@ async function runFile(
   for (const testCase of tests) {
     counts[testCase.status] += 1;
   }
-  const nodeExitCode = nodeResult ? (nodeResult.status ?? (nodeResult.signal ? 1 : 0)) : null;
   const status = nodeExitCode === 0 && issues.length === 0 ? "passed" : "failed";
   // A file the runner timeout stopped always gets a record, even with nothing captured.
-  if (statePath && status === "failed" && (details !== undefined || timedOut)) {
+  if (statePath && status === "failed" && (report !== undefined || timedOut)) {
     await recordFailure(
       setup,
       statePath,
@@ -536,7 +556,7 @@ async function runFile(
               elapsedMs: nodeElapsedMs,
             }
           : { reason: "failed" }),
-        ...(details ?? { tests: [], omittedTests: 0, output: { lines: [], omittedLines: 0 } }),
+        ...(report ?? { tests: [], omittedTests: 0, output: { lines: [], omittedLines: 0 } }),
       },
       preparationId,
     );
@@ -769,9 +789,9 @@ async function runLane(
   await writeSummary(resultsPath, summary);
   logFailures(files);
   logIssues(allIssues);
-  for (const path of failureDetailFiles) {
+  for (const [path, description] of failureDetailFiles) {
     process.stderr.write(
-      `run-tests: whole failure messages, stacks and output tails are in ${path} (artifact diagnostics-<prefix>-${laneName}-attempt-${process.env.GITHUB_RUN_ATTEMPT || "<N>"})\n`,
+      `run-tests: ${description} are in ${path} (artifact diagnostics-<prefix>-${laneName}-attempt-${process.env.GITHUB_RUN_ATTEMPT || "<N>"})\n`,
     );
   }
   return summary.exitCode;
@@ -782,7 +802,7 @@ async function runLane(
 function logFailures(files: readonly ScheduledFileResult[]) {
   for (const file of files) {
     const failures: { name: unknown; line: unknown; error: unknown }[] = file.tests.filter(
-      (testCase) => testCase.status === "failed",
+      (testCase) => testCase[logCaseFailure],
     );
     if ("fileFailure" in file && file.fileFailure) {
       failures.push({ name: "(file)", line: undefined, error: file.fileFailure.error });
