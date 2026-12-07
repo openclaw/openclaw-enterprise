@@ -22,6 +22,18 @@ func privateOwned(path string, directory bool) error {
 	return nil
 }
 
+func checkStateAncestorMode(path string, info os.FileInfo) error {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || (stat.Uid != uint32(os.Geteuid()) && stat.Uid != 0) {
+		return fmt.Errorf("state directory ancestor must be owned by the current user or root: %s", path)
+	}
+	mode := info.Mode()
+	if mode.Perm()&0o022 != 0 && mode&os.ModeSticky == 0 {
+		return fmt.Errorf("state directory ancestor must not be group- or world-writable without the sticky bit: %s", path)
+	}
+	return nil
+}
+
 func ownedStateDir(path string) error {
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -37,10 +49,7 @@ func ownedStateDir(path string) error {
 	if !ok || stat.Uid != uint32(os.Geteuid()) {
 		return fmt.Errorf("%s must be owned by the current user", path)
 	}
-	if err := checkStateAncestorMode(path, info); err != nil {
-		return err
-	}
-	return nil
+	return checkStateAncestorMode(path, info)
 }
 
 // Keep a start and stop from operating on the same owned state concurrently.

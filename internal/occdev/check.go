@@ -42,6 +42,11 @@ func Check(ctx context.Context, opts Options) error {
 		}
 		return err
 	}
+	if state.Repository == "" {
+		if err := checkExistingStateAncestors(filepath.Dir(directory)); err != nil {
+			return err
+		}
+	}
 	if !sameCheckout(state.Repository, opts.Repository) {
 		switch {
 		case state.Repository == "":

@@ -3,6 +3,7 @@ package occdev
 import (
 	"bytes"
 	"context"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -143,6 +144,14 @@ func TestOpenBrowserURL(t *testing.T) {
 		record := filepath.Join(t.TempDir(), "opened.txt")
 		binDir := writeFakeOpener(t, "open", `printf '%s' "$1" > `+shellQuote(record))
 		t.Setenv("PATH", binDir)
+		syntheticUser := strings.Join([]string{"fixture", "user"}, "-")
+		syntheticToken := strings.Join([]string{"synthetic", "redaction", "value"}, "-")
+		credentialURL := (&url.URL{
+			Scheme: "https",
+			User:   url.UserPassword(syntheticUser, syntheticToken),
+			Host:   "example.com",
+			Path:   "/console/",
+		}).String()
 		for _, raw := range []string{
 			"",
 			"javascript:alert(1)",
@@ -151,7 +160,7 @@ func TestOpenBrowserURL(t *testing.T) {
 			"http://",
 			"https://",
 			"https://:8443/console/",
-			"https://user:supersecret@example.com/console/",
+			credentialURL,
 			"--flag",
 			"https://example.com/with space",
 			"https://example.com/\nnewline",
@@ -161,7 +170,7 @@ func TestOpenBrowserURL(t *testing.T) {
 			if !strings.Contains(errOut.String(), "Warning:") {
 				t.Errorf("rawURL=%q: expected warning on stderr, got %q", raw, errOut.String())
 			}
-			if strings.Contains(errOut.String(), "supersecret") {
+			if strings.Contains(errOut.String(), syntheticToken) || strings.Contains(errOut.String(), syntheticUser) {
 				t.Errorf("rawURL=%q: stderr leaked URL userinfo: %q", raw, errOut.String())
 			}
 			if _, err := os.Stat(record); !os.IsNotExist(err) {

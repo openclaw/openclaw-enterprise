@@ -34,8 +34,8 @@ func (r *runner) checkChannelEgressProfile(profile Profile) error {
 	return nil
 }
 
-func (r *runner) readDevelopmentChartValues(ctx context.Context) ([]byte, error) {
-	chart, err := r.resolveDevelopmentChart()
+func (r *runner) readDevelopmentChartValues(ctx context.Context, state *developmentState) ([]byte, error) {
+	chart, err := r.prepareDevelopmentChart(ctx, state)
 	if err != nil {
 		return nil, err
 	}
@@ -52,7 +52,7 @@ func (r *runner) readDevelopmentChartValues(ctx context.Context) ([]byte, error)
 // Read the chart's normal channel defaults and use the same settings in the
 // external Installation. Discovery belongs to local setup, not the worker.
 func (r *runner) prepareDevelopmentChannelEgress(ctx context.Context, state *developmentState) (map[string]any, error) {
-	data, err := r.readDevelopmentChartValues(ctx)
+	data, err := r.readDevelopmentChartValues(ctx, state)
 	if err != nil {
 		return nil, err
 	}

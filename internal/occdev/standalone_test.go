@@ -8,16 +8,20 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 const (
@@ -25,18 +29,17 @@ const (
 	testRuntimeRepository    = "ghcr.io/openclaw/openclaw-enterprise-runtime"
 )
 
-func stubReleaseDefaults(t *testing.T, controller, runtimeImg, chartVersion string) {
-	t.Helper()
-	prevCtrl, prevRT, prevVer := ReleaseControllerImage, ReleaseRuntimeImage, ReleaseChartVersion
-	ReleaseControllerImage = controller
-	ReleaseRuntimeImage = runtimeImg
-	ReleaseChartVersion = chartVersion
-	t.Cleanup(func() {
-		ReleaseControllerImage = prevCtrl
-		ReleaseRuntimeImage = prevRT
-		ReleaseChartVersion = prevVer
-	})
+type stubAncestorInfo struct {
+	mode fs.FileMode
+	sys  any
 }
+
+func (s stubAncestorInfo) Name() string       { return "ancestor" }
+func (s stubAncestorInfo) Size() int64        { return 0 }
+func (s stubAncestorInfo) Mode() fs.FileMode  { return s.mode }
+func (s stubAncestorInfo) ModTime() time.Time { return time.Time{} }
+func (s stubAncestorInfo) IsDir() bool        { return s.mode.IsDir() }
+func (s stubAncestorInfo) Sys() any           { return s.sys }
 
 func stubBuildRevision(t *testing.T, revision string, modified bool, present bool) {
 	t.Helper()
@@ -86,70 +89,6 @@ func clearStandaloneDevEnv(t *testing.T) {
 		"DOCKER_CONTEXT",
 	} {
 		t.Setenv(key, "")
-	}
-}
-
-func TestReleaseDefaultsValidation(t *testing.T) {
-	digestA := "sha256:" + strings.Repeat("a", 64)
-	digestB := "sha256:" + strings.Repeat("b", 64)
-	validCtrl := testControllerRepository + "@" + digestA
-	validRT := testRuntimeRepository + "@" + digestB
-
-	for _, tc := range []struct {
-		name     string
-		ctrl, rt string
-		wantOK   bool
-	}{
-		{"empty", "", "", false},
-		{"only controller", validCtrl, "", false},
-		{"only runtime", "", validRT, false},
-		{"invalid repo uppercase", "ghcr.io/OpenClaw/controller@" + digestA, validRT, false},
-		{"valid alternate OCI repo", "ghcr.io/other/controller@" + digestA, validRT, true},
-		{"tag plus digest rejected", testControllerRepository + ":1.0.0@" + digestA, validRT, false},
-		{"uppercase digest rejected", testControllerRepository + "@sha256:" + strings.Repeat("A", 64), validRT, false},
-		{"short digest rejected", testControllerRepository + "@sha256:abcd", validRT, false},
-		{"valid pinned release images", validCtrl, validRT, true},
-	} {
-		t.Run("images/"+tc.name, func(t *testing.T) {
-			stubReleaseDefaults(t, tc.ctrl, tc.rt, "")
-			gotCtrl, gotRT, ok := ReleaseImages()
-			if ok != tc.wantOK {
-				t.Fatalf("ReleaseImages() ok = %t, want %t (%q, %q)", ok, tc.wantOK, gotCtrl, gotRT)
-			}
-			if tc.wantOK && (gotCtrl != tc.ctrl || gotRT != tc.rt) {
-				t.Fatalf("ReleaseImages() = (%q, %q), want (%q, %q)", gotCtrl, gotRT, tc.ctrl, tc.rt)
-			}
-		})
-	}
-
-	for _, tc := range []struct {
-		version string
-		wantOK  bool
-	}{
-		{"", false},
-		{"v1.2.3", false},
-		{"01.2.3", false},
-		{"1.02.3", false},
-		{"1.2.03", false},
-		{"1.2.3-rc.1", false},
-		{"1.2.3+build.1", false},
-		{"1.2", false},
-		{"1.2.3\n", false},
-		{"0.0.0", true},
-		{"0.1.0", true},
-		{"1.2.3", true},
-		{"12.34.56", true},
-	} {
-		t.Run("chart/"+tc.version, func(t *testing.T) {
-			stubReleaseDefaults(t, "", "", tc.version)
-			repo, ver, ok := ReleaseChartRef()
-			if ok != tc.wantOK {
-				t.Fatalf("ReleaseChartRef(%q) ok = %t, want %t", tc.version, ok, tc.wantOK)
-			}
-			if tc.wantOK && (repo != ReleaseChartRepository || ver != tc.version) {
-				t.Fatalf("ReleaseChartRef(%q) = (%q, %q), want (%q, %q)", tc.version, repo, ver, ReleaseChartRepository, tc.version)
-			}
-		})
 	}
 }
 
@@ -286,7 +225,7 @@ func TestStandaloneUpfrontRefusalsBeforeCreatingStateDir(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			clearStandaloneDevEnv(t)
-			stubReleaseDefaults(t, tc.ctrl, tc.rt, tc.ver)
+			setReleaseDefaults(t, tc.ctrl, tc.rt, tc.ver)
 			xdg := t.TempDir()
 			t.Setenv("XDG_STATE_HOME", xdg)
 			t.Setenv("PATH", t.TempDir())
@@ -339,7 +278,7 @@ func TestStandaloneImageRevisionAndAutoPull(t *testing.T) {
 
 	t.Run("stamped defaults pull on inspect miss and accept matching vcs.revision", func(t *testing.T) {
 		clearStandaloneDevEnv(t)
-		stubReleaseDefaults(t, ctrl, rt, "1.2.3")
+		setReleaseDefaults(t, ctrl, rt, "1.2.3")
 		stubBuildRevision(t, revMatch, false, true)
 		pulledDir := t.TempDir()
 		commands := fakeProfileCommands(t, map[string]string{
@@ -381,7 +320,7 @@ func TestStandaloneImageRevisionAndAutoPull(t *testing.T) {
 
 	t.Run("stamped defaults fail closed on revision mismatch", func(t *testing.T) {
 		clearStandaloneDevEnv(t)
-		stubReleaseDefaults(t, ctrl, rt, "1.2.3")
+		setReleaseDefaults(t, ctrl, rt, "1.2.3")
 		stubBuildRevision(t, revMatch, false, true)
 		fakeProfileCommands(t, map[string]string{
 			"docker": `"image inspect --format {{.Id}} "*) echo sha256:1111 ;;
@@ -402,7 +341,7 @@ func TestStandaloneImageRevisionAndAutoPull(t *testing.T) {
 
 	t.Run("stamped defaults fail closed on missing revision label", func(t *testing.T) {
 		clearStandaloneDevEnv(t)
-		stubReleaseDefaults(t, ctrl, rt, "1.2.3")
+		setReleaseDefaults(t, ctrl, rt, "1.2.3")
 		stubBuildRevision(t, revMatch, false, true)
 		fakeProfileCommands(t, map[string]string{
 			"docker": `"image inspect --format {{.Id}} "*) echo sha256:1111 ;;
@@ -421,7 +360,7 @@ func TestStandaloneImageRevisionAndAutoPull(t *testing.T) {
 
 	t.Run("dirty vcs.modified skips embedded revision check", func(t *testing.T) {
 		clearStandaloneDevEnv(t)
-		stubReleaseDefaults(t, ctrl, rt, "1.2.3")
+		setReleaseDefaults(t, ctrl, rt, "1.2.3")
 		stubBuildRevision(t, revMatch, true, true)
 		fakeProfileCommands(t, map[string]string{
 			"docker": `"image inspect --format {{.Id}} "*) echo sha256:1111 ;;`,
@@ -439,7 +378,7 @@ func TestStandaloneImageRevisionAndAutoPull(t *testing.T) {
 
 	t.Run("explicit digest override in standalone skips git and embedded revision", func(t *testing.T) {
 		clearStandaloneDevEnv(t)
-		stubReleaseDefaults(t, "", "", "")
+		setReleaseDefaults(t, "", "", "")
 		stubBuildRevision(t, revMatch, false, true)
 		overrideCtrl := "ghcr.io/custom/controller@sha256:" + strings.Repeat("e", 64)
 		overrideRT := "ghcr.io/custom/runtime@sha256:" + strings.Repeat("f", 64)
@@ -468,31 +407,154 @@ func TestStandaloneImageRevisionAndAutoPull(t *testing.T) {
 	})
 }
 
-func TestCheckoutChartOverrideUsesHelmShowValuesAndVersion(t *testing.T) {
-	clearStandaloneDevEnv(t)
-	t.Setenv("OCC_DEVELOPMENT_CHART_REF", "oci://ghcr.io/example/openclaw-enterprise")
-	t.Setenv("OCC_DEVELOPMENT_CHART_VERSION", "2.4.6")
-	commands := fakeProfileCommands(t, map[string]string{
-		"helm": `"show values oci://ghcr.io/example/openclaw-enterprise --version 2.4.6") printf 'channelEgress:\n  gatewayName: gw\n' ;;
-"upgrade --install openclaw-enterprise oci://ghcr.io/example/openclaw-enterprise --version 2.4.6 "*) ;;`,
+func TestCheckoutChartOverridePullsOCIChartOnceAndReusesArchive(t *testing.T) {
+	t.Run("pinned OCI chart version pulled once for show values and multiple upgrades", func(t *testing.T) {
+		clearStandaloneDevEnv(t)
+		const ref = "oci://ghcr.io/example/openclaw-enterprise"
+		t.Setenv("OCC_DEVELOPMENT_CHART_REF", ref)
+		t.Setenv("OCC_DEVELOPMENT_CHART_VERSION", "2.4.6")
+		dir, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		chartDir := filepath.Join(dir, "chart")
+		archive := filepath.Join(chartDir, "openclaw-enterprise-2.4.6.tgz")
+		commands := fakeProfileCommands(t, map[string]string{
+			"helm": `"pull ` + ref + ` --version 2.4.6 --destination ` + chartDir + `") : > ` + shellQuote(archive) + ` ;;
+"show values ` + archive + `") printf 'channelEgress:\n  gatewayName: gw\n' ;;
+"upgrade --install openclaw-enterprise ` + archive + ` "*) ;;
+"upgrade openclaw-enterprise ` + archive + ` "*) ;;`,
+		})
+		r := newRunner(Options{Repository: dir})
+		state := &developmentState{Cluster: "occ-dev-test", PlatformNamespace: "oce-system", directory: dir}
+		data, err := r.readDevelopmentChartValues(context.Background(), state)
+		if err != nil || !strings.Contains(string(data), "gatewayName: gw") {
+			t.Fatalf("readDevelopmentChartValues() = %q, %v", data, err)
+		}
+		if state.pulledChartPath != archive {
+			t.Fatalf("pulledChartPath = %q, want %q", state.pulledChartPath, archive)
+		}
+		if err := r.helmUpgrade(context.Background(), state, filepath.Join(dir, "values.json"), 1, "--install"); err != nil {
+			t.Fatalf("first helmUpgrade failed: %v", err)
+		}
+		if err := r.helmUpgrade(context.Background(), state, filepath.Join(dir, "values.json"), 1); err != nil {
+			t.Fatalf("second helmUpgrade failed: %v", err)
+		}
+		lines := commands()
+		pullCount := 0
+		for _, line := range lines {
+			if strings.HasPrefix(line, "helm pull ") {
+				pullCount++
+			}
+			if strings.HasPrefix(line, "helm show values oci://") || strings.Contains(line, "helm upgrade") && strings.Contains(line, "oci://") {
+				t.Fatalf("helm resolved remote OCI ref directly instead of pulled archive: %s", line)
+			}
+		}
+		if pullCount != 1 {
+			t.Fatalf("helm pull ran %d times, want 1:\n%s", pullCount, strings.Join(lines, "\n"))
+		}
 	})
-	dir := t.TempDir()
-	r := newRunner(Options{Repository: dir})
-	data, err := r.readDevelopmentChartValues(context.Background())
-	if err != nil || !strings.Contains(string(data), "gatewayName: gw") {
-		t.Fatalf("readDevelopmentChartValues() = %q, %v", data, err)
-	}
-	state := &developmentState{Cluster: "occ-dev-test", PlatformNamespace: "oce-system", directory: dir}
-	if err := r.helmUpgrade(context.Background(), state, filepath.Join(dir, "values.json"), 1, "--install"); err != nil {
-		t.Fatalf("helmUpgrade failed: %v", err)
-	}
-	joined := strings.Join(commands(), "\n")
-	if !strings.Contains(joined, "helm show values oci://ghcr.io/example/openclaw-enterprise --version 2.4.6") {
-		t.Fatalf("missing helm show values command:\n%s", joined)
-	}
-	if !strings.Contains(joined, "helm upgrade --install openclaw-enterprise oci://ghcr.io/example/openclaw-enterprise --version 2.4.6") {
-		t.Fatalf("missing helm upgrade --version command:\n%s", joined)
-	}
+
+	t.Run("unpinned OCI chart pulls once without version and never resolves oci twice", func(t *testing.T) {
+		clearStandaloneDevEnv(t)
+		const ref = "oci://ghcr.io/example/openclaw-enterprise"
+		t.Setenv("OCC_DEVELOPMENT_CHART_REF", ref)
+		dir, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		chartDir := filepath.Join(dir, "chart")
+		archive := filepath.Join(chartDir, "openclaw-enterprise-3.0.0.tgz")
+		commands := fakeProfileCommands(t, map[string]string{
+			"helm": `"pull ` + ref + ` --destination ` + chartDir + `") : > ` + shellQuote(archive) + ` ;;
+"show values ` + archive + `") printf 'channelEgress:\n  gatewayName: gw\n' ;;
+"upgrade --install openclaw-enterprise ` + archive + ` "*) ;;`,
+		})
+		r := newRunner(Options{Repository: dir})
+		state := &developmentState{Cluster: "occ-dev-test", PlatformNamespace: "oce-system", directory: dir}
+		if _, err := r.readDevelopmentChartValues(context.Background(), state); err != nil {
+			t.Fatalf("readDevelopmentChartValues() failed: %v", err)
+		}
+		if err := r.helmUpgrade(context.Background(), state, filepath.Join(dir, "values.json"), 1, "--install"); err != nil {
+			t.Fatalf("helmUpgrade() failed: %v", err)
+		}
+		lines := commands()
+		pullCount := 0
+		for _, line := range lines {
+			if strings.HasPrefix(line, "helm pull ") {
+				pullCount++
+				if strings.Contains(line, "--version") {
+					t.Fatalf("unexpected --version on unpinned pull: %s", line)
+				}
+			}
+			if (strings.HasPrefix(line, "helm show values ") || strings.HasPrefix(line, "helm upgrade ")) && strings.Contains(line, "oci://") {
+				t.Fatalf("unexpected direct OCI invocation: %s", line)
+			}
+		}
+		if pullCount != 1 {
+			t.Fatalf("helm pull ran %d times, want 1:\n%s", pullCount, strings.Join(lines, "\n"))
+		}
+	})
+
+	t.Run("rejects empty, multiple, or symlinked pulled archives and cleans chart dir", func(t *testing.T) {
+		const ref = "oci://ghcr.io/example/openclaw-enterprise"
+		for _, tc := range []struct {
+			name    string
+			action  func(chartDir, outside string) string
+			wantErr string
+		}{
+			{
+				name:    "no archive",
+				action:  func(_, _ string) string { return ":" },
+				wantErr: "expected exactly 1 pulled OCI Helm chart archive",
+			},
+			{
+				name: "two archives",
+				action: func(chartDir, _ string) string {
+					return ": > " + shellQuote(filepath.Join(chartDir, "a.tgz")) + "; : > " + shellQuote(filepath.Join(chartDir, "b.tgz"))
+				},
+				wantErr: "expected exactly 1 pulled OCI Helm chart archive",
+			},
+			{
+				name: "symlink archive",
+				action: func(chartDir, outside string) string {
+					return "/bin/ln -s " + shellQuote(outside) + " " + shellQuote(filepath.Join(chartDir, "evil.tgz"))
+				},
+				wantErr: "unexpected symlink",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				clearStandaloneDevEnv(t)
+				t.Setenv("OCC_DEVELOPMENT_CHART_REF", ref)
+				dir, err := filepath.EvalSymlinks(t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				outside := filepath.Join(dir, "outside.tgz")
+				if err := os.WriteFile(outside, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				chartDir := filepath.Join(dir, "chart")
+				fakeProfileCommands(t, map[string]string{
+					"helm": `"pull ` + ref + ` --destination ` + chartDir + `") ` + tc.action(chartDir, outside) + ` ;;`,
+				})
+				r := newRunner(Options{})
+				state := &developmentState{directory: dir}
+				if _, err := r.prepareDevelopmentChart(context.Background(), state); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("prepareDevelopmentChart() error = %v, want %q", err, tc.wantErr)
+				}
+				if _, statErr := os.Lstat(chartDir); !os.IsNotExist(statErr) {
+					t.Fatalf("failed prepareDevelopmentChart left %s behind", chartDir)
+				}
+			})
+		}
+	})
 }
 
 func TestStandaloneStateAndSameCheckout(t *testing.T) {
@@ -771,7 +833,7 @@ func TestStandaloneUpCheckDownLifecycleWithoutCheckoutOrDevTools(t *testing.T) {
 	rtDigest := "sha256:" + strings.Repeat("b", 64)
 	ctrlImage := testControllerRepository + "@" + ctrlDigest
 	rtImage := testRuntimeRepository + "@" + rtDigest
-	stubReleaseDefaults(t, ctrlImage, rtImage, chartVersion)
+	setReleaseDefaults(t, ctrlImage, rtImage, chartVersion)
 	stubBuildRevision(t, buildRev, false, true)
 
 	// Skip external GitHub release downloads while keeping GatewayClass setup,
@@ -923,10 +985,14 @@ esac`)
 *) echo "unexpected kubectl: $*" >&2; exit 97 ;;
 esac`)
 
+	expectedChartDir := filepath.Join(expectedStateDir, "chart")
+	pulledChartArchive := filepath.Join(expectedChartDir, "openclaw-enterprise-"+chartVersion+".tgz")
 	writeTool("helm", `case "$*" in
-"show values `+ReleaseChartRepository+` --version `+chartVersion+`")
+"pull `+ReleaseChartRepository+` --version `+chartVersion+` --destination `+expectedChartDir+`")
+	: > `+shellQuote(pulledChartArchive)+` ;;
+"show values `+pulledChartArchive+`")
 	printf 'channelEgress:\n  gatewayName: occ-channel-egress\n  envoyNamespace: envoy-gateway-system\n  serviceName: occ-channel-egress\n  listenerPortStart: 15000\n  listenerPortEnd: 15099\n  occListenerPort: 15100\n  inspectionPort: 15101\n' ;;
-"upgrade --install openclaw-enterprise `+ReleaseChartRepository+` --version `+chartVersion+` "*) ;;
+"upgrade --install openclaw-enterprise `+pulledChartArchive+` "*) ;;
 *) echo "unexpected helm: $*" >&2; exit 97 ;;
 esac`)
 
@@ -990,11 +1056,18 @@ esac`)
 		t.Fatal(err)
 	}
 	logText := string(logs)
-	if !strings.Contains(logText, "helm show values "+ReleaseChartRepository+" --version "+chartVersion) {
-		t.Errorf("missing OCI helm show values call:\n%s", logText)
+	wantPull := "helm pull " + ReleaseChartRepository + " --version " + chartVersion + " --destination " + expectedChartDir
+	if got := strings.Count(logText, wantPull); got != 1 {
+		t.Errorf("helm pull count = %d, want 1:\n%s", got, logText)
 	}
-	if !strings.Contains(logText, "helm upgrade --install openclaw-enterprise "+ReleaseChartRepository+" --version "+chartVersion) {
-		t.Errorf("missing OCI helm upgrade call:\n%s", logText)
+	if !strings.Contains(logText, "helm show values "+pulledChartArchive) {
+		t.Errorf("missing pulled archive helm show values call:\n%s", logText)
+	}
+	if !strings.Contains(logText, "helm upgrade --install openclaw-enterprise "+pulledChartArchive) {
+		t.Errorf("missing pulled archive helm upgrade call:\n%s", logText)
+	}
+	if strings.Contains(logText, "helm show values oci://") || strings.Contains(logText, "helm upgrade --install openclaw-enterprise oci://") {
+		t.Errorf("helm unexpectedly resolved remote oci:// chart after pull:\n%s", logText)
 	}
 	state, err := readState(expectedStateDir)
 	if err != nil {
@@ -1040,6 +1113,42 @@ func TestStandaloneStateParentHardening(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	writeMinimalStandaloneState := func(t *testing.T, dir string) {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		state := developmentState{
+			Version:           3,
+			Repository:        "",
+			ComputeDriver:     "kubernetes",
+			SandboxDriver:     "none",
+			DeploymentMode:    "k3d",
+			PlatformNamespace: "oce-system",
+			APIPort:           3000,
+			ContainerEngine:   "docker",
+			Cluster:           "occ-dev-ancestor",
+			DockerHost:        "unix:///var/run/docker.sock",
+			KeyPath:           filepath.Join(dir, "key.json"),
+		}
+		data, err := json.Marshal(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".openclaw-development"), []byte(stateMarker), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "state.json"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	t.Run("rejects pre-existing non-private openclaw-enterprise parent", func(t *testing.T) {
 		for _, mode := range []os.FileMode{0o777, 0o755} {
@@ -1048,9 +1157,13 @@ func TestStandaloneStateParentHardening(t *testing.T) {
 			if err := os.MkdirAll(parent, 0o700); err != nil {
 				t.Fatal(err)
 			}
+			if err := os.Chmod(xdg, 0o755); err != nil {
+				t.Fatal(err)
+			}
 			if err := os.Chmod(parent, mode); err != nil {
 				t.Fatal(err)
 			}
+			t.Cleanup(func() { _ = os.Chmod(parent, 0o700) })
 			t.Setenv("XDG_STATE_HOME", xdg)
 			if _, err := stateDirectory("", "", false); err == nil {
 				t.Errorf("mode %o: stateDirectory accepted non-private parent", mode)
@@ -1068,6 +1181,9 @@ func TestStandaloneStateParentHardening(t *testing.T) {
 			if err := os.Mkdir(d, 0o700); err != nil {
 				t.Fatal(err)
 			}
+			if err := os.Chmod(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
 		}
 		link := filepath.Join(base, "state")
 		if err := os.Symlink(target, link); err != nil {
@@ -1082,58 +1198,176 @@ func TestStandaloneStateParentHardening(t *testing.T) {
 		}
 	})
 
-	t.Run("rejects non-sticky world-writable ancestor but allows 0755 and sticky 1777", func(t *testing.T) {
-		ww := filepath.Join(root, "world-writable")
-		if err := os.Mkdir(ww, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chmod(ww, 0o777); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Chmod(ww, 0o700) })
-		wwParent := filepath.Join(ww, "xdg", "openclaw-enterprise")
-		if err := validateAbsentStateParent(wwParent); err == nil || !strings.Contains(err.Error(), "sticky") {
-			t.Fatalf("validateAbsentStateParent(0777) = %v, want sticky bit error", err)
-		}
-		if err := ensureStandaloneStateParent(wwParent); err == nil || !strings.Contains(err.Error(), "sticky") {
-			t.Fatalf("ensureStandaloneStateParent(0777) = %v, want sticky bit error", err)
-		}
-		if _, err := os.Lstat(filepath.Join(ww, "xdg")); !os.IsNotExist(err) {
-			t.Fatal("ensureStandaloneStateParent created child under world-writable ancestor")
-		}
+	t.Run("rejects non-sticky group- and world-writable ancestors on Up, Check, and Down", func(t *testing.T) {
+		for _, mode := range []os.FileMode{0o775, 0o770, 0o777} {
+			t.Run(fmt.Sprintf("mode-%04o", mode), func(t *testing.T) {
+				clearStandaloneDevEnv(t)
+				anc := filepath.Join(root, fmt.Sprintf("writable-%04o", mode))
+				if err := os.Mkdir(anc, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(anc, mode); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(anc, 0o700) })
 
-		normal := filepath.Join(root, "normal-0755")
-		if err := os.Mkdir(normal, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chmod(normal, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		normalParent := filepath.Join(normal, "state", "openclaw-enterprise")
-		if err := validateAbsentStateParent(normalParent); err != nil {
-			t.Fatalf("validateAbsentStateParent(0755) failed: %v", err)
-		}
-		if err := ensureStandaloneStateParent(normalParent); err != nil {
-			t.Fatalf("ensureStandaloneStateParent(0755) failed: %v", err)
-		}
-		if err := privateOwned(normalParent, true); err != nil {
-			t.Fatalf("created parent is not privateOwned: %v", err)
-		}
+				// Up / creation validation paths.
+				xdg := filepath.Join(anc, "xdg")
+				parent := filepath.Join(xdg, "openclaw-enterprise")
+				t.Setenv("XDG_STATE_HOME", xdg)
+				if _, err := stateDirectory("", "", false); err == nil || !strings.Contains(err.Error(), "sticky") {
+					t.Fatalf("stateDirectory(default, %04o) = %v, want sticky bit error", mode, err)
+				}
+				if _, err := stateDirectory(filepath.Join(anc, "explicit-dev"), "", false); err == nil || !strings.Contains(err.Error(), "sticky") {
+					t.Fatalf("stateDirectory(explicit, %04o) = %v, want sticky bit error", mode, err)
+				}
+				if err := validateAbsentStateParent(parent); err == nil || !strings.Contains(err.Error(), "sticky") {
+					t.Fatalf("validateAbsentStateParent(%04o) = %v, want sticky bit error", mode, err)
+				}
+				if err := ensureStandaloneStateParent(parent); err == nil || !strings.Contains(err.Error(), "sticky") {
+					t.Fatalf("ensureStandaloneStateParent(%04o) = %v, want sticky bit error", mode, err)
+				}
+				if err := ownedStateDir(anc); err == nil || !strings.Contains(err.Error(), "sticky") {
+					t.Fatalf("ownedStateDir(%04o) = %v, want sticky bit error", mode, err)
+				}
+				if _, err := os.Lstat(xdg); !os.IsNotExist(err) {
+					t.Fatalf("ensureStandaloneStateParent created child under %04o ancestor", mode)
+				}
 
-		sticky := filepath.Join(root, "sticky-1777")
-		if err := os.Mkdir(sticky, 0o700); err != nil {
-			t.Fatal(err)
+				// Reopening recorded standalone state in Check and Down.
+				if err := os.Chmod(anc, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				recordedDir := filepath.Join(parent, "dev")
+				if err := os.MkdirAll(parent, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(xdg, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(parent, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				writeMinimalStandaloneState(t, recordedDir)
+				if err := os.Chmod(anc, mode); err != nil {
+					t.Fatal(err)
+				}
+
+				// Default XDG standalone reopen.
+				t.Setenv("OCC_DEVELOPMENT_STATE_DIRECTORY", "")
+				if err := Check(context.Background(), Options{Repository: ""}); err == nil || !strings.Contains(err.Error(), "sticky") {
+					t.Fatalf("standalone Check(default, %04o) = %v, want sticky bit error", mode, err)
+				}
+				if err := Down(context.Background(), Options{Repository: ""}); err == nil || !strings.Contains(err.Error(), "sticky") {
+					t.Fatalf("standalone Down(default, %04o) = %v, want sticky bit error", mode, err)
+				}
+				// Explicit OCC_DEVELOPMENT_STATE_DIRECTORY standalone reopen.
+				t.Setenv("OCC_DEVELOPMENT_STATE_DIRECTORY", recordedDir)
+				if err := Check(context.Background(), Options{Repository: ""}); err == nil || !strings.Contains(err.Error(), "sticky") {
+					t.Fatalf("standalone Check(explicit, %04o) = %v, want sticky bit error", mode, err)
+				}
+				if err := Down(context.Background(), Options{Repository: ""}); err == nil || !strings.Contains(err.Error(), "sticky") {
+					t.Fatalf("standalone Down(explicit, %04o) = %v, want sticky bit error", mode, err)
+				}
+				// Checkout invocation targeting recorded standalone state (state.Repository == "").
+				checkoutDir := filepath.Join(root, fmt.Sprintf("checkout-%04o", mode))
+				if err := os.Mkdir(checkoutDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("OCC_DEVELOPMENT_COMPUTE_DRIVER", "kubernetes")
+				if err := Check(context.Background(), Options{Repository: checkoutDir}); err == nil || !strings.Contains(err.Error(), "sticky") {
+					t.Fatalf("checkout Check(standalone state, %04o) = %v, want sticky bit error", mode, err)
+				}
+				if err := Down(context.Background(), Options{Repository: checkoutDir}); err == nil || !strings.Contains(err.Error(), "sticky") {
+					t.Fatalf("checkout Down(standalone state, %04o) = %v, want sticky bit error", mode, err)
+				}
+				if _, err := os.Lstat(recordedDir); err != nil {
+					t.Fatalf("Down unexpectedly removed state dir under %04o ancestor: %v", mode, err)
+				}
+			})
 		}
-		if err := os.Chmod(sticky, os.ModeSticky|0o777); err != nil {
-			t.Fatal(err)
+	})
+
+	t.Run("accepts user-owned 0755, 0700, and sticky 1777 ancestors on Up, Check, and Down", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			mode os.FileMode
+		}{
+			{"0755", 0o755},
+			{"0700", 0o700},
+			{"1777", os.ModeSticky | 0o777},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				clearStandaloneDevEnv(t)
+				anc := filepath.Join(root, "ok-"+tc.name)
+				if err := os.Mkdir(anc, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(anc, tc.mode); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(anc, 0o700) })
+
+				xdg := filepath.Join(anc, "state")
+				parent := filepath.Join(xdg, "openclaw-enterprise")
+				t.Setenv("XDG_STATE_HOME", xdg)
+				if _, err := stateDirectory("", "", false); err != nil {
+					t.Fatalf("stateDirectory(%s) failed: %v", tc.name, err)
+				}
+				if err := validateAbsentStateParent(parent); err != nil {
+					t.Fatalf("validateAbsentStateParent(%s) failed: %v", tc.name, err)
+				}
+				if err := ensureStandaloneStateParent(parent); err != nil {
+					t.Fatalf("ensureStandaloneStateParent(%s) failed: %v", tc.name, err)
+				}
+				if err := privateOwned(parent, true); err != nil {
+					t.Fatalf("created parent under %s is not privateOwned: %v", tc.name, err)
+				}
+				recordedDir := filepath.Join(parent, "dev")
+				writeMinimalStandaloneState(t, recordedDir)
+				if err := Check(context.Background(), Options{Repository: ""}); err != nil {
+					t.Fatalf("standalone Check(%s) failed: %v", tc.name, err)
+				}
+				fakeProfileCommands(t, map[string]string{
+					"k3d":    `"cluster list -o json") echo '[]' ;;`,
+					"docker": `"volume ls --filter label=k3d.cluster=occ-dev-ancestor --format {{.Name}}") ;;`,
+				})
+				if err := Down(context.Background(), Options{Repository: ""}); err != nil {
+					t.Fatalf("standalone Down(%s) failed: %v", tc.name, err)
+				}
+			})
 		}
-		t.Cleanup(func() { _ = os.Chmod(sticky, 0o700) })
-		stickyParent := filepath.Join(sticky, "openclaw-enterprise")
-		if err := validateAbsentStateParent(stickyParent); err != nil {
-			t.Fatalf("validateAbsentStateParent(1777) failed: %v", err)
+	})
+
+	t.Run("enforces ancestor ownership by current euid or root", func(t *testing.T) {
+		euid := uint32(os.Geteuid())
+		untrustedUID := uint32(65534)
+		if euid == untrustedUID {
+			untrustedUID = 65533
 		}
-		if err := ensureStandaloneStateParent(stickyParent); err != nil {
-			t.Fatalf("ensureStandaloneStateParent(1777) failed: %v", err)
+		for _, tc := range []struct {
+			name    string
+			info    os.FileInfo
+			wantErr string
+		}{
+			{"current user 0700", stubAncestorInfo{mode: fs.ModeDir | 0o700, sys: &syscall.Stat_t{Uid: euid}}, ""},
+			{"current user 0755", stubAncestorInfo{mode: fs.ModeDir | 0o755, sys: &syscall.Stat_t{Uid: euid}}, ""},
+			{"root 0755", stubAncestorInfo{mode: fs.ModeDir | 0o755, sys: &syscall.Stat_t{Uid: 0}}, ""},
+			{"root sticky 1777", stubAncestorInfo{mode: fs.ModeDir | fs.ModeSticky | 0o777, sys: &syscall.Stat_t{Uid: 0}}, ""},
+			{"root group-writable 0775", stubAncestorInfo{mode: fs.ModeDir | 0o775, sys: &syscall.Stat_t{Uid: 0}}, "sticky"},
+			{"untrusted owner 0700", stubAncestorInfo{mode: fs.ModeDir | 0o700, sys: &syscall.Stat_t{Uid: untrustedUID}}, "owned by the current user or root"},
+			{"untrusted owner 0755", stubAncestorInfo{mode: fs.ModeDir | 0o755, sys: &syscall.Stat_t{Uid: untrustedUID}}, "owned by the current user or root"},
+			{"missing Stat_t", stubAncestorInfo{mode: fs.ModeDir | 0o700, sys: nil}, "owned by the current user or root"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				err := checkStateAncestorMode("/fake/ancestor", tc.info)
+				if tc.wantErr == "" && err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+					t.Fatalf("error = %v, want substring %q", err, tc.wantErr)
+				}
+			})
 		}
 	})
 }
@@ -1173,6 +1407,21 @@ func TestStandaloneChartRefValidation(t *testing.T) {
 		})
 	}
 
+	syntheticUser := strings.Join([]string{"fixture", "user"}, "-")
+	syntheticToken := strings.Join([]string{"synthetic", "redaction", "value"}, "-")
+	httpsCredentialURL := (&url.URL{
+		Scheme: "https",
+		User:   url.UserPassword(syntheticUser, syntheticToken),
+		Host:   "example.com",
+		Path:   "/chart.tgz",
+	}).String()
+	ociCredentialURL := (&url.URL{
+		Scheme: "oci",
+		User:   url.UserPassword(syntheticUser, syntheticToken),
+		Host:   "ghcr.io",
+		Path:   "/openclaw/chart",
+	}).String()
+
 	for _, invalid := range []string{
 		"./chart",
 		"../chart",
@@ -1185,12 +1434,12 @@ func TestStandaloneChartRefValidation(t *testing.T) {
 		"-/abs/chart",
 		"--evil",
 		"http://example.com/chart.tgz",
-		"https://user:supersecret@example.com/chart.tgz",
+		httpsCredentialURL,
 		"OCI://ghcr.io/openclaw/chart",
 		"oci://",
 		"oci://ghcr.io",
 		"oci://ghcr.io/",
-		"oci://user:supersecret@ghcr.io/openclaw/chart",
+		ociCredentialURL,
 		"oci://ghcr.io/openclaw/chart?foo=bar",
 		"oci://ghcr.io/openclaw/chart?",
 		"oci://ghcr.io/openclaw/chart#frag",
@@ -1209,15 +1458,16 @@ func TestStandaloneChartRefValidation(t *testing.T) {
 		"oci://999.999.999.999/openclaw/chart",
 		"oci://ghcr.io/openclaw/chart\x1b[31m",
 	} {
-		t.Run("reject/"+invalid, func(t *testing.T) {
+		label := strings.ReplaceAll(strings.ReplaceAll(invalid, syntheticToken, "<redacted>"), syntheticUser, "<user>")
+		t.Run("reject/"+label, func(t *testing.T) {
 			clearStandaloneDevEnv(t)
 			t.Setenv("OCC_DEVELOPMENT_CHART_REF", invalid)
 			_, err := newRunner(Options{}).resolveDevelopmentChart()
 			if err == nil || !strings.Contains(err.Error(), "invalid OCC_DEVELOPMENT_CHART_REF") {
-				t.Fatalf("resolveDevelopmentChart(%q) error = %v, want invalid OCC_DEVELOPMENT_CHART_REF", invalid, err)
+				t.Fatalf("resolveDevelopmentChart(%q) error = %v, want invalid OCC_DEVELOPMENT_CHART_REF", label, err)
 			}
-			if strings.Contains(err.Error(), "supersecret") {
-				t.Fatalf("resolveDevelopmentChart(%q) leaked credentials in error: %v", invalid, err)
+			if strings.Contains(err.Error(), syntheticToken) || strings.Contains(err.Error(), syntheticUser) {
+				t.Fatalf("resolveDevelopmentChart(%q) leaked credentials in error: %v", label, err)
 			}
 		})
 	}

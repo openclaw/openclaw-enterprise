@@ -134,6 +134,11 @@ func Down(ctx context.Context, opts Options) error {
 		if err != nil {
 			return unusable(err)
 		}
+		if state.Repository == "" {
+			if err := checkExistingStateAncestors(filepath.Dir(directory)); err != nil {
+				return unusable(err)
+			}
+		}
 		// A state directory can be shared across checkouts, even when set explicitly.
 		if (choice.Reason == downRecordedState || choice.Reason == downStateDirectorySelected) && !sameCheckout(state.Repository, opts.Repository) {
 			switch {

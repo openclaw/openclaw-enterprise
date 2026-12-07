@@ -46,9 +46,11 @@ and Compute Driver selectors) before teardown, stopping nothing on invalid value
 An explicit Compute Driver selection takes precedence. Otherwise, selecting the
 Kubernetes control plane, OpenShell, or `OCC_DEVELOPMENT_STATE_DIRECTORY`
 selects Kubernetes cleanup. If none is selected, Compose options after `--`
-select Docker. Otherwise, the default state directory determines the stack.
-An absent default directory selects Docker. Missing or unusable state on the
-selected Kubernetes path returns an error without falling back to Docker.
+select Docker (rejected standalone). Otherwise, the default state directory
+determines the stack. Inside a source checkout, an absent default directory
+selects Docker; outside a checkout, `occ dev down` targets Kubernetes and
+reports missing state. Missing or unusable state on the selected Kubernetes
+path returns an error without falling back to Docker.
 
 When the state directory alone selects Kubernetes cleanup, whether explicitly
 or by default, `occ dev down` refuses a stack recorded by another checkout and

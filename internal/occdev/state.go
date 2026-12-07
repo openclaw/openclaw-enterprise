@@ -58,6 +58,7 @@ type developmentState struct {
 	ImageRegistryNetwork   string             `json:"imageRegistryNetwork,omitempty"`
 	OpenShellImageTag      *openShellImageTag `json:"openShellImageTag,omitempty"`
 	directory              string
+	pulledChartPath        string
 }
 
 func (s *developmentState) composeCommand() []string {
@@ -118,6 +119,11 @@ func stateDirectory(raw, repository string, existing bool) (string, error) {
 		}
 		if parent != filepath.Dir(path) {
 			return "", fmt.Errorf("state directory must have a canonical parent without symlinks")
+		}
+		if repository == "" {
+			if err := checkExistingStateAncestors(parent); err != nil {
+				return "", err
+			}
 		}
 	}
 	if existing {
@@ -205,14 +211,6 @@ func evalExistingAncestor(dir string) (string, error) {
 		missing = append(missing, filepath.Base(current))
 		current = parent
 	}
-}
-
-func checkStateAncestorMode(path string, info os.FileInfo) error {
-	mode := info.Mode()
-	if mode.Perm()&0o002 != 0 && mode&os.ModeSticky == 0 {
-		return fmt.Errorf("state directory ancestor must not be world-writable without the sticky bit: %s", path)
-	}
-	return nil
 }
 
 func checkExistingStateAncestors(dir string) error {

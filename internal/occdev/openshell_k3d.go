@@ -244,6 +244,10 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 		if err := ensureStandaloneStateParent(filepath.Dir(directory)); err != nil {
 			return err
 		}
+	} else if opts.Repository == "" {
+		if err := checkExistingStateAncestors(filepath.Dir(directory)); err != nil {
+			return err
+		}
 	}
 	if err := os.Mkdir(directory, 0700); err != nil {
 		return err
@@ -296,6 +300,9 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 		return err
 	}
 	if err := exclusiveWrite(filepath.Join(directory, "state.json"), stateData, 0600); err != nil {
+		return err
+	}
+	if _, err := r.prepareDevelopmentChart(ctx, state); err != nil {
 		return err
 	}
 	fmt.Fprintf(r.opts.Out, "Creating Kubernetes-only k3d cluster %s...\n", state.Cluster)
@@ -871,6 +878,90 @@ func (r *runner) resolveDevelopmentChart() (developmentChartSelection, error) {
 	return developmentChartSelection{ref: repository, version: relVersion, remote: true}, nil
 }
 
+// prepareDevelopmentChart resolves the Helm chart for startup and, when it is
+// an oci:// reference, pulls it once into a private directory inside state so
+// helm show values and every helm upgrade pass use the exact same local archive.
+func (r *runner) prepareDevelopmentChart(ctx context.Context, state *developmentState) (selection developmentChartSelection, result error) {
+	if state != nil && state.pulledChartPath != "" {
+		if err := privateOwned(state.pulledChartPath, false); err != nil {
+			return developmentChartSelection{}, err
+		}
+		return developmentChartSelection{ref: state.pulledChartPath, remote: true}, nil
+	}
+	chart, err := r.resolveDevelopmentChart()
+	if err != nil {
+		return developmentChartSelection{}, err
+	}
+	if !strings.HasPrefix(chart.ref, "oci://") {
+		return chart, nil
+	}
+	if state == nil || state.directory == "" {
+		return developmentChartSelection{}, fmt.Errorf("state directory is required to pull OCI Helm chart")
+	}
+	chartDir := filepath.Join(state.directory, "chart")
+	if err := os.Mkdir(chartDir, 0o700); err != nil {
+		return developmentChartSelection{}, fmt.Errorf("create private directory for OCI Helm chart: %w", err)
+	}
+	defer func() {
+		if result != nil {
+			if removeErr := os.RemoveAll(chartDir); removeErr != nil {
+				result = errors.Join(result, fmt.Errorf("remove failed OCI Helm chart directory: %w", removeErr))
+			}
+		}
+	}()
+	if err := privateOwned(chartDir, true); err != nil {
+		return developmentChartSelection{}, err
+	}
+	args := []string{"pull", chart.ref}
+	if chart.version != "" {
+		args = append(args, "--version", chart.version)
+	}
+	args = append(args, "--destination", chartDir)
+	if err := r.run(ctx, "helm", args...); err != nil {
+		return developmentChartSelection{}, err
+	}
+	entries, err := os.ReadDir(chartDir)
+	if err != nil {
+		return developmentChartSelection{}, fmt.Errorf("read pulled OCI Helm chart directory: %w", err)
+	}
+	var archives []string
+	for _, entry := range entries {
+		candidate := filepath.Join(chartDir, entry.Name())
+		info, err := os.Lstat(candidate)
+		if err != nil {
+			return developmentChartSelection{}, fmt.Errorf("inspect pulled OCI Helm chart entry: %w", err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return developmentChartSelection{}, fmt.Errorf("pulled OCI Helm chart directory contains unexpected symlink: %s", entry.Name())
+		}
+		if info.Mode().IsRegular() && strings.HasSuffix(entry.Name(), ".tgz") {
+			archives = append(archives, candidate)
+		}
+	}
+	if len(archives) != 1 {
+		return developmentChartSelection{}, fmt.Errorf("expected exactly 1 pulled OCI Helm chart archive in %s, found %d", chartDir, len(archives))
+	}
+	canonicalDir, err := filepath.EvalSymlinks(chartDir)
+	if err != nil {
+		return developmentChartSelection{}, fmt.Errorf("resolve pulled OCI Helm chart directory: %w", err)
+	}
+	canonical, err := filepath.EvalSymlinks(archives[0])
+	if err != nil {
+		return developmentChartSelection{}, fmt.Errorf("resolve pulled OCI Helm chart archive: %w", err)
+	}
+	if !filepath.IsAbs(canonical) || filepath.Dir(canonical) != canonicalDir {
+		return developmentChartSelection{}, fmt.Errorf("pulled OCI Helm chart archive must stay inside %s", chartDir)
+	}
+	if err := os.Chmod(canonical, 0o600); err != nil {
+		return developmentChartSelection{}, fmt.Errorf("restrict pulled OCI Helm chart archive permissions: %w", err)
+	}
+	if err := privateOwned(canonical, false); err != nil {
+		return developmentChartSelection{}, err
+	}
+	state.pulledChartPath = canonical
+	return developmentChartSelection{ref: canonical, remote: true}, nil
+}
+
 func (r *runner) validateDevelopmentImageRevisions(ctx context.Context) error {
 	controller := r.env["OCC_DEVELOPMENT_CONTROLLER_IMAGE"]
 	if controller == "" {
@@ -1236,7 +1327,7 @@ func (r *runner) installKubernetesControlPlane(ctx context.Context, state *devel
 
 // helmUpgrade installs or upgrades the chart from one complete values file.
 func (r *runner) helmUpgrade(ctx context.Context, state *developmentState, valuesPath string, timeout time.Duration, options ...string) error {
-	chart, err := r.resolveDevelopmentChart()
+	chart, err := r.prepareDevelopmentChart(ctx, state)
 	if err != nil {
 		return err
 	}
