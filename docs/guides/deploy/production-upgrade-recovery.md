@@ -1,11 +1,12 @@
 # Recover a partial production upgrade
 
-Keep one operator and the maintenance freeze. Resume from the original checkout and private
+Keep one operator and the maintenance freeze. Use the original checkout and private
 [evidence directory](production-upgrade.md). Aliases share its lock.
 Changed directory identity blocks live access.
 
-Back up `<evidence-directory>.dispatch-state` separately for runtime upgrades. Missing or
-invalid journals block live access. For [separate migrations](separate-database-upgrade.md#apply-and-verify-the-prepared-migration),
+Keep the original runtime journal `<evidence-directory>.dispatch-state` separate from
+evidence backups. Missing or invalid journals block live access.
+For [separate migrations](separate-database-upgrade.md#apply-and-verify-the-prepared-migration),
 retain the journal and keep writers stopped through verification and cleanup.
 
 Restored evidence can hide deployments. Check OCC history and audit records
