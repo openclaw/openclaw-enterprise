@@ -16379,11 +16379,6 @@
                                 { "const": "proxy", "type": "string" }
                               ]
                             },
-                            "development": {
-                              "const": true,
-                              "description": "Present when the running Installation allows development deployments that expose usable credentials to Agent tools. Other deployment checks still apply.",
-                              "type": "boolean"
-                            },
                             "deviceAuthorization": { "const": true, "type": "boolean" },
                             "modelCredentialSourcePresets": {
                               "items": {
@@ -16749,11 +16744,6 @@
                                 { "const": "interceptor", "type": "string" },
                                 { "const": "proxy", "type": "string" }
                               ]
-                            },
-                            "development": {
-                              "const": true,
-                              "description": "Present when the running Installation allows development deployments that expose usable credentials to Agent tools. Other deployment checks still apply.",
-                              "type": "boolean"
                             },
                             "deviceAuthorization": { "const": true, "type": "boolean" },
                             "modelCredentialSourcePresets": {
@@ -18943,11 +18933,6 @@
                                 { "const": "interceptor", "type": "string" },
                                 { "const": "proxy", "type": "string" }
                               ]
-                            },
-                            "development": {
-                              "const": true,
-                              "description": "Present when the running Installation allows development deployments that expose usable credentials to Agent tools. Other deployment checks still apply.",
-                              "type": "boolean"
                             },
                             "deviceAuthorization": { "const": true, "type": "boolean" },
                             "modelCredentialSourcePresets": {
@@ -22142,6 +22127,7 @@
                         }
                       }
                     },
+                    "development": true,
                     "executionMode": "dedicated",
                     "harnessAuth": {
                       "method": "credential_source",
@@ -22216,6 +22202,11 @@
                     },
                     "required": ["kind", "values"],
                     "type": "object"
+                  },
+                  "development": {
+                    "default": false,
+                    "description": "Opt in for this deployment only. Required for Embedded execution, execution without a Sandbox, or delivery that lets Agent code read a usable credential. All other access checks still apply.",
+                    "type": "boolean"
                   },
                   "executionMode": {
                     "anyOf": [
@@ -23638,6 +23629,7 @@
                         }
                       }
                     },
+                    "development": true,
                     "executionMode": "dedicated",
                     "harnessAuth": {
                       "method": "credential_source",
@@ -23701,6 +23693,10 @@
                     },
                     "required": ["kind", "values"],
                     "type": "object"
+                  },
+                  "development": {
+                    "description": "Omit to validate a stopped draft. Send true or false to check the proposed deployment choice as well. Validation does not save the choice.",
+                    "type": "boolean"
                   },
                   "executionMode": {
                     "anyOf": [
@@ -29837,10 +29833,17 @@
         "requestBody": {
           "content": {
             "application/json": {
-              "examples": { "example": { "summary": "Example request", "value": {} } },
+              "examples": {
+                "example": { "summary": "Example request", "value": { "development": true } }
+              },
               "schema": {
                 "additionalProperties": false,
                 "properties": {
+                  "development": {
+                    "default": false,
+                    "description": "Opt in for this deployment only. Required for Embedded execution, execution without a Sandbox, or delivery that lets Agent code read a usable credential. All other access checks still apply.",
+                    "type": "boolean"
+                  },
                   "expectedRepositoryPolicyVersion": {
                     "anyOf": [
                       { "maximum": 2147483647, "minimum": 1, "type": "integer" },
@@ -29929,6 +29932,7 @@
                         "credentialSources": [
                           { "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000" }
                         ],
+                        "development": true,
                         "gatewayManagedMode": true,
                         "harness": {
                           "configuration": {
@@ -30029,6 +30033,10 @@
                           "maxItems": 64,
                           "type": "array",
                           "uniqueItems": true
+                        },
+                        "development": {
+                          "description": "Whether the deployer opted in to development mode for this revision.",
+                          "type": "boolean"
                         },
                         "gatewayManagedMode": {
                           "description": "Gateway managed mode requested for this Agent version. It does not report Gateway runtime state.",
@@ -30258,6 +30266,7 @@
                       },
                       "required": [
                         "id",
+                        "development",
                         "namespaceId",
                         "agentId",
                         "revision",
@@ -30478,6 +30487,7 @@
                 "example": {
                   "summary": "Example request",
                   "value": {
+                    "development": true,
                     "expectedConfigurationId": "cfg_123e4567-e89b-42d3-a456-426614174000",
                     "expectedGeneration": 1,
                     "key": "review-1"
@@ -30487,6 +30497,11 @@
               "schema": {
                 "additionalProperties": false,
                 "properties": {
+                  "development": {
+                    "default": false,
+                    "description": "Opt in for this deployment only. Required for Embedded execution, execution without a Sandbox, or delivery that lets Agent code read a usable credential. All other access checks still apply.",
+                    "type": "boolean"
+                  },
                   "expectedConfigurationId": {
                     "pattern": "^cfg_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                     "type": "string"
@@ -30752,6 +30767,24 @@
         "description": "Requires deploy permission on the exact Agent and read permission on the reviewed Configuration named in the request path. These current permissions are checked for both receipts and misses. Recovery performs no admission or credential preparation.",
         "operationId": "recoverAgentFirstDeployment",
         "parameters": [
+          {
+            "description": "Match the original deployment choice. Omission means false.",
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "true"
+              }
+            },
+            "in": "query",
+            "name": "development",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                { "const": "true", "type": "string" },
+                { "const": "false", "type": "string" }
+              ]
+            }
+          },
           {
             "examples": {
               "example": {
@@ -34935,11 +34968,6 @@
                                 { "const": "proxy", "type": "string" }
                               ]
                             },
-                            "development": {
-                              "const": true,
-                              "description": "Present when the running Installation allows development deployments that expose usable credentials to Agent tools. Other deployment checks still apply.",
-                              "type": "boolean"
-                            },
                             "deviceAuthorization": { "const": true, "type": "boolean" },
                             "openclaw": {
                               "additionalProperties": false,
@@ -37178,6 +37206,7 @@
                           "createdAt": "2026-10-01T12:00:00.000Z",
                           "deploymentErrorCode": null,
                           "deploymentStatus": "succeeded",
+                          "development": true,
                           "harness": {
                             "configuration": {
                               "modelProvider": {
@@ -37254,6 +37283,10 @@
                             ],
                             "description": "The status that reading this revision's deployment would report, or `null` when OCC has no deployment record for it."
                           },
+                          "development": {
+                            "description": "Whether the deployer opted in to development mode for this revision.",
+                            "type": "boolean"
+                          },
                           "harness": {
                             "additionalProperties": false,
                             "description": "Older revisions omit overrides and configuration when Harness settings were not recorded.",
@@ -37313,6 +37346,7 @@
                         },
                         "required": [
                           "id",
+                          "development",
                           "namespaceId",
                           "agentId",
                           "revision",
@@ -37537,6 +37571,7 @@
                         "credentialSources": [
                           { "sourceId": "cs_123e4567-e89b-42d3-a456-426614174000" }
                         ],
+                        "development": true,
                         "gatewayManagedMode": true,
                         "harness": {
                           "configuration": {
@@ -37639,6 +37674,10 @@
                               "maxItems": 64,
                               "type": "array",
                               "uniqueItems": true
+                            },
+                            "development": {
+                              "description": "Whether the deployer opted in to development mode for this revision.",
+                              "type": "boolean"
                             },
                             "gatewayManagedMode": {
                               "description": "Gateway managed mode requested for this Agent version. It does not report Gateway runtime state.",
@@ -37870,6 +37909,7 @@
                           },
                           "required": [
                             "id",
+                            "development",
                             "namespaceId",
                             "agentId",
                             "revision",
@@ -37933,6 +37973,10 @@
                               "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
                               "type": "string"
                             },
+                            "development": {
+                              "description": "Whether the deployer opted in to development mode for this revision.",
+                              "type": "boolean"
+                            },
                             "id": {
                               "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                               "type": "string"
@@ -37945,6 +37989,7 @@
                           },
                           "required": [
                             "id",
+                            "development",
                             "namespaceId",
                             "agentId",
                             "revision",

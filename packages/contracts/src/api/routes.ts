@@ -2493,7 +2493,14 @@ export const occApiRoutes = [
     tags: ["Agents"],
     schema: {
       querystring: Type.Object(
-        { harnessOverrides: Type.Optional(Type.String({ maxLength: 8192 })) },
+        {
+          development: Type.Optional(
+            Type.Union([Type.Literal("true"), Type.Literal("false")], {
+              description: "Match the original deployment choice. Omission means false.",
+            }),
+          ),
+          harnessOverrides: Type.Optional(Type.String({ maxLength: 8192 })),
+        },
         { additionalProperties: false },
       ),
       params: Type.Object(
