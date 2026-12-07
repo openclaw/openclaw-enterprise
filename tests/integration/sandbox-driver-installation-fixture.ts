@@ -82,11 +82,14 @@ export function buildSandboxInstallation() {
 // stop at admission and leave Namespace provisioning to their existing fixtures.
 export async function modelAdmission(t: TestContext) {
   const installation = buildSandboxInstallation();
-  Object.assign(installation.drivers, { token_service: { id: "occ", configuration: {} } });
+  Object.assign(installation.drivers, {
+    token_service: { id: "occ", configuration: {} },
+    credential_proxy: { id: installation.drivers.sandbox.id, implementation: "openshell" },
+  });
   const runtime = await loadInstallationFile(t, installation);
   assert.ok(runtime?.credentialDeliveryRegistration && runtime.sandboxDriver);
   assert.ok(runtime.computeDriver.resolveHarnessConfiguration);
-  const selected = installationControllerOptions(runtime.installation);
+  const selected = installationControllerOptions(runtime);
   return {
     selection: {
       sandboxDriver: runtime.sandboxDriver,
@@ -124,18 +127,21 @@ export async function loadSelectedOpenShellAgentInstallation(
     installation,
     computeId,
     tokenServiceId,
+    proxyId = installation.drivers.sandbox.id,
     core,
     gatewayClient,
   }: {
     installation: ReturnType<typeof buildSandboxInstallation>;
     computeId: string;
     tokenServiceId: string;
+    proxyId?: string | null;
     core: object;
     gatewayClient: OpenShellGatewayClient;
   },
 ) {
   Object.assign(installation.drivers, {
     token_service: { id: tokenServiceId, configuration: {} },
+    ...(proxyId === null ? {} : { credential_proxy: { id: proxyId, implementation: "openshell" } }),
   });
   installation.drivers.compute.id = computeId;
   Reflect.deleteProperty(installation.drivers.compute.configuration.network, "gatewayClients");

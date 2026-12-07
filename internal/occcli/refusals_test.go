@@ -24,7 +24,7 @@ func TestRefusalHintTableCoversEveryCommand(t *testing.T) {
 	walk = func(command *cobra.Command) {
 		for _, child := range command.Commands() {
 			switch child.Name() {
-			case "help", "completion", "dev":
+			case "help", "completion", "dev", "version":
 				// Local commands: they send no OCC request.
 				continue
 			}

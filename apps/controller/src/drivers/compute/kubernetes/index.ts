@@ -4606,13 +4606,8 @@ export class KubernetesComputeDriver implements ComputeDriver {
     }
     this.credentialDeliveryRegistration = selection.credentialDeliveryRegistration;
     this.sandboxDriver = selection.sandboxDriver;
-    if (
-      this.credentialDeliveryRegistration !== undefined &&
-      this.credentialDeliveryRegistration.require("sandbox") !== this.sandboxDriver
-    ) {
-      throw new ConfigurationFailure(
-        "Staged credential delivery requires the selected Sandbox owner.",
-      );
+    if (this.credentialDeliveryRegistration !== undefined && this.sandboxDriver === undefined) {
+      throw new ConfigurationFailure("Staged credential delivery requires a selected Sandbox.");
     }
     const harnessResources: HarnessResources<ManagedKubernetesObject> = {
       ensureWorkspace: (owner, namespace) =>
@@ -5103,9 +5098,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       sandboxDriverId !== undefined &&
       sandboxDriverId === this.sandboxDriver?.id &&
       this.selectedHarness.kind === "sandbox" &&
-      this.credentialDeliveryRegistration?.require("sandbox") === this.sandboxDriver &&
-      this.credentialDeploymentProxyDriver?.capability === "credential_proxy" &&
-      this.credentialDeploymentProxyDriver.id === sandboxDriverId
+      this.credentialDeploymentProxyDriver?.capability === "credential_proxy"
     );
   }
 
@@ -16771,7 +16764,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       isNativeStagedRepositoryRevision(revision) &&
       this.stagedRepositoryComposition(revision.sandboxDriverId) &&
       revision.sandboxPolicy?.implementation === this.sandboxDriver?.implementation &&
-      revision.credentialDeployment?.proxyDriverId === revision.sandboxDriverId;
+      revision.credentialDeployment?.proxyDriverId === this.credentialDeploymentProxyDriver?.id;
     if (
       revision.compute.id !== this.id ||
       revision.compute.implementation !== this.implementation ||

@@ -283,6 +283,13 @@ export async function startHttpsIngress({
     });
     incoming.pipe(upstream);
   });
+  // The HTTP connection sweep misses sockets still negotiating TLS.
+  /** @type {Set<import("node:net").Socket>} */
+  const sockets = new Set();
+  ingress.on("connection", (socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+  });
   ingress.listen({ port, host: "127.0.0.1", reusePort });
   await once(ingress, "listening");
   return {
@@ -291,6 +298,9 @@ export async function startHttpsIngress({
       await new Promise((resolve, reject) => {
         ingress.close((error) => (error ? reject(error) : resolve()));
         ingress.closeAllConnections();
+        for (const socket of sockets) {
+          socket.destroy();
+        }
       });
     },
   };

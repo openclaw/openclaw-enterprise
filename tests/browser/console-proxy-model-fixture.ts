@@ -54,7 +54,7 @@ export async function createProxyModelFixture(
   let state: PlatformStateStore | undefined;
   const computeDriver = computeDriverFactory?.(runtime) ?? appOptions.computeDriver;
   const { fixture, namespace, installation } = await createReadyConsoleNamespace(t, label, {
-    ...installationControllerOptions(runtime.installation),
+    ...installationControllerOptions(runtime),
     ...appOptions,
     ...(computeDriver === undefined ? {} : { computeDriver }),
     backends: runtime.installation.backend,

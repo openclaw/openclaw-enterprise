@@ -34,6 +34,7 @@ import {
   mayReturnFocus,
   REVEAL_FIELD,
   revealField,
+  setDescription,
   setFieldError,
   setHidden,
   setStatusTone,
@@ -805,10 +806,14 @@ export function renderCreateAgent(
   renderAgentForm(context, {}, {}, {}, returning);
 }
 
-// Moves focus to the page heading when the control that had it left with a replaced form
-// (findings 1446, 2098).
-function focusHeading(context: CreateAgentContext) {
-  if (document.activeElement === document.body && context.isCurrent()) {
+// When replacement removes the focused control, fall back to the page heading
+// (findings 1446, 2098). Leave focus alone if it moved elsewhere.
+function focusAfterReplacement(context: CreateAgentContext, restore?: () => void) {
+  if (document.activeElement !== document.body || !context.isCurrent()) {
+    return;
+  }
+  restore?.();
+  if (document.activeElement === document.body) {
     context.view.closest(".content")?.querySelector("h1")?.focus();
   }
 }
@@ -817,7 +822,10 @@ function focusHeading(context: CreateAgentContext) {
 // Every panel is already built, so Left/Right and Home/End select as they move focus, as the
 // Workspace file tabs do. Hidden panels keep their fields: the form's state and validation span
 // every tab, and a field the form reveals selects its tab.
-function createAgentTabs(entries: readonly (readonly [string, string, HTMLElement])[]) {
+function createAgentTabs(
+  entries: readonly (readonly [string, string, HTMLElement])[],
+  onSelect: (panel: HTMLElement) => void,
+) {
   const tabs = entries.map(([id, label, panel]) => {
     const tab = button(label, () => select(panel), {
       id: `create-tab-${id}`,
@@ -831,6 +839,7 @@ function createAgentTabs(entries: readonly (readonly [string, string, HTMLElemen
     return tab;
   });
   function select(shown: HTMLElement) {
+    onSelect(shown);
     for (const [index, [, , panel]] of entries.entries()) {
       const tab = tabs[index];
       panel.hidden = panel !== shown;
@@ -2213,7 +2222,7 @@ function renderAgentForm(
     typeof presetOptions.presetName === "string"
       ? element(
           "p",
-          { className: "create-agent-origin" },
+          { id: "create-agent-origin", className: "create-agent-origin" },
           element("span", { className: "badge" }, `From Preset · ${presetOptions.presetName}`),
         )
       : null;
@@ -2221,10 +2230,7 @@ function renderAgentForm(
   let channelEnrollmentPending = false;
   let createPending = false;
   let outcomeUnknown = false;
-  let rejectedAgentAttempt:
-    | { kind: "ordinary" }
-    | { kind: "repository-scoped"; repositoryPolicy: "current" | "reloading" | "reload-required" }
-    | undefined;
+  let repositoryRetry: "reload-required" | "reloading" | "current" | undefined;
   let savedConfiguration = draft.savedConfiguration;
   let savedAgent: SavedAgent | undefined;
   const feedback = element("p", { className: "error", role: "alert" });
@@ -2241,7 +2247,7 @@ function renderAgentForm(
     if (!discardsWork() || window.confirm("Discard this draft and start again?")) {
       context.drafts.forget("channels");
       renderCreateAgent(context);
-      focusHeading(context);
+      focusAfterReplacement(context);
     }
   });
   // A refusal of a Configuration setting the Preset's variables filled names those variables, and
@@ -2300,20 +2306,36 @@ function renderAgentForm(
       void loadInstallationCapabilities();
     }
   });
-  const recoveryMessage = element("p", { className: "muted" });
-  const requireRepositoryReload = () => {
-    rejectedAgentAttempt = { kind: "repository-scoped", repositoryPolicy: "reload-required" };
-  };
-  const repositoryRetryLocked = () =>
-    rejectedAgentAttempt?.kind === "repository-scoped" &&
-    rejectedAgentAttempt.repositoryPolicy !== "current";
-  const requiresRepositories = () => rejectedAgentAttempt?.kind === "repository-scoped";
+  const recoveryMessage = element("p", { id: "create-recovery-message", className: "muted" });
+  const requiresRepositories = () => repositoryRetry !== undefined;
+  const repositoryRetryLocked = () => requiresRepositories() && repositoryRetry !== "current";
+  function setRepositoryRetry(next: typeof repositoryRetry) {
+    // A second rejection or reload supersedes the earlier reload confirmation.
+    if (repositoryRetry === "current") {
+      showSavedStatus();
+    }
+    repositoryRetry = next;
+  }
+  function repositoryRecoveryHint(configurationId: string) {
+    if (repositoryRetry === "reloading") {
+      return "Reloading repository choices…";
+    }
+    if (repositoryRetry === "reload-required") {
+      return `Repository-scoped Agent creation returned a known rejection. Configuration ${configurationId} remains saved. Reload repository choices to retry, or start a new draft.`;
+    }
+    if (repositories.missingRequiredSelection()) {
+      return "Choose at least one approved repository on the Repositories tab to retry. To continue without one, select Start a new draft.";
+    }
+    return repositories.scoped()
+      ? "Review the selected GitHub repositories against the current limits before retrying."
+      : "Check the access level for each selected repository before retrying.";
+  }
   const reloadRepositories = button("Reload repository choices", async () => {
-    if (rejectedAgentAttempt?.kind !== "repository-scoped" || !savedConfiguration) {
+    if (!requiresRepositories() || !savedConfiguration) {
       return;
     }
     pending = true;
-    rejectedAgentAttempt = { kind: "repository-scoped", repositoryPolicy: "reloading" };
+    setRepositoryRetry("reloading");
     updateControls();
     feedback.textContent = "";
     try {
@@ -2323,26 +2345,19 @@ function renderAgentForm(
         case "expired":
           return;
         case "success":
-          rejectedAgentAttempt = { kind: "repository-scoped", repositoryPolicy: "current" };
-          recovery.hidden = false;
-          recoveryMessage.textContent = repositories.scoped()
-            ? "Review the retained GitHub selections against the current limits before retrying."
-            : "Select at least one current repository and an authorization level to retry this Agent. To continue without repository access, start a new draft; the saved Configuration will remain available.";
-          savedStatus.textContent = `Repository choices reloaded. Configuration ${savedConfiguration.id} remains saved and will be reused if you retry Agent creation.`;
+          repositoryRetry = "current";
+          savedStatus.textContent = `Repository choices reloaded. Retrying uses the saved Configuration ${savedConfiguration.id}.`;
           return;
         case "denied":
-          requireRepositoryReload();
-          recovery.hidden = false;
+          repositoryRetry = "reload-required";
           feedback.textContent = `Repository choices could not be reloaded because Agent creation is denied. Configuration ${savedConfiguration.id} remains saved. Retry the reload or start a new draft.`;
           return;
         case "conflict":
-          requireRepositoryReload();
-          recovery.hidden = false;
+          repositoryRetry = "reload-required";
           feedback.textContent = `Repository choices could not be reloaded because this Namespace no longer accepts new Agents. Configuration ${savedConfiguration.id} remains saved. Start a new draft only after the Namespace can accept Agents again.`;
           return;
         case "unavailable":
-          requireRepositoryReload();
-          recovery.hidden = false;
+          repositoryRetry = "reload-required";
           feedback.textContent = `Repository choices could not be reloaded. Configuration ${savedConfiguration.id} remains saved. Retry the reload or start a new draft.`;
           return;
       }
@@ -2464,15 +2479,60 @@ function renderAgentForm(
     options: PresetOptions,
     replacement: Partial<CreateAgentDraft>,
   ) => {
+    const hasChanges = isTouched();
     if (
       startOver.disabled ||
-      (isTouched() && !window.confirm("Discard this draft and fill the form again?"))
+      (hasChanges && !window.confirm("Discard this draft and fill the form again?"))
     ) {
       return false;
     }
+    // The Preset can arrive between keystrokes. A confirmed discard still starts at the heading.
+    const focused = hasChanges ? null : document.activeElement;
+    const selection =
+      focused === configuration
+        ? {
+            text: configuration.value,
+            start: configuration.selectionStart,
+            end: configuration.selectionEnd,
+            direction: configuration.selectionDirection,
+            top: configuration.scrollTop,
+            left: configuration.scrollLeft,
+          }
+        : null;
     context.drafts.forget("channels");
-    renderAgentForm(context, settings, options, replacement);
-    focusHeading(context);
+    const next = renderAgentForm(context, settings, options, replacement);
+    focusAfterReplacement(context, () => {
+      if (focused === name) {
+        next.name.focus();
+      } else if (focused === configuration || focused?.parentElement === tabs) {
+        const editor = next.configuration;
+        let target: HTMLElement | null;
+        if (selection) {
+          revealField(editor);
+          // Keep the section open, but require a deliberate Tab before editing different text.
+          target =
+            selection.text === editor.value
+              ? editor
+              : next.tabs.querySelector('[aria-selected="true"]');
+        } else {
+          target = next.tabs.querySelector(`#${focused.id}`);
+          target?.click();
+        }
+        if (!target) {
+          return;
+        }
+        if (next.presetBadge) {
+          setDescription(target, next.presetBadge.id, true);
+        }
+        if (selection && target === editor) {
+          editor.setSelectionRange(selection.start, selection.end, selection.direction);
+          editor.focus();
+          editor.scrollTo(selection.left, selection.top);
+        } else {
+          target.focus();
+        }
+      }
+    });
     return true;
   };
   const presets = createPresetFields(context, replaceForm, returning, {
@@ -2511,7 +2571,6 @@ function renderAgentForm(
     "div",
     {},
     presetSection,
-    ...(presetBadge ? [presetBadge] : []),
     field("Agent name", name, "Unique within this Namespace."),
     authSection,
     nativeAdminField,
@@ -2546,7 +2605,7 @@ function renderAgentForm(
       },
       // New-Agent repository choices authorize Agent create: read them once an answer allows it,
       // never to learn the answer (finding 2909).
-      { held: namespacePermissions?.agents?.create !== true },
+      { held: namespacePermissions?.agents?.create !== true, requiresRepositories },
     )).section,
   );
   const pluginsPanel = element("div", {}, pluginFields.section);
@@ -2595,14 +2654,28 @@ function renderAgentForm(
     repositoriesPanel,
     workspacePanel,
   );
-  const tabs = createAgentTabs([
-    ["basics", "Basics", basicsPanel],
-    ["configuration", "Configuration", configurationPanel],
-    ["plugins", "Plugins", pluginsPanel],
-    ["channels", "Channels", channelsPanel],
-    ["repositories", "Repositories", repositoriesPanel],
-    ["workspace", "Workspace files", workspacePanel],
-  ]);
+  const tabs = createAgentTabs(
+    [
+      ["basics", "Basics", basicsPanel],
+      ["configuration", "Configuration", configurationPanel],
+      ["plugins", "Plugins", pluginsPanel],
+      ["channels", "Channels", channelsPanel],
+      ["repositories", "Repositories", repositoriesPanel],
+      ["workspace", "Workspace files", workspacePanel],
+    ],
+    (panel) => {
+      if (!presetBadge || presetBadge.parentElement === panel) {
+        return;
+      }
+      // On Basics the chooser can show a different, unapplied Preset. Keep the origin
+      // beside the fields it filled. Channels lives outside the form.
+      if (panel === basicsPanel) {
+        presetSection.after(presetBadge);
+      } else {
+        panel.prepend(presetBadge);
+      }
+    },
+  );
   form.addEventListener("beforeinput", (event) => {
     // Model ID and JSON can undo each other's edits. Dropping a stale edit must
     // not silently redirect the same action to an unrelated field such as Name.
@@ -2760,7 +2833,7 @@ function renderAgentForm(
       !outcomeUnknown &&
       !requestAdmitted &&
       !provisioningAttempt &&
-      rejectedAgentAttempt?.kind !== "repository-scoped"
+      !requiresRepositories()
     ) {
       context.setDraftCapture(captureDraft, unsavedDraft);
     }
@@ -3380,6 +3453,12 @@ function renderAgentForm(
     if (modeNativelyDisabled) {
       mode.disabled = true;
     }
+    const needsRepositoryRecovery =
+      !savedAgent && (repositoryRetryLocked() || repositories.missingRequiredSelection());
+    recovery.hidden = Boolean(savedAgent) || !requiresRepositories();
+    if (!recovery.hidden && savedConfiguration) {
+      setText(recoveryMessage, repositoryRecoveryHint(savedConfiguration.id));
+    }
     if (capabilitiesSettled()) {
       let nextStatus = "";
       if (namespaceCapabilityFailure) {
@@ -3393,11 +3472,12 @@ function renderAgentForm(
       } else if (!modeUnavailable && notReady && !savedCredentialSource && usesNewStaticSource()) {
         nextStatus =
           "Credential Sources require a ready Namespace. Saving the Agent is unavailable until then.";
+      } else if (needsRepositoryRecovery) {
+        // The recovery panel gives the next step instead of promising a save or deployment.
+        nextStatus = "";
       } else if (!modeUnavailable && repositories.scoped()) {
         if (!repositories.hasValidSelection()) {
-          nextStatus = repositories.permissionConflict()
-            ? "Resolve the permission mismatch in Repositories before saving the Agent draft."
-            : "Select a GitHub App Client and approved repository access before saving the Agent draft.";
+          nextStatus = repositories.draftSelectionHint();
         } else {
           nextStatus = repositories.bindings().length
             ? "Save the Agent and its GitHub access as a draft. OCE prepares the credential Source when you deploy."
@@ -3649,12 +3729,15 @@ function renderAgentForm(
     if (
       !savedAgent &&
       capabilitiesSettled() &&
-      (namespaceRefusesAgents() || (!selectedModeUnavailable() && provisioningWaitsForNamespace()))
+      (namespaceRefusesAgents() ||
+        (!needsRepositoryRecovery && !selectedModeUnavailable() && provisioningWaitsForNamespace()))
     ) {
       submitReason = capabilityStatus;
     } else if (capabilityDiscoveryDenied && !capabilitiesUnreadable && !accessStatus.hidden) {
       // The refused Installation read's block above the form says why Create waits (finding 2092).
       submitReason = accessStatus;
+    } else if (needsRepositoryRecovery) {
+      submitReason = repositoryBlock.hidden ? recoveryMessage : repositoryBlock;
     } else if (!savedAgent && repositories.scoped() && !repositories.hasValidSelection()) {
       submitReason = capabilityStatus;
     } else if (!repositoryBlock.hidden) {
@@ -3683,7 +3766,7 @@ function renderAgentForm(
     submit.hidden = credentialGrantRefused;
     submit.textContent = savedAgent
       ? "Retry credential access"
-      : repositories.scoped()
+      : repositories.usesDraftAction()
         ? "Save Agent draft"
         : "Create Agent";
     submit.setAttribute("aria-busy", createPending ? "true" : "false");
@@ -3773,6 +3856,10 @@ function renderAgentForm(
   }
   async function savePatSource() {
     if (savePatForDiscovery.hidden || savePatForDiscovery.disabled) {
+      return;
+    }
+    // Saving locks the chooser, so resolve any unused selection first.
+    if (presets.refuseUnused()) {
       return;
     }
     const values = parseObject(configuration, configurationError);
@@ -4292,7 +4379,7 @@ function renderAgentForm(
       return;
     }
     const bindings = configurationSecretBindings;
-    if (!savedAgent && !repositories.validate({ required: requiresRepositories() })) {
+    if (!savedAgent && !repositories.validate()) {
       revealField(repositories.section);
       repositories.section.focus();
       return;
@@ -4743,20 +4830,9 @@ function renderAgentForm(
                     : undefined) ?? createRefusal(cause, mutationStarted),
                 );
       if (!savedAgent && savedConfiguration && knownRejection) {
-        if (repositoryBindings.length) {
-          requireRepositoryReload();
-        } else {
-          rejectedAgentAttempt = { kind: "ordinary" };
-        }
-        if (rejectedAgentAttempt?.kind === "repository-scoped") {
-          recoveryMessage.textContent = `Repository-scoped Agent creation returned a known rejection. Configuration ${savedConfiguration.id} remains saved. Reload current repository choices to refresh policy before retrying, or start a new draft. Starting a new draft does not delete this Configuration.`;
-          recovery.hidden = false;
-        } else {
-          recovery.hidden = true;
-        }
-      } else if (outcomeUnknown) {
-        rejectedAgentAttempt = undefined;
-        recovery.hidden = true;
+        setRepositoryRetry(repositoryBindings.length ? "reload-required" : undefined);
+      } else if (outcomeUnknown || savedAgent) {
+        repositoryRetry = undefined;
       }
       // A plugin refusal's own fixes edit the Configuration or move the Agent, and this form can
       // no longer edit the Configuration it saved. Name the fix that works here (finding 1863).
@@ -4827,4 +4903,5 @@ function renderAgentForm(
   context.onResume?.(observeCreateActions);
   context.setDraftCapture(captureDraft, unsavedDraft);
   context.setDiscardOnExit(false);
+  return { name, tabs, presetBadge, configuration };
 }

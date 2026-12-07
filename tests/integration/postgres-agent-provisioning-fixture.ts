@@ -195,7 +195,10 @@ function installationDrivers({
           configuration: {},
         },
         ...(openShell
-          ? { sandbox: openShell.installation.drivers.sandbox }
+          ? {
+              sandbox: openShell.installation.drivers.sandbox,
+              credential_proxy: openShell.installation.drivers.credential_proxy,
+            }
           : sandboxDriver === undefined
             ? {}
             : {
@@ -214,12 +217,14 @@ function installationDrivers({
     ...(sandboxDriver === undefined ? {} : { sandboxDriver }),
     ...(openShell?.sandboxDriver && {
       sandboxDriver: openShell.sandboxDriver,
+      sandboxRegistration: openShell.sandboxRegistration,
       credentialDeliveryRegistration: openShell.credentialDeliveryRegistration,
+      nativeCredentialDelivery: openShell.nativeCredentialDelivery,
       namespaceLifecycleBindings: [
         sandboxNamespaceLifecycleBinding(
           computeDriver,
           openShell.sandboxDriver,
-          openShell.credentialDeliveryRegistration,
+          openShell.sandboxRegistration,
         ),
       ],
     }),

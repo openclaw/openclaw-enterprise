@@ -2429,7 +2429,7 @@ async function createNativeModelConsoleFixture(
   let state: PlatformStateStore | undefined;
   const fixture = await createConsoleAppFixture(t, {
     provisionedPeople: [],
-    ...installationControllerOptions(runtime.installation),
+    ...installationControllerOptions(runtime),
     ...(deliveryUnavailable && {
       dedicatedModelDelivery(sandbox: Parameters<typeof dedicatedModelDelivery>[0]) {
         if (deliveryUnavailable()) {
