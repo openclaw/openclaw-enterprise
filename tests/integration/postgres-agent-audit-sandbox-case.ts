@@ -476,9 +476,7 @@ export async function checkOpenShellHeadroom(input: {
   pool: pg.Pool;
   state: PostgresPlatformState;
   revision: AgentRevision;
-  startCapped: (
-    maxBytes: bigint,
-  ) => Promise<{ post: Post; postResponse: PostResponse; pool: pg.Pool }>;
+  startCapped: () => Promise<{ postResponse: PostResponse; state: PostgresPlatformState }>;
   post: Post;
   gateway: { token: string; event: () => unknown };
   warnings: () => readonly Readonly<Record<string, unknown>>[];
@@ -494,16 +492,14 @@ export async function checkOpenShellHeadroom(input: {
         [id],
       )
     ).rowCount;
-  const used = await pool.query<{ size: string }>(
-    "SELECT pg_total_relation_size('occ.audit_events')::text AS size",
-  );
-  const capped = await input.startCapped((BigInt(used.rows[0]!.size) * 5n) / 4n);
+  const capped = await input.startCapped();
   // Pair the decision with a loss report so we verify records_dropped is suppressed on 503.
   const decisionWithLoss = otlpEnvelope(sandboxId, [
     decisionRecord(sandboxId, randomUUID(), 2),
     lossRecord(3),
   ]);
-  assert.equal(await capped.post(decisionWithLoss, token, "openshell", route), 503);
+  const shell = await capped.postResponse(decisionWithLoss, token, "openshell", route);
+  assert.equal(shell.status, 503, shell.body);
   assert.equal(await stored(sandboxId), 0);
   const refused = input
     .warnings()
@@ -526,12 +522,13 @@ export async function checkOpenShellHeadroom(input: {
       );
   assert.equal(droppedLogs().length, 0, "records_dropped must be suppressed on 503 failure");
 
-  // The same table still admits a Gateway row and a repository send receipt.
-  assert.equal(await capped.post(input.gateway.event(), input.gateway.token), 204);
+  // The same cap still admits a Gateway row and a repository send receipt.
+  const gateway = await capped.postResponse(input.gateway.event(), input.gateway.token);
+  assert.equal(gateway.status, 204, gateway.body);
   const installation = await state.loadInstallation();
   assert.ok(installation);
   const receiptId = randomUUID();
-  state.observeReceiptAuthorization(
+  capped.state.observeReceiptAuthorization(
     {
       installationId: installation.id,
       namespaceId: revision.namespaceId,
