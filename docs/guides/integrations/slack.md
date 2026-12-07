@@ -2,7 +2,9 @@
 
 Connect a dedicated Codex Agent to a Slack workspace using Socket Mode. A
 Kubernetes installation and an existing Slack app are required. Slack credentials
-go to the Agent's gateway; model credentials are configured separately.
+go to the Agent's gateway. Configure model credentials separately.
+Kubernetes refuses deployment with HTTP delivery, including account overrides.
+Socket Mode needs no public callback domain.
 
 ## Before you start
 
@@ -97,7 +99,7 @@ If you manage Configuration through the API, use the
 [native Slack Socket Mode example](../../reference/configuration/secrets.md#native-channel-configuration).
 The Slack directory lookup API takes `sourceId` in place of `secretId`.
 The console supports the default Socket Mode account and gateway environment
-references; non-Socket settings, wildcard channel maps, mixed per-channel
+references. Wildcard channel maps, mixed per-channel
 mention settings, mixed per-channel sender lists, and sender IDs that cannot be
 represented in a comma-separated field may need an API edit.
 

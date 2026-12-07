@@ -1,22 +1,16 @@
 # Deploy and verify production Agents
 
-Deploy an Agent into a ready Namespace and verify model execution. Complete
-[control-plane installation](production-installation.md) and its authenticated
-API check. Run commands from the repository root, retaining credentials and
-Kubernetes context. See [credential grants at deployment](../../reference/authorization/default-users.md#grant-an-agent-its-credentials-at-deployment).
-
-Use Bash, Python 3, kubectl, and the OCC CLI for the commands below. For browser
-deployment, prepare the Namespace and follow the
-[console deployment workflow](../../reference/console/create-and-deploy.md).
+Complete [installation and its API check](production-installation.md). Keep the
+credentials and Kubernetes context. Run Bash, Python 3, kubectl, and OCC CLI
+commands from the repository root. For browser deployment, see the
+[Console guide](../../reference/console/create-and-deploy.md).
 
 ## Prepare each Namespace
 
 ### Use a driver-managed Kubernetes namespace
 
-Fresh bootstrap creates an OCC Namespace named `default`. Use it or create
-another Namespace with `occ namespace create NAME`. Creation can return while
-the worker is still provisioning. Run `occ namespace list` and export the
-server-assigned ID of the Namespace you selected.
+Use `default` or run `occ namespace create NAME`. Wait for `occ namespace list`
+to show the Namespace as ready, then export its ID.
 
 ```bash
 occ namespace list
@@ -304,24 +298,35 @@ CONFIGURATION_ID="$(printf '%s' "$CONFIGURATION_RESPONSE" | python3 -c 'import j
 export CONFIGURATION_ID
 ```
 
-Create the Agent with the captured Configuration ID and the matching execution
-mode. Mismatched Harness and mode pairs fail before deployment. Create a
-[Namespace-owned OCC Secret](../../reference/drivers/kubernetes-secret.md#create-a-namespace-owned-secret)
-containing the credential; set `HARNESS_SECRET_ID` to its `data.id`. Choose
-`api_key`, or `codex_pat` for Dedicated Codex with an externally issued
-[Codex service-account token](../../reference/console/create-and-deploy.md#create-an-agent).
-Neither requires a Backend. The caller needs exact Secret `operate`.
-For OCE-managed accounts, use the account/Backend binding in
-[Harness authentication](../../reference/agents.md#harness-authentication).
+Choose the matching Agent.
+
+**Embedded OpenClaw** is for testing. Use Kubernetes Compute with
+[Gateway credential delivery](../../reference/drivers/kubernetes-compute/gateway-credentials.md). Register a static [OpenAI API key Source](../../reference/credential-sources/managed-static.md#openai-api-key)
+in the same Namespace. Use **Credentials** or follow `occ credential-source create --help`.
+Copy its `cs_` ID. The caller needs exact Source `operate`.
 
 ```bash
-unset AGENT_ID
-: "${AGENT_EXECUTION_MODE:?choose embedded or dedicated above}"
+MODEL_SOURCE_ID='<ready Source ID>'
+printf '{"name":"production-agent","configurationId":"%s","executionMode":"%s","harnessAuth":{"method":"credential_source","sourceId":"%s"},"credentialSources":[{"sourceId":"%s"}]}\n' \
+  "$CONFIGURATION_ID" "$AGENT_EXECUTION_MODE" "$MODEL_SOURCE_ID" "$MODEL_SOURCE_ID" > agent.json
+```
+
+**Dedicated Codex** can use [OpenShell and a Credential Source](deploy-first-agent.md).
+For the configuration above without OpenShell, use a [Namespace Secret](../../reference/drivers/kubernetes-secret.md#create-a-namespace-owned-secret).
+The caller needs exact Secret `operate`.
+
+```bash
 : "${HARNESS_SECRET_ID:?set the OCC Secret ID containing the credential}"
 export HARNESS_SECRET_ID
 export HARNESS_AUTH_METHOD='api_key' # Or codex_pat for Dedicated Codex.
 printf '{"name":"production-agent","configurationId":"%s","executionMode":"%s","harnessAuth":{"method":"%s","source":{"kind":"secret","namespaceId":"%s","id":"%s"}}}\n' \
-  "$CONFIGURATION_ID" "$AGENT_EXECUTION_MODE" "$HARNESS_AUTH_METHOD" "$NAMESPACE_ID" "$HARNESS_SECRET_ID" > agent.json &&
+  "$CONFIGURATION_ID" "$AGENT_EXECUTION_MODE" "$HARNESS_AUTH_METHOD" "$NAMESPACE_ID" "$HARNESS_SECRET_ID" > agent.json
+```
+
+Save the Agent.
+
+```bash
+unset AGENT_ID
 AGENT_RESPONSE="$(occ agent create --file agent.json --output json)" &&
 AGENT_ID="$(printf '%s' "$AGENT_RESPONSE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')" &&
 export AGENT_ID
@@ -373,6 +378,8 @@ After a match, [deploy](#prepare-transport-credentials-and-deploy) and
 [verify a model reply](#verify-production-workloads).
 
 ### Grant the Agent access to its model Secret
+
+Only the Namespace Secret example needs this procedure.
 
 With transactional native IAM, [deploy](#prepare-transport-credentials-and-deploy)
 to grant access. A refused deployment writes no grant. If the IAM Driver manages
@@ -485,7 +492,7 @@ repository.
 You need `deploy` on this Agent and `read` on its saved Configuration.
 You and the [Agent's service principal](../../reference/authorization/default-users.md#grant-an-agent-its-credentials-at-deployment)
 need `operate` on the model credential and each exact `secretBindings` credential.
-With [external IAM policy](../../reference/drivers/iam.md#namespace-policy-operations), grant the Agent `operate` before deployment.
+Managed transactional Native IAM can grant access at admission. Otherwise grant access before deployment.
 
 For this new, stopped Agent, review the saved Configuration and note its
 `generation`. Keep the caller identity, Namespace ID, Agent ID, Configuration ID,

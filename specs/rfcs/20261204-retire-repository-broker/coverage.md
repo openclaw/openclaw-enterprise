@@ -2,9 +2,12 @@
 rfc: index.md
 ---
 
-# Who uses the Repository broker today?
+# Repository broker coverage before removal of the local token mode
 
 [Retirement proposal](index.md) · Source review of [main at `c86fd5324e`](https://github.com/openclaw/openclaw-enterprise/tree/c86fd5324e00012b5579dd7603073e529397164a)
+
+The installed GitHub App broker remains supported. The local mode described
+below was retired in [#8205 · Remove the development GitHub token mode](https://github.com/openclaw/openclaw-enterprise/pull/8205).
 
 [**Standalone**](https://github.com/openclaw/openclaw-enterprise/blob/c86fd5324e00012b5579dd7603073e529397164a/apps/controller/src/repository-credentials.ts) describes the executable. **Prepared** describes one of its
 two credential modes. **Skipper** names the installed test that runs

@@ -13,11 +13,23 @@ and do not require the legacy egress proxy.
 
 ## Set GitHub App access for an OpenShell Agent
 
-Use the [native Git walkthrough](repository-credentials/openshell-git-push.md) to
-set up TokenService, the paired Sandbox and Credential Proxy, and the GitHub Backend.
-Install the App on the GitHub accounts that own your repositories.
+The local OpenShell guide selects the Console-managed GitHub Backend when
+you apply its configuration script. Running `occ dev up` alone skips that step.
+The Kubernetes and EKS guides select the Backend in their shared template.
+For other setups, follow the
+[native Git walkthrough](repository-credentials/openshell-git-push.md).
 
 ### Register the App
+
+Install the App on the GitHub account that owns the repositories. Select only
+the repositories you need. For Console-managed access with OCC TokenService,
+use these [repository permissions](../reference/repository-credentials/access-levels.md#console-managed-access).
+
+- To push, file issues and open pull requests, grant **Contents**, **Issues**
+  and **Pull requests** read and write access. Keep **Metadata** read-only.
+- For read-only access, grant **Contents** and **Metadata** read access. To
+  read private issues and pull requests, also grant read access to both
+  **Issues** and **Pull requests**.
 
 An Installation administrator opens **Credentials → Credential clients → Register client**.
 Select **GitHub App**. The available scopes depend on TokenService. OpenShell custody
@@ -50,7 +62,7 @@ Client with the key file. **Rotate** replaces the key and keeps the approved URL
 2. Choose **Read** or **Write** for each Namespace. The GitHub App permissions
    and [optional Installation limits](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients)
    can restrict the available choices. With **Write**,
-   enable pull request creation only if needed and available. Select
+   select pull request creation if the Agent needs to open pull requests. Select
    **Save repository access**. This changes grants through this Client and
    GitHub account only.
 3. As an Installation administrator, open **Repositories** on a new or existing
@@ -58,13 +70,20 @@ Client with the key file. **Rotate** replaces the key and keeps the approved URL
    later, check **Assign this account to the Agent** and save the draft. This
    assignment alone gives the Agent no repository access.
 4. Select repositories by name or ask the authorized editor to select them.
-   Use one account and the same permissions for every repository in the version.
-   For example, if one grant allows **Write** and another allows only **Read**,
-   keep **Read-only Git** on both. To use **Write** on all selected repositories,
-   their Namespace grants must also agree on whether to allow pull request creation.
-5. Save the draft and select **Deploy new version**. If access changed, review
+   Use one account and the same access for every selection. Choose **Read-only Git**
+   for read access. For **Read/write Git**, every repository must grant the
+   Namespace **Write** and have the same pull request creation setting. With
+   OCC TokenService and App **Issues** write access, **Read/write Git** also
+   lets the Agent file issues.
+5. Save the draft. If the Agent is running, select **Stop** and wait until it has
+   no active revision. Select **Deploy new version**. If access changed, review
    the current choices. Remove obsolete selections and explicitly select any
    replacements. Verify Git access from the deployed Agent.
+
+If saving repository access reports that the GitHub account assignment changed
+(`409 RESOURCE_CONFLICT`), select **Reload draft**. Review the current assignment
+and choose repositories again before saving. The refused save leaves the current
+assignment and selection intact.
 
 To remove a grant, choose **No access** for the Namespace and save. If GitHub
 is unavailable, open **Review saved access** first. Existing access can continue
@@ -93,7 +112,7 @@ It requires one immutable registry ConfigMap shared by API, worker and service,
 a separate public CA Secret, worker-only App-key and custody Secrets, and sender
 configuration and TLS Secrets. The [registry reference](../reference/repository-credentials.md#canonical-platform-registry)
 defines repository and Namespace policy. Set `sessionDurationSeconds: 86400` for
-a 24-hour version; keep it within the registry's maximum.
+a 24-hour finite Git grant. Stay within the registry maximum.
 
 The chart's `repositoryCredentials.enabled` defaults to `false`. Follow the
 installation guide for Backend/Driver selection, images, registry, Secrets,
@@ -111,52 +130,78 @@ docker build -f deploy/runtime/Dockerfile \
   -t openclaw-enterprise-runtime:repository-credentials .
 ```
 
-The image includes Git, the client helper and pinned `gh` 2.103.2. Publish or
-import it, select its digest and configure model authentication.
+Publish or import the image, select its digest and configure model authentication.
+Use Git for repository access and `oce-github pr-create --draft` for a permitted
+draft. The prepared broker does not authenticate stock `gh`.
 
-### Keep Git access on the same running Agent
+<a id="keep-git-access-on-the-same-running-agent"></a>
 
-For session-based Repository access, an Agent administrator can approve one
-repository binding until they remove that approval.
-The worker can then open another short session for the same running Agent without an hourly
-approval or a replacement Agent. Git can pause between sessions. The approval does not extend a
-token, change its repository or permissions, or grant access to a model.
+### Manage a standing repository approval
 
-Enable `allowStandingApprovals` in the Installation's repository registry and
-`allowStandingApproval` for that repository in the Agent's Namespace. Upgrade the API, worker,
-receipt owner and credential service together before enabling this policy. A deployment admitted
-with a finite grant keeps its original deadline. This includes `github-repository`:
-select one repository and review its explicit permission map before approving.
-Standing approval is unavailable when the Agent selects multiple repositories.
+The [example below](#create-and-deploy-an-agent) uses a finite grant.
+An Agent administrator can instead approve one binding until removal.
+Each Git session still expires. Approval leaves finite deadlines, token
+lifetimes, repository permissions and model access unchanged.
 
-1. Read `GET …/agents/{agentId}/repository-approval-scopes`. Review the resolved repository,
-   permissions and allowed operations, and retain its `scopeFingerprint`.
-2. Update the Agent with its current `configurationId` and a `repositoryStandingApproval`
-   containing `repositoryRef`, a new `approvalId`, `approved: true`, `duration: "until-removed"`,
-   and `expectedScopeFingerprint`. If the scope changed, review it again. Deploy the Agent once.
-3. To withdraw, read `GET …/agents/{agentId}/repository-approvals`, then pass the approval's
-   returned `generation` as `expectedGeneration` to `POST …/agents/{agentId}/repository-approvals/{approvalId}/remove`.
-   Fresh Git requests are denied even while cleanup is pending. A request with an issued one-use
-   permit can still start before its original send deadline, even after removal is acknowledged.
-   Do not replay a request whose outcome is unknown. See [prepared Git authorization](../reference/repository-credentials/prepared-native-git.md#what-a-request-authorizes).
-   On OpenShell, the worker removes Git and continues supervising the same execution if its
-   independent permissions still allow it. Stopping the Agent ends that execution.
+A standing approval can cover the first session. Before opening another,
+the worker must verify that the same execution is running and account for
+the previous session and credential. The bundled Kubernetes Compute Driver
+cannot provide that verification. Plan a new authorized deployment if the
+Agent needs Git after the first session ends.
 
-A refusal answers `409 RESOURCE_CONFLICT` and names the step: review the scope again, keep one
-binding, remove the approval before you change the binding, or ask an Installation administrator
-to allow standing approval. Redeploying a saved binding that no longer matches Namespace policy also returns `409`.
+#### Grant approval
 
-On the same Agent and repository, switching from `git-write` on one exact ref to
-`github-repository` can allow pushes to more branches even when GitHub permissions match.
-Remove the old approval using its current generation, then save the new binding. You can
-deploy with a finite grant. To approve until removed, reread and review the scope, then
-use a fresh `approvalId` and the new fingerprint. Reverting registry policy does not
-restore the removed approval or change a previously admitted revision.
+Have the Installation administrator upgrade the API, worker, receipt owner
+and credential service together. Enable `allowStandingApprovals` in the
+registry and `allowStandingApproval` for this repository in the Namespace.
 
-The worker must recognize the same execution and account for its previous session and credential.
-If it returns after a known provider expiry, it waits out the clock allowance and records
-`expired` separately from confirmed revocation. An uncertain issuance, installation or retirement
-still requires recovery. Do not repeat an operation whose outcome is unknown.
+Save one `git-write` binding with one exact writable ref on the Agent.
+Reviewing and granting approval requires Agent `administer`. The
+[Agent update](../reference/agents.md#editable-configuration) also requires
+Agent `update`, Configuration `read` and the applicable model credential
+permissions.
+
+1. Read `GET …/agents/{agentId}/repository-approval-scopes`. Review the resolved
+   repository, permissions and operations. Keep the `scopeFingerprint`.
+2. Update the Agent with its current `configurationId`. In
+   `repositoryStandingApproval`, set `repositoryRef`, a new `approvalId`,
+   `approved: true`, `duration: "until-removed"` and the reviewed fingerprint
+   as `expectedScopeFingerprint`. Review any scope change before approving it.
+   Have an operator with [deployment permissions](deploy/production-agents.md#prepare-transport-credentials-and-deploy)
+   deploy a new version to use the approval.
+
+#### Withdraw a standing approval
+
+Check which grant the running version uses before you remove an approval.
+Plan for the worker to retire a version that depends on it. An earlier
+finite grant stays in place.
+
+1. With `administer` on the Agent, read `GET …/agents/{agentId}/repository-approvals`.
+2. Pass the approval's `generation` as `expectedGeneration` to
+   `POST …/agents/{agentId}/repository-approvals/{approvalId}/remove`.
+
+Removal blocks new authorizations under that approval even during cleanup.
+A request with an issued one-use permit can still start before its original
+send deadline, even after removal is acknowledged. Do not replay a request
+whose outcome is unknown. See [prepared Git authorization](../reference/repository-credentials/prepared-native-git.md#what-a-request-authorizes).
+
+Check the Agent and cleanup separately. Remove the saved binding too if
+future deployments must have no Git access. Follow the
+[finite withdrawal procedure](../reference/repository-credentials/prepared-native-git.md#install-and-check)
+for a running version with a finite grant.
+
+For `409 RESOURCE_CONFLICT`, follow the reported step. Check both policy
+switches, the binding and the current scope. Remove the approval before
+changing the binding. Review the new scope and use a fresh `approvalId`
+and fingerprint. Restoring the previous policy cannot reinstate a removed
+approval or change the settings saved in a deployed version.
+
+For a legacy `github-repository` binding, review its explicit permission map.
+It can allow more writable refs even when GitHub permissions match.
+
+The worker records known provider expiry as `expired` after the clock
+allowance. Check revocation separately. Resolve uncertain issuance,
+installation or retirement before continuing.
 
 ### Create and deploy an Agent
 
@@ -172,12 +217,30 @@ an ordinary draft, but cannot start guided provisioning. Other errors still
 block creation. Creation and deployment recheck Namespace repository policy: deploy refuses
 saved selections it no longer approves with `409 RESOURCE_CONFLICT`. See [repository discovery](../reference/console/repository-access.md#discover-and-select-repositories).
 
-For the API sequence, complete [Namespace and dedicated Codex preparation](deploy/production-agents.md#configure-the-agent-runtime)
-to prepare the Configuration and Namespace-owned model Secret `HARNESS_SECRET_ID`.
-Capture `CONFIGURATION_ID` and retain the production guide's
-operator environment, including `OCC_URL`, protected `OCC_SERVICE_KEY_FILE`,
-`NAMESPACE_ID` and Kubernetes context. The registry must authorize the actual
-platform Namespace ID. The example uses its `application` reference:
+For the CLI example, prepare the [Namespace](deploy/production-agents.md#prepare-each-namespace),
+[Dedicated Codex Configuration and model Secret](deploy/production-agents.md#configure-the-agent-runtime).
+Use the production environment, including `OCC_URL`, protected `OCC_SERVICE_KEY_FILE`,
+`NAMESPACE_ID`, `CONFIGURATION_ID`, `HARNESS_SECRET_ID` and Kubernetes context.
+Configure the gateway password for the TUI. Check that the Harness permits
+the workspace edits and Git commands. Arrange any required approvals.
+Return here before creating the Agent.
+
+The [sample registry](../reference/repository-credentials.md#canonical-platform-registry)
+names `example/project` as `application`. It selects `transport: git-only`
+and permits pushes only to `refs/heads/review/example-123`. Substitute your
+registry reference, approved repository and unused approved branch throughout.
+Use the platform Namespace ID. Keep `git-write` in the Agent request.
+
+Install the GitHub App on that repository with **Contents** read and write
+and **Metadata** read. Reads cover the repository. Keep branch protections
+in place. Only for an approved draft task, also grant **Pull requests** write
+access, select `transport: git-and-draft-pr` and set `pullRequestBase` to the
+approved target. Apply [registry changes](repository-credentials/installation.md)
+before deployment.
+
+Run each step only after the previous one succeeds. If you lose a create or
+deploy reply, inspect `occ agent list` or `occ agent revisions "$AGENT_ID"`.
+Do not repeat an uncertain write.
 
 ```bash
 export OCC_NAMESPACE="$NAMESPACE_ID"
@@ -201,101 +264,108 @@ body = {
 with open("agent.json", "w") as output:
     json.dump(body, output)
 PYTHON
-AGENT_RESPONSE="$(occ agent create --file agent.json --output json)"
-AGENT_ID="$(printf '%s' "$AGENT_RESPONSE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+```
+
+```bash
+unset AGENT_ID REVISION_ID
+AGENT_RESPONSE="$(occ agent create --file agent.json --output json)" &&
+AGENT_ID="$(printf '%s' "$AGENT_RESPONSE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')" &&
 export AGENT_ID
 ```
 
-Select `git-write` with one exact ref in the registry. Add `git-and-draft-pr`
-and an approved base only when the task needs draft creation.
-Add approved references for more repositories. API
-creation uses `POST /namespaces/$NAMESPACE_ID/agents`; the CLI returns the
-unwrapped Agent. Bindings confer no model access: before deploying, complete the
-production guide's exact Agent-principal Secret grant and initial transport
-credential provisioning. If you lack Installation administration permission,
-ask an administrator to grant the Agent's service principal `operate` on the
-exact model Secret.
+Repository access grants no model permissions. Check the
+[model Secret grant](deploy/production-agents.md#grant-the-agent-access-to-its-model-secret)
+and [transport credentials](deploy/production-agents.md#prepare-transport-credentials-and-deploy)
+for your Installation. Return here before deploying.
 
 ```bash
-REVISION_RESPONSE="$(occ agent deploy "$AGENT_ID" --output json)"
-REVISION_ID="$(printf '%s' "$REVISION_RESPONSE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+REVISION_RESPONSE="$(occ agent deploy "$AGENT_ID" --output json)" &&
+REVISION_ID="$(printf '%s' "$REVISION_RESPONSE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')" &&
 export REVISION_ID
-occ agent deployment-status "$AGENT_ID" "$REVISION_ID"
 ```
 
-Repeat the status command until it reports `succeeded`; a matching
-`activeRevisionId` alone can name a version that is still starting or has
-failed. The saved version exposes
-repository references, profiles and its fixed deadline. Deployment readiness
-alone does not prove a model task or GitHub operation. Failed policy checks,
-unsupported topology, missing material or expired authority must be corrected
-before proceeding; do not add a PAT as a fallback.
+You need `read` on this Agent revision to check its
+[deployment status](../reference/agents.md#deployment-status).
+
+```bash
+occ agent deployment-status "$AGENT_ID" "$REVISION_ID" --output json
+```
+
+Read `status` even if the command succeeds.
+
+- For `queued` or `running`, repeat only the status check. When available,
+  `progress.lastAttempt` explains the last attempt and `progress.nextAttemptAt`
+  gives the earliest next attempt. If you stop waiting, the outcome is still
+  unknown.
+- On `failed`, stop and follow `error.message`. This deployment is terminal
+  even if the Agent is running. Check cleanup separately. Do not substitute
+  a personal access token.
+- On `succeeded`, review warnings and repository access. Confirm that
+  `currentAgent.activeRevisionId` matches `REVISION_ID`. If the Agent details
+  are missing, have someone with read access verify the active version.
+
+Check the saved settings you can read with
+`occ agent revision "$AGENT_ID" "$REVISION_ID" --output json`.
 
 ### Ask the Agent to work in the repository
 
-Select the Ready active `GATEWAY_POD` using the
-[production TUI procedure](deploy/production-tui.md),
-then send a normal model task. Use a repository and temporary branch explicitly
-approved for writes; replace `example/project` with the registry's canonical
-name:
+Follow the [production TUI procedure](deploy/production-tui.md) until the
+model returns the exact nonce. Press Ctrl+D to exit that client. In the same
+operator shell, use the Ready `GATEWAY_POD` and `GATEWAY_NAMESPACE` for this
+`REVISION_ID`. Substitute your approved names.
 
 ```bash
 REPOSITORY_TASK_SESSION="repository-task-$(date +%Y%m%d%H%M%S)"
 kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" \
-  -n "$TENANT_NAMESPACE" exec -it "$GATEWAY_POD" -c gateway -- \
+  -n "$GATEWAY_NAMESPACE" exec -it "$GATEWAY_POD" -c gateway -- \
   env -u OPENAI_API_KEY OPENCLAW_STATE_DIR=/tmp/occ-tui-client \
   node /app/openclaw.mjs tui --session "$REPOSITORY_TASK_SESSION" --message \
-  'Clone https://github.com/example/project.git into your workspace using the default destination. Create a new branch, configure repository-local Git author name Repository Agent and email agent@example.invalid, add a short repository-access-check.md, commit it, push the new branch, and open a draft with oce-github pr-create --draft using the approved head and base and explicit body text. Report the commit and PR URL.'
+  'Clone https://github.com/example/project.git into a fresh directory.
+Create branch review/example-123. Set the repository-local Git author to
+Repository Agent with email agent@example.invalid. Add a new
+repository-access-check.md and commit it. Push once with
+git push origin HEAD:refs/heads/review/example-123.
+Report the commit ID and push result. Stop on error.
+Do not repeat a write or open a pull request.'
 ```
 
-The gateway retains its model credential; the TUI client unsets its copy.
-
-`user.name` and `user.email` identify the commit author; they do not change the
-managed GitHub App identity used to authorize a push. A successful authenticated
-clone does not configure these values; set them before committing, as shown below.
-
-The dedicated Agent works in its workspace without manual session-opening:
-
-```sh
-git clone https://github.com/example/project.git
-cd project
-git fetch origin
-git switch -c agent-work
-git config user.name "Repository Agent"
-git config user.email "agent@example.invalid"
-# Edit files, then git add and git commit.
-git push origin HEAD:refs/heads/agent-work
-oce-github pr-create --base main --head agent-work \
-  --draft --title "Repository access check" --body "Verify the Agent repository workflow."
-```
+Dedicated Codex uses the model credential. The TUI client runs without
+`OPENAI_API_KEY`. Git uses `user.name` and `user.email` for attribution.
+The GitHub App authorizes the push.
 
 Git resolves normal remotes and push URLs. The scoped credential helper
 selects an admitted binding from the effective HTTPS host and repository path.
-`OCE_REPOSITORY_REF=application` selects among bindings for the same repository;
-it does not override the network destination. Concurrent commands can use
-different bindings without changing shared selection state. Local Git settings,
-identity, hooks and aliases keep their normal behavior. To prevent accidental
-branch pushes, configure the optional
-[push-ref guardrail](../reference/repository-credentials/push-ref-guardrail.md).
+The draft helper uses `OCE_REPOSITORY_REF` to select the registry binding.
+That setting cannot change the Git remote. The broker enforces
+the [approved push ref](../reference/repository-credentials/push-ref-guardrail.md)
+even if the client hook never runs.
 See
 [native routing limits](../reference/repository-credentials.md#client-routing-and-limits)
 for configuration overrides and credential retention.
 
-The draft helper requires the registry's exact head and base. With the Git-only
-sample policy, draft creation is denied. Select `git-and-draft-pr` and set
-`pullRequestBase` before deploying a draft task. General REST and GraphQL
-operations are not part of this native profile.
+Verify the commit ID on the remote branch independently. For Git-only, skip
+the draft step. If the task and deployed grant both allow a draft, check the
+[shared draft limit](../reference/repository-credentials/prepared-native-git.md#let-the-agent-open-a-draft-pull-request).
+Ask the Agent to run the following command with the exact head and approved
+base, shown here as `main`.
 
-Inspect the actual remote commit and PR to confirm completion. If a push or
-mutation has an uncertain response, inspect remote state before repeating it.
-Stop the Agent through the normal lifecycle when finished; inspect pending
-cleanup separately. A worker restart can retain a surviving service session. If
-the credential service loses an already delivered session, the version fails and
-its runtime is retired; it cannot automatically receive replacement credentials.
-Inspect retained cleanup obligations and explicitly deploy a new authorized
-version to continue. A new deployment neither settles old cleanup nor replays
-Git/API operations. The version's absolute deadline is never renewed; expiry
-also requires a new authorized deployment.
+```sh
+OCE_REPOSITORY_REF=application oce-github pr-create --draft \
+  --head review/example-123 --base main \
+  --title "Repository access check" --body "Verify the Agent repository workflow."
+```
+
+Verify the draft, head commit and base at GitHub. This profile excludes
+general REST and GraphQL operations. If a push or draft result is uncertain,
+inspect GitHub without repeating the write.
+
+When finished, [end the TUI session](deploy/production-tui.md#finish-the-session).
+Stop the Agent through its normal lifecycle. Inspect pending cleanup separately. A session can survive a worker restart.
+If the service loses a session already delivered to the Agent, the worker
+cannot reconstruct it. Check the revision for failure and runtime retirement.
+Inspect outstanding cleanup before a new authorized deployment. A new deployment does not settle old cleanup or
+replay Git operations. A finite grant keeps its original deadline. After
+expiry, deploy a new authorized version to resume Git.
 
 ## Use the standalone service
 
@@ -305,6 +375,7 @@ also requires a new authorized deployment.
 <a id="container-images"></a>
 <a id="inspect-and-close"></a>
 
-For independent clients outside the OCC Agent lifecycle, use the
-[standalone service guide](repository-credentials/standalone-service.md). It covers prepared sender setup, the explicit development-token option and
-draining an existing signing gateway.
+Use the [standalone service guide](repository-credentials/standalone-service.md)
+to validate the prepared sender configuration or drain an existing signing
+gateway. The sender needs the Worker to authorize requests with a GitHub App
+installation token.

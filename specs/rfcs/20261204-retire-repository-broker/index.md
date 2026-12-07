@@ -1,20 +1,22 @@
 ---
 status: Proposed
-implementation_status: Not implemented
+implementation_status: Partially implemented
 author: stevenlee-oai
 ---
 
 # Retire the Repository broker
 
-**RFC-20261204-retire-repository-broker** · [Current callers, controls and test coverage](coverage.md)
+**RFC-20261204-retire-repository-broker** · [Callers, controls and test coverage before removal of the local token mode](coverage.md)
 
-**Only the local development change is approved for implementation.**
-The decision on retiring the installed GitHub App broker remains open.
+**Retirement of the installed GitHub App broker remains open for review.**
+Further implementation is on hold.
 
-- **Local development.** Remove the `github-token` authority, which accepts
-  a GitHub personal access token (PAT) or the host `gh` token. Reject its
-  configuration and `--development-authority` flag before reading a token.
-  Keep installed GitHub App access, model credentials and ServiceAccount PATs.
+- **Local development.** [#8205 · Remove the development GitHub token mode from the Repository broker](https://github.com/openclaw/openclaw-enterprise/pull/8205)
+  removed the `github-token` authority, which accepted a GitHub personal
+  access token (PAT) or the host `gh` token. The broker rejects that mode
+  and `--development-authority` before reading a token. The change preserves
+  [installed GitHub App access](../../../docs/reference/repository-credentials/prepared-native-git.md),
+  model credentials and ServiceAccount PATs.
 - **Prepared GitHub App access.** The [custom production Helm profile](https://github.com/openclaw/openclaw-enterprise/blob/c86fd5324e00012b5579dd7603073e529397164a/docs/guides/deploy/installation-profiles.md#L88-L92)
   leaves the broker off by default. Operators can enable it for Dedicated
   Codex, which Kubernetes Compute runs in a separate Pod from the Gateway.

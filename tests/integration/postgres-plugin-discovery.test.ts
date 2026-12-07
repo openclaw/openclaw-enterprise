@@ -250,22 +250,17 @@ test(
       installationId: controller.installation.id,
     });
     const { core, driver } = useInstallationSecretDriver(controller);
-    assert.ok(driver.privateSecrets);
     const ownerId = "occ";
     const storeIdentity = randomUUID();
     const instanceId = await controller.activateTokenServiceInstance(ownerId, storeIdentity);
     const owner = new OCCTokenServiceDriver(
       ownerId,
       controller.installation.id,
-      driver.privateSecrets,
+      driver,
       instanceId,
       state,
       undefined,
-      new OAuthAccountTokens(
-        state,
-        driver.privateSecrets,
-        controller.resolveConnectionClient.bind(controller),
-      ),
+      new OAuthAccountTokens(state, driver, controller.resolveConnectionClient.bind(controller)),
     );
     controller.registerDriver(owner);
     controller.selectDriver("token_service", ownerId);
@@ -461,7 +456,10 @@ test(
       ],
       runtime: { nativeWorkerSupport: "custom-image" },
     };
-    Object.assign(installation.drivers, { token_service: { id: owner.id, configuration: {} } });
+    Object.assign(installation.drivers, {
+      credential_proxy: { id: installation.drivers.sandbox.id, implementation: "openshell" },
+      token_service: { id: owner.id, configuration: {} },
+    });
     installation.drivers.compute.id = controller.selectedDriver("compute").id;
     Reflect.deleteProperty(installation.drivers.compute.configuration.network, "gatewayClients");
     Object.assign(installation.drivers.compute.configuration, {
@@ -515,7 +513,7 @@ test(
     assert.ok(delivery);
     const native = new OpenClawController(controller.installation, {
       state,
-      ...installationControllerOptions(runtime.installation),
+      ...installationControllerOptions(runtime),
       credentialSourceDelivery: delivery,
       namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
       backends: runtime.installation.backend,
@@ -576,7 +574,7 @@ test(
     const unavailableOwner = new OCCTokenServiceDriver(
       "unavailable-owner",
       native.installation.id,
-      driver.privateSecrets,
+      driver,
       instanceId,
       state,
     );

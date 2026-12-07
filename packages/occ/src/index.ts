@@ -123,7 +123,9 @@ export type { OperationRefusalHintCode } from "./deployment-work-status.ts";
 export {
   ActivationFailedError,
   ComputePreparationFailedError,
+  CredentialDeploymentAuthorizationError,
   CredentialDeploymentFailedError,
+  RepositoryCredentialAuthorityError,
   RepositoryExecutionRequiresRedeployError,
   ActivationPendingError,
   agentEntryMessage,
@@ -138,6 +140,7 @@ export {
   DeletionRetryOwnedError,
   DependencyUnavailableError,
   ClientRegistrationRefusedError,
+  CREDENTIAL_PROXY_SELECTION_CONFLICT_MESSAGE,
   CredentialDeliveryFailedError,
   GitHubDiscoveryUnavailableError,
   RuntimeDiagnosticsTransportError,
@@ -209,12 +212,13 @@ export {
   RepositorySessionWithdrawnError,
   ScopeViolationError,
   TokenServiceSourceInputError,
-  SecretBindingDriverError,
   ServiceAccountBackendBindingError,
   ServiceAccountCredentialSecretExistsError,
   ServiceAccountDriverNotConfiguredError,
   SecretBindingValidationError,
   SecretDriverOwnershipError,
+  SecretBackendMissingError,
+  SecretBackendUnavailableError,
   SecretStorageDriverError,
   SecretValueError,
   StoredCredentialSourceConfigError,
@@ -361,7 +365,12 @@ export {
   WritersNotStoppedError,
 } from "./state/human-authentication-maintenance.ts";
 export { createPostgresPool } from "./state/postgres-pool.ts";
-export type { AgentAuditState } from "./ports/agent-audit.ts";
+export type {
+  AgentAuditState,
+  AgentScope,
+  RuntimeEvidence,
+  RuntimeEvidenceStore,
+} from "./ports/agent-audit.ts";
 export type {
   RepositoryBrokerReceipt,
   RepositorySessionAttempt,
