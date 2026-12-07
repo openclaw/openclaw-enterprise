@@ -195,15 +195,19 @@ test("Keycloak realm lifecycle and rotation reject redirects at every credential
     redirect: RequestRedirect | undefined;
   }[] = [];
   const realms = new Map<string, Map<string, { id: string; secret: string }>>();
+  const tokenChecks: {
+    realm: string;
+    clientId: string;
+    secret: string;
+    grantType: string | null;
+    refreshToken: string | null;
+  }[] = [];
   let nextClientId = 1;
   let nextSecretVersion = 1;
-  let recordRequests = true;
   t.mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
     const method = init?.method ?? (input instanceof Request ? input.method : "GET");
-    if (recordRequests) {
-      requests.push({ url, method: init?.method, redirect: init?.redirect });
-    }
+    requests.push({ url, method: init?.method, redirect: init?.redirect });
     const target = new URL(url);
     if (target.pathname === "/realms/master/protocol/openid-connect/token" && method === "POST") {
       assert.equal(target.origin, "https://keycloak.oce.localhost");
@@ -298,9 +302,20 @@ test("Keycloak realm lifecycle and rotation reject redirects at every credential
       assert.equal(target.origin, "https://keycloak.oce.test");
       const [, rawRealm] = tokenMatch;
       assert.ok(rawRealm);
-      const realmClients = realms.get(decodeURIComponent(rawRealm));
+      const realmName = decodeURIComponent(rawRealm);
+      const realmClients = realms.get(realmName);
       if (!realmClients) {
         return Response.json({ error: "Realm does not exist" }, { status: 404 });
+      }
+      const params =
+        init?.body instanceof URLSearchParams
+          ? init.body
+          : typeof init?.body === "string"
+            ? new URLSearchParams(init.body)
+            : new URLSearchParams();
+      const grantType = params.get("grant_type");
+      if (!grantType) {
+        return Response.json({ error: "invalid_request" }, { status: 400 });
       }
       const authorization = new Headers(init?.headers).get("authorization") ?? "";
       if (!authorization.startsWith("Basic ")) {
@@ -313,28 +328,25 @@ test("Keycloak realm lifecycle and rotation reject redirects at every credential
       }
       const submittedClientId = decoded.slice(0, separator);
       const submittedSecret = decoded.slice(separator + 1);
+      tokenChecks.push({
+        realm: realmName,
+        clientId: submittedClientId,
+        secret: submittedSecret,
+        grantType,
+        refreshToken: params.get("refresh_token"),
+      });
       const client = realmClients.get(submittedClientId);
       if (!client || client.secret !== submittedSecret) {
         return Response.json({ error: "invalid_client" }, { status: 401 });
       }
-      return Response.json({ access_token: "synthetic-client-token" }, { status: 200 });
+      // Match Keycloak 26.7.5: valid client credentials with an unused refresh token fail with invalid_grant.
+      if (grantType === "refresh_token" && params.get("refresh_token") === "unused-test-grant") {
+        return Response.json({ error: "invalid_grant" }, { status: 400 });
+      }
+      return Response.json({ error: "unsupported_grant_type" }, { status: 400 });
     }
     assert.fail(`unexpected Keycloak request: ${method} ${target.href}`);
   });
-  const authenticateClient = async (secret: string) => {
-    recordRequests = false;
-    try {
-      return await fetch(partnerTokenUrl, {
-        method: "POST",
-        headers: {
-          authorization: "Basic " + Buffer.from(`${clientId}:${secret}`).toString("base64"),
-        },
-        redirect: "error",
-      });
-    } finally {
-      recordRequests = true;
-    }
-  };
   const admin = { username: "fixture-admin", password: "synthetic-admin-password" };
   await assert.rejects(
     rotateKeycloakClientSecret(
@@ -371,8 +383,6 @@ test("Keycloak realm lifecycle and rotation reject redirects at every credential
       { clientId, secret: initialSecret },
       "oce-partner",
     );
-    const initialToken = await authenticateClient(initialSecret);
-    assert.equal(initialToken.status, 200);
     rotatedSecret = await rotateKeycloakClientSecret(
       keycloakIssuer,
       admin,
@@ -382,12 +392,16 @@ test("Keycloak realm lifecycle and rotation reject redirects at every credential
       "oce-partner",
     );
     assert.equal(rotatedSecret, "synthetic-next-secret-1");
-    const staleToken = await authenticateClient(initialSecret);
-    assert.equal(staleToken.status, 401);
-    assert.deepEqual(await staleToken.json(), { error: "invalid_client" });
-    const rotatedToken = await authenticateClient(rotatedSecret);
-    assert.equal(rotatedToken.status, 200);
-    assert.deepEqual(await rotatedToken.json(), { access_token: "synthetic-client-token" });
+    assert.equal(realms.get("oce-partner")?.get(clientId)?.secret, rotatedSecret);
+    assert.deepEqual(tokenChecks, [
+      {
+        realm: "oce-partner",
+        clientId,
+        secret: initialSecret,
+        grantType: "refresh_token",
+        refreshToken: "unused-test-grant",
+      },
+    ]);
     assert.equal(realms.has("oce-partner"), true);
     assert.equal(
       requests.some((request) => request.method === "DELETE"),
@@ -417,8 +431,6 @@ test("Keycloak realm lifecycle and rotation reject redirects at every credential
     ),
     /HTTP 404/,
   );
-  const deletedRealmToken = await authenticateClient(rotatedSecret);
-  assert.equal(deletedRealmToken.status, 404);
   assert.equal(requests.length, 17);
   assert.ok(requests.every((request) => request.redirect === "error"));
   const rotateIndex = requests.findIndex(
