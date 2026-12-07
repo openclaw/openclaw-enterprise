@@ -248,6 +248,9 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preStrandsBoxGitHubRepositoryReads";
   }
   if (count === 123 && completedCount > 123) {
+    return "preSandboxPolicyCapacity";
+  }
+  if (count === 124 && completedCount > 124) {
     return "preHarnessCredentialSources";
   }
   if (count === completedCount) {
