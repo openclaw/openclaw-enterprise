@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import pg from "pg";
 import { Check } from "typebox/value";
-import { RequestId, type AgentAuditPage } from "@openclaw-enterprise/contracts";
+import { RequestId, type AgentAuditPage } from "../../packages/contracts/src/index.ts";
 
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
