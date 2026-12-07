@@ -80,6 +80,7 @@ export interface GitHubInstallationAccess {
 export interface GitHubRepositoryRegistry {
   /** Live limits change independently. The revision freezes granted routes separately. */
   readonly live?: true;
+  readonly repositoryReads?: true;
   readonly version: 1;
   readonly backendId: string;
   readonly providerInstanceId: string;
@@ -181,7 +182,11 @@ function validateInstallationAccess(value: unknown): GitHubInstallationAccess {
 export function validateGitHubRepositoryRegistry(
   value: unknown,
   expectedBackendId?: string,
-  options: { readonly allowNameOnlyNativeRepositories?: boolean; readonly live?: boolean } = {},
+  options: {
+    readonly allowNameOnlyNativeRepositories?: boolean;
+    readonly live?: boolean;
+    readonly repositoryReads?: boolean;
+  } = {},
 ): GitHubRepositoryRegistry {
   const root = object(value, [
     "version",
@@ -387,6 +392,7 @@ export function validateGitHubRepositoryRegistry(
     backendId,
     providerInstanceId: text(root.providerInstanceId),
     ...(options.live && { live: true as const }),
+    ...(options.live && options.repositoryReads && { repositoryReads: true as const }),
     appId: numericId(root.appId),
     githubInstallationId: numericId(root.githubInstallationId),
     maximumDurationSeconds,
@@ -568,15 +574,81 @@ export function githubPullRequestCreationRequest(repository: string) {
 
 const canonicalRepositoryPattern = /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$/;
 
+function canonicalRepositorySlug(repository: string) {
+  const normalized = repository.toLowerCase();
+  if (!canonicalRepositoryPattern.test(normalized) || normalized.endsWith(".git")) {
+    throw new Error("A verified GitHub repository name is required.");
+  }
+  return normalized;
+}
+
+/** Read private issues and pull requests by verified slug, plus numeric-ID pagination links. */
+export function githubRepositoryReadRequests(
+  kind: "repos" | "repositories",
+  target: string,
+): readonly DeploymentRequestMatch[] {
+  const identifier = kind === "repos" ? canonicalRepositorySlug(target) : numericId(target);
+  return (["issues", "pulls"] as const).map(
+    (resource) =>
+      ({
+        binary: "/**",
+        host: "api.github.com",
+        ports: [{ from: 443, to: 443 }],
+        requestPolicy: {
+          type: "http",
+          method: "GET",
+          path: `/${kind}/${identifier}/${resource}/**`,
+        },
+      }) satisfies DeploymentRequestMatch,
+  );
+}
+
+/** Only whole-workload reads can be projected onto an Agent subject. */
+export function githubRepositoryReadForAgent({
+  binary,
+  host,
+  ports,
+  requestPolicy,
+}: DeploymentRequestMatch): DeploymentRequestMatch {
+  if (binary !== "/**" || requestPolicy?.type !== "http" || requestPolicy.method !== "GET") {
+    throw new Error("An Agent repository read requires a whole-workload GET.");
+  }
+  return { subject: "agent", host, ports, requestPolicy };
+}
+
+export function isGitHubRepositoryReadRequest(request: DeploymentRequestMatch): boolean {
+  const match =
+    request.requestPolicy?.type === "http"
+      ? /^\/(repos|repositories)\/([^/]+(?:\/[^/]+)?)\/(issues|pulls)\/\*\*$/u.exec(
+          request.requestPolicy.path,
+        )
+      : null;
+  if (!match) {
+    return false;
+  }
+  const kind = match[1] as "repos" | "repositories";
+  const target = match[2]!;
+  if (
+    kind === "repos"
+      ? !canonicalRepositoryPattern.test(target) || target.endsWith(".git")
+      : parseGitHubNumericId(target) === undefined
+  ) {
+    return false;
+  }
+  return githubRepositoryReadRequests(kind, target).some((expected) =>
+    isDeepStrictEqual(
+      request,
+      request.subject === "agent" ? githubRepositoryReadForAgent(expected) : expected,
+    ),
+  );
+}
+
 /** Bind the verified repository slug on both runtimes. Only their Agent subject differs. */
 export function githubIssueCreationRequest(
   repository: string,
   caller: { binary: "/**"; subject?: never } | { subject: "agent"; binary?: never },
 ) {
-  const normalized = repository.toLowerCase();
-  if (!canonicalRepositoryPattern.test(normalized) || normalized.endsWith(".git")) {
-    throw new Error("A verified GitHub repository name is required.");
-  }
+  const normalized = canonicalRepositorySlug(repository);
   return {
     ...caller,
     host: "api.github.com",
@@ -964,6 +1036,7 @@ function narrowGitHubRepositorySourcePermissions(
   selected: readonly NonNullable<ReturnType<typeof resolveRepositoryNamespacePolicy>>[],
   permissions: Readonly<Record<string, string>>,
   createIssues: boolean,
+  repositoryReads: boolean,
 ): Readonly<Record<string, string>> {
   const contents = permissions.contents;
   const workflows = contents === "write" && permissions.workflows === "write" ? "write" : undefined;
@@ -975,6 +1048,7 @@ function narrowGitHubRepositorySourcePermissions(
     metadata: "read",
     ...(contents !== undefined && { contents }),
     ...(workflows !== undefined && { workflows }),
+    ...(repositoryReads && { issues: "read", pull_requests: "read" }),
     ...(createPullRequests && { pull_requests: "write" }),
     ...(createIssues && { issues: "write" }),
   });
@@ -1119,6 +1193,7 @@ export function resolveGitHubRepositorySourceScope(
       selected,
       permissions,
       deployment && createIssues,
+      deployment && registry.repositoryReads === true,
     ),
   };
 }

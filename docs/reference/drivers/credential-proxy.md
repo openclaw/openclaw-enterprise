@@ -44,7 +44,14 @@ defines the canonical `CredentialProxyDriver` contract, which extends `Driver`.
 
 Each staged [request match](../../../packages/contracts/src/deployment-request-match.ts) selects an executable (`binary`) or every Agent process (`subject: "agent"`). OCC and PostgreSQL reject missing or mixed subject kinds and require network coverage for each injection request with the same subject.
 
-Both Drivers must declare [`supportsAgentSubject: true`](../../../packages/contracts/src/deployment-policy.ts) for Agent grants. OpenShell requires a `binary` and renders direct routes with `binary: "/**"`, which every process in the Sandbox matches. The [Strands Box preview](strands-box.md#use-a-managed-openai-source) requires whole-Agent grants because it cannot distinguish executables on a request.
+For `subject: "agent"`, both Sandbox and Credential Proxy must declare
+[`supportsAgentSubject: true`](../../../packages/contracts/src/deployment-policy.ts).
+The [Strands Box preview](strands-box.md#use-a-managed-openai-source) uses this
+subject because it cannot distinguish executables on a request.
+
+OpenShell uses `binary`. For new model, direct API and repository Git routes,
+`binary: "/**"` matches every process in the Sandbox. In both runtimes the
+Sandbox enforces network policy and the Proxy enforces each binding's request limits.
 
 For each binding, `injectionPolicies[].allowedRequests` pairs a request with
 `presentation.header`. The model preset, Plugin Driver or Repository integration
@@ -72,6 +79,34 @@ an exact scheme or username.
 | <a id="method-getdeploymentstatus"></a>`getDeploymentStatus`         | Required    | Compute checks the target's expected configuration, policy, serving copies, and versions without reloading or repairing them.                                                                          |
 | <a id="method-removedeployment"></a>`removeDeployment`               | Required    | Compute removes only the named target's bindings or unbound resources left by failed staging.                                                                                                          |
 | <a id="method-notifycredentialupdated"></a>`notifyCredentialUpdated` | Optional    | TokenService notifies the Proxy of an update for one Source. With no delivery resource, the Proxy does nothing. Otherwise, it resolves only when transfer is needed and confirms serving copies.       |
+
+OpenShell prepares admitted HTTP and managed MCP projections with one Provider
+per projection. See [current support and limits](../credential-sources.md#implementation-status).
+
+### Startup write dispatch
+
+The Worker supplies `dispatchStagedWrite` to Credential Proxy through
+`CredentialDeploymentContext`. Compute passes the callback from
+`ComputeRevisionContext` to Sandbox activation. Box requires it to create
+the initial material Secret or the first release ConfigMap. If the callback
+is absent, Box refuses the write.
+
+The Worker waits for the enclosing handoff transaction to commit before either
+checkpoint. Credential configuration also waits for its configuration transaction.
+A rollback prevents the write.
+
+1. Before Kubernetes SDK discovery or authentication, call `dispatchStagedWrite`
+   with a no-op and wait for the Worker transaction to commit. If it fails,
+   do not start the SDK request.
+2. After authentication, call it again. The Worker locks and rechecks authority
+   for the claim, Namespace, Agent, revision and prepared Sources. Start the POST
+   synchronously inside the supplied function and return its promise. Deferring
+   the send would release the locks before the write starts. The Worker waits
+   for the response after leaving the transaction.
+
+Propagate authority and transaction failures. If the SDK loses a reply, read
+and verify the exact owned object before adopting it. Adoption does not send
+a new CREATE. The callback cannot cancel a POST that has already started.
 
 <a id="legacy-protected-egress"></a>
 <a id="delivery-profiles"></a>
@@ -118,15 +153,15 @@ Compute prepares an idle Sandbox and calls `deployProxy`. It reports the actual
 target to the Worker, which binds Source resolvers to the admitted credential
 bindings and calls `configureDeployment`. Compute receives only the returned
 projections and checks `getDeploymentStatus` before the Worker releases the Agent.
-For OCC custody, the Proxy resolves the
-Source to initialize or update existing delivery copies. For native OpenShell
-custody, it attaches the authoritative Provider. TokenService commits a
-replacement before notification. Retry failed delivery with the committed
-value without minting another token.
+
+For OCC custody, the Proxy resolves the Source to create or update delivery
+copies. For native OpenShell custody, it attaches the authoritative Provider.
+TokenService saves a replacement before it notifies the Proxy. Retrying
+delivery uses the current stored credential without requesting another rotation.
 
 For [withdrawal](../credential-sources/withdrawal.md), OpenShell can detach a
 binding in place. Stock Strands Box requires retirement to remove a running
-Agent's copies. TokenService retains Source custody until Source deletion.
+Agent's copies. TokenService retains custody until Source deletion.
 
 OpenShell pushes Source updates to revisions deployed before a Sandbox Driver
 configuration change when the Driver identity and implementation match. If a new
@@ -135,9 +170,10 @@ activation stays pending until the next rotation or repair rewrites that copy.
 
 ## Configuration
 
-Select TokenService and a compatible Sandbox. OCC takes `credential_proxy`
-from the Sandbox registration. Independent selection is planned. Startup rejects
-the old `drivers.credential_proxy` setting. See [supported selections](selection.md#supported-selections).
+For managed delivery, select TokenService and a compatible Sandbox. Set
+`id` and `implementation` in [`drivers.credential_proxy`](selection.md#select-a-credential-proxy).
+OpenShell can use one registration or two. Both configurations share the
+same Sandbox and Gateway.
 
 ## Limits
 
@@ -150,10 +186,13 @@ prove that a running Harness consumed the credential.
 
 ## Troubleshooting
 
-| Symptom                             | Check                                                                      | Recovery and expected result                                                                                                  |
-| ----------------------------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| Deployment remains unready          | Inspect the exact target, policy, binding and expected credential version. | Resolve the mismatch and confirm readiness with `getDeploymentStatus`. Desired configuration alone cannot confirm delivery.   |
-| Update delivery failed after commit | Check the current committed version.                                       | Retry that version through the [Source API](../credential-sources.md#retry-credential-delivery) and check each Source result. |
+| Symptom                                   | Check                                                                                  | Recovery and expected result                                                                                                             |
+| ----------------------------------------- | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Deployment stays unready                  | Compare the target, policy, bindings and credential versions with the expected values. | Correct the mismatch. Confirm readiness with `getDeploymentStatus`.                                                                      |
+| Delivery failed after OCC saved an update | Check each Source result and the Agent’s access.                                       | Fix the cause and [retry delivery to the Agent](../credential-sources.md#retry-credential-delivery). Expect `succeeded` for each Source. |
+
+A delivery retry uses the current stored credential and can affect other
+Agents bound to the Source. Check each result even when the API returns HTTP 200.
 
 ## Implementations
 

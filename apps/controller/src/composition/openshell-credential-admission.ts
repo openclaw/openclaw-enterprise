@@ -6,6 +6,7 @@ import {
   type AdmittedRepositoryBinding,
   type AgentRevision,
   type CredentialInjectionRule,
+  type DeploymentPolicy,
   type DeploymentRequestMatch,
   type GitHubAppInstallationCredentialSource,
   type RepositoryNetworkGrant,
@@ -17,8 +18,12 @@ import {
   type ResolveStagedRepositoryBinding,
 } from "@openclaw-enterprise/occ";
 
-import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell/driver.ts";
+import type { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell/driver.ts";
 import { openShellRepositoryCredentialRequests } from "../drivers/credential-proxy/openshell/repository-policy.ts";
+import {
+  frozenRepositoryRequestsApproved,
+  isGitHubHttps,
+} from "../drivers/credential-proxy/openshell/repository-requests.ts";
 import {
   repositoryGitRestOperations,
   restrictRepositoryPullRequestCreation,
@@ -27,6 +32,7 @@ import {
   githubCredentialRule,
   githubPullRequestCreationRequest,
   githubIssueCreationRequest,
+  githubRepositoryReadRequests,
   matchesConfiguredGitHubRepository,
   resolveGitHubAdmittedRepository,
   resolveSelectedRepositoryScope,
@@ -45,22 +51,15 @@ import {
 } from "../connections/github-app-enrollment.ts";
 
 /** Qualify the installed native pair against the complete admitted deployment policy. */
-export const supportsOpenShellCredentialDeployment: NonNullable<
-  ControllerOptions["supportsCredentialDeployment"]
-> = ({ sandbox, proxy, policy }): boolean => {
-  if (
-    !(sandbox instanceof OpenShellSandboxDriver) ||
-    !(proxy instanceof OpenShellCredentialProxyDriver) ||
-    sandbox.id !== proxy.id ||
-    sandbox.implementation !== proxy.implementation ||
-    typeof sandbox.provisionStagedHarness !== "function" ||
-    typeof sandbox.prepareStagedHarness !== "function" ||
-    typeof sandbox.activateStagedHarness !== "function" ||
-    typeof sandbox.applyNetworkPolicy !== "function" ||
-    typeof sandbox.observeNetworkPolicy !== "function"
-  ) {
-    return false;
-  }
+export function supportsOpenShellCredentialDeployment({
+  sandbox,
+  proxy,
+  policy,
+}: {
+  sandbox: OpenShellSandboxDriver;
+  proxy: OpenShellCredentialProxyDriver;
+  policy: DeploymentPolicy;
+}): boolean {
   try {
     const { credentialRoutes } = compileOpenShellCredentialPolicy(
       policy,
@@ -93,7 +92,7 @@ export const supportsOpenShellCredentialDeployment: NonNullable<
   } catch {
     return false;
   }
-};
+}
 
 type OpenShellRepositorySourceSelection = {
   readonly namespaceId: string;
@@ -214,6 +213,7 @@ export function prepareOpenShellRepositorySource(
     }
     const issues = selected.createIssues && requested.every(({ access }) => access === "write");
     const permissions = {
+      ...(registry.repositoryReads && { issues: "read", pull_requests: "read" }),
       ...(issues && { issues: "write" }),
       metadata: "read",
       contents: write ? "write" : "read",
@@ -271,7 +271,7 @@ export function prepareOpenShellRepositorySource(
   }
 }
 
-/** Verify Source + grants against the Namespace registry and resolve eligible GitHub writes. */
+/** Verify Source + grants against the Namespace registry and resolve eligible GitHub requests. */
 export function resolveStagedRepositoryEligibility(
   registry: GitHubRepositoryRegistry | undefined,
   input: OpenShellRepositorySourceSelection & {
@@ -281,6 +281,7 @@ export function resolveStagedRepositoryEligibility(
   | {
       readonly pullRequestRepositories: readonly string[];
       readonly issueRepositories: readonly string[];
+      readonly reads: readonly DeploymentRequestMatch[];
     }
   | undefined {
   if (!registry || !input.grants.length) {
@@ -327,7 +328,30 @@ export function resolveStagedRepositoryEligibility(
     source.scope.repositories.every(({ repository }) =>
       operations.some((op) => op.repository === repository.toLowerCase() && op.issues === "write"),
     );
+  const members = source.scope.repositories;
+  const readable = (resource: "issues" | "pull_requests") =>
+    (source.scope.permissions[resource] === "read" ||
+      source.scope.permissions[resource] === "write") &&
+    members.every(({ repository }) =>
+      operations.some(
+        (op) => op.repository === repository.toLowerCase() && op[resource] !== "none",
+      ),
+    );
+  const reads =
+    registry.repositoryReads &&
+    members.length === grants.length &&
+    readable("issues") &&
+    readable("pull_requests")
+      ? [
+          ...grants.flatMap(({ repository }) => githubRepositoryReadRequests("repos", repository)),
+          ...members
+            .map(({ repositoryId }) => repositoryId)
+            .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+            .flatMap((repositoryId) => githubRepositoryReadRequests("repositories", repositoryId)),
+        ]
+      : [];
   return {
+    reads,
     pullRequestRepositories,
     issueRepositories: issues ? operations.map(({ repository }) => repository) : [],
   };
@@ -360,6 +384,7 @@ export function admitOpenShellRepositoryCredentials(
         ...eligibility.issueRepositories.map((repository) =>
           githubIssueCreationRequest(repository, { binary: ANY_EXECUTABLE }),
         ),
+        ...eligibility.reads,
       ].map(githubCredentialRule),
       publicNetworkRequests,
     };
@@ -369,7 +394,9 @@ export function admitOpenShellRepositoryCredentials(
 }
 
 /** Every frozen Git and publication route must still be approved. Newly eligible
- * publication routes do not change an existing revision. */
+ * publication routes do not change an existing revision. A revision admitted before every
+ * process could use the Git routes names one request per Git executable, so the frozen and
+ * admitted requests are compared by destination. */
 export function stagedRepositoryRequestsApproved(
   policy: NonNullable<AgentRevision["credentialDeployment"]>,
   bindingRef: string,
@@ -377,16 +404,7 @@ export function stagedRepositoryRequestsApproved(
 ): boolean {
   const injections = policy.injectionPolicies.filter((entry) => entry.bindingRef === bindingRef);
   const frozen = injections[0]?.allowedRequests ?? [];
-  const targetsGitHost = ({ host, ports }: DeploymentRequestMatch) =>
-    host.toLowerCase() === "github.com" && ports.some(({ from, to }) => from <= 443 && 443 <= to);
-  if (injections.length !== 1 || !matches?.some(targetsGitHost)) {
-    return false;
-  }
-  const approved = matches.filter(
-    (request) =>
-      targetsGitHost(request) || frozen.some((saved) => isDeepStrictEqual(saved, request)),
-  );
-  if (!isDeepStrictEqual(frozen, approved)) {
+  if (injections.length !== 1 || !frozenRepositoryRequestsApproved(frozen, matches)) {
     return false;
   }
 
@@ -400,9 +418,9 @@ export function stagedRepositoryRequestsApproved(
   const direct = policy.injectionPolicies
     .filter(({ bindingRef }) => directBindings.has(bindingRef))
     .flatMap(({ allowedRequests }) =>
-      allowedRequests.filter(targetsGitHost).map(injectionRequestMatch),
+      allowedRequests.filter(isGitHubHttps).map(injectionRequestMatch),
     );
-  const git = frozen.filter(targetsGitHost);
+  const git = frozen.filter(isGitHubHttps);
   for (const { requestPolicy, ports } of direct) {
     if (
       requestPolicy?.type !== "http" ||
@@ -422,7 +440,7 @@ export function stagedRepositoryRequestsApproved(
   const requestedNetwork = frozen.map(injectionRequestMatch);
   const network = policy.networkAccessPolicy.allowed.filter(
     (request) =>
-      (targetsGitHost(request) && !direct.some((saved) => isDeepStrictEqual(saved, request))) ||
+      (isGitHubHttps(request) && !direct.some((saved) => isDeepStrictEqual(saved, request))) ||
       requestedNetwork.some((saved) => isDeepStrictEqual(saved, request)),
   );
   return isDeepStrictEqual(network, requestedNetwork);

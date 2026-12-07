@@ -82,11 +82,12 @@ function revisionHoldsCredentialSource(
   credentialSourceId: string,
 ): boolean {
   return (
+    revision.networkProxy?.credentialSourceId === credentialSourceId ||
     (revision.harnessAuth.method === "credential_source" &&
       revision.harnessAuth.sourceId === credentialSourceId) ||
     (revision.credentialSources ?? []).some(({ sourceId }) => sourceId === credentialSourceId) ||
     Object.values(revision.secretBindings ?? {}).some(
-      ({ source }) => source.kind === "credential_source" && source.id === credentialSourceId,
+      ({ source }) => source.id === credentialSourceId,
     )
   );
 }

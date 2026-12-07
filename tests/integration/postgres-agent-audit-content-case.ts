@@ -391,6 +391,58 @@ export async function checkClassifierReads(
     const okUser = await open(turnEventId);
     assert.equal(okUser.statusCode, 200, okUser.body);
     assert.deepEqual(okUser.json().data.message, { role: "user", text: "hello analyst" });
+    // Keep three links within one millisecond in an isolated historical window. Only
+    // the last lacks the revision needed for projection. The second page must reject
+    // even that invalid lookahead before disclosing its otherwise valid first event.
+    // IDs sort in the opposite order so rounding the timestamps cannot preserve the page.
+    const newest = "aud_00000000-0000-4000-8000-000000000001";
+    const middle = "aud_00000000-0000-4000-8000-000000000002";
+    const invalid = "aud_00000000-0000-4000-8000-000000000003";
+    const inserted = await pool.query(
+      `INSERT INTO occ.audit_events
+         (id, occurred_at, kind, actor_id, action, namespace_id, resource_kind, resource_id, outcome, details)
+       SELECT copy.id, copy.at::timestamptz, kind, actor_id, action, namespace_id, resource_kind,
+              resource_id, outcome, CASE WHEN copy.invalid THEN details - 'agentRevisionId' ELSE details END
+       FROM occ.audit_events
+       CROSS JOIN (VALUES ($2::text, '2020-01-02T00:00:00.000003Z', false),
+                          ($3::text, '2020-01-02T00:00:00.000002Z', false),
+                          ($4::text, '2020-01-02T00:00:00.000001Z', true)) AS copy(id, at, invalid)
+       WHERE audit_events.id = $1`,
+      [turnEventId, newest, middle, invalid],
+    );
+    assert.equal(inserted.rowCount, 3);
+    const first = await inject("GET", `${auditPath}?end=2020-01-02T00:00:00.001Z&limit=1`);
+    assert.equal(first.statusCode, 200, first.body);
+    const page: AgentAuditPage = first.json().data;
+    assert.equal(page.events.length, 1);
+    assert.equal(page.events[0]?.id, newest);
+    assert.equal(page.events[0]?.occurredAt, "2020-01-02T00:00:00.000003Z");
+    const linked = await open(newest);
+    assert.equal(linked.statusCode, 200, linked.body);
+    assert.deepEqual(linked.json().data.event, page.events[0]);
+    assert.deepEqual(linked.json().data.message, { role: "user", text: "hello analyst" });
+    assert.equal((await open(middle)).statusCode, 200);
+    assert.ok(page.nextCursor);
+    const before = transcript.fetched.length;
+    const blocked = await inject(
+      "GET",
+      `${auditPath}?cursor=${encodeURIComponent(page.nextCursor)}`,
+    );
+    const invalidLink = await open(invalid);
+    for (const refusal of [blocked, invalidLink]) {
+      assert.equal(refusal.statusCode, 503, refusal.body);
+      assert.equal(refusal.json().data, undefined);
+      assert.ok(refusal.json().meta.requestId);
+      const disclosures = await pool.query(
+        `SELECT id FROM occ.audit_events WHERE kind = 'access'
+           AND action IN ('openclaw.audit.agent.read', 'openclaw.audit.agent.message.read')
+           AND details->'__occAuditMetadata'->>'requestId' = $1`,
+        [refusal.json().meta.requestId],
+      );
+      assert.equal(disclosures.rowCount, 0);
+    }
+    assert.equal(transcript.fetched.length, before);
+
     transcript.messages.set(userMsgId, {
       role: "user",
       content: "truncated user prompt",

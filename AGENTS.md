@@ -450,15 +450,17 @@ use approved digest-pinned gateway/Codex images, import local tags into k3d, and
 register their immutable references inside k3s. Select an authorized model and
 provide existing credentials without printing them. Preserve exact Agent-owned
 transport/model Secrets, projected workload identity, bounded Pod-local writable
-state, and default-deny networking. In this direct authentication suite, model
-credentials belong only in the embedded OpenClaw Pod or dedicated Codex Pod,
-never a separate Gateway, controller, fixture, log or shell history. Missing
-Agent-owned credentials fail closed.
-For dedicated Codex, the Gateway must register only its selected `codex/<model>`
-under `models.providers.codex`, with `api: "openai-responses"` and a fail-closed
-`baseUrl: "http://127.0.0.1:9"`. The Gateway uses authenticated WebSocket
-transport to Codex. Only Codex receives the key and calls the model endpoint.
-For managed delivery, follow the [Credential Proxy contract](docs/reference/drivers/credential-proxy.md).
+state, and default-deny networking. Fail closed if Agent credentials are missing.
+Keep model keys out of fixtures, logs, shell history and controller configuration.
+
+In this suite, [embedded OpenClaw](docs/reference/drivers/kubernetes-compute/gateway-credentials.md#embedded-openclaw)
+uses a static Credential Source. The Worker reads the key for Compute to stage
+in the embedded Gateway Pod. Dedicated Codex uses a Namespace Secret. Only
+the Codex Pod receives that key. Its separate Gateway registers the selected
+`codex/<model>` under `models.providers.codex`, with `api: "openai-responses"`
+and a fail-closed `baseUrl: "http://127.0.0.1:9"`. The Gateway uses authenticated
+WebSocket transport to Codex, which calls the model endpoint.
+For delivery through a Proxy, follow the [Credential Proxy contract](docs/reference/drivers/credential-proxy.md).
 
 Routing, Slack, and OTLP proofs have separate prerequisites. Follow the
 [Slack guide](docs/testing/slack.md#slack) before running a case that posts real

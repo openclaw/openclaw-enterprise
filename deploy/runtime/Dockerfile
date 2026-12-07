@@ -94,8 +94,8 @@ RUN set -eu; \
     cp -R .build/repository-credentials/client/dist "$client/dist"; \
     chmod 0755 .build/runtime-client/opt .build/runtime-client/opt/oce; \
     chmod -R a+rX "$client"; \
-    chmod 0555 "$client/bin/gh" "$client/bin/oce-github"; \
-    test -f "$client/dist/drivers/repo/github/access/client/router.js"; \
+    chmod 0555 "$client/bin/oce-github"; \
+    test -f "$client/dist/drivers/repo/github/access/client/draft-pr.js"; \
     test -f "$client/dist/drivers/repo/github/access/client/native-git.js"; \
     test -x "$client/dist/drivers/repo/github/access/client/hooks/pre-push"; \
     find .build/runtime-client -exec touch -h -d @0 {} +
@@ -473,16 +473,16 @@ RUN --mount=type=secret,id=build-ca,required=false \
     architecture="${TARGETARCH:-amd64}"; \
     case "$architecture" in amd64|arm64) ;; *) exit 1 ;; esac; \
     cd /tmp; \
-    curl --fail --location --no-progress-meter --retry 6 --retry-all-errors -O "https://github.com/cli/cli/releases/download/v2.103.2/gh_2.103.2_linux_${architecture}.tar.gz"; \
-    curl --fail --location --no-progress-meter --retry 6 --retry-all-errors -O "https://github.com/cli/cli/releases/download/v2.103.2/gh_2.103.2_checksums.txt"; \
-    echo '414d6009dc7f9f936d70831af818d1a32aa0ff07a77646861efd207356a36b2d  gh_2.103.2_checksums.txt' | sha256sum --check --strict; \
-    grep " gh_2.103.2_linux_${architecture}.tar.gz$" gh_2.103.2_checksums.txt | sha256sum --check --strict; \
-    tar -xzf "gh_2.103.2_linux_${architecture}.tar.gz"; \
-    install -m 0755 "gh_2.103.2_linux_${architecture}/bin/gh" /usr/local/bin/gh; \
-    rm -rf /tmp/gh_2.103.2*; \
+    curl --fail --location --no-progress-meter --retry 6 --retry-all-errors -O "https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_linux_${architecture}.tar.gz"; \
+    curl --fail --location --no-progress-meter --retry 6 --retry-all-errors -O "https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_checksums.txt"; \
+    echo 'ab339c5bf27a31b17ea7f705aaaa649e96bdc5a490ae169ccf0fc66b13fe5484  gh_2.106.1_checksums.txt' | sha256sum --check --strict; \
+    grep " gh_2.106.1_linux_${architecture}.tar.gz$" gh_2.106.1_checksums.txt | sha256sum --check --strict; \
+    tar -xzf "gh_2.106.1_linux_${architecture}.tar.gz"; \
+    install -m 0755 "gh_2.106.1_linux_${architecture}/bin/gh" /usr/local/bin/gh; \
+    rm -rf /tmp/gh_2.106.1*; \
     /usr/bin/git --version; \
     gh_state="$(mktemp -d)"; \
-    XDG_STATE_HOME="$gh_state" /usr/local/bin/gh --version | grep '^gh version 2.103.2 '; \
+    XDG_STATE_HOME="$gh_state" /usr/local/bin/gh --version | grep '^gh version 2.106.1 '; \
     rm -rf "$gh_state"
 
 COPY apps/controller/plugins/oce-google-workspace/skills/ /usr/local/lib/oce/plugins/google/skills/
@@ -557,15 +557,13 @@ RUN --mount=type=bind,source=scripts/lib/runtime-download-clients.ts,target=/tmp
   && node /tmp/build-runtime-assets.ts inventory /app/node_modules/openclaw /opt/oce/runtime /tmp/additional-download-clients.json \
   && rm /tmp/build-runtime-assets.ts /tmp/lib/openclaw-source.ts
 
-RUN --mount=type=bind,source=deploy/runtime/repository-credentials/github-repository-rest/SKILL.md,target=/tmp/github-repository-rest.md \
-    --mount=type=bind,source=deploy/runtime/direct-credentials/SKILL.md,target=/tmp/direct-credentials.md \
-    /usr/bin/git config --system --add include.path /run/oce/repository-credentials/gitconfig \
-    && skill=/usr/local/lib/oce/skills/github-repository-rest \
-    && install -D -m 0444 /tmp/github-repository-rest.md "$skill/SKILL.md" \
-    && touch -d @0 "$skill/SKILL.md" "$skill" \
-    && skill=/usr/local/lib/oce/skills/direct-credentials \
-    && install -D -m 0444 /tmp/direct-credentials.md "$skill/SKILL.md" \
-    && touch -d @0 "$skill/SKILL.md" "$skill"
+RUN /usr/bin/git config --system --add include.path /run/oce/repository-credentials/gitconfig \
+    && install -d -m 0755 /usr/local/lib/oce/skills/github-repository-rest /usr/local/lib/oce/skills/direct-credentials
+# Podman can reuse a cached bind-mounted RUN after a skill changes.
+COPY --chmod=0444 deploy/runtime/repository-credentials/github-repository-rest/SKILL.md /usr/local/lib/oce/skills/github-repository-rest/SKILL.md
+COPY --chmod=0444 deploy/runtime/direct-credentials/SKILL.md /usr/local/lib/oce/skills/direct-credentials/SKILL.md
+RUN cd /usr/local/lib/oce/skills \
+    && touch -d @0 github-repository-rest/SKILL.md github-repository-rest direct-credentials/SKILL.md direct-credentials
 
 ARG OPENCLAW_COMMIT
 ARG OCC_BUILD_REVISION=""

@@ -11,6 +11,7 @@ import { immutableCopy } from "@openclaw-enterprise/utils";
 export interface DriverConfigurationRegistration {
   readonly capability: DriverCapability;
   readonly driverId: string;
+  readonly configuredDriverId?: string;
   readonly implementation: string;
   readonly definition: DriverImplementation;
   readonly startupConfiguration?: Readonly<Record<string, unknown>>;

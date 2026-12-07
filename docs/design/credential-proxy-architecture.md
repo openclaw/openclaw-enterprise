@@ -1,12 +1,12 @@
 # Credential Proxy architecture
 
-For managed Harness requests, OpenClaw Control Plane (OCC) decides which
-requests an Agent can send and which can carry each credential. The selected
+For requests through Credential Proxy, OpenClaw Control Plane (OCC) decides
+which requests an Agent can send and which can carry each credential. The selected
 Drivers must enforce both decisions. A request can have network permission
 and still have no permission to use a credential.
 
 See [how Agent credentials work](credential-proxy.md) for other delivery paths,
-including credentials that the Gateway receives directly at startup.
+including [Gateway startup credentials](../reference/drivers/kubernetes-compute/gateway-credentials.md#embedded-openclaw).
 
 <a id="how-does-the-token-get-there"></a>
 
@@ -57,9 +57,9 @@ Box must reject that grant even if the host and operation match. Allowing the
 whole Agent requires separate, explicit authority.
 
 The [proposed Strands model changes](https://github.com/openclaw/openclaw-enterprise/pull/8191)
-would use the admitted requests for other model destinations and support
-renewable model credentials. The proposal requires a new grant for Codex
-device login. An existing executable grant would still be insufficient.
+would support custom Responses endpoints and renewable Codex device login.
+The proposal requires an explicit grant for device login. An executable grant
+would still be insufficient.
 
 <a id="from-the-user-to-github"></a>
 <a id="how-does-openshell-authorize-a-git-request"></a>
@@ -67,11 +67,11 @@ device login. An existing executable grant would still be insufficient.
 
 ## Authorize a native OpenShell Git request
 
-For Source-backed Git, the operator chooses repositories and Read or Read/write access. OCC saves those grants with the Agent
-revision. Agents in the Namespace can share a GitHub installation token while
-keeping their own grants. Sandbox compiles the saved grants into OpenShell Git
-network rules. Credential Proxy prepares the token's delivery Provider, which
-Sandbox binds to the matching rules.
+For Source-backed Git, the operator chooses repositories and Read or Read/write
+access. OCC saves those grants with the Agent revision. Agents in the Namespace
+can share a GitHub installation token while keeping their own grants. Sandbox
+compiles the saved grants into OpenShell Git network rules. Credential Proxy
+prepares the token's delivery Provider. Sandbox binds it to the matching rules.
 
 ```mermaid
 ---
@@ -107,12 +107,15 @@ flowchart TB
   class Match,Deny condition
 ```
 
-OpenShell decides locally from the installed policy. It matches the executable,
-destination, HTTP method, repository path, and Git service query where
-applicable. A push needs the write rules for
+OpenShell decides locally from the installed policy. New Git grants cover
+every process in the Sandbox. Earlier revisions keep their saved executable
+rules. OpenShell checks the destination, HTTP method, repository path and Git
+service query where applicable. A push needs the write rules for
 `git-receive-pack`. OpenShell injects the installation token only on a match.
 GitHub applies the token's permissions. See the
 [native Git flow](../flows/agent-repository-credentials.md#tokenservice-git).
+Access to [private issues and pull requests](../reference/repository-credentials/access-levels.md#reading-private-issues-and-pull-requests)
+has additional requirements.
 
 ## Renew or withdraw delivery
 
@@ -134,13 +137,12 @@ See [renewal](../reference/credential-sources.md#request-renewal) and
 
 ## Credential-free requests and retired exchanges
 
-A credential-free request needs only admitted Sandbox network access. For
-example, grant the requesting executable access to `api.github.com:443`;
-`GET /repos/acme/widgets` then returns GitHub's full response. Current editable
-[network additions](../reference/sandbox-policies.md#authority-and-admission)
-cannot restrict the method or path. The Git-only Repository grant does not allow
-that REST endpoint. No Source, credential injection, or request-time OCC check
-participates.
+OpenShell can grant [public repository metadata access](../reference/repository-credentials/access-levels.md#public-repository-metadata)
+without injecting a credential. If the Installation ceiling permits
+`/usr/bin/curl` to reach `api.github.com:443`, OpenShell adds a rule for each
+admitted repository. For example, the rule for `acme/widgets` allows
+`GET /repos/acme/widgets`. GitHub decides what the caller can read.
+Withdrawing the Git Source leaves this separate network rule in place.
 
 The retired legacy credential-egress Driver filtered metadata responses,
 authorized each protected send through OCC, and enforced its Git ref and pull

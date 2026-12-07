@@ -3,7 +3,10 @@
 # Develop a Credential Proxy Driver
 
 Start with [who decides which requests may carry a credential](../design/credential-proxy-architecture.md).
-Compare the [Driver contract](../reference/drivers/credential-proxy.md) with
+The [Installation selects the Credential Proxy](../reference/drivers/selection.md#select-a-credential-proxy)
+and a compatible Sandbox. TokenService owns the credential lifecycle. The Proxy
+controls injection and the Sandbox enforces network policy. Compare the
+[Driver contract](../reference/drivers/credential-proxy.md#interface) with
 [current support](../reference/credential-sources.md#implementation-status).
 
 Follow one binding through [admission](../flows/credential-source-lifecycle.md#2-bind-and-admit-an-agent-revision).

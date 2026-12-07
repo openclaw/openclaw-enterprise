@@ -192,7 +192,7 @@ dedicated Harness. Its cleanup for each Agent revision and Namespace must comple
 Compute releases the corresponding infrastructure.
 
 TokenService owns custody for managed Credential Sources. For
-[managed Harness requests](design/credential-proxy-architecture.md), OCC admits
+[requests through Credential Proxy](design/credential-proxy-architecture.md), OCC admits
 Source bindings, network access and a separate injection policy per binding.
 Sandbox and Credential Proxy must enforce those decisions on the running Agent.
 See [delivery paths](design/credential-proxy.md),

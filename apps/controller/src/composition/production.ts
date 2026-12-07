@@ -13,11 +13,13 @@ import {
 } from "./installation-config.ts";
 import {
   installTokenServiceDriver,
-  oauthIssuerForTokenService,
   scheduleTokenServiceMaintenance,
   gatewayStartupSourceDelivery,
 } from "./token-service.ts";
-import { installSelectedSandboxDrivers } from "./sandbox-drivers.ts";
+import {
+  installSelectedSandboxDrivers,
+  requireCredentialProxySelection,
+} from "./sandbox-drivers.ts";
 import { validatePersistedNativeIAMState } from "@openclaw-enterprise/iam";
 import {
   createPostgresPool,
@@ -37,6 +39,7 @@ import { createFastifyApp } from "../index.ts";
 import type { ConsoleTheme } from "../console-theme.ts";
 import { createChannelProviders } from "../drivers/channel/index.ts";
 import type { GitHubAppIssuerOptions } from "../connections/github-app-issuer.ts";
+import { oauthIssuerOperations } from "../connections/oauth-issuer.ts";
 import type {
   InstallationRuntimeDrivers,
   ServiceAccountDriverFactory,
@@ -147,7 +150,11 @@ export async function composeProduction(
   });
 
   const close = (database: { close(): Promise<void> }) =>
-    closeResources(config.drivers.credentialDeliveryRegistration, database);
+    closeResources(
+      config.drivers.credentialDeliveryRegistration,
+      config.drivers.sandboxRegistration,
+      database,
+    );
   try {
     if (openShellAuditHeaders !== undefined) {
       validateOpenShellAuditPool(pool);
@@ -160,6 +167,13 @@ export async function composeProduction(
     if (persistedInstallation === undefined) {
       throw new Error("The singleton Installation must be bootstrapped before production startup.");
     }
+
+    await state.read(({ revisions }) =>
+      requireCredentialProxySelection(
+        revisions,
+        config.drivers.credentialDeliveryRegistration?.ref,
+      ),
+    );
 
     const iamState = await state.loadNativeIAMState(persistedInstallation.id);
     validatePersistedNativeIAMState(iamState);
@@ -216,12 +230,9 @@ export async function composeProduction(
     const controller = OpenClawController.forInstallation(
       persistedInstallation,
       {
-        oauthIssuer: oauthIssuerForTokenService(config.drivers),
+        oauthIssuer: oauthIssuerOperations,
         authenticationStateEncryptionSecret: config.authSecret,
-        ...installationControllerOptions(
-          config.drivers.installation,
-          config.drivers.repositoryRegistry,
-        ),
+        ...installationControllerOptions(config.drivers),
         credentialSourceDelivery: credentialSourceDeliveryBinding(config.drivers),
         gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(config.drivers),
         namespaceLifecycleBindings: config.drivers.namespaceLifecycleBindings,

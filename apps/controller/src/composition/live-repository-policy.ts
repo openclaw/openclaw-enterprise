@@ -29,7 +29,7 @@ import {
  * Namespace's policy on the shared Driver, or infer a grant from discovery alone. */
 export function composeLiveRepositoryPolicy(
   input: RepositoryPolicyInput<Readonly<{ sessionDurationSeconds: number }>>,
-  supportsIssueCreation: () => boolean = () => false,
+  supportsGitHubApi: boolean,
 ) {
   const owner = repositoryPolicyOwner(input);
   const { sessionDurationSeconds } = input.selection.configuration;
@@ -68,6 +68,11 @@ export function composeLiveRepositoryPolicy(
       clientId,
       installationId,
     );
+    const readable = (level: string | undefined) => level === "read" || level === "write";
+    const repositoryReads =
+      supportsGitHubApi &&
+      readable(installation.permissions.issues) &&
+      readable(installation.permissions.pull_requests);
     const limits = [];
     const options = new Map<string, LiveRepositorySelection>();
     const approved: GitHubRepositoryRegistration[] = [];
@@ -88,10 +93,11 @@ export function composeLiveRepositoryPolicy(
       const permissions = {
         metadata: "read",
         contents: access,
+        ...(repositoryReads && { issues: "read", pull_requests: "read" }),
         ...apiLimits,
         ...(access === "write" &&
           installation.permissions.issues === "write" &&
-          supportsIssueCreation() && { issues: "write" }),
+          supportsGitHubApi && { issues: "write" }),
       };
       const review = createHash("sha256")
         .update(
@@ -106,6 +112,7 @@ export function composeLiveRepositoryPolicy(
             repositoryId,
             repository,
             permissions,
+            ...(repositoryReads ? ["repository-reads"] : []),
           ]),
         )
         .digest("hex");
@@ -139,7 +146,7 @@ export function composeLiveRepositoryPolicy(
         maximumDurationSeconds: sessionDurationSeconds,
         repositories: approved,
       },
-      { sessionDurationSeconds, live: true },
+      { sessionDurationSeconds, live: true, repositoryReads },
     );
     const { registry } = selected;
     const enrollment = { registry, repositoryNetworkPolicyCeiling: Object.freeze(limits) };

@@ -8,8 +8,8 @@ contract.
 
 ## Choose the path before changing an installation
 
-- For managed model Sources, select OCC or OpenShell TokenService and an OpenShell
-  Sandbox registration that supplies native Credential Proxy delivery.
+- For staged OpenShell model delivery, select OCC or OpenShell TokenService, the
+  OpenShell Sandbox, and its [Credential Proxy](../reference/drivers/selection.md#select-a-credential-proxy).
 - For [OpenShell custody](../reference/credential-sources/openshell.md),
   give OCC exclusive control of each Workspace. Leave its member list empty and
   restrict Platform Admin and operator access separately.
@@ -78,13 +78,38 @@ may finish.
 
 ### Withdraw repository access
 
-Remove the Agent's Source-backed repository selection using its **Repositories**
-settings. Saving a downgrade from Read/write to Read-only, or a different GitHub
-App Client, on a running Agent also withdraws its Git access; restoring the
-earlier setting does not bring it back. Check that the deployment's Git
-delivery is withdrawn and that a fresh Git read fails. Send a model request
-through the same Agent to verify that its independent model credential
-continues to work. Stop and redeploy the Agent to restore Git. See the [Git withdrawal flow](../flows/agent-repository-credentials.md#2-freeze-a-deployable-revision).
+For Source-backed Git on OpenShell, select **Open draft → Repositories**.
+Remove the repositories the Agent no longer needs and save. Removing one of
+the running version's repositories, reducing its write access to read or
+switching its GitHub App Client can withdraw the entire Git binding. Access
+can continue until the Worker removes it. For urgent containment, ask the
+GitHub administrator to revoke access.
+
+If the Worker retires the runtime, confirm shutdown. If the same version keeps
+running, ask the OpenShell operator to [verify removal](../flows/openshell-sandbox-provisioning.md#6-withdraw-git-without-retiring-the-execution).
+Check that the Sandbox loaded the policy without the binding's rules and
+detached the Git Provider. If that Sandbox could read a private repository
+through the binding, repeat the same HTTPS Git read. Match the refusal to a
+new Sandbox policy denial. Verify a fresh model reply from the same version.
+
+Restoring managed Git access, even for reads, requires a new version. The
+old version cannot regain its withdrawn binding.
+
+1. [Review the draft](../reference/console/repository-access.md#discover-and-select-repositories).
+   Check the Client, repositories and approved access levels. Save any changes.
+   An empty selection gives the new version no Source-backed Git access.
+2. With a configured registry, clearing the last repository can hide the Client
+   picker. If so, ask an authorized Installation administrator to run
+   `occ --namespace NS agent update AGENT --file patch.json` with the Namespace
+   and Agent IDs. In the JSON file, keep the current `configurationId`. In
+   `repositoryAccess`, set `defaultProfile` to `github-repository`, supply
+   `githubAppClientId` and list each approved `repositoryRef` and its `access`
+   (`read` or `write`) in `repositories`.
+3. Reopen the draft and verify the saved choices before interrupting service.
+   If a version is still selected for service, use [**Stop Agent**](../reference/agents/deployment.md#stop-and-resume).
+   Wait for shutdown to finish and confirm that no version remains selected.
+4. Select **Deploy new version**. When deployment succeeds, verify the approved
+   Git access from the new version.
 
 Prepared Git uses a separate standing or finite session procedure.
 [Prepared native Git access](../reference/repository-credentials/prepared-native-git.md#what-a-request-authorizes)
@@ -94,9 +119,9 @@ Prepared Git uses a separate standing or finite session procedure.
 
 ## Existing legacy protected exchanges
 
-The legacy Driver and its `drivers.credential_proxy` setting are retired.
-Startup rejects the setting. Use TokenService with the bundled OpenShell
-Sandbox for managed credentials.
+Startup rejects the retired protected sender configuration. For managed
+OpenShell credentials, configure TokenService and select the bundled OpenShell
+Credential Proxy and Sandbox.
 
 Settle work accepted by an earlier release with the original owner. See the
 [historical sender setup](https://github.com/openclaw/openclaw-enterprise/blob/105ffee9962176cf42fc7cfe013b8b94831435db/docs/guides/credential-proxy.md#prepare-enforcement-trust-and-custody)

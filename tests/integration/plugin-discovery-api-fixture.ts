@@ -193,10 +193,6 @@ export async function createSavedAgent(
   return { agent, secret, path: `/namespaces/${fixture.namespace.id}/agents/${agent.id}/plugins` };
 }
 
-export function secretValueReadCount(driver: TestSecretDriver): number {
-  return driver.calls.filter(({ operation }) => operation === "withValue").length;
-}
-
 export function createDiscoveryLogger() {
   const logs: string[] = [];
   const logger = createOccLogger({

@@ -422,7 +422,8 @@ export function fakeOidc(t, { issuer = fixtureOidcIssuer, ...options } = {}) {
   const originalFetch = globalThis.fetch;
   t.mock.method(globalThis, "fetch", (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input);
-    if (url.origin === new URL(fixture.issuer.issuer).origin) {
+    const { issuer, tokenUrl, jwksUrl } = fixture.issuer;
+    if ([issuer, tokenUrl, jwksUrl].some((endpoint) => new URL(endpoint).origin === url.origin)) {
       return fixture.answer(new Request(input, init));
     }
     return originalFetch(input, init);

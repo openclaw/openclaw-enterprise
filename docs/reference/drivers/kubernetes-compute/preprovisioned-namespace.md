@@ -35,11 +35,12 @@ The chart rejects either key even when disabled.
 
 In the Installation configuration, select a TokenService under
 `drivers.token_service` and use the bundled Kubernetes Compute, Configuration,
-and OpenShell Sandbox Drivers. Set `gatewayRouting` in the Compute Driver
-configuration and omit `executionCluster`. Configure a fixed HTTPS endpoint on
+and OpenShell Sandbox Drivers. Omit `gatewayRouting` and `executionCluster` from
+Compute. Helm supplies routing at startup. Configure a fixed HTTPS endpoint on
 the [OpenShell Backend](../../backends.md#openshell-gateway) with `auth.mode` set
-to `mtls` or `bearerTokenFile`. The Sandbox registration supplies the
-[native Credential Proxy](../credential-proxy.md#configuration).
+to `mtls` or `bearerTokenFile`. Select a compatible
+[Credential Proxy](../credential-proxy.md#configuration) when the Agents use
+staged credential delivery. Namespace binding can start without a Proxy.
 
 Helm passes the binding to the API and worker as the JSON environment variable
 `OCC_PREPROVISIONED_NAMESPACE`. The controller checks the Installation
