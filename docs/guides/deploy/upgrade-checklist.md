@@ -182,33 +182,35 @@ Create a private evidence directory and record these values before mutation.
       Gateway resources, storage classes, seccomp profiles, and supporting
       controller or sidecar versions.
 - [ ] PVC names and UIDs, PV names, representative workspace file hashes,
-      saved OpenClaw chat providers and models (including workers),
-      session counts, and gateway state. Back up volumes when recovery could
-      require restoring Agent data. For a streamed backup,
-      including after an interruption, require the producer to finish successfully
-      and compare the archive's byte count and SHA-256 digest at both ends.
-      Reject the backup if either differs or the producer failed. Retain
-      partial output and diagnostics.
-- [ ] When recovery needs data from multiple stores, capture the required stores
-      at one consistent point. Include the selected Configuration Driver's
-      backing store when recovery needs current Configuration values. For the
-      Kubernetes Driver, capture the
+      required file permissions and link targets, saved OpenClaw chat
+      providers and models (including workers), session counts, and Gateway state.
+      Back up volumes if recovery might need Agent data. Even after
+      interruptions, reject streamed backups unless the producer succeeds
+      and archive byte counts and SHA-256 digests match at both ends.
+      Retain partial output and diagnostics.
+- [ ] Capture required stores at one consistent point.
+      Include the Configuration Driver's store for current values.
+      For the Kubernetes Driver, capture the
       [Configuration ConfigMaps](../../reference/configuration/kubernetes.md)
       in their tenant storage namespaces using existing authorized access.
-      Pause all relevant writers throughout capture, or use storage tooling
-      that guarantees consistency across those stores. A PostgreSQL recovery
-      window spanning two disk snapshots does not prove their contents agree.
-      Before booking downtime, restore the database, Gateway state, workspaces,
-      and any required Configuration values together on an isolated copy.
+      Pause all relevant writers throughout capture or use tools that guarantee
+      consistency across stores. Two disk snapshots within one PostgreSQL
+      recovery window can still disagree.
+      Note one session's last completed turn at capture. If no turns
+      completed, select any existing session. Omit secrets and message bodies.
+- [ ] Before booking downtime, restore the database, Gateway state, workspaces,
+      and required Configuration values together on an isolated copy.
       Before starting restored services, block production traffic and outbound
-      access to production repository, channel, and model providers. A restored
-      worker can otherwise revoke credentials still in use or send live
-      deliveries. Use isolated test endpoints and credentials.
-      If you restored an Agent, compare a nonsecret revision setting with
-      the baseline through the application. PostgreSQL stores immutable
-      revision snapshots that can differ from drafts. Never print or record
-      sensitive Configuration or Secret material. Reopen an existing session,
-      check a known workspace file and record recovery time.
+      access to production repository, channel, and model providers. Use
+      isolated test endpoints and credentials. Otherwise the worker can
+      revoke active credentials or send live deliveries.
+- [ ] In the restored application, compare expected Agent revisions with
+      the baseline using a nonsecret setting.
+      PostgreSQL's immutable revision snapshots can differ from drafts.
+      Never print or record sensitive Configuration or Secret material.
+      Reopen the sampled session, if any. Verify any turn you noted.
+      Compare workspace hashes, permissions and link targets with the baseline.
+      Stop on mismatch. Record recovery time.
       For recovery after production writes,
       [take a fresh archive of the retained candidate database](upgrade-baseline.md).
 - [ ] If you restored a Configuration, keep production blocked. Read it through
