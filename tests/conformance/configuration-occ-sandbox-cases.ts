@@ -141,7 +141,7 @@ export function registerSandboxCapabilityCases(): void {
 
     const revision = await controller.deployAgent(
       administrator,
-      { namespaceId: namespace.id, agentId: agent.id },
+      { namespaceId: namespace.id, agentId: agent.id, development: true },
       resolveApprovedProductionHarness,
     );
     const stored = await configurationDriver.read({
