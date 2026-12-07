@@ -7,6 +7,12 @@ exec, and the image containing the [job reader](../reference/repository-credenti
 In one Namespace and App installation, assign each Agent Read with job logs
 for a different private repository. Deploy both.
 
+Before running, check that clearing the first Agent will leave no separate
+route to `api.github.com` or the storage hosts on port 443. Include wildcards
+and any public GitHub metadata route derived for curl. Such access can
+survive withdrawal and prevent this test from proving host denial. Choose
+another disposable fixture if needed.
+
 Choose two known failed jobs. Each log must give one exit diagnostic and one
 error line. Independently verify the exit code and one-based line number.
 Set `OCC_TEST_QA_ACTIONS_INPUT_FILE` to a private JSON file with
@@ -53,6 +59,11 @@ a policy denial for the peer job on the first Agent,
 withdrawal on the same revision and another successful peer read. A separate
 fresh request checks host denial even if the reader stops locally. Previously
 issued links can remain usable until expiry.
+
+When the scenario repeats a job, it checks the earlier read through the
+same log snapshot that starts the next probe. It checks both Agents again
+before Clear. It checks withdrawal, transport and exclusion against one
+final snapshot for the first Agent, then revisits the peer read.
 
 A green stage still needs an operator check. Keep the pair exclusive until
 all turns and any retries have stopped. For each prompt, verify exactly one

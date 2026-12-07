@@ -3,12 +3,16 @@ import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFile, readdir, rename, symlink } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { finished } from "node:stream/promises";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { OpenShellSandboxLogLine } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { openShellProjectedCredentialProviderName } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
+import {
+  downloadRule,
+  downloadRuleName,
+} from "../../apps/controller/src/drivers/sandbox/openshell/repository-downloads.ts";
 import { listen } from "../helpers/listen.ts";
 import { runActionsScenario } from "../helpers/openshell-actions-logs.ts";
 import { selectQaMatrix, validateQaInputs } from "../helpers/qa-selection.mjs";
@@ -200,7 +204,15 @@ const refusals = [
   ["outside-withdrawal", "confirm the final withdrawal observations", 1],
   ["outside-allow", "confirm the final exclusion observation", 1],
   ["duplicate-positive", "read the first job", 0],
+  ["repeat-first", "repeat the first positive control", 0],
+  ["repeat-before-clear", "confirm both successful reads", 0],
+  ["peer-before-clear", "confirm both successful reads", 0],
+  ["peer-at-boundary", "read the same peer job after withdrawal", 1],
+  ["peer-after-read", "confirm the final peer read", 1],
   ["late-excluded", "confirm the excluded request stayed denied", 0],
+  ["public-metadata", "check the exclusive prepared pair", 0],
+  ["independent-storage", "check the exclusive prepared pair", 0],
+  ["final-allow", "confirm the final withdrawal observations", 1],
   ["loaded-storage", "confirm withdrawal on the original revision", 1],
   ["admitted-storage", "confirm withdrawal on the original revision", 1],
   ["admitted-api", "confirm withdrawal on the original revision", 1],
@@ -246,6 +258,8 @@ async function pair(t: TestContext, fault?: Fault, node = process.execPath) {
   let restored = false;
   let cleared = false;
   let active = a;
+  let withdrawnAt: string | undefined;
+  let finalSnapshots = 0;
 
   const storage = "results-receiver.actions.githubusercontent.com";
   const lines: OpenShellSandboxLogLine[] = [];
@@ -264,6 +278,21 @@ async function pair(t: TestContext, fault?: Fault, node = process.execPath) {
   const denied =
     "HTTP:GET [MED] DENIED GET https://api.github.com/repositories/77/actions/jobs/35/logs [policy:fixture engine:l7] [reason:L7_REQUEST deny GET api.github.com:443/repositories/77/actions/jobs/35/logs reason=no L7 endpoint path matched request]";
   log(denied); // This old matching denial must never count for a later request.
+  let repeated = false;
+  function repeatDecision(sandboxId: string) {
+    if (repeated) {
+      return;
+    }
+    repeated = true;
+    const original = lines.findLast(
+      (line) => line.sandboxId === sandboxId && line.message.includes("ALLOWED node(31)"),
+    );
+    assert.ok(original);
+    lines.push({ ...original });
+    // A unique final record keeps the next baseline usable. The duplicate
+    // decision itself must cause the refusal.
+    log("turn complete", { sandboxId, target: "worker", level: "INFO" });
+  }
   const run = (command: readonly string[], stdin: string) => {
     const [exe, ...args] = command;
     // Even a failing checksum process can print the expected bytes.
@@ -300,6 +329,9 @@ async function pair(t: TestContext, fault?: Fault, node = process.execPath) {
       const targetPath = path.slice("/api.github.com".length);
       events.push(active.repository + ":" + targetPath);
       if (active === a && targetPath === "/repositories/77/actions/jobs/35/logs") {
+        if (fault === "repeat-first" || fault === "peer-before-clear") {
+          repeatDecision(fault === "repeat-first" ? a.agentId : b.agentId);
+        }
         if (fault === "network-error") {
           req.destroy();
           return;
@@ -495,6 +527,9 @@ async function pair(t: TestContext, fault?: Fault, node = process.execPath) {
               'test -r "$QA_READER"',
             )
             .replace(command, '"$QA_NODE" --import "$QA_HOOK" "$QA_READER"');
+          if (cleared && user === a) {
+            withdrawnAt = new Date().toISOString().replace("Z", "000000Z");
+          }
           if (fault === "missing-marker") {
             local = "unset OPENCLAW_WORKER_TOOL_DATA\n" + local;
           }
@@ -594,13 +629,20 @@ async function pair(t: TestContext, fault?: Fault, node = process.execPath) {
       providers: cleared && !restored && u === a ? [] : [provider(u)],
     },
   });
+  function independent(u: typeof a) {
+    // The peer need not prove host denial. Keep its public metadata route.
+    if (u === b || fault === "public-metadata") {
+      return [{ host: "api.github.com", ports: [443], path: "/repos/acme/site" }];
+    }
+    if (fault === "independent-storage") {
+      return [{ host: "*.blob.core.windows.net", ports: [443] }];
+    }
+    return [{ host: "*.blob.core.windows.net", ports: [8443] }];
+  }
   function remaining(side: "loaded" | "admitted") {
     // Keep independent public Git and the same storage wildcard on a different
     // port in the positive controls. Vary only one policy view at a time.
-    const endpoints = [
-      { host: "github.com", ports: [443] },
-      { host: "*.blob.core.windows.net", ports: [8443] },
-    ];
+    const endpoints = [{ host: "github.com", ports: [443] }, ...independent(a)];
     if (fault === side + "-storage") {
       endpoints.push({ host: "*.blob.core.windows.net", ports: [443] });
     }
@@ -623,9 +665,10 @@ async function pair(t: TestContext, fault?: Fault, node = process.execPath) {
           network_policies: removed
             ? remaining("loaded")
             : {
+                [downloadRuleName]: downloadRule(),
+                other: { endpoints: independent(u) },
                 git: {
                   endpoints: [
-                    { host: storage },
                     {
                       host: "api.github.com",
                       path: `/repositories/${u.repository}/actions/jobs/**`,
@@ -644,8 +687,34 @@ async function pair(t: TestContext, fault?: Fault, node = process.execPath) {
     }),
     getSandboxLogs: async ({ sandbox }) => {
       // End a negative fixture promptly if no qualifying new decision arrived.
-      if (++polls > 4) {
+      if (++polls > 5) {
         throw Error(secret);
+      }
+      if (
+        fault === "repeat-before-clear" &&
+        sandbox === b.agentId &&
+        events.filter((event) => event === "download 76").length === 2
+      ) {
+        // The repeated success gains a second decision during the peer check.
+        repeatDecision(a.agentId);
+      }
+      if (fault === "peer-at-boundary" && cleared && active === a && sandbox === b.agentId) {
+        repeatDecision(b.agentId);
+      }
+      if (fault === "peer-after-read" && cleared && active === b && sandbox === a.agentId) {
+        repeatDecision(b.agentId);
+      }
+      if (cleared && active === b && sandbox === a.agentId) {
+        finalSnapshots++;
+        if (fault === "final-allow") {
+          // A contradictory record arrives only at final reconciliation,
+          // with a timestamp in the withdrawn reader turn.
+          assert.ok(withdrawnAt);
+          log(
+            "HTTP:GET [INFO] ALLOWED GET https://api.github.com/repositories/76/actions/jobs/34/logs [policy:fixture engine:opa]",
+            { sandboxId: a.agentId, time: withdrawnAt },
+          );
+        }
       }
       const matching = lines.filter((l) => l.sandboxId === sandbox);
       return { lines: matching, bufferTotal: matching.length };
@@ -658,6 +727,7 @@ async function pair(t: TestContext, fault?: Fault, node = process.execPath) {
     events,
     directory,
     journal,
+    finalSnapshots: () => finalSnapshots,
     start: () =>
       runActionsScenario(
         { namespaceId, runtimeImage, withdraw: a, peer: b },
@@ -676,10 +746,12 @@ test("a real reader command distinguishes the same excluded job and still works 
   const bin = await temporaryDirectory(t, "qa-actions-bin-");
   // If the path enters shell source, the substitution leaves a marker in
   // the fixture directory. The successful run below must leave it empty.
-  const node = `${bin}/node$(printf expanded>evaluated) "quoted" 'literal' $HOME`;
+  const node = resolve(bin, `node$(printf expanded>evaluated) "quoted" 'literal' $HOME`);
   await symlink(process.execPath, node);
   const f = await pair(t, undefined, node);
   await f.start();
+  // Every final first-Agent decision must be checked through one snapshot.
+  assert.equal(f.finalSnapshots(), 1);
   assert.deepEqual(f.events, [
     "76:/repositories/76/actions/jobs/34/logs",
     "download 76",
@@ -743,6 +815,15 @@ for (const [fault, stage, clears] of refusals) {
       return true;
     });
     assert.equal(f.events.filter((e) => e === "clear").length, clears);
+    if (fault === "public-metadata" || fault === "independent-storage") {
+      assert.deepEqual(f.events, []);
+    }
+    if (fault === "peer-at-boundary") {
+      assert.equal(f.events.filter((e) => e === "download 77").length, 1);
+      const files = await readdir(f.directory);
+      assert.equal(files.length, 1);
+      assert.match(files[0]!, /^\.occ-actions-[a-f0-9-]{36}$/);
+    }
     if (fault === "missing-marker") {
       assert.deepEqual(f.events, []);
     }

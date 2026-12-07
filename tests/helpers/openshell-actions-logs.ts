@@ -15,6 +15,7 @@ import type {
   AgentWire,
   CredentialSourceWire,
 } from "../../packages/contracts/src/api/resources.ts";
+import { removeDownloads } from "../../apps/controller/src/drivers/sandbox/openshell/repository-downloads.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { appendedSandboxLogs, endpointPolicyWarning, eventTime } from "./openshell-git-denial.ts";
 import { protectedText, registerQaSecret } from "./qa-secrets.ts";
@@ -369,6 +370,21 @@ export async function runActionsScenario(
             asRecord(e.credential_binding)?.provider === provider,
         ),
       );
+      if (t.agentId === withdrawAgent) {
+        // Do not clear access if an independent route (including public
+        // repository metadata) will make host denial impossible to verify.
+        const remaining = { ...asRecord(asRecord(policy.policy)?.network_policies) };
+        removeDownloads(remaining);
+        const independent = endpoints({ network_policies: remaining }).filter(
+          (e) => asRecord(e.credential_binding)?.provider !== provider,
+        );
+        assert.ok(
+          !openShellNetworkRouteMayOverlap(
+            { other: { endpoints: independent } },
+            { host: "api.github.com", port: 443 },
+          ),
+        );
+      }
       // A public Git route can survive. Only the job API, its storage access
       // and this revision's repository Provider need to disappear.
       let withdrawalVersion: number | undefined;
@@ -430,7 +446,8 @@ export async function runActionsScenario(
       };
       const exec = (command: string[], stdin = "") =>
         gateway.execSandbox({ ...ref, command, environment: {}, stdin, timeoutSeconds: 15 }, rpc());
-      async function probe(job: Target, outcome: Outcome) {
+      type Check = (through?: readonly OpenShellSandboxLogLine[]) => Promise<boolean>;
+      async function probe(job: Target, outcome: Outcome, previousRead?: Check) {
         const cleared = outcome === "withdrawn" || outcome === "transport";
         assert.ok(await current(cleared));
 
@@ -454,6 +471,11 @@ export async function runActionsScenario(
           0,
         );
         const before = await logs();
+        // Close the previous read of this job on the exact snapshot that
+        // starts the next probe. Separate snapshots could miss a late duplicate.
+        if (previousRead) {
+          assert.ok(await previousRead(before));
+        }
         assert.ok(await current(cleared));
         const started = Date.now();
         const response = await request(`/agents/${t.agentId}/chat`, "POST", {
@@ -470,8 +492,14 @@ export async function runActionsScenario(
         assert.ok(reply?.role === "assistant");
         const nonce = text(reply.content.trim(), /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/);
         pending = " Missing or ambiguous network evidence." + pending;
-        const check = async () =>
-          observed(appendedSandboxLogs(before, await logs()), job, outcome, started, ended);
+        const check: Check = async (through) =>
+          observed(
+            appendedSandboxLogs(before, through ?? (await logs())),
+            job,
+            outcome,
+            started,
+            ended,
+          );
         await waitUntil("fresh job log decision", check, { timeoutMs: 30_000, intervalMs: 500 });
         assert.ok(await current(cleared));
         pending = ` Verify the staged script and receipt before removing ${leaf} and its .result.`;
@@ -493,6 +521,7 @@ export async function runActionsScenario(
       }
       return {
         current,
+        logs,
         probe,
         path,
         configurationId: rev.configurationId,
@@ -509,16 +538,20 @@ export async function runActionsScenario(
         first.provider !== peer.provider,
     );
     phase = "read the first job";
-    await first.probe(a, "read");
+    const firstRead = await first.probe(a, "read");
     phase = "read the excluded job on its admitted peer";
-    await peer.probe(b, "read");
+    const peerRead = await peer.probe(b, "read");
     phase = "refuse that same job on the first Agent";
     const checkExclusion = await first.probe(b, "excluded");
     phase = "repeat the first positive control";
-    await first.probe(a, "read");
+    const repeatedRead = await first.probe(a, "read", firstRead);
+    phase = "confirm both successful reads before clearing access";
+    assert.ok(await peerRead());
+    const beforeClear = await first.logs();
+    assert.ok(await repeatedRead(beforeClear));
     // Recheck the exclusion window for a delayed allow before changing access.
     phase = "confirm the excluded request stayed denied";
-    assert.ok(await checkExclusion());
+    assert.ok(await checkExclusion(beforeClear));
     phase = "clear the exact reviewed assignment once";
     await first.current();
     await peer.current();
@@ -541,23 +574,29 @@ export async function runActionsScenario(
       intervalMs: 1000,
     });
     phase = "refuse a fresh job request after withdrawal";
-    const checkWithdrawal = await first.probe(a, "withdrawn");
+    const checkWithdrawal = await first.probe(a, "withdrawn", repeatedRead);
     // If the reader stopped locally, the fresh anonymous GET must still hit
     // the removed host policy. No cached storage URL participates.
     phase = "observe the host refusal on a separate fresh request";
     const checkTransport = await first.probe(a, "transport");
     phase = "read the same peer job after withdrawal";
-    await peer.probe(b, "read");
+    const finalRead = await peer.probe(b, "read", peerRead);
     // A placeholder can disappear before the reader sends anything. Recheck
     // both windows after the peer turn for a delayed contradictory allow.
     phase = "confirm the final withdrawal observations";
     assert.ok(await first.current(true));
-    assert.ok(await checkWithdrawal());
-    assert.ok(await checkTransport());
+    // Apply every first-Agent check through the same final observation.
+    // A late allow in a later snapshot could otherwise escape the earlier check.
+    const finalLogs = await first.logs();
+    assert.ok(await checkWithdrawal(finalLogs));
+    assert.ok(await checkTransport(finalLogs));
     // Only the first Agent's excluded job has no later legitimate read in
     // that Sandbox. Check that path again through the last observation.
     phase = "confirm the final exclusion observation";
-    assert.ok(await checkExclusion());
+    assert.ok(await checkExclusion(finalLogs));
+    phase = "confirm the final peer read";
+    await peer.current();
+    assert.ok(await finalRead());
     await record("Verified withdrawal and peer continuity. Leave the first assignment cleared.");
   } catch {
     // Gateway, model and HTTP failures can contain credentials, URLs or raw logs.
