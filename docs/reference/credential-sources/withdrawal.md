@@ -1,7 +1,7 @@
 # Credential source withdrawal
 
 Withdraw a [credential source](../credential-sources.md) from one Agent without
-deleting the Source. Some Drivers require you to stop the Agent to complete
+deleting the Source. Some Drivers require stopping the Agent to complete
 withdrawal.
 
 ## Withdraw a source from an Agent
@@ -45,15 +45,11 @@ Sandbox target. Sandbox removes the binding's injection rule and exclusive netwo
 records `revoked` after that receipt reaches `REVOKED`, or after Proxy independently confirms that the Sandbox is absent. An unconfirmed policy, receipt, or absence leaves
 the withdrawal `pending` with `DEPENDENCY_UNAVAILABLE` for retry.
 
-An older standalone revision can retain an Installation default on the model
-host and port. OpenShell can withdraw an unrelated binding even when the
-revision also has a repository binding. OpenShell checks the loaded and
-effective policies. No remaining rule may cover the selected route.
-Observation and application still reject the model conflict. Correct the
-[default](../drivers/openshell-sandbox.md#configuration) and deploy a new
-revision to replace the saved rule.
+An older revision's Installation default on the model host does not block
+withdrawing another binding; [correct it](../drivers/openshell-sandbox.md#configuration)
+and redeploy.
 
-Withdrawal keeps the Source and its credential. Other Agents can continue using
+Withdrawal keeps the Source and its credential. Other Agents keep using
 the same Provider. After the last binding detaches, the Provider's lifetime
 depends on who stores the credential.
 
@@ -62,7 +58,7 @@ depends on who stores the credential.
 - With [OpenShell custody](openshell.md), the Provider holds the Source
   credential. Removing the Source deletes the Provider and its profile.
 
-OCC automatically retires deployment-created GitHub Sources after the last
+OCC retires deployment-created GitHub Sources after the last
 reference clears. Manually enrolled Sources remain until you delete them.
 OpenShell renews independently while the Provider exists. Issued tokens can
 remain valid at GitHub until expiry.
@@ -77,7 +73,7 @@ that request and preserves existing grants. OpenShell renews independently.
 On a saved reduction or confirmed loss, OCC records withdrawal for affected
 queued and running revisions. The Worker removes their access even if the
 editor who discovered the change lacks Agent `operate`. Other authorized
-Agents can keep sharing the Source. You need not withdraw each Source manually.
+Agents can keep sharing the Source.
 Reapproval requires a new deployment for withdrawn revisions. Access can
 continue until removal succeeds. For urgent containment, revoke access at GitHub.
 
@@ -94,15 +90,15 @@ longer qualify. Once they detach, automatic renewal can resume if the Source
 and remaining Agents still qualify.
 
 Direct template-associated `credential_source` bindings on OpenShell
-also support live per-binding withdrawal (including alongside an active `repository` binding)
+support live per-binding withdrawal (including alongside an active `repository` binding)
 without stopping the Agent. With OCC custody, a static rotation or OAuth renewal rechecks each recipient Agent's live
 `servicePrincipalId` `credential_source:operate` grant on the pushed Source, consent state, and withdrawal state before
 resolving the token and again just before updating the Provider. A grant lost on another Source does not block it. Withdrawal after that last check
 can race with delivery. With [OpenShell custody](openshell.md#direct-bindings), the Gateway renews the
 Source's own Provider without that recheck, so access continues until the binding is withdrawn.
 
-For other supported delivery paths, the Worker detaches the Source from the version's Sandbox. The
-Worker records `revoked` only after the selected delivery owner confirms revocation. While confirmation
+For other supported delivery paths, the Worker detaches the Source from the version's Sandbox and
+records `revoked` only after the selected delivery owner confirms revocation. While confirmation
 is pending, a running process may still use material already installed in its Sandbox. A request
 already sent upstream cannot be undone.
 
