@@ -686,6 +686,11 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
             writeFileSync(destination, "unrelated sentinel");
           }
         }
+        // The upgrade creates its own evidence directory. Block a cleanup file
+        // after creation without racing the caller or changing file permissions.
+        if (fault === "preflight-cleanup-job.json" || fault === "preflight-cleanup.err") {
+          mkdirSync(join(root, "evidence", fault));
+        }
         inventory[name] = object;
         if (requestedKind === "Job" && fault !== "no-child") {
           const templateMetadata = field(template, "metadata");
