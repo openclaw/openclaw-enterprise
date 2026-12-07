@@ -14,13 +14,9 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
 - [`postgres-azure-workload-identity`](../../scripts/ci/test-suites/postgres-azure-workload-identity.json): see [Azure PostgreSQL tests](postgresql.md#azure-workload-identity-connections).
 - [`ssh-host`](../../scripts/ci/test-suites/ssh-host.json): requires a disposable Linux/systemd host. Its optional model selector adds provider execution. See [SSH tests](ssh.md).
 - [`plugin-model`](../../scripts/ci/test-suites/plugin-model.json): requires a disposable cluster with Envoy Gateway and cert-manager, its Gateway CA certificate and key, an authorized Codex account, an immutable Agent image and three distinct scenario databases. See [plugin tests](plugins.md#native-runtime-prerequisites).
-- Run [`openshell-token-service-git-agent`](../../scripts/ci/test-suites/openshell-token-service-git-agent.json) on a disposable Installation with OCC TokenService, native Credential Proxy, OpenShell, a managed Workspace route, and the selected Dedicated Codex runtime and Gateway images. Prepare a ready Codex OAuth Source, a GitHub App Client, and two approved private repositories. Authorize the test to create and remove a unique branch in the selected disposable repository. The selected repository needs an initial commit, and its registry entry and installation must allow Contents write. Set `DISPOSABLE_WRITE_REPOSITORY` (with the manifest prefix) to its exact `owner/name`.
-
-  The suite deploys a Contributor and a Reader with distinct write and read tokens. It pushes a commit, checks the remote ref after the Reader attempts a fast-forward push, and checks the Reader’s OpenShell denial. It clears managed Git access on the Reader and checks a fresh model turn on that revision. The second repository exercises omission from the Agent’s grants.
-
-  For the TCP check, choose a free port on a private IPv4 address of the test runner, reachable from the Sandbox. Configure a DNS name resolving to that address and allow `/usr/bin/curl` to reach that exact name and port in the Installation network ceiling. Supply the three `TCP_CONTROL_*` manifest inputs. The test opens a credential-free listener, confirms an admitted request reaches it, and checks whether a direct workload socket reaches the same listener.
-
-  Supply loopback OCC and OpenShell management URLs, the service key, and management mTLS files as listed in the manifest. The service key needs permission to create, configure, deploy and delete the test Agents and their test resources. Use genuine credentials only with their intended issuers and repositories.
+- For [`openshell-token-service-git-agent`](../../scripts/ci/test-suites/openshell-token-service-git-agent.json),
+  follow the [OpenShell setup](openshell.md#model-and-git-on-the-same-agent).
+  Authorize branch creation and removal only in the disposable write repository.
 
   ```sh
   node scripts/ci/run-tests.ts run openshell-token-service-git-agent --lifecycle complete \

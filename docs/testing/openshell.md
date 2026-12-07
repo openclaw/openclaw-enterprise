@@ -41,10 +41,34 @@ Compute Driver (Kubernetes here).
 
 ## Model and Git on the same Agent
 
-Use the [prepared TokenService Git Agent lane](manual-tests.md) to deploy a
-Dedicated Codex Agent with both its model Source and a scoped GitHub grant.
-The case checks the active revision, native policy readback, a model turn, and
-stock Git access to one approved repository while refusing the other.
+The [TokenService Git Agent lane](manual-tests.md) tests a Dedicated Codex Agent
+with a model Source and scoped GitHub access. It checks the active revision,
+native policy, a model turn and stock Git.
+
+1. Use a disposable Installation with OpenShell, OCC TokenService, native
+   Credential Proxy, a managed Workspace route and the selected runtime and
+   Gateway images. Prepare a ready Codex OAuth Source and a GitHub App Client.
+2. Approve two private repositories. The test grants access to only one.
+   Seed that disposable repository with a commit and authorize the test to
+   create and remove a unique branch. Both the registry and installation must
+   allow Contents write. Set the prefixed `DISPOSABLE_WRITE_REPOSITORY` to its
+   exact `owner/name`.
+3. For the TCP control, choose a free port on a private runner IPv4 address
+   reachable from the Sandbox. Point a DNS name there. In the Installation
+   ceiling allow `/usr/bin/curl` to that exact name and port. Supply the three
+   prefixed `TCP_CONTROL_*` inputs. The test compares an admitted request
+   and a direct workload socket against the same credential-free listener.
+4. Supply loopback OCC and OpenShell management URLs, management mTLS files
+   and a service key that can create, configure, deploy and delete the test
+   Agents and resources. Use credentials only with their intended issuers
+   and repositories. See the [manifest](../../scripts/ci/test-suites/openshell-token-service-git-agent.json)
+   for exact input names.
+
+The Contributor and Reader use separate Write and Read tokens. After the
+Contributor pushes, the Reader attempts a fast-forward push. The test checks
+the OpenShell denial and remote ref. It withdraws managed Git from the Reader
+and checks a fresh model turn on that revision. See the [manual test](manual-tests.md)
+for public reads, strict opt-out and the run command.
 
 ## Codex plugin installation
 
