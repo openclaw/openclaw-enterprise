@@ -60,6 +60,7 @@ sync_dependency() {
     jq -e --arg pin "$pin" '
       ($pin | test("^[0-9a-f]{40}$")) and .spec.source.targetRevision == $pin and
       .operation == null and .spec.syncPolicy.automated == null and
+      .spec.syncPolicy.retry == null and
       all(.spec.syncPolicy.syncOptions[]?; . != "ApplyOutOfSyncOnly=true")' >/dev/null || return 1
   run=$(mktemp -d "${RUN_DIR:?}/$app.XXXXXXXX") || return 1
   printf 'Keep this sync directory %s\n' "$run"
