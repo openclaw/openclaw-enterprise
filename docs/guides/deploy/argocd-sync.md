@@ -46,7 +46,12 @@ jq -e --slurpfile a "$RUN_DIR/accepted-app.json" '
   .operation == null and .spec.syncPolicy.automated == null and
   .spec.syncPolicy.retry == null and .status.operationState.phase != "Running"
 ' "$run/before.json"
-argocd app manifests oce > "$run/desired.yaml"
+# Request both revisions explicitly. The cached resource list omits hooks.
+chart=$(jq -er '.spec.sources[0].targetRevision' "$run/before.json")
+site=$(jq -er '.spec.sources[1].targetRevision' "$run/before.json")
+argocd app manifests oce \
+  --revisions "$chart" --source-positions 1 \
+  --revisions "$site" --source-positions 2 > "$run/desired.yaml"
 ```
 
 Require the initialization NetworkPolicy and ServiceAccount in waves `-30` and `-20`. Require the Job in wave `-10`, before the Deployments. Stop on native Helm hook annotations.
