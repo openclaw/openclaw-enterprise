@@ -1715,19 +1715,22 @@ run_preflight_jobs() {
               elif . == [["migration.failed", "MIGRATION_CREDENTIAL_CUTOVER_BLOCKED"]] then "cutover"
               elif . == [["migration.failed", "MIGRATION_OAUTH_CLIENT_CLEANUP_REQUIRED"]] then "oauth"
               elif . == [["migration.failed", "MIGRATION_OAUTH_CONNECTIONS_PENDING"]] then "connections"
+              elif . == [["migration.failed", "MIGRATION_LEGACY_CONFIGURATION_BINDINGS"]] then "configuration-bindings"
               elif . == [["migration.failed", "MIGRATION_LEGACY_PROXY_REFERENCES"]] then "channel-proxy"
               elif . == [["migration.failed", "MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING"]] then "legacy-proxy"
               else empty end
             ' "$evidence_dir/preflight-migration.log" 2>/dev/null) || migration_failure=''
           fi
           # A failed child can be observed before the Job reaches a terminal condition.
-          if [[ "$migration_failure" == login || "$migration_failure" == cutover || "$migration_failure" == oauth || "$migration_failure" == connections || "$migration_failure" == channel-proxy || "$migration_failure" == legacy-proxy ]] && ! jq -e '
+          if [[ -n "$migration_failure" && "$migration_failure" != unsupported ]] && ! jq -e '
             [.status.conditions[]? | select(.status == "True") | .type] |
             any(. == "Failed") and all(. != "Complete" and . != "SuccessCriteriaMet")
           ' "$evidence_dir/preflight-migration-job-status.json" >/dev/null 2>&1; then
             migration_failure=''
           fi
-          if [[ "$migration_failure" == channel-proxy ]]; then
+          if [[ "$migration_failure" == configuration-bindings ]]; then
+            message="Old Configuration bindings block the upgrade (MIGRATION_LEGACY_CONFIGURATION_BINDINGS). No ${writer_qualifier}Agent or OCC writer was stopped. Remove Namespace Secret bindings from Configuration drafts and settle pending provisioning on the installed release. Back up any data you need. Delete an Agent only if a retained revision contains an old binding. Deletion permanently removes its workspace and version history. Keep any stopped writers stopped."
+          elif [[ "$migration_failure" == channel-proxy ]]; then
             message="Old channel proxy credentials block the upgrade (MIGRATION_LEGACY_PROXY_REFERENCES). No ${writer_qualifier}OCC writer was stopped. Clear old proxy credentials from Agent drafts and settle pending provisioning work on the installed release. Back up any data you need. Deletion permanently removes the workspace and version history. Delete an Agent only if a retained revision uses the old credential. Recreate it with a Source after the upgrade. Keep any stopped writers stopped."
           elif [[ "$migration_failure" == legacy-proxy ]]; then
             message="The selected controller image cannot retire unsettled legacy Proxy delivery (MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING). Stop affected Agents and settle their pending legacy Proxy work on the installed controller before retrying. No ${writer_qualifier}Agent or OCC writer was stopped. See preflight-migration.log in $evidence_dir."
@@ -1761,16 +1764,24 @@ No ${writer_qualifier}OCC writer was stopped; the old release keeps serving. Cor
           elif [[ -n "$name_refusal" ]]; then
             message="the $component startup preflight stopped: $name_refusal (INSTALLATION_NAME_INVALID) No ${writer_qualifier}OCC writer was stopped; the old release keeps serving. Rename the Installation as in docs/guides/deploy/production-upgrade-recovery.md#correct-an-invalid-installation-name, then start again with a new evidence directory."
           elif [[ -n "$refusal" ]]; then
-            message="the $component startup preflight stopped: $refusal No ${writer_qualifier}OCC writer was stopped; the old release keeps serving."
-            if [[ "$refusal" == *split-layout* ]]; then
-              message+=" See docs/reference/drivers/kubernetes-compute.md#existing-split-layout-installations."
-            elif [[ "$refusal" == *"openclaw-execution chart"* ]]; then
-              message+=" Upgrade the execution release as in docs/testing/kubernetes.md#upgrade-the-execution-chart, then start again with a new evidence directory."
-            elif [[ "$refusal" == *"execution cluster tenant grant review failed"* ]]; then
-              message+=" The Pod used its execution cluster kubeconfig, which must list Namespaces and create SelfSubjectAccessReviews there; fix that access and start again with a new evidence directory."
-            else
-              message+=" The Pod uses the installed release's service account and RBAC and only the chart's dependency egress (preflight-networkpolicy.json); fix its Kubernetes API access and start again with a new evidence directory."
-            fi
+            message="the $component startup preflight stopped: $refusal No ${writer_qualifier}OCC writer was stopped."
+            # A webhook error can mention a chart or storage layout without
+            # establishing that the release needs either change.
+            case "$refusal" in
+              "Kubernetes Compute startup preflight refused the candidate release: Existing split-layout Gateway storage prevents this single-cluster upgrade."*)
+                message+=" See docs/reference/drivers/kubernetes-compute.md#existing-split-layout-installations."
+                ;;
+              "Kubernetes Compute startup preflight refused the candidate release: The execution cluster's tenant $component grant in Namespace "*" lacks "*"Upgrade the openclaw-execution chart before this release."*)
+                message+=" Upgrade the execution release as in docs/testing/kubernetes.md#upgrade-the-execution-chart."
+                ;;
+              "Kubernetes Compute startup preflight could not complete: The execution cluster tenant grant review failed:"*)
+                message+=" Check why the execution cluster could not evaluate the review. The preflight kubeconfig must allow listing Namespaces and creating SelfSubjectAccessReviews."
+                ;;
+              *)
+                message+=" Inspect preflight-$component.log, preflight-$component-status.json, preflight-$component-job.json and preflight-networkpolicy.json before changing access."
+                ;;
+            esac
+            message+=" Resolve the cause and confirm cleanup before repeating preflight with a new evidence directory."
           else
             message=$(tail -n 3 "$evidence_dir/preflight-$component.log" | tr '\n' ' ' | cut -c 1-600)
             [[ -n "${message// /}" ]] || message="no output (see preflight-$component-status.json). "
@@ -3104,6 +3115,12 @@ dispatch_prefix() {
 read_dispatch_response() {
   jq -cser 'select(length == 1) | .[0] | select(.id | type == "string" and length > 0) | '"$2" "$1"
 }
+read_deployment_status() {
+  jq -ser --arg namespace "$1" --arg agent "$2" --arg deployment "$3" '
+    select(length == 1) | .[0] |
+    select(.namespaceId == $namespace and .agentId == $agent and .deploymentId == $deployment) |
+    .status | select(IN("queued", "running", "succeeded", "failed"))'
+}
 if [[ -n "$dispatch_journal" ]]; then
   dispatch_snapshot=$(dispatch_state snapshot "$targets")
   while IFS= read -r target; do
@@ -3744,10 +3761,7 @@ if [[ -n "$runtime_image" ]] && ((target_count > 0)); then
   confirmed_deployment_status() {
     local namespace_id=$1 agent_id=$2 revision=$3
     "${occ_json[@]}" --namespace "$namespace_id" agent deployment-status "$agent_id" "$revision" </dev/null |
-      jq -ser --arg namespace "$namespace_id" --arg agent "$agent_id" --arg revision "$revision" '
-        select(length == 1) | .[0] |
-        select(.namespaceId == $namespace and .agentId == $agent and .deploymentId == $revision) |
-        .status | select(. == "queued" or . == "running" or . == "succeeded" or . == "failed")'
+      read_deployment_status "$namespace_id" "$agent_id" "$revision"
   }
 
   # Reconcile every existing attempt before starting any additional sends.
@@ -3896,7 +3910,7 @@ poll_deployment_status() (
   trap 'rm -f "$snapshot"' EXIT
   "${occ_json[@]}" --namespace "$namespace_id" agent deployment-status "$agent_id" "$deployment_id" \
     >"$snapshot" || return
-  status=$(jq -ser 'select(length == 1) | .[0].status | select(IN("queued","running","succeeded","failed"))' "$snapshot") ||
+  status=$(read_deployment_status "$namespace_id" "$agent_id" "$deployment_id" <"$snapshot") ||
     die "OCC returned an invalid deployment status for $deployment_id."
   [[ ! -d "$destination" ]] || die "deployment status destination is a directory: $destination"
   mv -f "$snapshot" "$destination" || return

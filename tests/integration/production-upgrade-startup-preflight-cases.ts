@@ -655,6 +655,14 @@ exec "$0.fixture" "$@"
       '{"event":"migration.failed","code":"MIGRATION_OAUTH_CONNECTIONS_PENDING","message":"private detail"}\n';
     for (const [scenario, guarded, refusal] of [
       [
+        "old Configuration binding",
+        {
+          phase: "Failed",
+          log: '{"event":"migration.failed","code":"MIGRATION_LEGACY_CONFIGURATION_BINDINGS"}\n',
+        },
+        /MIGRATION_LEGACY_CONFIGURATION_BINDINGS.*No Agent or OCC writer was stopped.*Configuration drafts.*retained revision/,
+      ],
+      [
         "old authenticated channel proxy",
         {
           phase: "Failed",
@@ -744,6 +752,7 @@ exec "$0.fixture" "$@"
       await t.test(scenario, async (t) => {
         const { f, originalSecrets } = await separateMigrationFixture(t, fixture, helm, repository);
         const blocksBothModes =
+          scenario === "old Configuration binding" ||
           scenario === "old authenticated channel proxy" ||
           scenario === "credential cutover blocked" ||
           scenario === "pending device login" ||
@@ -2207,7 +2216,7 @@ exec "$0.fixture" "$@"
         assert.match(
           stderr,
           new RegExp(
-            `the ${component} startup preflight stopped: Kubernetes Compute startup preflight refused the candidate release: Existing split-layout Gateway storage prevents this single-cluster upgrade\\..* No OCC writer was stopped; the old release keeps serving\\. See docs/reference/drivers/kubernetes-compute\\.md#existing-split-layout-installations\\.`,
+            `the ${component} startup preflight stopped: Kubernetes Compute startup preflight refused the candidate release: Existing split-layout Gateway storage prevents this single-cluster upgrade\\..* No OCC writer was stopped\\. See docs/reference/drivers/kubernetes-compute\\.md#existing-split-layout-installations\\.`,
           ),
         );
       }
@@ -2220,7 +2229,7 @@ exec "$0.fixture" "$@"
   });
 
   // A Kubernetes API the preflight Pod cannot use is not a refusal of the release:
-  // the helper says so, names the access the Pod had, and still stops first.
+  // the helper points to the evidence for the failed Pod before suggesting any access change.
   test("a denied Kubernetes API stops the startup preflight as incomplete", async (t) => {
     if (skipWithoutHelm(t, realHelm)) {
       return;
@@ -2236,7 +2245,7 @@ exec "$0.fixture" "$@"
         assert.match(
           stderr,
           new RegExp(
-            `the ${component} startup preflight stopped: Kubernetes Compute startup preflight could not complete: .* No OCC writer was stopped; the old release keeps serving\\. The Pod uses the installed release's service account and RBAC`,
+            `the ${component} startup preflight stopped: Kubernetes Compute startup preflight could not complete: .* No OCC writer was stopped\\. Inspect preflight-${component}\\.log, preflight-${component}-status\\.json, preflight-${component}-job\\.json and preflight-networkpolicy\\.json before changing access`,
           ),
         );
       }
@@ -2244,6 +2253,24 @@ exec "$0.fixture" "$@"
       return true;
     });
     await assertStoppedBeforeWriters(f);
+
+    // A log can end before the cause. The prefix alone cannot establish a missing grant.
+    const log = await f.readEvidence("preflight-api.log");
+    const prefix = "Kubernetes Compute startup preflight could not complete:";
+    const start = log.indexOf(prefix);
+    assert.notEqual(start, -1);
+    const partial = await fixture(t, {
+      controllerOnly: true,
+      chart: { installation: (installation) => installation },
+      preflightResults: { api: { phase: "Failed", log: log.slice(0, start + prefix.length) } },
+    });
+    const failure = await runForFailure(partial.run);
+    assert.match(failure.stderr, /Inspect preflight-api\.log.*before changing access/);
+    assert.doesNotMatch(
+      failure.stderr,
+      /fix its Kubernetes API access|only the chart's dependency egress/,
+    );
+    await assertStoppedBeforeWriters(partial);
   });
 
   // Two-cluster tenant grants in the execution stand-in. Both preflight Pods share
@@ -2305,7 +2332,7 @@ exec "$0.fixture" "$@"
         assert.match(
           stderr,
           new RegExp(
-            `the ${component} startup preflight stopped: Kubernetes Compute startup preflight refused the candidate release: The execution cluster's tenant ${component} grant in Namespace oce-tenant lacks ${missing}\\. Upgrade the openclaw-execution chart before this release\\. No OCC writer was stopped; the old release keeps serving\\. Upgrade the execution release as in docs/testing/kubernetes\\.md#upgrade-the-execution-chart`,
+            `the ${component} startup preflight stopped: Kubernetes Compute startup preflight refused the candidate release: The execution cluster's tenant ${component} grant in Namespace oce-tenant lacks ${missing}\\. Upgrade the openclaw-execution chart before this release\\. No OCC writer was stopped\\. Upgrade the execution release as in docs/testing/kubernetes\\.md#upgrade-the-execution-chart`,
           ),
         );
       }
@@ -2361,7 +2388,7 @@ exec "$0.fixture" "$@"
   });
 
   // An execution authorizer that cannot evaluate the reviews leaves the check incomplete:
-  // the helper says which kubeconfig and access the Pod needed, and still stops first.
+  // mentioning a chart in its error does not establish a missing grant.
   test("an unevaluated two-cluster tenant grant review stops the startup preflight as incomplete", async (t) => {
     if (skipWithoutHelm(t, realHelm)) {
       return;
@@ -2371,7 +2398,10 @@ exec "$0.fixture" "$@"
       chart: { installation: (installation) => installation },
       executionCluster: {
         namespaces: tenantNamespaces,
-        allows: () => ({ allowed: false, evaluationError: "webhook authorizer unavailable" }),
+        allows: () => ({
+          allowed: false,
+          evaluationError: "webhook authorizer unavailable for openclaw-execution chart",
+        }),
       },
     });
     await assert.rejects(f.run(), (error) => {
@@ -2380,11 +2410,14 @@ exec "$0.fixture" "$@"
         assert.match(
           stderr,
           new RegExp(
-            `the ${component} startup preflight stopped: Kubernetes Compute startup preflight could not complete: The execution cluster tenant grant review failed: could not evaluate .* in Namespace oce-unbound: webhook authorizer unavailable No OCC writer was stopped; the old release keeps serving\\. The Pod used its execution cluster kubeconfig, which must list Namespaces and create SelfSubjectAccessReviews there`,
+            `the ${component} startup preflight stopped: Kubernetes Compute startup preflight could not complete: The execution cluster tenant grant review failed: could not evaluate .* in Namespace oce-unbound: webhook authorizer unavailable for openclaw-execution chart No OCC writer was stopped\\. Check why the execution cluster could not evaluate the review.*list.*Namespaces.*SelfSubjectAccessReviews`,
           ),
         );
       }
-      assert.doesNotMatch(stderr, /refused the candidate release|openclaw-execution chart/);
+      assert.doesNotMatch(
+        stderr,
+        /fix that access|refused the candidate release|Upgrade the execution release|existing-split-layout-installations/,
+      );
       return true;
     });
     assert.deepEqual(

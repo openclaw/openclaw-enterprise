@@ -14,6 +14,8 @@ export const ChannelsAccessUnconfirmedOnRefocus = story("channelsAccessUnconfirm
   openInNewTab: true,
 });
 export const EmptyDeployment = story("deploymentEmpty");
+export const ListedVersionAccess = story("listedVersionAccess", { openInNewTab: true });
+export const OlderVersionAccess = story("olderVersionAccess", { openInNewTab: true });
 export const DeploymentSnapshotUnavailable = story("deploymentSnapshotUnavailable");
 export const NewVersion = story("newVersion");
 export const NetworkProxyEmpty = {
@@ -67,6 +69,9 @@ export const ConfigurationEditor = {
   }),
   name: "Edit Configuration",
 };
+export const GatewayConfigurationCredentialBinding = story("configurationGatewayCredentialBinding");
+export const GatewaySourceLoading = story("configurationGatewaySourceLoading");
+export const GatewaySourceDiscoveryDenied = story("configurationGatewaySourceDiscoveryDenied");
 export const ConfigurationSaveRefused = story("configurationSaveRefused");
 export const ConfigurationSaveUnconfirmed = story("configurationSaveUnconfirmed");
 export const GatewayPasswordAccess = story("gatewayPasswordAccess");
@@ -156,6 +161,7 @@ export const RepositoryAdmitted = {
   name: "Repository access in current version",
 };
 export const DeploymentPending = story("deploymentPending");
+export const DeploymentPendingTabs = story("deploymentPendingTabs", { openInNewTab: true });
 export const DeploymentDeferred = story("deploymentDeferred");
 export const DeploymentRetrying = story("deploymentRetrying");
 export const DeploymentRunning = story("deploymentRunning");
@@ -197,6 +203,7 @@ export const CredentialRejectedBindingEditor = story("credentialRejectedBindingE
 export const CredentialRejectedHiddenSecretUpdater = story("credentialRejectedHiddenSecretUpdater");
 export const DeploymentFailedLogsFromDraft = story("deploymentFailedLogsFromDraft");
 export const DeploymentModelProbeFailed = story("deploymentModelProbeFailed");
+export const DeploymentFailureFocus = story("deploymentFailureFocus", { openInNewTab: true });
 export const DeploymentFailsWhileWatching = story("deploymentFailsWhileWatching");
 export const DeploymentModelProbeRetried = story("deploymentModelProbeRetried");
 export const DeploymentModelProbeFailedReadOnly = story("deploymentModelProbeFailedReadOnly");
@@ -334,6 +341,14 @@ export const RepositoryEditor = story("repositoryEditor");
 export const RepositoryCollaborator = story("repositoryCollaborator");
 export const RepositoryCollaboratorSaved = story("repositoryCollaboratorSaved");
 export const RepositoryCollaboratorReadOnly = story("repositoryCollaboratorReadOnly");
+export const StaleGitHubAccountClear = {
+  ...story("staleGitHubAccountClear"),
+  name: "Reload after a stale GitHub account Clear",
+};
+export const StaleRepositorySelection = {
+  ...story("staleRepositorySelection"),
+  name: "Reload after a stale repository selection Save",
+};
 export const RepositoryEditorUpdateDenied = story("repositoryEditorUpdateDenied");
 export const RepositoryEditorNotConfigured = story("repositoryEditorNotConfigured");
 export const RepositoryEditorNotConfiguredMember = story("repositoryEditorNotConfiguredMember");

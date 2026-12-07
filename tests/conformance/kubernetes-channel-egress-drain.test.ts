@@ -4,8 +4,11 @@ import {
   KubernetesChannelEgress,
   type PreparedChannelRouting,
 } from "../../apps/controller/src/drivers/compute/kubernetes/channel-egress.ts";
-import { CHANNEL_EGRESS_FORWARD_CLUSTER } from "../../apps/controller/src/drivers/compute/kubernetes/channel-egress-policy.ts";
-import { channelEgressOptions, installChannelFleet } from "../helpers/channel-egress.ts";
+import {
+  channelEgressOptions,
+  installChannelFleet,
+  observeChannelFleet,
+} from "../helpers/channel-egress.ts";
 import { workspaceSetupFixture } from "../helpers/kubernetes-workspace-setup.ts";
 
 type EgressRequest = ConstructorParameters<typeof KubernetesChannelEgress>[1];
@@ -30,51 +33,18 @@ test(
     let draining = false;
     let releaseDrain = false;
     const observed = Promise.withResolvers<void>();
-    t.mock.method(globalThis, "fetch", async (input: string | URL | Request) => {
-      const url = new URL(String(input));
-      if (url.pathname === "/stats") {
-        const value = draining && !releaseDrain ? 1 : 0;
-        if (value === 1) {
-          observed.resolve();
+    observeChannelFleet(
+      t,
+      options,
+      () => slot()?.spec,
+      () => {
+        if (!draining || releaseDrain) {
+          return false;
         }
-        return Response.json({
-          stats: [{ name: "listener_manager.total_filter_chains_draining", value }],
-        });
-      }
-      const resource = url.searchParams.get("resource");
-      if (resource === "dynamic_active_clusters") {
-        return Response.json({
-          configs: [
-            {
-              cluster: {
-                "@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
-                ...CHANNEL_EGRESS_FORWARD_CLUSTER,
-              },
-            },
-          ],
-        });
-      }
-      if (resource === "dynamic_listeners") {
-        const patches = (slot()?.spec as { jsonPatches: { operation: { value: unknown } }[] })
-          .jsonPatches;
-        return Response.json({
-          configs: [
-            {
-              name: `${options.gatewayNamespace}/${options.gatewayName}/agent-${options.listenerPortStart}`,
-              active_state: {
-                listener: {
-                  address: {
-                    socket_address: { address: "0.0.0.0", port_value: options.listenerPortStart },
-                  },
-                  default_filter_chain: patches.at(-1)!.operation.value,
-                },
-              },
-            },
-          ],
-        });
-      }
-      return Response.json({ configs: [] });
-    });
+        observed.resolve();
+        return true;
+      },
+    );
     const routing = (): PreparedChannelRouting => ({
       providers: [],
       drivers: [],

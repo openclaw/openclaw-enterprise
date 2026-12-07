@@ -26,14 +26,15 @@ Complete, cancel, or let pending Codex device logins expire. Revoke older
 ServiceAccount-issued PATs through their original release before migration.
 
 Remove `credential_gateway` and `credential_refresh` from the Installation and
-OpenShell Backend configuration. Remove the retired `drivers.credential_proxy`
-setting from the Installation. The image upgrade helper rejects these Driver
+OpenShell Backend configuration. Remove the retired protected sender
+configuration under `drivers.credential_proxy`. The image upgrade helper rejects these Driver
 changes. Review and rehearse a coordinated upgrade with the target chart,
 controller, and Installation settings. Use the [Installation-change guide](production-installation-changes.md)
 for Secret and checksum handling only; do not apply its old-controller upgrade
 unchanged. Follow the [controller upgrade safeguards](production-upgrade.md#upgrade-the-control-plane).
-Select [TokenService and a Sandbox that provides Credential Proxy](../../reference/drivers/selection.md#supported-selections),
-such as OpenShell or Strands Box. OCC registers the paired proxy automatically.
+Select TokenService, Sandbox, and a
+[compatible Credential Proxy implementation](../../reference/drivers/selection.md#select-a-credential-proxy),
+such as OpenShell or Strands Box.
 Model provider endpoints need no entry in
 [`sandboxNetworkPolicyCeiling`](../../reference/sandbox-policies.md): the preset or
 Template approves them, and every process in the Sandbox can use them, so no Agent
@@ -52,3 +53,17 @@ Before you roll the controller back to a release that does not render credential
 routes for every process (`binary: "/**"`), stop the OpenShell Agents deployed
 after the upgrade, and redeploy them once the rollback completes. An older
 controller refuses to deliver credentials to such a revision or withdraw them from it.
+
+## Installations with implicit Credential Proxy delivery
+
+The controller requires an explicit Credential Proxy for staged delivery. It
+rejects startup if the selected Drivers require a Proxy and
+`drivers.credential_proxy` is absent. On new Installations, follow the
+[Credential Proxy selection reference](../../reference/drivers/selection.md#select-a-credential-proxy)
+to configure staged delivery.
+
+The incumbent controller rejects the explicit selector at startup. The
+production upgrade commands also reject adding it to an existing implicit
+configuration. Keep the incumbent controller and settings together while the
+original owner has bindings or copies to retire. The original owner must
+confirm their retirement at the original placement before any owner change.

@@ -1,7 +1,7 @@
 import { createStatusWirePrimitives } from "./status-wire.ts";
 import { servePrivateRepositoryRequest } from "./private-request-server.ts";
 import type { PlatformStateStore } from "@openclaw-enterprise/occ";
-import { admissionIdTimestamp } from "../../drivers/repo/access/admission-id.ts";
+import { admissionIdTimestamp } from "../../drivers/repo/access/client-contracts.ts";
 import { isBoundInput, snapshotSessionInput } from "../../drivers/repo/access/sessions.ts";
 import type { SessionStatus } from "../../drivers/repo/access/service-contracts.ts";
 import { RepositoryReceiptStore } from "./receipt-store.ts";

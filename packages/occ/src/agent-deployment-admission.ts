@@ -12,6 +12,7 @@ import {
   ANY_EXECUTABLE,
   assertExecutionAdmission,
   assertExecutionReleaseAllowed,
+  embeddedModelSourceAuth,
   injectionRequestMatch,
   validateInjectionRules,
   inferenceKeyDestination,
@@ -59,7 +60,6 @@ import {
   type TokenServiceDriver,
   type GitHubAppInstallationCredentialSource,
   type StaticKeyTemplateValues,
-  type SecretDriver,
 } from "@openclaw-enterprise/contracts";
 import { asRecord, immutableCopy, isNonEmptyString } from "@openclaw-enterprise/utils";
 import { validExecutionMode } from "./agent-provisioning.ts";
@@ -110,11 +110,9 @@ import type { createProvisioningWorker } from "./agent-provisioning-worker.ts";
 import {
   exactConfiguration,
   storedSecretBindings,
-  requireDedicatedGatewaySources,
   type createConfigurationOperations,
 } from "./configuration-operations.ts";
 import { credentialSourceRef, isManagedTokenServiceSource } from "./credential-source-metadata.ts";
-import { secretOperation } from "./secret-operations.ts";
 import type {
   createDeploymentChannelChecks,
   PreparedDeploymentChannels,
@@ -126,6 +124,7 @@ import {
   ConfigurationHarnessError,
   DependencyUnavailableError,
   NamespaceNotReadyError,
+  CREDENTIAL_PROXY_SELECTION_CONFLICT_MESSAGE,
   ResourceStateConflictError,
   RepositoryPolicyDeploymentConflict,
   ScopeViolationError,
@@ -264,7 +263,6 @@ export interface DeploymentAdmissionDependencies {
     AgentCredentialAccess,
     "grantDeployedAgentSources" | "admitCredentialSources"
   >;
-  readonly secretDriver: () => SecretDriver;
   readonly authorizeNetworkProxySource: ReturnType<typeof createNetworkProxySourceAuthorization>;
   readonly validateComputeConfiguration: (values: Readonly<OpenClawConfigurationDocument>) => void;
   readonly timestamp: () => string;
@@ -420,9 +418,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     try {
       const owner = dependencies.selectedCredentialDeliveryOwner();
       const proxy = owner.require("credential_proxy");
-      if (owner.require("sandbox") === sandbox) {
-        return { owner, proxy, sandbox };
-      }
+      return { owner, proxy, sandbox };
     } catch {
       // Report a fixed admission refusal when the selected enforcing pair is unavailable.
     }
@@ -1029,48 +1025,24 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     metadataBindings: Configuration["secretBindings"],
   ) {
     const secretBindings = storedSecretBindings(metadataBindings);
-    requireDedicatedGatewaySources(secretBindings, agent.executionMode);
-    const bound = await dependencies.configuration.authorizeBindings(
+    const gatewayTokenServiceInstanceId = await dependencies.configuration.authorizeBindings(
       state,
       principalId,
       agent.namespaceId,
       secretBindings,
     );
-    if (bound.gatewayTokenServiceInstanceId !== undefined) {
-      dependencies.requireGatewaySourceDelivery(bound.gatewayTokenServiceInstanceId, compute);
-    }
-    const sources = bound.secrets;
-    const secretDriver = sources.length === 0 ? undefined : dependencies.secretDriver();
-    for (const secret of sources) {
-      await dependencies.authority.authorizeAgentPrincipal(principalId, agent, "operate", {
-        kind: "secret",
-        id: secret.id,
-        namespaceId: agent.namespaceId,
-      });
-      const resolved = await secretOperation(() => secretDriver!.resolve(secret));
-      if (
-        Object.keys(secret.backendRef).some(
-          (key) =>
-            resolved[key as keyof typeof resolved] !==
-            secret.backendRef[key as keyof typeof secret.backendRef],
-        )
-      ) {
-        throw new DependencyUnavailableError("The Secret backend identity changed.");
-      }
+    if (gatewayTokenServiceInstanceId !== undefined) {
+      dependencies.requireGatewaySourceDelivery(gatewayTokenServiceInstanceId, compute);
     }
     const gatewaySources = new Map(
-      Object.values(secretBindings)
-        .map(({ source }) => source)
-        .filter((source) => source.kind === "credential_source")
-        .map((source) => [source.id, source] as const),
+      Object.values(secretBindings).map(({ source }) => [source.id, source] as const),
     );
     for (const source of gatewaySources.values()) {
       await dependencies.authority.authorizeAgentPrincipal(principalId, agent, "operate", source);
     }
     return {
       secretBindings,
-      secretDriver,
-      gatewayTokenServiceInstanceId: bound.gatewayTokenServiceInstanceId,
+      gatewayTokenServiceInstanceId,
     };
   }
 
@@ -1578,20 +1550,25 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         principalId,
         lockedAgent,
       );
+      const embeddedModel = embeddedModelSourceAuth(requestedHarness, harnessAuth);
       if (
         lockedAgent.activeRevisionId !== undefined &&
         harnessAuth.method === "credential_source" &&
-        harnessAuth.tokenServiceInstanceId !== undefined
+        harnessAuth.tokenServiceInstanceId !== undefined &&
+        embeddedModel === undefined
       ) {
         throw new ResourceStateConflictError(
           "Replacing an active Agent revision with a staged managed credential is not supported.",
         );
       }
-      const modelSource = await lockModelCredentialSource(
-        state,
-        lockedAgent.namespaceId,
-        harnessAuth,
-      );
+      // Embedded OpenClaw consumes the admitted static value in its Gateway.
+      // Only a Sandbox model needs a Proxy route and a pinned provider policy.
+      if (embeddedModel) {
+        dependencies.requireGatewaySourceDelivery(embeddedModel.tokenServiceInstanceId, compute);
+      }
+      const modelSource = embeddedModel
+        ? undefined
+        : await lockModelCredentialSource(state, lockedAgent.namespaceId, harnessAuth);
       const modelAuthority =
         modelSource &&
         (await resolveModelCredentialAuthority(state, lockedAgent.namespaceId, modelSource));
@@ -1612,7 +1589,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         harnessAuth,
         configuration.values,
       );
-      dependencies.harnessAuth.requireCredentialSourceDrivers(harnessAuth, sandbox);
+      if (!embeddedModel) {
+        dependencies.harnessAuth.requireCredentialSourceDrivers(harnessAuth, sandbox);
+      }
       const modelTemplate =
         modelSource && modelAuthority?.kind === "static_template"
           ? { sourceId: modelSource.id, version: modelAuthority.template }
@@ -1630,14 +1609,13 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         modelTemplate,
       );
       const credentialSources = admittedSources.snapshots;
-      const { secretBindings, secretDriver, gatewayTokenServiceInstanceId } =
-        await admitConfigurationSecrets(
-          state,
-          principalId,
-          lockedAgent,
-          compute,
-          metadata.secretBindings,
-        );
+      const { secretBindings, gatewayTokenServiceInstanceId } = await admitConfigurationSecrets(
+        state,
+        principalId,
+        lockedAgent,
+        compute,
+        metadata.secretBindings,
+      );
       const admittedConfiguration = agentRuntimeConfiguration(
         configuration.values,
         revisionHarness,
@@ -1888,12 +1866,18 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         executionAdmission,
         ...(credentialDeployment === undefined ? {} : { credentialDeployment }),
       };
-      assertExecutionAdmission(execution);
+      const admission = {
+        ...execution,
+        harness: revisionHarness,
+        harnessAuth,
+        credentialSources,
+        repositoryCredentials,
+      };
+      assertExecutionAdmission(admission);
       try {
         if (compute.validateExecutionAdmission === undefined) {
-          assertExecutionReleaseAllowed(execution);
+          assertExecutionReleaseAllowed(admission);
         } else {
-          const admission = { ...execution, harnessAuth, credentialSources, repositoryCredentials };
           compute.validateExecutionAdmission(admission, delivery?.owner);
         }
       } catch {
@@ -1985,7 +1969,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         },
         ...(sandbox === undefined ? {} : { sandboxDriverId: sandbox.id }),
         ...(sandboxPolicy === undefined ? {} : { sandboxPolicy }),
-        ...(secretDriver === undefined ? {} : { secretDriverId: secretDriver.id }),
         ...(Object.keys(secretBindings).length === 0 ? {} : { secretBindings }),
         ...(gatewayTokenServiceInstanceId === undefined ? {} : { gatewayTokenServiceInstanceId }),
         ...(pluginState === undefined ? {} : { plugins: pluginState }),
@@ -2037,9 +2020,17 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       }
 
       const candidate = prepareComputeRevision(compute, revisionDraft);
+      if (delivery !== undefined) {
+        // Namespace locks alone cannot serialize owners admitted by overlapping API processes.
+        await state.installations.holdCredentialProxyAdmission();
+        if (await state.revisions.hasConflictingCredentialProxyRevision(delivery.owner.ref)) {
+          throw new ResourceStateConflictError(CREDENTIAL_PROXY_SELECTION_CONFLICT_MESSAGE);
+        }
+      }
       await admittedSources.assertTemplatesCurrent();
-      if (gatewayTokenServiceInstanceId !== undefined) {
-        dependencies.requireGatewaySourceDelivery(gatewayTokenServiceInstanceId, compute);
+      const startupOwner = gatewayTokenServiceInstanceId ?? embeddedModel?.tokenServiceInstanceId;
+      if (startupOwner !== undefined) {
+        dependencies.requireGatewaySourceDelivery(startupOwner, compute);
       }
       // Database locks do not freeze process-local selections across awaited Driver calls.
       if (prepared !== undefined) {
@@ -2060,7 +2051,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         if (
           owner === undefined ||
           owner !== delivery.owner ||
-          owner.require("sandbox") !== sandbox ||
+          dependencies.sandboxDriver() !== delivery.sandbox ||
           owner.require("credential_proxy") !== delivery.proxy
         ) {
           throw new DependencyUnavailableError(

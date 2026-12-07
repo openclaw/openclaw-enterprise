@@ -32,7 +32,7 @@ For stock OpenShell v0.1.11 operator mode, namespace selectors do not restrict
 that authority. Use a dedicated evaluation cluster when other tenants must
 remain outside this trust boundary.
 
-- An IPv4 EKS cluster running Kubernetes 1.35 or later, with private worker subnets and an API reachable by the operator and controller Pods. The chart uses exact IPv4 `/32` API and database egress rules; [IPv4 policies do not apply to IPv6 clusters](https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy.html).
+- An IPv4 EKS cluster running Kubernetes 1.35 or later, with private worker subnets and an API reachable by the operator and controller Pods. [IPv4 policies do not apply to IPv6 clusters](https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy.html). Check [egress scope and Service ports](eks-openshell-installation.md#check-network-policy-coverage) before choosing this setup.
 - Separate EC2 managed node groups labeled `oce-role=control` and `oce-role=agents`. OCC and Agent Gateways use the control group; Codex workloads use the Agent group. Reserve capacity for volume reattachment in each volume’s availability zone. Verify the [Codex node requirements](../../reference/drivers/kubernetes-compute.md#requirements), including the reviewed seccomp profile on replacement nodes. The EKS-managed Kubernetes control plane is separate from OCC’s Pods.
 - NetworkPolicy enforcement, encrypted EBS storage and narrowly scoped IAM permissions for their add-ons, as described below.
 - Private PostgreSQL with separate application and migrator roles. Permit traffic only from intended clients, using the security group of the actual source interface.
@@ -151,9 +151,39 @@ printf 'API egress: %s\nWebhook ingress: %s\n' "$API_CIDRS" "$webhook_cidrs"
 
 A failed read or target mismatch produces no CIDRs.
 
-Update and apply the affected prerequisite NetworkPolicies through the infrastructure workflow. Use the API CIDRs for clients that need Kubernetes API egress, including controllers, certificate Jobs and storage components. Allow the verified control-plane interface CIDRs to reach every installed prerequisite webhook, including the AWS Load Balancer Controller when used. Match each webhook's actual port and Pod labels. Use the refreshed `API_CIDRS` when rendering OCC values.
+Update and apply the affected prerequisite NetworkPolicies through the infrastructure workflow. Use the API CIDRs for clients that need Kubernetes API egress, including controllers, certificate Jobs and storage components. Allow the verified control-plane interface CIDRs to reach every installed prerequisite webhook, including the AWS Load Balancer Controller when used. Match each webhook's actual port and Pod labels.
+
+Run the inventory command above again after applying the policies. Compare
+both address sets with the peers you allowed. If either set changed, review
+the new inventory, update the affected policies and check again.
 
 Before changing OCC workloads, verify real API-server admission through every installed prerequisite webhook using its owning infrastructure procedure. Controller readiness alone does not prove webhook connectivity. For cert-manager, also confirm that a certificate request produces a Ready certificate under strict NetworkPolicy. The production upgrade command checks server-side admission for rendered Certificates before stopping the controllers.
+
+For a new installation, the EKS template uses `API_CIDRS` for Helm
+`cluster.cidrs`. If you use an installation profile, set
+`controlPlane.clusterCidrs` to the same list.
+
+For an installed release, compare `API_CIDRS` with `cluster.cidrs` in
+`helm get values`. If the addresses differ, schedule maintenance. For recovery, save
+the deployed values and any existing protected `values.yaml` in separate
+owner-only files.
+Change only `cluster.cidrs` in a copy of the full deployed values. Pass that
+copy to the [`helm upgrade` step](production-installation-changes.md) for
+your release, namespace and context with the installed chart and unchanged
+images. This change needs no Installation Secret or checksum edit. Helm
+still runs the chart's upgrade hooks.
+
+After Helm succeeds, verify the live NetworkPolicies. Save the values you
+applied as `<installationDirectory>/values.yaml`, owned by the upgrade
+operator with mode `0600`. Resolve a relative `installationDirectory` from
+the upgrade profile's directory. Use that file when you
+[record the matching baseline](upgrade-baseline.md#record-the-release-and-its-configuration)
+before the next [image upgrade](production-upgrade-command.md). Live preflight
+rejects a baseline that differs from the release, and `--candidate-values`
+cannot change `cluster.cidrs`.
+
+Before reusing a [quickstart session](quickstart-session.md), update
+`cluster.cidrs` in its JSON `VALUES_FILE` too. Preserve pending edits.
 
 ### Authenticate the image builder to ECR
 

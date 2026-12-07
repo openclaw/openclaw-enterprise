@@ -38,8 +38,11 @@
     "tests/integration/postgres-agent-update-authority.test.ts",
     "tests/integration/postgres-connection-templates.test.ts",
     "tests/integration/postgres-static-token-service-lifecycle.test.ts",
+    "tests/integration/postgres-credential-proxy-selection.test.ts",
     "tests/integration/postgres-staged-agent-credential-binding.test.ts",
+    "tests/integration/postgres-staged-strands-credential-binding.test.ts",
     "tests/integration/postgres-staged-github-source-admission.test.ts",
+    "tests/integration/postgres-staged-strands-github-admission.test.ts",
     "tests/integration/workspace-setup-worker.test.ts",
     "tests/integration/postgres-repository-sessions.test.ts",
     "tests/integration/postgres-secret-state.test.ts",
@@ -202,6 +205,10 @@
       ]
     },
     {
+      "path": "tests/integration/postgres-credential-proxy-selection.test.ts",
+      "expectedTests": ["PostgreSQL pins the Credential Proxy while staged revisions remain"]
+    },
+    {
       "path": "tests/integration/postgres-staged-agent-credential-binding.test.ts",
       "expectedTests": [
         "a missing tenant Namespace cannot confirm a mixed Gateway and Proxy withdrawal",
@@ -212,9 +219,22 @@
       ]
     },
     {
+      "path": "tests/integration/postgres-staged-strands-credential-binding.test.ts",
+      "expectedTests": [
+        "Strands Box admitted credentials preserve exact Agent and Source authority",
+        "only the approved saved Agent can deploy a whole-Agent Responses Source"
+      ]
+    },
+    {
       "path": "tests/integration/postgres-staged-github-source-admission.test.ts",
       "expectedTests": [
         "Agent deployment enrolls one shared GitHub App Source and freezes each Agent's Repository grants"
+      ]
+    },
+    {
+      "path": "tests/integration/postgres-staged-strands-github-admission.test.ts",
+      "expectedTests": [
+        "Strands Box refuses activation when Stop commits after material preparation"
       ]
     },
     {
@@ -303,16 +323,16 @@
     {
       "path": "tests/integration/postgres-agent-provisioning.test.ts",
       "expectedTests": [
-        "provisioning API queues one job with existing Secret references and replays only the exact same request",
+        "provisioning API queues one job and replays only the exact same request",
         "provisioning status judges claim liveness by the database clock, not the controller clock",
-        "provisioning worker creates Configuration and Agent from existing Secrets, then hands off one revision",
+        "provisioning worker creates the Configuration and Agent, then hands off one revision",
         "api_key provisioning grants existing Secret access and hands off one revision",
         "codex_pat provisioning grants existing Secret access and hands off one revision",
         "initial provisioning settles when a stop interrupts its first deployment",
-        "queued provisioning leaves existing Secrets but creates no Agent or Configuration before a worker runs",
+        "queued provisioning keeps the Harness key and creates no Agent or Configuration before a worker runs",
         "a provisioning failure takes the Namespace lock before its claimed work row",
         "provisioning worker reauthorizes after admission and revoked authority creates no backend effects",
-        "a retained legacy proxy provisioning plan refuses status and retry with recovery guidance",
+        "retained provisioning plans with obsolete proxy or Configuration bindings explain how to recover",
         "a Plugin Driver switch leaves the provisioning status readable; retry still refuses the plan",
         "native admin opt-in provisions the exact origin in the first version and preserves retry identity"
       ]

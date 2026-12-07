@@ -99,7 +99,7 @@ test(
     assert.equal(Object.hasOwn(runtime.installation.drivers, "credential_gateway"), false);
     const native = new OpenClawController(controller.installation, {
       state,
-      ...installationControllerOptions(runtime.installation),
+      ...installationControllerOptions(runtime),
       credentialSourceDelivery: credentialSourceDeliveryBinding(runtime),
       namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
       // The preset approves the model and account requests without a ceiling entry.
@@ -116,11 +116,9 @@ test(
     native.registerDriver(runtime.computeDriver);
     native.selectDriver("compute", runtime.computeDriver.id);
     const selectedSecret = controller.selectedDriver("secret");
-    const store = selectedSecret.privateSecrets;
-    assert.ok(store);
     const storeIdentity = randomUUID();
     const instanceId = await native.activateTokenServiceInstance("occ", storeIdentity);
-    await store.create(
+    await selectedSecret.create(
       {
         installationId: native.installation.id,
         id: `token-service-store-identity:${selectedSecret.id}`,
@@ -130,7 +128,7 @@ test(
     const tokenService = new OCCTokenServiceDriver(
       "occ",
       native.installation.id,
-      store,
+      selectedSecret,
       instanceId,
       state,
     );
@@ -347,7 +345,7 @@ test(
     });
     const writableNative = new OpenClawController(controller.installation, {
       state,
-      ...installationControllerOptions(writableRuntime.installation),
+      ...installationControllerOptions(writableRuntime),
       credentialSourceDelivery: credentialSourceDeliveryBinding(writableRuntime),
       namespaceLifecycleBindings: writableRuntime.namespaceLifecycleBindings,
       sandboxNetworkPolicyCeiling: [],

@@ -63,24 +63,28 @@ The worker rechecks authority and source ownership before runtime effects.
 
 ### Harness authentication
 
-An Agent draft can have an empty `harnessAuth`; deployment requires an
-[explicit binding](../../packages/contracts/src/harness-auth.ts).
+Drafts can omit [`harnessAuth`](../../packages/contracts/src/harness-auth.ts). Deployment checks the binding for both caller and Agent.
 
-| Binding                                | Authority and delivery                                                                                                                                                                                                                                                                                                                                                                   |
-| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `api_key` or `codex_pat` from a Secret | The caller and Agent service principal need `operate` on the exact Secret. On Kubernetes the embedded process or dedicated Harness receives the key. PAT login is for dedicated Codex.                                                                                                                                                                                                   |
-| `credential_source`                    | The caller and Agent principal need Source `operate`. A dedicated Harness receives a placeholder. The paired Credential Proxy injects the credential on authorized requests. [Codex device login](../guides/deploy/credential-lifecycle.md#use-a-personal-codex-login) and [issued ServiceAccount PATs](service-accounts.md#version-snapshots-and-credential-delivery) use this binding. |
-| `runtime`                              | SSH embedded OpenClaw uses operator-managed credentials; gateway readiness excludes model probes. Kubernetes requires protected Dedicated Codex and a qualified Credential Proxy, even without sources or repositories. Deployment saves a plan with no inference route; Proxy refusal saves no revision. Agent provisioning rejects this method.                                        |
+| Binding                                | Authority and delivery                                                                                                                                                                                                                                                                                                                                  |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `api_key` or `codex_pat` from a Secret | Both identities need exact Secret `operate`. The Harness receives the key. Only Dedicated Codex supports PAT login.                                                                                                                                                                                                                                     |
+| `credential_source`                    | Both need exact Source `operate`. A paired Dedicated Harness uses a placeholder. Credential Proxy injects the value on authorized requests. [Codex device login](../guides/deploy/credential-lifecycle.md#use-a-personal-codex-login) and [issued ServiceAccount PATs](service-accounts.md#version-snapshots-and-credential-delivery) use this binding. |
+| `runtime`                              | SSH embedded OpenClaw uses operator-managed credentials; gateway readiness excludes model probes. Kubernetes requires protected Dedicated Codex and a qualified Credential Proxy, even without sources or repositories. Deployment saves a plan with no inference route; Proxy refusal saves no revision. Agent provisioning rejects this method.       |
 
-For embedded OpenClaw, Kubernetes projects the Secret as `OPENAI_API_KEY`,
+For embedded OpenClaw on Kubernetes, use a ready static Source when
+`capabilities.openclaw.embeddedModelSources` is true. Set
+`harnessAuth` to `{"method":"credential_source","sourceId":"<id>"}` and
+include the same `sourceId` in `credentialSources`. The Gateway and its tools
+can read the value. Use this mode only for testing. See
+[delivery and rotation](drivers/kubernetes-compute/gateway-credentials.md#embedded-openclaw).
+
+Kubernetes supplies the model key as `OPENAI_API_KEY`,
 `ANTHROPIC_API_KEY`, or `OCE_MODEL_API_KEY`. A custom provider must reference
 `OCE_MODEL_API_KEY` in its Configuration. Dedicated Codex logs in with the key
 or PAT through stdin on the direct Secret path. For managed model authentication
 in OpenShell, use a [compatible TokenService Source](credential-sources.md#implementation-status).
 
-The dedicated gateway does not receive the selected Harness model credential.
-The revision records source references, never historical Secret bytes. A managed
-Source records the selected owner and never exposes its credential. See
+Dedicated delivery excludes the Gateway. Revisions retain references. See
 [Agent credential grants](agents.md#harness-authentication) and
 [renewal and revocation](../guides/deploy/credential-lifecycle.md).
 

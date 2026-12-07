@@ -1,7 +1,7 @@
 ---
 created: 2026-11-19
 updated: 2026-12-04
-last_updated_session: authoring-run/0b2ae7c1-23e6-4903-975b-39dab2328bf0
+last_updated_session: authoring-run/c7a37a9f-e84d-4690-9f73-1bfb8f2ed657
 ---
 
 # Channel egress flow
@@ -93,8 +93,10 @@ flowchart TB
 
 `scripts/render-installation-profile.ts:renderInstallationProfile` writes matching channel
 settings into Helm and the external Installation. Explicit false remains off.
-`internal/occdev/channel_egress.go:prepareDevelopmentChannelEgress` uses chart
-defaults and discovered cluster exclusions for local Kubernetes installations.
+`internal/occdev/channel_egress.go:prepareDevelopmentChannelEgress` runs when
+`OCC_DEVELOPMENT_CHANNEL_EGRESS=1` (off by default), applying chart defaults and
+discovered exclusions on `gateway_k3d.go`'s Envoy Gateway without
+`scripts/setup-channel-egress`.
 `scripts/setup-channel-egress:main` checks the pinned controller, CRDs and
 GatewayClass. Its probe verifies actual patch delivery and deletes only its
 acknowledged resources with UID preconditions. Existing dependencies retain
@@ -182,8 +184,10 @@ Upgrades](../guides/deploy/one-off-upgrades.md) for commands and recovery.
 
 ### 1. Resolve one coherent set of requirements
 
-A public `channels` domain does not change outbound validation. Compute
-publishes no inbound callback route. Slack Socket Mode needs none.
+[Public callbacks](../reference/drivers/channel.md#callback-ingress) leave
+outbound validation unchanged. In `apps/controller/src/drivers/compute/kubernetes/index.ts`,
+`callbackRoute` checks the revision Service and immutable snapshot before
+Compute retains or publishes an exception. Slack Socket Mode declares no callback.
 
 `apps/controller/src/drivers/channel/routing.ts:resolveChannelRouting`
 
@@ -324,9 +328,11 @@ and remaining acceptance evidence.
 
 ## Changelog
 
+- 2026-12-04 17:38: Describe read-only callback paths and the shared route checks. (authoring-run/c7a37a9f-e84d-4690-9f73-1bfb8f2ed657 - d088e069c4c7e141cfac7df060459e5bbdce7b84)
 - 2026-12-04 23:54: Keep the proxy authorization check at the shared Gateway deployment write. (authoring-run/0b2ae7c1-23e6-4903-975b-39dab2328bf0 - 22f3cda9546ccf9d6c580f1c88553fbeb2d8c69a)
 - 2026-12-04 23:45: Update the proxy preflight reference after the GitHub read migration. (authoring-run/1e8b5099-3095-4636-a069-9cc7fdcbc52f - 899d37f6e884d68a8e4dc9462416fdb802696c3e)
 - 2026-12-04 19:57: Summarize listener ownership and link the current proxy selection check. (authoring-run/8b33a823-006c-4f3d-98df-b23bb0b76116 - 2377a865441e5ebda04911839456b20b4cfd2e05)
+- 2026-12-04 16:11: Trace callback declaration, publication and withdrawal. (authoring-run/840b01ac-e614-442f-b73f-ef40ea0ece1f - 75de38be88c9c451b162e32906ebeaa245062f57)
 - 2026-12-04 14:58: Keep outbound channel checks independent of public domains. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - f76f20ffbdbcb1d8567cfdfa300601158ee74efb)
 - 2026-12-04 09:14: Trace per-Agent proxy Source selection, authorization, delivery to Envoy and retirement. (authoring-run/d9e546b2-b0d9-4584-885d-4669b5f2dc5d - 00c63e5f455ade20ab0d72bc575003653cf37daf)
 - 2026-12-04 08:58: Keep Namespace Secret authorization for upstream proxies and the Slack checks before Stop. (authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f - 17f59e94fb153c2d6506c3c499aede52d75a8e33)

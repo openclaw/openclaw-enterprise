@@ -17,7 +17,6 @@ const modelSecret: SecretReference = {
   namespaceId,
   id: "sec_00000000-0000-4000-8000-000000000001",
 };
-const selectedSecretId = "sec_00000000-0000-4000-8000-000000000002";
 
 export function registerTopologyLaunchCases(): void {
   test("embedded OpenClaw Preset clones native values and omits empty bindings", () => {
@@ -29,7 +28,12 @@ export function registerTopologyLaunchCases(): void {
     assert.deepEqual(model, { agentRuntime: { id: "openclaw" } });
 
     const expectedValues = structuredClone(launchValues);
-    const template = createTopologyPresetTemplate(launchValues, "embedded", modelSecret, {});
+    const source = {
+      kind: "credential_source" as const,
+      namespaceId,
+      id: "cs_00000000-0000-4000-8000-000000000001",
+    };
+    const template = createTopologyPresetTemplate(launchValues, "embedded", source, {});
     assert.deepEqual(launchValues, expectedValues);
     assert.equal(Object.hasOwn(template.configuration, "secretBindings"), false);
 
@@ -37,11 +41,13 @@ export function registerTopologyLaunchCases(): void {
     Object.assign(model, { agentRuntime: { id: "changed-after-template-creation" } });
 
     const name = "embedded-openclaw";
-    const rendered = renderPresetTemplate(template, { name, secretId: selectedSecretId });
+    const credentialId = "cs_00000000-0000-4000-8000-000000000002";
+    const rendered = renderPresetTemplate(template, { name, credentialId });
     assert.deepEqual(rendered.agent, {
       name,
       executionMode: "embedded",
-      harnessAuth: { method: "api_key", source: { ...modelSecret, id: selectedSecretId } },
+      harnessAuth: { method: "credential_source", sourceId: credentialId },
+      credentialSources: [{ sourceId: credentialId }],
     });
     assert.deepEqual(rendered.configuration?.values, expectedValues);
   });
@@ -77,11 +83,19 @@ export function registerTopologyLaunchCases(): void {
 
     const secretBindings: SecretBindings = {
       SLACK_APP_TOKEN: {
-        source: { ...modelSecret, id: "sec_00000000-0000-4000-8000-000000000003" },
+        source: {
+          kind: "credential_source",
+          namespaceId,
+          id: "cs_00000000-0000-4000-8000-000000000003",
+        },
         delivery: { type: "env" },
       },
       SLACK_BOT_TOKEN: {
-        source: { ...modelSecret, id: "sec_00000000-0000-4000-8000-000000000004" },
+        source: {
+          kind: "credential_source",
+          namespaceId,
+          id: "cs_00000000-0000-4000-8000-000000000004",
+        },
         delivery: { type: "env" },
       },
     };
@@ -93,9 +107,10 @@ export function registerTopologyLaunchCases(): void {
     );
     const rendered = renderPresetTemplate(template, {
       name: "dedicated-codex-slack",
-      secretId: selectedSecretId,
+      credentialId: modelSecret.id,
     });
     assert.equal(rendered.agent?.["executionMode"], "dedicated");
+    assert.deepEqual(rendered.agent?.harnessAuth, { method: "api_key", source: modelSecret });
     assert.deepEqual(rendered.configuration?.values, launchValues);
     assert.deepEqual(rendered.configuration?.secretBindings, secretBindings);
   });

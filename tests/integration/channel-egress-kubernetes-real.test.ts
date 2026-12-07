@@ -1,6 +1,6 @@
 import { lookup } from "node:dns/promises";
 import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { isDeepStrictEqual, promisify } from "node:util";
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -10,9 +10,15 @@ import { join } from "node:path";
 import { asRecord } from "../../packages/utils/src/objects.ts";
 import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/slack.ts";
 import { boundedTeardown } from "../helpers/bounded-teardown.ts";
+import { jsonLines } from "../helpers/json-lines.ts";
 import { redactQaError } from "../helpers/qa-secrets.ts";
 import { slackApi } from "../helpers/slack-web-api.ts";
-import { probeChannelConnect } from "../helpers/channel-egress-probe.ts";
+import {
+  gatewayController,
+  gatewayServes,
+  observeRetriedGateway,
+  probeChannelConnect,
+} from "../helpers/channel-egress-probe.ts";
 import { createControlledChannelProxy } from "../helpers/channel-upstream-proxy.ts";
 import { verifySlackChannelAccess } from "../helpers/slack-delivery.ts";
 import { certificateAuthority, selfSigned, signedLeaf } from "../helpers/certificates.ts";
@@ -51,7 +57,10 @@ async function listed(kind: string, namespace: string, selector?: string) {
     "-o",
     "json",
   );
-  return rows(record(JSON.parse(result)).items);
+  const list = record(JSON.parse(result));
+  const next = asRecord(list.metadata)?.continue;
+  assert.ok(next === undefined || next === "", "Expected the complete Kubernetes list.");
+  return rows(list.items);
 }
 function podName(pod: unknown): string {
   return text(record(record(pod).metadata).name);
@@ -59,6 +68,76 @@ function podName(pod: unknown): string {
 function environment(deployment: unknown) {
   return rows(
     rows(record(record(record(record(deployment).spec).template).spec).containers)[0]!.env,
+  );
+}
+
+function checkGatewayOwners(
+  selected: Record<string, unknown>[],
+  sets: Record<string, unknown>[],
+  deployment: { name: string; uid: string; namespace: string },
+) {
+  for (const pod of selected) {
+    const owner = gatewayController(pod, "ReplicaSet");
+    const matches = sets.filter((set) => record(set.metadata).name === owner.name);
+    const set = matches[0];
+    const metadata = asRecord(set?.metadata);
+    assert.ok(
+      matches.length === 1 &&
+        set &&
+        set.kind === "ReplicaSet" &&
+        metadata?.namespace === deployment.namespace &&
+        metadata.uid === owner.uid &&
+        metadata.deletionTimestamp == null,
+      "Unexpected Gateway ReplicaSet.",
+    );
+    const parent = gatewayController(set, "Deployment");
+    assert.ok(
+      parent.name === deployment.name && parent.uid === deployment.uid,
+      "Gateway ReplicaSet does not belong to the expected Deployment.",
+    );
+  }
+}
+
+type Request = Awaited<ReturnType<typeof arrangeProductionTopology>>["request"];
+
+async function deploymentSucceeded(request: Request, agentPath: string, revisionId: string) {
+  const deployment = await request("GET", `${agentPath}/deployments/${revisionId}`).catch(() =>
+    assert.fail("Cannot read Gateway deployment status."),
+  );
+  const work = record(deployment.data);
+  assert.ok(
+    deployment.status === 200 &&
+      typeof work.namespaceId === "string" &&
+      typeof work.agentId === "string" &&
+      `/namespaces/${work.namespaceId}/agents/${work.agentId}` === agentPath &&
+      work.deploymentId === revisionId,
+    "Expected the exact Gateway deployment.",
+  );
+  if (work.status === "queued" || work.status === "running") {
+    return false;
+  }
+  assert.ok(
+    work.status === "succeeded",
+    "Gateway deployment failed or returned an unknown status.",
+  );
+  const current = await request("GET", agentPath).catch(() =>
+    assert.fail("Cannot read the active Gateway revision."),
+  );
+  const agent = record(current.data);
+  assert.ok(
+    current.status === 200 &&
+      agent.id === work.agentId &&
+      agent.namespaceId === work.namespaceId &&
+      agent.activeRevisionId === revisionId,
+    "The completed Gateway deployment must be active.",
+  );
+  return true;
+}
+
+// The worker can replace a prepared Gateway after publishing the active revision.
+async function waitForDeployment(request: Request, agentPath: string, revisionId: string) {
+  await waitFor("Gateway deployment to finish", () =>
+    deploymentSucceeded(request, agentPath, revisionId),
   );
 }
 
@@ -133,46 +212,36 @@ test(
     const fleetName = text(egress.gatewayName);
     const fleetNamespace = text(egress.envoyNamespace);
     const recordKey = "openclaw.dev/channel-egress-binding";
-    const bindings = async () =>
-      rows(
-        record(
-          JSON.parse(
-            await kubectl(
-              "get",
-              "envoypatchpolicy",
-              "--namespace",
-              platformNamespace,
-              "--selector",
-              `openclaw.dev/channel-egress-fleet=${fleetName}`,
-              "-o",
-              "json",
-            ),
-          ),
-        ).items,
-      ).flatMap((slot) => {
-        const encoded = record(record(slot.metadata).annotations)[recordKey];
-        return typeof encoded === "string" && encoded !== "idle"
-          ? [record(JSON.parse(encoded))]
-          : [];
-      });
-    const pods = async (agentId: string, revisionId: string, role: string) =>
-      rows(
-        record(
-          JSON.parse(
-            await kubectl(
-              "get",
-              "pods",
-              "--namespace",
-              placement,
-              "--selector",
-              `openclaw.dev/agent=${agentId},openclaw.dev/revision=${revisionId},openclaw.dev/workload-role=${role}`,
-              "-o",
-              "json",
-            ),
-          ),
-        ).items,
-      );
-    const before = (await bindings()).find((binding) => binding.agentId === agentAId);
+    // Revocation keeps the same listener slots and explicitly marks them idle.
+    const readSlots = async () => {
+      try {
+        const slots = await listed(
+          "envoypatchpolicy",
+          platformNamespace,
+          `openclaw.dev/channel-egress-fleet=${fleetName}`,
+        );
+        const result = new Map<string, Record<string, unknown> | undefined>();
+        for (const slot of slots) {
+          const metadata = record(slot.metadata);
+          const uid = text(metadata.uid);
+          assert.ok(uid && !result.has(uid) && metadata.deletionTimestamp == null);
+          const encoded = text(record(metadata.annotations)[recordKey]);
+          result.set(uid, encoded === "idle" ? undefined : record(JSON.parse(encoded)));
+        }
+        return result;
+      } catch {
+        assert.fail("Cannot read channel bindings.");
+      }
+    };
+    const bindings = (slots: Awaited<ReturnType<typeof readSlots>>) =>
+      [...slots.values()].filter((binding) => binding !== undefined);
+    const pods = (agentId: string, revisionId: string, role: string) =>
+      listed(
+        "pods",
+        placement,
+        `openclaw.dev/agent=${agentId},openclaw.dev/revision=${revisionId},openclaw.dev/workload-role=${role}`,
+      ).catch(() => assert.fail("Cannot read selected workload Pods."));
+    const before = bindings(await readSlots()).find((binding) => binding.agentId === agentAId);
     assert.ok(before);
     const connectionCount = async (generation: string): Promise<number | undefined> => {
       const workers = rows(
@@ -532,7 +601,7 @@ test(
       );
     });
     assert.equal((await topology.adminRequest("GET", "/installation")).status, 200);
-    assert.equal((await bindings()).length, 1);
+    assert.equal(bindings(await readSlots()).length, 1);
     for (const candidate of candidates) {
       assert.equal((await pods(candidate.id, candidate.revisionId, "gateway")).length, 0);
     }
@@ -567,7 +636,8 @@ test(
         "SELECT state FROM occ.controller_work WHERE namespace_id=$1 AND agent_id=$2 AND revision_id=$3 AND work_kind='lifecycle' AND agent_target IS NULL",
         [namespaceId, winner.id, winner.revisionId],
       );
-      return work.some((entry: { state: string }) => entry.state === "succeeded");
+      assert.equal(work.length, 1, "Expected one winning lifecycle record.");
+      return work[0].state === "succeeded";
     });
     // Read the real work row; do not manufacture a lease loss or change queue state.
     const retry = await waitFor("capacity refusal to remain queued for retry", async () => {
@@ -590,7 +660,7 @@ test(
       0,
       "exhaustion must not start a channel Gateway",
     );
-    const active = await bindings();
+    const active = bindings(await readSlots());
     assert.equal(active.length, 2);
     const bindingB = active.find((binding) => binding.agentId === winner.id);
     assert.ok(bindingB);
@@ -778,42 +848,60 @@ test(
       ...originalRules,
       { destination: { kind: "cidr", cidr: slackNetwork }, ports: [443] },
     ]);
-    await waitFor("the channel-disabled revision to activate", async () => {
-      const current = await topology.adminRequest(
-        "GET",
-        `/namespaces/${namespaceId}/agents/${agentAId}`,
+    const agents = `/namespaces/${namespaceId}/agents`;
+    const retriedPath = `${agents}/${loser.id}`;
+    await waitForDeployment(topology.adminRequest, `${agents}/${agentAId}`, replacementId);
+    await waitForDeployment(topology.adminRequest, retriedPath, loser.revisionId);
+
+    const gatewayName = `gateway-${hash(loser.id)}`;
+    const readGateway = async (kind: "Deployment" | "Service") => {
+      const object = record(
+        await resource(kind.toLowerCase(), gatewayName, placement).catch(() =>
+          assert.fail(`Cannot read the Gateway ${kind}.`),
+        ),
       );
-      return current.status === 200 && record(current.data).activeRevisionId === replacementId;
-    });
-    await waitFor(
-      "the queued candidate to retry with current rules and a reusable slot",
-      async () => {
-        const current = await topology.adminRequest(
-          "GET",
-          `/namespaces/${namespaceId}/agents/${loser.id}`,
-        );
-        return current.status === 200 && record(current.data).activeRevisionId === loser.revisionId;
-      },
-    );
-    const finalBindings = await bindings();
+      const metadata = record(object.metadata);
+      const uid = text(metadata.uid);
+      assert.ok(
+        metadata.namespace === placement &&
+          metadata.name === gatewayName &&
+          metadata.deletionTimestamp == null &&
+          uid.length > 0,
+        `Unexpected Gateway ${kind}.`,
+      );
+      return { object, identity: { name: gatewayName, namespace: placement, uid } };
+    };
+    const { identity: deployment } = await readGateway("Deployment");
+    const finalSlots = await readSlots();
+    const finalBindings = bindings(finalSlots);
     const reused = finalBindings.find((binding) => binding.agentId === loser.id);
-    assert.ok(reused);
-    assert.equal(reused.port, before.port);
-    assert.notEqual(reused.id, before.id);
+    assert.ok(reused, "Missing retried Gateway binding.");
+    assert.ok(
+      finalSlots.size === 2 &&
+        finalBindings.length === 2 &&
+        reused.namespaceId === namespaceId &&
+        reused.namespace === placement &&
+        reused.revisionId === loser.revisionId &&
+        reused.state === "active" &&
+        text(reused.id).length > 0 &&
+        reused.id !== before.id &&
+        reused.id !== bindingB.id &&
+        reused.port === before.port &&
+        text(reused.policyHash).length > 0,
+      "The retried Agent must own a new binding on the released port.",
+    );
     assert.equal(
       (await connectionCount(text(before.id))) ?? 0,
       0,
       "a reused port must not leave a connection in the revoked generation",
     );
-    assert.notEqual(reused.policyHash, before.policyHash);
-    assert.notEqual(
-      reused.policyHash,
-      bindingB.policyHash,
+    assert.ok(
+      reused.policyHash !== before.policyHash && reused.policyHash !== bindingB.policyHash,
       "retry must derive the current Driver rather than reuse earlier requirements",
     );
-    assert.equal(
-      finalBindings.find((binding) => binding.agentId === winner.id)?.policyHash,
-      bindingB.policyHash,
+    assert.ok(
+      finalBindings.some((binding) => isDeepStrictEqual(binding, bindingB)),
+      "The winner must retain its original binding.",
     );
     assert.ok(!finalBindings.some((binding) => binding.agentId === agentAId));
     assert.ok(
@@ -837,39 +925,101 @@ test(
       gatewayPod: updatedPods[0],
       harnessPod: updatedHarnesses[0],
     });
-    const retriedPods = await pods(loser.id, loser.revisionId, "gateway");
-    assert.equal(retriedPods.length, 1);
-    assert.equal(
-      (
-        await probeChannelConnect(
-          placement,
-          podName(retriedPods[0]),
-          await proxyFor(loser.id),
-          "api.github.com",
-        )
-      ).status,
-      403,
-    );
-    assert.deepEqual(
-      await probeChannelConnect(
+
+    // Enrollment can replace the Gateway Pod without changing the selected revision.
+    // Wait only for convergence. Once probing starts, any change invalidates the result.
+    const proxy = `http://${text(egress.serviceName)}.${fleetNamespace}.svc:${reused.port}`;
+    const checkListener = (workload: Record<string, unknown>) => {
+      const labels = record(record(workload.metadata).labels);
+      const gateways = rows(record(workload.spec).containers).filter((c) => c.name === "gateway");
+      assert.equal(gateways.length, 1, "Expected a single Gateway container.");
+      const proxies = rows(gateways[0]!.env).filter((entry) => entry.name === "HTTPS_PROXY");
+      assert.ok(
+        labels["openclaw.dev/agent"] === loser.id &&
+          labels["openclaw.dev/revision"] === loser.revisionId &&
+          labels["openclaw.dev/workload-role"] === "gateway" &&
+          labels[recordKey] === reused.id &&
+          proxies.length === 1 &&
+          proxies[0]?.value === proxy,
+        "The retried Gateway must use the reused listener.",
+      );
+    };
+    let details = "the retried Gateway";
+    const observe = async () => {
+      assert.ok(
+        await deploymentSucceeded(topology.adminRequest, retriedPath, loser.revisionId),
+        "The retried deployment must remain complete.",
+      );
+      assert.ok(
+        isDeepStrictEqual(await readSlots(), finalSlots),
+        "The reused and winning bindings must remain current.",
+      );
+      const current = await readGateway("Deployment");
+      assert.ok(current.identity.uid === deployment.uid, "The Gateway Deployment changed.");
+      checkListener(record(record(current.object.spec).template));
+
+      const selected = await pods(loser.id, loser.revisionId, "gateway");
+      const observation = observeRetriedGateway(selected, reused.id);
+      details = observation.details;
+      const names = new Set<string>();
+      for (const pod of selected) {
+        const name = podName(pod);
+        assert.ok(
+          record(pod.metadata).namespace === placement &&
+            name.length > 0 &&
+            !name.startsWith("-") &&
+            !names.has(name),
+          "Unexpected Gateway Pod identity.",
+        );
+        names.add(name);
+        checkListener(pod);
+      }
+      const sets = await listed("replicasets", placement, `openclaw.dev/agent=${loser.id}`).catch(
+        () => assert.fail("Cannot read the Gateway ReplicaSets."),
+      );
+      checkGatewayOwners(selected, sets, deployment);
+
+      const { identity: service } = await readGateway("Service");
+      const slices = await listed(
+        "endpointslices",
         placement,
-        podName(retriedPods[0]),
-        await proxyFor(loser.id),
-        slackAddress,
-        { serverName: "slack.com" },
-      ),
-      { status: 200, tlsVerified: true },
+        `kubernetes.io/service-name=${gatewayName}`,
+      ).catch(() => assert.fail("Cannot read Gateway endpoints."));
+      const serving = gatewayServes(slices, service, observation.current);
+      if (!serving) {
+        details += " No serving Gateway endpoint.";
+      }
+      if (!serving || !observation.target) {
+        return undefined;
+      }
+      const pod = observation.target;
+      return {
+        name: podName(pod),
+        uid: record(pod.metadata).uid,
+        controller: gatewayController(pod, "ReplicaSet").uid,
+        serviceUid: service.uid,
+      };
+    };
+    const gateway = await waitFor(() => details, observe);
+    const probe = async (target: string, serverName?: string) => {
+      const result = await probeChannelConnect(
+        placement,
+        gateway.name,
+        proxy,
+        target,
+        serverName ? { serverName } : {},
+      );
+      const after = await observe();
+      assert.ok(isDeepStrictEqual(after, gateway), `Gateway changed. ${details}`);
+      return result;
+    };
+    assert.ok((await probe("api.github.com")).status === 403, "GitHub must be denied.");
+    assert.ok(
+      isDeepStrictEqual(await probe(slackAddress, "slack.com"), { status: 200, tlsVerified: true }),
+      "The Slack address must permit CONNECT with verified TLS.",
     );
-    assert.equal(
-      (
-        await probeChannelConnect(
-          placement,
-          podName(retriedPods[0]),
-          await proxyFor(loser.id),
-          "1.1.1.1",
-        )
-      ).status,
-      403,
+    assert.ok(
+      (await probe("1.1.1.1")).status === 403,
       "a CIDR grant must deny public addresses outside its prefix",
     );
     for (const candidate of candidates) {
@@ -879,10 +1029,14 @@ test(
         202,
       );
     }
-    await waitFor(
-      "deletion to revoke both channel bindings",
-      async () => (await bindings()).length === 0,
-    );
+    await waitFor("deletion to revoke both channel bindings", async () => {
+      const slots = await readSlots();
+      assert.ok(
+        slots.size === finalSlots.size && [...finalSlots.keys()].every((uid) => slots.has(uid)),
+        "Expected both original listener slots through retirement.",
+      );
+      return bindings(slots).length === 0;
+    });
   }),
 );
 
@@ -1027,23 +1181,6 @@ test(
     const agentId = text(agent.id);
     const path = `/namespaces/${namespaceId}/agents/${agentId}`;
     const directRevisionId = text(record(topology.revision).id);
-    // The worker can replace a prepared Gateway after publishing the active revision.
-    // Wait for deployment completion before keeping a Pod name or inspecting retired slots.
-    const waitForDeployment = async (
-      request: typeof topology.request,
-      agentPath: string,
-      revisionId: string,
-    ) => {
-      await waitFor(`Gateway deployment ${revisionId} to finish`, async () => {
-        const deployment = await request("GET", `${agentPath}/deployments/${revisionId}`);
-        assert.equal(deployment.status, 200);
-        assert.notEqual(deployment.data.status, "failed");
-        return deployment.data.status === "succeeded";
-      });
-      const current = await request("GET", agentPath);
-      assert.equal(current.status, 200);
-      assert.equal(current.data.activeRevisionId, revisionId);
-    };
     const fleet = topology.channelEgress!;
     assert.equal(fleet.envoyNamespace, envoyNamespace);
     const harnessPolicies = async (revisionId: string) => {
@@ -1147,6 +1284,12 @@ test(
       "A draft edit cannot change the running revision.",
     );
 
+    const listWorkerPods = () =>
+      listed(
+        "pods",
+        topology.platformNamespace,
+        "app.kubernetes.io/name=openclaw-enterprise,app.kubernetes.io/component=worker",
+      );
     // Keep the worker stopped until the API's synchronous Slack credential validation has
     // completed. The old direct Gateway cannot contact the selected upstream proxy.
     let workerStopped = false;
@@ -1184,17 +1327,10 @@ test(
       topology.platformNamespace,
       "--replicas=0",
     );
-    await waitFor("the worker to stop before OCC channel validation", async () => {
-      return (
-        (
-          await listed(
-            "pods",
-            topology.platformNamespace,
-            "app.kubernetes.io/name=openclaw-enterprise,app.kubernetes.io/component=worker",
-          )
-        ).length === 0
-      );
-    });
+    await waitFor(
+      "the worker to stop before OCC channel validation",
+      async () => (await listWorkerPods()).length === 0,
+    );
     const beforeValidation = proxy.observations.length;
     const deployed = await topology.request("POST", `${path}/deploy`);
     assert.equal(deployed.status, 202);
@@ -1755,11 +1891,7 @@ test(
         rows(record(audit.data).events).length > 0,
         "Expected audit records for the Agent.",
       );
-      const workerPods = await listed(
-        "pods",
-        topology.platformNamespace,
-        "app.kubernetes.io/name=openclaw-enterprise,app.kubernetes.io/component=worker",
-      );
+      const workerPods = await listWorkerPods();
       const envoyPods = await listed(
         "pods",
         fleet.envoyNamespace,
@@ -1993,10 +2125,60 @@ test(
     assert.equal(recovery.status, 202);
     await waitForDeployment(topology.request, path, recovery.data.id);
     const recovered = await topology.request("GET", `${path}/revisions/${recovery.data.id}`);
+    assert.equal(recovered.status, 200);
     assert.equal(recovered.data.networkProxy, undefined);
-    // Draft admission sees metadata only. Compute refuses an otherwise valid static Source
-    // with malformed Basic material before it can reserve or fill a credential slot.
+
+    // Only the final case needs to exhaust retries. The normal 30 attempts can take
+    // much longer than the deployment wait. Teardown deletes this fixture's Worker.
+    const workerArgs = ["deployment/openclaw-enterprise-worker", "-n", topology.platformNamespace];
+    await kubectl("set", "env", ...workerArgs, "--containers=worker", "OCC_WORKER_MAX_ATTEMPTS=2");
+    await kubectl("rollout", "status", ...workerArgs, "--timeout=120s");
+    const worker = await waitFor("only the two-attempt Worker to remain", async () => {
+      const pods = await listWorkerPods();
+      if (pods.length !== 1) {
+        return;
+      }
+      const containers = rows(record(pods[0]!.spec).containers);
+      const env = containers.find((item) => item.name === "worker")?.env;
+      return rows(env).some(
+        (entry) => entry.name === "OCC_WORKER_MAX_ATTEMPTS" && entry.value === "2",
+      )
+        ? podName(pods[0])
+        : undefined;
+    });
+
+    // A write followed by cleanup would also leave empty data. Compare each
+    // credential Secret's version across the refusal and require the whole fleet.
+    const selector = `openclaw.dev/channel-egress-fleet=${fleet.gatewayName}`;
+    const slotVersions = async () => {
+      const secrets = await listed("secrets", topology.platformNamespace, selector).catch(() =>
+        assert.fail("Cannot read the fleet credential slots."),
+      );
+      assert.equal(secrets.length, fleet.listenerPortEnd - fleet.listenerPortStart + 1);
+      return secrets
+        .map((secret) => {
+          const meta = record(secret.metadata);
+          const port = text(record(meta.labels)["openclaw.dev/channel-egress-slot"]);
+          assert.equal(
+            Object.keys(record(secret.data ?? {})).length,
+            0,
+            "Expected an empty credential slot.",
+          );
+          return { port, name: text(meta.name), version: text(meta.resourceVersion) };
+        })
+        .sort((a, b) => Number(a.port) - Number(b.port));
+    };
+    const before = await slotVersions();
+    for (const [index, slot] of before.entries()) {
+      const port = fleet.listenerPortStart + index;
+      assert.equal(slot.port, String(port));
+      assert.equal(slot.name, `channel-egress-${hash(fleet.gatewayName)}-${port}-credential`);
+    }
+
+    // Draft admission sees metadata only. Compute must reject the actual Source
+    // value on both attempts, before reserving a listener or filling a slot.
     const invalidValue = `not-basic-${randomUUID()}`;
+    protectedValues.push(invalidValue, Buffer.from(invalidValue).toString("base64"));
     const invalidSourceId = await enrollProxySource("Malformed Basic", invalidValue);
     assert.equal(
       (
@@ -2008,35 +2190,82 @@ test(
     );
     const refused = await topology.adminRequest("POST", `${path}/deploy`);
     assert.equal(refused.status, 202);
+    const refusedId = text(refused.data.id);
     await waitFor("Compute to refuse malformed Basic material", async () => {
-      const deployment = await topology.adminRequest(
-        "GET",
-        `${path}/deployments/${refused.data.id}`,
-      );
+      const deployment = await topology.adminRequest("GET", `${path}/deployments/${refusedId}`);
       assert.equal(deployment.status, 200);
-      assert.equal(JSON.stringify(deployment).includes(invalidValue), false);
-      return deployment.data.status === "failed";
+      const surface = JSON.stringify(deployment);
+      assert.equal(
+        protectedValues.some((value) => surface.includes(value)),
+        false,
+      );
+      assert.notEqual(deployment.data.status, "succeeded");
+      if (deployment.data.status !== "failed") {
+        return false;
+      }
+      assert.equal(deployment.data.error.code, "DEPENDENCY_UNAVAILABLE");
+      return true;
     });
-    assert.equal((await topology.request("GET", path)).data.activeRevisionId, recovery.data.id);
-    const slots = rows(
-      record(
-        JSON.parse(
-          await kubectl(
-            "get",
-            "secrets",
-            "-n",
-            topology.platformNamespace,
-            "-l",
-            `openclaw.dev/channel-egress-fleet=${fleet.gatewayName}`,
-            "-o",
-            "json",
-          ),
-        ),
-      ).items,
+
+    // Other dependencies can produce the same public failure. The original log
+    // stream ended at scale-down. Read the replacement Pod without printing logs.
+    await waitFor(
+      "both malformed Basic refusals",
+      async () => {
+        const logs = await kubectl(
+          "logs",
+          worker,
+          "-c",
+          "worker",
+          "-n",
+          topology.platformNamespace,
+        ).catch(() => assert.fail("Cannot read the replacement Worker logs."));
+        assert.equal(
+          protectedValues.some((value) => logs.includes(value)),
+          false,
+        );
+        const failures = jsonLines(logs, { lenient: true }).filter(
+          (event) =>
+            event.event === "worker.compute-prepare-failed" &&
+            event.service === "occ-worker" &&
+            event.workId === `agent_revision:${refusedId}:reconcile` &&
+            event.namespaceId === namespaceId &&
+            event.agentId === agentId &&
+            event.revisionId === refusedId,
+        );
+        for (const event of failures) {
+          assert.ok(
+            event.step === "gateway_channel_network_policy" &&
+              event.code === "KUBERNETES_CONFIGURATION_INVALID" &&
+              event.errorClass === "ConfigurationHarnessError" &&
+              event.message ===
+                "Gateway channel proxy Credential Source must contain a valid Basic authorization value.",
+            "Expected Kubernetes Compute to reject malformed Basic material.",
+          );
+        }
+        if (failures.length < 2) {
+          return false;
+        }
+        assert.deepEqual(
+          failures.map((event) => event.attempt),
+          [1, 2],
+        );
+        return true;
+      },
+      15_000,
     );
-    assert.equal(
-      slots.every((slot) => Object.keys(record(slot).data ?? {}).length === 0),
-      true,
-    );
+    const current = await topology.request("GET", path);
+    assert.equal(current.status, 200);
+    assert.equal(current.data.activeRevisionId, recovery.data.id);
+    assert.deepEqual(await slotVersions(), before);
+    const policies = await listed("envoypatchpolicy", topology.platformNamespace, selector);
+    assert.equal(policies.length, before.length);
+    for (const policy of policies) {
+      const annotations = record(record(policy.metadata).annotations);
+      assert.ok(
+        annotations["openclaw.dev/channel-egress-binding"] === "idle",
+        "Listener still reserved.",
+      );
+    }
   }),
 );

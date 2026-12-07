@@ -44,17 +44,19 @@ type RecordSelection = {
   controlUi: boolean;
 };
 
-/**
- * The saved record of a repeated first-agent run, checked against this run's selection.
- * A saved record this helper cannot read (not version 3, or version 3 without
- * authMethod) is unsupported. Do not infer that it is older, and do not treat
- * choosing a new Agent name as the way to recover the existing Agent. Still
- * refuse it instead of claiming the selection differs (finding 1756) or that a
- * PAT needs OpenShell (finding 1798).
- */
+export function usesModelSource(harness: unknown, sandboxDriver: unknown): boolean {
+  return harness === "openclaw" || sandboxDriver === "openshell";
+}
+
+// Reject an unrecognized record before enrollment can change the saved Agent.
 export function reuseFirstAgentRecord<T>(existing: T, selection: RecordSelection): T {
   const saved = optionalFields(existing);
-  if (saved?.version !== 3 || saved.authMethod === undefined) {
+  if (
+    saved?.version !== 3 ||
+    saved.authMethod === undefined ||
+    (usesModelSource(saved.harness, saved.sandboxDriver) &&
+      typeof saved.credentialSourceName !== "string")
+  ) {
     throw new Error(
       "This Agent name has a saved record this helper does not recognize. The recorded resources were not changed. To keep using that Agent, recover the record with a helper that understands it. Choosing a new Agent name starts a different Agent.",
     );
@@ -173,7 +175,7 @@ const probeMessages = {
   missing_password:
     "The gateway Pod has no loopback gateway password. Check its Kubernetes Secret and restart the gateway if necessary.",
   missing_provider_key:
-    "The gateway container has no OpenAI provider key. Check the Agent's provider Secret and redeploy before retrying.",
+    "The gateway has no OpenAI API key. Check the Agent's model Credential Source. Use --replace-key to update the Source and deploy a new revision.",
   credential_prompt:
     "The model prompt contained a credential and was not sent. Remove credentials from the prompt.",
   unavailable:

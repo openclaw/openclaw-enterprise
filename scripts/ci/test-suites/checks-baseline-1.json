@@ -408,17 +408,42 @@
       "expectedTests": [
         "only the stock supervisor receives the API key and unmasked procfs",
         "standalone stock Git renders only admitted repositories and refuses executable grants",
+        "boxConfigFiles assigns unique Cedar @id annotations across combined model and Git routes",
+        "gitRoute validates canonical repository grants and permits only none apiLimits",
         "stock configuration rejects overlapping destinations and foreign profiles",
         "stock rendering refuses credential aliases, extra authorities and another tenant",
         "a held stock revision projects material only on its launcher and refuses mismatched policies",
-        "staged Box routes static and rotating direct APIs via credsd://, permits /usr/bin/curl only with direct bindings, and refuses prefix overlaps"
+        "configuration validation accepts arm64, restricts amd64 to stockLauncher, and rejects unsupported architectures",
+        "stock AMD64 grants the x86-64 library directory and the receiver stays ARM64",
+        "stock seccomp generator validates reviewed ARM64 and AMD64 baselines and architectures",
+        "receiver seccomp generator script accepts ARM64 and AMD64 RuntimeDefault baselines",
+        "staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfig, and refresh Secret while refusing plugin bindings",
+        "stock-credsd never restores a superseded token across Git and draft lookups",
+        "stock-credsd checks expiry on first lookup and follows projected Secret updates",
+        "stock-credsd serves rotating tokens over Unix socket and reloads renewals from tokens.json",
+        "stock-credsd leases a rotating token for 30 seconds so Box asks again and gets a renewal",
+        "httpDestinations deduplicates trailing-slash equivalent paths and retains the broader path in both orderings",
+        "admission policy renderer restricts stock-refresh Secret exclusively to staged box-workload",
+        "admission check fails fast on TTY or empty stdin and runs checks for a piped manifest",
+        "custom Dedicated Codex configurations reach the revision listener in stock and receiver modes",
+        "staged Box routes static and rotating direct APIs via credsd://, permits /usr/bin/curl only with direct bindings, and refuses prefix overlaps",
+        "strands-box-model rejects duplicate sourceId entries in revision.credentialSources",
+        "stock-credsd uses Object.hasOwn when looking up refresh tokens and ignores prototype properties",
+        "the Box credential deployment hook returns false for a refusal it names"
       ]
     },
     {
       "path": "tests/conformance/strands-box-staged-lifecycle.test.ts",
       "expectedTests": [
         "Box requires a measured, pinned launcher for activation and retains evidence until its Pod disappears",
-        "staged Box direct static + rotating OAuth sources verify multi-static materialProof, hot-reload -refresh with CAS, and require Stop for withdrawal"
+        "staged Box renews rotating GitHub App tokens in-place via refresh Secret with CAS concurrency",
+        "Strands Box staged repository revision skips OpenShell inspectedWorkspace check in KubernetesComputeDriver",
+        "staged Box direct static + rotating OAuth sources verify multi-static materialProof, hot-reload -refresh with CAS, and require Stop for withdrawal",
+        "staged Box verifies a direct OAuth Source against its grant store through renewal and expiry",
+        "staged Box refuses oversized escaped material before creating the immutable Secret",
+        "staged Box accepts a 64 KiB refresh and keeps it when renewal grows by one byte",
+        "Strands Box renewal authorizer denies direct OAuth renewal when a pending finite repository withdrawal exists on the same Pod",
+        "Strands Box renewal authorizer checks credential_source:operate on the pushed Source while keeping revision-wide withdrawal refusal"
       ]
     },
     {
@@ -663,7 +688,7 @@
       "path": "tests/integration/occ-service-account-lifecycle.test.ts",
       "expectedTests": [
         "a forced ServiceAccount delete without a ChatGPT Backend removes an account whose token nothing can revoke and audits it",
-        "native ServiceAccounts keep private credential references and cannot admit Harness authentication",
+        "ServiceAccounts reject retired manual credential attachment and require Source authentication",
         "native ServiceAccounts reject invalid references and enforce exact Namespace-scoped access"
       ]
     },
@@ -724,7 +749,7 @@
     {
       "path": "tests/integration/secret-driver-startup.test.ts",
       "expectedTests": [
-        "TokenService startup keeps marker ownership with the selected private Secret Driver"
+        "TokenService startup checks the identity marker in the selected Secret Driver"
       ]
     },
     {

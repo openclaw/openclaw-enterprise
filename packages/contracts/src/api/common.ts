@@ -473,13 +473,13 @@ export const SecretDelivery = Type.Object(
 
 export const SecretBinding = Type.Object(
   {
-    source: Type.Union([SecretReference, CredentialSourceReference]),
+    source: CredentialSourceReference,
     delivery: Type.Optional(SecretDelivery),
   },
   {
     additionalProperties: false,
     description:
-      'Maps one destination environment variable to one exact Namespace Secret or static CredentialSource reference. Optional `delivery` defaults to `{ "type": "env" }` during admission.',
+      'Maps one Gateway environment variable to a ready static Credential Source in this Namespace. Set `source.kind` to `"credential_source"`. Delivery defaults to `"env"`.',
   },
 );
 
@@ -493,7 +493,7 @@ export const SecretBindings = Type.Record(
   {
     maxProperties: 64,
     description:
-      'Optional Secret binding map. Keys are destination environment variable names; at most 64 bindings are accepted. Each value must contain `source.kind`, `source.namespaceId`, and `source.id`, and may contain `delivery.type: "env"`. Admission rejects reserved or process-control destinations such as `OPENCLAW_*`, `CODEX_*`, `OPENAI_*`, `ANTHROPIC_*`, `OCC_*`, `KUBERNETES_*`, `PATH`, `HOME`, and proxy variables. Model authentication belongs to Agent.harnessAuth.',
+      "Bind up to 64 Gateway environment variables. Admission rejects reserved names, including platform, model authentication and proxy settings. Use Agent.harnessAuth for model credentials.",
   },
 );
 
@@ -688,37 +688,12 @@ export const UpdateConfigurationBody = Type.Object(
   { additionalProperties: false },
 );
 
-export const ServiceAccountCredentialSchema = Type.Object(
-  {
-    kind: Type.Union([Type.Literal("api_key"), Type.Literal("oauth_access_token")]),
-    secretRef: Type.Object(
-      {
-        name: Type.String({
-          maxLength: 253,
-          pattern: "^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?(?:[.][a-z0-9](?:[-a-z0-9]*[a-z0-9])?)*$",
-        }),
-        key: Type.String({ maxLength: 253, pattern: "^(?![.]{1,2}$)[-._a-zA-Z0-9]+$" }),
-      },
-      { additionalProperties: false },
-    ),
-  },
-  { additionalProperties: false },
-);
-
 export const CreateServiceAccountBody = Type.Object(
   { name: Name },
   { additionalProperties: false },
 );
 
 export const CreateServiceAccountCredentialBody = Type.Object({}, { additionalProperties: false });
-
-export const UpdateServiceAccountCredentialBody = Type.Object(
-  {
-    kind: Type.Union([Type.Literal("api_key"), Type.Literal("oauth_access_token")]),
-    secretRef: ServiceAccountCredentialSchema.properties.secretRef,
-  },
-  { additionalProperties: false },
-);
 
 const RepositoryBindingSelector = Type.String({
   minLength: 1,
@@ -760,6 +735,11 @@ export const RepositoryReview = Type.String({
   pattern: "^[a-f0-9]{64}$",
   description:
     "Return this opaque value unchanged for the selected repository. OCC rejects stale choices when the account, path or effective permissions change.",
+});
+
+export const RepositoryAssignmentVersion = Type.String({
+  pattern: "^[a-f0-9]{32}$",
+  description: "Opaque version of the GitHub account and repository choices saved on this Agent.",
 });
 
 export const RepositoryOptionsQuery = Type.Object(
@@ -924,7 +904,7 @@ export const ValidateAgentCreateBody = Type.Object(
       {
         additionalProperties: false,
         description:
-          "The Agent Configuration the caller will save, not yet saved. With `secretBindings`, a channel credential reference without a binding is refused where Configuration create refuses it (the bundled Kubernetes Compute); the bound Secrets are not read. Without them, that check is skipped.",
+          "The Agent Configuration the caller will save, not yet saved. With `secretBindings`, a channel credential reference without a binding is refused where Configuration create refuses it (the bundled Kubernetes Compute); OCC does not read the bound Sources. Without them, that check is skipped.",
       },
     ),
     executionMode: Type.Optional(HarnessExecutionModeSchema),
@@ -954,6 +934,11 @@ export const ValidateAgentCreateBody = Type.Object(
 
 export const UpdateAgentBody = Type.Object(
   {
+    expectedRepositoryAssignmentVersion: Type.Optional({
+      ...RepositoryAssignmentVersion,
+      description:
+        "Required when clearing a saved GitHub account. Copy `data.repositoryAssignmentVersion` from the Agent read. If it is missing or stale, the clear returns HTTP 409. Reread the Agent and review its current assignment before trying again.",
+    }),
     repositoryStandingApproval: Type.Optional(
       Type.Union([
         Type.Object(
@@ -1348,9 +1333,6 @@ export type CreateServiceAccountBody = Type.Static<typeof CreateServiceAccountBo
 export type CreateServiceAccountCredentialBody = Type.Static<
   typeof CreateServiceAccountCredentialBody
 >;
-export type UpdateServiceAccountCredentialBody = Type.Static<
-  typeof UpdateServiceAccountCredentialBody
->;
 export type CreateAgentBody = Type.Static<typeof CreateAgentBody>;
 export type ProvisionAgentBody = Type.Static<typeof ProvisionAgentBody>;
 export type UpdateAgentBody = Type.Static<typeof UpdateAgentBody>;
@@ -1418,7 +1400,7 @@ export const PresetTemplateSchema = Type.Object(
               {
                 additionalProperties: Type.Ref("SafeJsonValue"),
                 description:
-                  "Namespace-owned Secret bindings. Reference fields may use {{ vars.name }}.",
+                  "Same-Namespace Credential Source bindings. Reference fields may use {{ vars.name }}.",
               },
             ),
           ),

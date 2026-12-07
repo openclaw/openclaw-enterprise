@@ -3,6 +3,7 @@ import type { KubernetesConfigurationDriverOptions } from "../../apps/controller
 import type { KubernetesAuthentication } from "../../apps/controller/src/drivers/kubernetes/authentication.ts";
 import type { OpenShellSandboxDriverOptions } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import type { KubernetesSecretDriverOptions } from "../../apps/controller/src/drivers/secret/kubernetes/index.ts";
+import { selection as strandsBoxOptions } from "../fixtures/strands-box.ts";
 import type { OpenShellBackendDefinition } from "../../packages/contracts/src/index.ts";
 
 const image = `registry.example/agent@sha256:${"a".repeat(64)}`;
@@ -124,6 +125,57 @@ export function createCredentialProxyInstallationConfiguration() {
     drivers: {
       ...configuration.drivers,
       sandbox,
+      credential_proxy: { id: sandbox.id, implementation: "openshell" },
+      token_service: { id: "occ", configuration: {} },
+    },
+  };
+}
+
+/** A production-shaped Strands Box selector with a separate saved revision identity. */
+export function createStrandsCredentialProxyInstallationConfiguration() {
+  const configuration = createInstallationDriverConfiguration();
+  const { compute } = configuration.drivers;
+  const { gatewayClients: _gatewayClients, ...network } = compute.configuration.network;
+  const namespace = "strands-workload";
+  const strands = strandsBoxOptions(namespace, "amd64");
+  const sandboxId = "strands-box-sandbox";
+  return {
+    ...configuration,
+    drivers: {
+      ...configuration.drivers,
+      compute: {
+        ...compute,
+        configuration: {
+          ...compute.configuration,
+          network: { ...network, providerHarness: { mode: "namespace", port: 18790 } },
+          gatewayRouting: {
+            hostname: "agents.example.test",
+            gatewayName: "gateways",
+            gatewayNamespace: "occ-system",
+            envoyNamespace: "envoy",
+          },
+        },
+      },
+      sandbox: {
+        id: sandboxId,
+        configuration: {
+          ...strands,
+          kubernetes: {
+            ...strands.kubernetes,
+            stockLauncher: {
+              namespace,
+              agentGrants: [
+                {
+                  profile: "openai-responses",
+                  agentId: "agt_11111111-1111-4111-8111-111111111111",
+                  sourceId: "cs_11111111-1111-4111-8111-111111111111",
+                },
+              ],
+            },
+          },
+        },
+      },
+      credential_proxy: { id: sandboxId, implementation: "strands-box" },
       token_service: { id: "occ", configuration: {} },
     },
   };
