@@ -36,11 +36,9 @@ withdrawing an optional GitHub App or direct API Source leaves the model
 eligible for OCE HTTP chat. A pending direct API withdrawal blocks new starts
 and causes the next refresh check to refuse delivery for every Source on that
 revision, even while the Worker is offline. The Worker cannot remove a single
-binding from the running Pod: for a healthy, activated revision, stop the Agent
-and confirm retirement to complete withdrawal. Failed credential maintenance or
-a first activation that a pending withdrawal stops retires the revision
-automatically and clears the selected revision without a Stop request; see
-[credential failure and retirement](../../flows/strands-box-companion.md#credential-failure-and-retirement).
+binding from the running Pod. Stop a healthy Agent and confirm retirement to
+complete withdrawal;
+[credential failures retire it](../../flows/strands-box-companion.md#credential-failure-and-retirement).
 
 For a staged TokenService Source with OpenShell, the Worker rechecks the requester's exact `agent:operate`
 authority. Compute asks the selected native Credential Proxy to remove the binding from the saved
