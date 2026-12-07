@@ -2,6 +2,7 @@ import type {
   OpenClawConfigurationDocument,
   OpenClawConfigurationValue,
 } from "@openclaw-enterprise/contracts";
+import { asRecord } from "@openclaw-enterprise/utils";
 
 export const REPOSITORY_CLIENT_BIN = "/opt/oce/repository-credentials/bin";
 
@@ -148,6 +149,17 @@ function includeSkill(
           }),
     },
   };
+}
+
+export function usesBoxRepositoryRestSkill(configuration: OpenClawConfigurationDocument) {
+  const skills = asRecord(configuration.skills);
+  const directories = asRecord(skills?.load)?.extraDirs;
+  const entry = asRecord(skills?.entries)?.[REPOSITORY_REST_SKILL];
+  return (
+    Array.isArray(directories) &&
+    directories.includes(`${BOX_SKILLS_DIRECTORY}/${REPOSITORY_REST_SKILL}`) &&
+    asRecord(entry)?.enabled !== false
+  );
 }
 
 export function includeRepositoryRestSkill(
