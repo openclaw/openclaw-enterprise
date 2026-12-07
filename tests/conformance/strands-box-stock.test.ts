@@ -1224,11 +1224,12 @@ test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfi
     ).data;
   }
 
-  // Restart compares the saved policy byte for byte. This digest predates repository reads.
+  // Restart compares the saved policy byte for byte. Repository reads left this rendering
+  // unchanged; the digest moved once, when the skills rule moved to the home path.
   const beforeReads = renderRepositories(5, false);
   assert.equal(
     createHash("sha256").update(beforeReads["policy.dw"]!).digest("hex"),
-    "9b447cc92c8500e47ce078916f1c422f38622f0bad45f07a79c5723c73c6024d",
+    "18377652f322a3bcfe928fba9ddd4cd86aab51f4f88c9a3f2ced249f16bf5f8c",
   );
   // All 16 repositories must keep their named and numeric families in the rendered policy.
   const full = renderRepositories(16, true);
