@@ -1510,6 +1510,7 @@ export async function runNativeAdminScenario(context) {
       controlUi: { enabled: true },
     },
     workspaceGateway: true,
+    includeApprovedClient: false,
   });
   ingress.setUpstream(topology.controllerUrl);
   assert.equal(topology.revision.gatewayManagedMode, true);
@@ -1780,6 +1781,7 @@ export async function runSharedNativeScenario(context) {
     nativeAdmin: { enabled: true, domain: nativeDomain },
     nativeOptions: { controlUi: { enabled: true } },
     workspaceGateway: true,
+    includeApprovedClient: false,
   });
   ingress.setUpstream(topology.controllerUrl);
   const unadmittedTarget = expectedNativeAdminTarget(topology, ingress.origin, nativeDomain);
@@ -1915,6 +1917,7 @@ export async function runOidcAgentChatUpgradeScenario(
     nativeAdmin: { enabled: true, domain: nativeDomain },
     nativeOptions: { controlUi: { enabled: true } },
     workspaceGateway: true,
+    includeApprovedClient: false,
     oidc: {
       issuer,
       enrollment: {

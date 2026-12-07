@@ -121,7 +121,7 @@
     {
       "path": "tests/integration/postgres-codex-pat-source.test.ts",
       "expectedTests": [
-        "a new TokenService PAT Source admits a Dedicated Codex Agent through the normal API"
+        "Dedicated Codex admits selected hosted plugin requests on the PAT or device login model binding"
       ]
     },
     {

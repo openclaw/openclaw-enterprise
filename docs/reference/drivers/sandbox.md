@@ -223,8 +223,8 @@ and additions. Provisioning uses this snapshot after startup defaults change.
 With `scope.repositoryCredentials`, reject grants that bypass the Driver's
 repository route with a `SandboxNetworkPolicyConflictError` naming the rule.
 `scope.pluginArtifactConsumer: null` removes the declared Codex package-download
-rules. OCC passes it for a standalone dedicated Codex Agent without an enabled
-plugin, or with a Codex PAT and no hosted plugin requests.
+rules. OCC passes it for a Dedicated Codex Agent without an enabled plugin,
+or with a managed Codex account (OAuth or PAT) and no hosted plugin requests.
 Repository admission checks the same scope.
 
 `observeNetworkPolicy(context, snapshot)` returns provider resource version,

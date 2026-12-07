@@ -468,6 +468,7 @@ test(
     const originalRules = new SlackChannelDriver().enableRouting();
     const slackAddress = (await lookup("slack.com", { family: 4 })).address;
     const slackNetwork = `${slackAddress.split(".").slice(0, 3).join(".")}.0/24`;
+    assert.ok(topology.approvedClient, "The private address denial needs the approved client Pod.");
     const privatePodAddress = text(
       record(record(await resource("pod", topology.approvedClient, platformNamespace)).status)
         .podIP,
