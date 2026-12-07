@@ -9,7 +9,7 @@ trusted Installation settings, never the backend.
 
 | Method                                                                            | Called at                                                                                                                                                                                                                                                                  | Refusal                                                                                                                                                              |
 | --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `validateConfiguration(configuration, options?)`                                  | Configuration create and update, Agent provisioning, and Preset create and update (rendered with defaults; `options.unresolved` marks unfilled variables)                                                                                                                  | `ConfigurationHarnessError` answers `400` with its message. Use it for rules every topology applies; `validateHarnessAuth` applies them again at deployment.         |
+| `validateConfiguration(configuration, options?)`                                  | Configuration create and update, Agent creation draft validation, provisioning and deployment, and Preset create and update (rendered with defaults; `options.unresolved` marks unfilled variables)                                                                        | `ConfigurationHarnessError` answers `400` with its message. Use it for rules every topology applies; `validateHarnessAuth` applies them again at deployment.         |
 | `validateHarnessAuth(harness, auth, configuration, secretBindings?, sourceType?)` | Deployment and provisioning, which require it; Agent create and update, with `null` bindings, when the binding is `runtime` or a Secret and the Configuration selects a model                                                                                              | `ConfigurationHarnessError` answers `400` with its message; any other error becomes a fixed `409`. A missing method at deployment is a dependency-unavailable error. |
 | `validateGatewaySettings(configuration)`                                          | Deployment, after `validateHarnessAuth`                                                                                                                                                                                                                                    | `ComputeGatewaySettingError` answers `409` with its message. Leave other refusals to preparation.                                                                    |
 | `validateWorkspaceSetup(harness, configuration, sandboxDriverId?)`                | Agent create with initial workspace files, Agent update while that setup is pending (or completed, when the update names another Configuration or execution mode), deployment of an Agent with a pending or completed setup, and provisioning with initial workspace files | `ConfigurationHarnessError` answers `400`; any other error becomes a fixed `409`. Preparation applies the same rule.                                                 |
@@ -72,7 +72,8 @@ completion waiting, change new-message admission, or extend deployment timeouts.
 [its rule module](../../../apps/controller/src/drivers/compute/kubernetes/configuration-rules.ts).
 `validateConfiguration` refuses:
 
-- an enabled `channels.<provider>` other than `slack` or `msteams`;
+- an enabled `channels.<provider>` without an installed Channel Driver; the bundled
+  composition currently installs Slack only;
 - a non-empty `auth`;
 - an `env` or `env.vars` name starting `OPENAI_` or `ANTHROPIC_` in any
   case, or `CODEX_ACCESS_TOKEN`, `CODEX_CHATGPT_WORKSPACE_ID` or
@@ -134,7 +135,7 @@ completion waiting, change new-message admission, or extend deployment timeouts.
   `validateAgentProvisioning` (`409`). Either way a dedicated Agent's running
   revision keeps serving. A Preset save leaves a setting that waits on a variable to the launch.
 - once the model policy selects Codex, a missing `gateway.auth.password` when
-  the Installation sets `runtime`, `gatewayRouting` and
+  Compute has effective `runtime`, `gatewayRouting` and
   `network.pluginStatusProxySourceCidrs`. The Gateway then applies the Agent's
   workspace node at runtime and confirms it through its own Gateway client,
   which signs in with the
@@ -175,7 +176,7 @@ reads, still passes: the binding cannot see what a name means.
 
 `validateHarnessAuth` applies the other rules above first, then names the
 Agent's `harnessAuth.method` when its topology cannot use it (embedded OpenClaw
-takes `api_key`, dedicated OpenClaw also `credential_source`, and dedicated
+and dedicated OpenClaw accept `api_key` or `credential_source`, and dedicated
 Codex also `codex_pat` and `oauth`), then the model provider rule above, a
 channel credential reference without a Configuration Secret binding (for a
 row stored before Configuration save checked it), and the dedicated
@@ -187,7 +188,7 @@ them. Whether the Installation supplies
 what a method needs (OAuth needs no Sandbox Driver; a credential source needs
 its paired Sandbox) stays a fixed `409`.
 The channel runtime rule stays at deployment: it depends on the execution mode
-and the Installation's `runtime.channels`.
+and the Installation's `runtime.channelEgress`.
 With `runtime` set, `validateHarnessAuth` refuses `dedicated` without
 `gatewayRouting` (and node enrollment) or `runtime.gatewayNodeSelector`,
 naming the setting, at Agent save too: the execution mode is the Agent's.

@@ -3,6 +3,7 @@ package occclient
 import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -254,7 +255,7 @@ func (client *Client) DeletePreset(namespaceID, presetID string) error {
 	return client.sendEmpty(http.MethodDelete, []string{"namespaces", namespaceID, "presets", presetID})
 }
 
-// CreateCredentialSource registers a Namespace Secret with the selected Credential Gateway.
+// CreateCredentialSource registers a static credential with the selected TokenService.
 func (client *Client) CreateCredentialSource(namespaceID string, body jsontext.Value) (any, error) {
 	return client.send(
 		http.MethodPost,
@@ -263,17 +264,17 @@ func (client *Client) CreateCredentialSource(namespaceID string, body jsontext.V
 	)
 }
 
-// ListCredentialSources lists credential sources without live gateway status.
+// ListCredentialSources lists readable credential Source metadata.
 func (client *Client) ListCredentialSources(namespaceID string) (any, error) {
 	return client.get("namespaces", namespaceID, "credential-sources")
 }
 
-// GetCredentialSource fetches a credential source with its live gateway status.
+// GetCredentialSource fetches one readable credential Source.
 func (client *Client) GetCredentialSource(namespaceID, sourceID string) (any, error) {
 	return client.get("namespaces", namespaceID, "credential-sources", sourceID)
 }
 
-// UpdateCredentialSource pushes current or replacement Secret values to the gateway copy.
+// UpdateCredentialSource updates a static Source through its selected TokenService.
 func (client *Client) UpdateCredentialSource(
 	namespaceID string,
 	sourceID string,
@@ -286,7 +287,7 @@ func (client *Client) UpdateCredentialSource(
 	)
 }
 
-// RotateCredentialSource forces a refresh-type source to mint a new token.
+// RotateCredentialSource asks TokenService to renew an OAuth or GitHub App Source.
 func (client *Client) RotateCredentialSource(namespaceID, sourceID string) (any, error) {
 	return client.send(
 		http.MethodPost,
@@ -311,7 +312,7 @@ func (client *Client) GetAgentCredentialWithdrawal(namespaceID, agentID, sourceI
 	)
 }
 
-// DeleteCredentialSource removes an unreferenced credential source and its gateway copy.
+// DeleteCredentialSource retires a credential Source and its usable credential.
 func (client *Client) DeleteCredentialSource(namespaceID, sourceID string) error {
 	return client.sendEmpty(
 		http.MethodDelete,
@@ -370,6 +371,67 @@ func (client *Client) ProvisionAgentRuntimeCredentials(namespaceID, agentID stri
 	)
 }
 
+// ErrInvalidDeploymentResponse means OCC reported success but did not identify
+// a revision of the requested Agent. The deployment may still have committed.
+var ErrInvalidDeploymentResponse = errors.New("OCC returned an invalid deployment response")
+
+// UnconfirmedDeployError retains the HTTP response and any read failure when
+// OCC may have created a revision. A server delay alone cannot make a retry safe.
+type UnconfirmedDeployError struct {
+	// RequestID is an optional audit lookup hint from this POST's response.
+	RequestID string
+	response  *APIError
+	readErr   error
+}
+
+func (client *Client) unconfirmedDeploy(status int, header http.Header, body []byte, readErr error) *UnconfirmedDeployError {
+	// A lost commit acknowledgment can produce this ordinary OCC error. Keep
+	// the usual diagnostic even when the response is unsuitable for lookup.
+	// The controller caps the message at 256 characters. Two KiB leaves room
+	// for UTF-8 and the envelope, and bounds the extra work on malformed input.
+	ids, types := header.Values("X-Request-ID"), header.Values("Content-Type")
+	if readErr == nil && status == http.StatusServiceUnavailable && len(body) <= 2048 &&
+		len(ids) == 1 && IsTypedID(ids[0], "req_") &&
+		len(types) == 1 && types[0] == "application/json; charset=utf-8" {
+		var reply struct {
+			Error errorMessage `json:"error"`
+			Meta  struct {
+				RequestID string `json:"requestId"`
+			} `json:"meta"`
+		}
+		if json.Unmarshal(body, &reply, json.RejectUnknownMembers(true)) == nil {
+			err := &UnconfirmedDeployError{response: client.responseError(status, header, reply.Error, nil)}
+			if reply.Meta.RequestID == ids[0] && reply.Error.deploymentLookupEligible() {
+				err.RequestID = ids[0]
+			}
+			return err
+		}
+	}
+	return &UnconfirmedDeployError{response: client.apiError(status, header, body), readErr: readErr}
+}
+
+func (err *UnconfirmedDeployError) Unwrap() []error {
+	if err.readErr != nil {
+		return []error{err.response, err.readErr}
+	}
+	return []error{err.response}
+}
+
+func (err *UnconfirmedDeployError) Error() string {
+	var message string
+	if err.readErr != nil {
+		message = fmt.Sprintf("Could not read the deployment response (HTTP %d).", err.response.Status)
+	} else {
+		display := *err.response
+		display.RetryAfter = 0
+		message = display.Error()
+	}
+	if delay := err.response.RetryAfter; delay > 0 {
+		message += fmt.Sprintf("\nThe server reported a Retry-After delay of %ds.", delay/time.Second)
+	}
+	return message
+}
+
 // DeployAgent deploys an Agent and creates an immutable revision. Without
 // overrides it sends no body, which OCC treats as no overrides; servers that
 // predate Harness overrides refuse any body.
@@ -378,11 +440,28 @@ func (client *Client) DeployAgent(namespaceID, agentID string, overrides map[str
 	if len(overrides) > 0 {
 		body = map[string]any{"harnessOverrides": overrides}
 	}
-	return client.send(
+	status, header, responseBody, err := client.execute(
 		http.MethodPost,
 		[]string{"namespaces", namespaceID, "agents", agentID, "deploy"},
 		body,
 	)
+	success := status >= http.StatusOK && status < http.StatusMultipleChoices
+	if status == http.StatusRequestTimeout || status/100 == 5 || (success && err != nil) {
+		return nil, client.unconfirmedDeploy(status, header, responseBody, err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !success {
+		return nil, client.apiError(status, header, responseBody)
+	}
+	data, err := decodeResponseData(status, responseBody)
+	revision, _ := data.(map[string]any)
+	id, _ := revision["id"].(string)
+	if err != nil || !IsTypedID(id, "rev_") || revision["namespaceId"] != namespaceID || revision["agentId"] != agentID {
+		return nil, fmt.Errorf("%w (HTTP %d)", ErrInvalidDeploymentResponse, status)
+	}
+	return revision, nil
 }
 
 // FirstDeploymentIntent identifies the reviewed saved Configuration and one caller intent.
@@ -608,13 +687,32 @@ func (client *Client) GetAgentRuntimeLogs(
 	return &page, nil
 }
 
-// StopAgent stops an Agent while retaining its revision history and persistent state.
-func (client *Client) StopAgent(namespaceID, agentID string) (any, error) {
-	return client.send(
-		http.MethodPost,
-		[]string{"namespaces", namespaceID, "agents", agentID, "stop"},
-		nil,
-	)
+// StopAgent requests an asynchronous stop while retaining revision history and
+// persistent state. A supplied expected revision constrains admission.
+func (client *Client) StopAgent(namespaceID, agentID string, expectedActiveRevisionID string) (any, error) {
+	segments := []string{"namespaces", namespaceID, "agents", agentID, "stop"}
+	if expectedActiveRevisionID == "" {
+		return client.send(http.MethodPost, segments, nil)
+	}
+	if !IsTypedID(expectedActiveRevisionID, "rev_") {
+		return nil, fmt.Errorf("expected active revision must be an exact revision ID")
+	}
+	query := url.Values{"expectedActiveRevisionId": {expectedActiveRevisionID}}
+	status, header, body, err := client.executeQuery(http.MethodPost, segments, query, nil)
+	if err == nil && (status < http.StatusOK || status >= http.StatusMultipleChoices) {
+		return nil, client.apiError(status, header, body)
+	}
+	if err == nil && status != http.StatusAccepted {
+		err = fmt.Errorf("expected HTTP 202, received HTTP %d", status)
+	}
+	var data any
+	if err == nil {
+		data, err = decodeResponseData(status, body)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w; the stop outcome is unknown. Check the Agent's state before retrying", err)
+	}
+	return data, nil
 }
 
 // DeleteAgent begins asynchronous Agent deletion.
@@ -637,8 +735,8 @@ func (client *Client) UpdateAgentSandboxPolicy(namespaceID, agentID, facet strin
 }
 
 // ApplyAgentSandboxPolicy requests live application; acknowledgement is not enforcement evidence.
-func (client *Client) ApplyAgentSandboxPolicy(namespaceID, agentID, facet, revisionID string, expectedVersion int) (any, error) {
-	return client.send(http.MethodPost, []string{"namespaces", namespaceID, "agents", agentID, "sandbox-policy", facet, "apply"}, map[string]any{"revisionId": revisionID, "expectedVersion": expectedVersion})
+func (client *Client) ApplyAgentSandboxPolicy(namespaceID, agentID, facet string, body jsontext.Value) (any, error) {
+	return client.send(http.MethodPost, []string{"namespaces", namespaceID, "agents", agentID, "sandbox-policy", facet, "apply"}, body)
 }
 
 // TEMPORARY_API_WILL_BREAK_IN_FUTURE_SetAgentSandboxPolicyEditing changes future edit permission admission, preserving grants.

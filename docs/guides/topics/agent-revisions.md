@@ -38,37 +38,90 @@ The commands below also use `jq`.
    Never put credential values in the file. Use
    [Secret references and bindings](../../reference/configuration/secrets.md).
 
-3. Save the Configuration and review its new generation. Then deploy:
+3. Save the Configuration and review its new generation.
 
    ```bash
    occ configuration update "$CONFIGURATION_ID" --file configuration-update.json
+   ```
+
+   For a first deployment, you can [use `deploy-first`](#guarded-first-deployment-and-receipt-recovery)
+   instead of the `deploy` commands below. It checks the Configuration ID and
+   generation you reviewed. If OCC accepts the request, it saves a receipt you
+   can look up after a timeout.
+
+   To use current Installation defaults, run the command below. To retain or
+   change a provider override, run one command from
+   [Choose a Harness destination](#choose-a-harness-destination) instead.
+   If the Agent uses a provider override, using current Installation defaults
+   can change its model endpoint.
+
+   When replacing an active revision, if either revision uses managed credential
+   delivery, [complete Stop](../../reference/agents/deployment.md#stop-and-resume)
+   first. Stop requires `operate` on the Agent. The OpenShell Proxy removes its
+   delivery copy after the last binding is removed; the Source remains available
+   for redeployment. Source credential rotation does not require Stop. See
+   [credential implementation status](../../reference/credential-sources.md#implementation-status)
+   for delivery recovery limits.
+
+   ```bash
    occ agent deploy "$AGENT_ID" --output json
    ```
 
    Save the returned Agent revision `id`, version number, and
    `configurationGeneration`. An accepted request means the control plane stored
    the version and queued deployment; it does not mean the Agent is running.
-   If the response is lost, check version history before retrying: a second
-   accepted request creates another version. An empty history can mean you
-   lack `read` on the new Agent revision; ask an administrator before retrying.
+   OCC may have accepted the deployment even if the reply is lost, names
+   no matching revision, or reports HTTP 408 or a server error (5xx).
+   A `Retry-After` delay alone cannot tell you whether another deploy is safe.
+   Keep the same connection options and run `occ agent revisions "$AGENT_ID"`.
+   If you identify your revision, check its deployment status in step 4.
+   Older versions can remain visible even if you lack `read` on the new Agent
+   revision. Your request may still be in progress, and another caller may
+   deploy concurrently. If you cannot identify your revision, ask an
+   administrator to inspect the result. Do not retry while the outcome is
+   uncertain. A second accepted request creates another version.
 
-4. Check the deployment until it reports `succeeded` or `failed`:
+   For some HTTP 503 errors, the CLI shows a request ID when the response
+   header and the error agree. Use this hint only if you trust that OCC sent
+   this reply for your request. A human who can
+   [read this Agent’s audit events](audit-log.md#read-an-agents-audit-events)
+   can check the pages for that time. Look for one successful
+   `openclaw.agents.deploy` lifecycle event with the expected actor and
+   matching `requestId`. Each page has its own request ID. Use the event’s
+   `agentRevisionId` in step 4. A missing or ambiguous match leaves the
+   outcome unresolved. Never deploy again to obtain a request ID.
+
+4. Check the Agent revision ID you saved in step 3.
 
    ```bash
-   occ agent deployment-status "$AGENT_ID" '<revision-id>'
-   occ agent get "$AGENT_ID" --output json |
-     jq '{desiredRuntimeState, activeRevisionId}'
+   REVISION_ID='<revision-id>'
+   occ agent deployment-status "$AGENT_ID" "$REVISION_ID" --output json
    ```
 
-   `queued` and `running` are not final; run the command again. The
-   [deployment status reference](../../reference/agents.md#deployment-status)
-   defines each result. After `succeeded`, `activeRevisionId` should equal the
-   Agent revision ID. This field identifies the selected version. The worker can
-   set it before the runtime or its route is ready, and a failed
-   deployment can leave it set to the failed version
-   ([details](../../reference/agents/deployment.md#the-active-revision-after-a-failed-deployment)).
-   A succeeded deployment does not prove that the model responds; use the
-   [runtime verification guide](../deploy/production-agents.md#verify-production-workloads).
+   A successful read exits zero even when the deployment failed. In a script,
+   check the exit code, confirm that `deploymentId` matches `REVISION_ID`,
+   and inspect the [top-level `status`](../../reference/agents.md#deployment-status).
+   If the read fails or you reach your deadline without a final status, the
+   outcome is unknown. Keep the revision ID and check again before redeploying.
+
+   - `queued` or `running` — Repeat only the status read.
+   - `failed` — Inspect `error`. The
+     [failed revision can remain selected](../../reference/agents/deployment.md#the-active-revision-after-a-failed-deployment).
+   - `succeeded` — Review any warnings or repository access notices, then
+     check which revision the Agent has selected.
+
+   ```bash
+   agent_json="$(occ agent get "$AGENT_ID" --output json)" &&
+     jq '{status, desiredRuntimeState, activeRevisionId}' <<<"$agent_json"
+   ```
+
+   Here `status` describes the Agent's lifecycle. Confirm it is `active`,
+   `desiredRuntimeState` is `running`, and `activeRevisionId` matches
+   `REVISION_ID`. Selection alone does not establish readiness.
+   If your Installation uses private Gateway routing,
+   [check routing and workspace access](../deploy/production-agents.md#verify-workspace-access).
+   In either case, [verify a model response](../deploy/production-agents.md#verify-production-workloads)
+   from the selected revision.
 
 ## Choose a Harness destination
 
@@ -79,7 +132,8 @@ validate and admit the request. If admission refuses it, correct the settings or
 source permissions and retry. The admitted version shows the actual resolved
 settings; the default is selected at admission.
 
-For the CLI, write the override object to `harness-overrides.json`:
+To supply a new override with the CLI, create `harness-overrides.json` with the
+following contents.
 
 ```json
 {
@@ -90,10 +144,18 @@ For the CLI, write the override object to `harness-overrides.json`:
 }
 ```
 
+Choose one deployment command. Each accepted request creates a new version.
+
+To deploy with the override file, run the following command.
+
 ```sh
-occ agent deploy "$AGENT_ID" --harness-overrides harness-overrides.json
-# Submit the requested overrides from an exact revision:
-occ agent deploy "$AGENT_ID" --retain-harness-overrides REVISION_ID
+occ agent deploy "$AGENT_ID" --harness-overrides harness-overrides.json --output json
+```
+
+To retain the requested overrides from an earlier Agent revision, use its ID.
+
+```sh
+occ agent deploy "$AGENT_ID" --retain-harness-overrides '<revision-id>' --output json
 ```
 
 The flags are mutually exclusive. With neither flag, deployment uses current
@@ -205,3 +267,10 @@ wholesale. The new deployment uses current permissions and dependencies; Secret
 references do not restore earlier credential values. See the
 [Agent revision contract](../../reference/agents/deployment.md#revisions-and-deployment)
 for what it captures.
+
+If a revision removes a model, a saved OpenClaw chat may still show it.
+Run `/model default -s` in that chat to clear the saved selection. Even if
+the reset names the Agent's default, a matching `channels.modelByChannel`
+rule can select a different model. Check the rule and confirm which model
+handled a harmless turn in the same chat before sending more work.
+If you need the removed model, wait until it's available again.

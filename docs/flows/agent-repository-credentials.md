@@ -1,26 +1,49 @@
 ---
 created: "2026-09-18"
-updated: "2026-11-16"
-last_updated_session: "authoring-run/e9ccbf5f-ad37-4b03-80d1-9af4109c533d"
+updated: "2026-12-07"
+last_updated_session: "authoring-run/304fd23c-463b-4e60-8f98-80d6b6ef33f5"
 ---
 
 # Agent repository credential flow
 
 ## Overview
 
-Codex uses prepared sessions; [OpenShell](../reference/repository-credentials/protected-openshell-git.md)
-receives placeholders. Workers authorize signed requests against live grants.
-[Enrollment](../guides/repository-credentials/openshell-enrollment.md); [qualification](../testing/repository-credentials.md).
+OCC pins grants at deployment. OpenShell and Box enforce Source-backed access.
+[Prepared Git](#prepared-repository-sessions) uses a broker.
+Credential Design 1.0 excludes branch protection.
+[Setup](../guides/repository-credentials.md) · [Qualification](../testing/repository-credentials.md)
 
 ## Entry Points
 
-- `apps/controller/src/index.ts:createFastifyApp` registers repository-option and Agent lifecycle routes.
 - `apps/controller/src/console/agents/repositories.mts:createRepositoryFields`
-  renders discovery and inherited or custom access.
-- `apps/controller/src/worker.ts:ControllerWorker.prepareRevision` prepares
-  repository sessions before invoking Compute.
+  lists repositories.
+- `packages/occ/src/agent-deployment-admission.ts:prepareGitHubRepository` resolves the Source.
+- `apps/controller/src/worker.ts:ControllerWorker.prepareRevision` prepares execution.
 
 ## Flow
+
+### TokenService Git
+
+Box and new OpenShell revisions admit Git routes for every Sandbox process.
+Older OpenShell revisions retain executable restrictions.
+
+```mermaid
+graph TD
+  Preview["<b>Console</b><br/>Verify App and preview accounts<br/>before saving the key"] --> Approve["<b>Installation administrator</b><br/>Approve installations, grant Namespace access<br/>and assign Client and account"]
+  Approve --> Draft["Editor selects repositories"]
+  Registry["Configured Git"] --> Draft
+  Draft --> Deploy["<b>Deploy</b><br/>Check caller, GitHub and policy"]
+  Deploy --> Source["<b>TokenService Source</b><br/>Reuse or create"]
+  Source --> Revision["<b>Agent revision</b><br/>Source reference and rules"]
+  Revision --> Git["Worker checks access"]
+  Git --> Inject["OpenShell or Box injects tokens<br/>on credential routes"]
+  Revision -->|Access reduced| Remove["Worker withdraws access"]
+```
+
+Git may continue during [withdrawal](../reference/credential-sources/withdrawal.md). [OpenShell](openshell-sandbox-provisioning.md#6-withdraw-git-without-retiring-the-execution) can detach in place.
+[Box](../reference/credential-sources/withdrawal.md#remove-git-write-access-from-one-strands-box-agent) requires retiring the Pod and credential copies.
+
+### Prepared repository sessions
 
 ```mermaid
 graph TD
@@ -39,8 +62,6 @@ graph TD
   Version --> Worker["<b>Claimed worker</b><br/>Recheck actor and policy"]
   Worker -->|Denied or expired| Close["<b>Cleanup</b><br/>Close exact attempts"]
   Worker -->|Native sender| Capability["<b>Check capability</b><br/>Fresh admissions only"]
-  Worker -->|Protected Driver| Protected["<b>OCC finite session</b><br/>Prepare and install through Driver"]
-  Protected --> Compute
   Worker -->|Active standing Git evidence missing| Observe["<b>Observe existing Harness</b><br/>No preparation or issuance"]
   Observe -->|Durable check within five seconds| Worker
   Worker -->|Repository execution cannot resume| Withdraw["<b>Withdraw Git</b><br/>New revision required"]
@@ -64,7 +85,7 @@ graph TD
   Repair -->|Missing| Refuse
   Refuse --> Close
   Compute --> Pod["<b>Consumer</b><br/>Matching Agent revision ID and material generation"]
-  Pod --> Command["<b>Git or gh command</b><br/>Pin target and session"]
+  Pod --> Command["<b>Git or oce-github</b><br/>Select the repository session"]
   Command -->|Other requests| Gateway["<b>HTTPS gateway</b><br/>Exact repository/profile"]
   Command -->|Managed push with policy| PushRefs["<b>Pre-push</b><br/>Check destination refs"]
   PushRefs -->|Allowed| Gateway
@@ -91,33 +112,48 @@ graph TD
 
 ### 1. Project choices and resolve Namespace policy during Agent admission
 
-`listRepositoryOptions` checks Agent `create` in the Namespace or `update` on the
-exact Agent, plus Compute availability. Bundled listings use the bound GitHub
-catalog. Programmatic listings use the registered Repo Driver. Both reject stale
-owner results. Deploy checks the exact Harness. Empty catalogs return `[]`.
-Absent `repository` adds `meta.notConfigured`. Closed Namespaces conflict.
-Classified discovery failures return `503 REPOSITORY_OPTIONS_UNAVAILABLE`.
+[OCC](../../packages/occ/src/github-administration.ts) checks Installation authority.
+The [GitHub integration](../../apps/controller/src/connections/github-app-discovery.ts)
+verifies the App key. TokenService signs with the saved key.
+[Discovery](../../packages/occ/src/github-discovery.ts) checks the account,
+lists repositories and revokes its temporary token. Reopen to refresh.
 
-OCC allows 1,000 ordinary repositories plus the separate Installation option
-(1,001 choices). OCC rejects overflow with `503 DEPENDENCY_UNAVAILABLE`.
-`createRepositoryFields` searches choices and caps attachments at 16.
-`repositorySettings` enforces bound Installation policy for explicit and
-inherited saves. Unbound saves use the registered Repo Driver. The database
-checks bindings. Only fresh, empty drafts tolerate classified outages.
-Catalogs omit sender metadata, credentials and provider descriptions.
+`apps/controller/src/composition/live-repository-policy.ts:composeLiveRepositoryPolicy`
+applies Namespace grants and [optional limits across Clients](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients).
+The picker and OCC require matching token permissions. For an existing versioned
+GitHub assignment, the Console offers **Reload draft** if its preflight finds a
+change. Otherwise it sends the saved assignment version with a repository Save
+or Clear. An unassigned Agent has no saved version to submit.
+`packages/occ/src/live-repository-policy.ts:reviewRepositoryDraft` captures the
+server's assignment version before discovery. At save,
+`packages/occ/src/agent-drafts.ts:prepareUpdateAgent` holds session and IAM
+authority. Under the Agent lock,
+`packages/occ/src/repository-policy.ts:validateRepositoryClientSelection` checks
+assignment authority and the prepared and any submitted versions before checking
+whether the edit only removes repositories. A mismatch returns
+`409 RESOURCE_CONFLICT` with `/expectedRepositoryAssignmentVersion`. The Console
+offers **Reload draft** on the first refusal, even if another editor already
+saved the same removal.
+Deployment rechecks IDs, names and permissions even on reuse.
+The [Worker](../../apps/controller/src/worker.ts) checks membership again before activation.
+With OpenShell custody, the API and Worker use the [same operator identity](../reference/credential-sources/openshell.md#manage-repositories-in-the-console) to read the saved key.
+On saved or observed loss, `packages/occ/src/github-withdrawal.ts:withdrawGitHubRepositoryAccess`
+records [withdrawal](../reference/credential-sources/withdrawal.md) for affected queued
+and active revisions. OpenShell renewal runs independently.
 
-Save Configuration first. Known Agent rejection permits reuse. Repository-scoped
-retries require a successful reload and explicit selection of at least one
-repository and profile. Read stored Agent and Configuration after unknown outcomes.
+For configured Git, `listRepositoryOptions` checks Namespace Agent `create` or
+exact Agent `update` before reading a supported Compute catalog. Installation admins see limits.
+`meta.notConfigured` signals no selection. Discovery failure returns `503 REPOSITORY_OPTIONS_UNAVAILABLE`.
 
-Requests carry refs and optional profiles, never tokens or grant IDs.
-Nonempty selections without bound built-in policy or a selected Repo Driver
-return `409 RESOURCE_CONFLICT`. OCC preserves order. GitHub defaults legacy profiles
-to `git-write` without provider or control-socket calls.
+The editor allows 16 selections. `repositorySettings` resolves explicit and inherited grants.
+PostgreSQL checks bindings. OCC refuses the retired `github-installation` profile. Outages allow empty drafts. After an uncertain save,
+reread the Agent and Configuration.
+
+Requests carry refs and optional profiles. TokenService Git saves the Client and
+per-repository access. Legacy GitHub defaults to `git-write`.
 
 `apps/controller/src/drivers/repo/github/access/registry.ts:resolveGitHubRepositoryBinding`
-requires an exact Namespace/ref/profile. Each binding gets one grant with a
-fingerprint covering provider, App, installation, repository, duration, full
+requires an exact Namespace/ref/profile. Each binding’s grant fingerprint covers provider, App, installation, repository, duration, full
 Namespace profile policy, exact permissions and optional normalized push-ref
 allowlist. Omitted selections persist. `[]` clears them.
 
@@ -126,45 +162,47 @@ allowlist. Omitted selections persist. `[]` clears them.
 ### 2. Freeze a deployable version
 
 `apps/controller/src/composition/installation-config.ts:loadInstallationConfiguration`
-matches GitHub Backend and registry IDs. It snapshots policy before loading
-packages or registries, preserving protected Driver identity.
-`packages/occ/src/index.ts:OpenClawController.forInstallation` binds that owner.
-File-based `repository` selects built-in policy. Optional `repository.policyMode: built-in`
-preserves identity. Startup rejects other modes, `drivers.repo` and separate
-public Repo Drivers. Programmatic registration remains available.
-`apps/controller/src/drivers/egress-proxy/openshell-configuration.ts` owns
-OpenShell parsing and chart constraints.
+matches GitHub Backend and registry IDs and freezes the policy owner.
+`packages/occ/src/repository-policy.ts:bindInstallation` binds that owner.
+The configuration file selects `repository` with `built-in` policy. Drivers
+can also register programmatically.
 
-`OpenClawController.admitRepositoryCredentials` calls `resolveBindings` for
-bound policy and `RepositoryPolicyDriver.resolve` otherwise. OCC checks
-Compute topology and freezes Driver identity, grants and deadline across
-renewal and recovery. `validateRepositoryBrokerNetworkProxy` rejects
-broker-blocking Codex settings.
+`packages/occ/src/repository-policy.ts:admitRepositoryCredentials` saves the Driver
+identity and grants. Legacy sessions include the configured deadline.
+`validateRepositoryBrokerNetworkProxy` rejects Codex settings that block the broker.
 
-After approval lookup, changed bound ownership returns 503 before invocation.
-Unbound deploys recheck their Driver. Denial or changes to binding or scope
-block revision creation.
+`apps/controller/src/composition/openshell-credential-admission.ts:prepareOpenShellRepositorySource`
+reuses a ready GitHub App Source only for an exact repository set; issuance drops
+unreachable permissions. `admitOpenShellRepositoryCredentials` adds `gh` PR access for
+[eligible Write targets](../reference/repository-credentials/access-levels.md#pull-request-creation)
+when the Agent reads every Source repo. On a live GitHub App account with OCC
+TokenService, a reviewed Agent with Write on every repository on the token
+can also create issues if the App permits Issues write. OpenShell and Box
+admit `POST /repos/{owner}/{repo}/issues`. Box needs the GitHub API endpoint. GitHub handles
+all issue fields, including parent links. Verify uncertain writes before retrying.
+Eligible OpenShell and Box revisions can [read private issues and pull requests](../reference/repository-credentials/access-levels.md#reading-private-issues-and-pull-requests)
+on `/repos/{owner}/{repo}/{issues,pulls}/**` (plus `/repositories/{id}/{issues,pulls}/**` for pagination links).
+OCC freezes Source and rules. Worker and Proxy
+enforce them. OCC renewal rechecks attached recipients' saved access (`resolveGitHubAdmittedRepository`)
+and withdrawals fail-closed: on downgrade or Client switch, renewal pauses
+(`git-source.delivery-recipient-warning`), queues `withdrawFinite` if missing, and
+resumes after detachment (independent per-peer refresh is tracked as a follow-up).
 
-Protected `repository.preparedGitHub` uses the installed Sandbox/Credential
-Proxy Driver. Finite sessions need no native sender, control socket, broker CA
-or session files.
+Ownership changes after approval lookup return 503. Unbound deploys recheck
+their Driver. Denial or changed bindings or scope block admission.
 
-`repository.nativeSender` selects `GitHubNativeRepositorySender` to own native
-sessions and files without an App key. The worker's prepared provider issues
-and holds credentials. Cleanup uses recorded identity without policy resolution
-or reauthorization.
+`repository.nativeSender` selects `GitHubNativeRepositorySender` for sessions and
+files without an App key. The worker's prepared provider issues and holds
+credentials. Cleanup uses recorded identity alone.
 
 ### 3. Record ownership before opening a session
 
 `apps/controller/src/worker/repository-credentials.ts:RepositoryCredentialLifecycle.prepare`
 rechecks actor, Namespace, Agent, revision, Driver, grant and deadline.
-`GitHubNativeRepositorySender.checkAdmissionReady` checks broker capability for
-fresh admission with a two-second timeout. Fresh OPEN sends `preparedOnly: true`.
-Old parsers reject it after socket replacement. Control requires a prepared
-backend. Before Driver invocation, State
-uses a live claim and Namespace/Agent locks to reject stopped or deleting owners
-and save immutable cleanup context. State keeps identifiers and phases, never
-bearers or files.
+`GitHubNativeRepositorySender.checkAdmissionReady` checks broker capability within two seconds.
+Fresh OPEN requires a prepared backend and sends `preparedOnly: true`; old parsers reject it.
+Under a live claim, State locks the Namespace and Agent, rejects stopped or deleting
+owners, and records cleanup identifiers and phases before Driver invocation, never bearers or files.
 
 `apps/controller/src/backends/repository-credentials/control-client.ts:UnixRepositoryCredentialControlClient`
 sends the bound request over the private socket.
@@ -174,26 +212,21 @@ revoked or expired counts and zero outstanding obligations.
 `apps/controller/src/drivers/repo/github/access/client/config.ts:encodeRepositoryCredentialSessionFiles`
 encodes files. The worker records the session ID before delivery to Compute.
 
-Confirmed open sessions yield `retained` bindings without files. `recoverOnly`
-finds or fences unfinished admissions and closes recovered sessions. Fresh
-material requires confirmed disposal or a missing opening with no recorded
-session. Invalidation blocks replacement. Closing raises
-`REPOSITORY_CLEANUP_PENDING` within Work bounds and the revision deadline.
-Closing cleanup uses the configured interval. Other obligations retain their
-code and retry at `age / 40`, bounded by that interval and ten minutes.
+Open sessions yield `retained` bindings without files. `recoverOnly` fences unfinished
+admissions and closes recovered sessions. Fresh material requires disposal or no recorded
+session; invalidation blocks replacement. Closing raises `REPOSITORY_CLEANUP_PENDING`
+within Work and revision bounds. Cleanup retries at its configured interval; other
+obligations retain their code and retry at `age / 40`, capped by that interval and ten minutes.
 
-`apps/controller/src/drivers/repo/access/control.ts:createControlAdmission`
-reserves before release.
+`createControlAdmission` reserves before release.
 `apps/controller/src/backends/repository-credentials/receipt-store.ts:RepositoryReceiptStore`
-retains fences and original-broker disposal evidence after pruning.
-Transport failure cannot establish absence. `preparedOnly` requires protocol 3.
-Unmarked v1 requests can only recover and close original IDs.
+retains fences and original-broker disposal evidence after pruning; transport failure proves no absence.
+Unmarked v1 requests only recover or close original IDs.
 `RepositoryCredentialLifecycle.verifyRelease` and
 `apps/controller/src/drivers/repo/github/access/prepared-repository-git.ts:sessionQuery`
-require protocol 3 for native release and material selection.
-Protected sessions use protocol 2. Selection checks policy-reduction version 2
-against execution admission v7, the exact installed plan, recipient, standing
-approval and session lifetime.
+require protocol 3 with `preparedOnly` for native release.
+A different selected Git Driver can prepare after a disposed standing predecessor
+passes both bounds. `sessionQuery` checks immutable admission and preserves prior custody.
 
 `apps/controller/src/drivers/repo/access/protected-repository-git-installation.ts:selectedRepositoryGrantSql`
 shares per-member selection, Driver and expiry checks between production and
@@ -237,90 +270,71 @@ For [prepared native Git](../reference/repository-credentials/prepared-native-gi
 requires the peer’s hostname, TLS port and worker selector to match Helm’s
 broker Service. System Git includes `/run/oce/repository-credentials/gitconfig`
 and preserves global settings.
-Embedded `repositoryNativeConfiguration` puts the `gh` router first in
-`tools.exec.pathPrepend`. `AGENT_RUNTIME_ENTRYPOINT` sets Codex's
+Compute puts the directory with `oce-github` on the command path.
+`AGENT_RUNTIME_ENTRYPOINT` sets Codex's
 `allow_login_shell=false` and `shell_environment_policy.set.PATH` and retains
 the Pod's `NODE_EXTRA_CA_CERTS` for sandboxed commands. Model authentication
 persists. Consumer material excludes App keys, JWTs, installation tokens and
-the control socket. The [networking contract](../reference/drivers/kubernetes-compute/networking-and-isolation.md#networking)
-defines Codex plugin and repository-bound filesystem and proxy access, explicit
-denies and dedicated/embedded eligibility. Unbound policy, broker authorization
-and TLS verification still apply. Codex checks the named profile at thread start,
-resume, fork and turns.
+the control socket. See the [networking contract](../reference/drivers/kubernetes-compute/networking-and-isolation.md#networking).
+Codex checks the named profile at thread start, resume, fork and turns.
 
 ### 5. Authenticate native Git and route GitHub CLI commands
 
-Configuration routes canonical HTTPS hosts to the gateway. Before returning a
-bearer, the helper checks host, path, generation and deadline.
-`OCE_REPOSITORY_REF` selects bindings.
-[Routing limits](../reference/repository-credentials.md#client-routing-and-limits) describe command preflight and egress.
+`projectGatewayRevision` disables bundled `github` for Dedicated TokenService Git.
+For issue creation, pull request creation or private reads, Compute maps
+`github` to `github-repository-rest` in `/usr/local/lib/oce/skills`.
+With Box, both Pods copy the skills to `/home/node/.oce/skills` so the
+Gateway can list the path that the Shell reads. [Retire managed Box revisions
+before replacing the controller](../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair).
+Codex calls `skills_read`. The binding supplies the placeholder.
+
+Configuration routes canonical HTTPS hosts to the Gateway. The helper checks
+host, path, generation and deadline before returning a bearer.
+`OCE_REPOSITORY_REF` selects bindings. See [routing limits](../reference/repository-credentials.md#client-routing-and-limits).
 `pushRefAllowlist` selects image-owned hooks. `scripts/build-repository-credentials.ts:stage`
 builds launchers that resolve dispatcher URLs through symlinks and relocations.
 `apps/controller/src/drivers/repo/github/access/client/hook-dispatch.ts:checkPush`
 rejects disallowed refs before updates and forwards arguments and input to
 common-directory hooks. See [hook limits](../reference/repository-credentials/push-ref-guardrail.md).
 
-`apps/controller/src/drivers/repo/github/access/client/router.ts:routeRepositoryClient`
-routes `gh` by target or effective remote, pins generation, ref and session,
-selects private configuration and preserves HOME and shared selection.
+For a prepared grant that permits a draft, the Agent uses
+[`oce-github pr-create --draft`](../../apps/controller/src/drivers/repo/github/access/client/draft-pr.ts).
+The broker checks the grant's head, base and draft allowance. The runtime
+leaves `gh` at `/usr/local/bin/gh` for Source-backed requests. A prepared
+session does not configure that command.
 
-OpenShell's
-`apps/controller/src/drivers/repo/github/access/routes/request-selection.ts:requestHead`
-accepts [CLI metadata](../reference/repository-credentials/protected-openshell-git.md#use-the-admitted-repository).
-`git-write` `draftScope` excludes the timezone header.
-`installationApiOperation` admits `gh auth status` API-root reads under current
-GitHub API grants. The grant owner authorizes signed requests.
-`apps/controller/src/drivers/egress-proxy/openshell-online-git-authority.ts:validBinding`
-uses `normalizePushRefAllowlist` for Git-only policies, including terminal `/*`.
-Draft heads require concrete refs. Receive-pack rejects disallowed refs before approval.
-[Access levels](../reference/repository-credentials/access-levels.md) define the grants.
-
-[Service exchange](repository-credentials.md#4-reserve-acquire-and-dispatch)
-checks bearer, fixed repository/profile, capacity and deadlines; token refresh uses that grant until expiry.
+See the [service exchange flow](repository-credentials.md#4-reserve-acquire-and-dispatch).
 
 ### 6. Maintain, recover and retire ownership
 
-The [worker](../../apps/controller/src/worker.mjs) [binds](../../apps/controller/src/composition/repository-credentials/transport.ts)
-`ProtectedRepositoryGitAuthority` with matching Drivers. `OpenShellGitRuntime.start`
-reserves one instance before installing worker dependencies. Failed setup permits retry.
-Close is terminal. Serial `reconcile` uses a 25-second timeout and one-second interval.
-Close aborts and joins. Readback cannot restore authority.
+For Strands Box, [Credential Proxy](../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts)
+checks authority and reads the revision's refresh Secret before resolving the
+Source token. On a write conflict it repeats all three steps. An authorized
+write can finish after withdrawal starts.
 
-[The gRPC client](../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts) verifies profile identity before treating omitted endpoint/credential lists as empty.
-[Withdrawal](../../apps/controller/src/drivers/egress-proxy/openshell-git-installation.ts) accepts files-only profiles, refusing missing, mismatched or Git-overlapping profiles.
+When Box asks [`credsd`](../../deploy/runtime/strands-box/stock-credsd.mjs)
+for a token, the process rereads the projection. Git and draft lookups share
+its per-Source history. Until this process observes a rotation, a missing or
+malformed entry can fall back to the unexpired startup token. Once it observes
+one, it refuses missing, malformed, expired or superseded entries and shorter
+expiries for the current version (`REAUTH_REQUIRED`). It cannot order unseen
+versions. Stop retires the Pod and its copies. Cached tokens can work until
+expiry or provider revocation.
 
 Maintenance uses 30 seconds, the sender interval or shorter Compute interval. Restart invalidates missing sessions without reminting.
 [Prepared custody](../../apps/controller/src/drivers/repo/github/access/prepared-postgres.ts)
 erases standing tokens after verified expiry plus skew; uncertain revocations remain unresolved.
 
-[Standing admission](../../packages/occ/src/index.ts) requires permission and current scope.
+[Standing admission](../../packages/occ/src/repository-policy.ts) requires permission and current scope.
 [Reconciliation](../../apps/controller/src/worker/repository-credentials.ts) retains the bound Installation policy or unbound Repo Driver; conflicts prevent startup.
 Under Namespace/Agent locks, [eligibility](../../packages/occ/src/repository-approval.ts) rejects withdrawal or scope changes with `REPOSITORY_STANDING_POLICY_CHANGED` before release.
-[GitHub](../../apps/controller/src/drivers/repo/github/access/registry.ts) fingerprints exact permissions and repository identity. Issuance/delivery recheck opt-ins and grant; standing delivery requires one binding.
-After hook acknowledgement, the [observer](../../apps/controller/src/drivers/egress-proxy/openshell-git-installation.ts)
-rechecks renewal policy and recipient. It refuses expiry, unacknowledged launches and observed-only previews.
-[Cold verification](../../apps/controller/src/drivers/egress-proxy/openshell-git-runtime.ts) and
-[predecessor observation](../../apps/controller/src/drivers/egress-proxy/openshell-expired-git.ts)
-confirm expired launch identity through fresh Sandbox and main-process readback.
-[Freshness limits](../reference/repository-credentials/protected-openshell-git.md#route-state-restarts-and-recovery)
-govern subtraction and succession. Installation and post-detach completion require ready credentials.
-
+[The GitHub registry](../../apps/controller/src/drivers/repo/github/access/registry.ts) fingerprints the exact permissions and repository identity. Issuance and delivery recheck opt-ins and the grant. Standing delivery requires one binding.
 `ControllerWorker.assertRepositoryGitMaterial` awaits committed tokens after activation.
 Quarantine/timeout fails deployment. For existing Agents, `continueRevisionWithoutGit`
 atomically records `REPOSITORY_GIT_TOKEN_QUARANTINED` or `REPOSITORY_GIT_TOKEN_PENDING`
 and maintenance, or retires the version ([first-token handling](../reference/repository-credentials/prepared-native-git.md#deployment-and-the-first-token)).
 
 Missing standing evidence closes Git. Within five seconds, the worker rechecks model authority, withdrawal, stop and replacement without preparation or activation ([test](../../tests/integration/postgres-standing-session-worker.test.ts)).
-
-`OpenShellGitRuntime.repositoryWorkerRestartDisposition` reports supported
-held/preview execution `original-worker-required`; unsupported legacy routes `unknown`.
-[Preflight](coordinated-production-upgrade.md#1-prepare-the-candidate) cannot authorize execution.
-
-`OpenShellGitRuntime.verifyExecution` reports `RepositoryExecutionRequiresRedeployError`
-when persisted v5 owner, binding and stable fence prove non-adoptable replacement. `ControllerWorker.completeStandingRepositoryWithdrawal` rechecks
-ownership, closes sessions and queues withdrawal atomically.
-Work records `REPOSITORY_EXECUTION_REDEPLOY_REQUIRED`; `getDeploymentStatus` projects
-`repositoryAccess`, preserving history ([regression](../../tests/integration/postgres-openshell-standing-selected-repository.test.ts)).
 
 `apps/controller/src/worker.ts:ControllerWorker.processRepositoryCleanup` consumes
 owner-bound Work without admission or delivery. Terminal Work closes attempts and calls `stopRevision`, preserving replacements. Compute mismatch or stop failure retries. Completion requires disposal and retirement; missing sessions prove neither. Attempts survive deletion.
@@ -331,9 +345,11 @@ or unsupported Git withdrawal. Model withdrawal precedes Gateway readiness.
 Failed reads stay pending unless independent facts prove authority loss. Optional withdrawals cannot justify retirement. `recoverPendingCredentialWithdrawals` recovers exhausted original/companion work, preserving manual-replay holds.
 See [tests](../../tests/integration/postgres-standing-expiry-authority.test.ts).
 
-`updateAgent` commits finite removal under Namespace/Agent locks through `withdrawFinite`: irreversible session closure and cleanup with original deployment authority. The [guard](../../migrations/0074_finite_repository_session_withdrawal.sql) rejects sessions. Re-add, Stop supersession and stale-lease transfer cannot restore Git. Pending or denied Stop permits Git detachment, not retirement or running maintenance. Cleanup waits for running intent; authority loss, replacement and terminal retirement win.
+`updateAgent` commits finite removal under Namespace/Agent locks through `withdrawFinite` (including staged GitHub App downgrades and Client changes): irreversible closure and cleanup with original deployment authority. The [guard](../../migrations/0074_finite_repository_session_withdrawal.sql) rejects sessions. Re-add, Stop supersession and stale-lease transfer cannot restore Git. Pending or denied Stop permits Git detachment, not retirement or running maintenance. Cleanup waits for running intent; authority loss, replacement and terminal retirement win.
 
-`PostgresWorkQueue.repositoryExpiryState` prioritizes retirement. `completeActivatedRevision` preserves active removal supervision; `REPOSITORY_ACCESS_WITHDRAWN` is not activation proof. `PostgresOpenShellGitRouteStore.adopt` blocks removed Git. Its `expire` and V2 `reduceCredentialPolicy` require committed finite removal while stopped. Stopped maintenance defers its claim. Git cleanup may observe pending source effects without replay or completing source withdrawal, then awaits detachment. Other withdrawals remain running-only.
+`PostgresWorkQueue.repositoryExpiryState` prioritizes retirement.
+`completeActivatedRevision` supervises pending removal. `REPOSITORY_ACCESS_WITHDRAWN`
+records withdrawal. OpenShell can remove the binding’s Git and publication rules.
 
 `ControllerWorker.processAgentDeletion` retires Compute and queues version-keyed cleanup
 without waiting for sessions. `PostgresWorkQueue.completeAgentDeletion`
@@ -346,22 +362,19 @@ Stop preserves newer resources. Cleanup retries partial failure. Service restart
 
 ## Debugging and Verification
 
-The [worker installation check](../snippets/openshell-quickstart/verify-github-installation.mts)
-sends a signed, bodyless GET after TLS verification. It requires matching IDs,
-rejects replies above 65,536 bytes, and reports only status and connection diagnostics.
+The [installation check](../snippets/openshell-quickstart/verify-github-installation.mts)
+verifies TLS before a signed, bodyless GET. It checks IDs, rejects replies above
+65,536 bytes and reports only status and connection diagnostics.
 
-Use `occ agent get AGENT_ID --output json` to read `activeRevisionId`.
-Check registry identity and expiry before retry.
-`apps/controller/src/worker.ts:processRepositoryCleanup` logs
-`worker.repository-cleanup-warning` with `cause` once per worker.
+Read `activeRevisionId` with `occ agent get AGENT_ID --output json`.
+Check registry identity and expiry before retry. `processRepositoryCleanup`
+logs one `worker.repository-cleanup-warning` with `cause` per worker.
 
 `repository-not-admitted` identifies unselected targets; `name-one-repository-target`
 and `name-one-repository-ref` require explicit selection. Inspect metadata
 and Pod generation without printing credentials.
 
-See [repository credential tests](../testing/repository-credentials.md) for installed
-runtime and live provider checks. [Docker and Helm checks](../testing/docker.md#repository-runtime-volume-test-environment)
-exclude CNI.
+See [repository credential tests](../testing/repository-credentials.md).
 
 ## Related docs
 
@@ -377,55 +390,16 @@ exclude CNI.
 
 ## Changelog
 
-- 2026-11-16 13:30: Trace the worker-side installation check and reply limits. (authoring-run/e9ccbf5f-ad37-4b03-80d1-9af4109c533d - 7a8e52f38b378151c8c08ef1b6dd466ab24834bb)
+- 2026-12-07 00:12: Trace Box skill copies. (authoring-run/304fd23c-463b-4e60-8f98-80d6b6ef33f5 - 2c53f2c50030ecd2a54e8f5594923bec56e2d9d1)
+- 2026-12-06 17:06: Clarify Git delivery and withdrawal. (authoring-run/913380e3-d6b1-4bd8-826f-73d2fad5b043 - e67c0f6ed89faa8e563e35dc6bcdaa5d94eeb5fb)
+- 2026-12-04 23:45: Explain when Compute loads the GitHub REST skill for Source grants. (authoring-run/a078fc36-c196-4fa5-898a-090572529bbd - 8e16945c9ed3cb0a857b7423ede9528dedf5aa96)
+- 2026-12-04 23:40: Trace conflict recovery for overlapping repository removals. (authoring-run/60ded7a9-af9d-4fc4-a84a-a2adcc37e7c7 - 0c9e14893f3d6c18c0c8dc9e3398b5d2d6619e33)
+- 2026-12-04 22:37: Show how the prepared broker serves Git and draft requests while Source grants use stock gh. (authoring-run/32facce4-0e97-4c9c-b7b6-ac4950680c7c - 0b8e7c19939df7eb55cbeca2acb45f5ee2a384fc)
+- 2026-12-04 15:18: Include Box in the GitHub read flow. (authoring-run/a3317ca7-5679-4231-ac2e-6052fedef60b - 01cea51b914cc79c5040b55ab726bc60474f6978)
+- 2026-12-04 12:50: Document live GitHub issue and pull request reads on OpenShell. (authoring-run/b8b8fc52-ec65-47b8-9672-3b9f9edbaff9 - f00a53f559bce0273f61afc99dad6d1c9fda93a1)
+- 2026-12-04 12:25: Explain versioned Console repository saves. (authoring-run/b163e9fe-19a7-4847-bae7-72cfbc42eb37 - f1f0ae25def5df8dcbaeb57e7c792e2730af4bdc)
+- 2026-12-04 08:58: Identify the shared operator key for GitHub discovery and activation. (authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f - 17f59e94fb153c2d6506c3c499aede52d75a8e33)
 
-- 2026-11-12 12:38: Admit GitHub CLI authentication discovery under current API grants. (authoring-run/1e8e6ab1-7c1b-4d49-a362-2dc060e32bbb - aea0cb5113e006f7aeee9d5e2a04b504232bbead)
-
-- 2026-11-12 11:35: Keep the separately registered Installation option in a maximum-size catalog. (authoring-run/8318a8cc-bd10-4d1f-8290-56ee2f90a929 - bd0b21f805f8f2e76654c933a15bc31e0d4d44e1)
-
-- 2026-11-12 00:58: Document worker binding startup and retry. (authoring-run/93133b1c-f1c2-4bf8-859a-a8594e012fca - 63a65bbca29f4aac3bbd9e86c734947e4cc31943)
-
-- 2026-11-10 11:39: Trace scoped GitHub CLI draft request validation. (authoring-run/c50e0843-88eb-48ee-9b60-f931b56fa440 - e8131a4495a3dd34f02bf6f9a5107c994568a313)
-
-- 2026-11-10 07:56: Merge repository flow. (authoring-run/38bf80b2-72d7-4de5-8ae3-6f161a5a5296 - 71d4ad6cdb9587a86c46c64c661a9009d413e51f)
-
-- 2026-11-10 02:09: Trace built-in repository policy. (authoring-run/a84609c2-f340-4cbc-b986-39550c4c7b2e - 83c78fb0c2ed8524d906cca60845bc9141424000)
-
-- 2026-11-08 07:45: Preserve withdrawal across Stop. (authoring-run/0bed479f-9c58-4dbb-bb72-972d7dfe9790 - d9dc87c351a0046df90915d66cbcc931ec649bb6)
-
-- 2026-11-07 12:52: Trace removal supervision. (authoring-run/631f2612-7e8d-438d-a2bf-6ab23999c345 - 6d538feb96fa163d4b74e0dd4d21b29d1cedd641)
-
-- 2026-11-07 05:27: Reconcile predecessor identity and observation freshness. (authoring-run/6c9b5f78-aa31-4b52-9acc-f4b7b99f0dd6 - 8b62face5f6d3e8bda91f18e44755663542efcad)
-
-- 2026-11-07 08:06: Assess repository worker replacement before stopping writers. (authoring-run/dc361ab2-8dc2-4ed3-872d-220eb9cce3c1 - d84756d04bec6aa6499364548cd21a07bbbc86d7)
-
-- 2026-11-07 03:14: Capture policy. (authoring-run/ca379ce8-200d-4822-9b71-87f49f7644dc - 8c600ad53844dca9d2f9eda87ba8733c628d28aa)
-- 2026-11-06 20:39: Distinguish terminal held-launch replacement from transient standing verification. (authoring-run/d966f693-ccc4-4b07-8fbc-f66738672284 - 21a933338904531c51a67f9aaf98c3401ceff025)
-- 2026-11-06 20:36: Document expired predecessor evidence. (authoring-run/b722f746-1774-4354-b82c-00dfe10fb371 - 7e80c3a05be9b84bb1c2fd502675111ca7621d54)
-
-- 2026-11-05 15:33: Document profile wire defaults. (authoring-run/6cd890b4-603a-482b-85a1-f9f601ae5c3c - 821ce63ee1)
-- 2026-11-05 14:57: Bind selected-repository standing approval to exact permissions and recheck delivery. (authoring-run/97c319f2-8bb0-4db4-9cfb-50478db52fdb - a383313636fc348a2325c0b1f6e05ae80327fd30)
-
-- 2026-11-05 13:46: Admit CLI cache hints without caching authorization. (authoring-run/1247283d-6d2a-4d1f-9804-287f1ae13518 - a825988313)
-
-- 2026-11-05 11:46: Document OpenShell configuration ownership. (authoring-run/507ebdda-c10f-4840-acd7-1667d5919fab - f960b469e2c6dfb6653fd72ba1c1a39b97a9bcf0)
-
-- 2026-11-05 11:20: Trace the selected repository policy in Worker validation. (authoring-run/69db70f5-508f-488f-9329-f7df994260ec - 66bc76b266fe0ba0e35498bbe6d7abe2e74ac0e5)
-
-- 2026-11-05 01:05: Trace Git-only branch-pattern authorization. (authoring-run/f65a98dd-79e1-45e2-a740-b7e73c1d9dd3 - dde29ac47a)
-
-- 2026-11-04 07:04: Trace symlink-safe native Git hook launchers. (authoring-run/e75a374f-d42f-4f95-bbfc-4e708fcaa195 - e122eaced28cdaff6cbf9d78e0fab4d038f9c380)
-
-- 2026-11-03 16:24: Document bound repository admission. (authoring-run/91f06442-80cf-47b7-9473-cc87a5256fc7 - 47a126079e6037a1ad1d27db1b514fde1cde345c)
-
-- 2026-10-30 15:01: Reuse validated policy owner identity. (authoring-run/58b286d1-0e1a-4666-b77e-e8da815c7d88 - 5b20ec5b1501bf1c6c2254ec36d9dc1e0e0bd730)
-
-- 2026-10-30 03:58: Load the native repository transport only for explicit native delivery. (authoring-run/43b61103-4082-4fc2-b9a0-511a18ebc761 - 87ed6c37e543e5501eae6285450d01d03d8abe7d)
-
-- 2026-10-30 02:21: Admit CLI metadata. (authoring-run/086003c3-b067-490a-b33b-8083e88519bd - 35f44276ed5cdcb69b5fd707b085fd59b06009dd)
-
-- 2026-10-29 23:23: Share selected-repository grant projection. (authoring-run/033567f0-1b76-4fba-83a3-d83d36dae4bd - a198a93e81cc88f7ba83edc4de7a949a43b19e17)
-
-- 2026-10-29 21:00: Keep an existing Agent's new version running when its first GitHub token is still pending at the convergence deadline (`REPOSITORY_GIT_TOKEN_PENDING`). (finding 2894)
+- 2026-12-04 03:43: Trace GitHub discovery, approval and withdrawal. (authoring-run/92fb68dd-6e5e-4bf4-b709-ec8539989f30 - f74206a1738b52baa8e0db1eddb8ffd8d1927141)
 
 [Earlier changes](agent-repository-credentials/history.md)

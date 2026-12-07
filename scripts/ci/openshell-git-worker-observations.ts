@@ -8,7 +8,7 @@ import {
 
 type FieldValue = string | number | boolean | null | object;
 type ProjectionField = readonly [source: string, read: (value: unknown) => FieldValue | undefined];
-type ProjectionFields = Readonly<Record<string, ProjectionField>>;
+export type ProjectionFields = Readonly<Record<string, ProjectionField>>;
 type Projected<Fields extends ProjectionFields> = {
   [Key in keyof Fields]: Exclude<ReturnType<Fields[Key][1]>, undefined>;
 };
@@ -116,7 +116,7 @@ export const boolean = (value: unknown) => (typeof value === "boolean" ? value :
 // independent of controller imports, and never accept arbitrary diagnostic text.
 const expiryCheck = choice(
   "model-provider",
-  "original-launch-and-pods",
+  "original-launch-and-execution",
   "original-git-provider",
   "attachment-after-send-intent",
   "original-git-installation",

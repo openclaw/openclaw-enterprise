@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"go.yaml.in/yaml/v3"
@@ -18,6 +19,11 @@ func TestComposeRoutingEnablesTheClusterScopedNativeAdminHosts(t *testing.T) {
 	auth := values["auth"].(map[string]string)
 	if auth["baseUrl"] != state.BrowserOrigin {
 		t.Fatalf("auth base URL = %q, want browser origin %q", auth["baseUrl"], state.BrowserOrigin)
+	}
+	// Routing-only Helm rendering still validates the fresh-install input contract.
+	bootstrap := values["bootstrap"].(map[string]any)
+	if bootstrap["password"] != nil || !reflect.DeepEqual(bootstrap["credentials"], map[string]string{"secretName": "bootstrap-credentials"}) {
+		t.Fatalf("routing values must reference precreated credentials, not bootstrap storage: %#v", bootstrap)
 	}
 	nativeAdmin := values["agentNativeAdmin"].(map[string]any)
 	if nativeAdmin["enabled"] != true ||
@@ -40,10 +46,9 @@ func TestConfigureDevelopmentRoutingUsesHybridEndpoint(t *testing.T) {
 `), 0600); err != nil {
 		t.Fatal(err)
 	}
-	endpoint := developmentRoutingEndpoint{
-		gatewayNamespace: developmentGatewayNamespace,
-		hostname:         "k3d-occ-dev-test-server-0",
-		endpointPort:     30443,
+	endpoint := &composeDevelopmentRouting{
+		nodeContainer: "k3d-occ-dev-test-server-0",
+		endpointPort:  30443,
 	}
 	if err := configureDevelopmentRouting(state, []string{"10.42.0.17/32"}, endpoint); err != nil {
 		t.Fatal(err)
@@ -84,7 +89,7 @@ func TestConfigureDevelopmentRoutingUsesHybridEndpoint(t *testing.T) {
 	if compute.GatewayRouting.GatewayName != developmentGatewayName ||
 		compute.GatewayRouting.GatewayNamespace != developmentGatewayNamespace ||
 		compute.GatewayRouting.EnvoyNamespace != developmentEnvoyNamespace ||
-		compute.GatewayRouting.Hostname != endpoint.hostname ||
+		compute.GatewayRouting.Hostname != endpoint.nodeContainer ||
 		compute.GatewayRouting.EndpointPort != endpoint.endpointPort {
 		t.Fatalf("unexpected hybrid routing endpoint: %+v", compute.GatewayRouting)
 	}

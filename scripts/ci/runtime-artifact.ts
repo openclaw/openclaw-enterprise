@@ -9,6 +9,7 @@ import { pipeline } from "node:stream/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createGunzip, createZstdDecompress } from "node:zlib";
 import { openclawBuildArguments, readOpenclawSource } from "../lib/openclaw-source.ts";
+import { record } from "./records.ts";
 
 type RuntimeIdentity = {
   sourceSha: string;
@@ -27,11 +28,6 @@ type Descriptor = {
   mediaType: string;
   platform?: Record<string, unknown>;
 };
-
-function record(value: unknown): Record<string, unknown> {
-  assert.ok(value !== null && typeof value === "object" && !Array.isArray(value));
-  return value as Record<string, unknown>;
-}
 
 function descriptor(value: unknown): Descriptor {
   const entry = record(value);
@@ -53,6 +49,7 @@ const integerPattern = /^[1-9][0-9]*$/;
 const indexType = "application/vnd.oci.image.index.v1+json";
 const manifestType = "application/vnd.oci.image.manifest.v1+json";
 const metadataLimit = 16 * 1024 * 1024;
+const bulkReadSize = 256 * 1024;
 const architecture = process.arch === "x64" ? "amd64" : process.arch;
 const docker = () => process.env.OCC_DOCKER_BIN ?? "docker";
 
@@ -149,7 +146,8 @@ function verifyContext(
 
 async function hashFile(path: string, signal?: AbortSignal) {
   const hash = createHash("sha256");
-  for await (const bytes of createReadStream(path, { signal }) as AsyncIterable<unknown>) {
+  const stream = createReadStream(path, { highWaterMark: bulkReadSize, signal });
+  for await (const bytes of stream as AsyncIterable<unknown>) {
     assert.ok(Buffer.isBuffer(bytes));
     hash.update(bytes);
   }
@@ -237,7 +235,11 @@ async function extractLayout(archive: string, destination: string, signal?: Abor
       await writeFile(path, "", { flag: "wx", signal });
     } else {
       await pipeline(
-        createReadStream(archive, { start: entry.start, end: entry.start + entry.length - 1 }),
+        createReadStream(archive, {
+          start: entry.start,
+          end: entry.start + entry.length - 1,
+          highWaterMark: bulkReadSize,
+        }),
         createWriteStream(path, { flags: "wx", mode: 0o600 }),
         { signal },
       );
@@ -279,10 +281,11 @@ async function verifyLayerDiffId(
   expected: string,
   signal?: AbortSignal,
 ) {
+  const options = { chunkSize: 256 * 1024 };
   const decoder = layer.mediaType.endsWith("+gzip")
-    ? createGunzip()
+    ? createGunzip(options)
     : layer.mediaType.endsWith("+zstd")
-      ? createZstdDecompress()
+      ? createZstdDecompress(options)
       : undefined;
   if (!decoder) {
     assert.equal(layer.digest, expected, "OCI layer diff ID mismatch.");
@@ -686,7 +689,7 @@ async function build(directory: string) {
       "deploy/runtime/Dockerfile",
       ".",
     ],
-    180 * 60_000,
+    40 * 60_000,
   );
   if (process.env.GITHUB_ACTIONS === "true") {
     console.log(

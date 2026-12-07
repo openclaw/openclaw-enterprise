@@ -5,6 +5,8 @@
 import assert from "node:assert/strict";
 import { describe, test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   EMBEDDED_GATEWAY_OWNER_STARTUP,
@@ -22,7 +24,7 @@ import {
   OPENCLAW_STATE_DATABASE_SCHEMA_VERSION,
 } from "../../apps/controller/src/drivers/compute/runtime-startup.ts";
 import { imageSmokeTimeoutMultiplier } from "../helpers/image-smoke-timeout.ts";
-import { runDocker } from "../helpers/runtime-image-docker.ts";
+import { commandOutput, runDocker } from "../helpers/runtime-image-docker.ts";
 import { jsonLogEntries } from "../helpers/runtime-image-gateway-observations.ts";
 import {
   image,
@@ -32,7 +34,15 @@ import {
   runGatewaySmoke,
 } from "../helpers/runtime-image-startup.ts";
 import {
+  checkNativeProfileFixture,
+  nativeProfileFixtureConfiguration,
+  nativeProfileUpgradeMessage,
+  readNativeProfileExpected,
+} from "../helpers/native-profile-state-fixture.ts";
+import {
   parseObservation,
+  record,
+  text,
   readAgentDatabase,
   readMaintenance,
   readOwnerEnvelope,
@@ -47,6 +57,65 @@ const fixtureMount =
   fixtureDir +
   ":ro";
 const maintenance = fixtureDir + "/maintenance.mts";
+
+test(
+  "runtime image retains a pre-delegation native profile and conversation after upgrade",
+  imageTestOptions,
+  async (t) => {
+    const archive = fileURLToPath(
+      new URL(
+        "../fixtures/runtime-state/native-profile-state-openclaw-513c127.tar.gz",
+        import.meta.url,
+      ),
+    );
+    const metadata = parseObservation(
+      await readFile(
+        new URL(
+          "../fixtures/runtime-state/native-profile-state-openclaw-513c127.json",
+          import.meta.url,
+        ),
+        "utf8",
+      ),
+      record,
+    );
+    assert.equal(
+      createHash("sha256")
+        .update(await readFile(archive))
+        .digest("hex"),
+      text(metadata.archiveSha256),
+    );
+    // The old Gateway created these rows through native RPCs. Restore its
+    // keyless stores and original migration bookkeeping, then use the real
+    // current startup/Doctor path. Native startup regenerates removed keys.
+    const volume = await gatewayStateVolume(t, "/home/node", {
+      seed: "tar -xzf /native-profile-state.tar.gz -C /home/node",
+      seedVolumes: [`${archive}:/native-profile-state.tar.gz:ro`],
+    });
+    const configuration = await temporaryGatewayConfiguration(
+      t,
+      "openclaw",
+      nativeProfileFixtureConfiguration,
+    );
+    const gateway = await runGatewaySmoke(t, "openclaw", {
+      configurationPath: "/etc/openclaw/openclaw.json",
+      entrypoint: KUBERNETES_GATEWAY_RUNTIME_ENTRYPOINT,
+      volumes: [`${volume}:/home/node`, `${configuration}:/etc/openclaw/openclaw.json:ro`],
+      tmpfs: [],
+      withAppServer: false,
+    });
+    // Preserve the old person's identity, name, session ownership and text. A
+    // new admin-injected message proves the retained conversation is writable;
+    // neither message is presented as model-generated content.
+    await checkNativeProfileFixture(runDocker, gateway.containerName, {
+      expected: readNativeProfileExpected(metadata.expected),
+      appendMessage: nativeProfileUpgradeMessage,
+    });
+    await runDocker(["stop", "--time", "60", gateway.containerName]);
+    t.diagnostic(
+      `native profile upgrade: ${text(record(metadata.provenance).commit)} -> selected image; profile and conversation retained`,
+    );
+  },
+);
 
 test(
   "Gateway replacement retains unfinished maintenance on its database mounts",
@@ -286,15 +355,15 @@ async function assertReleasedGatewayMigratesOnce(startGateway: StartGateway) {
   // The current OpenClaw refuses this database until Doctor migrates it. Doctor's
   // full repair pass takes about 20 s here and over a minute on a busy CI runner.
   const released = await startGateway({ readinessAttempts: 240 });
-  assert.ok(released.logs !== undefined, "Expected Gateway readiness logs");
+  const releasedLogs = commandOutput(await runDocker(["logs", released.containerName]));
   assert.deepEqual(
-    stateMigrationPhases(released.logs).map(({ outcome }) => outcome),
+    stateMigrationPhases(releasedLogs).map(({ outcome }) => outcome),
     ["ok"],
-    released.logs,
+    releasedLogs,
   );
   // The shared state database (schema 19) and the main agent database (schema 23).
-  assert.match(released.logs, /from schema 19 to \d+, 23 to \d+ with openclaw doctor --fix/);
-  assert.doesNotMatch(released.logs, /uses schema version 23/);
+  assert.match(releasedLogs, /from schema 19 to \d+, 23 to \d+ with openclaw doctor --fix/);
+  assert.doesNotMatch(releasedLogs, /uses schema version 23/);
   const migrated = await agentDatabaseFacts(released.containerName);
   assert.equal(
     migrated.version,
@@ -309,9 +378,9 @@ async function assertReleasedGatewayMigratesOnce(startGateway: StartGateway) {
   // OpenClaw, and the start above already proved OpenClaw accepts the migrated
   // database, so this start ends at the spawn (about 20 CPU-seconds less).
   const current = await startGateway({ until: "spawned" });
-  assert.ok(current.logs !== undefined, "Expected Gateway startup logs");
-  assert.deepEqual(stateMigrationPhases(current.logs), [], current.logs);
-  assert.doesNotMatch(current.logs, /openclaw doctor --fix/);
+  const currentLogs = commandOutput(await runDocker(["logs", current.containerName]));
+  assert.deepEqual(stateMigrationPhases(currentLogs), [], currentLogs);
+  assert.doesNotMatch(currentLogs, /openclaw doctor --fix/);
   assert.deepEqual(await agentDatabaseFacts(current.containerName), migrated);
 }
 

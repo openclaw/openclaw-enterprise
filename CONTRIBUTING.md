@@ -21,7 +21,7 @@ can proceed while the RFC is reviewed and revised. Changes outside approved
 milestones still need a decision from the responsible maintainers.
 
 Use [RFCs and implementation plans](docs/contributing/specifications.md) to
-choose the document, number it, and track delivery. Larger features with an RFC
+choose the document, name it, and track delivery. Larger features with an RFC
 need an implementation plan; standalone plans can build on existing architecture.
 
 Use a focused branch or worktree. Preserve other contributors' changes, local
@@ -41,11 +41,13 @@ In a trusted checkout, explicitly prepare dependencies with:
 pnpm install --frozen-lockfile
 ```
 
-Installation runs the repository's `prepare` script, which installs the managed
-pre-push hook in the shared Git hooks directory. It refuses to replace an
-unmanaged hook and does not override `core.hooksPath`. Preserve existing hook
-configuration; run the checks directly when a custom hook path bypasses the
-managed hook.
+Installation runs `prepare` to install two [managed Git hooks](docs/testing/local.md#repository-and-tooling-configuration).
+The pre-commit hook checks staged documentation against the
+[page templates](docs/taxonomy.md). Run `pnpm docs:install` in the checkout
+where you installed the hooks before you commit pages with frontmatter.
+The pre-push hook checks formatting. The installer preserves unmanaged hooks
+and `core.hooksPath`. If a custom hook path bypasses these hooks, run the checks
+directly.
 
 Do not reconcile dependencies in a shared checkout or worktree while another
 job uses them.
@@ -113,8 +115,9 @@ Before publishing with a personal credential, verify the authenticated GitHub
 account with `gh api user --jq .login` and confirm it matches the requesting
 contributor. For an explicitly delegated GitHub App installation task, verify the
 operator's approved App, installation and repository scope instead. Use the
-[verified App bot identity](docs/guides/repository-credentials/openshell-git-push.md#3-push-the-first-empty-commit-through-openclaw)
-for repository-local Git author settings. The
+approved App bot identity for repository-local Git author settings. The
+[App bot verification procedure](https://github.com/openclaw/openclaw-enterprise/blob/a0d583bb7bdb4c2dd5ae43897926c037acfbf0be/docs/guides/repository-credentials/openshell-git-push.md#3-push-the-first-empty-commit-through-openclaw)
+records how to resolve the bot login and numeric ID for Git attribution. The
 [`/user` endpoint](https://docs.github.com/en/rest/users/users#get-the-authenticated-user)
 does not support installation tokens; its refusal does not establish that the
 repository credential is invalid. App delegation permits only the explicitly
@@ -176,14 +179,24 @@ either in one PR or as linked PRs merged in dependency order. Core team members
 do not wait for an RFC response unless a specific decision or hold requires it.
 
 Use `node scripts/pr-status.ts PR_NUMBER` to inspect a PR before the final
-checks. The command is read-only; it does not establish merge readiness. If the
-authenticated-user lookup is unavailable, it still reports the PR and checks,
-but marks the actor and account match unknown. Verify publishing authority
-separately. After the applicable checks and review, set `PR_NUMBER` and `HEAD_SHA` to the observed
-PR number and final head, then merge from this checkout:
+checks. If repository inference fails, such as with a local-clone Git remote,
+set `BASE_REPOSITORY` to the owner and repository from the intended PR URL
+and pass it as the second argument. For an upstream PR:
 
 ```sh
-gh pr merge "$PR_NUMBER" --squash --match-head-commit "$HEAD_SHA"
+BASE_REPOSITORY=openclaw/openclaw-enterprise
+node scripts/pr-status.ts PR_NUMBER "$BASE_REPOSITORY"
+```
+
+The command is read-only; it does not establish merge readiness. If the
+authenticated-user lookup is unavailable, it still reports the PR and checks,
+but marks the actor and account match unknown. Verify publishing authority
+separately. Confirm that the reported `Repository` and `URL` match the intended
+PR. After the applicable checks and review, set `BASE_REPOSITORY`, `PR_NUMBER`,
+and `HEAD_SHA` to that base repository, PR number, and final head commit. Then merge:
+
+```sh
+gh pr merge "$PR_NUMBER" --repo "$BASE_REPOSITORY" --squash --match-head-commit "$HEAD_SHA"
 ```
 
 If the review rule prevents an authorized core team author from merging their

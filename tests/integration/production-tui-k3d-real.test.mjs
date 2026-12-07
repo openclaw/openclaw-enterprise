@@ -3,7 +3,7 @@ import { defaultAgentModel } from "../../apps/controller/src/console/agents/star
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, readdir, writeFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, stat, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -17,7 +17,8 @@ import {
   productionTuiProxyData,
 } from "../helpers/production-tui-proxy.ts";
 import { createProductionTuiRequest } from "../helpers/production-tui-request.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { observeControllerEndpoints } from "../helpers/controller-endpoint-observation.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { installProductionHelmControlPlane } from "../helpers/production-helm-real.ts";
 import {
   createKubernetesClient,
@@ -30,6 +31,7 @@ import {
 import { createOtelLogObservation } from "../helpers/logging-otel-observation.ts";
 import { asRecord, isNonEmptyString } from "../../packages/utils/src/index.ts";
 import { assertProductionTuiOtelLogs } from "../helpers/production-tui-otel.ts";
+import { productionTuiRestart } from "../helpers/production-tui-restart.ts";
 import {
   bindLocalRehearsalCluster,
   createRehearsalCustody,
@@ -43,16 +45,24 @@ import {
   assertInstallationVolume,
   assertLocalRehearsalSelection,
   measureUpgradeAvailability,
+  readGatewayContinuity,
   readImmutableInstallationSecret,
   rehearsePopulatedReturn,
+  selectIndependentUpgradeImages,
   selectRehearsalControllers,
 } from "../helpers/staging-upgrade-return.ts";
 import { rehearseOnlineMigration } from "../helpers/staging-online-migration.ts";
+import { upgradeRehearsalDiagnostic } from "../helpers/upgrade-rehearsal-diagnostic.ts";
 
 const selected = process.env.OCC_TEST_PRODUCTION_TUI_REAL === "1";
 const harnessRoot = fileURLToPath(new URL("../../", import.meta.url));
 const signinSelected = process.env.OCC_TEST_PRODUCTION_SIGNIN_REHEARSAL === "1";
-const returnSelected = process.env.OCC_TEST_PRODUCTION_TUI_REHEARSAL === "1";
+const returnMode = process.env.OCC_TEST_PRODUCTION_TUI_REHEARSAL;
+const inPlaceReturn = returnMode === "in-place";
+const browserSelected = process.env.OCC_TEST_PRODUCTION_TUI_BROWSER === "1";
+const consoleHost = "console.oce.localhost";
+const ordinaryUpgrade = returnMode === "ordinary" || inPlaceReturn;
+const returnSelected = returnMode === "1" || ordinaryUpgrade;
 const onlineSelected = process.env.OCC_TEST_PRODUCTION_TUI_ONLINE_MIGRATION === "1";
 const rehearsalSelected = signinSelected || returnSelected || onlineSelected;
 const protectedTuiSelection = {
@@ -77,6 +87,12 @@ function selectedTestTitle() {
   if (onlineSelected) {
     return "An incumbent production Helm Installation serves while the candidate migrates PostgreSQL";
   }
+  if (inPlaceReturn) {
+    return "A populated production Helm Installation keeps the acknowledged write after switching controllers on the live database";
+  }
+  if (ordinaryUpgrade) {
+    return "A populated production Helm Installation retains the acknowledged write after an ordinary upgrade and controller return";
+  }
   if (returnSelected) {
     return "A populated production Helm Installation retains the acknowledged write after controller return";
   }
@@ -87,12 +103,16 @@ test(
   selectedTestTitle(),
   {
     skip:
-      selected || rehearsalSelected
+      selected || rehearsalSelected || browserSelected
         ? false
         : "Set OCC_TEST_PRODUCTION_TUI_REAL=1 with explicit disposable k3d and real images/key.",
     timeout: rehearsalSelected ? 2_700_000 : 1_800_000,
   },
   async (context) => {
+    assert.ok(
+      !browserSelected || inPlaceReturn,
+      "OCC_TEST_PRODUCTION_TUI_BROWSER=1 requires OCC_TEST_PRODUCTION_TUI_REHEARSAL=in-place",
+    );
     assert.ok(
       [signinSelected, onlineSelected, returnSelected].filter(Boolean).length <= 1,
       "Select exactly one local controller rehearsal",
@@ -172,27 +192,9 @@ test(
       postgres: importedImage("postgres", "OCC_TEST_PRODUCTION_POSTGRES_IMAGE"),
       node: importedImage("node", "OCC_TEST_PRODUCTION_NODE_IMAGE"),
     };
-    const upgradeImageVariables = {
-      controller: "OCC_TEST_PRODUCTION_UPGRADE_CONTROLLER_IMAGE",
-      runtime: "OCC_TEST_PRODUCTION_UPGRADE_RUNTIME_IMAGE",
-    };
-    const upgradeImages = Object.fromEntries(
-      Object.entries(upgradeImageVariables).map(([name, variable]) => [
-        name,
-        process.env[variable],
-      ]),
-    );
-    const upgradeSelected = !rehearsalSelected && Object.values(upgradeImages).some(Boolean);
-    if (upgradeSelected) {
-      for (const [name, value] of Object.entries(upgradeImages)) {
-        assert.match(
-          value ?? "",
-          /^\S+@sha256:[a-f0-9]{64}$/,
-          `${upgradeImageVariables[name]} must select a real immutable image`,
-        );
-        assert.notEqual(value, images[name], `${name} upgrade image must change the digest`);
-      }
-    }
+    const upgradeImages = rehearsalSelected
+      ? undefined
+      : selectIndependentUpgradeImages(images, process.env);
     if (!rehearsalSelected) {
       assert.ok(process.env.OPENAI_API_KEY, "A real model credential is required");
     }
@@ -322,7 +324,7 @@ test(
       await writeFile(join(directory, "proof.json"), JSON.stringify(evidence, null, 2) + "\n", {
         mode: 0o600,
       });
-      context.diagnostic(`${details.disposition ?? "PASS"} ${row}`);
+      context.diagnostic(upgradeRehearsalDiagnostic(row, details));
     };
     // Sign-in qualifies controller images; host tools and both Helm operations belong to this harness.
     const occCli = rehearsal ? join(directory, "occ") : join(process.cwd(), "bin", "occ");
@@ -394,7 +396,7 @@ test(
         const object = protectedJSON(options.input);
         assert.ok(Check(fixtureObject, object), "Expected a protected Kubernetes fixture object");
         if (
-          (rehearsalSelected || upgradeSelected) &&
+          (rehearsalSelected || upgradeImages) &&
           object.kind === "Secret" &&
           object.metadata.name === "occ-installation-startup"
         ) {
@@ -433,7 +435,6 @@ test(
     });
     const createSecret = (name, stringData, namespace = system) =>
       apply({ apiVersion: "v1", kind: "Secret", metadata: metadata(name, namespace), stringData });
-    const protectedBootstrapFiles = ["initial-admin-password", "initial-admin-service-key.json"];
     const shellQuote = (value) => `'${String(value).replaceAll("'", "'\\''")}'`;
     const podSecurity = {
       runAsNonRoot: true,
@@ -449,11 +450,6 @@ test(
     };
     const waitPod = (name, namespace = system) =>
       kubectl("-n", namespace, "wait", "--for=condition=Ready", `pod/${name}`, "--timeout=180s");
-    const assertProtectedBootstrapFileModes = (stats, label) => {
-      for (const file of protectedBootstrapFiles) {
-        assert.equal(stats[file]?.mode, 0o600, `${label}: ${file} must stay owner-readable only`);
-      }
-    };
 
     cleanup = async () => {
       const closureErrors = [];
@@ -552,7 +548,7 @@ test(
           metadata: { name, labels: { "oce-test": suffix } },
         });
       }
-      if (upgradeSelected) {
+      if (upgradeImages) {
         // The initial Helm install uses the incumbent image. The forward upgrade
         // will use the chart from the candidate release checkout.
         const { initialUpgradeChart, inspectWorkerProbe } =
@@ -594,8 +590,7 @@ test(
         const { prepareMaterialization } = await import("../helpers/signin/materialization.mjs");
         const { providerDns } = await import("../helpers/signin/dns.ts");
         dns = providerDns({ system, suffix, custody, localCluster, kubectl, kubeArgs, run });
-        const { createOidcProviderMaterial } =
-          await import("../helpers/oidc-provider-material.mjs");
+        const { createOidcProviderMaterial } = await import("../helpers/oidc-provider-material.ts");
         providerMaterial = await createOidcProviderMaterial(directory, {
           hostname: "idp.signin-rehearsal.test",
           redirectUri: "https://console.signin-rehearsal.test/api/auth/providers/oidc/callback",
@@ -645,7 +640,7 @@ test(
           imagePullPolicy === "Never" ||
           imagePullPolicy === "IfNotPresent",
       );
-      const { adminEmail } = await installProductionHelmControlPlane({
+      const { adminEmail, adminPassword, serviceKey } = await installProductionHelmControlPlane({
         selection,
         images,
         namespace: system,
@@ -655,13 +650,17 @@ test(
         configuration,
         databaseTLS: databaseTLS && { ...databaseTLS, imagePullPolicy },
         chartDirectory,
+        // Historical rehearsal charts keep their original credential contract.
+        // Current-source workflow exercises automatic preparation through the CLI.
+        bootstrapCredentials: custody ? "existing" : "generate",
+        useChartResourceDefaults: returnSelected,
+        createPostgresResource: custody?.create,
         authBaseURL: signinSelected
           ? "https://console.signin-rehearsal.test"
-          : `https://console.oce.localhost:${port}`,
+          : `https://${consoleHost}:${port}`,
         agentNativeAdminDomain: "agents.oce.localhost",
         installationName: `Production TUI ${suffix}`,
         apiClients: [{ namespace: system, podLabels: { app: "production-tui-proxy" } }],
-        channelDirectoryProxyUrl: returnSelected ? "http://198.51.100.25:3128" : undefined,
         metrics: rehearsal
           ? undefined
           : {
@@ -675,6 +674,12 @@ test(
         record,
       });
 
+      secrets.push(adminPassword, serviceKey);
+
+      const san = ["DNS:localhost", "IP:127.0.0.1"];
+      if (signinSelected || browserSelected) {
+        san.unshift(`DNS:${signinSelected ? "console.signin-rehearsal.test" : consoleHost}`);
+      }
       await run("openssl", [
         "req",
         "-x509",
@@ -690,9 +695,7 @@ test(
         "-subj",
         "/CN=localhost",
         "-addext",
-        signinSelected
-          ? "subjectAltName=DNS:console.signin-rehearsal.test,DNS:localhost,IP:127.0.0.1"
-          : "subjectAltName=DNS:localhost,IP:127.0.0.1",
+        `subjectAltName=${san.join(",")}`,
       ]);
       await createSecret("proxy-tls", {
         "tls.key": await readFile(join(directory, "tls.key"), "utf8"),
@@ -756,7 +759,6 @@ test(
               volumeMounts: [
                 { name: "code", mountPath: "/code", readOnly: true },
                 { name: "tls", mountPath: "/tls", readOnly: true },
-                { name: "bootstrap", mountPath: "/bootstrap", readOnly: true },
                 { name: "operator-private", mountPath: "/operator" },
               ],
               readinessProbe: { tcpSocket: { port: 8443 }, periodSeconds: 2 },
@@ -765,7 +767,6 @@ test(
           volumes: [
             { name: "code", configMap: { name: "proxy-code" } },
             { name: "tls", secret: { secretName: "proxy-tls" } },
-            { name: "bootstrap", persistentVolumeClaim: { claimName: "bootstrap-password" } },
             { name: "operator-private", emptyDir: {} },
           ],
         },
@@ -790,21 +791,6 @@ test(
           "/operator/signin-gate.bootstrap",
         );
       }
-      const bootstrapFileStats = async () =>
-        JSON.parse(
-          await kubectl(
-            "-n",
-            system,
-            "exec",
-            "operator",
-            "--",
-            "node",
-            "-e",
-            "const fs=require('node:fs');const root='/bootstrap';const result={};for(const name of ['initial-admin-password','initial-admin-service-key.json']){const s=fs.statSync(`${root}/${name}`);result[name]={uid:s.uid,gid:s.gid,mode:s.mode&0o777}}console.log(JSON.stringify(result));",
-          ),
-        );
-      const beforeRetrievalStats = await bootstrapFileStats();
-      assertProtectedBootstrapFileModes(beforeRetrievalStats, "before retrieval");
       const forwarding = spawn(
         "kubectl",
         [
@@ -839,59 +825,18 @@ test(
       });
       const ca = await readFile(join(directory, "tls.crt"));
       localServiceKeyFile = join(directory, "occ-service-key.json");
-      /** @type {string | undefined} */
-      let serviceKey;
       const externalRequest = createProductionTuiRequest({
         baseURL,
         ca,
         serviceKey: () => serviceKey,
         secrets,
       });
-      /** @type {unknown} */
-      const rawStagedServiceKey = JSON.parse(
-        await kubectl(
-          "-n",
-          system,
-          "exec",
-          "operator",
-          "--",
-          "node",
-          "-e",
-          "const fs=require('node:fs');const source='/bootstrap/initial-admin-service-key.json';const target='/operator/occ-service-key.json';const input=JSON.parse(fs.readFileSync(source,'utf8'));if(typeof input.data?.key!=='string'||input.data.key.length===0)throw new Error('missing service key');fs.writeFileSync(target,JSON.stringify(input),{mode:0o600});fs.chmodSync(target,0o600);const sourceStat=fs.statSync(source);const targetStat=fs.statSync(target);console.log(JSON.stringify({id:input.data.id,installationId:input.meta?.installationId,expiresAt:input.data.expiresAt,sourceMode:sourceStat.mode&0o777,targetMode:targetStat.mode&0o777,targetUid:targetStat.uid,targetGid:targetStat.gid}));",
-        ),
-      );
-      const stagedServiceKey = asRecord(rawStagedServiceKey);
-      assert.ok(stagedServiceKey, "Staged bootstrap service-key output must be an object");
-      assert.ok(isNonEmptyString(stagedServiceKey.id), "Staged service key requires an ID");
-      assert.ok(
-        isNonEmptyString(stagedServiceKey.installationId),
-        "Staged service key requires an Installation ID",
-      );
-      assert.equal(stagedServiceKey.sourceMode, 0o600);
-      assert.equal(stagedServiceKey.targetMode, 0o600);
-      await kubectl(
-        "-n",
-        system,
-        "cp",
-        "operator:/operator/occ-service-key.json",
-        localServiceKeyFile,
-      );
-      await chmod(localServiceKeyFile, 0o600);
-      /** @type {unknown} */
-      const localServiceKey = JSON.parse(await readFile(localServiceKeyFile, "utf8"));
-      const localKeyData = asRecord(asRecord(localServiceKey)?.data);
-      const localKey = localKeyData?.key;
-      assert.ok(typeof localKey === "string" && localKey.length > 0);
-      assert.equal(localKeyData?.id, stagedServiceKey.id);
-      assert.equal(
-        asRecord(asRecord(localServiceKey)?.meta)?.installationId,
-        stagedServiceKey.installationId,
-      );
-      serviceKey = localKey;
-      secrets.push(serviceKey);
-      const afterRetrievalStats = await bootstrapFileStats();
-      assert.deepEqual(afterRetrievalStats, beforeRetrievalStats);
-      assertProtectedBootstrapFileModes(afterRetrievalStats, "after retrieval");
+      // The CLI accepts data.key without fabricated issuance or Installation metadata.
+      await writeFile(localServiceKeyFile, JSON.stringify({ data: { key: serviceKey } }), {
+        mode: 0o600,
+        flag: "wx",
+      });
+      assert.equal((await stat(localServiceKeyFile)).mode & 0o777, 0o600);
 
       const occEnv = {
         OCC_URL: baseURL,
@@ -924,11 +869,11 @@ test(
           port,
           ca,
           adminEmail,
+          adminPassword,
           installationId: installation.data.id,
           operator: signinOperator,
         };
       }
-      assert.equal(stagedServiceKey.installationId, installation.data.id);
       const guideInstallation = await runGuideOcc(["installation", "get"]);
       assert.equal(guideInstallation.id, installation.data.id);
       // Bind the cluster and OCC identities before either image workflow can mutate the release.
@@ -953,10 +898,8 @@ test(
         },
       );
       assert.equal(externalUnauthenticatedInstallation.status, 401);
-      await record("Protected bootstrap output files remain 0600 through retrieval");
-      await record("Service-key authenticated production HTTPS Installation read", {
+      await record("Precreated service-key authenticated production HTTPS Installation read", {
         installationId: installation.data.id,
-        serviceKeyId: stagedServiceKey.id,
       });
       const api = async (method, path, body, expected = 200) => {
         const result = await request(method, path, body, expected);
@@ -969,6 +912,9 @@ test(
         installationId: installation.data.id,
         occEnv,
         runGuideOcc,
+        ...(browserSelected && {
+          consoleCredentials: { email: adminEmail, password: adminPassword },
+        }),
       };
     }
 
@@ -1171,6 +1117,45 @@ test(
       return { agent, agentHash, namespace, secondaryAgent, stoppedAgent, tenant };
     }
 
+    function agentPods(agentId, revision) {
+      const labels = [`openclaw.dev/agent=${agentId}`];
+      if (revision) {
+        labels.push(`openclaw.dev/revision=${revision}`);
+      }
+      return resourcesFor("pods", tenant, "-l", labels.join(","));
+    }
+
+    function readyGateway(agentId, revision) {
+      return waitFor(`Ready gateway for ${revision}`, async () => {
+        const matches = (await agentPods(agentId, revision)).filter(
+          (pod) =>
+            !pod.metadata.deletionTimestamp &&
+            pod.status.phase === "Running" &&
+            pod.spec.containers.some(({ name }) => name === "gateway") &&
+            pod.status.conditions?.some(
+              ({ type, status }) => type === "Ready" && status === "True",
+            ),
+        );
+        assert.ok(matches.length <= 1, `Ambiguous gateway Pod for ${revision}`);
+        return matches[0];
+      });
+    }
+
+    function runningGatewayDigest(pod, expectedReference) {
+      assert.equal(
+        pod.spec.containers.find(({ name }) => name === "gateway")?.image,
+        expectedReference,
+      );
+      const container = pod.status.containerStatuses?.find(({ name }) => name === "gateway");
+      assert.ok(
+        container?.ready && container.state?.running,
+        "The selected Gateway must be running",
+      );
+      const digest = container.imageID?.match(/sha256:[a-f0-9]{64}$/u)?.[0];
+      assert.ok(digest, "The runtime must report the running image identity");
+      return digest;
+    }
+
     async function prepareFleetBaselines() {
       const secondaryRevision = await api(
         "POST",
@@ -1198,19 +1183,28 @@ test(
             .activeRevisionId === stoppedRevision.id,
         300_000,
       );
-      await api(
-        "POST",
-        `/namespaces/${namespace.id}/agents/${stoppedAgent.id}/stop`,
-        undefined,
-        202,
-      );
+      let stoppedWork;
+      if (upgradeImages) {
+        const gateway = await readyGateway(stoppedAgent.id, stoppedRevision.id);
+        const digest = runningGatewayDigest(gateway, images.runtime);
+        const turn = await restart.start(gateway.metadata.name);
+        const cancelled = await restart.abort(gateway.metadata.name, turn);
+        stoppedWork = { turn, cancelled, digest };
+      }
+      const path = `/namespaces/${namespace.id}/agents/${stoppedAgent.id}`;
+      await api("POST", `${path}/stop`, undefined, 202);
       await waitFor("stopped baseline Agent shutdown", async () => {
-        const current = await api("GET", `/namespaces/${namespace.id}/agents/${stoppedAgent.id}`);
-        return current.desiredRuntimeState === "stopped" && current.activeRevisionId === undefined;
+        const current = await api("GET", path);
+        return (
+          current.desiredRuntimeState === "stopped" &&
+          current.activeRevisionId === undefined &&
+          (!upgradeImages || (await agentPods(stoppedAgent.id)).length === 0)
+        );
       });
       return {
         secondaryRevisionId: secondaryRevision.id,
         stoppedRevisionId: stoppedRevision.id,
+        stoppedWork,
       };
     }
 
@@ -1574,32 +1568,9 @@ test(
         assert.ok(!gatewayLogs.includes(value), "Gateway log leaked a credential");
       }
       await record("Worker least privilege and credential output boundaries");
-      await kubectl(
-        "-n",
-        system,
-        "exec",
-        "operator",
-        "--",
-        "rm",
-        "-f",
-        "/operator/occ-service-key.json",
-      );
       if (localServiceKeyFile) {
         await rm(localServiceKeyFile, { force: true });
       }
-      const bootstrapServiceKeyMode = JSON.parse(
-        await kubectl(
-          "-n",
-          system,
-          "exec",
-          "operator",
-          "--",
-          "node",
-          "-e",
-          "const fs=require('node:fs');const s=fs.statSync('/bootstrap/initial-admin-service-key.json');console.log(JSON.stringify({mode:s.mode&0o777}))",
-        ),
-      );
-      assert.equal(bootstrapServiceKeyMode.mode, 0o600);
       await record("Private service-key working copies removed before handoff");
       await record("No controller session required before interactive handoff");
       const attach = [
@@ -1626,12 +1597,14 @@ test(
     }
 
     async function exerciseIndependentImageUpgrades(finalGateway) {
-      if (!upgradeSelected) {
+      if (!upgradeImages) {
         context.diagnostic(
-          "SKIP independent image upgrades: set both OCC_TEST_PRODUCTION_UPGRADE_*_IMAGE values",
+          "SKIP distinct-image lifecycle and independent upgrade checks: set both OCC_TEST_PRODUCTION_UPGRADE_*_IMAGE values",
         );
         return finalGateway;
       }
+
+      assert.ok(stoppedWork, "The stopped Agent must have cancelled a turn before the upgrade");
 
       const sourceRevision = (await run("git", ["rev-parse", "HEAD"], { timeout: 30_000 })).trim();
       const valuesPath = join(directory, "values.json");
@@ -1671,43 +1644,60 @@ test(
       context.diagnostic(
         `Controller upgrade observations: ${join(directory, "forward-api-availability.json")}`,
       );
-      const controllerOutput = await measureUpgradeAvailability(
-        externalRequest,
-        installationId,
-        directory,
-        () =>
-          run(
-            "scripts/upgrade-production-images",
-            [
-              "--kubeconfig",
-              selection.kubeconfigPath,
-              "--context",
-              selection.kubernetesContext,
-              "--namespace",
-              system,
-              "--release",
-              release,
-              "--values",
-              valuesPath,
-              "--installation",
-              installationPath,
-              "--controller-image",
-              upgradeImages.controller,
-              "--source-revision",
-              sourceRevision,
-              "--evidence-dir",
-              controllerEvidence,
-              "--occ",
-              occCli,
-              "--timeout-seconds",
-              "600",
-            ],
-            { timeout: 900_000, env: occEnv },
-          ),
-        (details) =>
-          record("Independent controller upgrade API availability observations", details),
+      const upgradeController = () =>
+        measureUpgradeAvailability(
+          externalRequest,
+          installationId,
+          directory,
+          () =>
+            run(
+              "scripts/upgrade-production-images",
+              [
+                "--kubeconfig",
+                selection.kubeconfigPath,
+                "--context",
+                selection.kubernetesContext,
+                "--namespace",
+                system,
+                "--release",
+                release,
+                "--values",
+                valuesPath,
+                "--installation",
+                installationPath,
+                "--controller-image",
+                upgradeImages.controller,
+                "--source-revision",
+                sourceRevision,
+                "--evidence-dir",
+                controllerEvidence,
+                "--occ",
+                occCli,
+                "--verify-agent",
+                agent.id,
+                "--verify-agent-namespace",
+                namespace.id,
+                "--timeout-seconds",
+                "600",
+              ],
+              { timeout: 900_000, env: occEnv, protectedInput: true },
+            ),
+          (details) =>
+            record("Independent controller upgrade API availability observations", details),
+        );
+      const controllerOutput = await observeControllerEndpoints(
+        { run, kubeArgs, namespace: system, release, directory },
+        upgradeController,
       );
-      assert.match(controllerOutput, /no Agent deployments were requested/u);
+      assert.ok(
+        controllerOutput.includes("no Agent deployments were requested"),
+        "Controller upgrade completion message was absent",
+      );
+      const gatewayContinuity = await readGatewayContinuity(controllerEvidence, {
+        namespaceId: namespace.id,
+        agentId: agent.id,
+        revisionId: finalGateway.revisionId,
+      });
       for (const component of ["api", "worker"]) {
         const deployment = `openclaw-enterprise-${component}`;
         await kubectl("-n", system, "rollout", "status", `deployment/${deployment}`);
@@ -1752,6 +1742,7 @@ test(
       );
       await record("Independent controller upgrade retained Agent revisions", {
         controllerImage: upgradeImages.controller,
+        ...gatewayContinuity,
       });
 
       // Configure a curated catalog and an unused documentation-range proxy in
@@ -1761,7 +1752,6 @@ test(
       const candidateValues = JSON.parse(await run("yq", ["-o=json", ".", valuesPath]));
       candidateValues.api = {
         ...candidateValues.api,
-        channelDirectoryProxyUrl: "http://198.51.100.25:3128",
       };
       const candidateInstallation = JSON.parse(await run("yq", ["-o=json", ".", installationPath]));
       candidateInstallation.drivers.plugin = [
@@ -1870,6 +1860,8 @@ test(
       context.diagnostic(
         `Runtime interruption and resume observations: ${join(directory, runtimeReceipt)}`,
       );
+      const current = await readyGateway(agent.id, finalGateway.revisionId);
+      const interrupted = await restart.start(current.metadata.name);
       const output = await measureUpgradeAvailability(
         externalRequest,
         installationId,
@@ -1898,6 +1890,12 @@ test(
               0,
             );
           }
+          // The same turn must still be running after both writers quiesce.
+          assert.equal(
+            (await get("pod", current.metadata.name, tenant)).metadata.uid,
+            current.metadata.uid,
+          );
+          await restart.assertActive(current.metadata.name, interrupted);
           return run("scripts/upgrade-production-images", [...runtimeArguments, "--resume"], {
             timeout: 900_000,
             env: upgradeEnvironment,
@@ -1918,8 +1916,8 @@ test(
         ({ name }) => name === "api",
       );
       assert.equal(
-        apiContainer.env.find(({ name }) => name === "OCC_CHANNEL_DIRECTORY_PROXY_URL").value,
-        "http://198.51.100.25:3128",
+        apiContainer.env.find(({ name }) => name === "OCC_CONFIG_PATH").value,
+        "/etc/openclaw/installation/installation.yaml",
       );
       const upgradedInstallation = JSON.parse(await run("yq", ["-o=json", ".", installationPath]));
       assert.equal(
@@ -1961,44 +1959,14 @@ test(
           true,
         );
       }
-      const stoppedAfter = await api(
-        "GET",
-        `/namespaces/${namespace.id}/agents/${stoppedAgent.id}`,
-      );
-      assert.equal(stoppedAfter.desiredRuntimeState, "stopped");
-      assert.equal(stoppedAfter.activeRevisionId, undefined);
-      const stoppedRevisions = await api(
-        "GET",
-        `/namespaces/${namespace.id}/agents/${stoppedAgent.id}/revisions`,
-      );
-      assert.deepEqual(
-        stoppedRevisions.map((revision) => revision.id),
-        [stoppedBaselineRevision],
-      );
-
       const upgradedRevision = primaryDeployment.deploymentId;
-      const gateway = await waitFor("upgraded gateway ready", async () => {
-        const pods = await resourcesFor(
-          "pods",
-          tenant,
-          "-l",
-          `openclaw.dev/agent=${agent.id},openclaw.dev/revision=${upgradedRevision},openclaw.dev/workload-role=gateway`,
-        );
-        const matches = pods.filter(
-          (pod) =>
-            !pod.metadata.deletionTimestamp &&
-            pod.status.phase === "Running" &&
-            pod.status.conditions?.some(
-              (condition) => condition.type === "Ready" && condition.status === "True",
-            ),
-        );
-        assert.ok(matches.length <= 1, "Ambiguous upgraded gateway Pod");
-        return matches[0];
+      const gateway = await readyGateway(agent.id, upgradedRevision);
+      await restart.assertResumed(gateway.metadata.name, interrupted);
+      await record("Interrupted turn completed after the runtime image upgrade", {
+        previousRevisionId: finalGateway.revisionId,
+        revisionId: upgradedRevision,
+        runningImageDigest: runningGatewayDigest(gateway, upgradeImages.runtime),
       });
-      assert.equal(
-        gateway.spec.containers.find((container) => container.name === "gateway")?.image,
-        upgradeImages.runtime,
-      );
 
       const firstNonce = `UPGRADE_A_${randomBytes(8).toString("hex")}`;
       const secondNonce = `UPGRADE_B_${randomBytes(8).toString("hex")}`;
@@ -2034,6 +2002,45 @@ test(
         assert.ok(!modelOutput.includes(value), "Upgrade TUI output leaked a credential");
       }
       assert.equal(JSON.parse(modelOutput).exitCode, 0);
+      const stoppedAgentPath = `/namespaces/${namespace.id}/agents/${stoppedAgent.id}`;
+      const stopped = await api("GET", stoppedAgentPath);
+      assert.equal(stopped.desiredRuntimeState, "stopped");
+      assert.equal(stopped.activeRevisionId, undefined);
+      assert.deepEqual(await agentPods(stoppedAgent.id), [], "The stopped Agent must have no Pods");
+      const revisions = await api("GET", `${stoppedAgentPath}/revisions`);
+      // The history exposes an unexpected deployment even if its workload failed.
+      assert.deepEqual(
+        revisions.map(({ id }) => id),
+        [stoppedBaselineRevision],
+      );
+      const resumed = await api("POST", `${stoppedAgentPath}/deploy`, undefined, 202);
+      assert.notEqual(resumed.id, stoppedBaselineRevision);
+      await waitFor("the explicit deployment to select its ready revision", async () => {
+        const current = await api("GET", stoppedAgentPath);
+        return current.desiredRuntimeState === "running" && current.activeRevisionId === resumed.id;
+      });
+      const restarted = await readyGateway(stoppedAgent.id, resumed.id);
+      const observedDigest = runningGatewayDigest(restarted, upgradeImages.runtime);
+      assert.equal(
+        observedDigest,
+        runningGatewayDigest(gateway, upgradeImages.runtime),
+        "The restarted Agent must run the same image as the replaced Agent",
+      );
+      assert.notEqual(
+        observedDigest,
+        stoppedWork.digest,
+        "The restarted Agent must run the new image",
+      );
+      await restart.assertStillCancelled(
+        restarted.metadata.name,
+        stoppedWork.turn,
+        stoppedWork.cancelled,
+      );
+      await record("Stopped Agent deployed explicitly and retained its cancelled turn", {
+        previousRevisionId: stoppedBaselineRevision,
+        revisionId: resumed.id,
+        runningImageDigest: observedDigest,
+      });
       await retainInstallationSecrets();
       await record("Independent runtime image upgrade and fresh model reply", {
         installationReferences: {
@@ -2054,8 +2061,15 @@ test(
       };
     }
 
-    const { api, baseURL, externalRequest, installationId, occEnv, runGuideOcc } =
-      await installProductionControlPlane();
+    const {
+      api,
+      baseURL,
+      externalRequest,
+      installationId,
+      occEnv,
+      runGuideOcc,
+      consoleCredentials,
+    } = await installProductionControlPlane();
     if (rehearsal) {
       await custody.assertPostgres();
       await custody.assertRelease();
@@ -2106,8 +2120,29 @@ test(
         rehearsalComplete = true;
         return;
       }
+      let consoleBrowser;
+      if (browserSelected) {
+        assert.ok(rehearsal.recovery && consoleCredentials);
+        const { productionUpgradeBrowser } =
+          await import("../helpers/production-upgrade-browser.ts");
+        const consoleURL = new URL(baseURL);
+        consoleURL.hostname = consoleHost;
+        consoleBrowser = productionUpgradeBrowser({
+          certificate: join(directory, "tls.crt"),
+          origin: consoleURL.origin,
+          namespaceId: namespace.id,
+          credentials: consoleCredentials,
+          revisions: {
+            previous: rehearsal.previous.revision,
+            candidate: rehearsal.candidate.revision,
+            recovery: rehearsal.recovery.revision,
+          },
+          record,
+        });
+      }
       await rehearsePopulatedReturn({
         controllers: rehearsal,
+        ordinaryUpgrade,
         kubeconfig: selection.kubeconfigPath,
         context: selection.kubernetesContext,
         namespace: system,
@@ -2125,9 +2160,10 @@ test(
         custody,
         localCluster,
         waitFor,
-        record,
-      });
+        record: consoleBrowser?.observe ?? record,
+      }).finally(() => consoleBrowser?.close());
       rehearsalComplete = true;
+      consoleBrowser?.assertPassed();
       return;
     }
     const { agent, agentHash, namespace, secondaryAgent, stoppedAgent, tenant } =
@@ -2136,9 +2172,11 @@ test(
         externalRequest,
         runGuideOcc,
       });
+    const restart = productionTuiRestart({ kubectl, tenant, waitFor });
     const {
       secondaryRevisionId: secondaryBaselineRevision,
       stoppedRevisionId: stoppedBaselineRevision,
+      stoppedWork,
     } = await prepareFleetBaselines();
     const { foreignIP, probe } = await proveProductionApiNetworkPolicy();
     const finalGateway = await exerciseRevisionCutover();

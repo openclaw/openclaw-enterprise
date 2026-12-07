@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import {
   OpenShellAdmissionLimitError,
   OpenShellRequestReplayRefusedError,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import {
   SandboxRevisionUnsupportedError,
   TransientDependencyError,
@@ -17,7 +17,7 @@ import {
   grpc,
   shutdownWireServer,
 } from "./openshell-gateway-wire-fixture.ts";
-import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 
 export function registerAdmissionCases(): void {
   const require = createRequire(new URL("../../apps/controller/package.json", import.meta.url));
@@ -42,7 +42,7 @@ export function registerAdmissionCases(): void {
     { keepCase: true },
   ).root;
 
-  test("OpenShell client reports a refused CreateSandbox request_id from its ErrorInfo reason", async () => {
+  test("OpenShell client classifies CreateSandbox refusals and UpdateConfig conflicts from ErrorInfo", async () => {
     const detail = (type: "RetryInfo" | "ErrorInfo", message: object) => ({
       type_url: `type.googleapis.com/google.rpc.${type}`,
       value: rpcStatus.lookupType(`google.rpc.${type}`).encode(message).finish(),
@@ -73,6 +73,8 @@ export function registerAdmissionCases(): void {
     };
     const labelRefusal = "external resource not admitted by required labels";
     const plainPreconditions: Record<string, string> = {
+      CONFIG_DISABLED:
+        "caller driver config is disabled; a gateway administrator must enable allow_driver_config",
       PLAIN: "provider 'x' not found",
       PVC_LABELS: `PersistentVolumeClaim 'fixture/private-claim': ${labelRefusal}`,
       CLASS_LABELS: `RuntimeClass 'private-class': ${labelRefusal}`,
@@ -96,6 +98,20 @@ export function registerAdmissionCases(): void {
             ? { code: grpc.status.FAILED_PRECONDITION, details }
             : failure(reason, domain || undefined, code === undefined ? undefined : Number(code)),
         );
+      },
+      UpdateConfig(call, callback) {
+        const requestId = call.request.request_id;
+        assert.ok(typeof requestId === "string");
+        const [reason, domain] = requestId.split("|");
+        assert.ok(reason !== undefined);
+        if (reason === "PLAIN") {
+          callback({ code: grpc.status.ABORTED, details: "private provider error" });
+          return;
+        }
+        callback({
+          ...failure(reason, domain || undefined, grpc.status.ABORTED),
+          code: grpc.status.ABORTED,
+        });
       },
     });
     const port = await bindWireServer(server);
@@ -132,6 +148,7 @@ export function registerAdmissionCases(): void {
         // The details envelope must carry the same status code.
         [`REQUEST_OUTCOME_UNCERTAIN||${grpc.status.ABORTED}`, "UNKNOWN"],
         ["SANDBOX_INVALID", "UNKNOWN"],
+        ["CONFIG_DISABLED", "CALLER_DRIVER_CONFIG_DISABLED"],
         ["PLAIN", "UNKNOWN"],
         ["PVC_LABELS", "PVC_ADMISSION_LABELS"],
         ["CLASS_LABELS", "CLASS_ADMISSION_LABELS"],
@@ -160,6 +177,35 @@ export function registerAdmissionCases(): void {
         });
         return true;
       });
+      const update = (requestId: string) =>
+        client.updatePolicy(
+          {
+            workspace: "tenant-workspace",
+            sandbox: "sandbox",
+            policy: {},
+            expectedResourceVersion: "1",
+            requestId,
+          },
+          AbortSignal.timeout(2_000),
+        );
+      await assert.rejects(update("RESOURCE_VERSION_CONFLICT"), (error) => {
+        assert.ok(error instanceof DependencyUnavailableError);
+        assert.equal(
+          error.message,
+          "OpenShell UpdateConfig failed with gRPC status 10 (reason RESOURCE_VERSION_CONFLICT).",
+        );
+        return true;
+      });
+      for (const requestId of ["RESOURCE_VERSION_CONFLICT|example.com", "OTHER", "PLAIN"]) {
+        await assert.rejects(update(requestId), (error) => {
+          assert.ok(error instanceof DependencyUnavailableError);
+          assert.equal(
+            error.message,
+            "OpenShell UpdateConfig failed with gRPC status 10 (reason UNKNOWN).",
+          );
+          return true;
+        });
+      }
     } finally {
       client.close();
       await shutdownWireServer(server);
@@ -216,7 +262,10 @@ export function registerAdmissionCases(): void {
           assert.ok(error instanceof TransientDependencyError);
           assert.equal(error.dependency, "sandbox_admission");
           assert.equal(error.code, "SANDBOX_ADMISSION_LIMIT_REACHED");
-          assert.match(error.message, /limit of 1000 durable request admissions.*then redeploy/);
+          assert.match(
+            error.message,
+            /limit of durable request admissions.*mutation_admission_limit_per_caller.*then redeploy/,
+          );
           assert.equal(asRecord(error.cause)?.code, grpc.status.RESOURCE_EXHAUSTED);
           return true;
         });
@@ -290,6 +339,100 @@ export function registerAdmissionCases(): void {
         assert.match(error.message, /CreateSandbox failed with gRPC status 3/);
         return true;
       });
+    } finally {
+      client.close();
+      await shutdownWireServer(server);
+    }
+  });
+
+  test("OpenShell client fails permanent policy safety and middleware rejections without leaking supplier details", async () => {
+    const reflectedSecret = "synthetic-secret-value-must-not-leak";
+    const server = new grpc.Server();
+    addWireService(server, {
+      CreateSandbox(call, callback) {
+        assert.ok(call.request.name !== undefined);
+        callback({ code: grpc.status.INVALID_ARGUMENT, details: call.request.name });
+      },
+      UpdateConfig(call, callback) {
+        assert.ok(call.request.sandbox !== undefined);
+        callback({ code: grpc.status.INVALID_ARGUMENT, details: call.request.sandbox });
+      },
+    });
+    const port = await bindWireServer(server);
+    const client = new GrpcOpenShellGatewayClient({ endpoint: `127.0.0.1:${port}` });
+    const create = (details: string) =>
+      client.createSandbox(
+        {
+          name: details,
+          workspace: "tenant-workspace",
+          requestId: "1c4b7e63-7d9f-4e66-8b4d-5c9e3b2e8f01",
+          labels: {},
+          annotations: {},
+          spec: {},
+          serviceExposures: [],
+        },
+        AbortSignal.timeout(2_000),
+      );
+    const update = (details: string) =>
+      client.updatePolicy(
+        {
+          workspace: "tenant-workspace",
+          sandbox: details,
+          policy: {},
+          expectedResourceVersion: "1",
+          requestId: "2d5c8f74-8e0a-4f77-9c5e-6d0f4c3f9012",
+        },
+        AbortSignal.timeout(2_000),
+      );
+    try {
+      for (const [method, invoke] of [
+        ["CreateSandbox", create],
+        ["UpdateConfig", update],
+      ] as const) {
+        for (const [prefix, validationCategory] of [
+          ["policy contains unsafe content: ", "POLICY_SAFETY"],
+          ["policy middleware validation failed: ", "POLICY_MIDDLEWARE_VALIDATION"],
+        ] as const) {
+          await assert.rejects(
+            invoke(`${prefix}unknown tls value 'terminate'; ${reflectedSecret}`),
+            (error) => {
+              assert.ok(error instanceof SandboxRevisionUnsupportedError, String(error));
+              assert.ok(!(error instanceof DependencyUnavailableError));
+              assert.equal(error.code, "SANDBOX_POLICY_REJECTED");
+              assert.equal(
+                error.message,
+                `OpenShell ${method} rejected the sandbox policy with gRPC status 3 (${validationCategory}).`,
+              );
+              assert.equal(error.message.includes(reflectedSecret), false);
+              assert.equal(error.message.includes(prefix), false);
+              assert.deepEqual(error.requestDiagnostic, {
+                method,
+                grpcStatus: grpc.status.INVALID_ARGUMENT,
+                validationCategory,
+              });
+              return true;
+            },
+          );
+        }
+        // Embedded/mismatched prefixes or other INVALID_ARGUMENT rejections stay retryable.
+        for (const details of [
+          `reflected policy contains unsafe content: ${reflectedSecret}`,
+          `unrecognized policy error: ${reflectedSecret}`,
+        ]) {
+          await assert.rejects(invoke(details), (error) => {
+            assert.ok(!(error instanceof SandboxRevisionUnsupportedError), String(error));
+            assert.ok(error instanceof DependencyUnavailableError);
+            assert.equal(error.message, `OpenShell ${method} failed with gRPC status 3.`);
+            assert.equal(error.message.includes(reflectedSecret), false);
+            assert.deepEqual(error.requestDiagnostic, {
+              method,
+              grpcStatus: grpc.status.INVALID_ARGUMENT,
+              validationCategory: "UNKNOWN",
+            });
+            return true;
+          });
+        }
+      }
     } finally {
       client.close();
       await shutdownWireServer(server);

@@ -1,7 +1,7 @@
 ---
 created: 2026-08-20
-updated: 2026-11-07
-last_updated_session: authoring-run/cc94d782-dafd-44ca-bc46-6d902f4ae4d1
+updated: 2026-12-05
+last_updated_session: authoring-run/0239529e-971c-4904-a8b8-c80b4c115067
 ---
 
 # Compute Driver Lifecycle Hooks Flow
@@ -18,7 +18,7 @@ stops when Compute returns its existing lifecycle observation to OCC or the inde
 
 - Trigger: OCC reconciliation or an independently claimed Namespace or Agent revision lifecycle job.
 - Source: `apps/controller/src/composition/installation-config.ts:loadInstallationConfiguration`,
-  `packages/occ/src/index.ts:OpenClawController.selectDriver`, and
+  `packages/occ/src/driver-registry.ts:DriverRegistry.selectDriver`, and
   `apps/controller/src/worker.ts:ControllerWorker`.
 - Assumptions: one server-owned Installation, exact selected Driver identities, established IAM
   authorization, a Namespace or saved Agent version, and an unchanged concrete ComputeDriver.
@@ -40,8 +40,8 @@ graph TD
     D -->|delete Namespace| H["OCC checks eligibility and cleans registrations"]
     E -->|success| I["Report ready"]
     F -->|ready| J["Return readiness for worker activation"]
-    E -->|failure| K["Compensate completed owners in reverse"]
-    F -->|failure| K
+    E -->|pending or failed| M["Block readiness and keep completed effects"]
+    F -->|beforeWorkloadStart fails| K["Try stop hooks for completed owners in reverse order"]
     G -->|revocation fails| L["Preserve owned runtime for retry"]
     H -->|revocation fails| L
   end
@@ -54,8 +54,8 @@ graph TD
 `apps/controller/src/composition/installation-config.ts:loadInstallationConfiguration`
 
 The [Driver package loading flow](driver-plugin-loading.md) resolves exact IAM,
-Configuration, and Compute identities. OCC and worker startup attach selected
-non-Compute lifecycle owners once before the first operation. The selected IAM
+Configuration, and Compute identities. During OCC and worker startup, the OCC Driver registry gives Compute its selected
+lifecycle hooks before publishing each new selection. The selected IAM
 Driver remains stable and loads current policy for every authorization decision.
 
 Trusted startup enforces the
@@ -91,6 +91,17 @@ Compute to prepare infrastructure, then runs selected Namespace participants.
 Pending or failed setup blocks readiness. Retries recheck completed effects;
 there is no Namespace compensation. OpenShell can create its namespace-owned
 gateway before any Agent exists. See [Namespace hooks](../reference/drivers/namespace-lifecycle.md).
+
+For the guarded stock Box tenant, Compute resolves the live Namespace before
+infrastructure writes. `apps/controller/src/drivers/compute/kubernetes/index.ts:StockKubernetesNamespace.verify`
+checks the UID, owner, Gateway membership, lifecycle, and six Pod Security labels.
+Compute leaves Namespace metadata to the operator, reconciles tenant resources,
+and verifies the binding again before reporting readiness.
+`apps/controller/src/drivers/compute/kubernetes/index.ts:resolveKubernetesControlNamespace`
+uses the same check for Configuration and Secret storage. A mismatch stops the
+operation before the Drivers access namespaced resources. Both deletion paths
+refuse the bound Namespace. See the
+[operator sequence](../reference/drivers/kubernetes-compute/configuration.md#guarded-stock-box-tenant).
 
 ### 4. Validate launch contributions before starting a workload
 
@@ -179,6 +190,12 @@ after the remaining resources. The worker settles deletion only from the resulti
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-05 00:58: Trace guarded Namespace verification through Compute and tenant storage. (authoring-run/0239529e-971c-4904-a8b8-c80b4c115067 - 01ed803af1f27b45d0d4a11e750e60b24bc52ae9)
+
+- 2026-11-22 21:57: Correct Namespace readiness and workload hook cleanup branches. (authoring-run/e2bf3c80-1ad0-4e71-b380-f12048c9fc37 - 51156ad89111a818a4515e3f902d7e6fbc09f065)
+
+- 2026-11-20 16:28: Trace lifecycle hook selection through the OCC Driver registry. (authoring-run/0c835bbb-ddf1-4774-98f0-abeeaad6ed97 - 890c90afd2db8ab7406fe4ea0f7483be2a44e597)
 
 - 2026-11-06 23:26: Move Namespace orchestration to OCC in the accompanying implementation. (authoring-run/cc94d782-dafd-44ca-bc46-6d902f4ae4d1 - 91b1a51eb)
 

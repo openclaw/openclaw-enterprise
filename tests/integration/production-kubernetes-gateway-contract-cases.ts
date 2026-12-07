@@ -1,10 +1,8 @@
 import assert from "node:assert/strict";
 import { X509Certificate } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
-import { isIP } from "node:net";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { checkServerIdentity, rootCertificates } from "node:tls";
 
 import Type, { type Static, type TSchema } from "typebox";
@@ -17,8 +15,14 @@ import {
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { ConfigurationValidationError } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
-import { conformanceKubernetesOptions } from "../helpers/kubernetes-compute.mjs";
-import { parseProductionChart, renderExecutionChart } from "../helpers/production-chart.ts";
+import { conformanceKubernetesOptions } from "../helpers/kubernetes-compute.ts";
+import { loadYaml, yamlMapping } from "../helpers/kubernetes-yaml.ts";
+import {
+  parseProductionChart,
+  productionValues,
+  renderExecutionChart,
+  renderProductionChart,
+} from "../helpers/production-chart.ts";
 import {
   gatewayRoutingValues,
   gatewaySandboxValues,
@@ -28,6 +32,7 @@ import {
   type ChartValues,
 } from "../helpers/production-chart-network-fixture.ts";
 import { findResource } from "../helpers/production-chart-resource.ts";
+import { qaHybridRoutingValues } from "../helpers/qa-hybrid-routing.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 const productionGatewayName = "oce-agent-gateways";
@@ -105,18 +110,6 @@ const deploymentSpec = Type.Object({
     }),
   }),
 });
-const installationExample = Type.Object({
-  drivers: Type.Object({
-    compute: Type.Object({
-      configuration: Type.Object({
-        gatewayRouting: Type.Object({
-          hostname: Type.Optional(Type.String()),
-          sandbox: Type.Optional(Type.Object({ domain: Type.String() })),
-        }),
-      }),
-    }),
-  }),
-});
 const loadedGatewayRouting = Type.Object({
   hostname: Type.Optional(Type.String()),
   envoyNamespace: Type.String(),
@@ -136,6 +129,24 @@ async function resources(stdout: string): Promise<ChartResource[]> {
   const decoded: unknown = await parseProductionChart(stdout);
   assert.ok(Check(namedResources, decoded), "Expected named Kubernetes resources from Helm");
   return decoded;
+}
+
+function yamlRecord(value: unknown): Record<string, unknown> | undefined {
+  if (value === null || value === undefined) {
+    throw new TypeError("Cannot read a field from a null Helm value");
+  }
+  return asRecord(value);
+}
+
+async function firstResource(stdout: string, kind: string, name?: string) {
+  const object = (await parseProductionChart(stdout)).find((document) => {
+    const resource = yamlRecord(document);
+    return (
+      resource?.kind === kind &&
+      (name === undefined || yamlRecord(resource.metadata)?.name === name)
+    );
+  });
+  return asRecord(object);
 }
 
 function resourceSpec<S extends TSchema>(
@@ -185,25 +196,6 @@ function configurationFailure(
   assert.match(detail.message, message);
 }
 
-async function readInstallationExample() {
-  const controllerRequire = createRequire(
-    new URL("../../apps/controller/package.json", import.meta.url),
-  );
-  const sdk: unknown = controllerRequire("@kubernetes/client-node");
-  const loadYaml = asRecord(sdk)?.loadYaml;
-  assert.ok(typeof loadYaml === "function", "Expected the Kubernetes SDK YAML loader");
-  const source = await readFile(
-    new URL("../../deploy/examples/production/installation.yaml", import.meta.url),
-    "utf8",
-  );
-  const decoded: unknown = loadYaml(source.replace("<actual-proxy-source-cidr>", "192.0.2.10/32"));
-  assert.ok(
-    Check(installationExample, decoded),
-    "Expected the production example's Compute routing",
-  );
-  return decoded;
-}
-
 export function registerTenantGatewayPortCase(): void {
   test(
     "the chart refuses tenant Gateway ports Compute refuses for the runtime status port",
@@ -223,7 +215,13 @@ export function registerTenantGatewayPortCase(): void {
             gatewayName: productionGatewayName,
             gatewayNamespace: "openclaw-system",
             envoyNamespace: "envoy-gateway-system",
-            ...(sandbox ? { sandbox: { domain: "previews.example.test" } } : {}),
+            ...(sandbox
+              ? {
+                  public: {
+                    domains: [{ purpose: "sandbox", hostname: "*.previews.example.test" }],
+                  },
+                }
+              : {}),
           },
         });
       };
@@ -295,17 +293,33 @@ export function registerProductionGatewayHostnameCase(sandboxValues: ChartValues
       const { loadInstallationConfiguration } =
         await import("../../apps/controller/src/composition/installation-config.ts");
       const directory = await temporaryDirectory(t, "occ-control-hostname-");
-      const example = await readInstallationExample();
+      const source = await readFile(
+        new URL("../../deploy/examples/production/installation.yaml", import.meta.url),
+        "utf8",
+      );
+      const example = source.replace("<actual-proxy-source-cidr>", "192.0.2.10/32");
+      const external = loadYaml(example);
+      const compute = yamlMapping(external, "drivers", "compute", "configuration");
+      const externalRouting = {
+        gatewayName: productionGatewayName,
+        gatewayNamespace: "openclaw-system",
+        envoyNamespace: "envoy-gateway-system",
+      };
       // Node accepts PeerCertificate metadata for this identity check. Keep the
       // chart's rendered names as the only SANs and prevent common-name fallback.
       const [rootCertificate] = rootCertificates;
       assert.ok(rootCertificate);
       const peer = new X509Certificate(rootCertificate).toLegacyObject();
       const installationPath = join(directory, "installation.yaml");
-      const load = () =>
+      const load = (chart?: string) =>
         loadInstallationConfiguration({
           mode: "production",
-          environment: { OCC_CONFIG_PATH: installationPath },
+          environment: {
+            OCC_CONFIG_PATH: installationPath,
+            OCC_CHART_GATEWAY_ROUTING: chart,
+            OCC_AUTH_BASE_URL: "https://occ.example.invalid",
+            OCC_AGENT_NATIVE_ADMIN_DOMAIN: "agents.example.invalid",
+          },
         });
       const invalid = [
         "192.168.1",
@@ -329,11 +343,17 @@ export function registerProductionGatewayHostnameCase(sandboxValues: ChartValues
         `${"a".repeat(64)}.test`,
         `${"a".repeat(63)}.${"a".repeat(63)}.${"a".repeat(63)}.${"a".repeat(62)}`,
       ];
+      // An external Gateway can serve IP SANs. The Helm certificate requests DNS SANs only.
+      for (const hostname of ["192.168.1.1", "192.0.2.1", "0.0.0.0", "255.255.255.255"]) {
+        compute.gatewayRouting = { ...externalRouting, hostname };
+        await writeFile(installationPath, JSON.stringify(external));
+        assert.ok(await load());
+        await assert.rejects(
+          render({ ...gatewayRoutingValues, "gatewayRouting.private.hostname": hostname }),
+          helmRefusal("gatewayRouting.private.hostname must be a DNS hostname"),
+        );
+      }
       const valid = [
-        "192.168.1.1",
-        "192.0.2.1",
-        "0.0.0.0",
-        "255.255.255.255",
         "0xdead.gateway.example.test",
         "proxy.example.test",
         `${"a".repeat(63)}.test`,
@@ -342,27 +362,15 @@ export function registerProductionGatewayHostnameCase(sandboxValues: ChartValues
         undefined,
       ];
       for (const hostname of [...invalid, ...valid]) {
-        const configuration = structuredClone(example);
-        if (hostname === undefined) {
-          delete configuration.drivers.compute.configuration.gatewayRouting.hostname;
-        } else {
-          configuration.drivers.compute.configuration.gatewayRouting.hostname = hostname;
-        }
-        await writeFile(installationPath, JSON.stringify(configuration));
-        // Helm --set reads a bare integer or 0x hex as a number. Pass those spellings
-        // with --set-string so the chart sees the hostname the Installation stores.
-        const renderHostname = () => {
-          if (hostname === undefined) {
-            return render(gatewayRoutingValues);
-          }
-          if (/^(?:0x[0-9a-f]*|\d+)$/.test(hostname)) {
-            return render(gatewayRoutingValues, {
-              strings: { "gatewayRouting.hostname": hostname },
-            });
-          }
-          return render({ ...gatewayRoutingValues, "gatewayRouting.hostname": hostname });
-        };
+        // Invalid names cannot reach startup through Helm. Exercise the explicit
+        // external Gateway path too, where Compute must reject them independently.
+        const renderHostname = () =>
+          render(gatewayRoutingValues, {
+            strings: hostname === undefined ? {} : { "gatewayRouting.private.hostname": hostname },
+          });
         if (hostname !== undefined && invalid.includes(hostname)) {
+          compute.gatewayRouting = { ...externalRouting, hostname };
+          await writeFile(installationPath, JSON.stringify(external));
           await assert.rejects(load(), (error: unknown) => {
             configurationFailure(
               error,
@@ -376,20 +384,22 @@ export function registerProductionGatewayHostnameCase(sandboxValues: ChartValues
           });
           await assert.rejects(
             renderHostname(),
-            helmRefusal(
-              hostname === "api.123"
-                ? "gatewayRouting.hostname must be a DNS hostname without a port or path. A numeric or 0x last label parses as IPv4; use a DNS name resolving to the gateway that its TLS certificate covers"
-                : "gatewayRouting.hostname must be a DNS hostname without a port or path",
-            ),
+            helmRefusal("gatewayRouting.private.hostname must be a DNS hostname"),
             hostname,
           );
           continue;
         }
-        const loaded = await load();
+        await writeFile(installationPath, example);
+        const objects = await resources((await renderHostname()).stdout);
+        const api = resourceSpec(objects, "Deployment", "openclaw-enterprise-api", deploymentSpec);
+        const input = api.template.spec.containers[0]?.env.find(
+          ({ name }) => name === "OCC_CHART_GATEWAY_ROUTING",
+        );
+        assert.ok(input?.value);
+        const loaded = await load(input.value);
         assert.ok(loaded, "Expected the production example to load");
         const routing = loaded.installation.drivers.compute.configuration.gatewayRouting;
         assert.ok(Check(loadedGatewayRouting, routing), "Expected loaded Compute routing");
-        const objects = await resources((await renderHostname()).stdout);
         const listener = httpsListener(objects, productionGatewayName);
         const envoy = resourceSpec(objects, "EnvoyProxy", productionGatewayName, envoyProxySpec);
         const certificateName = `${productionGatewayName}-tls`;
@@ -407,40 +417,31 @@ export function registerProductionGatewayHostnameCase(sandboxValues: ChartValues
           `${envoy.provider.kubernetes.envoyService.name}.${routing.envoyNamespace}.svc`;
         assert.equal(listener.hostname, expected);
         assert.deepEqual(certificate.dnsNames, [expected]);
-        // Admission preserves canonical IPv4 syntax, but the standard chart requests
-        // DNS SANs, not IP SANs. A rendered address is not a usable TLS endpoint.
         const identityError = checkServerIdentity(expected, {
           ...peer,
           subject: {},
           subjectaltname: certificate.dnsNames.map((name) => `DNS:${name}`).join(", "),
         });
-        if (isIP(expected) === 4) {
-          assert.ok(identityError && "code" in identityError);
-          assert.equal(identityError.code, "ERR_TLS_CERT_ALTNAME_INVALID");
-        } else {
-          assert.equal(identityError, undefined);
-        }
-        assert.equal(routing.hostname, hostname);
+        assert.equal(identityError, undefined);
+        assert.equal(routing.hostname, hostname || undefined);
       }
-      // Direct IPv4 passes address admission only; an Agent-prefixed suffix cannot be a URL host.
       for (const domain of ["192.0.2.1", "previews.example.test", "0xdead.previews.example.test"]) {
-        const configuration = structuredClone(example);
-        configuration.drivers.compute.configuration.gatewayRouting.sandbox = { domain };
-        await writeFile(installationPath, JSON.stringify(configuration));
+        compute.gatewayRouting = {
+          ...externalRouting,
+          public: { domains: [{ purpose: "sandbox", hostname: `*.${domain}` }] },
+        };
+        await writeFile(installationPath, JSON.stringify(external));
         const rendered = () =>
-          render({ ...sandboxValues, "gatewayRouting.sandbox.domain": domain });
+          render({ ...sandboxValues, "gatewayRouting.public.domains[0].hostname": `*.${domain}` });
         if (domain === "192.0.2.1") {
           await assert.rejects(load(), (error: unknown) => {
-            configurationFailure(
-              error,
-              "/gatewayRouting/sandbox/domain",
-              /Sandbox domain must be a DNS hostname.*Agent label/,
-            );
+            assert.ok(error instanceof ConfigurationValidationError);
+            assert.equal(error.error.details[0]?.path, "/gatewayRouting/public/domains/0/hostname");
             return true;
           });
           await assert.rejects(
             rendered(),
-            /gatewayRouting\.sandbox\.domain must be a DNS hostname.*Agent label/,
+            /must be a DNS hostname without a numeric or 0x last label/,
           );
         } else {
           assert.ok(await load(), "Expected the sandbox domain to load");
@@ -464,8 +465,8 @@ export function registerExternalGatewayTrustCase({
         (
           await render({
             ...externalGatewayRoutingValues,
-            "gatewayRouting.caSecretName": "occ-private-ca",
-            "gatewayRouting.caSecretKey": "ca.crt",
+            "gatewayRouting.private.caSecretName": "occ-private-ca",
+            "gatewayRouting.private.caSecretKey": "ca.crt",
           })
         ).stdout,
       );
@@ -581,4 +582,164 @@ export function registerExecutionGatewayHostnameCase(): void {
       );
     }
   });
+}
+
+type ProductionValuesRenderer = (
+  extraArgs: string[],
+  options?: { maxBuffer?: number },
+) => Promise<{ stdout: string }>;
+
+export function registerProductionGatewayNameCase(
+  renderProductionValuesExample: ProductionValuesRenderer,
+): void {
+  test("Helm refuses a Gateway name Compute refuses", tooling, async () => {
+    const refusals: readonly (readonly [string, string])[] = [
+      ["--set", "Bad_Name"],
+      ["--set-string", " oce-agent-gateways "],
+      ["--set-string", "a".repeat(64)],
+    ];
+    for (const [flag, gatewayName] of refusals) {
+      await assert.rejects(
+        renderProductionValuesExample([flag, `gatewayRouting.gatewayName=${gatewayName}`]),
+        /gatewayRouting\.gatewayName must be a DNS-safe Kubernetes resource name/,
+      );
+    }
+    const sixtyThree = "a".repeat(63);
+    const { stdout } = await renderProductionValuesExample(
+      ["--set-string", `gatewayRouting.gatewayName=${sixtyThree}`],
+      { maxBuffer: 2_000_000 },
+    );
+    const gateway = await firstResource(stdout, "Gateway");
+    assert.equal(gateway && yamlRecord(gateway.metadata)?.name, sixtyThree);
+  });
+}
+
+export async function checkRemoteNodeCidrs(t: TestContext): Promise<void> {
+  for (const override of [
+    { "gatewayRouting.private.remoteNodeCidrs[0]": "not-a-cidr" },
+    { "gatewayRouting.private.remoteNodeCidrs[0]": "010.0.0.1/32" },
+    { "gatewayRouting.private.remoteNodeCidrs[0]": "12345::/64" },
+    { "gatewayRouting.private.remoteNodeCidrs[0]": "::ffff:999.1.2.3/32" },
+    // A /0 prefix would remove the source restriction on the private listener.
+    { "gatewayRouting.private.remoteNodeCidrs[0]": "0.0.0.0/0" },
+    { "gatewayRouting.private.remoteNodeCidrs[0]": "::/0" },
+  ]) {
+    await assert.rejects(
+      render({ ...gatewayRoutingValues, ...override }),
+      /gatewayRouting\.private\.remoteNodeCidrs/,
+    );
+  }
+
+  await render({
+    ...gatewayRoutingValues,
+    "gatewayRouting.private.remoteNodeCidrs[0]": "10.0.0.1/32",
+  });
+
+  // Render the other valid ranges together using the actual Compose QA profile.
+  // Packaging defaults can hide a required setting missing from the fixture.
+  const cidrs = ["10.0.0.0/8", "::/64", "::ffff:10.0.0.0/120"];
+  const values = qaHybridRoutingValues({
+    controllerChartImage: "registry.example.invalid/controller@sha256:" + "a".repeat(64),
+    consoleUrl: "https://console.example.test",
+    adminEmail: "admin@example.test",
+    databaseIp: "10.0.0.2",
+    nodeIp: "10.0.0.1",
+    nodeName: "worker-kubernetes",
+    agentNativeAdminDomain: "admin.example.test",
+  });
+  values.gatewayRouting.private.remoteNodeCidrs = cidrs;
+  const directory = await temporaryDirectory(t, "qa-hybrid-routing-");
+  const valuesFile = join(directory, "routing-values.json");
+  await writeFile(valuesFile, JSON.stringify(values));
+  const { stdout } = await renderProductionChart(
+    {},
+    {
+      release: "openclaw-enterprise",
+      namespace: "oce-system",
+      valuesFiles: [valuesFile],
+      omit: Object.keys(productionValues),
+    },
+  );
+  assert.partialDeepStrictEqual(await parseProductionChart(stdout), [
+    {
+      kind: "NetworkPolicy",
+      metadata: { namespace: "envoy-gateway-system" },
+      spec: { ingress: [{ from: cidrs.map((cidr) => ({ ipBlock: { cidr } })) }] },
+    },
+  ]);
+}
+
+function itemZero(value: unknown): unknown {
+  return Array.isArray(value) ? value[0] : asRecord(value)?.["0"];
+}
+
+export function registerExecutionPortAndDnsCase(): void {
+  test(
+    "execution chart refuses an Envoy HTTPS port or DNS namespace the cluster refuses",
+    tooling,
+    async () => {
+      const template = renderExecutionChart;
+      const proxyPolicy = (stdout: string) =>
+        firstResource(stdout, "NetworkPolicy", "oce-harness-proxy");
+      // Compute validatePort takes integers from 1 to 65535; Sprig int would truncate 10443.5.
+      // Sprig int turns a value too big for 64 bits into 0, which the lower bound catches.
+      for (const port of ["0", "65536", "10443.5", "-1", "true", "99999999999999999999"]) {
+        await assert.rejects(
+          template("--set", `routing.envoyHttpsTargetPort=${port}`),
+          /routing\.envoyHttpsTargetPort must be an integer TCP port from 1 to 65535/,
+          port,
+        );
+      }
+      for (const port of [1, 65535]) {
+        const policy = await proxyPolicy(
+          (await template("--set", `routing.envoyHttpsTargetPort=${port}`)).stdout,
+        );
+        const ingress = itemZero(asRecord(policy?.spec)?.ingress);
+        const portRule = itemZero(asRecord(ingress)?.ports);
+        assert.equal(asRecord(portRule)?.port, port);
+      }
+      // The DNS egress rule selects kubernetes.io/metadata.name, which holds a Namespace name.
+      for (const namespace of ["Kube-System", "kube.system", "-dns", "a".repeat(64)]) {
+        await assert.rejects(
+          template("--set-string", `dns.namespace=${namespace}`),
+          /dns\.namespace must be a Kubernetes namespace name \(a DNS label of at most 63 characters\)/,
+          namespace,
+        );
+      }
+      const namespace = "a".repeat(63);
+      const policy = await proxyPolicy(
+        (await template("--set-string", `dns.namespace=${namespace}`)).stdout,
+      );
+      const egress = itemZero(asRecord(policy?.spec)?.egress);
+      const destination = itemZero(asRecord(egress)?.to);
+      const selector = asRecord(asRecord(destination)?.namespaceSelector);
+      assert.equal(asRecord(selector?.matchLabels)?.["kubernetes.io/metadata.name"], namespace);
+    },
+  );
+}
+
+const envoyServiceTypeSpec = Type.Object({
+  provider: Type.Object({
+    kubernetes: Type.Object({ envoyService: Type.Object({ type: Type.String() }) }),
+  }),
+});
+
+export async function checkGatewayServiceTypes(): Promise<void> {
+  // EnvoyProxy envoyService.type accepts only these three. Any other value rendered, and the
+  // apply failed after the pre-install hooks had migrated and bootstrapped the Installation.
+  for (const serviceType of ["clusterIP", "ExternalName"]) {
+    await assert.rejects(
+      render({ ...gatewayRoutingValues, "gatewayRouting.serviceType": serviceType }),
+      /gatewayRouting\.serviceType must be ClusterIP, LoadBalancer or NodePort/,
+      serviceType,
+    );
+  }
+  for (const serviceType of ["LoadBalancer", "NodePort"]) {
+    const envoy = await firstResource(
+      (await render({ ...gatewayRoutingValues, "gatewayRouting.serviceType": serviceType })).stdout,
+      "EnvoyProxy",
+    );
+    assert.ok(Check(envoyServiceTypeSpec, envoy?.spec), "Expected an EnvoyProxy service type");
+    assert.equal(envoy.spec.provider.kubernetes.envoyService.type, serviceType);
+  }
 }

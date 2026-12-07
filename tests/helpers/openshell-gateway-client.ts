@@ -1,7 +1,7 @@
 import {
   GrpcOpenShellGatewayClient,
   type OpenShellGatewayClient,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 
 function unexpectedRpc(operation: keyof OpenShellGatewayClient) {
   return async (): Promise<never> => {
@@ -18,7 +18,6 @@ export const unconfiguredGateway = {
   deleteWorkspace: unexpectedRpc("deleteWorkspace"),
   createSandbox: unexpectedRpc("createSandbox"),
   getSandbox: unexpectedRpc("getSandbox"),
-  getServiceUrl: unexpectedRpc("getServiceUrl"),
   getService: unexpectedRpc("getService"),
   deleteService: unexpectedRpc("deleteService"),
   deleteSandbox: unexpectedRpc("deleteSandbox"),
@@ -40,12 +39,9 @@ export const unconfiguredGateway = {
   updateProviderCredentials: unexpectedRpc("updateProviderCredentials"),
   updateProviderConfig: unexpectedRpc("updateProviderConfig"),
   getProviderCredential: unexpectedRpc("getProviderCredential"),
+  attachSandboxProvider: unexpectedRpc("attachSandboxProvider"),
   detachSandboxProvider: unexpectedRpc("detachSandboxProvider"),
   getSandboxProviderStatus: unexpectedRpc("getSandboxProviderStatus"),
-  configureProviderRefresh: unexpectedRpc("configureProviderRefresh"),
-  rotateProviderCredential: unexpectedRpc("rotateProviderCredential"),
-  getProviderRefreshStatus: unexpectedRpc("getProviderRefreshStatus"),
-  deleteProviderRefresh: unexpectedRpc("deleteProviderRefresh"),
   close() {},
 } satisfies OpenShellGatewayClient;
 

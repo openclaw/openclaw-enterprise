@@ -50,8 +50,10 @@ node --test tests/integration/first-agent-startup.test.ts
 ## Check packaged OpenShell Workspace resources
 
 With Helm and `jq` installed, point the test at a directory containing the
-stock OpenShell `0.1.8` packages `helm-chart-0.1.8.tgz` and
-`openshell-workspace-0.1.8.tgz`.
+stock OpenShell `0.1.11` chart archives `openshell-0.1.11.tgz` and
+`openshell-workspace-0.1.11.tgz`. Use `helm pull` with `--version 0.1.11` for
+`oci://quay.io/ai-openshell/charts/openshell` and
+`oci://quay.io/ai-openshell/charts/openshell-workspace`.
 
 ```sh
 OCC_TEST_OPENSHELL_STOCK_CHART_DIRECTORY=/path/to/stock/charts \
@@ -94,17 +96,17 @@ node --test tests/integration/oidc-provider.test.ts
 ```
 
 The HTTPS fixture and the `fakeOidc` fetch adapter share the
-[OIDC protocol handler](../../tests/helpers/oidc-provider.mjs). The fixture grants
+[OIDC protocol handler](../../tests/helpers/oidc-provider.ts). The fixture grants
 one synthetic subject without a login screen; keep it on a disposable test network.
 These checks exercise the fixture, not a real identity provider or installed OCE
 sign-in.
 
-[Create run-owned material](../../tests/helpers/oidc-provider-material.mjs) once
+[Create run-owned material](../../tests/helpers/oidc-provider-material.ts) once
 per rehearsal and retain it across controller replacements. It generates the
 client, subject, and TLS material in a private subdirectory and removes partial
 output if setup fails. Stop provider users before calling its returned `dispose`.
 
-The [server entrypoint](../../tests/helpers/oidc-provider-server.mjs) takes that
+The [server entrypoint](../../tests/helpers/oidc-provider-server.ts) takes that
 material directory as its argument. `OIDC_LISTEN_HOST` and `OIDC_LISTEN_PORT`
 default to loopback and an ephemeral port; select the disposable network's bind
 address and port explicitly for a packaged fixture. The caller owns stopping the
@@ -127,7 +129,7 @@ retain source identity, observed resource identities, refusal output, assertion
 outcomes and final cleanup status. The normal PR lane does not forward this
 optional directory; use its ordinary result and cleanup reports.
 
-Prepare the digest-pinned K3s image selected by `scripts/ci/prepare.mjs` and
+Prepare the digest-pinned K3s image selected by `scripts/ci/prepare.ts` and
 k3d's support images before execution. Allow capacity for one disposable
 single-server cluster and one small volume consumer at a time. The host must
 expose its local Docker socket and the server's PID/cgroup identity. The fixture
@@ -176,6 +178,7 @@ gateway, or a model turn.
 On a host approved for browser automation:
 
 ```sh
+pnpm docs:install
 pnpm exec playwright install chromium
 pnpm test:console-browser
 ```
@@ -186,8 +189,8 @@ browser policies. Set `OCC_TEST_CONSOLE_ARTIFACT_DIR` to retain screenshots.
 
 The three native Agent admin cases use Linux Chromium's NSS trust store. The
 Console browser command reports these three as skipped on macOS and Windows.
-For the full suite, use a disposable Ubuntu VM with Chromium sandbox support,
-`libnss3-tools`, and the Go version in `go.mod`. Set up the checkout as above,
+For the full suite, use a disposable Ubuntu VM with Chromium sandbox support and
+`libnss3-tools`. Set up the checkout as above,
 then run the Console browser command or just the Agent detail cases:
 
 ```sh
@@ -224,13 +227,11 @@ OpenAPI contract without controller dependencies, run:
 node scripts/generate-occ-api-reference.ts --check
 ```
 
-Run `pnpm hooks:install` to reinstall the managed pre-push hook. It refuses to
-replace an unmanaged hook and preserves `core.hooksPath`. The hook requires the
-Bun version in `.bun-version` and invokes that executable's formatter directly,
-without running package scripts. It checks files on disk in the active checkout,
-including unstaged edits. To verify formatting
-for a trusted outgoing commit, run `pnpm format:check` in a clean, isolated
-checkout of its exact commit ID with matching dependencies already installed.
+Run `pnpm hooks:install` to refresh the [managed hooks](../../CONTRIBUTING.md).
+Pre-commit checks [staged documentation](../taxonomy.md#check-staged-pages).
+Pre-push runs the formatter from the pinned Bun version directly, including
+unstaged edits. To check a trusted outgoing commit, run `pnpm format:check`
+in a clean checkout of that commit with matching dependencies installed.
 
 ## Metrics and observability tests
 
@@ -338,7 +339,7 @@ NetworkPolicy. Use a fresh private state directory for each run:
 ```sh
 OBS_LANE=k3d-observability
 OBS_RUN_DIR=$(mktemp -d)
-env -u OPENAI_API_KEY node scripts/ci/prepare.mjs --lane "$OBS_LANE" --state "$OBS_RUN_DIR/state.json" && \
+env -u OPENAI_API_KEY node scripts/ci/prepare.ts --lane "$OBS_LANE" --state "$OBS_RUN_DIR/state.json" && \
   env -u OPENAI_API_KEY node scripts/ci/run-tests.ts run "$OBS_LANE" --state "$OBS_RUN_DIR/state.json" --results "$OBS_RUN_DIR/results.json"
 ```
 
@@ -367,7 +368,7 @@ Run from the checkout root with a fresh state directory.
 ```sh
 OBS_LANE=k3d-otel
 OBS_RUN_DIR=$(mktemp -d)
-corepack pnpm exec node scripts/ci/prepare.mjs --lane "$OBS_LANE" --state "$OBS_RUN_DIR/state.json" && \
+corepack pnpm exec node scripts/ci/prepare.ts --lane "$OBS_LANE" --state "$OBS_RUN_DIR/state.json" && \
   corepack pnpm exec node scripts/ci/run-tests.ts run "$OBS_LANE" --state "$OBS_RUN_DIR/state.json" --results "$OBS_RUN_DIR/results.json"
 ```
 

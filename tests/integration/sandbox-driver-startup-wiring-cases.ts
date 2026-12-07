@@ -1,39 +1,34 @@
+import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import assert from "node:assert/strict";
 import { chmod, mkdtemp, rm, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import test from "node:test";
 import pg from "pg";
-import {
-  AGENT_RUNTIME_ENTRYPOINT,
-  NATIVE_WORKER_ENTRYPOINT,
-} from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
-import { OpenShellCredentialRefreshDriver } from "../../apps/controller/src/drivers/credential-refresh/openshell.ts";
+import { NATIVE_WORKER_ENTRYPOINT } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
+import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell/driver.ts";
+import { installationControllerOptions } from "../../apps/controller/src/composition/installation-config.ts";
+import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
 import {
   OpenShellSandboxDriver,
   type OpenShellSandboxDriverOptions,
-} from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+} from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import type {
   AgentRevision,
   ConfigurationValidationError,
   OpenShellBackendConfiguration,
 } from "../../packages/contracts/src/index.ts";
-import { ConfigurationHarnessError } from "../../packages/occ/src/index.ts";
+import { ConfigurationHarnessError, OpenClawController } from "../../packages/occ/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { reservedPortArgs } from "../helpers/available-port.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
-import { conformanceKubernetesOptions } from "../helpers/kubernetes-compute.mjs";
+import { conformanceKubernetesOptions } from "../helpers/kubernetes-compute.ts";
 import { createSandboxCodexHarnessChecks } from "./sandbox-driver-codex-harness-cases.ts";
-import { createCredentialWithdrawalChecks } from "./sandbox-driver-credential-withdrawal-cases.ts";
 import { storedSandbox } from "./sandbox-driver-gateway-response-fixture.ts";
 import { createSandboxHarnessLifecycleChecks } from "./sandbox-driver-harness-lifecycle-cases.ts";
 import { openShellDriver } from "./sandbox-driver-openshell-fixture.ts";
-import {
-  verifyDedicatedHarnessSelection,
-  verifyRejectedCredentialGatewayExecutable,
-  verifySharedBackendComposition,
-} from "./sandbox-driver-startup-composition-cases.ts";
+import { verifyDedicatedHarnessSelection } from "./sandbox-driver-startup-composition-cases.ts";
 import { createSandboxStartupGuardChecks } from "./sandbox-driver-startup-guard-cases.ts";
 import {
   buildSandboxInstallation as sandboxInstallation,
@@ -61,10 +56,6 @@ type HarnessOptions = {
 };
 type RefusalDetail = ConfigurationValidationError["error"]["details"][number];
 type Harness = AgentRevision["harness"];
-type CredentialGatewayFactory = Parameters<
-  typeof createCredentialWithdrawalChecks
->[0]["credentialGatewayOverProviders"];
-
 function dedicatedHarness(id: string, mode: Harness["mode"] = "dedicated"): Harness {
   return { id, version: "1.0.0", mode, overrides: {}, configuration: {} };
 }
@@ -89,21 +80,6 @@ function invalidValue(path: string, message: string): RefusalDetail[] {
   return [{ path, code: "INVALID_VALUE", message }];
 }
 
-export function credentialWithdrawalChecks(
-  credentialGatewayOverProviders: CredentialGatewayFactory,
-) {
-  return createCredentialWithdrawalChecks({
-    OpenShellCredentialRefreshDriver,
-    conformanceKubernetesOptions,
-    credentialGatewayOverProviders,
-    kubernetesObjectClient,
-    openShellDriver,
-    rejectsAtStartup,
-    runtimeSandboxFixture,
-    sandboxInstallation,
-    structuralRefusal,
-  });
-}
 export function sandboxStartupGuardChecks() {
   return createSandboxStartupGuardChecks({
     conformanceKubernetesOptions,
@@ -138,19 +114,14 @@ export const harnessLifecycleChecks = createSandboxHarnessLifecycleChecks({
   storedSandbox,
 });
 export const codexHarnessChecks = createSandboxCodexHarnessChecks({
-  agentRuntimeEntrypoint: AGENT_RUNTIME_ENTRYPOINT,
   codexRequirements,
-  conformanceKubernetesOptions,
   dedicatedRevision,
-  harnessRuntimeCommand,
   namespaceContext,
   runtimeSandboxFixture,
   workspaceGatewayClient,
 });
 
-export function registerSandboxDriverStartupWiringCases(
-  credentialGatewayOverProviders: CredentialGatewayFactory,
-) {
+export function registerSandboxDriverStartupWiringCases() {
   test("startup constructs the bundled OpenShell SandboxDriver before constructing Kubernetes Compute", async (t) => {
     const createdDriver = await loadInstallationFile(t, sandboxInstallation());
 
@@ -158,6 +129,8 @@ export function registerSandboxDriverStartupWiringCases(
     assert.equal(createdDriver.installation.drivers.sandbox.id, "openshell-sandbox");
     assert.equal(createdDriver.installation.drivers.sandbox.implementation, "openshell");
     assert.ok(createdDriver.sandboxDriver instanceof OpenShellSandboxDriver);
+    assert.equal(createdDriver.installation.drivers.compute.implementation, "occ/kubernetes");
+    assert.equal(createdDriver.computeDriver.constructor, KubernetesComputeDriver);
     assert.equal(createdDriver.sandboxDriver.id, "openshell-sandbox");
     assert.deepEqual(createdDriver.sandboxDriver.facets, ["networking", "filesystem", "process"]);
 
@@ -168,25 +141,66 @@ export function registerSandboxDriverStartupWiringCases(
     );
   });
 
-  test("startup composes both OpenShell members from one Backend", async (t) => {
-    await verifySharedBackendComposition(t);
-  });
+  test("startup selects the configured native Credential Proxy with TokenService", async (t) => {
+    const configuration = sandboxInstallation();
+    Object.assign(configuration.drivers, {
+      credential_proxy: { id: configuration.drivers.sandbox.id, implementation: "openshell" },
+      token_service: { id: "occ", configuration: {} },
+    });
+    const runtime = await loadInstallationFile(t, configuration);
+    assert.ok(runtime);
+    assert.equal(runtime.installation.drivers.token_service?.id, "occ");
+    const owner = runtime.credentialDeliveryRegistration!;
+    const proxy = owner.require("credential_proxy");
 
-  test("startup pairs the Credential Refresh Driver with its gateway on one OpenShell Backend", async (t) => {
-    await credentialWithdrawalChecks(
-      credentialGatewayOverProviders,
-    ).pairsCredentialRefreshWithGateway(t);
-  });
-
-  test("startup identifies the rejected Credential Gateway executable", (t) =>
-    verifyRejectedCredentialGatewayExecutable(t));
-
-  test("startup rejects an OpenShell Backend whose members are not both selected", async (t) => {
-    await rejectsAtStartup(
-      t,
-      (c) => Reflect.deleteProperty(c.drivers, "credential_gateway"),
-      /drivers\.credential_gateway must match the selected drivers\.credential_gateway\.id/,
+    assert.ok(proxy instanceof OpenShellCredentialProxyDriver);
+    assert.equal(owner.require("sandbox"), runtime.sandboxDriver);
+    const controller = new OpenClawController(
+      { id: "ins_native", name: "Native", createdAt: "2026-11-20T00:00:00Z" },
+      {
+        ...installationControllerOptions(runtime),
+        namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
+        backends: runtime.installation.backend,
+      },
     );
+    installSelectedSandboxDrivers(controller, runtime);
+    await controller.validateBackendConfiguration();
+    assert.equal(controller.selectedDriver("credential_proxy"), proxy);
+  });
+
+  test("startup refuses retired credential driver selections", async (t) => {
+    for (const [key, message] of [
+      [
+        "credential_gateway",
+        /drivers\.credential_gateway is retired\. Select TokenService, Sandbox, and a compatible Credential Proxy/,
+      ],
+      [
+        "credential_refresh",
+        /drivers\.credential_refresh is retired\. Select TokenService, Sandbox, and a compatible Credential Proxy/,
+      ],
+      [
+        "credential_proxy",
+        /legacy drivers\.credential_proxy startup setting is retired\. Set drivers\.credential_proxy\.implementation/,
+      ],
+    ] as const) {
+      await rejectsAtStartup(
+        t,
+        (configuration) => {
+          Object.assign(configuration.drivers, { [key]: { id: "retired", configuration: {} } });
+        },
+        message,
+      );
+      await rejectsAtStartup(
+        t,
+        (configuration) => {
+          Object.assign(firstBackend(configuration).drivers, { [key]: "retired" });
+        },
+        new RegExp(`drivers\\.${key}`),
+      );
+    }
+  });
+
+  test("startup rejects an OpenShell Backend whose Sandbox is not selected", async (t) => {
     await rejectsAtStartup(
       t,
       (c) => (firstBackend(c).drivers.sandbox = "another-sandbox"),

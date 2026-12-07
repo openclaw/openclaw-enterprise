@@ -15,14 +15,15 @@ import {
   waitForEnabled,
 } from "./console-agents-browser-helpers.ts";
 import {
+  runPollTick,
   settledFetches,
   trackSettledFetches,
   waitForIdleFetches,
   waitForSettledFetches,
 } from "./console-fetch-accounting.ts";
 import { fulfillPatchedJson } from "./console-patched-response.ts";
-import { apiErrorResponse } from "../helpers/api-error.mjs";
-import { NAMESPACE_UNAVAILABLE } from "../helpers/refusal-text.mjs";
+import { apiErrorResponse } from "../helpers/api-error-response.ts";
+import { NAMESPACE_UNAVAILABLE } from "../helpers/refusal-access.ts";
 import { refocus } from "./console-refocus-helpers.ts";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 
@@ -143,7 +144,7 @@ async function openGatedForm(
   }
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   const view = page.locator(settledView);
-  await view.getByRole("button", { name: "Start without Preset" }).click();
+  await view.locator("#create-agent-form").waitFor();
   await view.getByLabel("Authentication method", { exact: true }).selectOption("api_key");
   await view.getByText(WAITS, { exact: true }).waitFor();
   const create = view.getByRole("button", { name: "Create Agent", exact: true });
@@ -164,9 +165,7 @@ async function openGatedForm(
   // returns once the page has read the answer, so the next tick is already scheduled.
   const poll = async () => {
     const before = namespaces.reads;
-    const answered = await settledNamespaceReads(page);
-    await page.clock.runFor(10_000);
-    await waitForSettledFetches(page, "/namespaces", answered + 1);
+    await runPollTick(page, "/namespaces", 10_000);
     assert.equal(namespaces.reads, before + 1);
   };
   // Ticks that must start no read.
@@ -290,7 +289,7 @@ test("the open Create Agent form's Namespace recheck", async (t) => {
       await view.getByRole("button", { name: "Start over", exact: true }).click();
       await view.getByRole("heading", { name: "Creating Agents is not available" }).waitFor();
       await view.getByRole("status").filter({ hasText: MISSING }).waitFor();
-      assert.equal(await view.getByRole("button", { name: "Start without Preset" }).count(), 0);
+      assert.equal(await view.locator("#create-agent-form").count(), 0);
     },
   );
 
@@ -436,7 +435,7 @@ test("the open Create Agent form's Namespace recheck", async (t) => {
     await view.getByText(READY_PLAN, { exact: true }).waitFor();
     page.once("dialog", (dialog) => void dialog.accept());
     await view.getByRole("button", { name: "Start over", exact: true }).click();
-    await view.getByRole("button", { name: "Start without Preset" }).click();
+    await view.locator("#create-agent-form").waitFor();
     await view.getByLabel("Authentication method", { exact: true }).selectOption("api_key");
     await view.getByText(READY_PLAN, { exact: true }).waitFor();
     assert.equal(await view.getByText(NOT_READY).count(), 0);
@@ -453,7 +452,7 @@ test("the open Create Agent form's Namespace recheck", async (t) => {
     const replaced = await create.elementHandle();
     page.once("dialog", (dialog) => void dialog.accept());
     await view.getByRole("button", { name: "Start over", exact: true }).click();
-    await view.getByRole("button", { name: "Start without Preset" }).waitFor();
+    await view.locator("#create-agent-form").waitFor();
     namespaces.status = null;
     release();
     await waitForSettledFetches(page, "/namespaces", answered + 1);

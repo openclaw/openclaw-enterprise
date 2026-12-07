@@ -44,17 +44,19 @@ type RecordSelection = {
   controlUi: boolean;
 };
 
-/**
- * The saved record of a repeated first-agent run, checked against this run's selection.
- * A saved record this helper cannot read (not version 3, or version 3 without
- * authMethod) is unsupported. Do not infer that it is older, and do not treat
- * choosing a new Agent name as the way to recover the existing Agent. Still
- * refuse it instead of claiming the selection differs (finding 1756) or that a
- * PAT needs OpenShell (finding 1798).
- */
+export function usesModelSource(harness: unknown, sandboxDriver: unknown): boolean {
+  return harness === "openclaw" || sandboxDriver === "openshell";
+}
+
+// Reject an unrecognized record before enrollment can change the saved Agent.
 export function reuseFirstAgentRecord<T>(existing: T, selection: RecordSelection): T {
-  const saved = fields(existing);
-  if (saved.version !== 3 || saved.authMethod === undefined) {
+  const saved = optionalFields(existing);
+  if (
+    saved?.version !== 3 ||
+    saved.authMethod === undefined ||
+    (usesModelSource(saved.harness, saved.sandboxDriver) &&
+      typeof saved.credentialSourceName !== "string")
+  ) {
     throw new Error(
       "This Agent name has a saved record this helper does not recognize. The recorded resources were not changed. To keep using that Agent, recover the record with a helper that understands it. Choosing a new Agent name starts a different Agent.",
     );
@@ -173,7 +175,7 @@ const probeMessages = {
   missing_password:
     "The gateway Pod has no loopback gateway password. Check its Kubernetes Secret and restart the gateway if necessary.",
   missing_provider_key:
-    "The gateway container has no OpenAI provider key. Check the Agent's provider Secret and redeploy before retrying.",
+    "The gateway has no OpenAI API key. Check the Agent's model Credential Source. Use --replace-key to update the Source and deploy a new revision.",
   credential_prompt:
     "The model prompt contained a credential and was not sent. Remove credentials from the prompt.",
   unavailable:
@@ -317,6 +319,16 @@ function optionalItems(value: unknown): unknown[] | undefined {
   return value;
 }
 
+export function mountsGatewayRevision(pod: unknown, agentId: string, revisionId: string): boolean {
+  const name = `gateway-${idHash(agentId)}-rev-${idHash(revisionId)}`;
+  const matches = (source: unknown) => optionalFields(fields(source).configMap)?.name === name;
+  const volumes = optionalItems(optionalFields(fields(pod).spec)?.volumes) ?? [];
+  return volumes.some((volume) => {
+    const sources = optionalItems(optionalFields(fields(volume).projected)?.sources);
+    return matches(volume) || sources?.some(matches);
+  });
+}
+
 // Preserve the selected fields from kubectl. The command runner owns argv validation,
 // and diagnostics compares the optional coordinates to the runtime evidence it reads.
 export type GatewaySelection = { pod: unknown; uid?: unknown; restartCount?: unknown };
@@ -372,7 +384,6 @@ async function findGateway(
   signal: AbortSignal | undefined,
 ): Promise<GatewayTarget> {
   const deadline = Date.now() + readinessTimeout;
-  const configMap = `gateway-${idHash(agentId)}-rev-${idHash(revisionId)}`;
   const selector = [
     "app.kubernetes.io/managed-by=openclaw-enterprise",
     "openclaw.dev/workload-role=gateway",
@@ -425,11 +436,7 @@ async function findGateway(
           const metadata = liveMetadata(pod);
           return metadata === undefined ? [] : [{ pod: fields(pod), metadata }];
         });
-        const matching = pods.filter(({ pod }) =>
-          optionalItems(optionalFields(pod.spec)?.volumes)?.some(
-            (volume) => optionalFields(fields(volume).configMap)?.name === configMap,
-          ),
-        );
+        const matching = pods.filter(({ pod }) => mountsGatewayRevision(pod, agentId, revisionId));
         const ready = matching.flatMap(({ pod, metadata }) => {
           const status = optionalFields(pod.status);
           const ready =
@@ -597,20 +604,30 @@ async function probeInGateway(): Promise<void> {
       } catch {
         return failure("response_format");
       }
-      const choice = optionalFields(fields(body).choices)?.[0];
-      const result = optionalFields(optionalFields(choice)?.message)?.content;
+      const choices = optionalFields(body)?.choices;
+      const choice: unknown = Array.isArray(choices) ? choices[0] : undefined;
+      const message = optionalFields(optionalFields(choice)?.message);
+      if (message?.role !== "assistant" || message.refusal != null) {
+        return failure("response_format");
+      }
+      const result = message.content;
       let text = "";
       if (typeof result === "string") {
         text = result;
       } else if (Array.isArray(result)) {
         const parts: unknown[] = result;
-        text = parts
-          .map((part) => {
-            const text = optionalFields(part)?.text;
-            return typeof text === "string" ? text : optionalFields(text)?.value;
-          })
-          .filter((part) => typeof part === "string")
-          .join("");
+        for (const part of parts) {
+          const entry = optionalFields(part);
+          if (entry?.type !== "text" || entry.refusal != null) {
+            return failure("response_format");
+          }
+          const value =
+            typeof entry.text === "string" ? entry.text : optionalFields(entry.text)?.value;
+          if (typeof value !== "string") {
+            return failure("response_format");
+          }
+          text += value;
+        }
       }
       if (!text.trim()) {
         return failure("response_format");
@@ -640,7 +657,18 @@ async function probeInGateway(): Promise<void> {
       emit(proof);
       return;
     }
-    if (!proof.text.includes(`${nonce}`)) {
+    let answer = proof.text.trim();
+    if (answer.endsWith(".")) {
+      answer = answer.slice(0, -1).trimEnd();
+    }
+    const fence = /^```[a-z\d_-]{0,32}\r?\n([\s\S]*?)\r?\n```$/i.exec(answer)?.[1];
+    const quote = answer[0] ?? "";
+    if (fence !== undefined) {
+      answer = fence.trim();
+    } else if (["'", '"', "`"].includes(quote) && answer.endsWith(quote)) {
+      answer = answer.slice(1, -1).trim();
+    }
+    if (answer !== nonce) {
       emit(failure("nonce"));
       return;
     }

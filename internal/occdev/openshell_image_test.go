@@ -6,10 +6,12 @@ import (
 	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -389,6 +391,67 @@ func TestOpenShellImportInterruptedTag(t *testing.T) {
 	}
 	if !slices.Contains(commands(), "docker image rm "+stage) {
 		t.Fatal("recovery did not use the exact staging name")
+	}
+}
+
+func TestPodmanImageInspectionCacheMiss(t *testing.T) {
+	const name = "registry.example/controller:v0.5.2"
+	const pinned = name + "@" + profileTestDigest
+	const canonical = "registry.example/controller@" + profileTestDigest
+	for _, test := range []struct {
+		name, engine, query, resolved, prefix string
+		code                                  int
+		missing                               bool
+	}{
+		{"tag", "podman", name, name, "", 125, true},
+		{"tag-and-digest", "podman", pinned, canonical, "", 125, true},
+		{"wrong-object", "podman", pinned, canonical + "-foreign", "", 125, false},
+		{"connection-error", "podman", pinned, canonical, "Cannot connect to Podman\n", 125, false},
+		{"wrong-exit-code", "podman", pinned, canonical, "", 1, false},
+		{"wrong-engine", "docker", pinned, canonical, "", 125, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// Podman 6.0.2 reports an uncached image with this complete diagnostic
+			// and exit 125. Other failures must not authorize a pull or tag write.
+			diagnostic := test.prefix + "Error: unable to inspect \"" + test.query + "\": failed to find image " + test.query + ": " + test.resolved + ": image not known"
+			fakeProfileCommands(t, map[string]string{test.engine: `"image inspect ` + test.query + `") printf '[]\n'; printf '%s\n' ` + shellQuote(diagnostic) + ` >&2; exit ` + strconv.Itoa(test.code) + ` ;;`})
+			r := newRunner(Options{})
+			r.engine = test.engine
+			image, err := r.inspectLocalImage(context.Background(), test.query, "")
+			if test.missing {
+				if err != nil || image != nil {
+					t.Fatalf("cache miss was not recognized: image=%v error=%v", image, err)
+				}
+			} else if err == nil {
+				t.Fatal("ambiguous engine failure was accepted as a cache miss")
+			}
+		})
+	}
+}
+
+func TestPodmanImageAbsenceProtocol(t *testing.T) {
+	const query = "registry.example/controller:v1@" + profileTestDigest
+	const normalized = "registry.example/controller@" + profileTestDigest
+	missing := fmt.Sprintf("Error: unable to inspect %q: failed to find image %s: %s: image not known", query, query, normalized)
+	for _, tc := range []struct {
+		name, engine, output, diagnostic string
+		exitCode                         int
+		absent                           bool
+	}{
+		{"legacy-missing", "podman", "[]", "Error: " + normalized + ": image not known", 125, true},
+		{"unexpected-output", "podman", "unexpected", missing, 125, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Reproduce the native Podman CLI's complete missing-image result.
+			// Only that result permits the preload path to acquire an absent image.
+			fakeProfileCommands(t, map[string]string{tc.engine: `"image inspect ` + query + `") printf '%s\n' ` + shellQuote(tc.output) + `; printf '%s\n' ` + shellQuote(tc.diagnostic) + ` >&2; exit ` + strconv.Itoa(tc.exitCode) + ` ;;`})
+			r := newRunner(Options{})
+			r.engine = tc.engine
+			_, absent, err := r.imageCommand(context.Background(), "image", "inspect", query)
+			if err == nil || absent != tc.absent {
+				t.Fatalf("absent = %v, error = %v; want absent %v with a command failure", absent, err, tc.absent)
+			}
+		})
 	}
 }
 

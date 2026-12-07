@@ -8,11 +8,11 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { PERMISSION_ACTIONS, RESOURCE_KINDS } from "../../packages/contracts/src/index.ts";
-import { authenticatedHeaders } from "../helpers/auth-session.mjs";
-import { createReadyComputeDriver } from "../helpers/development.mjs";
+import { authenticatedHeaders } from "../helpers/auth-session.ts";
+import { createReadyComputeDriver } from "../helpers/development.ts";
 import { listen } from "../helpers/listen.ts";
-import { createTestSecretDriver } from "../helpers/secret-driver.mjs";
-import { temporaryDirectorySync } from "../helpers/temporary-directory.mjs";
+import { createTestSecretDriver } from "../helpers/secret-driver.ts";
+import { temporaryDirectorySync } from "../helpers/temporary-directory.ts";
 import {
   createTenantReaderFixture,
   tenantRequest as request,
@@ -109,6 +109,18 @@ function asAdministrator(fixture: BaseFixture) {
     );
 }
 
+function countedAdministratorApi(fixture: BaseFixture) {
+  let requests = 0;
+  const api = createOccApi({
+    baseUrl: "https://console.oce.localhost",
+    fetchImpl(url, init) {
+      requests += 1;
+      return asAdministrator(fixture)(url, init);
+    },
+  });
+  return { api, requestCount: () => requests };
+}
+
 async function created(
   fixture: Fixture,
   pathname: string,
@@ -136,12 +148,13 @@ async function seedTenant(fixture: Fixture) {
   const configuration = await created(fixture, `${base}/configurations`, {
     kind: "agent",
     values: { model: "example-model" },
-    secretBindings: {
-      MODEL_API_KEY: { source: { kind: "secret", namespaceId: namespace.id, id: secret.id } },
-    },
   });
   const createdAgent = await created(fixture, `${base}/agents`, {
     name: "a1",
+    harnessAuth: {
+      method: "api_key",
+      source: { kind: "secret", namespaceId: namespace.id, id: secret.id },
+    },
     configurationId: configuration.id,
   });
   const agent = { ...createdAgent, servicePrincipalId: string(createdAgent.servicePrincipalId) };
@@ -171,12 +184,25 @@ test("export reads every tenant resource the import needs, without Secret values
   assert.deepEqual(tenant.secrets, [{ id: seeded.secret.id, name: "model-key" }]);
   assert.doesNotMatch(JSON.stringify(bundle), /old-value/u);
   assert.deepEqual(
-    tenant.configurations.map(({ id, secretBindings }) => ({ id, secretBindings })),
-    [{ id: seeded.configuration.id, secretBindings: seeded.configuration.secretBindings }],
+    tenant.configurations.map(({ id }) => id),
+    [seeded.configuration.id],
   );
   assert.deepEqual(
-    tenant.agents.map(({ id, configurationId }) => ({ id, configurationId })),
-    [{ id: seeded.agent.id, configurationId: seeded.configuration.id }],
+    tenant.agents.map(({ id, configurationId, harnessAuth }) => ({
+      id,
+      configurationId,
+      harnessAuth,
+    })),
+    [
+      {
+        id: seeded.agent.id,
+        configurationId: seeded.configuration.id,
+        harnessAuth: {
+          method: "api_key",
+          source: { kind: "secret", namespaceId: seeded.namespace.id, id: seeded.secret.id },
+        },
+      },
+    ],
   );
   assert.deepEqual(
     tenant.roles.map(({ id }) => id),
@@ -278,20 +304,13 @@ test("export reads every tenant resource the import needs, without Secret values
     } else {
       delete selected.configurations[0]!.values;
     }
-    let calls = 0;
-    const api = createOccApi({
-      baseUrl: "https://console.oce.localhost",
-      fetchImpl(url, init) {
-        calls += 1;
-        return asAdministrator(fixture)(url, init);
-      },
-    });
+    const { api, requestCount } = countedAdministratorApi(fixture);
     await assert.rejects(discardTenants(api, incomplete), /unreadable|configurations\[\]\.values/u);
     await assert.rejects(
       importTenants(api, incomplete, { "team-a": { "model-key": "synthetic-value" } }),
       /unreadable|configurations\[\]\.values/u,
     );
-    assert.equal(calls, 0);
+    assert.equal(requestCount(), 0);
   }
 
   const invalidPermissions: unknown[] = [
@@ -398,14 +417,7 @@ test("export reads every tenant resource the import needs, without Secret values
 
     // A saved bundle must fail before touching the old tenant or attempting
     // any destination writes, even when unread workspace files are accepted.
-    let calls = 0;
-    const api = createOccApi({
-      baseUrl: "https://console.oce.localhost",
-      fetchImpl(url, init) {
-        calls += 1;
-        return asAdministrator(fixture)(url, init);
-      },
-    });
+    const { api, requestCount } = countedAdministratorApi(fixture);
     await assert.rejects(
       discardTenants(api, incomplete, {
         allowUnreadWorkspaceFiles: true,
@@ -421,7 +433,7 @@ test("export reads every tenant resource the import needs, without Secret values
       }),
       diagnostic,
     );
-    assert.equal(calls, 0);
+    assert.equal(requestCount(), 0);
   }
 
   // These are valid wire-contract bundle inputs; NativeIAM need not generate these IDs.
@@ -549,14 +561,13 @@ test("import re-creates tenants under new IDs, waits for readiness, and resumes"
       .payload.data,
   );
   assert.deepEqual(configuration.values, { model: "example-model" });
-  assert.deepEqual(object(object(configuration.secretBindings).MODEL_API_KEY).source, {
-    kind: "secret",
-    namespaceId,
-    id: saved.ids[seeded.secret.id],
-  });
   const agent = createdResource(
     (await request(fixture.app, `${base}/agents/${saved.ids[seeded.agent.id]}`)).payload.data,
   );
+  assert.deepEqual(agent.harnessAuth, {
+    method: "api_key",
+    source: { kind: "secret", namespaceId, id: saved.ids[seeded.secret.id] },
+  });
   assert.equal(agent.name, "a1");
   assert.equal(agent.configurationId, configuration.id);
   assert.notEqual(agent.servicePrincipalId, seeded.agent.servicePrincipalId);
@@ -1042,15 +1053,8 @@ test("import refuses overlapping tenant destinations before changing the map or 
   for (const skip of [[], ["source-b"]]) {
     const map: SavedState = { ids: {}, deployed: [] };
     const before = structuredClone(map);
-    let calls = 0;
     let saves = 0;
-    const api = createOccApi({
-      baseUrl: "https://console.oce.localhost",
-      fetchImpl(url, init) {
-        calls += 1;
-        return asAdministrator(fixture)(url, init);
-      },
-    });
+    const { api, requestCount } = countedAdministratorApi(fixture);
     await assert.rejects(
       importTenants(
         api,
@@ -1067,7 +1071,7 @@ test("import refuses overlapping tenant destinations before changing the map or 
         },
       ),
       (error: unknown) => {
-        assert.equal(calls, 0);
+        assert.equal(requestCount(), 0);
         assert.equal(saves, 0);
         assert.ok(error instanceof Error);
         assert.match(error.message, /duplicate|repeated/iu);
@@ -1152,19 +1156,12 @@ test("import refuses overlapping tenant destinations before changing the map or 
       deployed: [],
     };
     const unchanged = structuredClone(invalidState);
-    let requests = 0;
-    const api = createOccApi({
-      baseUrl: "https://console.oce.localhost",
-      fetchImpl(url, init) {
-        requests += 1;
-        return asAdministrator(fixture)(url, init);
-      },
-    });
+    const { api, requestCount } = countedAdministratorApi(fixture);
     await assert.rejects(
       importTenants(api, bundle, {}, { ...options, state: invalidState, names: {} }),
       /ID map \(--map\)\.ids: (expected nonempty string values|invalid resource ID)/u,
     );
-    assert.equal(requests, 0);
+    assert.equal(requestCount(), 0);
     assert.equal(saves, 0);
     assert.deepEqual(invalidState, unchanged);
   }
@@ -1648,16 +1645,13 @@ test("command redacts malformed private JSON before issuing requests", async (t)
   const fixture = await createFixture();
   const bundle = await exportTenants(fixture.api);
   const files = {
-    bundle: join(directory, "bundle.json"),
-    "service-key file": join(directory, "key.json"),
-    "Secret-values file": join(directory, "values.json"),
-    "ID map": join(directory, "map.json"),
-  };
-  const contents = {
-    bundle,
-    "service-key file": { data: { key: "synthetic-service-key" } },
-    "Secret-values file": {},
-    "ID map": { ids: {}, deployed: [] },
+    bundle: { path: join(directory, "bundle.json"), contents: bundle },
+    "service-key file": {
+      path: join(directory, "key.json"),
+      contents: { data: { key: "synthetic-service-key" } },
+    },
+    "Secret-values file": { path: join(directory, "values.json"), contents: {} },
+    "ID map": { path: join(directory, "map.json"), contents: { ids: {}, deployed: [] } },
   };
   let requests = 0;
   const server = createServer((_request, response) => {
@@ -1669,15 +1663,14 @@ test("command redacts malformed private JSON before issuing requests", async (t)
   assert.ok(address && typeof address !== "string");
   const command = fileURLToPath(new URL("../../scripts/split-layout-tenants.ts", import.meta.url));
   const marker = "SYNTHETIC_PRIVATE_VALUE";
-  for (const [label, path] of Object.entries(files)) {
-    for (const [name, value] of Object.entries(contents)) {
-      const file = files[name as keyof typeof files];
-      writeFileSync(file, JSON.stringify(value));
+  for (const [label, { path }] of Object.entries(files)) {
+    for (const file of Object.values(files)) {
+      writeFileSync(file.path, JSON.stringify(file.contents));
     }
     // Native JSON syntax errors can quote this text. Exercise the shipped
     // executable's stderr handler, rather than only rejecting inside main().
     writeFileSync(path, marker);
-    const before = readFileSync(files["ID map"], "utf8");
+    const before = readFileSync(files["ID map"].path, "utf8");
     await assert.rejects(
       promisify(execFile)(
         process.execPath,
@@ -1685,18 +1678,18 @@ test("command redacts malformed private JSON before issuing requests", async (t)
           command,
           "import",
           "--bundle",
-          files.bundle,
+          files.bundle.path,
           "--secret-values",
-          files["Secret-values file"],
+          files["Secret-values file"].path,
           "--map",
-          files["ID map"],
+          files["ID map"].path,
           "--no-deploy",
         ],
         {
           env: {
             ...process.env,
             OCC_URL: `http://127.0.0.1:${address.port}`,
-            OCC_SERVICE_KEY_FILE: files["service-key file"],
+            OCC_SERVICE_KEY_FILE: files["service-key file"].path,
           },
         },
       ),
@@ -1710,8 +1703,8 @@ test("command redacts malformed private JSON before issuing requests", async (t)
       },
     );
     assert.equal(requests, 0);
-    assert.equal(readFileSync(files["ID map"], "utf8"), before);
-    assert.equal(existsSync(`${files["ID map"]}.partial`), false);
+    assert.equal(readFileSync(files["ID map"].path, "utf8"), before);
+    assert.equal(existsSync(`${files["ID map"].path}.partial`), false);
   }
 });
 
@@ -2018,15 +2011,8 @@ test("import refuses ambiguous source identities before requests or map saves", 
     await t.test(label, async () => {
       const state: SavedState = { ids: { ...initialIds }, deployed: [] };
       const before = structuredClone(state);
-      let requests = 0;
       let saves = 0;
-      const api = createOccApi({
-        baseUrl: "https://console.oce.localhost",
-        fetchImpl(url, init) {
-          requests += 1;
-          return asAdministrator(fixture)(url, init);
-        },
-      });
+      const { api, requestCount } = countedAdministratorApi(fixture);
       // One flat entry cannot describe both a Namespace and a Role destination.
       // Even a valid Namespace mapping would otherwise silently skip Role creation.
       await assert.rejects(
@@ -2045,7 +2031,7 @@ test("import refuses ambiguous source identities before requests or map saves", 
         ),
         /source IDs overlap/u,
       );
-      assert.equal(requests, 0);
+      assert.equal(requestCount(), 0);
       assert.equal(saves, 0);
       assert.deepEqual(state, before);
       assert.deepEqual(
@@ -2070,20 +2056,13 @@ test("discard refuses identity collisions before deleting restorable resources",
   );
   const bundle = await exportTenants(fixture.api);
   bundle.namespaces = bundle.namespaces.filter(({ id }) => id === source.id);
-  let requests = 0;
-  const api = createOccApi({
-    baseUrl: "https://console.oce.localhost",
-    fetchImpl(url, init) {
-      requests += 1;
-      return asAdministrator(fixture)(url, init);
-    },
-  });
+  const { api, requestCount } = countedAdministratorApi(fixture);
   // Discard must not destroy valid source data the automatic importer cannot represent.
   await assert.rejects(
     discardTenants(api, bundle, { timeoutMs: 0, intervalMs: 0, sleep: noSleep }),
     /source IDs overlap/u,
   );
-  assert.equal(requests, 0);
+  assert.equal(requestCount(), 0);
   const role = createdResource(
     (await fixture.api.expect("GET", `/namespaces/${source.id}/iam/roles/${source.id}`)).data,
   );
@@ -2124,15 +2103,8 @@ test("resumed imports retain identity ownership for skipped tenants", async () =
     deployed: [],
   };
   const before = structuredClone(state);
-  let requests = 0;
   let saves = 0;
-  const api = createOccApi({
-    baseUrl: "https://console.oce.localhost",
-    fetchImpl(url, init) {
-      requests += 1;
-      return asAdministrator(fixture)(url, init);
-    },
-  });
+  const { api, requestCount } = countedAdministratorApi(fixture);
   await assert.rejects(
     importTenants(
       api,
@@ -2150,7 +2122,7 @@ test("resumed imports retain identity ownership for skipped tenants", async () =
     ),
     /source IDs overlap/u,
   );
-  assert.equal(requests, 0);
+  assert.equal(requestCount(), 0);
   assert.equal(saves, 0);
   assert.deepEqual(state, before);
   assert.deepEqual(

@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { AGENT_RUNTIME_ENTRYPOINT } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import { nodeProgramArguments } from "../../apps/controller/src/drivers/compute/node-program.ts";
 import {
   pluginRuntimeEnvironment,
@@ -26,6 +25,7 @@ import {
 
 export async function verifyNativeThread(
   image: string,
+  harness: string,
   seccompOptions: SeccompOptions,
   syntheticCodexApiKey: string,
 ) {
@@ -92,7 +92,7 @@ export async function verifyNativeThread(
       "--tmpfs",
       "/run/oce/repository-credentials:uid=1000,gid=1000,mode=700",
       "--volume",
-      `${join(import.meta.dirname, "../fixtures/synthetic-egress-provider.mjs")}:/tmp/synthetic-egress-provider.mjs:ro`,
+      `${join(import.meta.dirname, "../fixtures/synthetic-egress-provider.ts")}:/tmp/synthetic-egress-provider.ts:ro`,
       "--workdir",
       "/app",
       "--entrypoint",
@@ -104,7 +104,7 @@ export async function verifyNativeThread(
     ],
     { timeout: cpuScaledImageTimeoutMs(120_000) },
     JSON.stringify({
-      entrypointArguments: nodeProgramArguments(AGENT_RUNTIME_ENTRYPOINT),
+      entrypointArguments: nodeProgramArguments(harness),
       environment: pluginRuntimeEnvironment(runtime),
       brokerConfiguration,
       syntheticApiKey: syntheticCodexApiKey,

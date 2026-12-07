@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -23,7 +24,7 @@ import (
 // controller downloads and network-policy probes, which only a real cluster proves
 // (see dev-up-openshell-k3d-real and local-first-agent-openshell-k3d-real).
 
-const profileTestDigest = "sha256:d66352a54c680b652e5ddd7d19b9c1189568d18016f360b9b8c64014f13d89c4"
+const profileTestDigest = "sha256:bd9d96fe8c9dd178028e74a99f9212fc00098123bae238a25d340ad9426b646e"
 
 // fakeProfileCommands puts fake binaries on PATH. Each records its arguments and
 // answers only the listed cases, so a step that issues a new command fails.
@@ -109,7 +110,7 @@ func jsonValue(t *testing.T, value any) any {
 
 func TestKubernetesOnlyClusterPinsItsNodeAndKeepsVerifiedImages(t *testing.T) {
 	state := kubernetesOnlyOpenShellState(t)
-	args := kubernetesOnlyClusterArgs(state, 41, 6443, 5, "/state/openshell-admission.yaml")
+	args := kubernetesOnlyClusterArgs(state, 41, 6443, 5)
 
 	value := func(flag string) string {
 		index := slices.Index(args, flag)
@@ -131,7 +132,6 @@ func TestKubernetesOnlyClusterPinsItsNodeAndKeepsVerifiedImages(t *testing.T) {
 		"--kubelet-arg=image-gc-low-threshold=99@server:*",
 		"127.0.0.1:3000:30080@loadbalancer",
 		"127.0.0.1:8443:30081@loadbalancer",
-		"/state/openshell-admission.yaml:" + openShellAdmissionContainerPath + ":ro@server:0",
 	} {
 		if !slices.Contains(args, required) {
 			t.Fatalf("missing %q in %v", required, args)
@@ -151,8 +151,7 @@ func TestKubernetesOnlyOpenShellInstallationUsesInClusterServices(t *testing.T) 
 	if err := writeInstallation(state, "runtime@"+profileTestDigest, assets, "10.43.0.50", "", "10.42.0.1/32"); err != nil {
 		t.Fatal(err)
 	}
-	endpoint := developmentRoutingEndpoint{gatewayNamespace: state.PlatformNamespace, hostname: developmentRoutingHostname(state)}
-	if err := configureDevelopmentRouting(state, []string{"10.42.0.0/24"}, endpoint); err != nil {
+	if err := configureDevelopmentRouting(state, []string{"10.42.0.0/24"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(state.directory, "installation.yaml"))
@@ -165,7 +164,7 @@ func TestKubernetesOnlyOpenShellInstallationUsesInClusterServices(t *testing.T) 
 		"endpoint: https://openshell-gateway.oce-system.svc.cluster.local:8080",
 		"requestTimeoutMs: 30000",
 		"mode: inCluster",
-		"workspaceMode: operator",
+		"integrationMode: legacy",
 		"operatorWorkspaceResources:",
 		"userNamespaces: false",
 		`openshell.ai/openclaw-workspace: "true"`,
@@ -175,7 +174,7 @@ func TestKubernetesOnlyOpenShellInstallationUsesInClusterServices(t *testing.T) 
 		}
 	}
 	// Default Gateway authentication must not opt into static-inference authority.
-	if strings.Contains(text, "credential_proxy:") || strings.Contains(text, "insecureTransport:") ||
+	if strings.Contains(text, "insecureTransport:") ||
 		!strings.Contains(text, "mode: mtls") || !strings.Contains(text, "rootCertificatePath: /etc/openclaw/openshell/ca.crt") {
 		t.Fatal("expected authenticated Gateway without static inference")
 	}
@@ -186,12 +185,15 @@ func TestKubernetesOnlyOpenShellInstallationUsesInClusterServices(t *testing.T) 
 
 	var installation struct {
 		Drivers struct {
-			CredentialGateway struct {
-				Configuration struct {
-					Binaries []string `yaml:"binaries"`
-				} `yaml:"configuration"`
-			} `yaml:"credential_gateway"`
+			CredentialProxy struct {
+				ID             string `yaml:"id"`
+				Implementation string `yaml:"implementation"`
+			} `yaml:"credential_proxy"`
+			TokenService struct {
+				ID string `yaml:"id"`
+			} `yaml:"token_service"`
 			Sandbox struct {
+				ID            string `yaml:"id"`
 				Configuration struct {
 					StartupDelayMs *int `yaml:"startupDelayMs"`
 					Gateway        struct {
@@ -224,12 +226,12 @@ func TestKubernetesOnlyOpenShellInstallationUsesInClusterServices(t *testing.T) 
 	if sandbox.StartupDelayMs != nil {
 		t.Fatalf("development must use observed readiness without a fixed delay: %d", *sandbox.StartupDelayMs)
 	}
-	if !reflect.DeepEqual(installation.Drivers.CredentialGateway.Configuration.Binaries, []string{
-		"/app/node_modules/openclaw/node_modules/.pnpm/@openai+codex@0.164.0-linux-x64/node_modules/@openai/codex/vendor/x86_64-unknown-linux-musl/bin/codex",
-		"/app/node_modules/openclaw/node_modules/.pnpm/@openai+codex@0.164.0-linux-arm64/node_modules/@openai/codex/vendor/aarch64-unknown-linux-musl/bin/codex",
-		"/usr/local/bin/node",
-	}) {
-		t.Fatalf("unexpected OpenShell credential binary allowlist: %#v", installation.Drivers.CredentialGateway.Configuration.Binaries)
+	if installation.Drivers.TokenService.ID != "occ" || strings.Contains(text, "credential_gateway:") {
+		t.Fatal("the local OpenShell profile must use OCC TokenService for Source enrollment")
+	}
+	proxy := installation.Drivers.CredentialProxy
+	if proxy.ID != installation.Drivers.Sandbox.ID || proxy.Implementation != "openshell" {
+		t.Fatalf("expected the local profile to select the bundled OpenShell Credential Proxy: %+v", proxy)
 	}
 	// Only OpenShell supervisors may use the tenant callback egress rule.
 	if len(sandbox.Gateway.NetworkPolicyResources) == 0 || !reflect.DeepEqual(
@@ -249,11 +251,8 @@ func TestKubernetesOnlyOpenShellInstallationUsesInClusterServices(t *testing.T) 
 	}) {
 		t.Fatalf("unexpected provider Harness peer: %#v", compute.Network.ProviderHarness)
 	}
-	// OpenShell resolves policy hosts without search domains, so the route that
-	// the workspace node uses must carry the Envoy Service's fully qualified name.
-	if compute.GatewayRouting["hostname"] != developmentGatewayServiceName("oce-system")+".envoy-gateway-system.svc.cluster.local" ||
-		compute.GatewayRouting["gatewayNamespace"] != "oce-system" {
-		t.Fatalf("unexpected Gateway routing: %#v", compute.GatewayRouting)
+	if compute.GatewayRouting != nil {
+		t.Fatalf("Helm supplies routing outside the Installation: %#v", compute.GatewayRouting)
 	}
 	if !reflect.DeepEqual(compute.Network.GatewayTrustedProxyCidrs, []string{"10.42.0.0/24"}) {
 		t.Fatalf("unexpected trusted proxies: %v", compute.Network.GatewayTrustedProxyCidrs)
@@ -325,9 +324,9 @@ func TestKubernetesOnlyOpenShellGatewayInstallsImportedImagesBehindAClusterIP(t 
 			// Fixed source pins guard the released default; candidate digests deliberately
 			// differ from the containerd manifests returned by the import fixture.
 			sources := []string{
-				"ghcr.io/nvidia/openshell/gateway:0.1.8@sha256:d66352a54c680b652e5ddd7d19b9c1189568d18016f360b9b8c64014f13d89c4",
-				"ghcr.io/nvidia/openshell/sandbox:0.1.8@sha256:f0fe7dbf18d833acb5da99c405231124718f23b524aa8e3c0108e6f37530033b",
-				"ghcr.io/nvidia/openshell/supervisor:0.1.8@sha256:deadeacfdba6d12ca27e538d0002696369d4de5a4fcad075ab503495503af9d1",
+				"quay.io/ai-openshell/gateway:0.1.11@sha256:bd9d96fe8c9dd178028e74a99f9212fc00098123bae238a25d340ad9426b646e",
+				"quay.io/ai-openshell/sandbox:0.1.11@sha256:bb4acf54be4389e49bd51da83d6dbbd2c37e4ef889fc8e5b961f57179b7a77ae",
+				"quay.io/ai-openshell/supervisor:0.1.11@sha256:32be028b0d174e7e2144d3c373ff7b377110f2ed6456c51a2fbd0d66f5365820",
 			}
 			selection := candidateOpenShellEnvironment()
 			if candidate {
@@ -409,6 +408,9 @@ func TestKubernetesOnlyOpenShellGatewayInstallsImportedImagesBehindAClusterIP(t 
 				"--set=server.drivers.kubernetes.resourceAdmission.enabled=false",
 				"--set-string=server.drivers.kubernetes.workspaceMode=operator",
 				"--set-string=server.drivers.kubernetes.operatorNamespaceLabel=openshell.ai/openclaw-workspace=true",
+				// One OCC caller serves every Namespace; OpenShell's default of 1000 admissions is too low.
+				`--set=gatewayConfig.openshell\.gateway.mutation_admission_limit_per_caller=5000`,
+				`--set=gatewayConfig.openshell\.gateway.enable_gateway_service_routing=true`,
 				// Only in-cluster OCE components reach the gateway in this profile.
 				"--set=service.type=ClusterIP",
 			} {
@@ -492,7 +494,7 @@ func TestKubernetesOnlyOpenShellGatewayInstallsImportedImagesBehindAClusterIP(t 
 // the OpenShell Sandbox Driver source, which owns the labels it forwards to the gateway.
 func sandboxDriverHarnessPodLabelAllowlist(t *testing.T) []string {
 	t.Helper()
-	source, err := os.ReadFile(filepath.Join("..", "..", "apps", "controller", "src", "drivers", "sandbox", "openshell.ts"))
+	source, err := os.ReadFile(filepath.Join("..", "..", "apps", "controller", "src", "drivers", "sandbox", "openshell", "driver.ts"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -519,7 +521,7 @@ func TestOpenShellImageImportRegistersThePodmanRecordedName(t *testing.T) {
 	state := kubernetesOnlyOpenShellState(t)
 	root := t.TempDir()
 	marker := filepath.Join(root, "staged")
-	source := "ghcr.io/nvidia/openshell/gateway@" + profileTestDigest
+	source := "quay.io/ai-openshell/gateway@" + profileTestDigest
 	staging := "openclaw-development/openshell-gateway:occ-dev-owned"
 	recorded := "localhost/" + staging
 	// The first import also loses its stream into the node, so the retry must
@@ -552,8 +554,7 @@ func TestOpenShellImageImportRegistersThePodmanRecordedName(t *testing.T) {
 	assertRetriedImport(t, commands(), filepath.Join(root, "gateway-image.tar"), state.Cluster, stdout.String())
 }
 
-const controlPlaneKubectlCases = `"-n oce-system get pod bootstrap-password-prepare -o jsonpath={.status.phase}") echo Succeeded ;;
-"-n oce-system rollout status statefulset/postgres "*) ;;
+const controlPlaneKubectlCases = `"-n oce-system rollout status statefulset/postgres "*) ;;
 "-n oce-system get pod postgres-0 -o jsonpath={.status.podIP}") echo 10.42.0.20 ;;
 "-n default get endpoints kubernetes -o jsonpath={.subsets[0].addresses[0].ip}") echo 172.30.42.3 ;;
 "-n default get endpoints kubernetes -o jsonpath={.subsets[0].ports[0].port}") echo 6443 ;;
@@ -599,6 +600,17 @@ func TestDevelopmentNodeSubnet(t *testing.T) {
 	}
 }
 
+func openShellDockerImportCases(source, staging, marker, listing string) string {
+	return `"image inspect ` + source + `") echo '[{"Id":"` + profileTestDigest + `"}]' ;;
+"pull ` + source + `") ;;
+"image inspect ` + staging + `") if [ -f ` + shellQuote(marker) + ` ]; then echo '[{"Id":"` + profileTestDigest + `"}]'; else for image do :; done; printf 'Error response from daemon: No such image: %s\n' "$image" >&2; exit 1; fi ;;
+"tag ` + source + ` ` + staging + `") : > ` + shellQuote(marker) + ` ;;
+"image inspect --format {{json .RepoTags}} ` + staging + `") echo '["` + staging + `"]' ;;
+"image inspect --format {{.Os}}/{{.Architecture}} ` + source + `") echo linux/amd64 ;;
+"buildx imagetools inspect --format {{json .}} ` + source + `") printf '%s\n' '` + listing + `' ;;
+`
+}
+
 // Docker's containerd image store cannot save a manifest-list reference as one
 // complete image, so the staging tag must move to the platform child the
 // registry's list names for the host platform.
@@ -613,14 +625,7 @@ func TestOpenShellImageImportTagsThePlatformChildOfAManifestList(t *testing.T) {
 	server := "k3d-" + state.Cluster + "-server-0"
 	listing := `{"manifest":{"manifests":[{"digest":"` + child + `","platform":{"os":"linux","architecture":"amd64"}},{"digest":"sha256:` + strings.Repeat("d", 64) + `","platform":{"os":"linux","architecture":"arm64"}}]}}`
 	commands := fakeProfileCommands(t, map[string]string{
-		"docker": `"image inspect ` + source + `") echo '[{"Id":"` + profileTestDigest + `"}]' ;;
-"pull ` + source + `") ;;
-"image inspect ` + staging + `") if [ -f ` + shellQuote(marker) + ` ]; then echo '[{"Id":"` + profileTestDigest + `"}]'; else for image do :; done; printf 'Error response from daemon: No such image: %s\n' "$image" >&2; exit 1; fi ;;
-"tag ` + source + ` ` + staging + `") : > ` + shellQuote(marker) + ` ;;
-"image inspect --format {{json .RepoTags}} ` + staging + `") echo '["` + staging + `"]' ;;
-"image inspect --format {{.Os}}/{{.Architecture}} ` + source + `") echo linux/amd64 ;;
-"buildx imagetools inspect --format {{json .}} ` + source + `") printf '%s\n' '` + listing + `' ;;
-"image inspect ` + resolved + `") echo '[{"Id":"` + profileTestDigest + `"}]' ;;
+		"docker": openShellDockerImportCases(source, staging, marker, listing) + `"image inspect ` + resolved + `") echo '[{"Id":"` + profileTestDigest + `"}]' ;;
 "pull ` + resolved + `") ;;
 "tag ` + resolved + ` ` + staging + `") : > ` + shellQuote(marker) + ` ;;
 "image save --output "*" ` + staging + `") printf archive > "$4" ;;
@@ -662,14 +667,7 @@ func TestOpenShellImageImportKeepsAPlainManifestSource(t *testing.T) {
 	// buildx reports a single manifest without a manifests list.
 	listing := `{"manifest":{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json"}}`
 	commands := fakeProfileCommands(t, map[string]string{
-		"docker": `"image inspect ` + source + `") echo '[{"Id":"` + profileTestDigest + `"}]' ;;
-"pull ` + source + `") ;;
-"image inspect ` + staging + `") if [ -f ` + shellQuote(marker) + ` ]; then echo '[{"Id":"` + profileTestDigest + `"}]'; else for image do :; done; printf 'Error response from daemon: No such image: %s\n' "$image" >&2; exit 1; fi ;;
-"tag ` + source + ` ` + staging + `") : > ` + shellQuote(marker) + ` ;;
-"image inspect --format {{json .RepoTags}} ` + staging + `") echo '["` + staging + `"]' ;;
-"image inspect --format {{.Os}}/{{.Architecture}} ` + source + `") echo linux/amd64 ;;
-"buildx imagetools inspect --format {{json .}} ` + source + `") printf '%s\n' '` + listing + `' ;;
-"image save --platform linux/amd64 --output "*" ` + staging + `") printf archive > "$6" ;;
+		"docker": openShellDockerImportCases(source, staging, marker, listing) + `"image save --platform linux/amd64 --output "*" ` + staging + `") printf archive > "$6" ;;
 "exec ` + server + ` ctr -n k8s.io images list") echo "` + staging + ` application/vnd.oci.image.manifest.v1+json ` + profileTestDigest + `" ;;
 "exec ` + server + ` ctr -n k8s.io images tag ` + staging + ` openclaw-development/openshell-gateway@` + profileTestDigest + `") ;;
 "image rm ` + staging + `") /bin/rm ` + shellQuote(marker) + ` ;;`,
@@ -711,14 +709,7 @@ func TestOpenShellImageImportKeepsTheSourceWhenTheChildPullFails(t *testing.T) {
 	server := "k3d-" + state.Cluster + "-server-0"
 	listing := `{"manifest":{"manifests":[{"digest":"` + child + `","platform":{"os":"linux","architecture":"amd64"}}]}}`
 	commands := fakeProfileCommands(t, map[string]string{
-		"docker": `"image inspect ` + source + `") echo '[{"Id":"` + profileTestDigest + `"}]' ;;
-"pull ` + source + `") ;;
-"image inspect ` + staging + `") if [ -f ` + shellQuote(marker) + ` ]; then echo '[{"Id":"` + profileTestDigest + `"}]'; else for image do :; done; printf 'Error response from daemon: No such image: %s\n' "$image" >&2; exit 1; fi ;;
-"tag ` + source + ` ` + staging + `") : > ` + shellQuote(marker) + ` ;;
-"image inspect --format {{json .RepoTags}} ` + staging + `") echo '["` + staging + `"]' ;;
-"image inspect --format {{.Os}}/{{.Architecture}} ` + source + `") echo linux/amd64 ;;
-"buildx imagetools inspect --format {{json .}} ` + source + `") printf '%s\n' '` + listing + `' ;;
-"image inspect ` + resolved + `") exit 1 ;;
+		"docker": openShellDockerImportCases(source, staging, marker, listing) + `"image inspect ` + resolved + `") exit 1 ;;
 "pull ` + resolved + `") echo 'registry unavailable' >&2; exit 1 ;;
 "image save --platform linux/amd64 --output "*" ` + staging + `") printf archive > "$6" ;;
 "exec ` + server + ` ctr -n k8s.io images list") echo "` + staging + ` application/vnd.oci.image.manifest.v1+json ` + profileTestDigest + `" ;;
@@ -834,25 +825,23 @@ func TestKubernetesOnlyControlPlaneKeepsPostgreSQLAcrossClusterRestart(t *testin
 		"deploy/helm/openclaw-enterprise", "helm-values.json"), 1)
 }
 
-func TestKubernetesOnlyControlPlaneStartsPostgreSQLWhileTheBootstrapVolumeIsPrepared(t *testing.T) {
-	for _, scenario := range []string{"prepared", "prepare failure"} {
+func TestKubernetesOnlyControlPlanePrecreatesCredentialsBeforeHelm(t *testing.T) {
+	for _, scenario := range []string{"created", "Secret failure"} {
 		t.Run(scenario, func(t *testing.T) {
 			state := kubernetesOnlyOpenShellState(t)
 			if err := os.WriteFile(filepath.Join(state.directory, "installation.yaml"), []byte("occ: {}\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			// The prepare Pod finishes only after PostgreSQL was applied, so a
-			// launcher that waited for it first would wait until its deadline.
-			applied := filepath.Join(state.directory, "postgres-applied")
-			finished := "Succeeded"
-			if scenario == "prepare failure" {
-				finished = "Failed"
+			// Rejecting the Secret must stop the launcher before Helm can start
+			// its pre-install hook. No credential storage or reader Pod is needed.
+			apply := ":"
+			if scenario == "Secret failure" {
+				apply = "echo 'credential Secret denied' >&2; exit 1"
 			}
 			commands := fakeProfileCommands(t, map[string]string{
-				"kubectl": `"apply -f ` + filepath.Join(state.directory, "postgres.json") + `") : > ` + shellQuote(applied) + ` ;;
+				"kubectl": `"apply -f ` + filepath.Join(state.directory, "bootstrap-credentials.json") + `") ` + apply + ` ;;
 "apply -f "*) ;;
-"-n oce-system get pod bootstrap-password-prepare -o jsonpath={.status.phase}") if [ -e ` + shellQuote(applied) + ` ]; then echo ` + finished + `; else echo Pending; fi ;;
-` + controlPlaneKubectlCases, // the prepare-phase case above wins: case takes the first match
+` + controlPlaneKubectlCases,
 				"docker": controlPlaneNetworkCase,
 				"helm":   `"upgrade --install openclaw-enterprise deploy/helm/openclaw-enterprise "*) ;;`,
 			})
@@ -862,19 +851,39 @@ func TestKubernetesOnlyControlPlaneStartsPostgreSQLWhileTheBootstrapVolumeIsPrep
 			err := r.installKubernetesControlPlane(context.Background(), state, "controller@"+profileTestDigest, "postgres@"+profileTestDigest, false, 3*time.Second)
 			calls := commands()
 			helm := slices.ContainsFunc(calls, func(command string) bool { return strings.HasPrefix(command, "helm ") })
-			if scenario == "prepared" {
+			if scenario == "created" {
 				if err != nil {
 					t.Fatalf("%v\n%s", err, strings.Join(calls, "\n"))
 				}
 				if !helm {
 					t.Fatalf("the chart was not installed:\n%s", strings.Join(calls, "\n"))
 				}
+				secretIndex := slices.IndexFunc(calls, func(command string) bool {
+					return strings.Contains(command, "apply -f "+filepath.Join(state.directory, "bootstrap-credentials.json"))
+				})
+				helmIndex := slices.IndexFunc(calls, func(command string) bool { return strings.HasPrefix(command, "helm ") })
+				if secretIndex < 0 || secretIndex >= helmIndex {
+					t.Fatalf("credentials must precede Helm: %v", calls)
+				}
+				secret := readJSONFile(t, filepath.Join(state.directory, "bootstrap-credentials.json"))
+				for name, file := range map[string]string{"admin-password": "initial-admin-password", "admin-service-key": "initial-admin-service-key"} {
+					input, err := os.ReadFile(filepath.Join(state.directory, file))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if secret["stringData"].(map[string]any)[name] != string(input) {
+						t.Fatalf("Secret %s does not match retained input", name)
+					}
+				}
+				for _, name := range []string{"bootstrap-password.json", "bootstrap-password-prepare.json", "bootstrap-key-reader.json"} {
+					if _, err := os.Stat(filepath.Join(state.directory, name)); !errors.Is(err, os.ErrNotExist) {
+						t.Fatalf("obsolete bootstrap resource %s: %v", name, err)
+					}
+				}
 				return
 			}
-			// The chart's bootstrap uses the prepared volume, so a failed prepare
-			// Pod stops startup before the chart is installed.
-			if err == nil || !strings.Contains(err.Error(), "Pod bootstrap-password-prepare failed") || helm {
-				t.Fatalf("want the prepare failure before the chart install, got %v:\n%s", err, strings.Join(calls, "\n"))
+			if err == nil || !strings.Contains(err.Error(), "kubectl failed") || helm {
+				t.Fatalf("want the Secret failure before the chart install, got %v:\n%s", err, strings.Join(calls, "\n"))
 			}
 		})
 	}
@@ -994,14 +1003,14 @@ func TestOpenShellCandidateStartupRejectsBeforeResourceEffects(t *testing.T) {
 "info"|"compose version") ;;
 'image inspect --format {{ index .Config.Labels "org.opencontainers.image.revision" }} ` + badSource + `') ` + response + ` ;;
 'image inspect --format {{ index .Config.Labels "org.opencontainers.image.revision" }} '*) echo ` + selection["OCC_DEVELOPMENT_OPENSHELL_SOURCE_REVISION"] + ` ;;`,
-						"k3d": "", "kubectl": "", "helm": "",
+						"k3d": "", "kubectl": "", "helm": "", "python3": "", "yq": `"-o=json .") echo '{}' ;;`, "git": "",
 					})
 					err := Up(context.Background(), Options{Repository: root})
 					if err == nil || !strings.Contains(err.Error(), want) {
 						t.Fatalf("expected %q, got %v", want, err)
 					}
 					for _, command := range commands() {
-						if failure == "partial" || failure == "malformed" || (command != "docker version --format {{json .Server}}" && command != "docker info" && command != "docker compose version" && !strings.HasPrefix(command, "docker image inspect --format ") && !strings.HasPrefix(command, "docker ps --format ")) {
+						if failure == "partial" || failure == "malformed" || (command != "yq -o=json ." && command != "docker version --format {{json .Server}}" && command != "docker info" && command != "docker compose version" && !strings.HasPrefix(command, "docker image inspect --format ") && !strings.HasPrefix(command, "docker ps --format ")) {
 							t.Fatalf("effect before rejection: %s", command)
 						}
 					}
@@ -1101,16 +1110,17 @@ func TestKubernetesOnlyControlPlaneUsesItsPublishedConsoleOrigin(t *testing.T) {
 		{"HTTPS without native routing", "none", 8444, false, "https://console.occ-dev-owned.oce.localhost:8444"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("OCC_DEVELOPMENT_CHANNEL_EGRESS", "")
 			state := kubernetesOnlyOpenShellState(t)
 			state.SandboxDriver = test.sandboxDriver
 			state.APIPort = 3100
 			state.BrowserPort = test.browserPort
-			if err := os.WriteFile(filepath.Join(state.directory, "installation.yaml"), []byte("occ: {}\n"), 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(state.directory, "installation.yaml"), []byte("occ: {}\ndrivers:\n  compute:\n    id: compute-kubernetes\n    configuration:\n      runtime: {}\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			commands := fakeProfileCommands(t, map[string]string{
-				"kubectl": `"apply -f "*) ;;
-"-n oce-system get pod bootstrap-password-prepare -o jsonpath={.status.phase}") echo Succeeded ;;
+				"kubectl": `
+"apply -f "*) ;;
 "-n oce-system rollout status statefulset/postgres "*) ;;
 "-n oce-system get pod postgres-0 -o jsonpath={.status.podIP}") echo 10.42.0.20 ;;
 "-n default get endpoints kubernetes -o jsonpath={.subsets[0].addresses[0].ip}") echo 172.30.42.3 ;;
@@ -1119,7 +1129,7 @@ func TestKubernetesOnlyControlPlaneUsesItsPublishedConsoleOrigin(t *testing.T) {
 				"docker": `"network inspect k3d-occ-dev-owned") echo '[{"IPAM":{"Config":[{"Subnet":"172.30.42.0/24"}]}}]' ;;`,
 				"helm":   `"upgrade --install openclaw-enterprise deploy/helm/openclaw-enterprise "*) ;;`,
 			})
-			r := newRunner(Options{Repository: state.Repository})
+			r := newRunner(Options{Repository: repositoryRoot(t)})
 			r.engine = "docker"
 			if err := r.installKubernetesControlPlane(context.Background(), state, "controller@"+profileTestDigest, "postgres@"+profileTestDigest, test.routing, time.Minute); err != nil {
 				t.Fatalf("%v\n%s", err, strings.Join(commands(), "\n"))
@@ -1128,6 +1138,9 @@ func TestKubernetesOnlyControlPlaneUsesItsPublishedConsoleOrigin(t *testing.T) {
 			if !reflect.DeepEqual(values["auth"], jsonValue(t, map[string]string{"baseUrl": test.origin})) {
 				t.Fatalf("authentication must use the published Console origin: %#v", values["auth"])
 			}
+			if !reflect.DeepEqual(values["channelEgress"], map[string]any{"enabled": false}) {
+				t.Fatalf("default local control plane must disable channelEgress unless opted in: %#v", values["channelEgress"])
+			}
 			if _, enabled := values["egressAuthority"]; enabled {
 				t.Fatal("default control plane must not enable the static-inference authority")
 			}
@@ -1135,9 +1148,11 @@ func TestKubernetesOnlyControlPlaneUsesItsPublishedConsoleOrigin(t *testing.T) {
 				t.Fatal("default OpenShell must project its administrative client identity")
 			}
 			if test.routing {
-				gatewayRouting := map[string]any{"enabled": true, "gatewayClassName": "eg", "apiKeySecretName": "occ-private-gateway-key"}
+				private := map[string]any{"apiKeySecretName": "occ-private-gateway-key"}
+				gatewayRouting := map[string]any{"enabled": true, "gatewayClassName": "eg", "private": private}
 				if test.sandboxDriver == "openshell" {
-					gatewayRouting["hostname"] = developmentGatewayServiceName("oce-system") + ".envoy-gateway-system.svc.cluster.local"
+					// OpenShell resolves policy hosts without search domains.
+					private["hostname"] = developmentGatewayServiceName("oce-system") + ".envoy-gateway-system.svc.cluster.local"
 				}
 				if !reflect.DeepEqual(values["gatewayRouting"], gatewayRouting) {
 					t.Fatalf("private Agent routing must remain enabled: %#v", values["gatewayRouting"])
@@ -1344,5 +1359,131 @@ func TestAgentSandboxRejectsUnknownOrMixedNodePlatforms(t *testing.T) {
 		if _, _, err := agentSandboxControllerForNodes([]byte(nodes)); err == nil {
 			t.Fatalf("unsupported node platforms accepted: %s", nodes)
 		}
+	}
+}
+
+func TestDevelopmentChannelEgressOptInAndValidation(t *testing.T) {
+	for _, tc := range []struct {
+		value   string
+		want    bool
+		wantErr bool
+	}{
+		{"", false, false},
+		{"0", false, false},
+		{"1", true, false},
+		{"true", false, true},
+		{"2", false, true},
+	} {
+		r := &runner{env: map[string]string{"OCC_DEVELOPMENT_CHANNEL_EGRESS": tc.value}}
+		got, err := r.channelEgressEnabled()
+		if (err != nil) != tc.wantErr {
+			t.Fatalf("value=%q err=%v wantErr=%v", tc.value, err, tc.wantErr)
+		}
+		if got != tc.want {
+			t.Fatalf("value=%q got=%v want=%v", tc.value, got, tc.want)
+		}
+	}
+
+	t.Setenv("OCC_DEVELOPMENT_CHANNEL_EGRESS", "invalid")
+	stateDir := filepath.Join(t.TempDir(), "should-not-create")
+	t.Setenv("OCC_DEVELOPMENT_STATE_DIRECTORY", stateDir)
+	for _, tc := range []struct {
+		name         string
+		compute      string
+		controlPlane string
+		value        string
+		wantSubstr   string
+	}{
+		{"invalid on default", "", "", "invalid", "OCC_DEVELOPMENT_CHANNEL_EGRESS"},
+		{"invalid on docker", "docker", "", "true", "OCC_DEVELOPMENT_CHANNEL_EGRESS"},
+		{"opt-in on docker", "docker", "", "1", "Kubernetes-only profile"},
+		{"opt-in on compose", "kubernetes", "compose", "1", "Kubernetes-only profile"},
+		{"opt-in on kubernetes-only", "kubernetes", "kubernetes", "1", ""},
+	} {
+		t.Run("CheckDevelopmentProfile/"+tc.name, func(t *testing.T) {
+			for _, key := range []string{"OCC_DEVELOPMENT_PROTECTED_EGRESS", "OCC_DEVELOPMENT_OPENSHELL_HOST_GATEWAY_IP", "OCC_DEVELOPMENT_SIGN_IN", "OCC_DEVELOPMENT_DATABASE_NAME"} {
+				t.Setenv(key, "")
+				os.Unsetenv(key)
+			}
+			t.Setenv("OCC_DEVELOPMENT_COMPUTE_DRIVER", tc.compute)
+			t.Setenv("OCC_DEVELOPMENT_CONTROL_PLANE", tc.controlPlane)
+			t.Setenv("OCC_DEVELOPMENT_CHANNEL_EGRESS", tc.value)
+			err := CheckDevelopmentProfile()
+			if tc.wantSubstr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantSubstr) {
+				t.Fatalf("expected error containing %q, got %v", tc.wantSubstr, err)
+			}
+		})
+	}
+	t.Run("Up rejects opt-in on compose before policy load", func(t *testing.T) {
+		t.Setenv("OCC_DEVELOPMENT_COMPUTE_DRIVER", "kubernetes")
+		t.Setenv("OCC_DEVELOPMENT_CONTROL_PLANE", "compose")
+		t.Setenv("OCC_DEVELOPMENT_SANDBOX_DRIVER", "none")
+		t.Setenv("OCC_DEVELOPMENT_CHANNEL_EGRESS", "1")
+		err := Up(context.Background(), Options{Repository: repositoryRoot(t), SandboxNetworkPolicyFile: "/nonexistent/policy.yaml", Out: &bytes.Buffer{}, Err: &bytes.Buffer{}})
+		if err == nil || !strings.Contains(err.Error(), "Kubernetes-only profile") {
+			t.Fatalf("expected channel egress profile error, got %v", err)
+		}
+	})
+	err := upK3d(context.Background(), Options{Repository: repositoryRoot(t), Out: &bytes.Buffer{}, Err: &bytes.Buffer{}}, "none", nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "OCC_DEVELOPMENT_CHANNEL_EGRESS") {
+		t.Fatalf("expected OCC_DEVELOPMENT_CHANNEL_EGRESS validation error, got %v", err)
+	}
+	if _, statErr := os.Lstat(stateDir); !os.IsNotExist(statErr) {
+		t.Fatalf("invalid OCC_DEVELOPMENT_CHANNEL_EGRESS must fail before creating state: %v", statErr)
+	}
+
+	t.Setenv("OCC_DEVELOPMENT_CHANNEL_EGRESS", "1")
+	state := kubernetesOnlyOpenShellState(t)
+	state.SandboxDriver = "none"
+	state.APIPort = 3100
+	state.BrowserPort = 8444
+	if err := os.WriteFile(filepath.Join(state.directory, "installation.yaml"), []byte("occ: {}\ndrivers:\n  compute:\n    id: compute-kubernetes\n    configuration:\n      runtime: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	commands := fakeProfileCommands(t, map[string]string{
+		"kubectl": `
+"get nodes -o json") echo '{"items":[{"spec":{"podCIDRs":["10.42.0.0/24"]},"status":{"addresses":[{"address":"172.30.42.3"}]}}]}' ;;
+"get servicecidrs -o json") echo '{"items":[{"spec":{"cidrs":["10.43.0.0/16"]}}]}' ;;
+"apply -f "*) ;;
+"-n oce-system rollout status statefulset/postgres "*) ;;
+"-n oce-system get pod postgres-0 -o jsonpath={.status.podIP}") echo 10.42.0.20 ;;
+"-n default get endpoints kubernetes -o jsonpath={.subsets[0].addresses[0].ip}") echo 172.30.42.3 ;;
+"-n default get endpoints kubernetes -o jsonpath={.subsets[0].ports[0].port}") echo 6443 ;;
+"-n oce-system rollout status deployment/occ-development-api-proxy "*) ;;`,
+		"docker": `"network inspect k3d-occ-dev-owned") echo '[{"IPAM":{"Config":[{"Subnet":"172.30.42.0/24"}]}}]' ;;`,
+		"helm":   `"upgrade --install openclaw-enterprise deploy/helm/openclaw-enterprise "*) ;;`,
+	})
+	r := newRunner(Options{Repository: repositoryRoot(t)})
+	r.engine = "docker"
+	if err := r.installKubernetesControlPlane(context.Background(), state, "controller@"+profileTestDigest, "postgres@"+profileTestDigest, true, time.Minute); err != nil {
+		t.Fatalf("%v\n%s", err, strings.Join(commands(), "\n"))
+	}
+	values := readJSONFile(t, filepath.Join(state.directory, "helm-values.json"))
+	egress, ok := values["channelEgress"].(map[string]any)
+	if !ok || egress["enabled"] != true {
+		t.Fatalf("expected channelEgress.enabled=true when opted in: %#v", values["channelEgress"])
+	}
+	wantCIDRs := []any{"10.42.0.0/24", "10.43.0.0/16", "172.30.42.3/32"}
+	if !reflect.DeepEqual(egress["excludedCidrs"], wantCIDRs) {
+		t.Fatalf("excludedCidrs = %#v, want %#v", egress["excludedCidrs"], wantCIDRs)
+	}
+	rawInstallation, err := os.ReadFile(filepath.Join(state.directory, "installation.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var installation map[string]any
+	if err := yaml.Unmarshal(rawInstallation, &installation); err != nil {
+		t.Fatal(err)
+	}
+	runtimeCfg := installation["drivers"].(map[string]any)["compute"].(map[string]any)["configuration"].(map[string]any)["runtime"].(map[string]any)
+	instEgress, ok := runtimeCfg["channelEgress"].(map[string]any)
+	if !ok || instEgress["gatewayName"] != "openclaw-channel-egress" || !reflect.DeepEqual(instEgress["excludedCidrs"], wantCIDRs) {
+		t.Fatalf("expected installation.yaml runtime.channelEgress with gatewayName and excludedCidrs=%#v, got %#v", wantCIDRs, runtimeCfg["channelEgress"])
 	}
 }

@@ -9,16 +9,16 @@ import {
   createKubernetesComputeDriver,
   KubernetesComputeDriver,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import type { ImportedPluginMaterial } from "../../apps/controller/src/drivers/compute/kubernetes/imported-plugin-skills.ts";
 import type { PluginRuntimeSpec } from "../../apps/controller/src/drivers/compute/plugin-runtime.ts";
 import type {
   AgentRevision,
   ComputeRevisionContext,
-  CredentialSource,
+  LegacyCredentialSource,
   HarnessWorkloadRequirements,
   LoggingLevel,
   PluginDeploymentWarning,
   RuntimeFailureEvidence,
-  SecretEnvironmentProjection,
 } from "../../packages/contracts/src/index.ts";
 import { admitRevisionHarness as admitHarnessFixture } from "../helpers/kubernetes-routed-scenarios.mjs";
 import { items, kubernetesOptions, record } from "./plugin-compute-fixtures.ts";
@@ -37,6 +37,12 @@ export type KubernetesObject<KindName extends Kind = Kind> = {
   type?: string;
 };
 
+type RuntimeSnapshot = {
+  name: string;
+  runtime: PluginRuntimeSpec;
+  importedMaterial?: ImportedPluginMaterial;
+};
+
 type GatewayConfiguration = {
   name: string;
   revision: number;
@@ -52,7 +58,7 @@ type GatewayConfiguration = {
 type PreparedAuth = {
   loginMode: HarnessWorkloadRequirements["loginMode"];
   environment: readonly V1EnvVar[];
-  credentialSource?: Readonly<CredentialSource>;
+  credentialSource?: Readonly<LegacyCredentialSource>;
 };
 type PluginStatus = {
   revisionId: string;
@@ -136,6 +142,11 @@ interface KubernetesFixtureMethods {
   networkPolicies(owner: Ownership, target: Address): KubernetesObject<"NetworkPolicy">[];
   workspaceNodeName(revision: AgentRevision): string;
   pluginRuntimeOwnership(revision: AgentRevision): Ownership;
+  pluginRuntimeSnapshot(revision: AgentRevision): RuntimeSnapshot | undefined;
+  withImportedPluginMaterial(
+    snapshot: RuntimeSnapshot | undefined,
+    context: Partial<ComputeRevisionContext>,
+  ): Promise<RuntimeSnapshot | undefined>;
   service(
     name: string,
     owner: Ownership,
@@ -162,24 +173,21 @@ interface KubernetesFixtureMethods {
     context: ComputeRevisionContext,
     target: Address,
   ): PreparedAuth;
-  deployment(
-    name: string,
-    owner: Ownership,
-    target: Address,
-    images: Readonly<{ runtime: string; workspaceSetup: string }>,
-    serviceAccount: string,
-    role: "gateway" | "agent",
-    environment: Readonly<Record<string, string>>,
-    loggingLevel: LoggingLevel,
-    configuration?: GatewayConfiguration,
-    embedded?: boolean,
-    workloadServicePrincipalId?: string,
-    harnessAuth?: PreparedAuth,
-    enabledChannels?: readonly { egress: "https-proxy" }[],
-    secretEnvironment?: readonly SecretEnvironmentProjection[],
-    pluginRuntime?: { name: string; runtime: PluginRuntimeSpec },
-    pluginWarnings?: readonly PluginDeploymentWarning[],
-  ): KubernetesObject;
+  deployment(input: {
+    name: string;
+    ownership: Ownership;
+    namespace: Address;
+    images: Readonly<{ runtime: string; workspaceSetup: string }>;
+    serviceAccountName: string;
+    role: "gateway" | "agent";
+    environment: Readonly<Record<string, string>>;
+    loggingLevel: LoggingLevel;
+    configuration?: GatewayConfiguration;
+    embedded?: boolean;
+    harnessAuth?: PreparedAuth;
+    pluginRuntime?: RuntimeSnapshot;
+    pluginWarnings?: readonly PluginDeploymentWarning[];
+  }): KubernetesObject;
 }
 
 type KubernetesFixture = Pick<KubernetesComputeDriver, keyof KubernetesComputeDriver> &
@@ -216,6 +224,7 @@ export function renderedPod(deployment: KubernetesObject) {
     container: {
       env: items(container.env).map(record),
       ports: items(container.ports).map(record),
+      volumeMounts: items(container.volumeMounts).map(record),
       readinessProbe: container.readinessProbe,
     },
   };

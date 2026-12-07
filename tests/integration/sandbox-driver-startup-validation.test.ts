@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { ConfigurationValidationError } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
@@ -71,7 +71,16 @@ const invalidValue = (path: string, message: string): RefusalDetail[] => [
 // (findings 2353, 2356).
 test("startup refuses unknown OpenShell settings and invalid Agent resource quantities", async (t) => {
   for (const [change, path] of [
+    // OCE's selector is independent of the remote gateway's workspace mode.
+    [(c) => Object.assign(sandboxOf(c).gateway, { workspaceMode: "managed" }), "/gateway"],
+    [(c) => Object.assign(sandboxOf(c).gateway, { integrationMode: "service" }), "/gateway"],
+    [
+      (c) => Object.assign(sandboxOf(c).gateway, { managedPluginMiddleware: "https://guard.test" }),
+      "/gateway",
+    ],
     [(c) => Object.assign(sandboxOf(c).kubernetes, { userNamespace: false }), "/kubernetes"],
+    // Runtime placement belongs to Kubernetes/provider configuration, not OCE.
+    [(c) => Object.assign(sandboxOf(c).kubernetes, { runtimeClassName: "runc" }), "/kubernetes"],
     [
       (c) => Object.assign(sandboxOf(c).kubernetes.serviceAccount, { name: "sandbox" }),
       "/kubernetes/serviceAccount",
@@ -101,6 +110,13 @@ test("startup refuses unknown OpenShell settings and invalid Agent resource quan
       t,
       change,
       structuralRefusal(path, "additionalProperties", "UNKNOWN_FIELD"),
+    );
+  }
+  for (const integrationMode of ["managed", "operator", "kubernetes", "invalid"]) {
+    await rejectsAtStartup(
+      t,
+      (c) => Object.assign(sandboxOf(c), { integrationMode }),
+      structuralRefusal("/integrationMode", "enum"),
     );
   }
   const quantity =
@@ -262,10 +278,10 @@ test("startup refuses invalid or conflicting exact-Agent resource overrides", as
     t,
     (c) => {
       Reflect.set(sandboxOf(c).kubernetes, "agentResourceOverrides", [
-        { ...override, runtimeClassName: "bad/Name" },
+        { ...override, runtimeClassName: "runc" },
       ]);
     },
-    invalidValue(`${path}/0/runtimeClassName`, "Use a Kubernetes RuntimeClass resource name."),
+    structuralRefusal(`${path}/0`, "additionalProperties", "UNKNOWN_FIELD"),
   );
 });
 
@@ -349,6 +365,37 @@ test("startup refuses OpenShell endpoint protocols the gateway refuses", async (
   }
 });
 
+test("OpenShell network policy compiles tls: terminate by omitting tls while preserving tls: skip", async (t) => {
+  for (const [configuredTls, expectedWireTls] of [
+    [undefined, undefined],
+    ["terminate", undefined],
+    ["skip", "NETWORK_TLS_MODE_SKIP"],
+  ] as const) {
+    const configuration = sandboxInstallation();
+    const endpoint = endpointOf(configuration);
+    if (configuredTls === undefined) {
+      Reflect.deleteProperty(endpoint, "tls");
+    } else {
+      Object.assign(endpoint, { tls: configuredTls });
+    }
+    const loaded = await loadInstallationFile(t, configuration);
+    const driver = loaded?.sandboxDriver;
+    assert.ok(driver instanceof OpenShellSandboxDriver);
+    const policy = asRecord(driver.admitNetworkPolicy([], 1).defaults["model-egress"]);
+    assert.ok(policy);
+    const endpoints = policy.endpoints;
+    assert.ok(Array.isArray(endpoints));
+    const sent = asRecord(endpoints[0]);
+    assert.ok(sent);
+    if (expectedWireTls === undefined) {
+      assert.equal(Object.hasOwn(sent, "tls"), false);
+      assert.equal(sent.tls, undefined);
+    } else {
+      assert.equal(sent.tls, expectedWireTls);
+    }
+  }
+});
+
 // The schema leaves these open, so the Driver's own checks are the only refusal. Startup
 // reports each as the same generic detail, so every case must change one valid field of
 // the fixture, and the control below shows the fixture loads otherwise.
@@ -356,7 +403,6 @@ test("startup refuses OpenShell settings its schema leaves open", async (t) => {
   const refused = invalidValue("", "Configuration violates the Driver's constraints.");
   const dataMount = (c: SandboxInstallation) => sandboxOf(c).kubernetes.sandboxDataMount;
   for (const change of [
-    (c) => Reflect.deleteProperty(sandboxOf(c).gateway, "workspaceMode"),
     // labels() refuses an empty map before the explicit empty check does.
     (c) => Object.assign(sandboxOf(c).gateway, { operatorNamespaceLabels: {} }),
     (c) =>

@@ -126,7 +126,7 @@ export async function probeDedicatedCommand(
         command: [
           "/bin/bash",
           "-c",
-          'test -z "$APP_SERVER_TOKEN" || exit 1; test -z "$APP_TOKEN_SHA" || exit 1; command -v gh; command -v git; git config --system --get-all include.path; echo "$NODE_EXTRA_CA_CERTS"',
+          `test -z "$APP_SERVER_TOKEN" || exit 1; test -z "$APP_TOKEN_SHA" || exit 1; command -v gh; command -v oce-github; command -v git; git config --system --get-all include.path; echo "$NODE_EXTRA_CA_CERTS"`,
         ],
         sandboxPolicy: { type: "externalSandbox", networkAccess: "restricted" },
         timeoutMs: 5000,
@@ -136,14 +136,13 @@ export async function probeDedicatedCommand(
     );
     assert.equal(result.exitCode, 0);
     assert.deepEqual(result.stdout.trim().split("\n"), [
-      "/opt/oce/repository-credentials/bin/gh",
+      // The pinned historical image predates removal of the broker's gh wrapper.
+      historicalCodex ? "/opt/oce/repository-credentials/bin/gh" : "/usr/local/bin/gh",
+      "/opt/oce/repository-credentials/bin/oce-github",
       "/usr/bin/git",
       "/run/oce/repository-credentials/gitconfig",
       environment.OPENCLAW_SHELL_NODE_EXTRA_CA_CERTS,
     ]);
-    fs.accessSync(
-      "/opt/oce/repository-credentials/dist/drivers/repo/github/access/client/router.js",
-    );
     process.stdout.write("native-repository-shell-ready\n");
     // The proof is complete. The Codex binary, a grandchild that holds this
     // probe's pipes, takes about 5 s to exit after SIGTERM or EOF. This node is

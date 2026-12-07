@@ -9,7 +9,6 @@ const executionKubeconfigValues = {
   "executionCluster.enabled": "true",
   "executionCluster.apiKubeconfigSecretName": "execution-api",
   "executionCluster.workerKubeconfigSecretName": "execution-worker",
-  "executionCluster.apiCidrs[0]": "10.44.0.2/32",
 };
 
 const googleRecoveryValues = {
@@ -46,16 +45,14 @@ export function productionChartRendererRefusalCases({
     ["mutable controller", { "images.controller": "registry.example/controller:latest" }],
     ["missing Better Auth secret", { "auth.secretName": "" }],
     ["missing bootstrap admin email", { "bootstrap.adminEmail": "" }],
-    ["missing bootstrap password claim", { "bootstrap.password.claimName": "" }],
-    ["nested bootstrap password file", { "bootstrap.password.fileName": "nested/password" }],
-    [
-      "oversized bootstrap password basename",
-      { "bootstrap.password.fileName": "a".repeat(256) },
-      /bootstrap\.password\.fileName must be a simple basename of at most 255 characters/,
-    ],
-    ["missing bootstrap service key file", { "bootstrap.serviceKey.fileName": "" }],
-    ["nested bootstrap service key file", { "bootstrap.serviceKey.fileName": "nested/key.json" }],
-    ["shared bootstrap output file", { "bootstrap.serviceKey.fileName": "initial-admin-password" }],
+    ["missing bootstrap credential Secret", { "bootstrap.credentials.secretName": "" }],
+    ["invalid bootstrap credential Secret", { "bootstrap.credentials.secretName": "Bad_Name" }],
+    ["missing bootstrap password key", { "bootstrap.credentials.passwordKey": "" }],
+    ["invalid bootstrap password key", { "bootstrap.credentials.passwordKey": "nested/password" }],
+    ["oversized bootstrap password key", { "bootstrap.credentials.passwordKey": "a".repeat(254) }],
+    ["missing bootstrap service key", { "bootstrap.credentials.serviceKeyKey": "" }],
+    ["invalid bootstrap service key", { "bootstrap.credentials.serviceKeyKey": "nested/key" }],
+    ["shared bootstrap input key", { "bootstrap.credentials.serviceKeyKey": "admin-password" }],
     ["unrestricted client namespace", { "api.clients[0].namespace": "" }],
     ["retired database egress key", { "database.cidr": "10.45.0.12/32" }],
     ["retired Kubernetes API egress key", { "cluster.cidr": "10.43.0.1/32" }],
@@ -132,24 +129,7 @@ export function productionChartRendererRefusalCases({
       "retired ChatGPT integration key",
       {
         "integrations.chatgpt.enabled": "true",
-        "integrations.chatgpt.providerCidr": "198.51.100.25/32",
       },
-    ],
-    [
-      "unrestricted ChatGPT provider egress",
-      { ...chatgptValues, "backend.chatgpt.providerCidr": "0.0.0.0/0" },
-    ],
-    [
-      "ChatGPT provider host that is not an IPv4 address",
-      { ...chatgptValues, "backend.chatgpt.providerCidr": "999.1.2.3/32" },
-    ],
-    [
-      "ChatGPT provider host with a leading-zero octet",
-      { ...chatgptValues, "backend.chatgpt.providerCidr": "01.2.3.4/32" },
-    ],
-    [
-      "ChatGPT Backend without an approved provider host",
-      { ...chatgptValues, "backend.chatgpt.providerCidr": "" },
     ],
     [
       "ChatGPT admin key shared with installation configuration",
@@ -219,7 +199,7 @@ export function productionChartRendererRefusalCases({
       "private Envoy Gateway without an existing GatewayClass",
       {
         "gatewayRouting.enabled": "true",
-        "gatewayRouting.apiKeySecretName": "occ-gateway-api-key",
+        "gatewayRouting.private.apiKeySecretName": "occ-gateway-api-key",
       },
     ],
     [
@@ -228,63 +208,66 @@ export function productionChartRendererRefusalCases({
     ],
     [
       "private Envoy Gateway without an operator-created API-key Secret",
-      { ...gatewayRoutingValues, "gatewayRouting.apiKeySecretName": "" },
+      { ...gatewayRoutingValues, "gatewayRouting.private.apiKeySecretName": "" },
     ],
     [
       "private Envoy Gateway sharing the Better Auth Secret",
-      { ...gatewayRoutingValues, "gatewayRouting.apiKeySecretName": "occ-auth" },
+      { ...gatewayRoutingValues, "gatewayRouting.private.apiKeySecretName": "occ-auth" },
     ],
     [
       "private Envoy Gateway with manual CA trust but generated issuer",
       {
         ...gatewayRoutingValues,
-        "gatewayRouting.caSecretName": "occ-private-ca",
-        "gatewayRouting.caSecretKey": "ca.crt",
+        "gatewayRouting.private.caSecretName": "occ-private-ca",
+        "gatewayRouting.private.caSecretKey": "ca.crt",
       },
     ],
     [
       "private Envoy Gateway with an incomplete private CA Secret",
-      { ...externalGatewayRoutingValues, "gatewayRouting.caSecretName": "occ-private-ca" },
+      { ...externalGatewayRoutingValues, "gatewayRouting.private.caSecretName": "occ-private-ca" },
     ],
     secretKeyCase(
       "private Envoy Gateway with an invalid external CA Secret key",
-      "gatewayRouting.caSecretKey",
+      "gatewayRouting.private.caSecretKey",
       "bad/key",
-      { ...externalGatewayRoutingValues, "gatewayRouting.caSecretName": "occ-private-ca" },
+      { ...externalGatewayRoutingValues, "gatewayRouting.private.caSecretName": "occ-private-ca" },
     ),
     [
       "private Envoy Gateway with leaf TLS colliding with installation Secret",
-      { ...gatewayRoutingValues, "gatewayRouting.tlsSecretName": "occ-installation-startup" },
+      {
+        ...gatewayRoutingValues,
+        "gatewayRouting.private.tlsSecretName": "occ-installation-startup",
+      },
     ],
     [
       "private Envoy Gateway with leaf TLS colliding with database Secret",
-      { ...gatewayRoutingValues, "gatewayRouting.tlsSecretName": "occ-database" },
+      { ...gatewayRoutingValues, "gatewayRouting.private.tlsSecretName": "occ-database" },
     ],
     [
       "private Envoy Gateway with leaf TLS colliding with Better Auth Secret",
-      { ...gatewayRoutingValues, "gatewayRouting.tlsSecretName": "occ-auth" },
+      { ...gatewayRoutingValues, "gatewayRouting.private.tlsSecretName": "occ-auth" },
     ],
     [
       "private Envoy Gateway with leaf TLS colliding with ChatGPT provider Secret",
       {
         ...gatewayRoutingValues,
         ...chatgptValues,
-        "gatewayRouting.tlsSecretName": "occ-chatgpt-admin",
+        "gatewayRouting.private.tlsSecretName": "occ-chatgpt-admin",
       },
     ],
     [
       "private Envoy Gateway with external CA trust colliding with leaf TLS Secret",
       {
         ...externalGatewayRoutingValues,
-        "gatewayRouting.caSecretName": "oce-agent-gateways-tls",
-        "gatewayRouting.caSecretKey": "ca.crt",
+        "gatewayRouting.private.caSecretName": "oce-agent-gateways-tls",
+        "gatewayRouting.private.caSecretKey": "ca.crt",
       },
     ],
     [
       "private Envoy Gateway with generated root CA colliding with leaf TLS Secret",
       {
         ...gatewayRoutingValues,
-        "gatewayRouting.tlsSecretName": gatewayRootSecret,
+        "gatewayRouting.private.tlsSecretName": gatewayRootSecret,
       },
     ],
     [
@@ -292,8 +275,8 @@ export function productionChartRendererRefusalCases({
       { ...gatewayRoutingValues, "gatewayRouting.tenantGatewayPort": "0" },
     ],
     [
-      "private Envoy Gateway with an invalid Envoy HTTPS target port",
-      { ...gatewayRoutingValues, "gatewayRouting.envoyHttpsTargetPort": "0" },
+      "private Envoy Gateway with an explicit Pod port",
+      { ...gatewayRoutingValues, "gatewayRouting.private.targetPort": "10443" },
     ],
   ];
 }

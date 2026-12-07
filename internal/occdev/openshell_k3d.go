@@ -66,6 +66,9 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 	if err := r.protectedEgressSelection(); err != nil {
 		return err
 	}
+	if _, err := r.channelEgressEnabled(); err != nil {
+		return err
+	}
 	databaseName, err := r.selectedDevelopmentDatabase("kubernetes")
 	if err != nil {
 		return err
@@ -160,8 +163,8 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 	} else if err := validateKeyOutput(state.KeyPath); err != nil {
 		return err
 	}
-	required := []string{"k3d", "kubectl", "helm"}
-	if sandboxDriver == "none" {
+	required := []string{"k3d", "kubectl", "helm", "git"}
+	if sandboxDriver == "none" && r.env["OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE"] != "danger-full-access" {
 		required = append(required, "node")
 	}
 	for _, name := range required {
@@ -236,6 +239,9 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 		if clusterCreationFailed {
 			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("cluster creation failed; verify and retry recorded cleanup"))
 		}
+		if clusterAttempted && cleanupErr == nil {
+			cleanupErr = r.verifyK3dImageVolumeAbsent(cleanupCtx, state)
+		}
 		if cleanupErr == nil {
 			cleanupErr = os.RemoveAll(directory)
 		}
@@ -259,14 +265,7 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 		return err
 	}
 	fmt.Fprintf(r.opts.Out, "Creating Kubernetes-only k3d cluster %s...\n", state.Cluster)
-	admissionPath := ""
-	if sandboxDriver == "openshell" {
-		admissionPath, err = prepareOpenShellAdmission(directory)
-		if err != nil {
-			return err
-		}
-	}
-	clusterArgs := kubernetesOnlyClusterArgs(state, timeoutSeconds, kubernetesPort, threshold, admissionPath)
+	clusterArgs := kubernetesOnlyClusterArgs(state, timeoutSeconds, kubernetesPort, threshold)
 	resolverArgs, err := r.prepareDevelopmentResolver(state)
 	if err != nil {
 		return err
@@ -303,7 +302,9 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 	}()
 
 	var runtimeImage string
-	if sandboxDriver == "none" {
+	selectedRuntime := r.env["OCC_KUBERNETES_RUNTIME_IMAGE"] != ""
+	verifyCodexSandbox := sandboxDriver == "none" && r.env["OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE"] != "danger-full-access"
+	if verifyCodexSandbox && !selectedRuntime {
 		runtimeImage, err = r.importRuntime(ctx, state)
 		if err != nil {
 			return err
@@ -312,19 +313,35 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 
 	// Nothing below needs the controller, PostgreSQL or repository images until
 	// the network check, so import them while the Codex sandbox check and the
-	// routing controller rollouts wait on the cluster. OpenShell's runtime follows
-	// PostgreSQL/repository imports in the same sibling, so builds stay serial. The
-	// network check needs only the controller image and runs in this overlap
-	// too; the platform install below still waits for it.
+	// routing controller rollouts wait on the cluster. A selected runtime image
+	// is never built, so Sandbox Driver none imports it in the Codex branch
+	// alongside those images; source builds stay serial (before this overlap when
+	// the Codex check needs the runtime image, and after PostgreSQL/repository
+	// imports when it does not). The network check needs only the controller
+	// image and runs in this overlap too; the platform install below still waits
+	// for it.
 	var codexSeccompProfile, routingPodCIDR string
 	var controllerImage, postgresImage, repositoryImage string
 	var assets *openShellDevelopmentAssets
 	err = r.concurrently(ctx, func(ctx context.Context, r *runner) error {
 		var err error
 		if sandboxDriver == "none" {
-			codexSeccompProfile, err = r.prepareDevelopmentCodexSandbox(ctx, state, runtimeImage, timeoutSeconds)
+			codexRuntimeImage := ""
+			if verifyCodexSandbox {
+				if selectedRuntime {
+					runtimeImage, err = r.importRuntime(ctx, state)
+					if err != nil {
+						return err
+					}
+				}
+				codexRuntimeImage = runtimeImage
+			}
+			codexSeccompProfile, err = r.prepareDevelopmentCodexSandbox(ctx, state, codexRuntimeImage, timeoutSeconds)
 			if err != nil {
-				return err
+				if ctx.Err() != nil {
+					return err
+				}
+				return startupError("codex-sandbox-preparation", err)
 			}
 		}
 		// Dedicated Harnesses, including OpenShell-owned Codex, require private
@@ -361,11 +378,13 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 					return fmt.Errorf("import the development repository service image: %w", err)
 				}
 			}
-			if sandboxDriver == "openshell" {
+			if sandboxDriver == "openshell" || (sandboxDriver == "none" && !verifyCodexSandbox) {
 				runtimeImage, err = r.importRuntime(ctx, state)
 				if err != nil {
 					return err
 				}
+			}
+			if sandboxDriver == "openshell" {
 				// Large image imports finish before the smaller OpenShell assets, so
 				// image GC cannot evict them. Prepare the controller/CRDs and images
 				// while probes finish; platform trust and credentials still wait below
@@ -490,11 +509,14 @@ func (r *runner) installDevelopmentPlatform(ctx context.Context, state *developm
 			return err
 		}
 	}
+	if err := r.setDefaultOpenShellModelCeiling(ctx, state); err != nil {
+		return err
+	}
 	if err := writeInstallation(state, inputs.runtimeImage, inputs.openShell, openShellGatewayAddress, inputs.codexSeccompProfile, statusProxySource); err != nil {
 		return err
 	}
 	if inputs.routingPodCIDR != "" {
-		if err := configureDevelopmentRouting(state, []string{inputs.routingPodCIDR}, developmentRoutingEndpoint{gatewayNamespace: state.PlatformNamespace, hostname: developmentRoutingHostname(state)}); err != nil {
+		if err := configureDevelopmentRouting(state, []string{inputs.routingPodCIDR}, nil); err != nil {
 			return err
 		}
 	}
@@ -502,9 +524,8 @@ func (r *runner) installDevelopmentPlatform(ctx context.Context, state *developm
 }
 
 // kubernetesOnlyClusterArgs pins the k3d node and keeps verified local images
-// for the Kubernetes-only profile. A nonempty admission path mounts the
-// OpenShell Pod Security admission configuration.
-func kubernetesOnlyClusterArgs(state *developmentState, timeoutSeconds, kubernetesPort, threshold int, admissionPath string) []string {
+// for the Kubernetes-only profile.
+func kubernetesOnlyClusterArgs(state *developmentState, timeoutSeconds, kubernetesPort, threshold int) []string {
 	args := []string{
 		"cluster", "create", state.Cluster,
 		"--timeout", (time.Duration(timeoutSeconds) * time.Second).String(),
@@ -515,18 +536,11 @@ func kubernetesOnlyClusterArgs(state *developmentState, timeoutSeconds, kubernet
 		"--k3s-arg", "--tls-san=k3d-" + state.Cluster + "-serverlb@server:*",
 		"--env", "IPTABLES_MODE=legacy@server:0",
 		"--k3s-arg", fmt.Sprintf("--kubelet-arg=eviction-hard=memory.available<100Mi,nodefs.available<%d%%,nodefs.inodesFree<5%%,imagefs.available<%d%%,imagefs.inodesFree<5%%@server:*", threshold, threshold),
-		// The local profile uses imagePullPolicy Never with verified digest aliases. Keep
-		// their content until dev-down removes the disposable node; ordinary image GC
-		// otherwise drops idle Sandbox images on a busy developer host.
-		"--k3s-arg", "--kubelet-arg=image-gc-high-threshold=100@server:*",
-		"--k3s-arg", "--kubelet-arg=image-gc-low-threshold=99@server:*",
 		"--kubeconfig-update-default=false", "--kubeconfig-switch-context=false",
 	}
+	args = append(args, developmentImageGCArgs()...)
 	if state.BrowserPort != 0 {
 		args = append(args, "--port", fmt.Sprintf("127.0.0.1:%d:30081@loadbalancer", state.BrowserPort))
-	}
-	if admissionPath != "" {
-		args = append(args, "--volume", admissionPath+":"+openShellAdmissionContainerPath+":ro@server:0", "--k3s-arg", "--kube-apiserver-arg=admission-control-config-file="+openShellAdmissionContainerPath+"@server:0")
 	}
 	return args
 }
@@ -630,9 +644,15 @@ func (r *runner) importDevelopmentController(ctx context.Context, state *develop
 			return "", fmt.Errorf("the checkout must have a full Git commit revision")
 		}
 		base := r.setting("OCC_DEVELOPMENT_NODE_BASE_IMAGE", developmentNodeBase)
+		args := []string{"build", "--target", "runtime", "--build-arg", "NODE_BASE_IMAGE=" + base,
+			"--build-arg", "OCC_BUILD_REVISION=" + revision, "--label", "org.opencontainers.image.revision=" + revision}
+		args, err = r.appendBuildCAArgs(args)
+		if err != nil {
+			return "", err
+		}
+		args = append(args, "--tag", image, ".")
 		// Keep the engine as the runner's direct child for cancellation and timing.
-		if err := r.run(ctx, r.engine, "build", "--target", "runtime", "--build-arg", "NODE_BASE_IMAGE="+base,
-			"--build-arg", "OCC_BUILD_REVISION="+revision, "--label", "org.opencontainers.image.revision="+revision, "--tag", image, "."); err != nil {
+		if err := r.run(ctx, r.engine, args...); err != nil {
 			return "", err
 		}
 	}
@@ -641,7 +661,11 @@ func (r *runner) importDevelopmentController(ctx context.Context, state *develop
 
 func (r *runner) importDevelopmentPostgres(ctx context.Context, state *developmentState) (string, error) {
 	image := r.setting("OCC_DEVELOPMENT_POSTGRES_IMAGE", developmentPostgres)
-	if _, err := r.output(ctx, r.engine, "image", "inspect", image); err != nil {
+	if _, _, ok := r.imageRegistry.source(image); ok {
+		if err := r.requireSelectedDevelopmentImage(ctx, "PostgreSQL", image); err != nil {
+			return "", err
+		}
+	} else if _, err := r.output(ctx, r.engine, "image", "inspect", image); err != nil {
 		if err := r.run(ctx, r.engine, "pull", image); err != nil {
 			return "", err
 		}
@@ -718,7 +742,7 @@ func (r *runner) installKubernetesControlPlane(ctx context.Context, state *devel
 	if err := r.writeAndApply(ctx, state, "postgres-bootstrap", secret); err != nil {
 		return err
 	}
-	for _, name := range []string{"postgres-data", "bootstrap-password"} {
+	for _, name := range []string{"postgres-data"} {
 		claim := map[string]any{
 			"apiVersion": "v1", "kind": "PersistentVolumeClaim",
 			"metadata": kubernetesMetadata(name, namespace, labels),
@@ -728,25 +752,25 @@ func (r *runner) installKubernetesControlPlane(ctx context.Context, state *devel
 			return err
 		}
 	}
-	prepare := map[string]any{
-		"apiVersion": "v1", "kind": "Pod", "metadata": kubernetesMetadata("bootstrap-password-prepare", namespace, labels),
-		"spec": map[string]any{
-			"restartPolicy": "Never", "automountServiceAccountToken": false,
-			"securityContext": map[string]any{"runAsUser": 0, "runAsGroup": 0, "seccompProfile": map[string]string{"type": "RuntimeDefault"}},
-			"containers": []any{map[string]any{
-				"name": "prepare", "image": controllerImage, "imagePullPolicy": "Never",
-				"command":         []string{"node", "-e", "const fs=require('node:fs');const p='/var/lib/openclaw/bootstrap';fs.chownSync(p,1000,1000);fs.chmodSync(p,0o700)"},
-				"securityContext": map[string]any{"allowPrivilegeEscalation": false, "capabilities": map[string]any{"drop": []string{"ALL"}, "add": []string{"CHOWN", "FOWNER"}}},
-				"resources":       resources, "volumeMounts": []any{map[string]any{"name": "bootstrap", "mountPath": "/var/lib/openclaw/bootstrap"}},
-			}},
-			"volumes": []any{map[string]any{"name": "bootstrap", "persistentVolumeClaim": map[string]string{"claimName": "bootstrap-password"}}},
-		},
-	}
-	if err := r.writeAndApply(ctx, state, "bootstrap-password-prepare", prepare); err != nil {
+	if err := r.prepareBootstrapCredentials(state); err != nil {
 		return err
 	}
-	// PostgreSQL does not mount the bootstrap volume, so it starts while the
-	// prepare Pod runs.
+	password, err := os.ReadFile(r.env["OCC_BOOTSTRAP_ADMIN_PASSWORD_INPUT_FILE"])
+	if err != nil {
+		return err
+	}
+	key, err := os.ReadFile(r.env["OCC_BOOTSTRAP_SERVICE_KEY_INPUT_FILE"])
+	if err != nil {
+		return err
+	}
+	credentials := map[string]any{
+		"apiVersion": "v1", "kind": "Secret",
+		"metadata":   kubernetesMetadata("bootstrap-credentials", namespace, labels),
+		"stringData": map[string]string{"admin-password": string(password), "admin-service-key": string(key)},
+	}
+	if err := r.writeAndApply(ctx, state, "bootstrap-credentials", credentials); err != nil {
+		return err
+	}
 	// A StatefulSet, not a bare Pod: k3d cluster stop/start and host reboots
 	// delete bare Pods, and the controller recreates PostgreSQL on its claim.
 	postgresLabels := map[string]string{"app": "postgres", "app.kubernetes.io/managed-by": "openclaw-development"}
@@ -781,17 +805,19 @@ func (r *runner) installKubernetesControlPlane(ctx context.Context, state *devel
 	if err := r.run(ctx, "kubectl", "-n", namespace, "rollout", "status", "statefulset/postgres", "--timeout", timeout.String()); err != nil {
 		return err
 	}
-	// The chart's bootstrap writes to the prepared volume.
-	if err := r.waitPodSucceeded(ctx, namespace, "bootstrap-password-prepare", timeout); err != nil {
-		return err
-	}
 	postgresIP, err := r.output(ctx, "kubectl", "-n", namespace, "get", "pod", "postgres-0", "-o", "jsonpath={.status.podIP}")
-	if err != nil || len(postgresIP) == 0 {
+	if err != nil {
 		return fmt.Errorf("resolve PostgreSQL Pod IP: %w", err)
 	}
+	if len(postgresIP) == 0 {
+		return fmt.Errorf("resolve PostgreSQL Pod IP: empty address")
+	}
 	clusterIP, err := r.output(ctx, "kubectl", "-n", "default", "get", "endpoints", "kubernetes", "-o", "jsonpath={.subsets[0].addresses[0].ip}")
-	if err != nil || len(clusterIP) == 0 {
+	if err != nil {
 		return fmt.Errorf("resolve Kubernetes API endpoint IP: %w", err)
+	}
+	if len(clusterIP) == 0 {
+		return fmt.Errorf("resolve Kubernetes API endpoint IP: empty address")
 	}
 	clusterPortData, err := r.output(ctx, "kubectl", "-n", "default", "get", "endpoints", "kubernetes", "-o", "jsonpath={.subsets[0].ports[0].port}")
 	if err != nil {
@@ -803,6 +829,17 @@ func (r *runner) installKubernetesControlPlane(ctx context.Context, state *devel
 	}
 	if err := r.applyDevelopmentRestartEgress(ctx, state, string(clusterIP), clusterPort); err != nil {
 		return err
+	}
+	channelEgressSelected, err := r.channelEgressEnabled()
+	if err != nil {
+		return err
+	}
+	channelEgress := map[string]any{"enabled": false}
+	if routing && channelEgressSelected {
+		channelEgress, err = r.prepareDevelopmentChannelEgress(ctx, state)
+		if err != nil {
+			return err
+		}
 	}
 	installationData, err := os.ReadFile(filepath.Join(state.directory, "installation.yaml"))
 	if err != nil {
@@ -821,12 +858,13 @@ func (r *runner) installKubernetesControlPlane(ctx context.Context, state *devel
 	values := map[string]any{
 		"images":         map[string]string{"controller": controllerImage},
 		"installation":   map[string]string{"name": "Kubernetes development"},
-		"bootstrap":      map[string]any{"adminEmail": developmentAdministratorEmail, "password": map[string]string{"claimName": "bootstrap-password"}},
+		"bootstrap":      map[string]any{"adminEmail": developmentAdministratorEmail, "credentials": map[string]string{"secretName": "bootstrap-credentials"}},
 		"database":       map[string]any{"cidrs": []string{string(postgresIP) + "/32"}},
 		"cluster":        map[string]any{"cidrs": []string{string(clusterIP) + "/32"}, "port": clusterPort},
 		"api":            map[string]any{"clients": []any{map[string]any{"namespace": namespace, "podLabels": map[string]string{"app.kubernetes.io/name": "occ-kubernetes-dev-client"}}}},
 		"resources":      resources,
 		"gatewayRouting": map[string]any{"enabled": routing},
+		"channelEgress":  channelEgress,
 	}
 	if state.authenticatedOpenShell() {
 		values["backend"] = map[string]any{"openshell": map[string]string{"clientSecretName": "openshell-client-tls"}}
@@ -861,9 +899,10 @@ func (r *runner) installKubernetesControlPlane(ctx context.Context, state *devel
 			return err
 		}
 
-		values["gatewayRouting"] = map[string]any{"enabled": true, "gatewayClassName": "eg", "apiKeySecretName": "occ-private-gateway-key"}
+		private := map[string]any{"apiKeySecretName": "occ-private-gateway-key"}
+		values["gatewayRouting"] = map[string]any{"enabled": true, "gatewayClassName": "eg", "private": private}
 		if hostname := developmentRoutingHostname(state); hostname != "" {
-			values["gatewayRouting"].(map[string]any)["hostname"] = hostname
+			private["hostname"] = hostname
 		}
 	}
 	valuesData, err := json.Marshal(values)
@@ -1180,76 +1219,5 @@ func (r *runner) waitKubernetesAPI(ctx context.Context, url string, timeout time
 }
 
 func (r *runner) copyAndVerifyKubernetesKey(ctx context.Context, state *developmentState, controllerImage, url string, timeout time.Duration) (string, *occclient.Client, error) {
-	labels := map[string]string{"app.kubernetes.io/managed-by": "openclaw-development"}
-	reader := map[string]any{
-		"apiVersion": "v1", "kind": "Pod", "metadata": kubernetesMetadata("bootstrap-key-reader", state.PlatformNamespace, labels),
-		"spec": map[string]any{
-			// Node runs as PID 1 and ignores SIGTERM, so the deferred delete below
-			// would otherwise wait out the default 30-second grace period.
-			"restartPolicy": "Never", "automountServiceAccountToken": false, "terminationGracePeriodSeconds": 1,
-			"securityContext": map[string]any{"runAsNonRoot": true, "runAsUser": 1000, "runAsGroup": 1000, "fsGroup": 1000, "seccompProfile": map[string]string{"type": "RuntimeDefault"}},
-			"containers": []any{map[string]any{
-				"name": "reader", "image": controllerImage, "imagePullPolicy": "Never", "command": []string{"node", "-e", "setInterval(()=>{},1<<30)"},
-				"securityContext": map[string]any{"allowPrivilegeEscalation": false, "capabilities": map[string]any{"drop": []string{"ALL"}}},
-				"resources":       map[string]any{"requests": map[string]string{"cpu": "10m", "memory": "32Mi"}, "limits": map[string]string{"cpu": "100m", "memory": "64Mi"}},
-				"volumeMounts":    []any{map[string]any{"name": "bootstrap", "mountPath": "/var/lib/openclaw/bootstrap", "readOnly": true}},
-			}},
-			"volumes": []any{map[string]any{"name": "bootstrap", "persistentVolumeClaim": map[string]string{"claimName": "bootstrap-password"}}},
-		},
-	}
-	if err := r.writeAndApply(ctx, state, "bootstrap-key-reader", reader); err != nil {
-		return "", nil, err
-	}
-	defer r.output(context.WithoutCancel(ctx), "kubectl", "-n", state.PlatformNamespace, "delete", "pod", "bootstrap-key-reader", "--ignore-not-found=true")
-	if err := r.run(ctx, "kubectl", "-n", state.PlatformNamespace, "wait", "--for=condition=Ready", "pod/bootstrap-key-reader", "--timeout", timeout.String()); err != nil {
-		return "", nil, err
-	}
-	data, err := r.output(ctx, "kubectl", "-n", state.PlatformNamespace, "exec", "bootstrap-key-reader", "--", "node", "-e", "process.stdout.write(require('node:fs').readFileSync('/var/lib/openclaw/bootstrap/initial-admin-service-key.json'))")
-	if err != nil {
-		return "", nil, err
-	}
-	password, err := r.output(ctx, "kubectl", "-n", state.PlatformNamespace, "exec", "bootstrap-key-reader", "--", "node", "-e", "process.stdout.write(require('node:fs').readFileSync('/var/lib/openclaw/bootstrap/initial-admin-password'))")
-	if err != nil {
-		return "", nil, err
-	}
-	if len(password) == 0 {
-		return "", nil, fmt.Errorf("bootstrap administrator password is empty")
-	}
-	if err := exclusiveWrite(filepath.Join(state.directory, "initial-admin-password"), password, 0600); err != nil {
-		return "", nil, err
-	}
-	var key struct {
-		Meta struct {
-			InstallationID string `json:"installationId"`
-		} `json:"meta"`
-		Data struct {
-			Key string `json:"key"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(data, &key); err != nil || key.Meta.InstallationID == "" || strings.TrimSpace(key.Data.Key) == "" {
-		return "", nil, fmt.Errorf("bootstrap service key is missing its key or Installation ID")
-	}
-	temporary := filepath.Join(state.directory, "bootstrap-key-copy.json")
-	if err := exclusiveWrite(temporary, data, 0600); err != nil {
-		return "", nil, err
-	}
-	client, err := occclient.New(occclient.Config{URL: url, ServiceKeyFile: temporary, Timeout: 15 * time.Second, Context: ctx})
-	if err != nil {
-		return "", nil, err
-	}
-	installation, err := client.GetInstallation()
-	if err != nil {
-		return "", nil, fmt.Errorf("Installation authorization failed: %w", err)
-	}
-	record, ok := installation.(map[string]any)
-	if !ok || record["id"] != key.Meta.InstallationID {
-		return "", nil, fmt.Errorf("Installation ID does not match the bootstrap service key")
-	}
-	if err := exclusiveWrite(state.KeyPath, data, 0600); err != nil {
-		return "", nil, err
-	}
-	if err := os.Remove(temporary); err != nil {
-		return "", nil, err
-	}
-	return key.Meta.InstallationID, client, nil
+	return r.verifyBootstrapKey(ctx, state, url)
 }

@@ -10,20 +10,6 @@ FROM ${NODE_BASE_IMAGE} AS node-build-base
 RUN node -e 'const [major, minor, patch] = process.versions.node.split(".").map(Number); if (major !== 24 || minor < 22 || (minor === 22 && patch < 1)) throw new Error(`Select a Node.js 24.22.1+ base image in the 24 series; found ${process.version}.`);'
 RUN apt-get update --error-on=any && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
 
-FROM node-build-base AS node-source
-COPY deploy/runtime/node/source.json deploy/runtime/node/*.sh deploy/runtime/node/*.patch /node-repair/
-RUN --mount=type=secret,id=build-ca,required=false \
-    set -eu; \
-    if [ -f /run/secrets/build-ca ]; then export CURL_CA_BUNDLE=/run/secrets/build-ca; fi; \
-    sh /node-repair/fetch.sh
-
-FROM node-source AS node-compiled
-ARG NODE_BUILD_JOBS=auto
-RUN --network=none sh /node-repair/build.sh
-
-FROM node-build-base AS node-repaired-build-base
-COPY --from=node-compiled /out/ /
-
 FROM node-build-base AS curl-packages
 COPY deploy/runtime/curl /tmp/curl
 RUN --mount=type=secret,id=build-ca,required=false \
@@ -108,8 +94,8 @@ RUN set -eu; \
     cp -R .build/repository-credentials/client/dist "$client/dist"; \
     chmod 0755 .build/runtime-client/opt .build/runtime-client/opt/oce; \
     chmod -R a+rX "$client"; \
-    chmod 0555 "$client/bin/gh" "$client/bin/oce-github"; \
-    test -f "$client/dist/drivers/repo/github/access/client/router.js"; \
+    chmod 0555 "$client/bin/oce-github"; \
+    test -f "$client/dist/drivers/repo/github/access/client/draft-pr.js"; \
     test -f "$client/dist/drivers/repo/github/access/client/native-git.js"; \
     test -x "$client/dist/drivers/repo/github/access/client/hooks/pre-push"; \
     find .build/runtime-client -exec touch -h -d @0 {} +
@@ -134,7 +120,7 @@ RUN chmod -R a=rX /app
 USER node
 ENTRYPOINT ["node", "/app/dist/repository-credentials.js"]
 
-FROM node-repaired-build-base AS openclaw-source
+FROM node-build-base AS openclaw-source
 
 # Keep the source identity separate from its unreleased package version.
 ARG OPENCLAW_COMMIT
@@ -165,6 +151,11 @@ RUN echo 'f8d1e51706f59964839d231818909ffb2ee5f6b951385a353a1a4fd07c45e2cc  /tmp
 COPY deploy/runtime/openclaw-codex-full-access-profile.patch /tmp/openclaw-codex-full-access-profile.patch
 RUN echo 'a2f5fcb96f56a58c5e39d44d3597640d3d0780746ab3ddcb66762630851806d7  /tmp/openclaw-codex-full-access-profile.patch' | sha256sum --check --strict \
     && git apply /tmp/openclaw-codex-full-access-profile.patch
+# Keep the reviewed Codex 0.164.0 (seccomp profile and artifact rules) until OCE moves to the
+# Codex the pinned OpenClaw bundles. Remove this pin with that upgrade.
+COPY deploy/runtime/stock-codex-0.164.0-dependency-pin.patch /tmp/stock-codex-0.164.0-dependency-pin.patch
+RUN echo 'c688852ebcf1941452bfcb43ea07b307c4b9e464da444c3d02f4777523eff602  /tmp/stock-codex-0.164.0-dependency-pin.patch' | sha256sum --check --strict \
+    && git apply /tmp/stock-codex-0.164.0-dependency-pin.patch
 COPY scripts/build-runtime-assets.ts /tmp/build-runtime-assets.ts
 RUN node /tmp/build-runtime-assets.ts inputs /source /inputs \
     && rm /tmp/build-runtime-assets.ts /tmp/lib/openclaw-source.ts
@@ -172,7 +163,7 @@ RUN node /tmp/build-runtime-assets.ts inputs /source /inputs \
 # @matrix-org/matrix-sdk-crypto-nodejs downloads its native library from GitHub during
 # install, with no retry or checksum. Fetch the pinned library with the retrying,
 # checksum-verifying helper; both installs below get it from a loopback server.
-FROM node-repaired-build-base AS matrix-sdk-crypto
+FROM node-build-base AS matrix-sdk-crypto
 COPY scripts/ci/download-pinned.sh /tmp/download-pinned.sh
 RUN --mount=type=secret,id=build-ca,required=false \
     set -eu; \
@@ -187,7 +178,7 @@ RUN --mount=type=secret,id=build-ca,required=false \
       "https://github.com/matrix-org/matrix-rust-sdk-crypto-nodejs/releases/download/v0.6.6/${library}" \
       "/out/v0.6.6/${library}" "$sha256"
 
-FROM node-repaired-build-base AS openclaw-dependency-inputs
+FROM node-build-base AS openclaw-dependency-inputs
 ARG OPENCLAW_COMMIT
 ARG OPENCLAW_BUILD_TIMESTAMP
 ENV GIT_COMMIT=${OPENCLAW_COMMIT}
@@ -221,61 +212,51 @@ RUN --mount=type=secret,id=build-ca,required=false \
       --config.supportedArchitectures.libc=glibc; \
     rm -rf /tmp/pnpm-store
 COPY --from=openclaw-source /source/ ./
-# Exercise the original caller through the public RPC before and after the
-# placement acknowledgment, including revocation, against this exact source.
-COPY deploy/runtime/openclaw-required-worker-authority-regression.patch /tmp/openclaw-required-worker-authority-regression.patch
-RUN echo '5939c62bd62c323c93cd3aa6a96fbb6f4cf9d5df8f5eafffada25a58fe727494  /tmp/openclaw-required-worker-authority-regression.patch' | sha256sum --check --strict \
-    && git apply /tmp/openclaw-required-worker-authority-regression.patch
-# Remove this bridge when the pinned Control UI offers a browser navigation after access refusal.
-COPY deploy/runtime/openclaw-control-ui-browser-reconnect.patch /tmp/openclaw-control-ui-browser-reconnect.patch
-RUN echo '21fef3589702683a173dd2967d852954e1bfa56ea9d9e9a99bdaa28159ff5d2c  /tmp/openclaw-control-ui-browser-reconnect.patch' | sha256sum --check --strict \
-    && git apply /tmp/openclaw-control-ui-browser-reconnect.patch
-# The runtime needs supervised recovery across private PID namespaces. Native
-# lock reinspection and custody still guard every destructive operation.
-COPY deploy/runtime/openclaw-terminated-gateway-namespace.patch /tmp/openclaw-terminated-gateway-namespace.patch
-RUN echo '1ed77577d53d43619f7c8fb33dbcdcf6a728351821abfe1b0beee947bd6eb456  /tmp/openclaw-terminated-gateway-namespace.patch' | sha256sum --check --strict \
-    && git apply /tmp/openclaw-terminated-gateway-namespace.patch
-
-# Forward the scoped Google placeholder and the OpenShell TLS root to native worker children.
-COPY deploy/runtime/openclaw-google-worker-placeholder.patch /tmp/openclaw-google-worker-placeholder.patch
-RUN echo '55be2c531b9335da06799f934200bb34a4fbc98608d4433ca6e955bbe966af31  /tmp/openclaw-google-worker-placeholder.patch' | sha256sum --check --strict \
-    && git apply /tmp/openclaw-google-worker-placeholder.patch
 
 # TODO: Remove this bridge after selecting native setup renewal with bounded saved-device fallback.
 COPY deploy/runtime/openclaw-node-setup-renewal.patch /tmp/openclaw-node-setup-renewal.patch
-RUN echo 'b4d860d00310e882404d62f630266c80d93df66492230c494e80cc1391bac538  /tmp/openclaw-node-setup-renewal.patch' | sha256sum --check --strict \
+RUN echo 'f74c60e4fb562e5528fad7fed32a77d26639dbfed4ab97f5d115bc0a822764b1  /tmp/openclaw-node-setup-renewal.patch' | sha256sum --check --strict \
     && git apply /tmp/openclaw-node-setup-renewal.patch
 
 # Remove after the pinned core includes upstream #196972 and its final-write handoff prerequisite.
 COPY deploy/runtime/openclaw-planned-completion.patch /tmp/openclaw-planned-completion.patch
-RUN echo 'c4d00ea11a5c65495225f5164397a7251b7acd43bf73d8df888578bc7a7548e4  /tmp/openclaw-planned-completion.patch' | sha256sum --check --strict \
+RUN echo '600f0f401ceedf4f158b3becc85b21404afaea0e14e6fec00851c08637520cbe  /tmp/openclaw-planned-completion.patch' | sha256sum --check --strict \
     && git apply /tmp/openclaw-planned-completion.patch
 
-# Remove this backport when the pinned core includes upstream openclaw/openclaw#185180.
-COPY deploy/runtime/openclaw-native-turn-settlement.patch /tmp/openclaw-native-turn-settlement.patch
-RUN echo '5f2127b46a4a92d24469e43d67301ee0b99d99eb2582c4e690b81b12fd8b7da6  /tmp/openclaw-native-turn-settlement.patch' | sha256sum --check --strict \
-    && git apply /tmp/openclaw-native-turn-settlement.patch
+# Link a single chat-completions input to its server-assigned completion ID.
+COPY deploy/runtime/openclaw-http-chat-input.patch /tmp/openclaw-http-chat-input.patch
+RUN echo '5a90575bfe5c44b76dab5c68d2ab21f219c2e66dc2b3d3d7660da2f70b1b2087  /tmp/openclaw-http-chat-input.patch' | sha256sum --check --strict \
+    && git apply /tmp/openclaw-http-chat-input.patch
 
-# Remove this bridge when the pinned OpenClaw includes openclaw#197151: a
-# session-scoped member may open and start its Agent's unused main conversation.
-COPY deploy/runtime/openclaw-chat-main-session-start.patch /tmp/openclaw-chat-main-session-start.patch
-RUN echo '483c9c4ec832d0a5b0e016106c817a01d1fbd5b53693b08be7b9c18873e782e4  /tmp/openclaw-chat-main-session-start.patch' | sha256sum --check --strict \
-    && git apply /tmp/openclaw-chat-main-session-start.patch
-# Remove this bridge when the pinned OpenClaw includes openclaw#200358: the
-# empty-history proof above holds only for the Agent whose history was read.
-COPY deploy/runtime/openclaw-chat-absent-selected-agent.patch /tmp/openclaw-chat-absent-selected-agent.patch
-RUN echo '2c0b2da0a3234dcf1b7423289894cc8e0132eca23abbf9773da5a02794797899  /tmp/openclaw-chat-absent-selected-agent.patch' | sha256sum --check --strict \
-    && git apply /tmp/openclaw-chat-absent-selected-agent.patch
+# Report worker-local model calls and provider HTTP attempts to Gateway observers.
+# TODO: Remove when the OpenClaw pin includes openclaw/openclaw#210419
+COPY deploy/runtime/openclaw-worker-model-observations.patch /tmp/openclaw-worker-model-observations.patch
+RUN echo '478c10a8145f8877fb00e64b549566463c832ee65dce0f709c3c0d6824763f4a  /tmp/openclaw-worker-model-observations.patch' | sha256sum --check --strict \
+    && git apply /tmp/openclaw-worker-model-observations.patch
+
+# Attribute authenticated approval reviewers and bind verified node invoke call IDs.
+# TODO: Remove when the OpenClaw pin includes openclaw/openclaw#210400
+COPY deploy/runtime/openclaw-approval-reviewer-attribution.patch /tmp/openclaw-approval-reviewer-attribution.patch
+RUN echo '3d171021444609867a280d44d53047e31e7a043e1db18ca65519d6146866485d  /tmp/openclaw-approval-reviewer-attribution.patch' | sha256sum --check --strict \
+    && git apply /tmp/openclaw-approval-reviewer-attribution.patch
+
+# Observe tool execution attempts and automatic exec reviews.
+# TODO: Remove when the OpenClaw pin includes openclaw/openclaw#210409
+COPY deploy/runtime/openclaw-tool-attempt-observations.patch /tmp/openclaw-tool-attempt-observations.patch
+RUN echo 'b135466e8a21996644ddcdedc6337628886f4cc3d34db4ec75d93ec00f077a27  /tmp/openclaw-tool-attempt-observations.patch' | sha256sum --check --strict \
+    && git apply /tmp/openclaw-tool-attempt-observations.patch
 
 # Broad source verification is an explicit target, separate from image assembly.
 # Native container CI requires this target before exporting and smoking the image.
 FROM openclaw-patched-source AS openclaw-bridge-tests
+# Verify carried patches and independent browser/profile and node identity contracts.
 # One main runner invocation for the Node test files: the runner compiles the whole
 # source tree for its workers first (about a minute), and a second invocation on
 # a fresh .artifacts directory would compile it again. Keep generated files on
 # disk: tmpfs charges the compiled tree to RAM alongside the compiler and tests.
 # Create and remove the directory in each RUN so cache renames stay in the writable
 # layer and no generated files enter the image.
+# The Gateway-only regression does not need worker deployment artifacts.
 RUN --network=none rm -rf .artifacts && mkdir .artifacts && \
     OPENCLAW_VITEST_RUNTIME=node OPENCLAW_VITEST_MAX_WORKERS=1 pnpm_config_verify_deps_before_run=false \
     node --import ./scripts/tsx.mjs scripts/test-projects.mts src/gateway/server.required-placement-scopes.test.ts \
@@ -283,10 +264,15 @@ RUN --network=none rm -rf .artifacts && mkdir .artifacts && \
     src/gateway/server-methods/suspend.integration.test.ts src/cli/gateway-cli/host-lifecycle.test.ts \
     src/cli/update-cli/update-command-service-drain.native.test.ts \
     src/gateway/server-methods.suspension-admission.test.ts \
-    src/sessions/session-controller.watchdog.test.ts src/agents/embedded-agent-runner/runs.liveness.test.ts \
-    src/infra/gateway-lock-recovery.test.ts src/node-host/node-worker-google-placeholder.test.ts \
-    src/infra/private-store-file.test.ts \
+    src/gateway/server.auth.delegation.test.ts src/gateway/trusted-proxy-delegation.test.ts \
+    src/state/user-profile-delegation.test.ts \
+    src/infra/gateway-lock-recovery.test.ts \
+    extensions/codex/src/app-server/thread-policy.test.ts extensions/codex/src/app-server/thread-lifecycle.adoption.test.ts \
+    extensions/codex/src/app-server/config.test.ts extensions/codex/src/app-server/config-network-proxy.test.ts \
     src/node-host/runner.test.ts \
+    src/node-host/openclaw-id-transport.test.ts \
+    src/node-host/openclaw-id-enrollment.test.ts src/node-host/openclaw-id-target.test.ts \
+    src/node-host/openclaw-id-connection.test.ts \
     src/node-host/gateway-candidate-connection.test.ts \
     src/node-host/runner-lifecycle-lock.test.ts \
     src/cli/node-cli/register.test.ts \
@@ -300,9 +286,6 @@ RUN --network=none rm -rf .artifacts && mkdir .artifacts && \
     packages/gateway-client/src/reconnect-policy.test.ts \
     src/node-host/runtime.worker-hosting.test.ts \
     src/node-host/gateway-cloudflare-access.test.ts \
-    src/cli/connect-cli-access.test.ts \
-    src/cli/node-cli/daemon.test.ts \
-    src/cli/node-cli/daemon.restore.test.ts \
     packages/gateway-protocol/src/frame-guards.test.ts \
     src/node-host/runtime.commands.test.ts \
     src/node-host/config.test.ts \
@@ -315,46 +298,47 @@ RUN --network=none rm -rf .artifacts && mkdir .artifacts && \
     src/node-host/runtime.worker-supervisor.test.ts \
     src/node-host/startup-state-readiness.test.ts \
     src/gateway/desktop/computer-authority.runtime.test.ts \
-    src/infra/dotenv.test.ts \
-    src/daemon/systemd.environment-preservation.test.ts \
     src/node-host/runner.auto-update.test.ts \
-    src/commands/doctor-node-services.test.ts \
     src/node-host/codex-node-plugin.integration.test.ts \
     test/node-host-launcher.test.ts \
-    src/plugins/computer-use-contract.test.ts \
     src/daemon/program-args.test.ts \
-    src/gateway/server-methods.session-main-start.test.ts \
-    src/gateway/server.chat-main-session-narrow.test.ts \
+    packages/gateway-protocol/src/schema/worker-admission.test.ts \
+    src/worker/native-inference-stream.test.ts src/worker/worker-connection.test.ts \
+    src/gateway/worker-environments/worker-turn-rpc.test.ts \
+    src/gateway/server/ws-connection/message-handler.worker.test.ts \
+    src/infra/approval-decision-events.test.ts \
+    src/gateway/server-methods/exec-approval.agent-runtime.test.ts \
+    src/gateway/node-invoke-plugin-policy.test.ts src/gateway/agent-runtime-identity-token.test.ts \
+    src/agents/tools/gateway.hosted-routing.test.ts \
+    src/agents/agent-tools.before-tool-call.params.test.ts \
+    src/gateway/worker-environments/live-events.test.ts \
+    src/gateway/worker-environments/worker-exec-approval.test.ts \
+    src/plugins/contracts/agent-event-payload.contract.test.ts \
+    src/worker/worker-rpc-clients.test.ts src/worker/embedded-agent-live.runtime.test.ts \
     && OPENCLAW_VITEST_RUNTIME=node OPENCLAW_VITEST_MAX_WORKERS=1 pnpm_config_verify_deps_before_run=false \
     node --import ./scripts/tsx.mjs scripts/test-projects.mts src/cli/gateway-cli/run-loop.test.ts \
     -t "keeps the fenced process alive until the supervisor sends SIGTERM" \
-    && rm -rf .artifacts
-# These CUA lifecycle cases use the supported SDK adapter boundary. The two
-# native SDK import cases need desktop libraries absent from this build image.
-RUN --network=none rm -rf .artifacts && mkdir .artifacts && \
+    && OPENCLAW_BUILD_WORKER_DEPLOY_BUNDLE=0 OPENCLAW_RUN_NODE_SKIP_DTS_BUILD=1 \
     OPENCLAW_VITEST_RUNTIME=node OPENCLAW_VITEST_MAX_WORKERS=1 pnpm_config_verify_deps_before_run=false \
-    node --import ./scripts/tsx.mjs scripts/test-projects.mts extensions/cua-computer/src/driver-client.test.ts \
-    -t '^(?!.*(?:matches the installed CUA Driver desktop input enum contract|preserves typed SDK click refusals in the shared driver result))' \
+    node --import ./scripts/tsx.mjs scripts/test-projects.mts src/gateway/server.chat-recovered-output.test.ts \
     && rm -rf .artifacts
 # Type-check production and the native/UI test graphs touched by the bridges.
 # The upstream runner generates database types and compiler cache under .artifacts.
 RUN --network=none rm -rf .artifacts && mkdir .artifacts && \
-    node scripts/run-tsgo-core-test-shards.mjs --ci-graphs-json '["core","core-test-packages","core-test-config-cli","core-test-gateway-other","core-test-gateway-root","core-test-gateway-server","core-test-infra","core-test-services","core-test-commands-doctor","test-root-other","core-test-plugins-platform","core-test-ui-chat","core-test-ui-app"]' \
+    node scripts/run-tsgo-core-test-shards.mjs --ci-graphs-json '["core","core-test-packages","core-test-config-cli","core-test-gateway-other","core-test-gateway-root","core-test-gateway-server","core-test-infra","core-test-services","core-test-commands-doctor","test-root-other","core-test-plugins-platform","core-test-ui-chat","core-test-ui-app","core-test-agents-root","core-test-agents-tools","core-test-gateway-methods","core-test-other"]' \
     && rm -rf .artifacts
-# Check the changed CUA extension with the upstream strict compiler settings.
-# Limit extension roots to CUA while checking all of its transitive imports.
+# Check the changed Codex extension with upstream strict compiler settings.
 RUN --network=none rm -rf .artifacts && mkdir .artifacts && \
-    node -e 'const fs=require("node:fs");fs.writeFileSync(".artifacts/tsconfig.cua-production.json",JSON.stringify({"extends": "../tsconfig.extensions.json", "include": ["../src/**/*.d.ts", "../ui/src/**/*.d.ts", "../extensions/cua-computer/**/*"], "compilerOptions": {"rootDir": ".."}}));fs.writeFileSync(".artifacts/tsconfig.cua-test.json",JSON.stringify({"extends": "../test/tsconfig/tsconfig.extensions.test.json", "include": ["../test/types/vitest-codex-attempt-runtime.d.ts", "../src/**/*.d.ts", "../ui/**/*.d.ts", "../extensions/**/*.d.ts", "../extensions/cua-computer/**/*.test.ts", "../extensions/cua-computer/**/*.test.tsx", "../packages/**/*.d.ts"]}));' && \
-    node scripts/run-tsgo.mjs -p .artifacts/tsconfig.cua-production.json --incremental --tsBuildInfoFile .artifacts/cua-production.tsbuildinfo && \
-    node scripts/run-tsgo.mjs -p .artifacts/tsconfig.cua-test.json --incremental --tsBuildInfoFile .artifacts/cua-test.tsbuildinfo \
+    node -e 'const fs=require("node:fs");fs.writeFileSync(".artifacts/tsconfig.changed-extensions-production.json",JSON.stringify({"extends": "../tsconfig.extensions.json", "include": ["../src/**/*.d.ts", "../ui/src/**/*.d.ts", "../extensions/codex/**/*"], "compilerOptions": {"rootDir": ".."}}));fs.writeFileSync(".artifacts/tsconfig.changed-extensions-test.json",JSON.stringify({"extends": "../test/tsconfig/tsconfig.extensions.test.json", "include": ["../test/types/vitest-codex-attempt-runtime.d.ts", "../src/**/*.d.ts", "../ui/**/*.d.ts", "../extensions/**/*.d.ts", "../extensions/codex/**/*.test.ts", "../packages/**/*.d.ts"]}));' && \
+    node scripts/run-tsgo.mjs -p .artifacts/tsconfig.changed-extensions-production.json --incremental --tsBuildInfoFile .artifacts/changed-extensions-production.tsbuildinfo && \
+    node scripts/run-tsgo.mjs -p .artifacts/tsconfig.changed-extensions-test.json --incremental --tsBuildInfoFile .artifacts/changed-extensions-test.tsbuildinfo \
     && rm -rf .artifacts
 # Select only the Node projects that own these files: the browser project starts a
 # Vite server on localhost, which Buildah's network-less RUN cannot resolve.
 RUN --network=none cd ui && node ../scripts/run-node-package-bin.mts vitest run --config vitest.config.ts \
     --project unit --project unit-node \
-    src/api/gateway-reachability.node.test.ts src/app/gateway-store.observers.test.ts src/app/app-shell-view.test.ts \
-    src/app/gateway-page-activation.test.ts src/lib/session-method-access.test.ts \
-    src/pages/chat/chat-main-session-absent.test.ts src/pages/chat/chat-history-subscription-errors.test.ts
+    src/api/gateway-reachability.node.test.ts \
+    src/app/gateway-page-activation.test.ts
 
 FROM openclaw-patched-source AS openclaw-build
 # Follow the pinned upstream Docker assembly; plugin-local dependencies remain
@@ -427,21 +411,21 @@ RUN node scripts/postinstall-bundled-plugins.mjs \
     && node scripts/docker/verify-fs-safe-native.mjs --package-root /source --mode require
 # Bundled plugin chunks also live directly under dist and resolve dependencies
 # from the package root. Link missing names there without replacing core versions.
-RUN node --input-type=module <<'NODE'
-import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
-import { dirname, relative, resolve } from "node:path";
-for (const plugin of ["codex", "slack"]) {
-  const root = resolve("dist/extensions", plugin);
-  const manifest = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8"));
-  for (const name of Object.keys(manifest.dependencies ?? {})) {
-    const destination = resolve("node_modules", name);
-    if (existsSync(destination)) continue;
-    const source = realpathSync(resolve(root, "node_modules", name));
-    mkdirSync(dirname(destination), { recursive: true });
-    symlinkSync(relative(dirname(destination), source), destination);
-  }
-}
-NODE
+RUN node --input-type=module -e '\
+    import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync } from "node:fs"; \
+    import { dirname, relative, resolve } from "node:path"; \
+    for (const plugin of ["codex", "slack"]) { \
+      const root = resolve("dist/extensions", plugin); \
+      const manifest = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8")); \
+      for (const name of Object.keys(manifest.dependencies ?? {})) { \
+        const destination = resolve("node_modules", name); \
+        if (existsSync(destination)) continue; \
+        const source = realpathSync(resolve(root, "node_modules", name)); \
+        mkdirSync(dirname(destination), { recursive: true }); \
+        symlinkSync(relative(dirname(destination), source), destination); \
+      } \
+    } \
+    '
 COPY scripts/build-runtime-assets.ts /tmp/build-runtime-assets.ts
 COPY scripts/lib/openclaw-source.ts /tmp/lib/openclaw-source.ts
 COPY --from=openclaw-source /tmp/openclaw-source.json /tmp/openclaw-source.json
@@ -455,12 +439,6 @@ RUN --mount=type=bind,from=openclaw-source,source=/source/scripts,target=/verifi
     && rm /tmp/build-runtime-assets.ts /tmp/lib/openclaw-source.ts /tmp/openclaw-source.json
 
 FROM node-runtime-base AS runtime
-
-RUN --mount=type=bind,source=deploy/runtime/node/source.json,target=/tmp/node-source.json \
-    set -eu; . /etc/os-release; \
-    test "${VERSION_CODENAME:-}" = bookworm || { echo "The Node termination repair requires a Bookworm runtime base." >&2; exit 1; }; \
-    node -e 'if (process.versions.node !== require("/tmp/node-source.json").version) throw new Error("Select matching Node bases for the reviewed termination repair; do not silently downgrade a newer override.")'
-COPY --from=node-compiled /out/ /
 
 ARG TARGETARCH
 ENV OPENAI_CODEX_VERSION=0.164.0
@@ -485,14 +463,6 @@ RUN --mount=type=bind,from=curl-packages,source=/out,target=/tmp/curl-packages \
     && mkdir -p /usr/share/doc/curl/oce \
     && cp /tmp/curl-packages/*.sha256 /usr/share/doc/curl/oce/ \
     && rm -rf /var/lib/apt/lists/*
-RUN --network=none \
-    --mount=type=bind,from=node-source,source=/build/node,target=/verification/node \
-    --mount=type=bind,source=deploy/runtime/node,target=/verification/repair \
-    ldd /usr/local/bin/node > /tmp/node-linkage \
-    && ! grep 'not found' /tmp/node-linkage \
-    && rm /tmp/node-linkage \
-    && node /verification/repair/verify.mts \
-    && sh /verification/repair/test.sh /usr/local/bin/node /verification/node
 # Version checks use throwaway state directories: gh writes a random device ID
 # and Codex a randomly named arg0 directory, which would otherwise ship.
 # Retry partial transfers too. -O lets curl reset partial files before retrying;
@@ -503,16 +473,16 @@ RUN --mount=type=secret,id=build-ca,required=false \
     architecture="${TARGETARCH:-amd64}"; \
     case "$architecture" in amd64|arm64) ;; *) exit 1 ;; esac; \
     cd /tmp; \
-    curl --fail --location --no-progress-meter --retry 6 --retry-all-errors -O "https://github.com/cli/cli/releases/download/v2.103.2/gh_2.103.2_linux_${architecture}.tar.gz"; \
-    curl --fail --location --no-progress-meter --retry 6 --retry-all-errors -O "https://github.com/cli/cli/releases/download/v2.103.2/gh_2.103.2_checksums.txt"; \
-    echo '414d6009dc7f9f936d70831af818d1a32aa0ff07a77646861efd207356a36b2d  gh_2.103.2_checksums.txt' | sha256sum --check --strict; \
-    grep " gh_2.103.2_linux_${architecture}.tar.gz$" gh_2.103.2_checksums.txt | sha256sum --check --strict; \
-    tar -xzf "gh_2.103.2_linux_${architecture}.tar.gz"; \
-    install -m 0755 "gh_2.103.2_linux_${architecture}/bin/gh" /usr/local/bin/gh; \
-    rm -rf /tmp/gh_2.103.2*; \
+    curl --fail --location --no-progress-meter --retry 6 --retry-all-errors -O "https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_linux_${architecture}.tar.gz"; \
+    curl --fail --location --no-progress-meter --retry 6 --retry-all-errors -O "https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_checksums.txt"; \
+    echo 'ab339c5bf27a31b17ea7f705aaaa649e96bdc5a490ae169ccf0fc66b13fe5484  gh_2.106.1_checksums.txt' | sha256sum --check --strict; \
+    grep " gh_2.106.1_linux_${architecture}.tar.gz$" gh_2.106.1_checksums.txt | sha256sum --check --strict; \
+    tar -xzf "gh_2.106.1_linux_${architecture}.tar.gz"; \
+    install -m 0755 "gh_2.106.1_linux_${architecture}/bin/gh" /usr/local/bin/gh; \
+    rm -rf /tmp/gh_2.106.1*; \
     /usr/bin/git --version; \
     gh_state="$(mktemp -d)"; \
-    XDG_STATE_HOME="$gh_state" /usr/local/bin/gh --version | grep '^gh version 2.103.2 '; \
+    XDG_STATE_HOME="$gh_state" /usr/local/bin/gh --version | grep '^gh version 2.106.1 '; \
     rm -rf "$gh_state"
 
 COPY apps/controller/plugins/oce-google-workspace/skills/ /usr/local/lib/oce/plugins/google/skills/
@@ -527,9 +497,25 @@ RUN --mount=type=secret,id=build-ca,required=false \
     node /tmp/install-gog.mts /usr/local/lib/oce/plugins/google "linux-${TARGETARCH:-amd64}" /usr/local/lib/oce/plugins/google/bin /tmp/download-pinned.sh
 
 COPY apps/controller/plugins/ /usr/local/lib/oce/plugin-catalog/
+COPY deploy/runtime/managed-runtime-audit/ /app/oce-plugins/oce-runtime-audit/
+COPY packages/audit/src/runtime-reference.ts /app/oce-plugins/oce-runtime-audit/
+COPY packages/audit/src/runtime-replay.ts /app/oce-plugins/oce-runtime-audit/
+COPY packages/audit/src/runtime-tool-content.ts /app/oce-plugins/oce-runtime-audit/
+COPY deploy/runtime/managed-mcp-policy/ /usr/local/lib/oce/platform-plugins/oce-managed-mcp-policy/
 
 COPY --from=openclaw-runtime-assets /out/ /opt/oce/runtime/
+COPY --chmod=0444 deploy/runtime/openshell-bootstrap.cjs /opt/oce/runtime/openshell-bootstrap.cjs
+COPY --chmod=0444 deploy/runtime/openshell-worker.gitconfig /usr/local/lib/oce/openshell-worker.gitconfig
+COPY --chmod=0555 deploy/runtime/openshell-git-credential.cjs /usr/local/lib/oce/openshell-git-credential.cjs
+COPY --chmod=0555 deploy/runtime/openshell-direct-credentials.cjs /usr/local/lib/oce/openshell-direct-credentials.cjs
+COPY --chmod=0555 deploy/runtime/managed-cli.cjs /usr/local/lib/oce/plugin-catalog/oce-google-workspace/commands/gog
+# OpenShell selects the workload UID. Its private child directory stays on the workload filesystem.
+# The nonroot Gateway must be able to load the policy even after a restrictive checkout umask.
+RUN install -d -m 1777 -o root -g root /opt/oce/managed \
+    && chmod -R a=rX /usr/local/lib/oce/platform-plugins/oce-managed-mcp-policy
 COPY --from=openclaw-runtime-assets /source/ /app/node_modules/openclaw/
+# Keep the public launcher inside the package so workspace setup can find its templates.
+COPY --chmod=0755 deploy/runtime/workspace-gateway.mts /app/node_modules/openclaw/.oce/openclaw.mjs
 # Both gateway plugins and the Dedicated Harness resolve the same pinned Codex.
 RUN mkdir -p node_modules/.bin \
     && ln -s openclaw/node_modules/ws node_modules/ws \
@@ -545,12 +531,13 @@ RUN --mount=type=bind,source=scripts/lib/runtime-download-clients.ts,target=/tmp
   && chown node:node /home/node/.codex /home/node/.codex/generated_images \
   && chmod 700 /home/node/.codex /home/node/.codex/generated_images \
   && cp -R node_modules/openclaw/dist/extensions/slack/skills/. ./plugin-skills/ \
-  && ln -s node_modules/openclaw/openclaw.mjs ./openclaw.mjs \
+  && ln -s node_modules/openclaw/.oce/openclaw.mjs ./openclaw.mjs \
   && ln -s node_modules/openclaw/dist ./dist \
   && cp -R node_modules/openclaw/skills ./skills \
   && find /app -type d ! -perm -0555 -exec chmod a+rx {} + \
   && find /app -type f ! -perm -0444 -exec chmod a+r {} + \
   && find /app -type f -perm /0111 ! -perm -0111 -exec chmod a+x {} + \
+  && chmod -R a=rX /app/oce-plugins/oce-runtime-audit \
   && test -L /app/dist \
   && test -d /app/skills \
   && test ! -L /app/skills \
@@ -567,10 +554,16 @@ RUN --mount=type=bind,source=scripts/lib/runtime-download-clients.ts,target=/tmp
   && rm -rf "$codex_home" \
   && test -f /app/dist/extensions/codex/openclaw.plugin.json \
   && test -f /app/dist/extensions/slack/openclaw.plugin.json \
-  && node /tmp/build-runtime-assets.ts inventory /app/node_modules/openclaw /opt/oce/runtime /usr/local/share/oce-node/provenance.json /tmp/additional-download-clients.json \
+  && node /tmp/build-runtime-assets.ts inventory /app/node_modules/openclaw /opt/oce/runtime /tmp/additional-download-clients.json \
   && rm /tmp/build-runtime-assets.ts /tmp/lib/openclaw-source.ts
 
-RUN /usr/bin/git config --system --add include.path /run/oce/repository-credentials/gitconfig
+RUN /usr/bin/git config --system --add include.path /run/oce/repository-credentials/gitconfig \
+    && install -d -m 0755 /usr/local/lib/oce/skills/github-repository-rest /usr/local/lib/oce/skills/direct-credentials
+# Podman can reuse a cached bind-mounted RUN after a skill changes.
+COPY --chmod=0444 deploy/runtime/repository-credentials/github-repository-rest/SKILL.md /usr/local/lib/oce/skills/github-repository-rest/SKILL.md
+COPY --chmod=0444 deploy/runtime/direct-credentials/SKILL.md /usr/local/lib/oce/skills/direct-credentials/SKILL.md
+RUN cd /usr/local/lib/oce/skills \
+    && touch -d @0 github-repository-rest/SKILL.md github-repository-rest direct-credentials/SKILL.md direct-credentials
 
 ARG OPENCLAW_COMMIT
 ARG OCC_BUILD_REVISION=""
@@ -579,7 +572,16 @@ RUN node -e 'const fs = require("node:fs"); const provenance = JSON.parse(fs.rea
 LABEL org.opencontainers.image.revision=${OCC_BUILD_REVISION}
 RUN node -e 'const fs = require("node:fs"); const revision = process.argv[1]; if (revision && !/^[a-f0-9]{40}$/.test(revision)) throw new Error("Invalid OCE build revision"); fs.writeFileSync("/opt/oce/runtime/build.json", JSON.stringify({commit: revision || null}));' "$OCC_BUILD_REVISION"
 
+USER node
+RUN cd /usr/local/lib/oce && test ! -w . \
+    && test -r openshell-worker.gitconfig && test ! -w openshell-worker.gitconfig \
+    && test -x openshell-git-credential.cjs && test ! -w openshell-git-credential.cjs \
+    && test -x openshell-direct-credentials.cjs && test ! -w openshell-direct-credentials.cjs \
+    && test -r skills/direct-credentials/SKILL.md && test ! -w skills/direct-credentials/SKILL.md \
+    && cd platform-plugins/oce-managed-mcp-policy && test ! -w . \
+    && for file in openclaw.plugin.json package.json index.mjs; do test -r "$file" && test ! -w "$file" || exit 1; done \
+    && cd /app/oce-plugins/oce-runtime-audit && test ! -w . \
+    && for file in openclaw.plugin.json package.json index.mjs sink.mjs tools.ts tool-content.ts managed-mcp.ts tool-audit-types.ts codex.mjs dedicated.mjs openclaw.mjs util.mjs runtime-reference.ts runtime-replay.ts runtime-tool-content.ts *; do test -f "$file" && test -r "$file" && test ! -w "$file" || exit 1; done
+
 # Keep this last: a client change then rebuilds only this layer (see repository-client-build).
 COPY --from=repository-client-build /build/.build/runtime-client/ /
-
-USER node

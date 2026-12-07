@@ -9,7 +9,6 @@ import { Check } from "typebox/value";
 import type { ServiceAccountDriverFactory } from "../../apps/controller/src/composition/installation-config.ts";
 import type { composeProduction } from "../../apps/controller/src/composition/production.ts";
 import type {
-  KubernetesComputeDriver as KubernetesCompute,
   KubernetesComputeDriverOptions,
   KubernetesGatewayRoutingOptions,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
@@ -47,7 +46,7 @@ import type {
 import type { PostgresQueryClient } from "../../packages/occ/src/state/postgres-work-queue.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { ensureDevelopmentBootstrap } from "./bootstrap-installation.mjs";
-import { createHarnessConfiguration } from "./harness-configuration.mjs";
+import { createHarnessConfiguration } from "./harness-configuration.ts";
 import { grantAgentSecretOperate } from "./postgres-harness-auth.ts";
 import {
   createEnvoyWorkspaceGatewayPlan,
@@ -184,16 +183,6 @@ function responseData<Data extends TSchema>(
     `HTTP ${status} response must match the data schema`,
   );
   return response.data;
-}
-
-async function bootstrapServiceKeyFromFile(path: string) {
-  const parsed: unknown = JSON.parse(await readFile(path, "utf8"));
-  const key = asRecord(asRecord(parsed)?.data)?.key;
-  assert.ok(
-    typeof key === "string" && key.length > 0,
-    "bootstrap service-key file must contain data.key",
-  );
-  return key;
 }
 
 function installationAdministratorServicePrincipal(iamState: PersistedNativeIAMState) {
@@ -488,14 +477,8 @@ async function deriveCodexWorkspaceId(accessToken: string) {
   return accountId;
 }
 
-type ServiceAccountCompute = Pick<
-  KubernetesCompute,
-  "storeServiceAccountCredential" | "deleteServiceAccountCredential"
->;
-
 function createImportedCodexServiceAccountDriverFactory(
   imported: CodexServiceAccountImport,
-  compute: ServiceAccountCompute,
 ): ServiceAccountDriverFactory {
   const driverId = "chatgpt-service-accounts";
   const backendId = "openai";
@@ -523,19 +506,17 @@ function createImportedCodexServiceAccountDriverFactory(
         );
       },
       async createCredential(account) {
-        const secretRef = await compute.storeServiceAccountCredential({
-          namespaceId: account.namespaceId,
-          serviceAccountId: account.id,
-          credentialId: `imported-credential-${account.id}`,
-          accessToken: imported.accessToken,
-        });
-        controller.registerRollback(() =>
-          compute.deleteServiceAccountCredential({
+        const owner = controller.selectedDriver("token_service");
+        const source = await owner.createSource(
+          {
+            type: "static",
             namespaceId: account.namespaceId,
-            serviceAccountId: account.id,
-            secretRef,
-            accessToken: imported.accessToken,
-          }),
+            name: `${account.name} issued PAT`,
+            lifecycleConfig: { settings: {} },
+            secret: imported.accessToken,
+            config: { provider_preset: "codex-pat" },
+          },
+          AbortSignal.timeout(30_000),
         );
         const result = await controller.transact((unit) =>
           state.queryInTransaction(
@@ -547,16 +528,9 @@ function createImportedCodexServiceAccountDriverFactory(
           ),
         );
         assert.equal(result.rowCount, 1, "imported ServiceAccount binding must be exact.");
-        return { kind: "access_token", secretRef };
+        return source.id;
       },
       async delete(account) {
-        if (account.credential?.kind === "access_token") {
-          await compute.deleteServiceAccountCredential({
-            namespaceId: account.namespaceId,
-            serviceAccountId: account.id,
-            secretRef: account.credential.secretRef,
-          });
-        }
         await controller.transact((unit) =>
           state.queryInTransaction(
             unit,
@@ -863,7 +837,7 @@ export async function createPluginDriverRealFixture(
     { loadInstallationConfiguration },
     { composeProduction },
     { createControllerWorker },
-    { KubernetesComputeDriver, kubernetesNamespaceName },
+    { kubernetesNamespaceName },
   ] = await Promise.all([
     import("../../packages/occ/src/state/postgres-state.ts"),
     import("../../apps/controller/src/auth/index.ts"),
@@ -889,14 +863,8 @@ export async function createPluginDriverRealFixture(
 
   let serviceAccountDriverFactory: ServiceAccountDriverFactory | undefined;
   if (codexServiceAccountImport !== undefined) {
-    assert.ok(
-      apiDrivers.computeDriver instanceof KubernetesComputeDriver,
-      "the configured Kubernetes Compute Driver must store imported ServiceAccount credentials",
-    );
-    serviceAccountDriverFactory = createImportedCodexServiceAccountDriverFactory(
-      codexServiceAccountImport,
-      apiDrivers.computeDriver,
-    );
+    serviceAccountDriverFactory =
+      createImportedCodexServiceAccountDriverFactory(codexServiceAccountImport);
   }
 
   const databasePool = new pg.Pool({ connectionString: selectedDatabaseUrl, max: 4 });
@@ -937,9 +905,7 @@ export async function createPluginDriverRealFixture(
       authBaseURL,
       installationName: `Plugin Driver real proof ${pluginDriverId}`,
     });
-    serviceKey = await bootstrapServiceKeyFromFile(
-      bootstrap.environment.OCC_BOOTSTRAP_SERVICE_KEY_FILE,
-    );
+    serviceKey = await readFile(bootstrap.environment.OCC_BOOTSTRAP_SERVICE_KEY_INPUT_FILE, "utf8");
   }
 
   const app = await composeProduction({
@@ -1088,7 +1054,7 @@ export async function createPluginDriverRealFixture(
       {},
     );
     const serviceAccount = responseData(issued, 201, ServiceAccountResponse);
-    assert.equal(serviceAccount.credential?.kind, "access_token");
+    assert.match(serviceAccount.credentialSourceId ?? "", /^cs_/);
     assertNoSecretMaterial(
       issued,
       [accessToken, codexServiceAccountImport.workspaceId],

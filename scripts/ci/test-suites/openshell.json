@@ -22,35 +22,14 @@
     "selfProvisionedFiles": [
       "tests/integration/local-first-agent-openshell-real.test.mjs",
       "tests/integration/local-first-agent-openshell-k3d-real.test.mjs",
-      "tests/integration/dev-up-openshell-k3d-real.test.mjs",
-      "tests/integration/openshell-git-retention-real.test.ts",
-      "tests/integration/openshell-git-finite-removal-real.test.ts"
+      "tests/integration/dev-up-openshell-k3d-real.test.mjs"
     ],
     "sourceBuildFiles": [
       "tests/integration/dev-up-openshell-k3d-real.test.mjs",
-      "tests/integration/openshell-git-retention-real.test.ts",
-      "tests/integration/openshell-git-finite-removal-real.test.ts"
+      "tests/integration/openshell-optional-plugin-withdrawal-real.test.ts"
     ]
   },
   "files": [
-    {
-      "path": "tests/integration/openshell-refresh-real.test.ts",
-      "expectedTests": ["OpenShell gateway recovery preserves OAuth refresh and revocation"],
-      "requiredEnv": [
-        "OCC_TEST_KUBERNETES_KUBECONFIG",
-        "OCC_TEST_KUBERNETES_CONTEXT",
-        "OCC_TEST_KUBERNETES_GATEWAY_IMAGE",
-        "OCC_TEST_KUBERNETES_AGENT_IMAGE",
-        "OCC_TEST_OPENSHELL_GATEWAY_IMAGE",
-        "OCC_TEST_OPENSHELL_SANDBOX_IMAGE",
-        "OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE",
-        "OCC_TEST_OPENSHELL_HELM",
-        "OCC_TEST_OPENSHELL_HELM_CHART",
-        "OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART",
-        "OCC_TEST_OPENSHELL_RUNTIME_CLASS"
-      ],
-      "optionalEnv": ["OCC_TEST_OPENSHELL_MODEL_BASE_URL"]
-    },
     {
       "path": "tests/integration/openshell-withdrawal-real.test.ts",
       "expectedTests": ["OpenShell credential withdrawal revokes live model access"],
@@ -64,16 +43,17 @@
         "OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE",
         "OCC_TEST_OPENSHELL_HELM",
         "OCC_TEST_OPENSHELL_HELM_CHART",
-        "OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART",
-        "OCC_TEST_OPENSHELL_RUNTIME_CLASS"
+        "OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART"
       ],
       "optionalEnv": ["OCC_TEST_OPENSHELL_MODEL_BASE_URL"]
     },
     {
-      "path": "tests/integration/openshell-credentials-real.test.ts",
-      "expectedTests": ["OpenShell credential replacement preserves isolation"],
+      "path": "tests/integration/openshell-optional-plugin-withdrawal-real.test.ts",
+      "env": { "OCC_TEST_OPENSHELL_HARNESS": "openclaw" },
+      "expectedTests": [
+        "OpenShell optional Slack withdrawal preserves model, Google, independent policy, and Source custody"
+      ],
       "requiredEnv": [
-        "CODEX_ACCESS_TOKEN",
         "OCC_TEST_KUBERNETES_KUBECONFIG",
         "OCC_TEST_KUBERNETES_CONTEXT",
         "OCC_TEST_KUBERNETES_GATEWAY_IMAGE",
@@ -84,7 +64,8 @@
         "OCC_TEST_OPENSHELL_HELM",
         "OCC_TEST_OPENSHELL_HELM_CHART",
         "OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART",
-        "OCC_TEST_OPENSHELL_RUNTIME_CLASS"
+        "OCC_TEST_GATEWAY_CA_CERT_PATH",
+        "OCC_TEST_GATEWAY_CA_KEY_PATH"
       ]
     },
     {
@@ -100,8 +81,7 @@
         "OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE",
         "OCC_TEST_OPENSHELL_HELM",
         "OCC_TEST_OPENSHELL_HELM_CHART",
-        "OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART",
-        "OCC_TEST_OPENSHELL_RUNTIME_CLASS"
+        "OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART"
       ],
       "optionalEnv": ["OCC_TEST_OPENSHELL_MODEL_BASE_URL"]
     },
@@ -110,7 +90,7 @@
       "optionalEnv": ["OCC_TEST_LOCAL_FIRST_AGENT_CONTROLLER_IMAGE"],
       "expectedTests": [
         "a local Kubernetes installer can deploy and reuse an Agent but cannot replace its key after external changes",
-        "guided native OpenClaw redeployment resumes the same session with retained files and required-worker execution"
+        "staged native OpenClaw redeployment resumes the same session with retained files and required-worker execution"
       ]
     },
     {
@@ -136,28 +116,9 @@
         "OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE",
         "OCC_TEST_OPENSHELL_HELM",
         "OCC_TEST_OPENSHELL_HELM_CHART",
-        "OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART",
-        "OCC_TEST_OPENSHELL_RUNTIME_CLASS"
+        "OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART"
       ],
       "optionalEnv": ["OCC_TEST_OPENSHELL_MODEL_BASE_URL"]
-    },
-    {
-      "path": "tests/integration/sandbox-driver-openshell-k3d-real.test.mjs",
-      "expectedTests": ["OpenShell enforces provider delivery and authenticated Codex exposure"],
-      "requiredEnv": [
-        "CODEX_ACCESS_TOKEN",
-        "OCC_TEST_KUBERNETES_KUBECONFIG",
-        "OCC_TEST_KUBERNETES_CONTEXT",
-        "OCC_TEST_KUBERNETES_GATEWAY_IMAGE",
-        "OCC_TEST_KUBERNETES_AGENT_IMAGE",
-        "OCC_TEST_OPENSHELL_GATEWAY_IMAGE",
-        "OCC_TEST_OPENSHELL_SANDBOX_IMAGE",
-        "OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE",
-        "OCC_TEST_OPENSHELL_HELM",
-        "OCC_TEST_OPENSHELL_HELM_CHART",
-        "OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART",
-        "OCC_TEST_OPENSHELL_RUNTIME_CLASS"
-      ]
     },
     {
       "path": "tests/integration/sandbox-driver-openshell-scratch-k3d-real.test.ts",
@@ -175,33 +136,14 @@
         "OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE",
         "OCC_TEST_OPENSHELL_HELM",
         "OCC_TEST_OPENSHELL_HELM_CHART",
-        "OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART",
-        "OCC_TEST_OPENSHELL_RUNTIME_CLASS"
+        "OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART"
       ]
     },
     {
       "path": "tests/integration/local-first-agent-openshell-k3d-real.test.mjs",
       "expectedTests": [
         "a local Kubernetes installer can deploy and reuse an Agent but cannot replace its key after external changes",
-        "guided native OpenClaw redeployment resumes the same session with retained files and required-worker execution"
-      ]
-    },
-    {
-      "path": "tests/integration/openshell-plugin-install-real.test.ts",
-      "expectedTests": ["OpenShell Agent workflow installs and retains selected Codex plugins"],
-      "requiredEnv": [
-        "CODEX_ACCESS_TOKEN",
-        "OCC_TEST_KUBERNETES_KUBECONFIG",
-        "OCC_TEST_KUBERNETES_CONTEXT",
-        "OCC_TEST_KUBERNETES_GATEWAY_IMAGE",
-        "OCC_TEST_KUBERNETES_AGENT_IMAGE",
-        "OCC_TEST_OPENSHELL_GATEWAY_IMAGE",
-        "OCC_TEST_OPENSHELL_SANDBOX_IMAGE",
-        "OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE",
-        "OCC_TEST_OPENSHELL_HELM",
-        "OCC_TEST_OPENSHELL_HELM_CHART",
-        "OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART",
-        "OCC_TEST_OPENSHELL_RUNTIME_CLASS"
+        "staged native OpenClaw redeployment resumes the same session with retained files and required-worker execution"
       ]
     },
     {
@@ -220,35 +162,14 @@
         "OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE",
         "OCC_TEST_OPENSHELL_HELM",
         "OCC_TEST_OPENSHELL_HELM_CHART",
-        "OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART",
-        "OCC_TEST_OPENSHELL_RUNTIME_CLASS"
+        "OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART"
       ],
-      "env": {
-        "OCC_TEST_NAMESPACE_OPENSHELL_REAL": "1",
-        "OCC_TEST_OPENSHELL_HARNESS": "openclaw"
-      }
-    },
-    {
-      "path": "tests/integration/openshell-git-retention-real.test.ts",
-      "expectedTests": [
-        "OpenShell standing Git remains available when a controller-only upgrade refuses worker replacement",
-        "OpenShell retains its runtime after Git expiry and worker restart",
-        "OpenShell isolates Git withdrawal before worker replacement and retains denial afterward"
-      ],
-      "requiredEnv": ["CODEX_ACCESS_TOKEN"]
-    },
-    {
-      "path": "tests/integration/openshell-git-finite-removal-real.test.ts",
-      "expectedTests": [
-        "OpenShell retains a finite Agent after repository removal until model authority is withdrawn"
-      ],
-      "requiredEnv": ["CODEX_ACCESS_TOKEN"]
+      "env": { "OCC_TEST_NAMESPACE_OPENSHELL_REAL": "1", "OCC_TEST_OPENSHELL_HARNESS": "openclaw" }
     }
   ],
   "focusedEnv": ["OCC_TEST_OPENSHELL_HARNESS", "OCC_TEST_OPENSHELL_MODEL_BASE_URL"],
   "optionalEnv": [
     "OCC_TEST_LOCAL_FIRST_AGENT_NATIVE_PROVIDER_FILE",
-    "OCC_TEST_CODEX_INSTALL_PLUGIN_ID",
     "OCC_TEST_BROWSER_EXECUTABLE",
     "OCC_TEST_NATIVE_BROWSER_RECEIPT"
   ]

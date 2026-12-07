@@ -62,6 +62,9 @@ New contributors wait for maintainer feedback.
 
 Follow these rules when developing or changing code.
 
+Do not maintain forks or patched builds of core dependencies in OCE. Report bugs
+and submit fixes upstream only after human approval (record locally).
+
 ### Build platform capabilities
 
 Every new capability must belong to a platform primitive. Identify its existing
@@ -327,22 +330,28 @@ boundaries or intentional architecture as temporary.
 ## Implementation specifications
 
 Follow the [specification process](docs/contributing/specifications.md) for
-document choice, numbering, status, and preservation. Write architectural RFCs
+document choice, naming, status, and preservation. Write architectural RFCs
 under `specs/rfcs/` and all implementation plans directly under `specs/plans/`.
 Link a relevant RFC through the plan's `rfc` frontmatter field, using a path
-relative to the plan file. Preserve RFC-linked and independent task numbering.
+relative to the plan file. Preserve existing RFC and plan names and independent task numbering.
 Use one Markdown file by default. When companions are needed, use
-`<number>-<topic>/index.md` for the main document and keep supporting
+`<stem>/index.md` for the main document and keep supporting
 files in that folder, without a separate top-level Markdown file.
 A larger feature with an RFC needs a separate implementation plan;
 an independent plan can build on the existing architecture without a new RFC.
 Keep verification in the owning document or its supporting pages, not a separate
 reports area. Keep completed and superseded records in place.
 
-RFC entry points require `status` and the original PR author's GitHub login in
-`author` YAML frontmatter. Companion notes link to
-their parent through `rfc` frontmatter instead of duplicating its decision
-status. Follow the specification process for historical status uncertainty.
+RFC entry points require `status`, `implementation_status`, and the original
+PR author's GitHub login in `author` YAML frontmatter. Companion notes link to
+their parent through `rfc` frontmatter.
+
+When you implement an RFC, update its `implementation_status`, the matching
+[RFC index](specs/README.md) row and the totals in the same PR. Link the
+implementation and current reference. Even if the status stays partial,
+name the missing behavior and update the active plan or link the follow-up PR.
+Record verification gaps separately. Preserve the RFC's decision `status`
+unless the decision itself changes.
 
 Implementation specifications are point-in-time records. When a later spec
 changes or supersedes an implementation described by an earlier spec, document
@@ -351,8 +360,9 @@ retroactively update the earlier spec to match the later implementation;
 preserve its original design decisions and implementation details.
 
 Use stable feature names in `docs/reference/` and preserve grandfathered
-plan names when grouping companions under `index.md`. RFCs require unique numeric
-IDs of at least four digits; keep the old-to-new lookup current when renumbering.
+RFC and plan names when grouping companions under `index.md`. New RFCs use
+`yyyymmdd-title`, as defined in the specification process. Existing numeric RFCs
+retain their IDs and links; preserve the old-to-new lookup.
 This first organization phase preserves `specs/.archive/` content and placement;
 only the removed console-image links change to a preserved Git revision. Do not
 add new records to it. A behavior-changing implementation PR
@@ -515,10 +525,14 @@ controls:
   per declaration, and use braces for control-flow bodies. Apply these rules with
   `pnpm lint:fix`, then run `pnpm format:fix` for Prettier layout.
 - Run `pnpm lint` for JavaScript and TypeScript changes; `pnpm lint:fix` applies
-  supported automatic fixes. Follow `eslint.config.mjs` and the
+  supported automatic fixes. Follow `eslint.config.ts` and the
   [linting guide](docs/testing/local.md#linting-and-formatting). Do not expand
   `eslint-suppressions.json` to admit new findings; prune entries as they are fixed.
 
+- For a TypeScript union with three or more alternatives, prefer a named type.
+  When the alternatives are object shapes, name each variant so the union reads
+  as a short list of cases. Reuse existing domain types and keep new names local
+  unless another module needs them.
 - Use `ts-pattern` for tagged unions and branches that would otherwise become
   nested ternaries. Prefer `match(value).with(...).exhaustive()` so every case
   is explicit and checked by TypeScript.

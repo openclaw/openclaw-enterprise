@@ -16,12 +16,20 @@ import {
 } from "@openclaw-enterprise/contracts";
 import {
   SandboxNetworkPolicyConflictError,
+  SandboxRevisionUnsupportedError,
   WorkClaimLostError,
   type ClaimedWork,
   type PlatformUnitOfWork,
   type PostgresPlatformState,
   type PostgresWorkQueueOptions,
 } from "@openclaw-enterprise/occ";
+
+export interface SandboxPolicyCompletion {
+  readonly outcome: WorkOutcome;
+  readonly revisionId?: string;
+  readonly code?: string;
+  readonly failure?: unknown;
+}
 
 interface PolicyWorkOptions {
   readonly configurations: import("@openclaw-enterprise/occ").DriverConfigurationRegistry;
@@ -36,6 +44,7 @@ interface PolicyWorkOptions {
   readonly maxAttempts: number;
   readonly deadlineMs: number;
   readonly leaseDurationMs: number;
+  readonly onComplete?: (completion: SandboxPolicyCompletion) => void;
 }
 
 function ownsApplication(
@@ -129,7 +138,8 @@ export async function reconcileSandboxPolicy(
   options: PolicyWorkOptions,
   claim: ClaimedWork,
 ): Promise<WorkOutcome> {
-  return options.state.transactWithQueue(async (unit, queue) => {
+  let completion: SandboxPolicyCompletion | undefined;
+  const outcome = await options.state.transactWithQueue(async (unit, queue) => {
     if ((await queue.heartbeat(claim)) === undefined) {
       throw new WorkClaimLostError();
     }
@@ -140,9 +150,15 @@ export async function reconcileSandboxPolicy(
     const policy = await unit.sandboxPolicies.find(claim.namespaceId, claim.agentId!);
     if (!ownsApplication(claim, policy) || policy.application.state !== "pending") {
       await queue.complete(claim);
+      completion = {
+        outcome: "success",
+        ...(policy?.application?.revisionId === undefined
+          ? {}
+          : { revisionId: policy.application.revisionId }),
+      };
       return "success";
     }
-    const fail = async (reason: string) => {
+    const fail = async (reason: string, failure?: unknown) => {
       const failed = {
         ...policy,
         application: { ...policy.application, state: "failed" as const, reason },
@@ -150,6 +166,12 @@ export async function reconcileSandboxPolicy(
       await savePolicy(unit, failed);
       await unit.audit.append(applicationAudit(options, claim, failed));
       await queue.fail(claim, { code: reason });
+      completion = {
+        outcome: "permanent",
+        revisionId: policy.application.revisionId,
+        code: reason,
+        ...(failure === undefined ? {} : { failure }),
+      };
     };
     if (
       namespace?.status !== "ready" ||
@@ -237,22 +259,30 @@ export async function reconcileSandboxPolicy(
         AbortSignal.timeout(Math.max(1, Math.min(15_000, Math.floor(options.leaseDurationMs / 2)))),
       ]);
     let observation;
+    let placement: Awaited<ReturnType<NonNullable<typeof options.compute.resolveSandboxNamespace>>>;
+    const context = () => ({ namespace: placement, revision, signal: signal() });
+    let writeSent = false;
+    let staleBeforeWrite = false;
     // Only provider operations are retried here. Database/audit failures roll back the pass.
     try {
-      const placement = await options.compute.resolveSandboxNamespace(namespace);
-      const context = () => ({ namespace: placement, revision, signal: signal() });
+      placement = await options.compute.resolveSandboxNamespace(namespace);
       await renew();
       observation = await driver.observeNetworkPolicy(context(), policy.application.snapshot);
       await renew();
       if (policy.application.expectedProviderVersion !== undefined && !observation.matches) {
-        await driver.applyNetworkPolicy(context(), {
-          snapshot: policy.application.snapshot,
-          expectedProviderVersion: policy.application.expectedProviderVersion,
-          operationId: policy.application.id,
-        });
-        await renew();
-        observation = await driver.observeNetworkPolicy(context(), policy.application.snapshot);
-        await renew();
+        if (observation.resourceVersion !== policy.application.expectedProviderVersion) {
+          staleBeforeWrite = true;
+        } else {
+          writeSent = true;
+          await driver.applyNetworkPolicy(context(), {
+            snapshot: policy.application.snapshot,
+            expectedProviderVersion: policy.application.expectedProviderVersion,
+            operationId: policy.application.id,
+          });
+          await renew();
+          observation = await driver.observeNetworkPolicy(context(), policy.application.snapshot);
+          await renew();
+        }
       }
     } catch (error) {
       if (options.signal.aborted || error instanceof WorkClaimLostError) {
@@ -260,15 +290,57 @@ export async function reconcileSandboxPolicy(
       }
       // The Driver refused the policy before applying it (finding 2144); a retry cannot help.
       if (error instanceof SandboxNetworkPolicyConflictError) {
-        await fail("SANDBOX_POLICY_UNSUPPORTED");
+        await fail("SANDBOX_POLICY_UNSUPPORTED", error);
         return "permanent";
       }
-      if (claim.attemptCount >= options.maxAttempts || claim.ageMs >= options.deadlineMs) {
-        await fail("SANDBOX_POLICY_UNCONFIRMED");
+      if (error instanceof SandboxRevisionUnsupportedError) {
+        await fail("SANDBOX_POLICY_PROVIDER_FAILED", error);
         return "permanent";
       }
-      await queue.retry(claim, { code: "DEPENDENCY_UNAVAILABLE" });
-      return "retry";
+      // A refused write may have landed, or the provider may have moved past the pinned
+      // version. The pinned version and operation ID never change, so a later pass
+      // cannot succeed in the second case.
+      let current;
+      if (writeSent) {
+        await renew();
+        current = await driver
+          .observeNetworkPolicy(context(), policy.application.snapshot)
+          .catch((readError) => {
+            if (options.signal.aborted) {
+              throw readError;
+            }
+          });
+        if (current !== undefined) {
+          options.signal.throwIfAborted();
+          await renew();
+          options.signal.throwIfAborted();
+        }
+      }
+      if (current?.matches) {
+        observation = current;
+      } else if (
+        current !== undefined &&
+        current.resourceVersion !== policy.application.expectedProviderVersion
+      ) {
+        await fail("SANDBOX_POLICY_PROVIDER_FAILED", error);
+        return "permanent";
+      } else if (claim.attemptCount >= options.maxAttempts || claim.ageMs >= options.deadlineMs) {
+        await fail("SANDBOX_POLICY_UNCONFIRMED", error);
+        return "permanent";
+      } else {
+        await queue.retry(claim, { code: "DEPENDENCY_UNAVAILABLE" });
+        completion = {
+          outcome: "retry",
+          revisionId: revision.id,
+          code: "DEPENDENCY_UNAVAILABLE",
+          failure: error,
+        };
+        return "retry";
+      }
+    }
+    if (staleBeforeWrite) {
+      await fail("SANDBOX_POLICY_PROVIDER_FAILED");
+      return "permanent";
     }
     if (observation.matches && observation.state === "applied") {
       const applied = {
@@ -288,6 +360,7 @@ export async function reconcileSandboxPolicy(
       await savePolicy(unit, applied);
       await unit.audit.append(applicationAudit(options, claim, applied));
       await queue.complete(claim);
+      completion = { outcome: "success", revisionId: revision.id };
       return "success";
     } else if (observation.matches && observation.state === "failed") {
       await fail("SANDBOX_POLICY_PROVIDER_FAILED");
@@ -306,9 +379,18 @@ export async function reconcileSandboxPolicy(
         });
       }
       await queue.defer(claim, { code: "SANDBOX_POLICY_PENDING" });
+      completion = {
+        outcome: "pending",
+        revisionId: revision.id,
+        code: "SANDBOX_POLICY_PENDING",
+      };
       return "pending";
     }
   }, options.queueOptions);
+  if (completion !== undefined) {
+    options.onComplete?.(completion);
+  }
+  return outcome;
 }
 
 /** A worker lost after a provider write cannot leave an application pending forever. */

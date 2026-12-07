@@ -11,9 +11,9 @@ import {
   readString,
   record,
 } from "./egress-observation-values.ts";
-import { createManagedWorkloadExec } from "./egress-managed-workload-exec.mjs";
+import { createManagedWorkloadExec } from "./egress-managed-workload-exec.ts";
 import { enforcementCapabilities } from "./egress-installed-agent.mjs";
-import { OpenShellGateway } from "../../apps/controller/src/backends/openshell.ts";
+import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { createRealKubernetesFixture } from "./kubernetes-real.ts";
 import { createOpenShellKubernetesFixture } from "./openshell-kubernetes-real.mjs";
 import {
@@ -29,7 +29,6 @@ import {
 // Keep response diagnostics closed: arbitrary codes and messages can contain credentials.
 const responseCodes = new Set([
   "AGENT_DELETING",
-  "CREDENTIAL_GATEWAY_NOT_CONFIGURED",
   "CREDENTIAL_TOKEN_UNSETTLED",
   "CREDENTIAL_WITHDRAWAL_IN_PROGRESS",
   "DEPENDENCY_UNAVAILABLE",
@@ -92,7 +91,6 @@ export async function arrangeRealPrerequisites(t, progress, inputsPath, profile 
     openShellGatewayImage: input.images.openShellGateway,
     openShellSandboxImage: input.images.sandbox,
     openShellSupervisorImage: input.images.supervisor,
-    openShellRuntimeClass: input.runtimeClass,
     commandTimeoutMs: 120_000,
     signal: t.signal,
   });

@@ -22,30 +22,17 @@ fs.open = (...args) => {
 };
 syncBuiltinESMExports();
 
-// Exercise the emitted entrypoints without letting a prepared sender load
-// development authority or worker signing implementations.
+// The prepared sender must never load the Worker signing implementation.
 registerHooks({
   load(url, context, nextLoad) {
-    if (
-      /\/credentials\/(custody|lifecycle)\.js$/.test(url) &&
-      process.env.CREDENTIAL_TEST_DEVELOPMENT !== "1"
-    ) {
-      recordForbidden(url);
-      throw new Error(`unexpected development construction: ${url}`);
-    }
     const name = url.split("/drivers/repo/github/access/")[1];
-    const development = ["factory.js", "driver.js", "static-token.js"];
     const worker = [
       "material.js",
       "prepared-owner.js",
       "prepared-lifecycle.js",
       "provider-transport.js",
     ];
-    if (
-      name &&
-      (worker.includes(name) ||
-        (development.includes(name) && process.env.CREDENTIAL_TEST_DEVELOPMENT !== "1"))
-    ) {
+    if (name && worker.includes(name)) {
       recordForbidden(url);
       process.stderr.write(`blocked credential implementation: ${name}\n`);
       throw new Error(`unexpected credential implementation: ${name}`);

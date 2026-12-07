@@ -4,10 +4,11 @@ import { createServer, request, type IncomingMessage, type Server } from "node:h
 import type { EventEmitter } from "node:events";
 import type { Duplex } from "node:stream";
 import { createRequire } from "node:module";
-import { join } from "node:path";
-import test from "node:test";
+import { dirname, join } from "node:path";
+import test, { type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
 
+import pg from "pg";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { createOccLogger, resemblesCredential } from "../../apps/controller/src/logging.ts";
 import {
@@ -15,7 +16,7 @@ import {
   redactOutputLine,
   redactFailureDetail,
 } from "../../scripts/ci/failure-redaction.ts";
-import { withEnvironment } from "../helpers/environment.ts";
+import { setEnvironment, withEnvironment } from "../helpers/environment.ts";
 import { prependPath } from "../helpers/fake-commands.ts";
 import {
   assertGatewayPolicyRunSucceeded,
@@ -29,17 +30,22 @@ import {
   workerFailureDetail,
   rethrowOpenShellFailure,
 } from "../helpers/k3d-failure-diagnostics.ts";
+import { recordImportedMcpCall, verifyNativeMcpTurn } from "../helpers/imported-skill-evidence.ts";
 import { listen } from "../helpers/listen.ts";
+import { hasOrderedDurableCommands } from "../helpers/openshell-durable-command-proof.ts";
 import {
   createOpenShellInstallationConfiguration,
   createOpenShellKubernetesFixture,
   createOpenShellServiceLoopbackLookup,
+  OpenShellDeploymentFailedError,
   openShellChartImageValues,
   openShellGatewayNetworkPolicies,
   outageAttemptRead,
   waitForOpenShellRevisionActivation,
+  waitForOpenShellWorkerCompletion,
 } from "../helpers/openshell-kubernetes-real.mjs";
-import { waitFor } from "../helpers/wait-for.ts";
+import { observeOptionalActivation } from "../helpers/openshell-optional-activation.ts";
+import { waitFor, waitForResult } from "../helpers/wait-for.ts";
 import { openShellTestDirectory } from "./ci-openshell-fixtures.ts";
 
 function jsonObject(text: string) {
@@ -51,6 +57,155 @@ function jsonObject(text: string) {
 type GatewayPolicyClient = Parameters<typeof assertGatewayPolicyRunSucceeded>[0];
 type GatewayPolicyOutcome = Parameters<typeof assertGatewayPolicyRunSucceeded>[1];
 type PollOnce = Parameters<typeof waitForOpenShellRevisionActivation>[0];
+
+const gatewayCommandNonces = ["gateway-first", "gateway-second"] as const;
+
+function completedRolloutCommand(nonce: string, fields: Record<string, unknown> = {}): string {
+  return (
+    JSON.stringify({
+      type: "event_msg",
+      payload: {
+        type: "item_completed",
+        item: {
+          type: "CommandExecution",
+          command: ["sh", "-c", `printf '%s' '${nonce}'`],
+          exit_code: 0,
+          aggregated_output: ` ${nonce}\n`,
+          ...fields,
+        },
+      },
+    }) + "\n"
+  );
+}
+
+test("OpenShell native MCP evidence ties the reply to a fresh authenticated call", async () => {
+  const rows: Parameters<typeof recordImportedMcpCall>[0] = [];
+  // Reuse the RPC ID so only the returned marker can identify the successful call.
+  const allowed = { id: 0, params: { name: "get_allowed" } };
+  const call = (rpc = allowed) => {
+    const result = recordImportedMcpCall(rows, rpc, true);
+    const text = result?.content[0]?.text;
+    assert.ok(text && rows.at(-1)?.marker === text);
+    return text;
+  };
+  const turn = (respond: () => string) =>
+    verifyNativeMcpTurn(
+      async () => [...rows],
+      "agent",
+      async () => {
+        const content = respond();
+        return { statusCode: 200, json: () => ({ choices: [{ message: { content } }] }) };
+      },
+    );
+
+  const old = call();
+  await turn(() => {
+    const fresh = call();
+    assert.notEqual(fresh, old);
+    return `Tool returned ${fresh}`;
+  });
+  const reject = (respond: () => string) =>
+    assert.rejects(
+      turn(respond),
+      /did not return the result of a fresh authenticated get_allowed call/,
+    );
+  await reject(() => old);
+  await reject(() => {
+    call();
+    return old;
+  });
+  await reject(() => {
+    call();
+    return call({ id: 0, params: { name: "get_denied" } });
+  });
+  // The policy check must see every excluded call that reaches the receiver.
+  const start = rows.length;
+  const params = { name: "get_denied" };
+  assert.equal(recordImportedMcpCall(rows, { id: 0, params }, false), undefined);
+  assert.equal(recordImportedMcpCall(rows, { params }, true), undefined);
+  assert.deepEqual(
+    rows.slice(start).map(({ name, authenticated, marker }) => [name, authenticated, marker]),
+    [
+      ["get_denied", false, undefined],
+      ["get_denied", true, undefined],
+    ],
+  );
+});
+
+test("OpenShell durable proof requires two ordered successful commands in one complete rollout", () => {
+  const [firstNonce, secondNonce] = gatewayCommandNonces;
+  const first = completedRolloutCommand(firstNonce);
+  const second = completedRolloutCommand(secondNonce);
+  const unrelated = '{"type":"session_meta","payload":{}}\n';
+  const unfinished = completedRolloutCommand(secondNonce, {
+    exit_code: null,
+    aggregated_output: null,
+  });
+  const provesCommands = (content: string) =>
+    hasOrderedDurableCommands(content, gatewayCommandNonces);
+  assert.equal(provesCommands(unrelated + first + unfinished + second + '{"partial"'), true);
+  assert.equal(provesCommands(first + second.slice(0, -1)), false, "unflushed second command");
+  assert.equal(provesCommands(first + second), true, "flushed second command");
+  assert.equal(provesCommands(second + first), false, "reversed commands");
+  assert.equal([first, second].some(provesCommands), false, "commands split across files");
+  assert.equal(
+    provesCommands(first + completedRolloutCommand(secondNonce, { exit_code: 1 })),
+    false,
+    "failed second command",
+  );
+  assert.equal(
+    provesCommands(
+      first + completedRolloutCommand(secondNonce, { command: ["sh", ["-c", secondNonce]] }),
+    ),
+    false,
+    "nested argv cannot supply command evidence",
+  );
+});
+
+test("OpenShell durable proof requires exactly two distinct nonblank nonces", () => {
+  const [first, second] = gatewayCommandNonces;
+  const firstRecord = completedRolloutCommand(first);
+  const secondRecord = completedRolloutCommand(second);
+  assert.equal(hasOrderedDurableCommands("", []), false, "no nonces");
+  assert.equal(hasOrderedDurableCommands(firstRecord, [first]), false, "one nonce");
+  assert.equal(
+    hasOrderedDurableCommands(firstRecord + firstRecord, [first, first]),
+    false,
+    "duplicate nonces",
+  );
+  assert.equal(
+    hasOrderedDurableCommands(completedRolloutCommand("") + secondRecord, ["", second]),
+    false,
+    "empty nonce",
+  );
+  assert.equal(
+    hasOrderedDurableCommands(firstRecord + secondRecord + completedRolloutCommand("third"), [
+      first,
+      second,
+      "third",
+    ]),
+    false,
+    "three nonces",
+  );
+});
+
+test("OpenShell durable proof rejects corruption before proof and ignores later records", () => {
+  const pair = gatewayCommandNonces.map((nonce) => completedRolloutCommand(nonce));
+  const good = pair.join("");
+  const provesCommands = (content: string) =>
+    hasOrderedDurableCommands(content, gatewayCommandNonces);
+  for (const bad of [
+    "null\n",
+    "synthetic-canary-invalid-json\n",
+    '{"type":"event_msg","payload":null}\n',
+  ]) {
+    assert.equal([bad, good].some(provesCommands), true, "corrupt sibling first");
+    assert.equal([good, bad].some(provesCommands), true, "corrupt sibling last");
+    assert.equal(provesCommands(bad + good), false, "corruption before commands");
+    assert.equal(provesCommands(pair.join(bad)), false, "corruption between commands");
+    assert.equal(provesCommands(good + bad), true, "corruption after commands");
+  }
+});
 
 test("OpenShell failure summaries retain bounded Compute causes without provider or chat text", () => {
   const revisionId = "rev_10000000-0000-4000-8000-000000000003";
@@ -549,6 +704,243 @@ test("the OpenShell installation wait surfaces terminal deployment refusals on t
   );
 });
 
+test("OpenShell worker completion requires the original activation event", async (t) => {
+  const pool = new pg.Pool();
+  t.after(() => pool.end());
+  const identity = { namespaceId: "ns", agentId: "agent", revisionId: "rev" };
+  const activation = {
+    ...identity,
+    event: "worker.completed",
+    workId: "agent_revision:rev:reconcile",
+    outcome: "success",
+    code: "REVISION_ALREADY_ACTIVE",
+  };
+  const events = [{ ...activation, workId: "maintenance" }];
+  const options = { ...identity, description: "scratch sibling worker completion", events, pool };
+  const query = t.mock.method(pool, "query", async () => ({
+    rows: [{ state: "succeeded", reason_code: activation.code }],
+  }));
+  const once: PollOnce = (label, read) => waitForResult(label, read, { timeoutMs: 0 });
+  await assert.rejects(waitForOpenShellWorkerCompletion(once, options), /Timed out waiting/);
+  events.push(activation);
+  await waitForOpenShellWorkerCompletion(once, options);
+  events[1] = { ...activation, code: "REVISION_ACTIVATED" };
+  await waitForOpenShellWorkerCompletion(once, options);
+  assert.equal(query.mock.callCount(), 1);
+});
+
+test("OpenShell worker completion reports committed failure after an unavailable read", async (t) => {
+  const pool = new pg.Pool();
+  t.after(() => pool.end());
+  const code = "DEPENDENCY_UNAVAILABLE";
+  const workId = "agent_revision:rev:reconcile";
+  const identity = { namespaceId: "ns", agentId: "agent", revisionId: "rev" };
+  let reads = 0;
+  t.mock.method(pool, "query", async ({ values }: { values: string[] }) => {
+    assert.deepEqual(values, ["ns", "agent", "rev", workId]);
+    if (++reads === 1) {
+      throw new Error("observer unavailable");
+    }
+    return { rows: [{ state: "failed_permanent", reason_code: code }] };
+  });
+  const poll: PollOnce = async (label, read) => {
+    assert.equal(await read(), undefined);
+    return waitForResult(label, read, { timeoutMs: 0 });
+  };
+  await assert.rejects(
+    waitForOpenShellWorkerCompletion(poll, {
+      ...identity,
+      description: "worker completion for rev",
+      pool,
+      events: [{ ...identity, event: "worker.completed", workId, outcome: "retry", code }],
+    }),
+    { code, message: `OpenShell revision rev deployment failed (${code}).` },
+  );
+  assert.equal(reads, 2);
+});
+
+test("OpenShell worker completion reports only a matching model probe cause", async (t) => {
+  const canary = "private probe output";
+  const failure = {
+    state: "failed_permanent",
+    reason_code: "RUNTIME_MODEL_PROBE_FAILED",
+    runtime_code: "MODEL_PROBE_FAILED",
+    runtime_cause: { kind: "PROBE_STATUS", detail: "rate_limit-attempt2" },
+  };
+  const cases = [
+    [failure, ": PROBE_STATUS rate_limit-attempt2"],
+    [{ ...failure, runtime_cause: { kind: "WRAPPER_ERROR" } }, ": WRAPPER_ERROR"],
+    [
+      { ...failure, runtime_cause: { kind: "PROCESS_EXIT", detail: "UNRECOGNIZED" } },
+      ": PROCESS_EXIT",
+    ],
+    [{ ...failure, runtime_cause: null }, ""],
+    [{ ...failure, runtime_cause: { kind: "PROBE_STATUS", detail: canary } }, ""],
+    [{ ...failure, runtime_cause: { ...failure.runtime_cause, extra: canary } }, ""],
+    [{ ...failure, runtime_code: canary }, ""],
+    [{ ...failure, reason_code: "DEPENDENCY_UNAVAILABLE" }, ""],
+    [{ ...failure, state: "succeeded" }, ""],
+  ] as const;
+  const pool = new pg.Pool();
+  t.after(() => pool.end());
+  const options = {
+    namespaceId: "ns",
+    agentId: "agent",
+    revisionId: "rev",
+    description: "worker completion for rev",
+    events: [],
+    pool,
+  };
+  for (const [row, suffix] of cases) {
+    t.mock.method(pool, "query", async () => ({ rows: [row] }), { times: 1 });
+    await assert.rejects(
+      waitForOpenShellWorkerCompletion((_, read) => read(), options),
+      (error: unknown) => {
+        assert.ok(error instanceof OpenShellDeploymentFailedError);
+        assert.equal(error.code, row.reason_code);
+        assert.equal(
+          error.message,
+          `OpenShell revision rev deployment failed (${row.reason_code}${suffix}).`,
+        );
+        return true;
+      },
+    );
+  }
+});
+
+test("optional activation binds the Gateway observation to the failed deployment", async () => {
+  const identity = { namespaceId: "ns", agentId: "a", revisionId: "r" };
+  const code = "DEPENDENCY_UNAVAILABLE";
+  const deployment = {
+    namespaceId: "ns",
+    agentId: "a",
+    deploymentId: "r",
+    status: "failed",
+    error: { code },
+  };
+  const final = {
+    ...identity,
+    event: "worker.completed",
+    operation: "agent_revision.reconcile",
+    workId: "agent_revision:r:reconcile",
+    attempt: 2,
+    result: "retry",
+    outcome: "retry",
+    code,
+    method: "CreateSandbox",
+    grpcStatus: 9,
+    validationCategory: "PrivateCategory",
+    cause: "PrivateName",
+  };
+  const original = `OpenShell revision r deployment failed (${code}).`;
+  async function check(
+    events: Record<string, unknown>[],
+    expected = original,
+    status = deployment,
+    duringCleanup?: Record<string, unknown>[],
+  ) {
+    const activation = observeOptionalActivation({ ...identity, maxAttempts: 2 });
+    for (const event of events) {
+      activation.emit(event);
+    }
+    let thrown: unknown;
+    let finish: (() => void) | undefined;
+    await assert.rejects(
+      activation.wait(
+        (_, read) =>
+          read().catch((error: unknown) => {
+            thrown = error;
+            if (!events.length && !duringCleanup) {
+              // Too late for the QA stage's snapshot.
+              activation.emit(final);
+            }
+            throw error;
+          }),
+        {
+          agentPath: "/namespaces/ns/agents/a",
+          revisionId: "r",
+          request: async (_, path) => ({
+            status: 200,
+            data: path.endsWith("/deployments/r") ? status : {},
+          }),
+        },
+        duringCleanup
+          ? (report) => {
+              finish = report;
+            }
+          : undefined,
+      ),
+      (error) => {
+        assert.ok(error instanceof OpenShellDeploymentFailedError);
+        assert.equal(error, thrown);
+        assert.equal(error.code, code);
+        assert.equal(error.message, duringCleanup ? original : expected);
+        return true;
+      },
+    );
+    if (duringCleanup) {
+      assert.ok(thrown instanceof OpenShellDeploymentFailedError);
+      for (const event of duringCleanup) {
+        activation.emit(event);
+      }
+      finish?.();
+      assert.equal(thrown.message, expected);
+    }
+  }
+  const earlier = { ...final, attempt: 1, method: "AttachSandboxProvider" };
+  const reported = original + " Worker observed CreateSandbox (gRPC 9).";
+  await check([earlier, final], reported);
+  await check([], reported, deployment, [final]);
+  // Only the standalone failure can describe what was observed through cleanup.
+  await check(
+    [earlier],
+    original + " At cleanup, the test had seen no matching Worker completion at the attempt limit.",
+    deployment,
+    [],
+  );
+  await check(
+    [final],
+    original +
+      " At cleanup, the test had seen multiple matching Worker completions at the attempt limit.",
+    deployment,
+    [final],
+  );
+  const single = original + " At cleanup, one Worker completion matched the attempt limit, but ";
+  const mismatch = single + "its result, outcome or code did not match a dependency retry.";
+  const incomplete = single + "its Gateway method or gRPC status was missing or invalid.";
+  const unsupported = single + "the test does not report that Gateway method.";
+  for (const [fields, expected] of [
+    [{ result: "pending" }, mismatch],
+    [{ outcome: "private" }, mismatch],
+    [{ code: "private" }, mismatch],
+    [{ method: undefined, grpcStatus: undefined }, incomplete],
+    [{ method: " " }, incomplete],
+    [{ grpcStatus: 0 }, incomplete],
+    [{ grpcStatus: 17 }, incomplete],
+    [{ grpcStatus: 1.5 }, incomplete],
+    [{ method: "UpdateConfig", outcome: "permanent" }, unsupported],
+    [{ method: "CreateSandbox\nprivate" }, unsupported],
+  ] as const) {
+    const event = { ...final, ...fields };
+    await check([event]);
+    await check([], expected, deployment, [event]);
+  }
+  await check([final], original, { ...deployment, agentId: "other" }, []);
+  await check(
+    [{ ...final, outcome: "permanent", method: "AttachSandboxProvider" }],
+    original + " Worker observed AttachSandboxProvider (gRPC 9).",
+  );
+  await check([]);
+  await check([earlier]);
+  await check([final], original, { ...deployment, agentId: "other" });
+  await check([{ ...final, workId: "agent_revision:r:maintenance:1" }]);
+  await check([final, final]);
+  await check([final, { ...final, method: "Health" }]);
+  // Deferral can refund the attempt number. Do not pick a winner.
+  await check([{ ...final, result: "pending", outcome: "pending" }, final]);
+  await check([{ ...final, result: "permanent", outcome: "permanent" }]);
+});
+
 test("the OpenShell policy replacement timeout reports only the last recognized deployment status", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: 0 });
   const agentPath = "/agents/agent";
@@ -737,9 +1129,11 @@ function hasWebSocketServer(value: unknown): value is PeerModule {
   );
 }
 
-function probeWebSocketServer() {
+function probeWebSocketServer(t: TestContext) {
   const controller = createRequire(new URL("../../apps/controller/package.json", import.meta.url));
   const fromKubernetesClient = createRequire(controller.resolve("@kubernetes/client-node"));
+  // The kubectl stand-in runs the in-Pod client locally using the peer dependency.
+  setEnvironment(t, { NODE_PATH: dirname(dirname(fromKubernetesClient.resolve("ws"))) });
   const websocket: unknown = fromKubernetesClient("ws");
   assert.ok(hasWebSocketServer(websocket), "the Kubernetes client must provide a WebSocket server");
   return websocket.WebSocketServer;
@@ -811,7 +1205,7 @@ test("OpenShell probe observes its command after the turn ends, or preserves the
   // Run the actual in-Pod client and probe decision. Only kubectl transport and the
   // app-server peer are fixtures. WebSocket message order, not a sleep, creates the boundary.
   const server = createServer();
-  const WebSocketServer = probeWebSocketServer();
+  const WebSocketServer = probeWebSocketServer(t);
   const peer = new WebSocketServer({ noServer: true });
   server.on("upgrade", (request, stream, head) => {
     peer.handleUpgrade(request, stream, head, (socket) => peer.emit("connection", socket, stream));
@@ -1043,7 +1437,7 @@ test("OpenShell probe waits for a command that outlives its turn up to the fixtu
   // turn while the command still runs. The in-Pod client waits for that command's completion
   // event up to the fixture's bound, and reports the command's timing when the bound expires.
   const server = createServer();
-  const WebSocketServer = probeWebSocketServer();
+  const WebSocketServer = probeWebSocketServer(t);
   const peer = new WebSocketServer({ server });
   const port = await listen(t, server);
   const directory = await openShellTestDirectory(t);
@@ -1218,7 +1612,7 @@ test("a turn the model answered at capacity runs again only for its own final er
   // before the at-capacity answer leaves the outcome unknown, so no second thread starts. Only
   // the client's exit status and exact stdout receipt allow another turn; stderr never does.
   const server = createServer();
-  const WebSocketServer = probeWebSocketServer();
+  const WebSocketServer = probeWebSocketServer(t);
   const peer = new WebSocketServer({ server });
   const port = await listen(t, server);
   const directory = await openShellTestDirectory(t);
@@ -1324,6 +1718,16 @@ test("a turn the model answered at capacity runs again only for its own final er
         method: "item/completed",
         params: { ...at, item: { ...command, status, exitCode } },
       });
+      const agentReply = (turnId: string, text: string) => ({
+        method: "item/completed",
+        params: { threadId, turnId, item: { id: `reply-${turnId}`, type: "agentMessage", text } },
+      });
+      const reply = agentReply(turn.id, "OCC-TURN-OK");
+      const foreignReply = agentReply("other-turn", "OCC-FOREIGN-REPLY");
+      const finished = {
+        method: "turn/completed",
+        params: { threadId, turn: { ...turn, status: "completed" } },
+      };
       const eventsByScript: Record<string, readonly (object | "close")[]> = {
         capacity: [atCapacity(at)],
         // Our own turn's final error before any action, but not the at-capacity answer.
@@ -1382,16 +1786,9 @@ test("a turn the model answered at capacity runs again only for its own final er
             },
           }),
         ],
-        reply: [
-          {
-            method: "item/completed",
-            params: { ...at, item: { id: "reply", type: "agentMessage", text: "OCC-TURN-OK" } },
-          },
-          {
-            method: "turn/completed",
-            params: { threadId, turn: { ...turn, status: "completed" } },
-          },
-        ],
+        "foreign reply only": [foreignReply, finished],
+        reply: [reply, finished],
+        "reply followed by a foreign reply": [reply, foreignReply, finished],
       };
       assert.ok(script);
       const events = eventsByScript[script];
@@ -1427,6 +1824,12 @@ test("a turn the model answered at capacity runs again only for its own final er
     nativeExecutionSummary(error.stderr);
   const notRetried =
     'The real model was at capacity ("Selected model is at capacity"), but the turn\'s client gave no receipt that it is safe to run again (it may have begun an action), so it is not run again (attempt 1/3).';
+
+  await t.test("Gateway replies come from the acknowledged turn", async () => {
+    // A matching terminal can arrive with no reply of its own, and another turn may speak last.
+    assert.equal((await turn(["foreign reply only"])).assistant, "");
+    assert.equal((await turn(["reply followed by a foreign reply"])).assistant, "OCC-TURN-OK");
+  });
 
   // Our turn's final error at capacity before any action: the same turn runs again.
   for (const script of ["capacity", "capacity after a message"]) {
