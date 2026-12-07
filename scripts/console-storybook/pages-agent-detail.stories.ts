@@ -14,6 +14,8 @@ export const ChannelsAccessUnconfirmedOnRefocus = story("channelsAccessUnconfirm
   openInNewTab: true,
 });
 export const EmptyDeployment = story("deploymentEmpty");
+export const ListedVersionAccess = story("listedVersionAccess", { openInNewTab: true });
+export const OlderVersionAccess = story("olderVersionAccess", { openInNewTab: true });
 export const DeploymentSnapshotUnavailable = story("deploymentSnapshotUnavailable");
 export const NewVersion = story("newVersion");
 export const NetworkProxyEmpty = {
@@ -159,6 +161,7 @@ export const RepositoryAdmitted = {
   name: "Repository access in current version",
 };
 export const DeploymentPending = story("deploymentPending");
+export const DeploymentPendingTabs = story("deploymentPendingTabs", { openInNewTab: true });
 export const DeploymentDeferred = story("deploymentDeferred");
 export const DeploymentRetrying = story("deploymentRetrying");
 export const DeploymentRunning = story("deploymentRunning");
@@ -200,6 +203,7 @@ export const CredentialRejectedBindingEditor = story("credentialRejectedBindingE
 export const CredentialRejectedHiddenSecretUpdater = story("credentialRejectedHiddenSecretUpdater");
 export const DeploymentFailedLogsFromDraft = story("deploymentFailedLogsFromDraft");
 export const DeploymentModelProbeFailed = story("deploymentModelProbeFailed");
+export const DeploymentFailureFocus = story("deploymentFailureFocus", { openInNewTab: true });
 export const DeploymentFailsWhileWatching = story("deploymentFailsWhileWatching");
 export const DeploymentModelProbeRetried = story("deploymentModelProbeRetried");
 export const DeploymentModelProbeFailedReadOnly = story("deploymentModelProbeFailedReadOnly");
@@ -340,6 +344,14 @@ export const RepositoryCollaboratorReadOnly = story("repositoryCollaboratorReadO
 export const StaleGitHubAccountClear = {
   ...story("staleGitHubAccountClear"),
   name: "Reload after a stale GitHub account Clear",
+};
+export const StaleRepositorySelection = {
+  ...story("staleRepositorySelection"),
+  name: "Reload after a stale repository selection Save",
+};
+export const RepositoryApprovalConflict = {
+  ...story("repositoryApprovalConflict"),
+  name: "Review GitHub choices after a refused save",
 };
 export const RepositoryEditorUpdateDenied = story("repositoryEditorUpdateDenied");
 export const RepositoryEditorNotConfigured = story("repositoryEditorNotConfigured");

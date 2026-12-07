@@ -426,8 +426,12 @@ export function registerStartupPreflightCases({
     assert.equal(historyReaders.size, 2);
     assert.deepEqual((await assertStoppedBeforeWriters(f)).secret, before.secret);
 
-    // Keep the Installation identity unchanged. Its earlier successful check cannot
-    // authorize shutdown once the retained history reports a different owner.
+    // Even after a slow Driver load, both connections must reach history again.
+    // A different retained owner blocks shutdown despite the unchanged Installation ID.
+    await writeFile(
+      join(f.directory, "state.json"),
+      JSON.stringify({ ...(await f.state()), slowInstallationLoad: true }),
+    );
     conflict = true;
     const failure = await runForFailure(f.run, ...args, "--resume");
     assert.match(failure.stderr, /no additional OCC writer was stopped/i);
@@ -436,10 +440,9 @@ export function registerStartupPreflightCases({
     );
     assert.ok(attempt);
     for (const component of ["api", "worker"]) {
-      assert.match(
-        await f.readEvidence(attempt, `preflight-${component}.log`),
-        /Cannot verify the existing Strands Box Credential Proxy/,
-      );
+      const log = await f.readEvidence(attempt, `preflight-${component}.log`);
+      assert.match(log, /simulating slow Installation load/);
+      assert.match(log, /Cannot verify the existing Strands Box Credential Proxy/);
     }
     assert.equal(historyReaders.size, 4);
     const after = await assertStoppedBeforeWriters(f);
@@ -1087,7 +1090,7 @@ exec "$0.fixture" "$@"
           statePath,
           JSON.stringify({
             ...stopped,
-            preflightFault: { target: "migration", mode: "migration-apply-ack-staging" },
+            preflightFault: { target: "migration", mode: "migration-ack-staging" },
             preflightResults: {
               "--apply-for-installation": {
                 phase: "Succeeded",
@@ -2286,7 +2289,7 @@ exec "$0.fixture" "$@"
         assert.match(
           stderr,
           new RegExp(
-            `the ${component} startup preflight stopped: Kubernetes Compute startup preflight refused the candidate release: Existing split-layout Gateway storage prevents this single-cluster upgrade\\..* No OCC writer was stopped; the old release keeps serving\\. See docs/reference/drivers/kubernetes-compute\\.md#existing-split-layout-installations\\.`,
+            `the ${component} startup preflight stopped: Kubernetes Compute startup preflight refused the candidate release: Existing split-layout Gateway storage prevents this single-cluster upgrade\\..* No OCC writer was stopped\\. See docs/reference/drivers/kubernetes-compute\\.md#existing-split-layout-installations\\.`,
           ),
         );
       }
@@ -2299,7 +2302,7 @@ exec "$0.fixture" "$@"
   });
 
   // A Kubernetes API the preflight Pod cannot use is not a refusal of the release:
-  // the helper says so, names the access the Pod had, and still stops first.
+  // the helper points to the evidence for the failed Pod before suggesting any access change.
   test("a denied Kubernetes API stops the startup preflight as incomplete", async (t) => {
     if (skipWithoutHelm(t, realHelm)) {
       return;
@@ -2315,7 +2318,7 @@ exec "$0.fixture" "$@"
         assert.match(
           stderr,
           new RegExp(
-            `the ${component} startup preflight stopped: Kubernetes Compute startup preflight could not complete: .* No OCC writer was stopped; the old release keeps serving\\. The Pod uses the installed release's service account and RBAC`,
+            `the ${component} startup preflight stopped: Kubernetes Compute startup preflight could not complete: .* No OCC writer was stopped\\. Inspect preflight-${component}\\.log, preflight-${component}-status\\.json, preflight-${component}-job\\.json and preflight-networkpolicy\\.json before changing access`,
           ),
         );
       }
@@ -2323,6 +2326,24 @@ exec "$0.fixture" "$@"
       return true;
     });
     await assertStoppedBeforeWriters(f);
+
+    // A log can end before the cause. The prefix alone cannot establish a missing grant.
+    const log = await f.readEvidence("preflight-api.log");
+    const prefix = "Kubernetes Compute startup preflight could not complete:";
+    const start = log.indexOf(prefix);
+    assert.notEqual(start, -1);
+    const partial = await fixture(t, {
+      controllerOnly: true,
+      chart: { installation: (installation) => installation },
+      preflightResults: { api: { phase: "Failed", log: log.slice(0, start + prefix.length) } },
+    });
+    const failure = await runForFailure(partial.run);
+    assert.match(failure.stderr, /Inspect preflight-api\.log.*before changing access/);
+    assert.doesNotMatch(
+      failure.stderr,
+      /fix its Kubernetes API access|only the chart's dependency egress/,
+    );
+    await assertStoppedBeforeWriters(partial);
   });
 
   // Two-cluster tenant grants in the execution stand-in. Both preflight Pods share
@@ -2384,7 +2405,7 @@ exec "$0.fixture" "$@"
         assert.match(
           stderr,
           new RegExp(
-            `the ${component} startup preflight stopped: Kubernetes Compute startup preflight refused the candidate release: The execution cluster's tenant ${component} grant in Namespace oce-tenant lacks ${missing}\\. Upgrade the openclaw-execution chart before this release\\. No OCC writer was stopped; the old release keeps serving\\. Upgrade the execution release as in docs/testing/kubernetes\\.md#upgrade-the-execution-chart`,
+            `the ${component} startup preflight stopped: Kubernetes Compute startup preflight refused the candidate release: The execution cluster's tenant ${component} grant in Namespace oce-tenant lacks ${missing}\\. Upgrade the openclaw-execution chart before this release\\. No OCC writer was stopped\\. Upgrade the execution release as in docs/testing/kubernetes\\.md#upgrade-the-execution-chart`,
           ),
         );
       }
@@ -2440,7 +2461,7 @@ exec "$0.fixture" "$@"
   });
 
   // An execution authorizer that cannot evaluate the reviews leaves the check incomplete:
-  // the helper says which kubeconfig and access the Pod needed, and still stops first.
+  // mentioning a chart in its error does not establish a missing grant.
   test("an unevaluated two-cluster tenant grant review stops the startup preflight as incomplete", async (t) => {
     if (skipWithoutHelm(t, realHelm)) {
       return;
@@ -2450,7 +2471,10 @@ exec "$0.fixture" "$@"
       chart: { installation: (installation) => installation },
       executionCluster: {
         namespaces: tenantNamespaces,
-        allows: () => ({ allowed: false, evaluationError: "webhook authorizer unavailable" }),
+        allows: () => ({
+          allowed: false,
+          evaluationError: "webhook authorizer unavailable for openclaw-execution chart",
+        }),
       },
     });
     await assert.rejects(f.run(), (error) => {
@@ -2459,11 +2483,14 @@ exec "$0.fixture" "$@"
         assert.match(
           stderr,
           new RegExp(
-            `the ${component} startup preflight stopped: Kubernetes Compute startup preflight could not complete: The execution cluster tenant grant review failed: could not evaluate .* in Namespace oce-unbound: webhook authorizer unavailable No OCC writer was stopped; the old release keeps serving\\. The Pod used its execution cluster kubeconfig, which must list Namespaces and create SelfSubjectAccessReviews there`,
+            `the ${component} startup preflight stopped: Kubernetes Compute startup preflight could not complete: The execution cluster tenant grant review failed: could not evaluate .* in Namespace oce-unbound: webhook authorizer unavailable for openclaw-execution chart No OCC writer was stopped\\. Check why the execution cluster could not evaluate the review.*list.*Namespaces.*SelfSubjectAccessReviews`,
           ),
         );
       }
-      assert.doesNotMatch(stderr, /refused the candidate release|openclaw-execution chart/);
+      assert.doesNotMatch(
+        stderr,
+        /fix that access|refused the candidate release|Upgrade the execution release|existing-split-layout-installations/,
+      );
       return true;
     });
     assert.deepEqual(
@@ -4023,6 +4050,72 @@ exec "$0.fixture" "$@"
     const state = await assertStoppedBeforeWriters(f);
     assert.equal(state.dispatches, 0);
   });
+
+  for (const slot of ["migration", "migration-pod"] as const) {
+    test(`resume reports a missing ${slot} receipt after a partial writer stop`, async (t) => {
+      const f = await fixture(t);
+      // The API stop succeeds before the Worker stop fails.
+      await runWithInjectedFault(f, "fail-scale-worker");
+      const before = await f.state();
+      assert.deepEqual([before.api, before.worker], [0, 1]);
+      const apiStop = await f.readEvidence("quiescence-api-deployment.json");
+      const priorDeletes = (await readDeleteRequests(f)).length;
+      const uid = "private-resume-job-uid";
+      before.preflightFault = { target: "migration", mode: `${slot}-ack-staging`, uid };
+      await writeFile(join(f.directory, "state.json"), JSON.stringify(before));
+
+      const failure = await runForFailure(f.run, "--resume");
+      assert.equal(failure.code, 1);
+      const after = await f.state();
+      assert.deepEqual([after.api, after.worker, after.helmSubmissions ?? 0], [0, 1, 0]);
+      assert.equal(await f.readEvidence("quiescence-api-deployment.json"), apiStop);
+      assert.deepEqual(await f.events(), ["scale-api"]);
+
+      // The live UID permits cleanup even though the local identity record was never published.
+      const attempt = (await readdir(f.evidence)).find((name) =>
+        name.startsWith("upgrade-preflight-resume."),
+      );
+      assert.ok(attempt);
+      const identity = `preflight-${slot}-identity.json`;
+      assert.equal(await f.readEvidence(attempt, `.${identity}.tmp`), uid + "\n");
+      assert.equal(existsSync(join(f.evidence, attempt, identity)), false);
+      const job = await readEvidenceObject(f, join(attempt, "preflight-migration-job.json"));
+      const secret = await readEvidenceObject(f, join(attempt, "preflight-secret-identity.json"));
+      const jobName = `job.batch/${field(job.metadata, "name")}`;
+      const secretName = `secret/${secret.name}`;
+      const deletes = (await readDeleteRequests(f)).slice(priorDeletes);
+      assert.deepEqual(
+        deletes.filter(({ resource }) => resource === jobName || resource === secretName),
+        [
+          { resource: jobName, uid, propagationPolicy: "Foreground" },
+          { resource: secretName, uid: secret.uid, propagationPolicy: "Background" },
+        ],
+      );
+      const preflight = requireRecoveryPreflight(after);
+      assert.deepEqual(preflight.jobs, {});
+      assert.deepEqual(preflight.pods, {});
+      assert.deepEqual(preflight.secrets, {});
+
+      const observed =
+        slot === "migration" ? /preflight create acknowledged/ : /preflight child Pod observed/;
+      assert.match(failure.stderr, observed);
+      assert.doesNotMatch(failure.stderr, /no OCC writer was stopped|ownership unconfirmed/i);
+      assert.ok(failure.stderr.includes(identity));
+      assert.match(failure.stderr, /keep previously stopped writers offline/i);
+      assert.match(failure.stderr, /Preserve the original evidence directory/);
+      assert.match(failure.stderr, /Confirm cleanup of temporary preflight resources/);
+      const output = commandStdout(failure.error) + failure.stderr;
+      const privateValues = [f.evidence, uid, secret.uid];
+      if (slot === "migration-pod") {
+        const pod = await readEvidenceObject(f, join(attempt, "preflight-migration-status.json"));
+        privateValues.push(field(pod.metadata, "uid"));
+      }
+      for (const value of privateValues) {
+        assert.ok(typeof value === "string" && value.length > 0 && !output.includes(value));
+      }
+      assert.doesNotMatch(output, /Traceback|DeleteOptions|identity\.json\.tmp/);
+    });
+  }
 
   // Cleanup cases read the inventory after the script creates preflight state.
   registerPreflightCleanupTests(async (t, options) => {

@@ -357,9 +357,29 @@ export async function runPreflight(
     }
     mounts.push([older, `/app/${settings}`]);
   }
+  const env: [name: string, value: string][] = [];
+  if (state.slowInstallationLoad) {
+    // Simulate a cold import without sleeping or changing the generated Job.
+    // Restore real timers before the controller opens a database connection.
+    const preload = `
+      import { registerHooks } from "node:module";
+      import { mock } from "node:test";
+      mock.timers.enable({ apis: ["setTimeout"] });
+      registerHooks({
+        load(url, context, next) {
+          if (url.endsWith("/composition/installation-config.ts")) {
+            console.log("simulating slow Installation load");
+            mock.timers.tick(16000);
+            mock.timers.reset();
+          }
+          return next(url, context);
+        }
+      });
+    `;
+    env.push(["NODE_OPTIONS", `--import=data:text/javascript,${encodeURIComponent(preload)}`]);
+  }
   // Kubernetes expands $(VAR) in literal values from earlier variables and turns $$ into $.
   const expanded = new Map<string, string>();
-  const env: [name: string, value: string][] = [];
   for (const item of list(variables ?? [], "preflight environment")) {
     const ref = optionalField(field(item, "valueFrom"), "secretKeyRef");
     // Resolve only the fixture-owned application Secret through the rendered reference.

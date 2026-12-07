@@ -109,9 +109,6 @@ const identityFailure = () => {
         : "Candidate application database Installation identity could not be verified.\\n");
   process.exit(1);
 };
-// Older pool helpers do not honor every timeout option. Bound the whole operation,
-// including authentication and cleanup, independently of that historical ABI.
-const identityDeadline = setTimeout(identityFailure, 15000);
 try {
   const expectedId = JSON.parse(process.env.${idVariable});
   if (typeof expectedId !== "string" || expectedId.length === 0 ||
@@ -121,16 +118,19 @@ try {
   if (!["postgres:", "postgresql:"].includes(new URL(process.env.OCC_DATABASE_URL).protocol)) {
     throw new Error();
   }
-  const { createPostgresPool } = await import("/app/packages/occ/src/state/postgres-pool.ts");
   ${mode === "box-resume" ? `let drivers; ${loadDrivers}` : ""}
+  // As at startup, the Job deadline covers Driver loading. Bound the database
+  // work separately because older pool helpers ignore some timeout options.
+  const identityDeadline = setTimeout(identityFailure, 15000);
+  const { createPostgresPool } = await import("/app/packages/occ/src/state/postgres-pool.ts");
   ${mode === "ordinary" ? identityRead : boxIdentityRead}
   await identityPool.end();
+  clearTimeout(identityDeadline);
 } catch {
   // Never include connection details, database rows, or internal error messages.
   try { identityClient?.release(true); } catch {}
   identityFailure();
 }
-clearTimeout(identityDeadline);
 `;
 
 // Runs inside the controller image. It reads OCC_CONFIG_PATH and the chart's
@@ -1504,7 +1504,7 @@ function run(command: Command): string | number {
     case "identity-job":
     case "box-identity-job": {
       // Resume has no loaded Drivers. Load just the frozen selection inside
-      // the same deadline, without rerunning the rest of startup.
+      // the Job deadline, without rerunning the rest of startup.
       const check = identityCheck(
         command.action === "box-identity-job" ? "box-resume" : "ordinary",
       );
