@@ -111,11 +111,14 @@ cannot prove a retry.
 Attempts can arrive after the turn result; WebSockets, pre-send failures, or
 overflow can leave gaps before the
 [Gateway queues events](../../flows/audit-ledger.md#6-runtime-producers-deliver-observations-in-the-background).
-Because the Gateway queues events locally and delivers them in the background,
-chat continues when PostgreSQL cannot save a runtime event.
+The Gateway queues these observations locally. A delivery failure does not
+block ordinary chat. Tools in the turn can have an additional admission check.
 
 #### Tools, approvals, and policy
 
+The Installation's [tool delivery setting](../../reference/settings/production.md#control-plane-audit)
+controls whether covered tools wait for an OCC receipt, queue observations, or
+skip tool audit. Session, turn, and model observations can continue.
 Use the [tool, approval, and send audit guide](agent-runtime-audit.md#tools-approvals-and-policy)
 to follow a tool request, policy decision, review, and attempt. To inspect
 permitted tool fields, [open the linked event](#open-the-message-for-a-turn).
@@ -195,19 +198,19 @@ SELECT occ.audit_metadata_used_bytes() AS used_bytes,
        occ.control_plane_audit_capacity_available() AS accepts_new_events;
 ```
 
-`accepts_new_events` checks the 100 % limit (`max_bytes`), whereas Gateway
-runtime audit stops at 90 % of `max_bytes` (`gateway_runtime_audit_headroom`).
-Encrypted content has a separate explicit quota. Expiry never removes unexpired
-content to make room, and metadata expiry skips events whose content is still
-within retention. Deleting rows does not necessarily shrink PostgreSQL relation
-files; normal vacuum and disk monitoring remain necessary, and backups follow
-their own lifecycle.
-Capacity limits apply to evidence writers. When a tier is full, the Gateway
-queue retries within its bounds and OCC reports delayed or missing records;
-ordinary Agent work, send receipts and worker claims continue.
+`accepts_new_events` checks the 100 % limit (`max_bytes`). Gateway runtime
+audit stops at 90 % (`gateway_runtime_audit_headroom`). At that point OCC
+cannot acknowledge strict admission. The Gateway refuses covered calls
+under `require_ack`. The queue retries observations within its limits.
+OCC reports delays or losses. Send receipts and worker claims can continue.
 A full ledger can block fresh installation and reads that require a receipt.
-OCC does not delete evidence before its retention deadline to make room. Preserve
-existing rows and monitor database free disk space separately. A database
+
+Encrypted content has a separate quota. OCC keeps unexpired content and
+its metadata. Deleting expired rows might leave PostgreSQL files at their
+previous size. Monitor free space, vacuum the database and manage backups
+separately.
+
+A database
 administrator can provision space, raise `occ.control_plane_audit_max_bytes`
 (positive integer in bytes, up to 16 digits), restart the API and worker, and
 re-run the query.

@@ -82,6 +82,42 @@ import {
 
 const execute = promisify(execFile);
 
+test("Helm supplies the selected audit tool delivery to both processes and rejects unsupported settings", async () => {
+  // Required disclosure receipts must allow each independent tool policy, including none.
+  const enabled = {
+    ...gatewayRoutingValues,
+    "controlPlaneAudit.enabled": "true",
+    "controlPlaneAudit.requireDisclosureReceipt": "true",
+  };
+  for (const toolDelivery of ["none", "async", "require_ack"]) {
+    const objects = await resources(
+      (await renderProductionChart({ ...enabled, "controlPlaneAudit.toolDelivery": toolDelivery }))
+        .stdout,
+    );
+    for (const component of ["api", "worker"]) {
+      const { spec } = findResource(objects, "Deployment", `openclaw-enterprise-${component}`);
+      const container = spec.template.spec.containers.find((item) => item.name === component);
+      const value = container.env.find((item) => item.name === "OCC_CHART_RUNTIME_AUDIT").value;
+      assert.equal(chartRuntimeAudit(value).toolDelivery, toolDelivery);
+      if (component === "api") {
+        const env = Object.fromEntries(container.env.map(({ name, value }) => [name, value]));
+        assert.equal(apiAuditSettings("production", env).requireDisclosureReceipt, true);
+      }
+      assert.throws(
+        () => chartRuntimeAudit(JSON.stringify({ ...JSON.parse(value), toolDelivery: "invalid" })),
+        /OCC_CHART_RUNTIME_AUDIT/,
+      );
+    }
+  }
+  for (const values of [
+    { ...enabled, "controlPlaneAudit.toolDelivery": "invalid" },
+    { ...gatewayRoutingValues, "controlPlaneAudit.toolDelivery": "async" },
+    { "controlPlaneAudit.enabled": "true", "controlPlaneAudit.toolDelivery": "async" },
+  ]) {
+    await assert.rejects(renderProductionChart(values), /controlPlaneAudit.toolDelivery/);
+  }
+});
+
 test("the chart configures API disclosure independently of private Gateway HTTPS and audit Secrets", async () => {
   const cases = [
     { audit: false, routing: true, exporter: true },

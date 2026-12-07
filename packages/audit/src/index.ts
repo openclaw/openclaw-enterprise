@@ -288,6 +288,7 @@ export type { AuditDeliveryHealth, BackgroundAuditDeliveryOptions } from "./back
 export {
   auditContentCipher,
   effectiveCapturePolicy,
+  runtimeContentWithoutTools,
   validateInstallationAuditCapturePolicy,
 } from "./protected-content.ts";
 export type {

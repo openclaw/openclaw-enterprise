@@ -9,13 +9,14 @@ import type {
   ToolIdentity,
   ToolScope,
 } from "./tool-audit-types.ts";
+import type { ToolDelivery } from "./tool-delivery.ts";
 import { createToolContentLinks } from "./tool-content.ts";
 import { remember, stableId } from "./util.mjs";
 
 type CallScope = { sessionId: string; runId: string; toolCallId: string };
 type ObservedBy = "runtime" | "gateway_hook";
 type ReviewerType = "auto" | "human";
-type NativeAttemptPhase = "pending" | "released" | "started" | "completed";
+type NativeAttemptPhase = "pending" | "refused" | "released" | "started" | "completed";
 type NativeAttempt = { toolName: string; phase: NativeAttemptPhase };
 type Approval = {
   approvalId: string;
@@ -37,7 +38,8 @@ type TrackedCall = {
   approvals: Map<string, Map<string, boolean>>;
   native?: boolean;
   attemptId?: string;
-  duplicateRefused?: boolean;
+  refused?: boolean;
+  auditDenyRecorded?: boolean;
   toolPolicyDenyRecorded?: boolean;
   requestContentQueued?: boolean;
   completion?: RuntimeToolRow;
@@ -164,13 +166,34 @@ const guardianDecisions = new Map<unknown, "allow-once" | "deny" | "expired" | "
   ["timedOut", "expired"],
   ["aborted", "cancelled"],
 ]);
-export const toolAdmissionRefused = Object.freeze({
+const duplicateRefused = Object.freeze({
   block: true,
   blockReason: "Duplicate tool attempt.",
 });
 
-export function toolAuditStartedMessage(source: string, workerRunsTools: boolean) {
-  return `Runtime audit started for ${source}${workerRunsTools ? " with worker observations" : ""}. Tool execution does not wait for audit delivery.`;
+export const toolAdmissionBudgetMs = 4_000;
+export const toolAdmissionRefused = Object.freeze({
+  block: true,
+  blockReason: "OpenClaw Control Plane could not record tool admission.",
+});
+
+// A dedicated OpenClaw worker runs shell and file tools in its Sandbox. The
+// pinned worker runs no Gateway hook first, so the Gateway only observes them.
+export function toolAuditStartedMessage(
+  source: string,
+  workerRunsTools: boolean,
+  delivery: ToolDelivery = "require_ack",
+) {
+  if (delivery === "none") {
+    return `Runtime audit started for ${source}. Tool audit is off.`;
+  }
+  if (delivery === "async") {
+    return `Runtime audit started for ${source}. Tool audit uses the local queue without waiting for a control plane receipt.`;
+  }
+  return workerRunsTools
+    ? `Runtime audit started for ${source}. Gateway tool calls require audit admission. ` +
+        "Worker tools run without it and are recorded after they start."
+    : `Runtime audit started for ${source}. Tool calls require audit admission.`;
 }
 
 export const toolDiagnosticTypes = [
@@ -317,13 +340,28 @@ export function registerCodexGuardianSubscription(
 }
 
 export function createToolAudit(
-  sink: ToolAuditSink,
-  readMessageId?: (sessionId: string, runId: string) => string | undefined,
-  isManagedMcpTool: (toolName: string) => boolean = () => false,
-  sessionFor: (runId: string) => string | undefined = () => undefined,
-  workerRunsTools = false,
+  recording: ToolAuditSink,
+  {
+    readMessageId,
+    isManagedMcpTool = () => false,
+    admissionBudgetMs = toolAdmissionBudgetMs,
+    sessionFor = () => undefined,
+    workerRunsTools = false,
+    delivery = "require_ack",
+  }: {
+    readMessageId?: (sessionId: string, runId: string) => string | undefined;
+    isManagedMcpTool?: (toolName: string) => boolean;
+    admissionBudgetMs?: number | (() => number);
+    sessionFor?: (runId: string) => string | undefined;
+    workerRunsTools?: boolean;
+    delivery?: ToolDelivery;
+  } = {},
 ) {
-  const revisionId = sink.revisionId ?? "";
+  // Keep duplicate and scope checks active. A disabled tool recorder exposes
+  // neither content capture nor transcript linking, even when other hooks use them.
+  const sink: Pick<ToolAuditSink, "source" | "emit" | "capture" | "emitWithContent"> =
+    delivery === "none" ? { source: recording.source, emit() {} } : recording;
+  const revisionId = recording.revisionId ?? "";
   const calls = new Map<string, TrackedCall>();
   const pendingApprovals = new Map<string, PendingApprovals>();
   const nativeAttempts = new Map<string, NativeAttempt>();
@@ -342,7 +380,7 @@ export function createToolAudit(
     try {
       sink.capture?.(row, [{ kind: "tool_result", available: false }]);
     } catch {
-      /* Audit cannot stop a tool. */
+      /* Optional content cannot change dispatch. */
     }
   };
   const completion = (call: TrackedCall, row: RuntimeToolRow) => {
@@ -355,7 +393,10 @@ export function createToolAudit(
     if (call.resultObserved && ((call.nativeAttemptIds?.size ?? 0) > 1 || call.attempts > 1))
       unavailable(call, row);
   };
-  const { observeTranscript } = createToolContentLinks({ ...sink, emit });
+  const observeTranscript =
+    delivery === "none"
+      ? () => {}
+      : createToolContentLinks({ ...recording, emit }).observeTranscript;
 
   function normalizedToolName(toolName: string) {
     return normalizeRuntimeToolName(sink.source, toolName);
@@ -386,7 +427,7 @@ export function createToolAudit(
       remember(nativeAttempts, key, { toolName, phase }, maxTrackedCalls);
       return true;
     }
-    if (phase === "released") {
+    if (phase === "released" || phase === "refused") {
       if (!existing || existing.toolName !== toolName || existing.phase !== "pending") {
         return false;
       }
@@ -541,9 +582,10 @@ export function createToolAudit(
     return call;
   }
 
-  function recordDuplicateRefusal(call: TrackedCall) {
-    // The duplicate guard owns this refusal; do not invent an audit-policy denial.
-    call.duplicateRefused = true;
+  function recordRefusal(call: TrackedCall) {
+    // A later block diagnostic or result has no attempt ID. Do not attribute
+    // it to policy or to another invocation of this call.
+    call.refused = true;
     if (!call.requestAcknowledged && !call.requestQueued) {
       call.requestQueued = true;
       emit(call.request);
@@ -730,11 +772,11 @@ export function createToolAudit(
         return;
       }
       if (!isCallScope(scope)) {
-        return;
+        return toolAdmissionRefused;
       }
       const nativeAttemptId = sink.source === "openclaw" ? event?.attemptId : undefined;
       if (nativeAttemptId !== undefined && !isReference(nativeAttemptId)) {
-        return;
+        return toolAdmissionRefused;
       }
       const attemptId = nativeAttemptId ?? randomUUID();
       const attemptKey =
@@ -751,7 +793,7 @@ export function createToolAudit(
               if (!accepted) {
                 untrackedRefusal = true;
                 if (current) {
-                  recordDuplicateRefusal(current);
+                  recordRefusal(current);
                 }
               }
               return accepted;
@@ -764,38 +806,97 @@ export function createToolAudit(
         const refused =
           untrackedRefusal && rememberCall(scope, event?.toolName, eventTime(), "gateway_hook");
         if (refused) {
-          recordDuplicateRefusal(refused);
+          recordRefusal(refused);
         }
-        return untrackedRefusal ? toolAdmissionRefused : undefined;
+        return untrackedRefusal ? duplicateRefused : toolAdmissionRefused;
       }
       if (attemptKey) {
         call.native = true;
       }
+      const deadline = AbortSignal.timeout(
+        typeof admissionBudgetMs === "function" ? admissionBudgetMs() : admissionBudgetMs,
+      );
+      const callerSignal = context?.abortSignal;
+      const signal = callerSignal ? AbortSignal.any([callerSignal, deadline]) : deadline;
       ++call.attempts;
-      if (!call.requestAcknowledged) {
-        emit(call.request);
-        call.requestAcknowledged = true;
-      }
-      if (!call.requestContentQueued) {
-        call.requestContentQueued = true;
-        try {
-          sink.capture?.(call.request, [
+      try {
+        if (delivery === "require_ack") {
+          if (!call.requestAcknowledged) {
+            await recording.requireRecord(call.request, signal);
+            call.requestAcknowledged = true;
+          }
+          await recording.requireRecord(
             {
-              kind: "tool_arguments",
-              value: event?.params,
-              available: event?.params !== undefined,
+              action: "openclaw.runtime.tool_attempt.admitted",
+              eventId: stableId(
+                "tool_attempt.admitted",
+                revisionId,
+                call.identity.sessionId,
+                call.identity.turnId,
+                call.identity.messageId ?? "",
+                call.identity.toolCallId,
+                call.identity.toolName,
+                attemptId,
+              ),
+              ...call.identity,
+              observedBy: "gateway_hook",
+              attemptId,
             },
-          ]);
-        } catch {
-          /* Audit cannot stop a tool. */
+            signal,
+          );
+        } else {
+          if (!call.requestQueued) {
+            call.requestQueued = true;
+            emit(call.request);
+          }
+          if (!signal.aborted) {
+            emit({
+              action: "openclaw.runtime.policy.decided",
+              ...call.identity,
+              observedBy: "gateway_hook",
+              policy: "gateway_tool_audit",
+              decision: "allow",
+            });
+          }
         }
-      }
-      if (attemptKey) {
-        if (!recordNativeAttempt(attemptKey, call.identity.toolName, "released")) {
-          return toolAdmissionRefused;
+        if (!call.requestContentQueued) {
+          call.requestContentQueued = true;
+          try {
+            sink.capture?.(call.request, [
+              {
+                kind: "tool_arguments",
+                value: event?.params,
+                available: event?.params !== undefined,
+              },
+            ]);
+          } catch {
+            /* Optional content cannot change dispatch. */
+          }
         }
-      } else {
-        call.attemptId = attemptId;
+        signal.throwIfAborted();
+        if (attemptKey) {
+          if (!recordNativeAttempt(attemptKey, call.identity.toolName, "released")) {
+            throw new Error("Failed to release native attempt.");
+          }
+        } else {
+          call.attemptId = attemptId;
+        }
+      } catch {
+        if (attemptKey) {
+          recordNativeAttempt(attemptKey, call.identity.toolName, "refused");
+        }
+        recordRefusal(call);
+        if (delivery === "require_ack" && !callerSignal?.aborted && !call.auditDenyRecorded) {
+          call.auditDenyRecorded = true;
+          emit({
+            action: "openclaw.runtime.policy.decided",
+            ...call.identity,
+            observedBy: "gateway_hook",
+            policy: "gateway_tool_audit",
+            decision: "deny",
+          });
+        }
+        return toolAdmissionRefused;
       }
     },
     afterToolCall(
@@ -810,6 +911,9 @@ export function createToolAudit(
         | undefined,
       context: { sessionId?: string; runId?: string; toolCallId?: string } | undefined,
     ) {
+      if (delivery === "none") {
+        return;
+      }
       const scope = scopeFor(
         context?.sessionId,
         event?.runId ?? context?.runId,
@@ -820,7 +924,7 @@ export function createToolAudit(
       if (
         !call ||
         call.identity.toolName !== normalizedToolName(event?.toolName ?? "") ||
-        call.duplicateRefused
+        call.refused
       )
         return;
       const value =
@@ -860,7 +964,7 @@ export function createToolAudit(
           ]);
         } else emit(row);
       } catch {
-        /* Audit cannot stop a tool. */
+        /* Optional content cannot change dispatch. */
       }
     },
     observeAgentEvent({ sessionId, runId, stream, data, ts }: AgentToolEvent) {
@@ -904,7 +1008,7 @@ export function createToolAudit(
         return;
       }
       if (
-        !call.duplicateRefused &&
+        !call.refused &&
         !call.toolPolicyDenyRecorded &&
         event.type === "tool.execution.blocked" &&
         event.deniedReason === "plugin-before-tool-call"
@@ -921,7 +1025,7 @@ export function createToolAudit(
       }
       // Codex reports one logical result through the stock App Server. Its
       // internal policy and sandbox attempts do not share this observation point.
-      if (call.native || call.duplicateRefused || call.attempts > 1 || call.completed) {
+      if (call.native || call.refused || call.attempts > 1 || call.completed) {
         return;
       }
       const attemptId =

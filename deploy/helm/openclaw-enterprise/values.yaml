@@ -122,6 +122,7 @@ controlPlaneAudit:
   # Defaults to false. Leave this key absent so Helm preserves an explicit null
   # for validation and upgrades can reuse values from before the setting existed.
   # requireDisclosureReceipt: false
+  # Optional toolDelivery: none, async, or require_ack (the default with managed runtime audit).
   # Optional OpenShell OCSF exporter credential, stored in the headers key.
   openShellExporterSecret: ""
 

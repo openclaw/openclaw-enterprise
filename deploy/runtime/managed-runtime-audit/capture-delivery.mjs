@@ -1,7 +1,7 @@
 import { request } from "node:https";
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
 
-import { prepareRuntimeAuditContent } from "./protected-content.ts";
+import { prepareRuntimeAuditContent, runtimeContentWithoutTools } from "./protected-content.ts";
 
 const MAX_QUEUE_BYTES = 16 * 1024 * 1024;
 const MAX_QUEUE_ITEMS = 64;
@@ -39,7 +39,7 @@ function send(url, headers, agent, body, signal) {
 }
 
 /** Only authenticated ciphertext enters the bounded, process-local retry and holding queues. */
-export function createRuntimeCaptureDelivery(endpoint, headers, agent) {
+export function createRuntimeCaptureDelivery(endpoint, headers, agent, delivery) {
   const policyUrl = new URL(endpoint.href + "/capture-policy");
   const contentUrl = new URL(endpoint.href + "/content");
   const gapUrl = new URL(endpoint.href + "/content-gap");
@@ -178,7 +178,7 @@ export function createRuntimeCaptureDelivery(endpoint, headers, agent) {
       } else {
         const safe = prepareRuntimeAuditContent(
           item.kind,
-          item.value,
+          delivery === "none" ? runtimeContentWithoutTools(item.kind, item.value) : item.value,
           Math.min(current.maxItemBytes, remaining),
         );
         if (!safe) {

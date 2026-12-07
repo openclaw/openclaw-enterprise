@@ -118,28 +118,23 @@ test("managed MCP policy asks once before dispatch and refuses unselected tools"
     }),
     false,
   );
-  // No audit writer is available. Approval and tool selection still govern dispatch.
+  // An audited legacy revision defaults to strict. With no recorder, neither an
+  // allowed call nor an approval prompt can proceed. Unselected tools remain denied.
+  const before = prompts.length;
   assert.equal(
-    (await run("slack_send_message", "deny", auditedPolicy, auditedConfig)).code,
-    "APPROVAL_DENIED",
+    (await run("slack_send_message", "allow-once", auditedPolicy, auditedConfig)).code,
+    "AUDIT_UNAVAILABLE",
+  );
+  assert.equal(
+    (await run("slack_search_public", "allow-once", auditedPolicy, auditedConfig)).code,
+    "AUDIT_UNAVAILABLE",
   );
   assert.equal(
     (await run("disabled", "allow-once", auditedPolicy, auditedConfig)).code,
     "MCP_TOOL_DISABLED",
   );
+  assert.equal(prompts.length, before);
   assert.equal(upstreamCalls, 1);
-  assert.equal(
-    (await run("slack_search_public", "allow-once", auditedPolicy, auditedConfig)).ok,
-    true,
-  );
-  assert.equal(upstreamCalls, 2);
-  const before = prompts.length;
-  assert.equal(
-    (await run("slack_send_message", "allow-once", auditedPolicy, auditedConfig)).ok,
-    true,
-  );
-  assert.equal(prompts.length, before + 1);
-  assert.equal(upstreamCalls, 3);
 });
 
 test("OpenClaw Plugin Driver lists the vetted Diffs catalog entry", async () => {

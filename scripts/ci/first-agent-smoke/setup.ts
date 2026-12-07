@@ -465,17 +465,23 @@ export async function setLocalSetupAudit(
   enabled: boolean,
   options?: RunOptions,
   openShellExporterSecret?: string,
+  toolDelivery?: "async",
 ) {
   // Later Helm upgrades read this file. A command-line override alone lets
   // channel setup reset the audit switch and restart serving Gateways.
   const valuesPath = join(stack.directory, "helm-values.json");
   const values = JSON.parse(await readFile(valuesPath, "utf8")) as {
-    controlPlaneAudit?: { enabled: boolean; openShellExporterSecret?: string };
+    controlPlaneAudit?: {
+      enabled: boolean;
+      openShellExporterSecret?: string;
+      toolDelivery?: "async";
+    };
   };
   values.controlPlaneAudit = {
     ...values.controlPlaneAudit,
     enabled,
     ...(openShellExporterSecret ? { openShellExporterSecret } : {}),
+    ...(toolDelivery && { toolDelivery }),
   };
   await writeFile(valuesPath, JSON.stringify(values), { mode: 0o600 });
   await run(
@@ -572,19 +578,20 @@ const runtimeRows = `FROM occ.audit_events
 export async function withDelayedToolAudit<T>(
   stack: InstalledAuditStack,
   revisionId: string,
+  action: "tool_attempt.admitted" | "tool_call.requested",
   send: () => Promise<T>,
 ) {
   const name = `smoke_tool_${randomUUID().replaceAll("-", "")}`;
   const query = (sql: string) => queryRevision(stack, revisionId, sql);
   // Only this disposable revision's file-read observations see a transient lock error.
-  // The real tool must still return its fixture marker while this trigger is installed.
+  // Refused admission must block execution. A delayed async request must still run.
   await query(`BEGIN;
     CREATE FUNCTION occ.${name}() RETURNS trigger LANGUAGE plpgsql AS $$
     BEGIN RAISE EXCEPTION '${name}' USING ERRCODE = '55P03'; END;
     $$;
     CREATE TRIGGER ${name} BEFORE INSERT ON occ.audit_events FOR EACH ROW
       WHEN (NEW.kind = 'runtime_activity' AND NEW.details->>'agentRevisionId' = :'revision_id'
-        AND NEW.action IN ('openclaw.runtime.tool_call.requested','agent.tool_call.requested')
+        AND NEW.action = 'openclaw.runtime.${action}'
         AND NEW.details->>'toolName' = 'read')
       EXECUTE FUNCTION occ.${name}();
     COMMIT;`);

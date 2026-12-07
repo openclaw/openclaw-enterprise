@@ -1,7 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:https";
 
-import { AuditEventFactory, verifyRuntimeAuditReplay } from "@openclaw-enterprise/audit";
+import {
+  AuditEventFactory,
+  runtimeContentWithoutTools,
+  verifyRuntimeAuditReplay,
+} from "@openclaw-enterprise/audit";
 import {
   GatewayRuntimeObservationSchema,
   type AuditContentKind,
@@ -20,15 +24,51 @@ import { RequestRateLimiter } from "./request-rate-limiter.ts";
 type RuntimeGrant = Omit<GatewayRuntimeAuditGrant, "runtimeSource"> & {
   runtimeSource: RuntimeAuditSource;
 };
+type Collection = "off" | "none" | "async" | "require_ack";
 type EvidenceObservation = RuntimeAuditObservation | GatewayRuntimeObservation;
-export type GatewayRuntimeAuditWriter = Pick<
-  PostgresPlatformState,
-  | "appendGatewayRuntimeAudit"
-  | "appendGatewayRuntimeAuditReplay"
-  | "gatewayRuntimeCapturePolicy"
-  | "appendGatewayRuntimeCapture"
-  | "reportGatewayRuntimeCaptureGap"
->;
+
+export interface GatewayRuntimeAuditWriter {
+  readonly state: Pick<
+    PostgresPlatformState,
+    | "appendGatewayRuntimeAudit"
+    | "appendGatewayRuntimeAuditReplay"
+    | "gatewayRuntimeCapturePolicy"
+    | "appendGatewayRuntimeCapture"
+    | "reportGatewayRuntimeCaptureGap"
+  >;
+  readonly collection: (admission: string | undefined) => Collection;
+}
+
+// Only Gateway observations pass this schema. Network and Repository policy
+// records have their own producers and do not go through this listener.
+const observationKind = {
+  "openclaw.runtime.session.started": "runtime",
+  "openclaw.runtime.session.ended": "runtime",
+  "openclaw.runtime.turn.started": "runtime",
+  "openclaw.runtime.turn.completed": "runtime",
+  "openclaw.runtime.model_call.started": "runtime",
+  "openclaw.runtime.model_call.completed": "runtime",
+  "openclaw.runtime.model_attempt.observed": "runtime",
+  "openclaw.runtime.model_response.observed": "runtime",
+  "openclaw.runtime.model_error.observed": "runtime",
+  "openclaw.runtime.tool_call.requested": "tool",
+  "openclaw.runtime.policy.decided": "tool",
+  "openclaw.runtime.approval.requested": "tool",
+  "openclaw.runtime.approval.resolved": "tool",
+  "openclaw.runtime.tool_attempt.started": "tool",
+  "openclaw.runtime.tool_attempt.completed": "tool",
+  "openclaw.runtime.tool_content.linked": "tool",
+  "openclaw.runtime.tool_attempt.admitted": "admission",
+  "agent.tool_attempt.authorized": "tool",
+  "agent.tool_call.result_observed": "tool",
+  "agent.model_input.observed": "runtime",
+  "agent.model_response.observed": "runtime",
+  "agent.message.received": "runtime",
+  "agent.message.saved": "runtime",
+  "agent.message.sent": "runtime",
+  "agent.channel_message.edited": "runtime",
+  "agent.channel_message.failed": "runtime",
+} satisfies Record<GatewayRuntimeObservation["action"], "runtime" | "tool" | "admission">;
 
 const MIN_OCCURRED_AT_MS = Date.UTC(2020, 0, 1);
 const MAX_ACTIVE_INGEST = 16;
@@ -252,13 +292,27 @@ export function auditEvidence(
   return evidence;
 }
 
+function checkCollection(
+  collection: Collection,
+  kind: "runtime" | "tool" | "admission" = "runtime",
+) {
+  if (
+    collection === "off" ||
+    (collection === "none" && kind !== "runtime") ||
+    (collection === "async" && kind === "admission")
+  ) {
+    throw failure(403, "FORBIDDEN", "The revision cannot report this runtime audit event.");
+  }
+}
+
 function gatewayAuditEvidence(
   installationId: string,
   grant: GatewayRuntimeAuditGrant,
-  body: unknown,
+  collection: Collection,
+  event: GatewayRuntimeObservation,
 ) {
-  const event = parseObservation(body);
   checkSourceRole(grant, event);
+  checkCollection(collection, observationKind[event.action]);
   return auditEvidence(installationId, grant, event);
 }
 
@@ -404,7 +458,7 @@ export function registerGatewayRuntimeAudit(
   privateApp.post("/internal/runtime-audit", { bodyLimit: 4096 }, async (request, reply) => {
     const digest = credentialDigest(request.headers.authorization);
     const saved = await withIngestGuard(digest, reply, () =>
-      writer.appendGatewayRuntimeAudit(digest, (installationId, grant) => {
+      writer.state.appendGatewayRuntimeAudit(digest, (installationId, grant, admission) => {
         if (request.headers["x-openclaw-runtime-audit-source"] !== grant.runtimeSource) {
           throw failure(
             403,
@@ -412,7 +466,12 @@ export function registerGatewayRuntimeAudit(
             "The runtime audit credential does not match the source.",
           );
         }
-        return gatewayAuditEvidence(installationId, grant, request.body);
+        return gatewayAuditEvidence(
+          installationId,
+          grant,
+          writer.collection(admission),
+          parseObservation(request.body),
+        );
       }),
     );
     if (!saved) {
@@ -427,7 +486,11 @@ export function registerGatewayRuntimeAudit(
       const digest = credentialDigest(request.headers.authorization);
       const source = request.headers["x-openclaw-runtime-audit-source"];
       const selected = await withIngestGuard(digest, reply, () =>
-        writer.gatewayRuntimeCapturePolicy(digest, typeof source === "string" ? source : undefined),
+        writer.state.gatewayRuntimeCapturePolicy(
+          digest,
+          typeof source === "string" ? source : undefined,
+          (admission) => checkCollection(writer.collection(admission)),
+        ),
       );
       if (!selected) {
         throw failure(401, "UNAUTHENTICATED", "A runtime audit credential is required.");
@@ -453,34 +516,44 @@ export function registerGatewayRuntimeAudit(
       }
       const source = request.headers["x-openclaw-runtime-audit-source"];
       const saved = await withIngestGuard(digest, reply, () =>
-        writer.appendGatewayRuntimeCapture(digest, contentSecret, (installationId, grant) => {
-          if (source !== grant.runtimeSource) {
-            throw failure(
-              403,
-              "FORBIDDEN",
-              "The runtime audit credential does not match the source.",
-            );
-          }
-          if (!Check(CaptureEnvelopeSchema, request.body)) {
-            throw failure(400, "INVALID_REQUEST", "The runtime content observation is invalid.");
-          }
-          const envelope = request.body as CaptureEnvelope;
-          const event = parseObservation(envelope.event);
-          const allowed = runtimeContentKinds[event.action];
-          if (!allowed || envelope.items.some((item) => !allowed.includes(item.kind))) {
-            throw failure(
-              400,
-              "INVALID_REQUEST",
-              "The content kinds do not match the runtime observation.",
-            );
-          }
-          checkSourceRole(grant, event);
-          return {
-            event: auditEvidence(installationId, grant, event),
-            version: envelope.policyVersion,
-            items: envelope.items.map((item) => ({ ...item, value: item.value })),
-          };
-        }),
+        writer.state.appendGatewayRuntimeCapture(
+          digest,
+          contentSecret,
+          (installationId, grant, admission) => {
+            if (source !== grant.runtimeSource) {
+              throw failure(
+                403,
+                "FORBIDDEN",
+                "The runtime audit credential does not match the source.",
+              );
+            }
+            if (!Check(CaptureEnvelopeSchema, request.body)) {
+              throw failure(400, "INVALID_REQUEST", "The runtime content observation is invalid.");
+            }
+            const envelope = request.body as CaptureEnvelope;
+            const event = parseObservation(envelope.event);
+            const allowed = runtimeContentKinds[event.action];
+            if (!allowed || envelope.items.some((item) => !allowed.includes(item.kind))) {
+              throw failure(
+                400,
+                "INVALID_REQUEST",
+                "The content kinds do not match the runtime observation.",
+              );
+            }
+            const collection = writer.collection(admission);
+            return {
+              event: gatewayAuditEvidence(installationId, grant, collection, event),
+              version: envelope.policyVersion,
+              items: envelope.items.map((item) => ({
+                ...item,
+                value:
+                  collection === "none"
+                    ? runtimeContentWithoutTools(item.kind, item.value)
+                    : item.value,
+              })),
+            };
+          },
+        ),
       );
       if (!saved) {
         throw failure(401, "UNAUTHENTICATED", "A runtime audit credential is required.");
@@ -494,7 +567,8 @@ export function registerGatewayRuntimeAudit(
     async (request, reply) => {
       const digest = credentialDigest(request.headers.authorization);
       const saved = await withIngestGuard(digest, reply, () =>
-        writer.reportGatewayRuntimeCaptureGap(digest, (grant, installationId) => {
+        writer.state.reportGatewayRuntimeCaptureGap(digest, (grant, installationId, admission) => {
+          checkCollection(writer.collection(admission));
           if (request.headers["x-openclaw-runtime-audit-source"] !== grant.runtimeSource) {
             throw failure(
               403,
@@ -562,19 +636,24 @@ export function registerGatewayRuntimeAudit(
       const saved = await withIngestGuard(digest, reply, () => {
         const replay = parseReplayEnvelope(request.body);
         const sourceHeader = request.headers["x-openclaw-runtime-audit-source"];
-        return writer.appendGatewayRuntimeAuditReplay(
+        return writer.state.appendGatewayRuntimeAuditReplay(
           digest,
           typeof sourceHeader === "string" ? sourceHeader : undefined,
           replay,
           () => verifyRuntimeAuditReplay(replay, replay.verifier, replay.signature),
-          (installationId, original) => {
+          (installationId, original, admission) => {
             let decoded: unknown;
             try {
               decoded = JSON.parse(replay.body);
             } catch {
               throw failure(400, "INVALID_REQUEST", "The runtime audit event is invalid.");
             }
-            return gatewayAuditEvidence(installationId, original, decoded);
+            return gatewayAuditEvidence(
+              installationId,
+              original,
+              writer.collection(admission),
+              parseObservation(decoded),
+            );
           },
         );
       });

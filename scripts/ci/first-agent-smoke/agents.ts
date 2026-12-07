@@ -1309,7 +1309,7 @@ export async function allowAgentAuditRead(
     grantContent: () => grant("read_audit_content"),
     readContent: (id: string, ref: string) => api("GET", `${path}/${id}/content/${ref}`),
     // Only the disposable CI installation opts in, after proving the default behavior.
-    async withCapture(run: () => Promise<void>) {
+    async withCapture<T>(run: () => Promise<T>) {
       const policyPath = "/installation/audit-capture-policy";
       const previous = wireField(await administrator("GET", policyPath), "policy");
       assert.equal(wireField(previous, "enabled"), false);
@@ -1322,7 +1322,7 @@ export async function allowAgentAuditRead(
           maxItemBytes: 65536,
           capacityBytes: 64 * 1024 * 1024,
         });
-        await run();
+        return await run();
       } finally {
         await administrator("PUT", policyPath, previous);
       }
@@ -1628,7 +1628,7 @@ export async function assertAgentToolAudit(
     runtimeSource: "openclaw" | "codex";
     toolName: string;
     previousIds: ReadonlySet<string>;
-    expected: "succeeded" | "failed";
+    expected: "admitted-success" | "admitted-failure" | "admission-refused" | "async-success";
     requireArgumentLink?: boolean;
   },
 ) {
@@ -1664,6 +1664,69 @@ export async function assertAgentToolAudit(
         if (!completedTurn) {
           return false;
         }
+        const admitted = events.find(
+          (event) =>
+            event.action === "openclaw.runtime.tool_attempt.admitted" &&
+            event.details.observedBy === "gateway_hook" &&
+            event.details.sessionId === sessionId &&
+            event.details.turnId === turnId &&
+            event.details.toolCallId === toolCallId &&
+            event.details.toolName === toolName,
+        );
+        if (expected === "admission-refused") {
+          const ran = events.some(
+            (event) =>
+              (event.action === "openclaw.runtime.tool_attempt.started" ||
+                event.action === "openclaw.runtime.tool_attempt.completed") &&
+              event.details.sessionId === sessionId &&
+              event.details.turnId === turnId &&
+              event.details.toolCallId === toolCallId,
+          );
+          return (
+            admitted === undefined &&
+            !ran &&
+            events.some(
+              (event) =>
+                event.action === "openclaw.runtime.policy.decided" &&
+                event.outcome === "denied" &&
+                event.details.policy === "gateway_tool_audit" &&
+                event.details.decision === "deny" &&
+                event.details.sessionId === sessionId &&
+                event.details.turnId === turnId &&
+                event.details.toolCallId === toolCallId,
+            )
+          );
+        }
+        const observed = events.filter(
+          (event) =>
+            (event.action === "openclaw.runtime.tool_attempt.started" ||
+              event.action === "openclaw.runtime.tool_attempt.completed") &&
+            event.details.observedBy === "runtime" &&
+            event.details.sessionId === sessionId &&
+            event.details.turnId === turnId &&
+            event.details.toolCallId === toolCallId &&
+            event.details.toolName === toolName,
+        );
+        const starts = observed.filter(
+          (event) => event.action === "openclaw.runtime.tool_attempt.started",
+        );
+        const completions = observed.filter(
+          (event) => event.action === "openclaw.runtime.tool_attempt.completed",
+        );
+        if (expected === "async-success") {
+          assert.equal(admitted, undefined, "async tool delivery must not claim central admission");
+        }
+        assert.ok(
+          starts.length <= 1 && completions.length <= 1,
+          "expected one observed native attempt and its completion",
+        );
+        const attempt = expected === "async-success" ? starts[0] : admitted;
+        if (
+          attempt?.action !== "openclaw.runtime.tool_attempt.admitted" &&
+          attempt?.action !== "openclaw.runtime.tool_attempt.started"
+        ) {
+          return false;
+        }
         // Transcript notification and execution completion are independent.
         // Match the same request across both records before the protected read.
         if (
@@ -1680,40 +1743,15 @@ export async function assertAgentToolAudit(
         ) {
           return false;
         }
-        const attempts = events.filter(
-          (event) =>
-            event.action === "openclaw.runtime.tool_attempt.completed" &&
-            event.details.observedBy === "runtime" &&
-            event.details.sessionId === sessionId &&
-            event.details.turnId === turnId &&
-            event.details.toolCallId === toolCallId &&
-            event.details.toolName === toolName,
-        );
-        if (attempts.length !== 1) {
-          return false;
-        }
-        const completed = attempts[0]!;
-        if (
-          completed.action !== "openclaw.runtime.tool_attempt.completed" ||
-          !completed.details.attemptId
-        ) {
-          return false;
-        }
-        // Some runtimes report only completion. If a start was observed it must identify this attempt.
-        const starts = events.filter(
-          (event) =>
-            event.action === "openclaw.runtime.tool_attempt.started" &&
-            event.details.sessionId === sessionId &&
-            event.details.turnId === turnId &&
-            event.details.toolCallId === toolCallId,
-        );
+        // Some runtimes report only completion. Any observed start must
+        // identify the same attempt as the receipt and the result.
+        const attemptId = attempt.details.attemptId;
+        const completed = completions[0];
         return (
-          starts.every(
-            (event) =>
-              event.action === "openclaw.runtime.tool_attempt.started" &&
-              event.details.attemptId === completed.details.attemptId &&
-              event.details.toolName === toolName,
-          ) && completed.details.outcome === expected
+          Boolean(attemptId) &&
+          starts.every((event) => event.details.attemptId === attemptId) &&
+          completed?.details.attemptId === attemptId &&
+          completed?.details.outcome === (expected === "admitted-failure" ? "failed" : "succeeded")
         );
       });
       return {
@@ -1796,11 +1834,9 @@ export async function proveEmbeddedFileToolAudit(
   agent: SmokeAgent,
   revisionId: string,
   reader: AuditReader,
-  scenarios: readonly ("succeeded" | "failed" | "audit-delayed")[] = [
-    "succeeded",
-    "failed",
-    "audit-delayed",
-  ],
+  scenarios: readonly (
+    "admitted-success" | "admitted-failure" | "admission-refused" | "async-success"
+  )[],
   capture = false,
 ) {
   const { readAudit, readMessage } = reader;
@@ -1825,31 +1861,37 @@ export async function proveEmbeddedFileToolAudit(
     try {
       // The missing file must reach the read tool. A refusal before dispatch
       // cannot prove that we record errors from an admitted attempt.
-      if (scenario !== "failed") {
+      if (scenario !== "admitted-failure") {
         await fixture(false);
       }
       const send = () => gatewayChat(stack, gateway, `Read the workspace test file for ${nonce}`);
-      const reply =
-        scenario === "audit-delayed"
-          ? await withDelayedToolAudit(stack, revisionId, send)
-          : await send();
+      let reply;
+      if (scenario === "admission-refused") {
+        reply = await withDelayedToolAudit(stack, revisionId, "tool_attempt.admitted", send);
+      } else if (scenario === "async-success") {
+        reply = await withDelayedToolAudit(stack, revisionId, "tool_call.requested", send);
+      } else {
+        reply = await send();
+      }
       assert.ok(
         wireField(reply, "content") !== "AUDIT_READ_TOOL_MISSING",
         "embedded: model did not receive the read tool on this revision",
       );
-      assertChatReply(
-        reply,
-        scenario === "failed" ? "AUDIT_READ_FILE_MISSING" : marker,
-        agent.label,
-      );
+      const expectedReply = {
+        "admitted-success": marker,
+        "async-success": marker,
+        "admitted-failure": "AUDIT_READ_FILE_MISSING",
+        "admission-refused": "AUDIT_READ_BLOCKED",
+      };
+      assertChatReply(reply, expectedReply[scenario], agent.label);
       const events = await assertAgentToolAudit(readAudit, {
         label: agent.label,
         revisionId,
         runtimeSource: "openclaw",
         toolName: "read",
         previousIds,
-        expected: scenario === "failed" ? "failed" : "succeeded",
-        requireArgumentLink: true,
+        expected: scenario,
+        requireArgumentLink: scenario !== "admission-refused",
       });
       const visible = JSON.stringify(events);
       for (const privateValue of [nonce, file, marker]) {
@@ -1857,6 +1899,9 @@ export async function proveEmbeddedFileToolAudit(
           !visible.includes(privateValue),
           "file-tool audit disclosed private turn content",
         );
+      }
+      if (scenario === "admission-refused") {
+        continue;
       }
       // The fixture asks for the unique filename. The stored link must open
       // its path without exposing the file contents or the user's prompt.
@@ -1868,7 +1913,7 @@ export async function proveEmbeddedFileToolAudit(
       );
       assert.equal(links.length, 1, "expected one saved file request for this turn");
       const link = links[0]!;
-      if (capture && scenario !== "failed") {
+      if (capture && scenario !== "admitted-failure") {
         assert.ok(link.action === "openclaw.runtime.tool_content.linked" && link.details.turnId);
         const request = events.find(
           (e) =>
@@ -1882,7 +1927,7 @@ export async function proveEmbeddedFileToolAudit(
         );
         assert.ok(request && result);
         const disposition =
-          scenario === "audit-delayed"
+          scenario === "async-success"
             ? await delayedArgumentDisposition(stack, request.id)
             : "saved";
         assert.ok(disposition === "saved" || disposition === "reported");
@@ -1916,7 +1961,7 @@ export async function proveEmbeddedFileToolAudit(
         "the protected file request disclosed the file output or original prompt",
       );
     } finally {
-      if (scenario !== "failed") {
+      if (scenario !== "admitted-failure") {
         await fixture(true);
       }
     }

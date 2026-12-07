@@ -6,6 +6,7 @@ import {
 import { parseRecord } from "./repository-runtime-material-observations.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
+import { harnessTlsFixture } from "../helpers/harness-tls.ts";
 import { isDeepStrictEqual } from "node:util";
 import {
   runtimeBinding,
@@ -14,6 +15,7 @@ import {
   codexAppServer,
   recordField,
   jsonRecord,
+  type MaterialAudit,
 } from "./repository-runtime-material-fixture.ts";
 import { preparedNativeDocument } from "./repository-runtime-material-observations.ts";
 
@@ -122,10 +124,12 @@ test("Dedicated repository custody and networking belong only to Codex", async (
 });
 
 async function preparedIngressFixture({
+  audit = {},
   hostname,
   servicePort = 443,
   targetPort = 8443,
 }: {
+  audit?: MaterialAudit;
   hostname?: string;
   servicePort?: number;
   targetPort?: number;
@@ -136,6 +140,7 @@ async function preparedIngressFixture({
     "app.kubernetes.io/component": "worker",
   };
   const f = await fixture("dedicated", undefined, {
+    audit,
     preparedRepositoryIngress: true,
     repositoryPodLabels: worker,
   });
@@ -293,6 +298,99 @@ test("prepared Git keeps reconciling a revision the previous worker prepared wit
     data: { "openclaw.json": JSON.stringify(document) },
   });
   await assert.rejects(prepare(), /invalid immutable Kubernetes ConfigMap/);
+});
+
+test("prepared Git checks audit collection before accepting a retained gh api skill", async (t) => {
+  const { caBundle } = await harnessTlsFixture(t);
+  for (const scenario of [
+    { name: "receiver added", collected: false, explicit: false },
+    { name: "legacy strict collection", collected: true, explicit: false },
+    { name: "explicit mode cannot use the historical exception", collected: true, explicit: true },
+  ]) {
+    await t.test(scenario.name, async () => {
+      const { collected, explicit } = scenario;
+      let registrations = 0;
+      const audit: MaterialAudit = {
+        ...(explicit && { gatewayAuditMode: "require_ack" }),
+        gatewayRuntimeAuditTarget: {
+          endpoint: "https://audit.controller.svc:10445/internal/runtime-audit",
+          caBundle,
+          peer: { namespace: "controller", port: "runtime-audit", podLabels: { app: "api" } },
+        },
+        gatewayRuntimeAudit: {
+          async register() {
+            registrations++;
+          },
+          async remove() {},
+          async exists() {
+            return registrations > 0;
+          },
+        },
+      };
+      const { f, worker, prepare } = await preparedIngressFixture({
+        hostname: "git.credentials.svc.cluster.local",
+        audit,
+      });
+      if (!explicit) {
+        // Reconstruct an admission from before Compute saved the collection choice.
+        const saved = present(f.revision.compute.admission);
+        assert.match(saved, /tool-delivery:v1:default:/);
+        f.revision.compute.admission = saved.replace("tool-delivery:v1:default:", "");
+      }
+
+      // Retain the actual ConfigMap and workloads across the change of worker.
+      // An explicit mode postdates the historical exception, even with the right plugin.
+      const previous = await fixture("dedicated", undefined, {
+        repositoryPodLabels: worker,
+        ...(collected && { audit }),
+      });
+      const original = structuredClone(f.revision);
+      previous.ports.apiClients = f.ports.apiClients;
+      await previous.driver.prepareRevision(f.revision, f.context([runtimeBinding()]));
+      const document = parseRecord(preparedNativeDocument(f));
+      const entries = recordField(recordField(document, "plugins"), "entries");
+      if (collected) {
+        // The historical worker rendered the skill before Compute added a
+        // conversation permission. Reproduce those exact immutable bytes.
+        const plugin = recordField(entries, "oce-runtime-audit");
+        const historical = {
+          enabled: true,
+          ...(explicit && { config: { requireToolDeliverySupport: true } }),
+        };
+        assert.deepEqual(plugin, {
+          ...historical,
+          hooks: { allowConversationAccess: true },
+        });
+        entries["oce-runtime-audit"] = historical;
+        const snapshot = present(
+          [...f.objects.values()].find(
+            (object) => object.kind === "ConfigMap" && object.data?.["openclaw.json"] !== undefined,
+          ),
+        );
+        f.save({
+          ...structuredClone(snapshot),
+          data: { "openclaw.json": JSON.stringify(document) },
+        });
+      } else {
+        assert.equal(entries["oce-runtime-audit"], undefined);
+      }
+      const retained = preparedNativeDocument(f);
+      assert.match(retained, /github-repository-rest/);
+      assert.equal(registrations, collected ? 1 : 0);
+
+      if (collected && !explicit) {
+        await prepare();
+        assert.equal(registrations, 2);
+      } else {
+        const start = f.calls.length;
+        await assert.rejects(prepare(), /invalid immutable Kubernetes ConfigMap/);
+        assert.equal(registrations, collected ? 1 : 0);
+        assert.ok(!f.calls.slice(start).some(({ kind }) => kind === "Deployment"));
+      }
+      assert.equal(preparedNativeDocument(f), retained);
+      assert.deepEqual(f.revision, original);
+    });
+  }
 });
 
 test("prepared Git binds the session origin to the selected broker Service", async (t) => {

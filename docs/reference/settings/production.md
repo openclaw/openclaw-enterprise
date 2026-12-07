@@ -138,12 +138,15 @@ The default is `false`, including on upgrade. Use explicit booleans.
 Before upgrading, plan the [separate settings change](../../guides/deploy/one-off-upgrades.md#required-audit-receipts).
 If receipts are mandatory, stop reads until every replica enforces them.
 
-With Helm-managed routing and Control Plane audit enabled, Helm sets
-`OCC_CHART_RUNTIME_AUDIT` on the API and worker with the private runtime
-audit listener's service identity and ports. Not an operator input.
-Changing `controlPlaneAudit.enabled` takes effect when Agents are deployed
-or redeployed. See
-[Agent runtime audit](../../guides/topics/audit-log.md#agent-runtime-activity).
+With routing and audit enabled, Helm configures the private listener and optional
+tool delivery mode through `OCC_CHART_RUNTIME_AUDIT` on API and worker.
+[Redeploy Agents](../../guides/topics/audit-log.md#agent-runtime-activity) for runtime changes.
+
+For managed Gateways, `controlPlaneAudit.toolDelivery` accepts `require_ack`
+(default), `async`, or `none`. Upgrade the runtime first. Change this protected setting
+separately. See
+[tool delivery and rollout](../../guides/topics/agent-runtime-audit.md#tools-approvals-and-policy).
+
 Gateway runtime audit uses the Agent state volume for its delivery queue. See
 [local recovery](../../guides/topics/agent-runtime-audit.md#recover-local-tool-audit-state).
 For the `legacy` Sandbox integration, set `controlPlaneAudit.openShellExporterSecret`

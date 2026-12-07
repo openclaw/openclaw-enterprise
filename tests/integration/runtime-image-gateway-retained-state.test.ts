@@ -158,6 +158,7 @@ test("runtime image loads its packaged Gateway audit plugin", imageTestOptions, 
     "--read-only",
     "--cap-drop=ALL",
     "--user=1000:1000",
+    "--tmpfs=/etc/openclaw-runtime-audit:uid=1000,gid=1000,mode=0700",
     "--workdir=/app/oce-plugins/oce-runtime-audit",
     "--entrypoint=node",
     image,
@@ -169,6 +170,28 @@ test("runtime image loads its packaged Gateway audit plugin", imageTestOptions, 
       const { default: plugin } = await import(manifest.openclaw.extensions[0]);
       assert.equal(plugin.id, "oce-runtime-audit");
       assert.equal(typeof plugin.register, "function");
+
+      // With audit enabled but no recorder, only the opt-in modes may dispatch.
+      const { writeFileSync } = await import("node:fs");
+      const { default: mcp } = await import("/usr/local/lib/oce/platform-plugins/oce-managed-mcp-policy/index.mjs");
+      const config = { plugins: { entries: { [plugin.id]: { enabled: true } } } };
+      for (const toolDelivery of ["async", "none", "require_ack"]) {
+        writeFileSync("/etc/openclaw-runtime-audit/tool-delivery.json",
+          JSON.stringify({ toolDelivery, source: "openclaw", revisionId: "rev_image" }));
+        let policy;
+        mcp.register({ config, registerNodeInvokePolicy(value) { policy = value; } });
+        let invocations = 0;
+        const result = await policy.handle({
+          nodeId: "node",
+          params: { server: "srv", tool: "read" },
+          pluginConfig: { nodeId: "node", servers: { srv: { read: "allow" } } },
+          async invokeNode() { invocations++; return { ok: true }; },
+        });
+        const strict = toolDelivery === "require_ack";
+        assert.equal(result.ok, !strict, toolDelivery);
+        if (strict) assert.equal(result.code, "AUDIT_UNAVAILABLE");
+        assert.equal(invocations, strict ? 0 : 1, toolDelivery);
+      }
     `,
   ]);
 });

@@ -23,6 +23,7 @@ import { checkProtectedHttpChat } from "./postgres-protected-http-chat-case.ts";
 import { checkDeletedAgentAudit } from "./postgres-deleted-agent-audit-case.ts";
 import { checkPurgeFairness } from "./postgres-audit-purge-fairness-case.ts";
 import { checkRuntimeProtectedContent } from "./postgres-runtime-protected-content-case.ts";
+import { checkGatewayCollection } from "./postgres-agent-audit-delivery-case.ts";
 import { checkGatewayAudit } from "./postgres-agent-audit-gateway-case.ts";
 import { openShellAuditHeaders } from "./postgres-agent-audit-sandbox-case.ts";
 
@@ -619,6 +620,14 @@ test(
       async () => {
         await checkDeletedAgentAudit(fixture, verifiedMigrationUrl, databaseUrl!);
         await checkPurgeFairness(fixture, verifiedMigrationUrl);
+      },
+    );
+
+    await t.test(
+      "the receiver enforces the producing revision's collection choice",
+      async (child) => {
+        const owner = await deployAgent("Gateway collection");
+        await checkGatewayCollection(child, app, state, pool, owner.revision);
       },
     );
   },
