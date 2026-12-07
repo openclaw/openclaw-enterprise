@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
 updated: "2026-12-07"
-last_updated_session: "authoring-run/52d23fc8-f90c-4337-b403-8423a5650b5a"
+last_updated_session: "authoring-run/1d03bb65-91cd-430c-aa24-d08c057763a9"
 ---
 
 # Agent repository credential flow
@@ -32,7 +32,7 @@ graph TD
   Preview["<b>Console</b><br/>Verify App and preview accounts<br/>before saving the key"] --> Approve["<b>Installation administrator</b><br/>Approve installations, grant Namespace access<br/>and assign Client and account"]
   Approve --> Draft["Editor selects repositories"]
   Registry["Configured Git"] --> Draft
-  Draft -->|None| Empty["Deploy without a Git binding"]
+  Draft -->|None| Empty["<b>No Git binding</b><br/>Box rejects a Client ID alone"]
   Draft -->|One or more| Deploy["<b>Deploy</b><br/>Check caller, GitHub and policy"]
   Deploy --> Source["<b>TokenService Source</b><br/>Reuse or create"]
   Source --> Revision["<b>Agent revision</b><br/>Source reference and rules"]
@@ -132,8 +132,7 @@ authority. Under the Agent lock,
 assignment authority and the prepared and any submitted versions before checking
 whether the edit only removes repositories. A mismatch returns
 `409 RESOURCE_CONFLICT` with `/expectedRepositoryAssignmentVersion`. The Console
-offers **Reload draft** on the first refusal, even if another editor already
-saved the same removal.
+offers **Reload draft** on first refusal, even for identical concurrent removals.
 Deployment rechecks selected IDs, names and permissions even on reuse.
 The [Worker](../../apps/controller/src/worker.ts) checks membership again before activation.
 With OpenShell custody, the API and Worker use the [same operator identity](../reference/credential-sources/openshell.md#manage-repositories-in-the-console) to read the saved key.
@@ -168,7 +167,8 @@ Configure `repository` with `built-in` policy or register Drivers programmatical
 
 With no selections, `prepareGitHubRepository` skips GitHub.
 [Box](../../apps/controller/src/composition/strands-box-credential-admission.ts)
-checks the model grant independently of the saved account.
+checks the model grant and accepts a versioned Console assignment.
+With a configured registry, omit `githubAppClientId`.
 
 `packages/occ/src/repository-policy.ts:admitRepositoryCredentials` saves the Driver
 identity and grants. Legacy sessions include the configured deadline.
@@ -392,6 +392,7 @@ See [repository credential tests](../testing/repository-credentials.md).
 
 ## Changelog
 
+- 2026-12-07 00:54: Clarify empty Box selections. (authoring-run/1d03bb65-91cd-430c-aa24-d08c057763a9 - 80f3cc8100da223d25944c299bdecf6d0a0bc43a)
 - 2026-12-07 00:08: Allow model-only Box deployment with an assigned account. (authoring-run/52d23fc8-f90c-4337-b403-8423a5650b5a - 3e69d41fcbf50e6265c2a3636c125a79b32b04ca)
 - 2026-12-06 17:06: Clarify Git delivery and withdrawal. (authoring-run/913380e3-d6b1-4bd8-826f-73d2fad5b043 - e67c0f6ed89faa8e563e35dc6bcdaa5d94eeb5fb)
 - 2026-12-04 23:45: Explain when Compute loads the GitHub REST skill for Source grants. (authoring-run/a078fc36-c196-4fa5-898a-090572529bbd - 8e16945c9ed3cb0a857b7423ede9528dedf5aa96)
