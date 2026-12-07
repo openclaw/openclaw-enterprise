@@ -4376,6 +4376,8 @@ jq -e --arg recovered "$recovered_revision" --slurpfile submission "$evidence_di
   die "$final_helm_refusal"
 "${kube[@]}" get deployments,statefulsets,pods,persistentvolumeclaims --all-namespaces \
   --output json >"$evidence_dir/after-workloads.json"
+python3 scripts/upgrade-deployment-identity.py completion "$evidence_dir" "$namespace" "$release" ||
+  die "could not verify OCC writers in the final workload inventory; completion was not recorded."
 # Record the terminal state only after every required check and evidence read.
 # A lost final console message must not permit another run after the window closes.
 (

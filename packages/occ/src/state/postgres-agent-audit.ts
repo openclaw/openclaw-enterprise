@@ -10,6 +10,7 @@ import {
 } from "@openclaw-enterprise/contracts";
 
 import { PersistedStateInvalidError } from "../errors.ts";
+import type { AgentScope, RuntimeEvidence, RuntimeEvidenceStore } from "../ports/agent-audit.ts";
 
 function sqlStringList(actions: readonly string[]): string {
   return actions.map((action) => `'${action}'`).join(", ");
@@ -224,7 +225,68 @@ const auditIdPattern = new RegExp(`^aud_${UUID_V4}$`);
 const workIdPattern =
   /^(?:agent-provisioning|agent|agent_revision):[A-Za-z0-9:_-]{1,180}(?![\s\S])/;
 
-export function projectAgentAuditRow(row: Record<string, unknown>): AgentAuditEntry {
+function invalidEvidence(): never {
+  throw new PersistedStateInvalidError("Persisted runtime audit event is invalid.");
+}
+
+/** Bind just the runtime payloads from one scoped SELECT, preserving its statement snapshot. */
+export function postgresRuntimeEvidenceStore(
+  scope: AgentScope,
+  rows: readonly Record<string, unknown>[],
+): RuntimeEvidenceStore {
+  const records = new Map<string, RuntimeEvidence>();
+  for (const row of rows) {
+    if (row.kind !== "runtime_activity") {
+      continue;
+    }
+    const { id, action, runtimeDetails } = row;
+    if (
+      typeof id !== "string" ||
+      records.has(id) ||
+      typeof action !== "string" ||
+      runtimeDetails === null ||
+      typeof runtimeDetails !== "object" ||
+      Array.isArray(runtimeDetails)
+    ) {
+      return invalidEvidence();
+    }
+    records.set(id, { id, action, details: runtimeDetails as Record<string, unknown> });
+  }
+  return {
+    async read(request, eventIds) {
+      if (
+        request.installationId !== scope.installationId ||
+        request.namespaceId !== scope.namespaceId ||
+        request.agentId !== scope.agentId ||
+        new Set(eventIds).size !== eventIds.length
+      ) {
+        return invalidEvidence();
+      }
+      return eventIds.map((id) => records.get(id) ?? invalidEvidence());
+    },
+  };
+}
+
+export async function projectAgentAuditRows(
+  scope: AgentScope,
+  rows: readonly Record<string, unknown>[],
+  store: RuntimeEvidenceStore,
+): Promise<AgentAuditEntry[]> {
+  const ids = rows.filter((row) => row.kind === "runtime_activity").map((row) => row.id as string);
+  const records = await store.read(scope, ids);
+  if (records.length !== ids.length) {
+    return invalidEvidence();
+  }
+  let next = 0;
+  return rows.map((row) =>
+    projectAgentAuditRow(row, row.kind === "runtime_activity" ? records[next++] : undefined),
+  );
+}
+
+function projectAgentAuditRow(
+  row: Record<string, unknown>,
+  evidence: RuntimeEvidence | undefined,
+): AgentAuditEntry {
   const common = {
     id: row.id as string,
     occurredAt: row.occurredAt as string,
@@ -237,9 +299,12 @@ export function projectAgentAuditRow(row: Record<string, unknown>): AgentAuditEn
       : {}),
   };
   if (row.kind === "runtime_activity") {
-    const runtime = projectRuntimeAgentAuditDetails(row.action, row.runtimeDetails);
+    if (evidence === undefined || evidence.id !== row.id || evidence.action !== row.action) {
+      return invalidEvidence();
+    }
+    const runtime = projectRuntimeAgentAuditDetails(evidence.action, evidence.details);
     if (runtime === undefined) {
-      throw new PersistedStateInvalidError("Persisted runtime audit event is invalid.");
+      return invalidEvidence();
     }
     return { ...common, ...runtime };
   }
