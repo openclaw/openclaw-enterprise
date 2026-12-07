@@ -197,6 +197,8 @@ export type SupportsCredentialDeployment = (input: {
   readonly sandbox: SandboxDriver;
   readonly proxy: CredentialProxyDriver;
   readonly policy: DeploymentPolicy;
+  /** The Agent's Compute Gateway route endpoint, when the selected Compute Driver exposes one. */
+  readonly gatewayEndpoint?: string;
   /** Receives a refusal reason the Agent's owner can act on. The result alone decides support. */
   readonly explain?: (reason: string) => void;
 }) => boolean;
@@ -585,7 +587,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       ),
       secretBindings,
     );
-    admitCredentialPolicy(stagedModel, stagedModel, new Map(), new Map(), []);
+    admitCredentialPolicy(stagedModel, stagedModel, new Map(), new Map(), []).qualify();
   }
 
   function admitModelCredentialBinding(
@@ -669,7 +671,10 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     },
     directBindings: readonly DirectTemplateCredentialBinding[] = [],
     reservedEnvironments: ReadonlySet<string> = new Set(),
-  ): NonNullable<AgentRevision["credentialDeployment"]> {
+  ): {
+    readonly deployment: NonNullable<AgentRevision["credentialDeployment"]>;
+    readonly qualify: (gatewayEndpoint?: string) => void;
+  } {
     const wholeAgent = stagedModel?.agentGrant !== undefined;
     const dedupeMatches = (
       matches: readonly DeploymentRequestMatch[],
@@ -929,44 +934,56 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         };
       }),
     };
-    let supported = false;
-    let refusal: string | undefined;
+    const unsupportedMessage =
+      descriptions.size > 0 && directBindings.length > 0
+        ? "The selected Sandbox and Credential Proxy cannot enforce the Plugin or credential source policy."
+        : descriptions.size > 0
+          ? "The selected Sandbox and Credential Proxy cannot enforce the Plugin credential policy."
+          : directBindings.length > 0
+            ? "The selected Sandbox and Credential Proxy cannot enforce the credential source policy."
+            : "The staged model credential and network policy cannot be enforced.";
+    let withinCeiling = false;
     try {
-      supported =
-        sandboxNetworkGrantsWithinCeiling(
-          wholeAgent
-            ? allowedNetwork
-            : network.filter((request) => !anyExecutableNetwork.has(request)),
-          wholeAgent ? agentCeiling : dependencies.sandboxNetworkPolicyCeiling,
-        ) &&
-        dependencies.supportsCredentialDeployment?.({
-          sandbox: delivery.sandbox,
-          proxy: delivery.proxy,
-          policy,
-          explain: (reason) => {
-            refusal ??= reason;
-          },
-        }) === true;
-    } catch {
-      // Qualification failure has the same fixed admission refusal as an unsupported pair.
-    }
-    if (!supported) {
-      throw new ResourceStateConflictError(
-        refusal ??
-          (descriptions.size > 0 && directBindings.length > 0
-            ? "The selected Sandbox and Credential Proxy cannot enforce the Plugin or credential source policy."
-            : descriptions.size > 0
-              ? "The selected Sandbox and Credential Proxy cannot enforce the Plugin credential policy."
-              : directBindings.length > 0
-                ? "The selected Sandbox and Credential Proxy cannot enforce the credential source policy."
-                : "The staged model credential and network policy cannot be enforced."),
+      withinCeiling = sandboxNetworkGrantsWithinCeiling(
+        wholeAgent
+          ? allowedNetwork
+          : network.filter((request) => !anyExecutableNetwork.has(request)),
+        wholeAgent ? agentCeiling : dependencies.sandboxNetworkPolicyCeiling,
       );
+    } catch {
+      // Ceiling evaluation failure has the same fixed admission refusal as an unsupported pair.
     }
-    return immutableCopy({
-      ...policy,
-      driver: delivery.owner.ref,
-      proxyDriverId: delivery.proxy.id,
-    });
+    if (!withinCeiling) {
+      throw new ResourceStateConflictError(unsupportedMessage);
+    }
+    return {
+      deployment: immutableCopy({
+        ...policy,
+        driver: delivery.owner.ref,
+        proxyDriverId: delivery.proxy.id,
+      }),
+      qualify(gatewayEndpoint?: string) {
+        let supported = false;
+        let refusal: string | undefined;
+        try {
+          supported =
+            dependencies.supportsCredentialDeployment?.({
+              sandbox: delivery.sandbox,
+              proxy: delivery.proxy,
+              policy,
+              ...(gatewayEndpoint === undefined ? {} : { gatewayEndpoint }),
+              explain: (reason) => {
+                refusal ??= reason;
+              },
+            }) === true;
+        } catch {
+          // Qualification failure has the same fixed admission refusal as an unsupported pair.
+        }
+        if (!supported) {
+          throw new ResourceStateConflictError(refusal ?? unsupportedMessage);
+        }
+      },
+    };
   }
 
   function authorizeDeploymentConfiguration(
@@ -1813,7 +1830,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         admittedConfiguration,
         stagedModel?.preset.projection.environment,
       );
-      const credentialDeployment =
+      const admittedCredential =
         delivery === undefined
           ? undefined
           : admitCredentialPolicy(
@@ -1828,6 +1845,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
               admittedSources.directBindings,
               reservedEnvironments,
             );
+      const credentialDeployment = admittedCredential?.deployment;
       if (driver && pluginState) {
         const stagedPluginIds = new Set(
           credentialDeployment?.bindings.flatMap(({ consumer }) =>
@@ -1874,17 +1892,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         repositoryCredentials,
       };
       assertExecutionAdmission(admission);
-      try {
-        if (compute.validateExecutionAdmission === undefined) {
-          assertExecutionReleaseAllowed(admission);
-        } else {
-          compute.validateExecutionAdmission(admission, delivery?.owner);
-        }
-      } catch {
-        throw new DependencyUnavailableError(
-          "The selected Compute cannot admit this execution mode with the required credential delivery safeguards.",
-        );
-      }
       const policyScope = {
         repositoryCredentials: repositoryCredentials !== undefined,
         // Model routes use ANY_EXECUTABLE, so a hosted plugin qualifies and keeps the
@@ -1981,6 +1988,18 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         servicePrincipalId: lockedAgent.servicePrincipalId,
         createdAt,
       };
+      admittedCredential?.qualify(compute.getGatewayEndpoint?.(revisionDraft));
+      try {
+        if (compute.validateExecutionAdmission === undefined) {
+          assertExecutionReleaseAllowed(admission);
+        } else {
+          compute.validateExecutionAdmission(admission, delivery?.owner);
+        }
+      } catch {
+        throw new DependencyUnavailableError(
+          "The selected Compute cannot admit this execution mode with the required credential delivery safeguards.",
+        );
+      }
       if (
         revisionDraft.gatewayManagedMode === true &&
         compute.supportsGatewayManagedMode !== true
