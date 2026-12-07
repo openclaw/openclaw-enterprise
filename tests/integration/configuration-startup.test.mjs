@@ -837,7 +837,10 @@ test("closed Installation observes only its operator-bound Namespace, including 
       },
     }),
   });
-  assert.equal(drivers.credentialDeliveryRegistration, undefined);
+  assert.equal(
+    drivers.credentialDeliveryRegistration?.require("credential_proxy").id,
+    configuration.drivers.credential_proxy.id,
+  );
   const { computeDriver: driver, configurationDriver, secretDriver } = drivers;
   const ns = {
     apiVersion: "v1",

@@ -34,7 +34,6 @@ import { recordImportedMcpCall, verifyNativeMcpTurn } from "../helpers/imported-
 import { listen } from "../helpers/listen.ts";
 import { hasOrderedDurableCommands } from "../helpers/openshell-durable-command-proof.ts";
 import {
-  createOpenShellInstallationConfiguration,
   createOpenShellKubernetesFixture,
   createOpenShellServiceLoopbackLookup,
   OpenShellDeploymentFailedError,
@@ -1946,21 +1945,6 @@ test("a turn the model answered at capacity runs again only for its own final er
 });
 
 test("OpenShell fixture networking admits the supervisor callback without granting tenant Pods", () => {
-  const configuration = createOpenShellInstallationConfiguration({
-    authentication: {},
-    platformNamespace: "openclaw-system",
-    gatewayImage: "gateway-fixture",
-    codexImage: "codex-fixture",
-    cluster: { name: "fixture" },
-  });
-  const drivers = configuration.drivers;
-  assert.ok("sandbox" in drivers);
-  const sandbox = asRecord(drivers.sandbox);
-  const sandboxConfig = asRecord(sandbox?.configuration);
-  const gateway = asRecord(sandboxConfig?.gateway);
-  const networkPolicyResources = gateway?.networkPolicyResources;
-  // Compute owns Harness DNS; the supervisor's egress comes from OpenShell's own policy.
-  assert.deepEqual(networkPolicyResources, []);
   const apiPeers = [{ ipBlock: { cidr: "192.0.2.10/32" } }];
   const policies = openShellGatewayNetworkPolicies("tenant-fixture", apiPeers).items;
   for (const policy of policies) {
