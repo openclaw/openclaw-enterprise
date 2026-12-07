@@ -40,7 +40,10 @@ test(
   async (t) => {
     const roleName = `namespace-secret-${randomUUID().slice(0, 8)}`;
     const roleId = `role_config_${roleName}`;
-    const rolePermissions = [{ action: "create", resourceKind: "secret" }] as const;
+    const rolePermissions = [
+      { action: "create", resourceKind: "secret" },
+      { action: "read", resourceKind: "secret" },
+    ] as const;
     const iamConfiguration: InstallationIAMConfiguration = {
       roles: [{ id: roleName, permissions: rolePermissions }],
       defaultUserGroups: [],
@@ -199,19 +202,40 @@ test(
       const createdSecretData = record(responseData(createdSecret, 201));
       const secretId = stringField(createdSecretData, "id");
       secretIds.push(secretId);
-      const deniedUnselectedRead = await injectJson(
-        app,
-        "GET",
-        `/namespaces/${grantedNamespaceId}/secrets/${secretId}`,
-        { key: grantedKey },
-      );
-      assert.equal(deniedUnselectedRead.statusCode, 403, deniedUnselectedRead.body);
+      // A resource created later by the administrator has no creator grant for this principal.
+      const laterSecret = await inject("POST", `/namespaces/${grantedNamespaceId}/secrets`, {
+        name: `later-secret-${randomUUID()}`,
+        value: `test-secret-${randomUUID()}`,
+      });
+      const laterSecretId = stringField(responseData(laterSecret, 201), "id");
+      secretIds.push(laterSecretId);
+      const laterSecretPath = `/namespaces/${grantedNamespaceId}/secrets/${laterSecretId}`;
+      const readLaterSecret = await injectJson(app, "GET", laterSecretPath, { key: grantedKey });
+      assert.equal(stringField(responseData(readLaterSecret, 200), "id"), laterSecretId);
+
+      const deniedUnselectedDelete = await injectJson(app, "DELETE", laterSecretPath, {
+        key: grantedKey,
+      });
+      assert.equal(deniedUnselectedDelete.statusCode, 403, deniedUnselectedDelete.body);
       const deniedInOtherNamespace = await createSecret(
         ungrantedNamespaceId,
-        ungrantedKey,
+        grantedKey,
         `other-namespace-${randomUUID()}`,
       );
       assert.equal(deniedInOtherNamespace.statusCode, 403, deniedInOtherNamespace.body);
+      const deniedForOtherPrincipal = await createSecret(
+        ungrantedNamespaceId,
+        ungrantedKey,
+        `ungranted-${randomUUID()}`,
+      );
+      assert.equal(deniedForOtherPrincipal.statusCode, 403, deniedForOtherPrincipal.body);
+
+      // The HTTP key has its own Namespace fence. Inspect the stored policy separately so
+      // that fence cannot hide an accidentally Installation-wide binding.
+      const storedBinding = await state.read((unit) =>
+        unit.iamPolicy.getAccessBinding(grantedNamespaceId, createdBindingId),
+      );
+      assert.equal(storedBinding?.namespaceId, grantedNamespaceId);
 
       const invalidSubjects = [principal.id, ungrantedPrincipalId, `spn_${randomUUID()}`];
       for (const subjectId of invalidSubjects) {
@@ -317,6 +341,8 @@ test(
         `after-revoke-${randomUUID()}`,
       );
       assert.equal(deniedAfterRevoke.statusCode, 403, deniedAfterRevoke.body);
+      const deniedLaterRead = await injectJson(app, "GET", laterSecretPath, { key: grantedKey });
+      assert.equal(deniedLaterRead.statusCode, 403, deniedLaterRead.body);
 
       const events = await pool.query(
         `SELECT actor_id, action, namespace_id, resource_kind, resource_id, outcome

@@ -156,9 +156,12 @@ async function verifyGatewayStartupCredentials(f, agent, stopQaAgent) {
   });
 }
 
+const qaServicePrincipalRole = "qa_service_principal_agent_reader";
+
 async function verifyNamespaceServicePrincipalRoleBinding(f, agent) {
   const { registerQaSecret } = await import("../helpers/qa-secrets.ts");
   const namespaceId = agent.namespaceId;
+  const agentPath = `/namespaces/${namespaceId}/agents/${agent.id}`;
   // This principal belongs to the Namespace but is not owned by the Agent.
   const servicePrincipal = await f.api(
     "POST",
@@ -167,7 +170,6 @@ async function verifyNamespaceServicePrincipalRoleBinding(f, agent) {
   );
   let serviceKeyId;
   let bindingId;
-  let secretId;
   const cleanupErrors = [];
   let scenarioFailed = false;
   let scenarioFailure;
@@ -182,63 +184,45 @@ async function verifyNamespaceServicePrincipalRoleBinding(f, agent) {
     serviceKeyId = key.id;
     registerQaSecret(key.key);
 
+    const readAgent = async (status) => {
+      const response = await fetch(`${f.apiUrl}${agentPath}`, {
+        headers: { "x-api-key": key.key },
+        signal: AbortSignal.timeout(30_000),
+      });
+      assert.equal(response.status, status, `Read Agent: HTTP ${response.status}`);
+      return response.json();
+    };
+    const beforeGrant = await readAgent(403);
+    assert.equal(beforeGrant.error.code, "FORBIDDEN");
+
     const binding = await f.api("POST", `/namespaces/${namespaceId}/iam/access-bindings`, {
       subjectKind: "identity",
       subjectId: servicePrincipal.id,
-      roleId: "role_config_qa_service_principal_secret_creator",
+      roleId: `role_config_${qaServicePrincipalRole}`,
     });
     bindingId = binding.id;
     assert.equal(binding.namespaceId, namespaceId);
     assert.equal(binding.subjectId, servicePrincipal.id);
-    assert.equal(binding.roleId, "role_config_qa_service_principal_secret_creator");
+    assert.equal(binding.roleId, `role_config_${qaServicePrincipalRole}`);
     assert.equal(Object.hasOwn(binding, "resourceKind"), false);
     assert.equal(Object.hasOwn(binding, "resourceId"), false);
 
-    const request = async (method, path, expectedStatus, body) => {
-      const response = await fetch(`${f.apiUrl}${path}`, {
-        method,
-        headers: {
-          "x-api-key": key.key,
-          ...(body === undefined ? {} : { "content-type": "application/json" }),
-        },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        signal: AbortSignal.timeout(30_000),
-      });
-      assert.equal(response.status, expectedStatus, `${method} ${path}: HTTP ${response.status}`);
-      return response.status === 204 ? undefined : response.json();
-    };
-    const secretValue = `qa-secret-${randomUUID()}`;
-    registerQaSecret(secretValue);
-    // The configured Role grants only secret:create; creation must not imply Secret read.
-    const created = await request("POST", `/namespaces/${namespaceId}/secrets`, 201, {
-      name: `qa-created-${randomUUID()}`,
-      value: secretValue,
-    });
-    secretId = created.data.id;
-    assert.equal(Object.hasOwn(created.data, "value"), false);
-
-    const readDenied = await request("GET", `/namespaces/${namespaceId}/secrets/${secretId}`, 403);
-    assert.equal(readDenied.error.code, "FORBIDDEN");
+    // Read the Agent deployed by the QA cell using the newly granted permission.
+    const afterGrant = await readAgent(200);
+    assert.equal(afterGrant.data.id, agent.id);
 
     // Reuse the same key to prove revocation takes effect without credential rotation.
     await f.api("DELETE", `/namespaces/${namespaceId}/iam/access-bindings/${bindingId}`);
     bindingId = undefined;
-    const valueAfterRevocation = `qa-revoked-${randomUUID()}`;
-    registerQaSecret(valueAfterRevocation);
-    const createDenied = await request("POST", `/namespaces/${namespaceId}/secrets`, 403, {
-      name: `qa-revoked-${randomUUID()}`,
-      value: valueAfterRevocation,
-    });
-    assert.equal(createDenied.error.code, "FORBIDDEN");
+    const afterRevocation = await readAgent(403);
+    assert.equal(afterRevocation.error.code, "FORBIDDEN");
 
     await f.record("namespace-service-principal-role-binding", {
       namespaceId,
       servicePrincipalId: servicePrincipal.id,
       bindingId: binding.id,
-      createdSecretId: secretId,
-      createAllowedBeforeRevocation: true,
-      readDenied: true,
-      createDeniedAfterRevocation: true,
+      agentId: agent.id,
+      agentReadStatuses: [403, 200, 403],
     });
   } catch (error) {
     scenarioFailed = true;
@@ -252,9 +236,6 @@ async function verifyNamespaceServicePrincipalRoleBinding(f, agent) {
     serviceKeyId === undefined
       ? undefined
       : () => f.api("DELETE", `/api/auth/service-keys/${serviceKeyId}`),
-    secretId === undefined
-      ? undefined
-      : () => f.api("DELETE", `/namespaces/${namespaceId}/secrets/${secretId}`),
   ]) {
     if (cleanup !== undefined) {
       try {
@@ -583,12 +564,11 @@ test(
                   roles: [
                     ...(iam.roles ?? []),
                     {
-                      id: "qa_service_principal_secret_creator",
-                      permissions: ["secret:create"],
+                      id: qaServicePrincipalRole,
+                      permissions: ["agent:read"],
                     },
                   ],
                 };
-                await fixture.saveInstallation(fixture.configuration);
               }
               if (
                 selection.cells.some(

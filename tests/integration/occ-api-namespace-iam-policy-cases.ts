@@ -194,7 +194,7 @@ async function assertAccessBindingConflicts(
       },
     });
     const { error: rejectedError } = assertApiError(rejected, 400, "INVALID_REQUEST", path);
-    assert.deepEqual(rejectedError.details, [{ path, code: "INVALID_VALUE" }]);
+    assert.deepEqual(rejectedError.details, [{ path, code: "REQUIRED" }]);
   }
   for (const [body, path] of [
     [{ resourceId: otherId }, "/resourceId"],

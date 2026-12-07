@@ -46735,6 +46735,9 @@
               "schema": {
                 "additionalProperties": false,
                 "description": "Bind an identity to a Role on one exact resource by supplying both resourceKind and resourceId, or omit both to bind an Installation-configured Role to a Namespace ServicePrincipal.",
+                "if": {
+                  "anyOf": [{ "required": ["resourceKind"] }, { "required": ["resourceId"] }]
+                },
                 "properties": {
                   "resourceId": { "maxLength": 200, "minLength": 1, "type": "string" },
                   "resourceKind": {
@@ -46755,6 +46758,7 @@
                   "subjectKind": { "const": "identity", "type": "string" }
                 },
                 "required": ["subjectKind", "subjectId", "roleId"],
+                "then": { "required": ["resourceKind", "resourceId"] },
                 "type": "object"
               }
             }

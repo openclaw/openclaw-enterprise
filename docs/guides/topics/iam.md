@@ -152,10 +152,10 @@ occ iam access-binding create --file binding.json --output json
 
 The Role must already exist in the Installation configuration, and the
 ServicePrincipal must belong to `OCC_NAMESPACE` and not belong to an Agent. The
-grant applies only to resource kinds and actions in that Role, including
-resources created later in the Namespace. Use `occ iam access-binding list` and
-`get` to inspect it, and `delete` to revoke it. A selected IAM Driver without
-support returns `503` and does not create the binding.
+grant applies to the Role's actions on matching resources in that Namespace,
+including resources created later, subject to the usual IAM checks. Use
+`occ iam access-binding list` and `get` to inspect it, and `delete` to revoke it.
+A selected IAM Driver without support returns `503`.
 
 ## Appoint an administrator
 

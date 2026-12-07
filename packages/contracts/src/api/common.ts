@@ -662,6 +662,8 @@ export const CreateIAMAccessBindingBody = Type.Object(
   },
   {
     additionalProperties: false,
+    if: { anyOf: [{ required: ["resourceKind"] }, { required: ["resourceId"] }] },
+    then: { required: ["resourceKind", "resourceId"] },
     description:
       "Bind an identity to a Role on one exact resource by supplying both resourceKind and resourceId, or omit both to bind an Installation-configured Role to a Namespace ServicePrincipal.",
   },

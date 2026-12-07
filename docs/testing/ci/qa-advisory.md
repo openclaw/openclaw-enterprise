@@ -188,8 +188,7 @@ OCC_TEST_QA_SCENARIOS=namespace-service-principal-role-binding \
 node --test tests/integration/qa-matrix-real.test.mjs
 ```
 
-The fixture checks creation, read denial and revocation, then removes the Secret,
-key and binding. Installation teardown removes the ServicePrincipal.
+The same service key reads the deployed Agent only while its binding exists.
 
 `native-restart`: [recovery qualification](../harness-restart-recovery.md).
 
