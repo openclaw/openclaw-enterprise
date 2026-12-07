@@ -1959,6 +1959,74 @@ test("Console approves a discovered GitHub account and saves only assigned repos
         ["acme/payroll", "acme/site"],
       );
       t.diagnostic("assigned-save Reload draft HTTP=200; deliberate fresh retry HTTP=200");
+
+      await t.test("Reload draft recovers the version after a lost Save reply", async (child) => {
+        const savedNotice = memberPage.getByText("Repository access saved.", { exact: true });
+        await savedNotice.waitFor();
+        const requests = apiRequests(memberPage, fixture.origin);
+        const patches = () => pathRequests(requests, "PATCH", agentPath);
+        const previous = text(settled.data.repositoryAssignmentVersion);
+
+        // Saving Payroll alone again restores the earlier selection with a new version.
+        // Let the Controller commit the removal, then drop its reply to the browser.
+        await memberPage.getByRole("button", { name: "Remove acme/site" }).click();
+        const lost = await holdRequests(child, memberPage, agentUrl, {
+          method: "PATCH",
+          once: true,
+          afterServer: true,
+          loseResponse: true,
+        });
+        await save.click();
+        const reply = await lost.requested;
+        assert.ok(reply);
+        assert.equal(reply.status(), 200, await reply.text());
+        const committed = record(record(await reply.json()).data);
+        const version = text(committed.repositoryAssignmentVersion);
+        assert.match(version, /^[a-f0-9]{32}$/);
+        assert.notEqual(version, previous);
+        assert.notEqual(version, winner.repositoryAssignmentVersion);
+        assert.deepEqual(committed.repositoryAccess, winner.repositoryAccess);
+        const failed = memberPage.waitForEvent(
+          "requestfailed",
+          (request) => request.method() === "PATCH" && request.url() === agentUrl,
+        );
+        lost.release();
+        assert.equal((await failed).postDataJSON().expectedRepositoryAssignmentVersion, previous);
+        await memberPage.getByRole("alert").filter({ hasText: "Outcome unknown" }).waitFor();
+        assert.equal(await save.isDisabled(), true);
+
+        const recovery = responseTo(memberPage, "GET", agentUrl);
+        await reload.click();
+        const recovered = await recovery;
+        assert.equal(recovered.status(), 200, await recovered.text());
+        const current = record(record(await recovered.json()).data);
+        assert.equal(current.repositoryAssignmentVersion, version);
+        assert.deepEqual(current.repositoryAccess, committed.repositoryAccess);
+        await memberPage.getByText("Draft reloaded.", { exact: true }).waitFor();
+        assert.equal(patches().length, 1);
+
+        // Only the member's next Save can restore Site. It must use the version just read.
+        const choice = repositoryCheckbox(memberPage, "acme/site");
+        assert.equal(await choice.isChecked(), false);
+        await choice.check();
+        await siteAccess.selectOption("read");
+        await settlePageRequests(memberPage);
+        assert.equal(patches().length, 1);
+        const restore = responseTo(memberPage, "PATCH", agentUrl);
+        await save.click();
+        const restored = await restore;
+        assert.equal(restored.status(), 200, await restored.text());
+        assert.equal(
+          restored.request().postDataJSON().expectedRepositoryAssignmentVersion,
+          current.repositoryAssignmentVersion,
+        );
+        await savedNotice.waitFor();
+        await settlePageRequests(memberPage);
+        assert.equal(patches().length, 2);
+        const after = await fixture.request("GET", agentPath);
+        assert.equal(after.status, 200);
+        assert.deepEqual(after.data.repositoryAccess, settled.data.repositoryAccess);
+      });
     },
   );
 
