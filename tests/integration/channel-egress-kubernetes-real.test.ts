@@ -2169,6 +2169,88 @@ test(
         : undefined;
     });
 
+    // Enrollment can replace the Pod after deployment. Bracket each fresh OCC read
+    // with current observations. Neither endpoint discovery nor file contents tell
+    // us which process answered, or what happened between samples.
+    const revisionId = text(recovery.data.id);
+    const selectedRecovery = async () => {
+      const response = await topology.request("GET", path);
+      const agent = record(response.data);
+      return (
+        response.status === 200 &&
+        agent.namespaceId === namespaceId &&
+        agent.id === agentId &&
+        agent.activeRevisionId === revisionId
+      );
+    };
+    const target = () =>
+      gatewayTarget(topology.gatewayPlacement, namespaceId, agentId, revisionId).catch(
+        () => undefined,
+      );
+    const requests = new Set<string>();
+    let containmentFailed = false;
+    const sample = async (name: string) => {
+      const selectedBefore = await selectedRecovery().catch(() => false);
+      const first = await target();
+      const file = `${path}/workspace/files/${name}`;
+      const reply = await topology.workspaceRequest?.("GET", file).catch((error: unknown) => {
+        // The fixture itself checks the reply for credentials. Preserve that failure.
+        containmentFailed ||= error instanceof assert.AssertionError;
+        return undefined;
+      });
+      const last = await target();
+      const selectedAfter = await selectedRecovery().catch(() => false);
+      const stillSelected = selectedBefore && selectedAfter;
+      const observed = stillSelected && isDeepStrictEqual(first, last) ? last : undefined;
+      const response = asRecord(reply);
+      const surface = JSON.stringify(response ?? {});
+      containmentFailed ||= protectedValues.some((value) => surface.includes(value));
+      const id = asRecord(response?.meta)?.requestId;
+      const fresh = typeof id === "string" && id.trim() !== "" && !requests.has(id);
+      if (fresh) {
+        requests.add(id);
+      }
+      const data = asRecord(response?.data);
+      const error = asRecord(response?.error);
+      let content: string | undefined;
+      let read = "unconfirmed";
+      if (stillSelected && fresh && response) {
+        if (
+          response.status === 200 &&
+          response.error === undefined &&
+          data?.name === name &&
+          typeof data.content === "string"
+        ) {
+          content = data.content;
+        } else if (response.data === undefined && typeof error?.message === "string") {
+          if (response.status === 404 && error.code === "NOT_FOUND") {
+            read = "http-404";
+          } else if (response.status === 503 && error.code === "DEPENDENCY_UNAVAILABLE") {
+            read = "http-503";
+          }
+        }
+      }
+      return { observed, content, read };
+    };
+    // A missing or oversized file can fail on a healthy Gateway. Try each
+    // supported name in turn, sharing one polling budget.
+    const files = ["AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md"];
+    let attempt = 0;
+    let baselineDetail = "no sample";
+    const baseline = await waitFor(
+      "a readable workspace on the recovered Gateway",
+      async () => {
+        const name = files[attempt++ % files.length]!;
+        const result = await sample(name);
+        if (result.observed && result.content !== undefined) {
+          return { name, pod: result.observed.pod, content: result.content };
+        }
+        baselineDetail = result.content === undefined ? result.read : "unconfirmed Gateway target";
+        return undefined;
+      },
+      60_000,
+    ).catch(() => undefined);
+
     // A write followed by cleanup would also leave empty data. Compare each
     // credential Secret's version across the refusal and require the whole fleet.
     const selector = `openclaw.dev/channel-egress-fleet=${fleet.gatewayName}`;
@@ -2289,5 +2371,113 @@ test(
         "Listener still reserved.",
       );
     }
+
+    // Keep the first result after both refusals. A retry could hide a 503.
+    // A successful read is equally useful if the Gateway has recovered.
+    const after = await sample(baseline?.name ?? "AGENTS.md");
+    assert.ok(!containmentFailed, "Workspace response failed credential containment.");
+    // Report a missing baseline only after the original refusal checks.
+    assert.ok(baseline, `No confirmed workspace baseline (last observation: ${baselineDetail}).`);
+    let targetState = "unconfirmed";
+    if (after.observed === null) {
+      targetState = "none";
+    } else if (after.observed) {
+      targetState = after.observed.pod === baseline.pod ? "same-pod" : "different-pod";
+    }
+    let read = after.read;
+    if (after.content !== undefined) {
+      read = after.content === baseline.content ? "matched" : "different";
+    }
+    const measurement = { kind: "gateway-after-refusal", target: targetState, read };
+    t.diagnostic(`openclaw-ci-measurement ${JSON.stringify(measurement)}`);
   }),
 );
+
+// Observe the Service independently of the workspace response. A selected revision can
+// outlive its resources. Only complete, empty inventories count as an absent target.
+async function gatewayTarget(
+  namespace: string,
+  namespaceId: string,
+  agentId: string,
+  revision: string,
+) {
+  const name = `gateway-${hash(agentId)}`;
+  // The fixture's ordinary JSON list adapter drops pagination metadata.
+  const list = async (api: string, kind: string, query: Record<string, string>) => {
+    const group = api === "v1" ? "api" : "apis";
+    const collection = `/${group}/${api}/namespaces/${namespace}/${kind.toLowerCase()}s`;
+    const path = `${collection}?${new URLSearchParams(query)}`;
+    const raw = await kubectl("get", "--request-timeout=5s", "--raw", path);
+    const result = record(JSON.parse(raw));
+    const meta = record(result.metadata);
+    assert.ok(
+      result.apiVersion === api &&
+        result.kind === `${kind}List` &&
+        text(meta.resourceVersion).trim() &&
+        (meta.continue === undefined || meta.continue === "") &&
+        (meta.remainingItemCount === undefined || meta.remainingItemCount === 0),
+    );
+    // Typed Kubernetes lists can omit the kind and API version on each item.
+    return rows(result.items).map((item): Record<string, unknown> => {
+      assert.ok(item.kind === undefined || item.kind === kind);
+      assert.ok(item.apiVersion === undefined || item.apiVersion === api);
+      return { apiVersion: api, kind, ...item };
+    });
+  };
+  const named = { fieldSelector: `metadata.name=${name}` };
+  const deployments = await list("apps/v1", "Deployment", named);
+  const services = await list("v1", "Service", named);
+  const pods = await list("v1", "Pod", {
+    labelSelector: `openclaw.dev/agent=${agentId},openclaw.dev/workload-role=gateway`,
+  });
+  const slices = await list("discovery.k8s.io/v1", "EndpointSlice", {
+    labelSelector: `kubernetes.io/service-name=${name}`,
+  });
+  if (!deployments.length && !services.length && !pods.length && !slices.length) {
+    return null;
+  }
+  const identity = (objects: Record<string, unknown>[]) => {
+    assert.equal(objects.length, 1);
+    const meta = record(objects[0]!.metadata);
+    const uid = text(meta.uid);
+    assert.ok(
+      uid.trim() &&
+        meta.namespace === namespace &&
+        meta.deletionTimestamp == null &&
+        record(meta.annotations)["openclaw.dev/agent-revision-id"] === revision,
+    );
+    return { name: text(meta.name), namespace, uid };
+  };
+  const deployment = identity(deployments);
+  const service = identity(services);
+  const pod = identity(pods);
+  assert.ok(deployment.name === name && service.name === name && pod.name);
+  const current = pods[0]!;
+  const labels = record(record(current.metadata).labels);
+  const selector = record(record(services[0]!.spec).selector);
+  const status = record(current.status);
+  const ready = rows(status.conditions).filter((condition) => condition.type === "Ready");
+  const spec = record(current.spec);
+  const config = rows(spec.volumes).find((volume) => volume.name === "openclaw-configuration");
+  const gateway = rows(spec.containers).find((container) => container.name === "gateway");
+  assert.ok(
+    labels["openclaw.dev/namespace"] === namespaceId &&
+      labels["openclaw.dev/agent"] === agentId &&
+      labels["openclaw.dev/workload-role"] === "gateway" &&
+      labels["openclaw.dev/revision"] === revision &&
+      selector["app.kubernetes.io/name"] === name &&
+      Object.entries(selector).every(([key, value]) => labels[key] === value) &&
+      status.phase === "Running" &&
+      ready.length === 1 &&
+      ready[0]!.status === "True" &&
+      asRecord(config?.configMap)?.name === `${name}-rev-${hash(revision)}` &&
+      rows(gateway?.volumeMounts).some((mount) => mount.name === config?.name) &&
+      gatewayServes(slices, service, current),
+  );
+  const owner = gatewayController(current, "ReplicaSet");
+  const sets = await list("apps/v1", "ReplicaSet", {
+    fieldSelector: `metadata.name=${owner.name}`,
+  });
+  checkGatewayOwners(pods, sets, deployment);
+  return { pod: pod.uid, set: owner.uid, service: service.uid, deployment: deployment.uid };
+}
