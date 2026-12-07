@@ -235,7 +235,7 @@ async function createTokenServiceConsoleFixture(t: TestContext) {
   const delivery = runtime.credentialDeliveryRegistration;
   assert.ok(sandbox);
   assert.ok(delivery);
-  const composition = installationControllerOptions(runtime.installation);
+  const composition = installationControllerOptions(runtime);
   const computeDriver = Object.assign(
     createTestKubernetesComputeDriver("console-preset-compute", { sandboxDriver: sandbox }),
     {
@@ -1510,8 +1510,14 @@ test("Create Agent discovers hosted plugins through a saved TokenService Source"
   await page.setViewportSize({ width: 1280, height: 720 });
   // Unavailable guidance stays out of the row layout and is reachable without opening details.
   const unavailableRow = dialog.locator(".plugin-list-row").filter({
-    has: page.getByRole("button", { name: "Admin-disabled", exact: true }),
+    has: page.getByRole("button", {
+      name: "Admin-disabled",
+      description:
+        /^Unavailable Disabled by a ChatGPT workspace administrator.*Manage workspace plugins$/,
+      exact: true,
+    }),
   });
+  assert.equal(await unavailableRow.count(), 1);
   const rowReason = unavailableRow.locator(".plugin-unavailable");
   assert.equal(await rowReason.isVisible(), false);
   const rowPopover = unavailableRow.locator(".plugin-unavailable-popover");
@@ -4545,6 +4551,7 @@ test("a default starter creation form survives every exit but a confirmed Cancel
   // An untouched form has nothing to lose: Start over and Cancel leave without asking.
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
   await useDefaultPreset(page);
+  assert.equal(await hasFocus(page.getByRole("heading", { level: 1, name: "Create Agent" })), true);
   await page.getByLabel("Agent name", { exact: true }).waitFor();
   await page.getByRole("button", { name: "Start over", exact: true }).click();
   await page.getByLabel("Preset", { exact: true }).waitFor();
@@ -4645,6 +4652,207 @@ test("a restored default starter chooser keeps its applied form across navigatio
   assert.equal(await agentName.inputValue(), "Restored starter");
   await reopenCreateAgent(page);
   assert.equal(await agentName.inputValue(), "Restored starter");
+});
+
+for (const viewport of consoleViewports) {
+  test(`Create Agent keeps keyboard navigation when the default Preset loads at ${viewport.width}px`, async (t) => {
+    const { fixture, namespace } = await presetNamespace(t, "Pending section");
+    const starter = await defaultPresetSummary(fixture, namespace.id);
+    const { page } = await newPage(t, fixture);
+    await page.setViewportSize(viewport);
+    await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
+    const tab = (name: string) => page.getByRole("tab", { name, exact: true });
+    const workspace = tab("Workspace files");
+    const held = await holdRequests(
+      t,
+      page,
+      `**/namespaces/${namespace.id}/presets/${starter.id}`,
+      {
+        method: "GET",
+        afterServer: true,
+      },
+    );
+    try {
+      await page.getByRole("button", { name: "Start with default Preset" }).click();
+      assert.equal((await held.requested)?.status(), 200);
+      await tab("Basics").click();
+      // Moving on from the editor before the reply must leave focus on the chosen tab.
+      await page.keyboard.press("ArrowRight");
+      await page.keyboard.press("Tab");
+      assert.equal(await hasFocus(page.getByLabel("Configuration JSON", { exact: true })), true);
+      await page.keyboard.press("Shift+Tab");
+      // The last tab starts outside the visible strip on a phone.
+      await page.keyboard.press("End");
+      assert.equal(await hasFocus(workspace), true);
+    } finally {
+      held.release();
+    }
+
+    const origin = "From Preset · default-codex";
+    const badge = page.getByText(origin, { exact: true });
+    await badge.waitFor({ state: "attached" });
+    assert.equal(await hasFocus(workspace), true);
+    assert.equal(await workspace.getAttribute("aria-selected"), "true");
+    assert.equal(await page.getByRole("tabpanel", { name: "Workspace files" }).isVisible(), true);
+    assert.equal(await badge.isVisible(), true);
+    assert.equal(await accessibleDescription(workspace), origin);
+    assert.ok(
+      await workspace.evaluate((node) => {
+        const strip = node.closest('[role="tablist"]')!.getBoundingClientRect();
+        const { left, right } = node.getBoundingClientRect();
+        // At the end of the strip, scrollLeft is integral but the tab edge can be fractional.
+        return (
+          Math.round(left) >= Math.round(strip.left) && Math.round(right) <= Math.round(strip.right)
+        );
+      }),
+      "the restored tab fits inside the visible strip",
+    );
+
+    // Send the next key without refocusing the replacement tab.
+    await page.keyboard.press("ArrowLeft");
+    assert.equal(await hasFocus(tab("Repositories")), true);
+    assert.equal(await page.getByRole("tabpanel", { name: "Repositories" }).isVisible(), true);
+    // Channels lives outside the form and hides the form card.
+    await page.keyboard.press("ArrowLeft");
+    assert.equal(await hasFocus(tab("Channels")), true);
+    assert.equal(await badge.isVisible(), true);
+  });
+}
+
+async function enterConfigurationWhileLoading(
+  t: TestContext,
+  fixture: ConsoleFixture,
+  namespaceId: string,
+  presetId: string,
+) {
+  const { page } = await newPage(t, fixture);
+  await login(page, fixture, `/console/agents/new?namespace=${namespaceId}`);
+  const editor = page.getByLabel("Configuration JSON", { exact: true });
+  const tab = page.getByRole("tab", { name: "Configuration", exact: true });
+  const origin = "From Preset · default-codex";
+  const held = await holdRequests(t, page, `**/namespaces/${namespaceId}/presets/${presetId}`, {
+    method: "GET",
+    afterServer: true,
+  });
+  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  assert.equal((await held.requested)?.status(), 200);
+  await tab.click();
+  await page.keyboard.press("Tab");
+  assert.equal(await hasFocus(editor), true);
+  const apply = async () => {
+    held.release();
+    const badge = page.getByText(origin, { exact: true });
+    await badge.waitFor({ state: "attached" });
+    assert.equal(await tab.getAttribute("aria-selected"), "true");
+    assert.equal(await badge.isVisible(), true);
+  };
+  return { page, editor, tab, origin, apply };
+}
+
+test("Configuration JSON keeps the selection and first edit when the default Preset leaves the text unchanged", async (t) => {
+  const { fixture, namespace } = await presetNamespace(t, "Pending editor");
+  const starter = await defaultPresetSummary(fixture, namespace.id);
+  const { page, editor, origin, apply } = await enterConfigurationWhileLoading(
+    t,
+    fixture,
+    namespace.id,
+    starter.id,
+  );
+  const original = await editor.inputValue();
+  const hint = await accessibleDescription(editor);
+  assert.match(hint, /Provider and model selections/);
+  // Select the newline before the final brace backwards, well below the first screen.
+  await page.keyboard.press("Control+End");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("Shift+ArrowLeft");
+  const selection = () =>
+    editor.evaluate((field: HTMLTextAreaElement) => ({
+      start: field.selectionStart,
+      end: field.selectionEnd,
+      direction: field.selectionDirection,
+      scroll: field.scrollTop,
+      top: Math.round(field.getBoundingClientRect().top),
+    }));
+  const before = await selection();
+  assert.equal(original.slice(before.start, before.end), "\n");
+  assert.equal(before.direction, "backward");
+  assert.ok(before.scroll > 0);
+  await apply();
+  assert.equal(await hasFocus(editor), true);
+  assert.deepEqual(await selection(), before);
+  const description = await accessibleDescription(editor);
+  assert.ok(description.includes(hint) && description.includes(origin));
+
+  // Targeting a locator here would hide a lost first key.
+  await page.keyboard.press("Space");
+  assert.equal(
+    await editor.inputValue(),
+    original.slice(0, before.start) + " " + original.slice(before.end),
+  );
+  await page.keyboard.press("Control+z");
+  assert.equal(await editor.inputValue(), original);
+});
+
+test("Configuration JSON waits for Tab before editing different default Preset text of the same length", async (t) => {
+  const { fixture, namespace } = await presetNamespace(t, "Changed editor");
+  const starter = await defaultPresetSummary(fixture, namespace.id);
+  const template = await presetTemplate(fixture, namespace.id, starter.id);
+  const values = template.configuration?.values;
+  assert.ok(isRecord(values) && isRecord(values.gateway) && isRecord(values.gateway.controlUi));
+  // Change just one port. A caret offset can still fit in a different document.
+  values.gateway.controlUi.allowedOrigins = ["http://127.0.0.1:18789", "http://localhost:18790"];
+  const updated = await fixture.request(
+    "PATCH",
+    `/namespaces/${namespace.id}/presets/${starter.id}`,
+    {
+      body: { template },
+    },
+  );
+  assert.equal(updated.status, 200);
+
+  const { page, editor, tab, origin, apply } = await enterConfigurationWhileLoading(
+    t,
+    fixture,
+    namespace.id,
+    starter.id,
+  );
+  const original = await editor.inputValue();
+  const changed = original.replace("localhost:18789", "localhost:18790");
+  assert.notEqual(changed, original);
+  await apply();
+  assert.equal(await hasFocus(tab), true);
+  assert.equal(await accessibleDescription(tab), origin);
+  await page.keyboard.press("x");
+  assert.equal(await editor.inputValue(), changed);
+  await page.keyboard.press("Tab");
+  assert.equal(await hasFocus(editor), true);
+  await page.keyboard.press("Control+Home");
+  await page.keyboard.press("Space");
+  assert.equal(await editor.inputValue(), " " + changed);
+});
+
+test("Agent name keeps the first keystroke when the default Preset finishes loading", async (t) => {
+  const { fixture, namespace } = await presetNamespace(t, "Pending name");
+  const starter = await defaultPresetSummary(fixture, namespace.id);
+  const { page } = await newPage(t, fixture);
+  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
+  const held = await holdRequests(t, page, `**/namespaces/${namespace.id}/presets/${starter.id}`, {
+    method: "GET",
+    afterServer: true,
+  });
+  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  assert.equal((await held.requested)?.status(), 200);
+  const name = page.getByLabel("Agent name", { exact: true });
+  await name.click();
+  assert.equal(await hasFocus(name), true);
+  held.release();
+
+  // Type into whatever has focus after the form changes. Targeting the field would refocus it.
+  await page.getByText("From Preset · default-codex", { exact: true }).waitFor();
+  await page.keyboard.type("Reports");
+  assert.equal(await name.inputValue(), "Reports");
+  assert.equal(await hasFocus(name), true);
+  assert.equal(await inViewport(name), true);
 });
 
 test("a default Preset choice restored after a pending Preset read keeps its form", async (t) => {
@@ -5224,6 +5432,19 @@ test("the Preset chooser fills the form through Use Preset, and from the default
   await waitForEnabled(use);
   assert.equal(await use.isVisible(), true);
 
+  // Selecting another Preset does not apply it. On return the origin still labels the
+  // current fields below the chooser, even after visiting Channels outside the form.
+  const origin = page.getByText("From Preset · default-codex", { exact: true });
+  await page.getByRole("tab", { name: "Channels", exact: true }).click();
+  assert.equal(await origin.isVisible(), true);
+  await page.getByRole("tab", { name: "Basics", exact: true }).click();
+  assert.equal(await page.getByLabel("Preset", { exact: true }).inputValue(), other.id);
+  const chooserEnd = await use.boundingBox();
+  const badge = await origin.boundingBox();
+  const agentName = await page.getByLabel("Agent name", { exact: true }).boundingBox();
+  assert.ok(chooserEnd && badge && agentName);
+  assert.ok(chooserEnd.y + chooserEnd.height <= badge.y && badge.y + badge.height <= agentName.y);
+
   // No Preset empties the form the default Preset filled.
   await page.getByLabel("Preset", { exact: true }).selectOption("");
   await page.getByLabel("Agent Name", { exact: true }).waitFor({ state: "detached" });
@@ -5243,10 +5464,22 @@ test("the Preset chooser fills the form through Use Preset, and from the default
   assert.equal(await name.inputValue(), "Kept draft");
   assert.equal(await use.isVisible(), false);
 
-  // One action fills the form from default-codex.
-  page.once("dialog", (dialog) => void dialog.accept());
+  // Confirming discard starts at the heading even if the reader returned to the name.
+  const held = await holdPresetRead(t, page, `**/namespaces/${namespace.id}/presets/${starter.id}`);
+  let confirmation = "";
+  page.once("dialog", (dialog) => {
+    confirmation = dialog.message();
+    void dialog.accept();
+  });
   await startDefault.click();
+  await held.requested();
+  await name.click();
+  assert.equal(await hasFocus(name), true);
+  held.release();
   await page.getByText("From Preset · default-codex", { exact: true }).waitFor();
+  assert.equal(confirmation, "Discard this draft and fill the form again?");
+  assert.equal(await name.inputValue(), "");
+  assert.equal(await hasFocus(page.getByRole("heading", { level: 1, name: "Create Agent" })), true);
   assert.equal(await page.getByLabel("Preset", { exact: true }).inputValue(), starter.id);
   assert.equal(await startDefault.isVisible(), false);
   assert.deepEqual(nonAuthWriteRequests(requests), []);
@@ -5295,7 +5528,7 @@ test("Create Agent asks the reader to use or leave a chosen Preset before it cre
   const create = page.getByRole("button", { name: "Create Agent", exact: true });
   await create.click();
   const refusal = page.getByText(
-    "This Preset is not used yet. Select Use Preset to fill the form from it, or choose No Preset to keep this draft.",
+    "Select Use Preset to replace this draft, or choose No Preset to keep it.",
     { exact: true },
   );
   await refusal.waitFor();
@@ -5311,4 +5544,105 @@ test("Create Agent asks the reader to use or leave a chosen Preset before it cre
   await page.locator("#create-agent-form .field-error:visible").first().waitFor();
   assert.equal(await refusal.isVisible(), false);
   assert.deepEqual(nonAuthWriteRequests(requests), []);
+});
+
+test("Saving a service account token waits for an unused Preset choice", async (t) => {
+  const fixture = await createTokenServiceConsoleFixture(t);
+  const namespace = await fixture.createNamespace("Preset before enrollment", { ready: true });
+  const starter = await defaultPresetSummary(fixture, namespace.id);
+  const { page } = await newPage(t, fixture);
+  const root = `/namespaces/${namespace.id}`;
+  // Saving can start plugin discovery. Keep the synthetic credential in the local fixture.
+  await page.route(fixture.origin + root + "/agents/plugins", (route) => route.abort());
+  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
+  await waitForCreateFormReads(page);
+  const requests = apiRequests(page, fixture.origin);
+  const chooser = page.getByLabel("Preset", { exact: true });
+  const name = page.getByLabel("Agent name", { exact: true });
+  const credential = page.getByLabel("Service account token", { exact: true });
+  const save = page.getByRole("button", { name: "Save service account token", exact: true });
+  const refusal = page.locator("#agent-preset-error");
+  const token = `at-${randomUUID()}`;
+  const fillToken = () =>
+    credential.fill(token).catch(() => {
+      throw new Error("Could not fill the synthetic credential");
+    });
+  const expectRefusedSave = async () => {
+    await waitForEnabled(save);
+    await save.press("Enter");
+    await settlePageRequests(page);
+    assert.equal(nonAuthWriteRequests(requests).length, 0);
+    assert.ok(await hasFocus(chooser));
+    assert.equal(await chooser.inputValue(), starter.id);
+    assert.equal(await name.inputValue(), "Keep this draft");
+    assert.ok((await credential.inputValue()) === token);
+  };
+  await name.fill("Keep this draft");
+  await page.getByLabel("Authentication method", { exact: true }).selectOption("codex_pat");
+  await page.getByLabel("Model credential", { exact: true }).selectOption("new");
+  await fillToken();
+
+  // As soon as Use Preset appears, the same refusal should offer it without another save.
+  const held = await holdPresetRead(t, page, `**${root}/presets/${starter.id}`);
+  try {
+    await chooser.selectOption(starter.id);
+    await held.requested();
+    await expectRefusedSave();
+    assert.equal(
+      await refusal.innerText(),
+      "This Preset is not applied. Choose No Preset to keep this draft.",
+    );
+  } finally {
+    held.release();
+  }
+  await page.getByRole("button", { name: "Use Preset", exact: true }).waitFor();
+  assert.equal(
+    await refusal.innerText(),
+    "Select Use Preset to replace this draft, or choose No Preset to keep it.",
+  );
+  assert.equal(
+    await page.locator("#agent-preset-status").innerText(),
+    "You can edit the settings after applying this Preset.",
+  );
+  await expectRefusedSave();
+
+  // This return restores the choice but drops the password. Even before
+  // the list arrives, saving a new token must wait for a decision.
+  await page.getByRole("link", { name: "← Agents" }).click();
+  const list = await holdPresetRead(t, page, `**${root}/presets`);
+  try {
+    await page.getByRole("button", { name: "Create Agent", exact: true }).click();
+    await list.requested();
+    await waitForCreateFormReads(page);
+    assert.ok((await credential.inputValue()) === "");
+    await fillToken();
+    await expectRefusedSave();
+    assert.equal(
+      await chooser.locator("option:checked").textContent(),
+      "Previously selected Preset",
+    );
+    assert.match(await accessibleDescription(chooser), /Choose No Preset/);
+    // Leave the choice by keyboard. Focus stays visible even while the list is pending.
+    await page.keyboard.press("Home");
+    await refusal.waitFor({ state: "hidden" });
+    assert.equal(await chooser.inputValue(), "");
+    assert.ok(await chooser.evaluate((node) => node.matches(":focus-visible")));
+    assert.doesNotMatch(await accessibleDescription(chooser), /keep this draft/);
+    await page.keyboard.press("Tab");
+    assert.ok(await hasFocus(name));
+    assert.ok((await credential.inputValue()) === token);
+    await waitForEnabled(save);
+    const [source] = await Promise.all([
+      waitForCodexPatSource(page, fixture, namespace.id),
+      save.press("Enter"),
+    ]);
+    await page.getByText(`Credential Source saved: ${source.id}.`).waitFor();
+  } finally {
+    list.release();
+  }
+  // The late list must not bring the discarded choice back into the locked form.
+  await chooser.getByText("default-codex", { exact: true }).waitFor({ state: "attached" });
+  assert.equal(await chooser.inputValue(), "");
+  assert.ok(await chooser.isDisabled());
+  assert.equal(pathRequests(requests, "POST", `${root}/credential-sources`).length, 1);
 });

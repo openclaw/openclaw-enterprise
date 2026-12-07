@@ -1874,6 +1874,40 @@ test("dedicated Gateway suspends the audit grant on stop and retires the owned S
   assert.ok(!objects.has(key("ConfigMap", `${name}-ca`)));
 });
 
+test("stopping a dedicated Gateway revokes its audit grant after Namespace loss", async (t) => {
+  let activeScope;
+  const fixture = dedicatedFirstDeployFixture({
+    gatewayRuntimeAuditTarget: gatewayAuditTarget((await harnessTlsFixture(t)).caBundle),
+    gatewayRuntimeAudit: {
+      async register({ tokenDigest, ...scope }) {
+        assert.ok(tokenDigest);
+        activeScope = scope;
+      },
+      async remove(scope) {
+        assert.deepEqual(scope, activeScope);
+        activeScope = undefined;
+      },
+      async exists() {
+        return activeScope !== undefined;
+      },
+    },
+  });
+  const { clients, driver, objects, revision } = fixture;
+  await fixture.prepare();
+  assert.deepEqual(activeScope, {
+    namespaceId: revision.namespaceId,
+    agentId: revision.agentId,
+    agentRevisionId: revision.id,
+    runtimeSource: "codex",
+  });
+
+  // Kubernetes loses the Namespace and its Pods. The audit grant lives in the controller.
+  objects.clear();
+  clients.core.listNamespacedPod = async () => ({ items: [] });
+  await driver.stopRevision(revision);
+  assert.equal(activeScope, undefined);
+});
+
 test("replacing an embedded Gateway revokes the predecessor runtime audit grant and removes its audit artifacts", async (t) => {
   const registered = [];
   const removed = [];

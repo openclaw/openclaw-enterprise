@@ -17368,6 +17368,10 @@
                                 "additionalProperties": {},
                                 "type": "object"
                               },
+                              "configuredDriverId": {
+                                "description": "Installation selector ID when it differs from the ID saved in Agent revisions.",
+                                "type": "string"
+                              },
                               "driverId": { "type": "string" },
                               "implementation": { "type": "string" },
                               "key": { "type": "string" },
@@ -19249,7 +19253,7 @@
                   "additionalProperties": false,
                   "properties": {
                     "data": {
-                      "description": "An Agent with readable saved settings, or Agent metadata with configurationReadError (code SAVED_CONFIGURATION_UNREADABLE and the unreadable field). The error variant omits pluginDriver, plugins, pluginApprovers, repositoryAccess, networkProxy, harnessAuth, and credentialSources.",
+                      "description": "An Agent with readable saved settings, or Agent metadata with configurationReadError (code SAVED_CONFIGURATION_UNREADABLE and the unreadable field). The error variant omits pluginDriver, plugins, pluginApprovers, repositoryAccess, repositoryAssignmentVersion, networkProxy, harnessAuth, and credentialSources.",
                       "items": {
                         "anyOf": [
                           {
@@ -19524,6 +19528,11 @@
                                 "required": ["defaultProfile", "repositories"],
                                 "type": "object"
                               },
+                              "repositoryAssignmentVersion": {
+                                "description": "Opaque version of the GitHub account and repository choices saved on this Agent.",
+                                "pattern": "^[a-f0-9]{32}$",
+                                "type": "string"
+                              },
                               "sandboxPolicyEditing": { "type": "boolean" },
                               "servicePrincipalId": {
                                 "maxLength": 200,
@@ -19668,7 +19677,7 @@
                             "type": "object"
                           }
                         ],
-                        "description": "An Agent with readable saved settings, or Agent metadata with configurationReadError (code SAVED_CONFIGURATION_UNREADABLE and the unreadable field). The error variant omits pluginDriver, plugins, pluginApprovers, repositoryAccess, networkProxy, harnessAuth, and credentialSources."
+                        "description": "An Agent with readable saved settings, or Agent metadata with configurationReadError (code SAVED_CONFIGURATION_UNREADABLE and the unreadable field). The error variant omits pluginDriver, plugins, pluginApprovers, repositoryAccess, repositoryAssignmentVersion, networkProxy, harnessAuth, and credentialSources."
                       },
                       "type": "array"
                     },
@@ -20399,6 +20408,11 @@
                           },
                           "required": ["defaultProfile", "repositories"],
                           "type": "object"
+                        },
+                        "repositoryAssignmentVersion": {
+                          "description": "Opaque version of the GitHub account and repository choices saved on this Agent.",
+                          "pattern": "^[a-f0-9]{32}$",
+                          "type": "string"
                         },
                         "sandboxPolicyEditing": { "type": "boolean" },
                         "servicePrincipalId": {
@@ -24518,6 +24532,11 @@
                           "required": ["defaultProfile", "repositories"],
                           "type": "object"
                         },
+                        "repositoryAssignmentVersion": {
+                          "description": "Opaque version of the GitHub account and repository choices saved on this Agent.",
+                          "pattern": "^[a-f0-9]{32}$",
+                          "type": "string"
+                        },
                         "sandboxPolicyEditing": { "type": "boolean" },
                         "servicePrincipalId": {
                           "maxLength": 200,
@@ -24983,6 +25002,11 @@
                               "required": ["defaultProfile", "repositories"],
                               "type": "object"
                             },
+                            "repositoryAssignmentVersion": {
+                              "description": "Opaque version of the GitHub account and repository choices saved on this Agent.",
+                              "pattern": "^[a-f0-9]{32}$",
+                              "type": "string"
+                            },
                             "sandboxPolicyEditing": { "type": "boolean" },
                             "servicePrincipalId": {
                               "maxLength": 200,
@@ -25127,7 +25151,7 @@
                           "type": "object"
                         }
                       ],
-                      "description": "An Agent with readable saved settings, or Agent metadata with configurationReadError (code SAVED_CONFIGURATION_UNREADABLE and the unreadable field). The error variant omits pluginDriver, plugins, pluginApprovers, repositoryAccess, networkProxy, harnessAuth, and credentialSources."
+                      "description": "An Agent with readable saved settings, or Agent metadata with configurationReadError (code SAVED_CONFIGURATION_UNREADABLE and the unreadable field). The error variant omits pluginDriver, plugins, pluginApprovers, repositoryAccess, repositoryAssignmentVersion, networkProxy, harnessAuth, and credentialSources."
                     },
                     "meta": {
                       "additionalProperties": false,
@@ -25319,6 +25343,11 @@
                       { "const": "embedded", "type": "string" },
                       { "const": "dedicated", "type": "string" }
                     ]
+                  },
+                  "expectedRepositoryAssignmentVersion": {
+                    "description": "Required when clearing a saved GitHub account. Copy `data.repositoryAssignmentVersion` from the Agent read. If it is missing or stale, the clear returns HTTP 409. Reread the Agent and review its current assignment before trying again.",
+                    "pattern": "^[a-f0-9]{32}$",
+                    "type": "string"
                   },
                   "gatewayManagedMode": {
                     "description": "Whether OCE restricts Gateway-local administration. Defaults on when the selected Compute Driver supports it, otherwise off. Changing the setting requires Installation administer permission and takes effect on deployment.",
@@ -25883,6 +25912,11 @@
                           },
                           "required": ["defaultProfile", "repositories"],
                           "type": "object"
+                        },
+                        "repositoryAssignmentVersion": {
+                          "description": "Opaque version of the GitHub account and repository choices saved on this Agent.",
+                          "pattern": "^[a-f0-9]{32}$",
+                          "type": "string"
                         },
                         "sandboxPolicyEditing": { "type": "boolean" },
                         "servicePrincipalId": {
@@ -41288,6 +41322,11 @@
                           "required": ["defaultProfile", "repositories"],
                           "type": "object"
                         },
+                        "repositoryAssignmentVersion": {
+                          "description": "Opaque version of the GitHub account and repository choices saved on this Agent.",
+                          "pattern": "^[a-f0-9]{32}$",
+                          "type": "string"
+                        },
                         "sandboxPolicyEditing": { "type": "boolean" },
                         "servicePrincipalId": {
                           "maxLength": 200,
@@ -42049,6 +42088,11 @@
                           },
                           "required": ["defaultProfile", "repositories"],
                           "type": "object"
+                        },
+                        "repositoryAssignmentVersion": {
+                          "description": "Opaque version of the GitHub account and repository choices saved on this Agent.",
+                          "pattern": "^[a-f0-9]{32}$",
+                          "type": "string"
                         },
                         "sandboxPolicyEditing": { "type": "boolean" },
                         "servicePrincipalId": {

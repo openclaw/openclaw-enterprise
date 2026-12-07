@@ -1,6 +1,9 @@
 import { configurationLogDetails } from "./logging.ts";
 import { ConfigurationValidationError } from "@openclaw-enterprise/contracts";
-import { PostgresCertificateRejectedError } from "@openclaw-enterprise/occ";
+import {
+  CREDENTIAL_PROXY_SELECTION_CONFLICT_MESSAGE,
+  PostgresCertificateRejectedError,
+} from "@openclaw-enterprise/occ";
 import { KubernetesApiUnavailableError } from "./drivers/kubernetes/client.ts";
 import {
   ChartListenerMismatchError,
@@ -63,6 +66,10 @@ export function formatStartupConfigurationFailure(error: unknown): string | unde
 }
 
 export function installationSettingFailureCode(message: string): string | undefined {
+  // A staged revision records another Credential Proxy than the selection.
+  if (message === CREDENTIAL_PROXY_SELECTION_CONFLICT_MESSAGE) {
+    return "CREDENTIAL_PROXY_SELECTION_CONFLICT";
+  }
   if (
     /observability\.url (?:IPv4 host must be four decimal octets|must not contain user info|must not contain a tab|must be an absolute HTTP)/.test(
       message,

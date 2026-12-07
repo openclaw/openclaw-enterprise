@@ -2425,7 +2425,7 @@ async function createNativeModelConsoleFixture(
   let state: PlatformStateStore | undefined;
   const fixture = await createConsoleAppFixture(t, {
     provisionedPeople: [],
-    ...installationControllerOptions(runtime.installation),
+    ...installationControllerOptions(runtime),
     backends: runtime.installation.backend,
     credentialSourceDelivery: credentialSourceDeliveryBinding(runtime),
     namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,

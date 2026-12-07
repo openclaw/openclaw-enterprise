@@ -812,7 +812,6 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
       const proxy = owner.require("credential_proxy");
       return (
         sandbox !== undefined &&
-        owner.require("sandbox") === sandbox &&
         dependencies.repositoryCredentialAdmission !== undefined &&
         dependencies.supportsStagedRepositoryRecipient?.({ compute, sandbox, proxy, harness }) ===
           true
@@ -893,11 +892,30 @@ export function createRepositoryPolicyOperations(dependencies: RepositoryPolicyD
     agent: Pick<Agent, "namespaceId" | "repositoryAccess">,
     previous?: RepositoryAccess,
     review?: RepositoryDraftReview,
+    expected?: string,
   ) {
+    if (agent.repositoryAccess) {
+      await authorizeAssignment(principalId, previous, agent.repositoryAccess);
+    }
+    // Compare under the Agent lock after authorization. Another editor may have
+    // committed the same removal, so it would no longer look like a strict reduction.
+    const current = previous?.assignmentVersion;
+    const removesAssignment =
+      agent.repositoryAccess !== undefined &&
+      previous?.githubInstallationId !== undefined &&
+      agent.repositoryAccess.githubInstallationId === undefined;
+    if (
+      (review !== undefined && review.previousAssignmentVersion !== current) ||
+      ((removesAssignment || expected !== undefined) && (!current || expected !== current))
+    ) {
+      throw new ResourceStateConflictError(
+        "The GitHub account assignment changed. Reload the Agent before saving.",
+        [{ path: "/expectedRepositoryAssignmentVersion", code: "INVALID_VALUE" }],
+      );
+    }
     if (!agent.repositoryAccess) {
       return;
     }
-    await authorizeAssignment(principalId, previous, agent.repositoryAccess);
     const clientId = agent.repositoryAccess.githubAppClientId;
     if (!clientId) {
       return;

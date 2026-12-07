@@ -1060,8 +1060,11 @@ test(
     assert.deepEqual(
       tenantWorker.rules.filter(({ resources }) => resources.includes("secrets")),
       [
-        { apiGroups: [""], resources: ["secrets"], verbs: ["get", "create", "update", "delete"] },
-        { apiGroups: [""], resources: ["secrets"], verbs: ["get", "list", "create", "delete"] },
+        {
+          apiGroups: [""],
+          resources: ["secrets"],
+          verbs: ["get", "list", "create", "update", "patch", "delete"],
+        },
       ],
     );
     // Tenant role binding remains an operator action; no Agent identity receives Secret access here.
@@ -1908,7 +1911,13 @@ test(
     const tenantWorker = findResource(objects, "ClusterRole", "oce-openclaw-tenant-worker");
     assert.deepEqual(
       tenantWorker.rules.filter(({ resources }) => resources.includes("secrets")),
-      [{ apiGroups: [""], resources: ["secrets"], verbs: ["get", "create", "update", "delete"] }],
+      [
+        {
+          apiGroups: [""],
+          resources: ["secrets"],
+          verbs: ["get", "create", "update", "patch", "delete"],
+        },
+      ],
     );
     const gatewayObserver = findResource(objects, "ClusterRole", "oce-openclaw-gateway-observer");
     assert.deepEqual(gatewayObserver.rules, [
@@ -3346,7 +3355,11 @@ test(
     const tenantApi = roles.find(({ metadata }) => metadata.name.endsWith("-openclaw-tenant-api"));
     assert.deepEqual(
       tenantWorker.rules.find(({ resources }) => resources.includes("secrets")),
-      { apiGroups: [""], resources: ["secrets"], verbs: ["get", "create", "update", "delete"] },
+      {
+        apiGroups: [""],
+        resources: ["secrets"],
+        verbs: ["get", "create", "update", "patch", "delete"],
+      },
     );
     assert.ok(
       !configured.some(

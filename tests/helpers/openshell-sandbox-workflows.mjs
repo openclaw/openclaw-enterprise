@@ -61,6 +61,7 @@ import {
   openShellGatewayName,
   openshellHash as hash,
   registerOpenShellInstallationCleanups,
+  waitForOpenShellWorkerCompletion,
   waitForOpenShellRevisionActivation,
 } from "../helpers/openshell-kubernetes-real.mjs";
 import { boundedTeardown } from "../helpers/bounded-teardown.ts";
@@ -478,14 +479,7 @@ function workspaceGatewayHostname(workspaceGateway) {
 
 async function assertWorkerCompleted(options) {
   try {
-    await waitFor(options.description, () =>
-      options.events.find(
-        (event) =>
-          event.event === "worker.completed" &&
-          event.revisionId === options.revisionId &&
-          event.outcome === "success",
-      ),
-    );
+    await waitForOpenShellWorkerCompletion(waitFor, options);
   } catch (error) {
     await writeWorkerCompletionDiagnostics(options);
     throw error;
