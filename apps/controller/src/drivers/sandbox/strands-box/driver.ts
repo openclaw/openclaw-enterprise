@@ -16,7 +16,11 @@ import { X509Certificate } from "node:crypto";
 import { request as httpsRequest } from "node:https";
 import { checkServerIdentity } from "node:tls";
 import { isDeepStrictEqual } from "node:util";
-import { createKubernetesClientConfiguration } from "../../kubernetes/client.ts";
+import {
+  createKubernetesClientConfiguration,
+  createKubernetesObjectClient,
+  requireGuardedCreate,
+} from "../../kubernetes/client.ts";
 import { networkPolicySpecToJson, networkPolicyToSdk } from "../../kubernetes/network-policy.ts";
 import type { KubernetesAuthentication } from "../../kubernetes/authentication.ts";
 import { requireWorkspaceSetupConfiguration } from "../../compute/workspace-setup-runtime.ts";
@@ -252,7 +256,8 @@ function isPodUid(value: unknown): value is string {
   return typeof value === "string" && /^[0-9a-f-]{36}$/u.test(value);
 }
 
-type ExecutionContext = SandboxNamespaceContext & { readonly revision: Readonly<AgentRevision> };
+type ExecutionContext = SandboxNamespaceContext &
+  Pick<CredentialDeploymentContext, "revision" | "dispatchStagedWrite">;
 function podReady(pod: unknown): boolean {
   const status = asRecord(asRecord(pod)?.status);
   const conditions = Array.isArray(status?.conditions) ? status.conditions : [];
@@ -762,7 +767,9 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     const created = createKubernetesClientConfiguration(
       this.authentication,
       (message) => new Error(message),
-    ).then(({ sdk, clientConfiguration }) => new sdk.KubernetesObjectApi(clientConfiguration));
+    ).then(({ sdk, clientConfiguration }) =>
+      createKubernetesObjectClient(sdk, clientConfiguration),
+    );
     this.observer = created;
     // Clear a failed client setup so a transient initialization error does not
     // pin observeHarness to { state: "unknown" } until controller restart.
@@ -1152,8 +1159,18 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     const { resource, existing, requireOwner } = await this.preparedRelease(context);
     if (!existing) {
       // Create only. A lost reply is reconciled by the next activation pass.
-      requireOwner();
-      await api(context).create(resource);
+      const dispatch = context.dispatchStagedWrite;
+      if (!dispatch) {
+        throw new DependencyUnavailableError("The Box release requires current Worker authority.");
+      }
+      const create = requireGuardedCreate(api(context));
+      await create(resource, (send) =>
+        dispatch(() => {
+          context.signal.throwIfAborted();
+          requireOwner();
+          return send();
+        }),
+      );
     }
   }
 

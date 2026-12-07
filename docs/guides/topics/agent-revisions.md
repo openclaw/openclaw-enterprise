@@ -69,8 +69,9 @@ The commands below also use `jq`.
    Save the returned Agent revision `id`, version number, and
    `configurationGeneration`. An accepted request means the control plane stored
    the version and queued deployment; it does not mean the Agent is running.
-   If the reply is lost or does not identify a revision for the requested
-   Agent and Namespace, the command can fail after OCC accepts the deployment.
+   OCC may have accepted the deployment even if the reply is lost, names
+   no matching revision, or reports HTTP 408 or a server error (5xx).
+   A `Retry-After` delay alone cannot tell you whether another deploy is safe.
    Keep the same connection options and run `occ agent revisions "$AGENT_ID"`.
    If you identify your revision, check its deployment status in step 4.
    Older versions can remain visible even if you lack `read` on the new Agent
@@ -78,6 +79,16 @@ The commands below also use `jq`.
    deploy concurrently. If you cannot identify your revision, ask an
    administrator to inspect the result. Do not retry while the outcome is
    uncertain. A second accepted request creates another version.
+
+   For some HTTP 503 errors, the CLI shows a request ID when the response
+   header and the error agree. Use this hint only if you trust that OCC sent
+   this reply for your request. A human who can
+   [read this Agent’s audit events](audit-log.md#read-an-agents-audit-events)
+   can check the pages for that time. Look for one successful
+   `openclaw.agents.deploy` lifecycle event with the expected actor and
+   matching `requestId`. Each page has its own request ID. Use the event’s
+   `agentRevisionId` in step 4. A missing or ambiguous match leaves the
+   outcome unresolved. Never deploy again to obtain a request ID.
 
 4. Check the Agent revision ID you saved in step 3.
 
