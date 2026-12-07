@@ -157,7 +157,10 @@ ownership and the verified expiry without rereading Source values. Expiry yields
 `CREDENTIAL_ACTIVATION_PENDING`. Static credentials have no deadline. Convergence
 normally times out in 15 minutes.
 
-Credential Proxy verifies stored material after a lost reply. Sandbox can adopt a
+Credential Proxy verifies stored material after a lost reply. After each confirmed
+startup write, the Sandbox Driver patches one launcher Pod annotation so the kubelet
+projects the file at once. A refused patch, or one unanswered within 10 s, is
+ignored; the periodic sync still delivers the file. Sandbox can adopt a
 matching release after expiry. Replacement launchers reject it. After a POST starts,
 [Stop or withdrawal](../../specs/rfcs/20261118-strands-box/strands-box-held-launch.md#authorization-at-send)
 can still race with material delivery or Box startup. Stop and redeploy to

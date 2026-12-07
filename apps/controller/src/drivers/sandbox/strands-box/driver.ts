@@ -21,6 +21,7 @@ import {
   createKubernetesObjectClient,
   requireGuardedCreate,
 } from "../../kubernetes/client.ts";
+import { KubernetesRequestTimeout, kubernetesRequest } from "../../kubernetes/request.ts";
 import { networkPolicySpecToJson, networkPolicyToSdk } from "../../kubernetes/network-policy.ts";
 import type { KubernetesAuthentication } from "../../kubernetes/authentication.ts";
 import { requireWorkspaceSetupConfiguration } from "../../compute/workspace-setup-runtime.ts";
@@ -1178,24 +1179,37 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     projection: "material" | "release",
   ): Promise<void> {
     try {
-      await target.client.patch(
+      // Under the shared Kubernetes request deadline and the owner's cancellation, so a
+      // reply that never comes cannot hold the pass after the write it follows succeeded.
+      await kubernetesRequest(
+        () =>
+          target.client.patch(
+            {
+              apiVersion: "v1",
+              kind: "Pod",
+              metadata: {
+                name: target.podName,
+                namespace: target.namespace,
+                annotations: { [PROJECTION_ANNOTATION]: projection },
+              },
+            },
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            PatchStrategy.MergePatch,
+          ),
         {
-          apiVersion: "v1",
-          kind: "Pod",
-          metadata: {
-            name: target.podName,
-            namespace: target.namespace,
-            annotations: { [PROJECTION_ANNOTATION]: projection },
-          },
+          cancelled: (reason) => reason,
+          timedOut: () => new KubernetesRequestTimeout("The launcher Pod patch timed out."),
+          deadlineElapsed: () =>
+            new KubernetesRequestTimeout("The launcher Pod patch was not sent."),
+          failed: (error) => error,
         },
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        PatchStrategy.MergePatch,
+        { mutating: true },
       );
     } catch {
-      // A missing Pod or a refused patch leaves delivery to the kubelet's resync.
+      // A missing Pod, a refused or slow patch leaves delivery to the kubelet's resync.
     }
   }
 

@@ -23,6 +23,7 @@ import { ObjectSerializer } from "../../apps/controller/node_modules/@kubernetes
 import { OAuthGrantStore } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { decodeReplacementRuntime } from "../../apps/controller/src/drivers/compute/kubernetes/replacement-runtime.ts";
+import { currentComputeAbortSignal } from "../../apps/controller/src/drivers/compute/operation-context.ts";
 import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
 import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
 import { STOCK_RESPONSES_MATCH } from "../../apps/controller/src/drivers/sandbox/strands-box/model.ts";
@@ -837,7 +838,8 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   await assert.rejects(driver.activateStagedHarness(context), invalidDelivery);
   receipt = report;
   assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
-  nudges.length = 0;
+  // One nudge for the adopted original reply, one after the lost reply's readback.
+  assert.deepEqual(nudges.splice(0), ["material:true", "material:true"]);
   await t.test("first release requires Worker authority before CREATE", async () => {
     const before = pairedWrites;
     await assert.rejects(driver.activateStagedHarness(withoutAuthority), {
@@ -861,6 +863,35 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   );
   await checkDispatch(releaseKey, (signal) => driver.activateStagedHarness({ ...context, signal }));
   assert.deepEqual(nudges.splice(0), ["release:true"]);
+  await t.test("a Pod patch that never answers ends at the request deadline", async (t) => {
+    t.after(() => resources.delete(releaseKey));
+    // Stand-in for the 10 s Kubernetes request timer, so the test need not wait for it.
+    const deadlines: AbortController[] = [];
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    t.mock.method(AbortSignal, "timeout", (ms: number) => {
+      if (ms !== 10_000) {
+        return timeout(ms);
+      }
+      deadlines.push(new AbortController());
+      return deadlines.at(-1)!.signal;
+    });
+    let patched!: () => void;
+    const patching = new Promise<void>((resolve) => (patched = resolve));
+    // Like the client middleware, the stalled request ends only on its abort signal.
+    t.mock.method(kubernetes, "patch", () => {
+      const signal = currentComputeAbortSignal();
+      patched();
+      return new Promise((_resolve, reject) =>
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true }),
+      );
+    });
+    const activation = driver.activateStagedHarness(context);
+    await patching;
+    assert.equal(deadlines.length, 1);
+    deadlines[0]!.abort(new DOMException("timed out", "TimeoutError"));
+    await activation;
+    assert.equal(resources.has(releaseKey), true);
+  });
   await t.test("an owner change during verification blocks release", async (t) => {
     const replacement = new OCCTokenServiceDriver(
       "replacement",
