@@ -105,9 +105,8 @@ Store each value as 64 hexadecimal characters without a trailing newline.
 Keep files mode 0600 and retain the keys for redeployment.
 
 Use the matching release checkout, jq, yq v4, and Node.js matching `engines.node`
-in `package.json`. Installation generates bootstrap credentials and their Secret.
-Before creating OCC inputs, check that the OpenShell PKI job’s
-`openshell-client-tls` Secret exists.
+in `package.json`.
+Verify the OpenShell PKI Job’s `openshell-client-tls` Secret before creating OCC inputs.
 
 ```bash
 : "${OCC_SECRET_DIR:?Set OCC_SECRET_DIR to the protected input directory}"
@@ -139,15 +138,20 @@ platform_kube=(kubectl --kubeconfig "$KUBECONFIG" --context "$CONTEXT" -n "$PLAT
   --from-file="occ=$OCC_SECRET_DIR/routing-key"
 ```
 
-Before the pre-install hook, the installer creates the bootstrap Secret and
-prints the protected recovery directory. It never overwrites Secrets; use
-[existing-Secret mode](production-installation-preparation.md#optional-supply-bootstrap-credentials)
-for deliberately preprovisioned inputs. Only bootstrap receives its read-only
-projection, during installation only. Retain local inputs outside the checkout.
-The service key expires 30 days after registration; Secret changes do not rotate it.
-After failed or uncertain creation or installation, stop and
-[reconcile the attempt](../../reference/authentication/service-api-keys.md#recover-an-incomplete-bootstrap)
-before continuing. Do not regenerate credentials or repeat confirmed creates.
+By default, OCC requires an unused bootstrap Secret name and prints the
+recovery directory before creation.
+
+For [supplied credentials](production-installation-preparation.md#optional-supply-bootstrap-credentials),
+use the linked file steps only. Prepare the Secret with `"${platform_kube[@]}"`
+in `$PLATFORM_NS`. Use the name and keys under `bootstrap.credentials` in
+`$RUN_DIR/values.json`. Add `--bootstrap-credentials=existing` to the install below. [Wrap the retained key](../../reference/authentication/service-api-keys.md#retrieve-the-bootstrap-service-key)
+for `OCC_SERVICE_KEY_FILE`. Authenticate in step 3.
+
+Only bootstrap mounts the Secret read-only during installation. Retain inputs
+outside the checkout. The service key expires 30 days after registration.
+Secret edits cannot rotate it. On failure or uncertainty, stop and
+[reconcile the attempt](../../reference/authentication/service-api-keys.md#recover-an-incomplete-bootstrap).
+Do not regenerate credentials or repeat confirmed creates.
 
 ```bash
 # Allow the initialization hook to reach the DNS Service VIP.

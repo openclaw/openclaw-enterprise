@@ -1,40 +1,37 @@
 ---
 created: 2026-08-25
-updated: 2026-12-04
-last_updated_session: authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2
+updated: 2026-12-07
+last_updated_session: authoring-run/f65c7d50-e771-4d5a-b109-ad56d545a746
 ---
 
 # Production Startup Flow
 
 ## Overview
 
-After Helm starts the private API and Worker, check `/installation` with the service key.
+Verify startup at `/installation` with the service key.
 
 ## Entry Points
 
-- Trigger: Precreate the bootstrap credential Secret, then run
-  `occ installation install` with explicit target, local chart, values and receipt.
-- Source: `scripts/lib/bootstrap-credentials.ts:bootstrapCredentials`,
-  `deploy/helm/openclaw-enterprise/templates/jobs.yaml:8`, and
+- Trigger: `occ installation install` (explicit target, local chart, values, receipt).
+- Source: `internal/occcli/installation_receipt.go:installationInstallCommand`,
+  `deploy/helm/openclaw-enterprise/templates/jobs.yaml:84`,
   `apps/controller/src/composition/production.ts:28`.
 - Assumptions: Explicit kubeconfig/context, enforcing NetworkPolicies, external
-  PostgreSQL, approved immutable images, protected operator files, fresh
-  bootstrap credential Secret, exact API/client selectors, `/32` egress hosts,
-  reviewed control-plane node labels, and an approved private OCC URL.
+  PostgreSQL ([empty history on first install](../reference/settings/operations.md#migration-history)),
+  approved immutable images, protected files, exact API/client selectors,
+  `/32` egress hosts, reviewed control-plane node labels and approved private OCC URL.
 
 ## Flow
 
-First install requires [empty OCE history](../reference/settings/operations.md#migration-history).
-
 ```mermaid
 graph TD
-    subgraph Operator["Operator-owned preparation"]
-        A["Prepare values, Installation YAML and private credential files"]
-        A --> B["Create namespace and Secrets; check prerequisites"]
-        B --> RC["Snapshot inputs and sync intent"]
-        RC --> RN{"Receipt notice write failed?"}
-        RN -->|Yes| RF["Preserve intent; stop before dispatch"]
-        RN -->|No| RD["Sync dispatch marker"]
+    subgraph Operator["Operator and CLI"]
+        A["Prepare namespace and inputs"] --> RC["Check inputs and persist intent"]
+        RC --> RN{"Receipt path printed?"}
+        RN -->|Write failed| RF["Keep intent and stop"]
+        RN -->|Success, generate| BS["Create bootstrap Secret"]
+        BS -->|Verified| RD["Sync dispatch marker"]
+        RN -->|Success, existing| RD
     end
     subgraph Helm["Helm-owned startup"]
         RD --> E["Run Helm install once with attempt marker"]
@@ -60,7 +57,7 @@ graph TD
         U --> W["Report checkpoint; operator reconciles remaining work"]
     end
     subgraph Proof["Operator-owned authenticated proof"]
-        M -->|No| J["Prepare CLI JSON from retained service key"]
+        M -->|No| J["Use generated CLI JSON or wrap supplied key"]
         N --> J
         J --> K["occ installation get from approved client"]
     end
@@ -99,26 +96,30 @@ Installation YAML selects Drivers, Backends, runtime images, projected identity,
 and storage. Secrets supply startup YAML, database credentials and optional CA,
 Better Auth signing and optional ChatGPT administrator credentials.
 
-### 2. Precreate the bootstrap credential Secret
+<a id="2-precreate-the-bootstrap-credential-secret"></a>
 
-`deploy/helm/openclaw-enterprise/templates/jobs.yaml:1` mounts the precreated
-`bootstrap.credentials.secretName` read-only at `/run/openclaw-bootstrap`
-only for bootstrap on install. Token automount stays disabled. Bootstrap needs
-no Secret API access.
+### 2. Prepare bootstrap credentials
 
-`scripts/lib/bootstrap-credentials.ts:bootstrapCredentials` follows Secret symlinks
-and validates both [input files](../reference/authentication.md#installation-and-account-ownership)
-before creating credentials. Upgrades verify the Installation without mounting
-them. Editing retained files does not rotate credentials.
+[Installation preparation](installation-preparation.md) snapshots kubeconfig, chart
+and values. Before recording intent, the CLI checks the release and, by default,
+requires an unused Secret name. [Existing mode and direct Helm](../guides/deploy/production-installation.md#choose-bootstrap-credential-preparation)
+require a prepared Secret.
+
+The CLI syncs intent and its directory. If printing the receipt path fails,
+dispatch stops. Reconcile missing output against the receipt. Generation uses
+`internal/occcli/installation_credentials.go:prepareInstallationBootstrap`
+to save inputs and verify Secret creation.
 
 ### 3. Run Helm initialization
 
-`internal/occcli/installation_receipt.go:installationInstallCommand` snapshots
-kubeconfig/chart/values, checks release states and syncs intent and its directory.
-A failed stdout notice names and preserves intent; dispatch stops. Otherwise the
-CLI syncs the unknown marker before Helm. `observeInstallationJob` records the
-first recognized, attempt-matched Job UID. Reporting errors preserve Helm's
-outcome and never replay install.
+The CLI records an unknown outcome before Helm. `observeInstallationJob` records
+the first attempt-matched Job UID. Reporting failures preserve results without replay.
+
+Only bootstrap mounts `bootstrap.credentials.secretName`
+read-only at `/run/openclaw-bootstrap`. Token automount stays disabled.
+`scripts/lib/bootstrap-credentials.ts:bootstrapCredentials` follows Secret symlinks
+and validates both [files](../reference/authentication.md#installation-and-account-ownership)
+without Secret API access. Upgrades omit this mount. Editing files cannot rotate credentials.
 
 Template failures link to [offline rendering](../guides/deploy/production-handoff.md#record-the-initialization-job-for-handoff).
 The CLI caps Helm stderr at 4 MiB in memory only.
@@ -204,7 +205,7 @@ provisions Driver infrastructure. Operators provide tenant RoleBindings.
 Fresh bootstrap validates and registers credentials, reporting non-secret attempt IDs.
 [`--verify-existing`](../reference/settings/production.md#production-installation-bootstrap-environment)
 checks a populated candidate with the incumbent ID and a read-only snapshot.
-Helm runs ordinary bootstrap. Inconsistent accounts or IAM fail the Job.
+Helm adds `--require-fresh` only on install. Inconsistent accounts or IAM fail the Job.
 Helm failure cannot prove database-hook rollback.
 
 ### 4. Start private API and worker Deployments
@@ -308,7 +309,7 @@ Neither has independent high availability. See the
 
 `internal/occclient/client.go:Client.GetInstallation`
 
-Prepare private CLI JSON with [the retained `data.key`](../reference/authentication/service-api-keys.md#retrieve-the-bootstrap-service-key).
+Use generated `bootstrap-client-key.json` or [prepare private `data.key` JSON](../reference/authentication/service-api-keys.md#retrieve-the-bootstrap-service-key).
 Bootstrap emits no credentials. The API and worker cannot retrieve them.
 Authenticated `occ installation get` supplies the Installation ID. The startup
 Secret's `openclaw.dev/installation-id` annotation binds upgrades to it.
@@ -343,7 +344,7 @@ The shell initializes the missing annotation, patches with UID and
   `apps/controller/src/api-startup.ts:startupFailureFields` passes these diagnostics
   to `server.mjs`.
 - [Diagnose failures by Job UID](../guides/deploy/production-handoff.md#resume-an-installation-in-progress).
-  Check for unsafe output storage, existing outputs, database-role failures,
+  Check credential paths, Secret conflicts, database roles,
   `AUTH_SECRET_INVALID`, `AUTH_BASE_URL_INVALID` and administrator/IAM mismatch.
 - Changing an external startup Secret alone does not restart the API or worker;
   run an explicit rollout and repeat readiness plus authenticated proof.
@@ -370,6 +371,7 @@ The shell initializes the missing annotation, patches with UID and
 
 ## Changelog
 
+- 2026-12-07 12:44: Correct bootstrap Secret timing. (authoring-run/f65c7d50-e771-4d5a-b109-ad56d545a746 - 86349ff58ea20d4ba88f77d05f684add7b66ca02)
 - 2026-12-04 14:58: Use the same routing schema at startup and in Compute. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - f76f20ffbdbcb1d8567cfdfa300601158ee74efb)
 - 2026-12-04 10:31: Detect changing EKS addresses. (authoring-run/7d28db2f-fbed-4f0b-a29a-62c3b415cf21 - 00cd8bbeae5478bd83f457bfc6479e2ea328af3f)
 

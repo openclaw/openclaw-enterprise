@@ -61,7 +61,7 @@ Provide these cluster services before installing OCC:
 | Requirement               | Operator preparation                                                                                               |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | Private gateway state     | An explicit block-backed filesystem StorageClass supporting `10Gi` RWO claims and reliable SQLite locking.         |
-| Bootstrap credentials     | An existing Secret containing the administrator password and service key; create it before Helm installation.      |
+| Bootstrap credentials     | By default, the CLI creates the Secret. Prepare it first for direct Helm or `--bootstrap-credentials=existing`.    |
 | Dedicated Agent workspace | A default StorageClass supporting `40Gi` RWO claims. Embedded Agents do not need this Harness claim.               |
 | PostgreSQL                | An external database with separate application and migrator roles and verified TLS.                                |
 | Container registry        | Push access for the image builder and pull access from every eligible node, including tenant workloads.            |
@@ -121,8 +121,8 @@ in the profile input and rerender, or edit the copied manual examples:
 - Set `controlPlane.nodeSelector` and
   `drivers.compute.configuration.runtime.gatewayNodeSelector` to the trusted
   pool's labels, and `runtime.nodeSelector` to the Agent pool's labels.
-- Replace the bootstrap and gateway StorageClass placeholders with the classes
-  prepared above. The dedicated Harness workspace uses the cluster default.
+- Use the prepared StorageClass for gateway state.
+  The dedicated Harness workspace uses the cluster default.
 - Replace sample image references, CIDRs, DNS/client selectors, cluster name,
   administrator email, and HTTPS origin.
 - The example sets `database.caSecretName: occ-rds-ca`. For a database whose CA
