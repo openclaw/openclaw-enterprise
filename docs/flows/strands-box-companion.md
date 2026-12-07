@@ -93,7 +93,7 @@ Isolate the Kubernetes 1.35 cluster and keep tenant labels Restricted. Exempting
    [node profiles](../../deploy/runtime/strands-box/profiles/README.md) in enforce mode.
    The seccomp generator requires the OCI Linux specification from an ordinary
    Restricted container using the reviewed containerd defaults.
-2. Install the [admission policy and deny binding](../../deploy/runtime/strands-box/admission/render.mjs)
+2. Install the [admission policy and deny binding](../../deploy/runtime/strands-box/admission/render.ts)
    for the exact image, ReplicaSet controller ServiceAccount and
    `request.namespace`. Use the same namespace in the
    [stock launcher configuration](../reference/drivers/strands-box.md#stock-launcher-preview)
@@ -104,7 +104,7 @@ Isolate the Kubernetes 1.35 cluster and keep tenant labels Restricted. Exempting
    workload templates, configuration, Secrets, exec and attach to trusted operators
    and OCE. Exclude untrusted mutating webhooks. The creator check identifies
    the controller only. Restrict who can write its Deployment.
-3. Check [admission](../../deploy/runtime/strands-box/admission/check.mjs)
+3. Check [admission](../../deploy/runtime/strands-box/admission/check.ts)
    against the generated Deployment. The lab uses the
    `kube-system:replicaset-controller` ServiceAccount. Compare sensitive path
    access in the Agent and child against a same-node Restricted container.
