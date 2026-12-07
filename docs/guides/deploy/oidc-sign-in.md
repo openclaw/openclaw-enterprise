@@ -33,20 +33,25 @@ under `auth.oidc.providers.<key>`.
 
 ## Register the client
 
-Create a confidential web client (authorization code flow, no implicit grant) with one
-redirect URI: `OCC_AUTH_BASE_URL` followed by `/api/auth/providers/oidc/callback`, for
-example `https://occ.example.com/api/auth/providers/oidc/callback`. The controller
-sends PKCE and a nonce. It requests `openid`, adding `email`, `profile` and
+Create a confidential web client for each provider. Use the authorization code
+flow and disable the implicit grant. Append the correct callback path to
+`OCC_AUTH_BASE_URL` and register that exact redirect URI.
+
+- For a single provider under `auth.oidc`, use `/api/auth/providers/oidc/callback`.
+  At most one named provider can keep this path with `legacyCallback: true`.
+- For each other [named provider](#multiple-oidc-providers), use
+  `/api/auth/providers/oidc/<key>/callback`. For example, register
+  `https://occ.example.com/api/auth/providers/oidc/staff/callback` for `staff`.
+
+The controller sends PKCE and a nonce. It requests `openid`, adding `email`, `profile` and
 configured additional scopes when enrollment is enabled. Save the client ID and secret to protected files.
 
 For first-login account creation, configure the IdP to include a standard `email`
 and the admission group claim in its signed ID token. A single group may be a
-string; multiple groups use an array of strings. Set
-`auth.oidc.enrollment.createAccount.requireVerifiedEmail: false` only when your
-policy permits creating accounts with unverified email. The default is `true`.
-The same field works in `controlPlane.oidc.enrollment` for installation profiles
-and in the `OCC_AUTH_OIDC_ENROLLMENT` JSON object. See the
-[enrollment policy](../../reference/authentication/team-enrollment.md) for claim
+string; multiple groups use an array of strings. In that provider's
+`enrollment` settings, set `createAccount.requireVerifiedEmail: false` only when
+your policy permits accounts with unverified email. The default is `true`.
+See the [enrollment policy](../../reference/authentication/team-enrollment.md) for claim
 validation, initial access and collision handling.
 
 Copy four values from the IdP's discovery document
@@ -71,8 +76,10 @@ The `issuer` value must equal the ID token's `iss` exactly, trailing slash inclu
 
 ## Configure the chart
 
-Create a dedicated Secret, distinct from every other Secret the chart reads, including
-the Google one:
+The example configures one provider. For [named providers](#multiple-oidc-providers),
+repeat the Secret command with each provider's name, keys and files. Use a
+dedicated Secret distinct from every other Secret the chart reads, including
+the Google Secret.
 
 ```bash
 kubectl -n openclaw-system create secret generic occ-oidc-login \
@@ -80,7 +87,7 @@ kubectl -n openclaw-system create secret generic occ-oidc-login \
   --from-file=client-secret=/secure/occ/oidc-client-secret
 ```
 
-Then set these values:
+For the single provider, set these values:
 
 ```yaml
 auth:
@@ -134,9 +141,8 @@ top-level single-provider fields (`auth.oidc.enabled: true` and any shared
 `caSecretName`/`caSecretKey` stay under `auth.oidc`). Each provider requires its own
 dedicated `secretName`, a distinct `(issuer, clientId)` pair, and a distinct
 label after ignoring case and collapsing repeated spaces (including “Google” when enabled).
-Register `<OCC_AUTH_BASE_URL>/api/auth/providers/oidc/<key>/callback` on each IdP
-client, or set `legacyCallback: true` on at most one migrated provider to retain
-`/api/auth/providers/oidc/callback`. Attach subjects to a named provider with
+[Register each client](#register-the-client) with its exact callback.
+Attach subjects to a named provider with
 `POST /api/auth/accounts/:userId/providers/oidc/:providerKey`. See
 [OIDC controller settings](../../reference/settings/oidc.md#multiple-oidc-providers)
 and [single-to-multi-provider upgrade](oidc-upgrade.md#upgrade-from-single-provider-to-multiple-oidc-providers).

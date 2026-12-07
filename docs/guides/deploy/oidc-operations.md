@@ -1,11 +1,7 @@
 # Operate OIDC sign-in
 
-These procedures keep a running [OIDC sign-in](oidc-sign-in.md) working: rotating the
-client secret and signing keys, managing multiple providers, reading an IdP outage,
-offboarding a person, and checking the audit record. Commands assume the chart's
-`openclaw-system` namespace and the `occ-oidc-login` Secret from
-[Configure the chart](oidc-sign-in.md#configure-the-chart); in multi-provider
-deployments, substitute the target provider's dedicated `secretName`.
+Use the namespace and API Deployment from your [OIDC setup](oidc-sign-in.md#configure-the-chart).
+The examples use `openclaw-system` and `openclaw-enterprise-api`.
 
 ## Rotate the client secret
 
@@ -20,18 +16,28 @@ start again. Unexpired attempts for unchanged providers can finish as usual.
    until step 3. Otherwise the IdP refuses the running API from this moment: each new token
    exchange for that provider fails as `PROVIDER_UNAVAILABLE` with `cause: client_rejected` until the API
    restarts, so do steps 2 and 3 at once.
-2. Save the new secret to the protected file and replace the Secret in place. The plain
-   `kubectl create secret` command fails once the Secret exists:
+2. Save the new secret as UTF-8 in a protected file without an extra newline.
+   Find the provider under `auth.oidc` or `auth.oidc.providers.<key>`. Replace
+   `name` and `key` below with its `secretName` and `clientSecretKey`. Set
+   `file` to the protected file for that provider. The example shows the defaults
+   for a single provider.
+
+   If a tool manages the Secret, update its source and wait for the change.
+   Otherwise, use `jq` and `kubectl` to replace only the client secret.
+   This leaves the client ID under `clientIdKey` (default `client-id`) and other
+   keys intact. Confirm the update before restarting the API.
 
    ```bash
-   kubectl -n openclaw-system create secret generic occ-oidc-login \
-     --from-file=client-id=/secure/occ/oidc-client-id \
-     --from-file=client-secret=/secure/occ/oidc-client-secret \
-     --dry-run=client -o yaml | kubectl apply -f -
+   set -o pipefail
+   name=occ-oidc-login
+   key=client-secret
+   file=/secure/occ/oidc-client-secret
+   jq -en --arg key "$key" --rawfile value "$file" '
+     select($value != "") |
+     [{op: "replace", path: ("/data/" + $key), value: ($value | @base64)}]
+   ' | kubectl -n openclaw-system patch secret "$name" \
+         --type=json --patch-file=/dev/stdin
    ```
-
-   `kubectl apply` may warn that the Secret lacks its last-applied annotation; it
-   patches the Secret anyway.
 
 3. Restart the API and wait for it:
 
@@ -87,8 +93,10 @@ isolated to the affected provider instance:
   connection. If no callback reaches OCE, there is no callback failure for
   OCE to log or audit.
 - **The API cannot complete token exchange or fetch the JWKS.** Both requests
-  share a 10-second deadline. For provider unavailability, the API returns the
-  browser to `/console/?authError=oidc&authReason=provider-unavailable`.
+  share a 10-second deadline. For example, an outage on the keyed `staff` route
+  redirects the browser to `/console/?authError=oidc/staff&authReason=provider-unavailable`.
+  The unkeyed callback uses `/console/?authError=oidc&authReason=provider-unavailable`,
+  including when a named provider keeps that callback.
   The Console suggests trying later or using **Recovery sign-in** in
   `recovery-only` mode. Check the `PROVIDER_UNAVAILABLE` audit reason and
   the `step` and `cause` in the
@@ -121,8 +129,8 @@ Existing sessions remain valid during an IdP outage. The recovery account
 can sign in with its password. Under `passwordSignIn: all`, other enabled,
 enrolled users can also use a known password. OIDC enrollment provides none.
 
-For `EXTERNAL_IDENTITY_REJECTED`, the Console can suggest attaching an identity
-at `/console/?authError=oidc`. Token verification can fail the same way.
+For `EXTERNAL_IDENTITY_REJECTED`, the Console can suggest attaching an identity.
+Token verification can fail with the same redirect.
 Check ID token verification, including signature, issuer, audience, expiry
 and nonce. Confirm the provider instance before changing attachments.
 A disabled account returns `authReason=account-disabled`. A callback failure

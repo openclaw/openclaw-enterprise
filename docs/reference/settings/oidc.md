@@ -18,6 +18,9 @@ for setup.
 profile uses `controlPlane.oidc.enrollment`. Absence requires explicit identity
 attachment and disables automatic account creation.
 
+For single and named providers, enter literal values in Helm. Before upgrading an older chart,
+[check settings that contain dollar signs](../../guides/deploy/oidc-upgrade.md#preserve-oidc-values-during-a-chart-upgrade).
+
 ## Multiple OIDC providers
 
 Configure up to eight named OIDC providers under `auth.oidc.providers.<key>`
@@ -44,10 +47,6 @@ Each provider entry accepts:
 Choose distinct Console button labels, including “Google” when Google sign-in is
 enabled. The comparison collapses repeated ASCII spaces and uses Unicode simple
 case folding. Each provider also needs a distinct `(issuer, clientId)` pair.
-
-Enter literal values in Helm, including any dollar signs. The chart preserves
-them in OIDC endpoints, labels and enrollment settings when Kubernetes builds
-the API container environment.
 
 In multi-provider mode, the chart renders `OCC_AUTH_OIDC_PROVIDERS` with the sorted
 comma-separated provider keys, plus per-provider variables prefixed with

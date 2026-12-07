@@ -48,8 +48,8 @@ initial access; it never links them by email.
 
 Changing a client ID, or the OIDC issuer, creates a new provider instance and ends
 old-instance sessions on their next request. Attach identities under the intended
-instance explicitly. Client-secret rotation invalidates pending attempts and
-preserves attachments. Direct GitHub browser sign-in is retired; follow the
+instance explicitly. Client-secret rotation invalidates pending attempts for that
+provider and preserves attachments. Direct GitHub browser sign-in is retired; follow the
 [upgrade procedure](../../guides/deploy/oidc-upgrade.md) before installing this release.
 Repository GitHub credentials remain separate.
 
@@ -72,7 +72,11 @@ The starting tab posts `attemptId` to the provider's `/result` route and receive
 the callback session's `sessionKey` once, only while that session cookie is current.
 The exchange does not issue or extend a session.
 
-Failure returns to `/console/?authError=oidc` (or `google`) without automatic retry.
+On failure, the callback redirects to `/console/?authError=<route>` without
+automatic retry. The value is `google`, `oidc` for the unkeyed callback
+(including `legacyCallback: true`), or `oidc/<key>` for a keyed callback.
+For example, `/console/?authError=oidc/staff` identifies the `staff` route.
+
 An authenticated identity attached to a disabled account gets
 `authReason=account-disabled`, audited as `ACCOUNT_DISABLED`. Provider unavailability
 gets `authReason=provider-unavailable`, audited as `PROVIDER_UNAVAILABLE`.

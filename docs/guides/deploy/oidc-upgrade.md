@@ -16,7 +16,9 @@ Group memberships through OIDC enrollment.
    password sign-in before changing external authentication. Keep its credentials
    protected and available throughout the upgrade.
 2. Configure the selected IdP using the [OIDC sign-in guide](oidc-sign-in.md).
-   Verify its issuer, client ID, callback, TLS trust, and API egress. If an OIDC
+   Verify its issuer, client ID, callback, TLS trust, and API egress.
+   [Check values that contain dollar signs](#preserve-oidc-values-during-a-chart-upgrade).
+   If an OIDC
    provider is already configured, use that instance; a different issuer or
    client ID changes identity links and needs a separate reviewed change.
 3. Record the existing OCE user ID, Principal, external methods, and intended
@@ -178,10 +180,28 @@ Reconcile account disablements, session revocations and service-key revocations
 that occurred after the selected recovery point. Check existing sessions
 separately from new sign-ins.
 
+## Preserve OIDC values during a chart upgrade
+
+Check for dollar signs before upgrading, even if you keep the single provider
+under `auth.oidc`. In Helm values or the installation profile, enter the exact
+issuer, endpoint URLs, button label and enrollment values the API should use.
+The chart now preserves dollar signs for both single and named providers.
+
+If you wrote `team$$ops` for an older chart to get `team$ops`, enter `team$ops`.
+Keep `$$` where you intend two dollar signs. If you used `$(NAME)` for a variable,
+enter the intended public value. Keep credentials in their Secret unchanged.
+
+Keep the old values for rollback. The image upgrade helper refuses changes to
+authentication settings. If the charts need different values, stop the image
+upgrade. Plan the chart and values change together during
+[stopped maintenance](auth-maintenance.md#stop-every-writer). Before reopening
+access, verify a fresh sign-in to the same account. Check that any admission
+rule accepts an eligible user and refuses an ineligible one.
+
 ## Upgrade from single-provider to multiple OIDC providers
 
-Move an existing single-provider `auth.oidc` deployment to `auth.oidc.providers.<key>`
-without re-attaching identities or changing the IdP redirect URI during the upgrade:
+[Check the literal values](#preserve-oidc-values-during-a-chart-upgrade) first.
+To keep existing attachments and the registered redirect URI, follow these steps.
 
 1. Move `issuer`, `authorizationUrl`, `tokenUrl`, `jwksUrl`, and any
    `enrollment` rule from `auth.oidc` to `auth.oidc.providers.<key>` (for
