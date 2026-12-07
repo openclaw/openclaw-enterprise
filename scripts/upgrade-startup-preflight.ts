@@ -253,11 +253,14 @@ if (process.env.${draftsVariable} !== undefined) {
         resolveConfiguredHarnessId(values);
         settings.refuseUndeployableConfigurationValues(values);
       }
-      if (checkDelivery) {
+      if (dedicatedModelDelivery) {
         try {
           checkDelivery({ dedicatedModelDelivery }, drivers.sandboxDriver, workload, false);
         } catch (error) {
-          throw new Error(error.message + " The upgrade cannot opt in. Stop this Agent before the upgrade, then review and deploy it manually with --development.");
+          if (error.name !== "ResourceStateConflictError") {
+            throw error;
+          }
+          throw new Error(error.message + " The upgrade cannot opt in. Stop this Agent before the upgrade. Afterward, review and deploy it manually with --development.");
         }
       }
     } catch (error) {
@@ -491,8 +494,8 @@ function documents(path: string): JsonObject[] {
 }
 
 // Gathers the helper's per-Agent drafts (one JSON line each: the Agent, its name and its saved
-// Configuration) into separate API and worker inputs. If the API inputs fit beside the
-// Installation, reserve their space before considering the worker's channel targets.
+// Configuration) into separate API and Worker inputs. Reserve space for the deployment
+// decision first, then Configuration values and the Worker’s channel targets.
 function drafts([draftsPath, installationPath, outputPath, channelTargetsPath]: [
   string,
   string,

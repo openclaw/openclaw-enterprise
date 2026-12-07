@@ -1229,7 +1229,7 @@ async function main(options: Options) {
       );
     }
     // A retry can recover an existing revision without opting in to a new deployment.
-    if (!existingSource || options.replaceKey) {
+    if (!agent || !existingSource || options.replaceKey) {
       checkDeploymentChoice();
     }
     let enteredCredential: string | undefined;
@@ -1295,19 +1295,8 @@ async function main(options: Options) {
       expectedConfiguration = await ensureManagedConfiguration(agent);
     }
     const agentPath = `${base}/agents/${agent.id}`;
-    progress("Authorizing the Agent to use its exact model credential...");
-    await ensureModelCredentialGrant(api, base, agent, modelCredential);
-    const credentials = await objectResponse(
-      api,
-      "transportConfigured",
-      "GET",
-      `${agentPath}/runtime-credentials`,
-    );
-    if (!credentials.transportConfigured) {
-      await checkProvisioning();
-      await api("POST", `${agentPath}/runtime-credentials`, {});
-    }
-
+    // Recover an accepted deployment first. A fresh one needs consent before
+    // a retry can restore the Agent's Source grant or transport credentials.
     if (!record.revisionId) {
       const newest = await newestRevisionId(api, agentPath);
       if (record.previousRevisionId === null) {
@@ -1329,26 +1318,42 @@ async function main(options: Options) {
       }
       if (latest && latest.id !== record.previousRevisionId) {
         record.revisionId = latest.id;
+        await save(record);
       } else {
         checkDeploymentChoice();
-        const beforeDeploy = await objectResponse(
-          api,
-          "id",
-          "GET",
-          `${base}/configurations/${record.configurationId}`,
-        );
-        assertManagedConfiguration(beforeDeploy, record, expectedConfiguration);
-        await checkProvisioning();
-        if (local.sandboxDriver === "openshell") {
-          await saveOpenShellModelNetwork(api, local.kubectl, agentPath, authMethod);
-        }
-        progress("Deploying the Agent to local Kubernetes...");
-        const revision = await objectResponse(api, "configuration", "POST", `${agentPath}/deploy`, {
-          development: options.development,
-        });
-        assertManagedRevision(revision, record, expectedConfiguration);
-        record.revisionId = revision.id;
       }
+    }
+    progress("Authorizing the Agent to use its exact model credential...");
+    await ensureModelCredentialGrant(api, base, agent, modelCredential);
+    const credentials = await objectResponse(
+      api,
+      "transportConfigured",
+      "GET",
+      `${agentPath}/runtime-credentials`,
+    );
+    if (!credentials.transportConfigured) {
+      await checkProvisioning();
+      await api("POST", `${agentPath}/runtime-credentials`, {});
+    }
+
+    if (!record.revisionId) {
+      const beforeDeploy = await objectResponse(
+        api,
+        "id",
+        "GET",
+        `${base}/configurations/${record.configurationId}`,
+      );
+      assertManagedConfiguration(beforeDeploy, record, expectedConfiguration);
+      await checkProvisioning();
+      if (local.sandboxDriver === "openshell") {
+        await saveOpenShellModelNetwork(api, local.kubectl, agentPath, authMethod);
+      }
+      progress("Deploying the Agent to local Kubernetes...");
+      const revision = await objectResponse(api, "configuration", "POST", `${agentPath}/deploy`, {
+        development: options.development,
+      });
+      assertManagedRevision(revision, record, expectedConfiguration);
+      record.revisionId = revision.id;
       await save(record);
     }
     // A later deploy, such as the `occ agent deploy` that Stop's notice suggests, supersedes
