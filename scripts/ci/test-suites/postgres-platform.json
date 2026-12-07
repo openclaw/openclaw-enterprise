@@ -221,6 +221,7 @@
     {
       "path": "tests/integration/postgres-staged-strands-credential-binding.test.ts",
       "expectedTests": [
+        "stock AMD64 Strands Box starts and recovers a saved model Agent across guarded admission",
         "Strands Box admitted credentials preserve exact Agent and Source authority",
         "only the approved saved Agent can deploy a whole-Agent Responses Source"
       ]
