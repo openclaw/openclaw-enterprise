@@ -178,6 +178,14 @@ export async function verifyDatabaseStartupTrust(t: TestContext) {
         .filter(({ value }) => value !== undefined)
         .map(({ name, value }) => [name, value]),
     );
+    // The startup Job parses sign-in settings before it opens the database.
+    // Stand in for the OIDC credentials Kubernetes supplies from Secret references.
+    for (const { name, valueFrom } of command.env) {
+      const ref = valueFrom?.secretKeyRef;
+      if (name.startsWith("OCC_AUTH_OIDC_") && ref) {
+        environment[name] = `synthetic-${ref.key}`;
+      }
+    }
     const run = (url: string) =>
       execute(process.execPath, argv, {
         env: {
