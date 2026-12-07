@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: 2026-12-07
-last_updated_session: authoring-run/00571ba7-a146-49f6-9ed7-aab69d03f137
+last_updated_session: authoring-run/0f74a4a6-67ed-434b-b8cd-e8fefa9cebea
 ---
 
 # Credential source lifecycle flow
@@ -136,7 +136,7 @@ For [OpenShell custody](../reference/credential-sources/openshell.md), `apps/con
 
 Worker authenticates the Box launcher and verifies access and projections before release. Box reads direct tokens from `credsd://api_<N>`, keeping them out of the launcher environment. Static tokens stay fixed in `-material` without `expires_at`; Box reloads OAuth from `-refresh`. Each mounted file (`material.json` or `tokens.json`) must fit within 64 KiB.
 
-For every Sandbox process, admission freezes [three OAuth requests](../reference/credential-sources.md#codex-account-model-requests) or [seven base PAT requests](../reference/credential-sources/managed-static.md#codex-pat). [Enabled hosted plugins](agent-plugins.md#2-admit-an-immutable-plugin-deployment) add exact requests for managed PATs. Both use placeholders. Worker projects trusted OAuth account metadata.
+On OpenShell, admission grants every Sandbox process [three OAuth](../reference/credential-sources.md#codex-account-model-requests) or [seven PAT](../reference/credential-sources/managed-static.md#codex-pat) base requests. [Enabled hosted plugins](agent-plugins.md#2-admit-an-immutable-plugin-deployment) add requests to either binding. Both use placeholders. Worker projects trusted OAuth account metadata.
 
 Sandbox rejects overlapping public routes and unsupported broad Plugin grants. [Managed MCP](../reference/drivers/credential-proxy.md) limits RPCs and tools to the approved endpoint. For Git, Proxy checks full policy, allowing name-only rules for approved attached Providers. OpenShell derives each policy request ID from Agent revision and Sandbox resource version. Compute waits for Sandbox policy and Proxy readiness.
 
@@ -252,6 +252,7 @@ For retries, match audit events to `credential.resolution_failed` or `credential
 
 ## Changelog
 
+- 2026-12-07 22:26: Include hosted requests on Codex OAuth bindings. (authoring-run/0f74a4a6-67ed-434b-b8cd-e8fefa9cebea - 5ce686733db72428e47ebf5463d77c98e08c14d5)
 - 2026-12-07 18:14: Link model renewal and both Strands startup checks. (authoring-run/00571ba7-a146-49f6-9ed7-aab69d03f137 - d93d138cfae8d86e4d3bec615181b4e6f5ccc54b)
 - 2026-12-06 00:42: Link the Box checks to their PostgreSQL suite. (authoring-run/224db829-f9b8-4d7d-b806-2d825d094acc - c97d2b6de3e8c320b21b124fa3fe3cfd4af6b33a)
 - 2026-12-05 08:36: Link the Strands checks in their separate PostgreSQL suites. (authoring-run/83265db9-89e2-4d91-b249-1a4e1ae9c615 - 9bc88c9172fac23fa0e510af0e1e19fa09a81f99)

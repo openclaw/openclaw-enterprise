@@ -51,16 +51,15 @@ deployment on the merged code and a genuine Codex PAT turn remain unverified.
 
 ### Codex account model requests
 
-Device login permits these requests to `chatgpt.com:443`. OCC refuses alternate workspace origins.
+Built-in Codex device login lets every Sandbox process use these three requests
+on `chatgpt.com:443`. OCC refuses alternate workspace origins.
 
 - `POST /backend-api/codex/responses`
 - `GET /backend-api/wham/accounts/check`
 - `GET /backend-api/wham/config/bundle`
 
-Both proxies let every process in the Agent use these requests.
-
-- **OpenShell.** OCC adds the requests without a saved network rule or Installation ceiling entry. The OpenShell transport limits above apply.
-- **[Stock Strands Box](drivers/strands-box.md#use-a-managed-model-source).** Explicitly approve the saved Agent and Source. Box requires HTTPS. The same grant mechanism supports static model Sources on their own approved routes. Box cannot enforce executable restrictions and does not support Codex PATs.
+- **OpenShell.** OCC adds the base requests without a saved network rule or Installation ceiling entry. Enabled hosted plugins add [selected requests](drivers/codex-plugin.md#hosted-plugin-requests) on the same origin. The OpenShell transport limits above apply to all these requests.
+- **[Stock Strands Box](drivers/strands-box.md#use-a-managed-model-source).** Explicitly approve the saved Agent and Source. Box requires HTTPS and permits only the three base requests for device login. The same grant mechanism supports static model Sources on their own approved routes. Box cannot enforce executable restrictions and does not support Codex PATs.
 
 ## Register a source
 
@@ -128,11 +127,11 @@ OCC qualifies the complete policy against the selected OpenShell Sandbox and Cre
 
 ## Use a Codex PAT Source
 
-Bind a static `codex-pat` Source for model access. First deployment can use the
-[seven fixed PAT requests](credential-sources/managed-static.md#codex-pat) allowed
-by the Installation. A dedicated Agent with an enabled hosted plugin also receives its [selected plugin requests](drivers/codex-plugin.md#hosted-requests-with-a-managed-pat). The PAT reference describes the temporary transport exception.
-For hosted Apps, [enroll the PAT](../guides/deploy/credential-lifecycle.md#enroll-a-codex-pat-source)
-and grant the caller Source operate access. The Codex Plugin Driver verifies the account with the issuer. This covers Codex hosted Apps, which use their own catalog.
+A static `codex-pat` model Source grants [seven base requests](credential-sources/managed-static.md#codex-pat)
+with a temporary transport exception. Enabled hosted plugins add
+[selected requests](drivers/codex-plugin.md#hosted-plugin-requests).
+For hosted discovery, [enroll the PAT](../guides/deploy/credential-lifecycle.md#enroll-a-codex-pat-source)
+and grant the caller Source `operate`. The Codex Plugin Driver verifies the account with the issuer.
 
 ## Update a source
 
