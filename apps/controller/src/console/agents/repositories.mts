@@ -244,7 +244,10 @@ export function createRepositoryFields(
     scopedGrants?: [string, ReviewedGrant][] | undefined;
   } = {},
   // Read no choices until start(): Create Agent's permission answer is not known yet.
-  { held = false }: { held?: boolean } = {},
+  {
+    held = false,
+    requiresRepositories = () => false,
+  }: { held?: boolean; requiresRepositories?: () => boolean } = {},
 ) {
   const intent = initial.repositoryAccess;
   const recentKey = context.operatorId
@@ -266,7 +269,6 @@ export function createRepositoryFields(
   // Set before any render: a held form renders before its first read (finding 2909).
   let searchState: SearchState = { query: "", browsing: false, dismissed: false, page: 0 };
   let loadGeneration = 0;
-  let loadedAfterReset = false;
   const status = element(
     "p",
     { className: "hint", role: "status" },
@@ -316,7 +318,9 @@ export function createRepositoryFields(
     element("option", { value: "profiles" }, "Access profiles"),
   );
   const scoped = () => mode.value === "scoped";
-  const hasPolicy = () => scoped() && (state.selected.size > 0 || keepPair.checked);
+  const hasSelection = () => state.selected.size > 0 || keepPair.checked;
+  const hasPolicy = () => scoped() && hasSelection();
+  const missingRequiredSelection = () => requiresRepositories() && state.selected.size === 0;
   // Only a new, blank picker can default to policy. Never reinterpret a Preset,
   // a restored selection or a creator's explicit choice on catalog refresh.
   let chooseDefault = !initial.agentId && !intent && !state.selected.size && !initial.scopedGrants;
@@ -374,7 +378,13 @@ export function createRepositoryFields(
   let clients: GitHubAppClient[] = [];
   const clientSelect = element("select", { id: "github-app-client" });
   const clientStatus = element("p", { className: "hint", role: "status" });
-  const retryClients = button("Retry GitHub App Clients", () => void loadClients());
+  const retryClients = button("Retry GitHub App Clients", () => {
+    void loadClients();
+    // Refresh the draft's Save explanation as soon as Retry starts.
+    if (!initial.agentId) {
+      onChange(false);
+    }
+  });
   const clientField = element(
     "div",
     {},
@@ -428,6 +438,7 @@ export function createRepositoryFields(
     account.hidden = true;
     pairField.hidden = !installations || (!installations.length && !selectedInstallationId);
     keepPairField.hidden =
+      requiresRepositories() ||
       context.installationAdmin !== true ||
       !installations ||
       !selectedInstallationId ||
@@ -1462,25 +1473,66 @@ export function createRepositoryFields(
       details.open = expandedDetails.includes(details.dataset.accessCustomize);
     }
   }
+  function validRepositories() {
+    return (
+      hasSelection() &&
+      !missingRequiredSelection() &&
+      [...state.selected.keys()].every((ref) => !invalid(ref))
+    );
+  }
   function hasValidSelection() {
     if (withdrawing()) {
       return true;
     }
     return (
       state.discovery === "ready" &&
-      (state.selected.size > 0 || keepPair.checked) &&
       !permissionConflict() &&
-      [...state.selected.keys()].every((ref) => !invalid(ref)) &&
+      validRepositories() &&
       (!scoped() || validClient())
     );
   }
-  function validate({ required = false } = {}) {
+  function clientStep() {
+    if (installations) {
+      return "Review the GitHub account in Repositories.";
+    }
+    if (context.installationAdmin !== true) {
+      return "An Installation administrator must select a GitHub App Client for this draft.";
+    }
+    if (clientState === "failed") {
+      return "Retry the GitHub App Client list in Repositories.";
+    }
+    if (clientState !== "ready") {
+      return "Waiting for the GitHub App Client list.";
+    }
+    return clients.length
+      ? "Select a GitHub App Client in Repositories to save this draft."
+      : "No GitHub App Client is available for this draft. See Repositories for setup.";
+  }
+  // Save stays visible on every tab. Name only the choices that still need attention.
+  function draftSelectionHint() {
+    if (permissionConflict()) {
+      return "Resolve the permission mismatch in Repositories before saving the Agent draft.";
+    }
+    if (state.discovery !== "ready") {
+      return "Check repository availability on the Repositories tab.";
+    }
+    const steps: string[] = [];
+    if (!validRepositories()) {
+      steps.push("Fix or remove unavailable selections in Repositories.");
+    }
+    if (!validClient()) {
+      steps.push(clientStep());
+    }
+    return steps.join(" ");
+  }
+  function validate() {
     validation.hidden = true;
-    if (!isSettled() || blocksCreate()) {
+    // Create explains a missing required selection in its recovery panel on every tab.
+    if (!isSettled() || blocksCreate() || missingRequiredSelection()) {
       section.focus();
       return false;
     }
-    if (withdrawing() || (state.selected.size === 0 && !required && !keepPair.checked)) {
+    if (withdrawing() || !hasSelection()) {
       return true;
     }
     if (hasPolicy() && !validClient()) {
@@ -1497,12 +1549,10 @@ export function createRepositoryFields(
       section.focus();
       return false;
     }
-    if ((!state.selected.size && required) || [...state.selected.keys()].some(invalid)) {
+    if ([...state.selected.keys()].some(invalid)) {
       validation.textContent = scoped()
         ? "Select at least one supported GitHub repository and remove any unavailable selections."
-        : state.selected.size
-          ? "Choose approved access for each selected repository."
-          : "Select at least one current repository and an authorization level to retry this Agent, or start a new draft.";
+        : "Choose approved access for each selected repository.";
       validation.hidden = false;
       revealInvalidSelections();
       renderCards();
@@ -1646,7 +1696,6 @@ export function createRepositoryFields(
       chooseDefault = false;
       state.discovery = "ready";
       choices.setAttribute("aria-busy", "false");
-      loadedAfterReset = clearSelections;
       revealInvalidSelections();
       render();
       onChange(false);
@@ -1755,7 +1804,8 @@ export function createRepositoryFields(
 
   function accountStatus(accounts: GitHubInstallation[]) {
     if (!accounts.length) {
-      return "No GitHub account is available. Ask an Installation administrator to assign access. You can continue without repositories.";
+      const next = requiresRepositories() ? "" : " You can continue without repositories.";
+      return `No GitHub account is available. Ask an Installation administrator to assign access.${next}`;
     }
     if (!selectedInstallationId) {
       return "Choose a GitHub account to see permitted repositories.";
@@ -1776,15 +1826,13 @@ export function createRepositoryFields(
       validation.textContent = conflict ?? "";
       validation.hidden = !conflict;
     } else if (!state.options.length) {
-      const next = loadedAfterReset
-        ? " Start a new draft to continue without repository access."
-        : " You can continue without repository access.";
+      const next = requiresRepositories() ? "" : " You can continue without repository access.";
       status.textContent = `No approved repositories are available for this Namespace. Ask your Namespace operator about missing repositories.${next}`;
     } else if (scoped()) {
       status.textContent = "Select approved repositories and choose Git read or write access.";
     } else {
-      status.textContent = loadedAfterReset
-        ? "Select current repositories and an authorization level to retry this Agent, or start a new draft."
+      status.textContent = requiresRepositories()
+        ? "Select current repositories and an authorization level."
         : "Select repositories for this Agent. Leave all unselected to continue without repository access.";
     }
   }
@@ -1814,7 +1862,7 @@ export function createRepositoryFields(
             ".",
           ]
         : [askAdministratorTo("set it up")]),
-      next,
+      requiresRepositories() ? "" : next,
     );
   }
 
@@ -1837,6 +1885,9 @@ export function createRepositoryFields(
   return {
     section,
     scoped: hasPolicy,
+    // Keep the action label stable while the user replaces the last required selection.
+    usesDraftAction: () => scoped() && (hasSelection() || requiresRepositories()),
+    missingRequiredSelection,
     hasUncheckedScopedAccess: () =>
       !installations &&
       scoped() &&
@@ -1857,7 +1908,7 @@ export function createRepositoryFields(
     access: accessIntent,
     recordSuccessfulSave,
     validate,
-    permissionConflict,
+    draftSelectionHint,
     hasValidSelection,
     setDisabled,
     // Keep scoped intent for comparison with the refreshed catalog. Clearing it

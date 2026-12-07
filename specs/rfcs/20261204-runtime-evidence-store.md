@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Not implemented
+implementation_status: Partially implemented
 author: freeqaz-openai
 ---
 
@@ -8,35 +8,17 @@ author: freeqaz-openai
 
 - **ID:** RFC-20261204-runtime-evidence-store
 - **Created:** 2026-12-04
-- **Last updated:** 2026-12-06
+- **Last updated:** 2026-12-07
 
 ## Summary
 
-When an administrator opens a chat from an Agent’s timeline, OCE uses an audit event to find the message. Today both reads get the event from PostgreSQL. Let them read selected runtime events from a local Parquet file through the same interface. OCC still decides what the administrator may see. The Gateway still supplies the message itself.
-
-Start with the existing PostgreSQL reader. A second implementation should serve the same timeline and links without changing an API, granting a browser file access, or putting an object store on the tool execution path.
+An investigator opens an Agent’s timeline and follows a link to an earlier chat. Both lookups now use the same PostgreSQL reader. Let operators publish selected events to local Parquet and keep both reads working. OCC still controls access. The Gateway still supplies the message text.
 
 ## Proposal
 
-Put the store where the [timeline and linked-message selectors](../../packages/occ/src/state/postgres-agent-audit.ts) feed runtime details into their shared projector. Export it through the owning package’s top-level entry point.
+Use the existing [`RuntimeEvidenceStore`](../../packages/occ/src/ports/agent-audit.ts) for both stores. The [timeline and linked-message selectors](../../packages/occ/src/state/postgres-agent-audit.ts) supply the authorized Installation, Namespace, Agent and ordered event IDs. The store returns each event’s ID, action and details in order. An empty request is valid. Refuse missing, duplicate, unexpected or mismatched records. Keep storage details private to the adapter.
 
-```ts
-type AgentScope = Readonly<{
-  installationId: string;
-  namespaceId: string;
-  agentId: string;
-}>;
-
-type RuntimeEvidence = Readonly<Pick<AuditEvent, "id" | "action" | "details">>;
-
-interface RuntimeEvidenceStore {
-  read(scope: AgentScope, eventIds: readonly string[]): Promise<readonly RuntimeEvidence[]>;
-}
-```
-
-State supplies the authorized scope and ordered event IDs. Return one record per ID, in order. An empty request is valid. Refuse missing, duplicate, unexpected or mismatched records. Keep storage details private to the adapter.
-
-**PostgreSQL.** Use the runtime rows the two selectors already read, or one scoped query in the same transaction. Keep pagination, lookahead, correlation across the time window, field filtering and link eligibility in their current owners. The other timeline sources stay in SQL.
+**PostgreSQL.** The reader uses the rows from each selector’s SQL query. Keep pagination, lookahead, correlation across the time window, field filtering and link eligibility in their current owners. The other timeline sources stay in SQL.
 
 **Local Parquet.** An operator publishes a bounded set of committed events for one Agent to a private volume on single-node k3d. Write a Zstandard-compressed Parquet file before publishing its index. The file holds event metadata. Chat text stays in the Gateway. Verify the bytes and membership, then atomically bind the scope, event IDs and digests in SQL. Identify the batch so the operator can check whether an interrupted publish committed.
 
@@ -75,7 +57,7 @@ flowchart TB
 
 ### APIs
 
-No public HTTP changes. Add the supported local publication command.
+Keep the same HTTP routes and response shapes. Add the local publication command.
 
 ### IAM
 
@@ -87,7 +69,7 @@ Add SQL publication bindings for membership, integrity and retirement. Retain au
 
 ### Driver contracts
 
-Add `RuntimeEvidenceStore` and composition selection for PostgreSQL and opt-in local adapters. Keep ingestion and Compute unchanged. The SQL-only read stays inside its original transaction.
+Select the PostgreSQL or local adapter for `RuntimeEvidenceStore` when composing the platform. Keep ingestion and Compute unchanged. The SQL-only read stays inside its original transaction.
 
 ## Simplifications
 
@@ -102,8 +84,8 @@ Keeping every read in PostgreSQL avoids a publisher and a volume, but leaves no 
 
 ## Delivery and limits
 
-On `main`, both selectors still read PostgreSQL directly. [The shared reader](https://github.com/openclaw/openclaw-enterprise/pull/8163) and [the local Parquet adapter](https://github.com/openclaw/openclaw-enterprise/pull/8167) are under review. Keep Parquet disabled by default.
+[The shared PostgreSQL reader](https://github.com/openclaw/openclaw-enterprise/pull/8163) is on `main`. OCC still [commits a disclosure record](../../docs/guides/topics/audit-log.md#read-an-agents-audit-events) before returning a page or linked message. [Local Parquet](https://github.com/openclaw/openclaw-enterprise/pull/8167) is under review. Keep it disabled by default.
 
 [First Agent Smoke](https://github.com/openclaw/openclaw-enterprise/actions/runs/47329497347/job/145029687196) verified restart, file loss and recovery on single-node k3d at `80410740`. The [PostgreSQL cases](https://github.com/openclaw/openclaw-enterprise/blob/8041074030dbbd7d2e54a7c7edff1fe457f7bf36/tests/integration/postgres-agent-audit-parquet-case.ts) exercise disabled reads and changes during disclosure.
 
-This first version keeps the SQL copies and existing write rate. Batching writes, reclaiming SQL space, retaining transcripts, and adding S3 or a warehouse are separate decisions.
+Publication keeps the SQL copies and does not reduce writes to the audit ledger. Batching writes, reclaiming SQL space, retaining transcripts, and adding S3 or a warehouse are separate decisions.

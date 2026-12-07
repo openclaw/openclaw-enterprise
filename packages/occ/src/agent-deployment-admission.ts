@@ -124,6 +124,7 @@ import {
   ConfigurationHarnessError,
   DependencyUnavailableError,
   NamespaceNotReadyError,
+  CREDENTIAL_PROXY_SELECTION_CONFLICT_MESSAGE,
   ResourceStateConflictError,
   RepositoryPolicyDeploymentConflict,
   ScopeViolationError,
@@ -417,9 +418,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     try {
       const owner = dependencies.selectedCredentialDeliveryOwner();
       const proxy = owner.require("credential_proxy");
-      if (owner.require("sandbox") === sandbox) {
-        return { owner, proxy, sandbox };
-      }
+      return { owner, proxy, sandbox };
     } catch {
       // Report a fixed admission refusal when the selected enforcing pair is unavailable.
     }
@@ -2021,6 +2020,13 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       }
 
       const candidate = prepareComputeRevision(compute, revisionDraft);
+      if (delivery !== undefined) {
+        // Namespace locks alone cannot serialize owners admitted by overlapping API processes.
+        await state.installations.holdCredentialProxyAdmission();
+        if (await state.revisions.hasConflictingCredentialProxyRevision(delivery.owner.ref)) {
+          throw new ResourceStateConflictError(CREDENTIAL_PROXY_SELECTION_CONFLICT_MESSAGE);
+        }
+      }
       await admittedSources.assertTemplatesCurrent();
       const startupOwner = gatewayTokenServiceInstanceId ?? embeddedModel?.tokenServiceInstanceId;
       if (startupOwner !== undefined) {
@@ -2045,7 +2051,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         if (
           owner === undefined ||
           owner !== delivery.owner ||
-          owner.require("sandbox") !== sandbox ||
+          dependencies.sandboxDriver() !== delivery.sandbox ||
           owner.require("credential_proxy") !== delivery.proxy
         ) {
           throw new DependencyUnavailableError(
