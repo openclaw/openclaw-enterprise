@@ -31,40 +31,28 @@ type RuntimeAsset =
 const appliedPatches: readonly AppliedPatch[] = [
   {
     file: "openclaw-codex-read-only-paths.patch",
-    sha256: "f8d1e51706f59964839d231818909ffb2ee5f6b951385a353a1a4fd07c45e2cc",
+    sha256: "c2e477ff0acacad2bacac966516d4b36d784caf4624df85a316465ff489bc30f",
     field: "openclawBridgePatchSha256",
   },
   {
     file: "openclaw-codex-full-access-profile.patch",
-    sha256: "a2f5fcb96f56a58c5e39d44d3597640d3d0780746ab3ddcb66762630851806d7",
+    sha256: "dd689c8b85a2ac6a86cb1cfb4673acc74a9cc47e5cad1364a82dcca0d2daaf96",
   },
   {
     file: "stock-codex-0.164.0-dependency-pin.patch",
-    sha256: "c688852ebcf1941452bfcb43ea07b307c4b9e464da444c3d02f4777523eff602",
+    sha256: "9d01af4e8fe05f21c8a7836e12dc235dfcd21753e34c0b172e6923ad2da25a97",
   },
   {
     file: "openclaw-node-setup-renewal.patch",
-    sha256: "f74c60e4fb562e5528fad7fed32a77d26639dbfed4ab97f5d115bc0a822764b1",
+    sha256: "b757a808bb3bd367ee605021d213fb66b4940d9664001d7fa63a775259e136c8",
   },
   {
     file: "openclaw-planned-completion.patch",
-    sha256: "600f0f401ceedf4f158b3becc85b21404afaea0e14e6fec00851c08637520cbe",
+    sha256: "9731a0d169b4a86b12f9f811ef925e5099cd82ead49b7c050489e73eef3eb6dc",
   },
   {
     file: "openclaw-http-chat-input.patch",
-    sha256: "5a90575bfe5c44b76dab5c68d2ab21f219c2e66dc2b3d3d7660da2f70b1b2087",
-  },
-  {
-    file: "openclaw-worker-model-observations.patch",
-    sha256: "478c10a8145f8877fb00e64b549566463c832ee65dce0f709c3c0d6824763f4a",
-  },
-  {
-    file: "openclaw-approval-reviewer-attribution.patch",
-    sha256: "3d171021444609867a280d44d53047e31e7a043e1db18ca65519d6146866485d",
-  },
-  {
-    file: "openclaw-tool-attempt-observations.patch",
-    sha256: "b135466e8a21996644ddcdedc6337628886f4cc3d34db4ec75d93ec00f077a27",
+    sha256: "7962556580f1f9a242ac95268713ba26af3cf6dbdfb95fc10b41e091532b6ad5",
   },
 ];
 const runtimePaths = new Set([
