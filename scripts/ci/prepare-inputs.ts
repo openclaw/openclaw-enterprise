@@ -81,6 +81,16 @@ function flag(value: unknown, field: string): boolean {
   return value;
 }
 
+function kubernetesMinor(value: unknown, field: string): "1.35" | "1.36" {
+  if (value === undefined) {
+    return "1.35";
+  }
+  if (value !== "1.35" && value !== "1.36") {
+    throw new Error(`${field} must be "1.35" or "1.36".`);
+  }
+  return value;
+}
+
 function readLane(value: unknown, name: string) {
   const lane = asRecord(value);
   if (!lane) {
@@ -121,6 +131,7 @@ function readLane(value: unknown, name: string) {
       nodeBaseImage: flag(prepare?.nodeBaseImage, `${field}.nodeBaseImage`),
       postgres: flag(prepare?.postgres, `${field}.postgres`),
       k3d: flag(prepare?.k3d, `${field}.k3d`),
+      kubernetesMinor: kubernetesMinor(prepare?.kubernetesMinor, `${field}.kubernetesMinor`),
       keycloak: flag(prepare?.keycloak, `${field}.keycloak`),
       codexSeccomp: flag(prepare?.codexSeccomp, `${field}.codexSeccomp`),
       requiresPreparedStateForFile: flag(
