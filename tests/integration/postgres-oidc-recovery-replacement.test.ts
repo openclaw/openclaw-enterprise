@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import test from "node:test";
 import {
   scryptPasswordHasher,
   type PasswordHasher,
   type PasswordSlowLaneFloors,
 } from "../../apps/controller/src/auth/index.ts";
+import { BackgroundAuditDelivery } from "../../packages/audit/src/index.ts";
 import type { HumanAuthenticationRecovery } from "../../packages/occ/src/index.ts";
 import { cookieHeaderFromSetCookie } from "../../packages/utils/src/http.ts";
 import { assertApiError } from "../helpers/api-error.ts";
@@ -34,7 +36,7 @@ import {
 } from "../helpers/postgres-sign-in-test-boundaries.ts";
 import { databaseUrl, requiresPostgres, testPool } from "../helpers/postgres-database.mjs";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
-import { waitUntil, within } from "../helpers/wait-for.ts";
+import { waitFor, waitUntil, within } from "../helpers/wait-for.ts";
 import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
 import { preparePostgresSignInInstallation } from "../helpers/postgres-sign-in-installation.ts";
 
@@ -461,7 +463,29 @@ test(
         passwordSlowLaneFloors: slowLane,
       });
       const peer = peerApp;
-      const effects = async (userId: string) => {
+      // The guarded password endpoint has no request ID on its denial. Capture the ID
+      // at enqueue in this request's async context, before delivery outlives the response.
+      const signInDenials = new AsyncLocalStorage<string[]>();
+      const enqueue = BackgroundAuditDelivery.prototype.enqueue;
+      t.mock.method(
+        BackgroundAuditDelivery.prototype,
+        "enqueue",
+        function (this: BackgroundAuditDelivery, ...args: Parameters<typeof enqueue>) {
+          const [event] = args;
+          if (event.action === "authentication.login" && event.outcome === "denied") {
+            signInDenials.getStore()?.push(event.id);
+          }
+          return enqueue.apply(this, args);
+        },
+      );
+      const signInFormerHolder = async (serving: SignInApp) => {
+        const denialIds: string[] = [];
+        const result = await signInDenials.run(denialIds, () =>
+          passwordSignIn(serving, origin, admin, address()),
+        );
+        return { result, denialIds };
+      };
+      const effects = async (userId: string, denialId?: string) => {
         const sessions = await pool.query<{ count: number }>(
           "SELECT count(*)::int AS count FROM occ.human_authentication_sessions WHERE user_id = $1",
           [userId],
@@ -479,25 +503,23 @@ test(
             (event) =>
               event.action === "authentication.login" &&
               event.outcome === "denied" &&
-              event.reasonCode === "INVALID_CREDENTIALS",
+              event.reasonCode === "INVALID_CREDENTIALS" &&
+              (denialId === undefined || event.id === denialId),
           ).length,
         };
       };
       const refused = async (
-        result: InjectedResponse,
+        { result, denialIds }: Awaited<ReturnType<typeof signInFormerHolder>>,
         before: Awaited<ReturnType<typeof effects>>,
       ) => {
-        await waitUntil("former holder login record", async () => {
-          const counts = await effects(admin.id);
-          return result.statusCode === 200
-            ? counts.successes > before.successes
-            : counts.denials > before.denials;
-        });
-        const after = await effects(admin.id);
         // The old-source witness must prove a committed session, not just a different status.
         if (result.statusCode === 200) {
+          await waitUntil(
+            "accepted former-holder login record",
+            async () => (await effects(admin.id)).successes > before.successes,
+          );
           assert.deepEqual(
-            after,
+            await effects(admin.id),
             {
               sessions: before.sessions + 1,
               successes: before.successes + 1,
@@ -510,7 +532,13 @@ test(
         assertApiError(result, 401, "UNAUTHENTICATED");
         assert.equal(result.headers["set-cookie"], undefined, "no session or known-device cookie");
         assert.equal(record(parseAuthResponse("refused password", result)).data, undefined);
-        assert.deepEqual(after, { ...before, denials: before.denials + 1 });
+        assert.equal(denialIds.length, 1, "this sign-in emitted one denial");
+        const denialId = first(denialIds);
+        const after = await waitFor("the refused password sign-in audit entry", async () => {
+          const observed = await effects(admin.id, denialId);
+          return observed.denials === 1 ? observed : undefined;
+        });
+        assert.deepEqual(after, { ...before, denials: 1 });
       };
       const retainSession = async (headers: Record<string, string>) => {
         const session = await peer.inject({ url: "/api/auth/session", headers });
@@ -532,7 +560,7 @@ test(
       await t.test("a stale peer refuses the former holder and admits the successor", async () => {
         await moveTo(second);
         const before = await effects(admin.id);
-        await refused(await passwordSignIn(peer, origin, admin, address()), before);
+        await refused(await signInFormerHolder(peer), before);
         for (const serving of [activeApp(), peer]) {
           assert.equal((await passwordSignIn(serving, origin, second, address())).statusCode, 200);
         }
@@ -565,7 +593,7 @@ test(
         const body = await replacementBody(second, admin.id);
         const before = await effects(admin.id);
         const gate = pauses.next();
-        const signing = passwordSignIn(activeApp(), origin, admin, address());
+        const signing = signInFormerHolder(activeApp());
         try {
           await within(gate.verified, "the real old-holder password verification");
           // The same serving controller can commit a move while its verifier waits.
@@ -584,7 +612,7 @@ test(
         const before = await effects(admin.id);
         const gate = pauses.next();
         const pending: Promise<unknown>[] = [];
-        const signing = passwordSignIn(activeApp(), origin, admin, address());
+        const signing = signInFormerHolder(activeApp());
         pending.push(signing);
         const holder = await pool.connect();
         try {

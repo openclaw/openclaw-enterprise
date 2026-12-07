@@ -1739,12 +1739,14 @@ test(
       },
     });
     await fixture.work(candidate, "failed_permanent");
-    await fixture.waitForAudit();
-    const failure = await fixture.observerPool.query(
-      `SELECT details->>'reasonCode' AS code FROM occ.audit_events
-       WHERE resource_id = $1 AND action = 'reconcile' AND outcome = 'failure'`,
-      [candidate.id],
-    );
+    const failure = await waitFor("the denied revision's reconciliation audit", async () => {
+      const result = await fixture.observerPool.query(
+        `SELECT details->>'reasonCode' AS code FROM occ.audit_events
+         WHERE resource_id = $1 AND action = 'reconcile' AND outcome = 'failure'`,
+        [candidate.id],
+      );
+      return result.rows.length === 0 ? undefined : result;
+    });
     assert.deepEqual(failure.rows, [{ code: "AUTHORIZATION_DENIED" }]);
     assert.equal(repository.calls.filter(({ operation }) => operation === "open").length, 1);
     await waitFor("the repository cleanup to retire the runtime", async () =>
