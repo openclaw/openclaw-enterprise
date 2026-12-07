@@ -321,6 +321,8 @@ test(
         app,
         pool,
         state,
+        inject,
+        directory,
         migrationUrl: verifiedMigrationUrl,
         startCappedApp: async (maxBytes) => {
           const capped = await createPostgresAgentApp(child, {

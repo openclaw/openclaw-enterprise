@@ -2907,7 +2907,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       unit,
       namespaceId,
       agentId,
-      decodeQueryRows(result),
+      decodeQueryRows(result).map((row) => jsonObject(row.event)),
       materialized,
     );
   }
@@ -2924,7 +2924,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       agentId,
       auditEventId,
     ]);
-    const rows = decodeQueryRows(result);
+    const rows = decodeQueryRows(result).map((row) => jsonObject(row.event));
     const selected = await this.projectAuditSelection(
       unit,
       namespaceId,

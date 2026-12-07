@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: 2026-12-06
-last_updated_session: authoring-run/8c95aed1-949d-42fc-8913-436febb23d22
+last_updated_session: authoring-run/9f5c4dcb-639b-4869-97ed-a24b0ada2603
 ---
 
 # Audit ledger flow
@@ -196,11 +196,10 @@ recognized keys as-is, and returns immutable events.
 `packages/occ/src/agent-audit-reader.ts:listAgentAuditEvents`, and
 `apps/controller/src/composition/control-plane-audit.ts:postgresAgentAuditState`
 
-Agent audit reads require OCC and Native IAM to share PostgreSQL State with audit enabled.
-Under lock, OCC checks the human reader's direct `read_audit` grant on the Agent.
-State selects [eligible events](../guides/topics/audit-log.md#read-an-agents-audit-events)
-in a 24-hour window, derives public work IDs and matches `http_chat`
-`completionIdHash` to the Agent revision's turn.
+OCC and Native IAM must share PostgreSQL State with audit enabled.
+Under lock, OCC checks the human reader's direct Agent `read_audit` grant.
+State selects 24 hours of [eligible events](../guides/topics/audit-log.md#read-an-agents-audit-events),
+derives public work IDs and matches `completionIdHash` within the revision.
 
 OCC commits `openclaw.audit.agent.read` before returning each page (actor, Agent,
 request ID, window, projection version, count). Encrypted cursors bind
@@ -221,19 +220,19 @@ graph TD
   Gateway -->|Changed or denied| Deny
 ```
 
-On single-node k3d, operators can
-[publish selected events](../guides/topics/local-runtime-evidence.md) for one Agent.
+On single-node k3d, operators can [publish one Agent's events](../guides/topics/local-runtime-evidence.md).
 `packages/occ/src/state/publish-runtime-evidence.ts:publishRuntimeEvidence`
-writes permitted fields to private Parquet storage, verifies the file, locks
-the Agent, rechecks rows and commits all bindings and digests together.
+writes permitted fields to private Parquet files, verifies them, locks the Agent, rechecks
+rows and commits bindings and digests together.
 
 `packages/occ/src/state/postgres-agent-audit.ts:selectRuntimeEvidence`
-reads unbound events from SQL. Any binding, even on the extra pagination
-row, requires file verification outside the transaction and session queue.
+reads unpublished events from SQL. Beyond the page, lookahead or link, it
+checks up to 100 bound events that identify a unique chat turn or permit
+a classifier reason. Overflow blocks disclosure.
 `packages/occ/src/state/local-runtime-evidence.ts:localRuntimeEvidenceStore`
-checks bytes, scope, membership and records. OCC repeats authorization and
-selection in a new transaction. Changed selections, retired bindings and
-invalid or missing files block disclosure. Bound payloads never fall back to SQL.
+checks bytes, scope, membership and records outside the transaction and session queue.
+OCC repeats authorization and selection. Changes, retirement or file errors
+block disclosure. Bound payloads never fall back to SQL.
 
 ### 7. A Gateway reports work for one revision
 
@@ -294,8 +293,7 @@ for `openai-http`). Links require original session and message IDs. The
    sibling text, stdout or diff triggers `__openclaw.truncated: true`
    (`display-cap`). Exceeding four concurrent lookups per API process or five
    seconds returns `503`.
-3. OCC rechecks the session, grants, selection, link and revision against
-   the evidence verified for this request. It commits
+3. OCC rechecks the session, grants, revision, link and supporting bindings. It commits
    `openclaw.audit.agent.message.read` before returning permitted fields
    with `Cache-Control: no-store`.
 
@@ -395,6 +393,8 @@ do not issue those receipts.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-06 23:54: Trace off-page evidence checks. (authoring-run/9f5c4dcb-639b-4869-97ed-a24b0ada2603 - bf7bb695390a1f0e5e26f640386ea81e04c77b2c)
 
 - 2026-12-06 06:29: Clarify publication and disclosure checks. (authoring-run/8c95aed1-949d-42fc-8913-436febb23d22 - 843b7417b005fe335d4d1a547e58d0b55bf531dc)
 

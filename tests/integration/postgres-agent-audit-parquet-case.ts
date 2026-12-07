@@ -6,13 +6,15 @@ import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { promisify } from "node:util";
 
-import { PostgresPlatformState } from "../../packages/occ/src/index.ts";
+import { PostgresPlatformState, publishRuntimeEvidence } from "../../packages/occ/src/index.ts";
 import type { startAuditTranscriptPeer } from "../helpers/audit-transcript-peer.ts";
 import { cookieHeaderFromSetCookie } from "../helpers/auth-session.ts";
 import type { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { withPool } from "../helpers/postgres-database.mjs";
 
 type Fixture = Awaited<ReturnType<typeof createPostgresAgentApp>>;
+type Transcript = Awaited<ReturnType<typeof startAuditTranscriptPeer>>;
+type ReadResponse = Awaited<ReturnType<Fixture["inject"]>>;
 export interface ParquetTestOptions {
   directory: string;
   migrationUrl: string;
@@ -21,10 +23,86 @@ export interface ParquetTestOptions {
   restoreContent(): Promise<void>;
 }
 
+export async function publishForRead(
+  { directory, migrationUrl }: Pick<ParquetTestOptions, "directory" | "migrationUrl">,
+  scope: { installationId: string; namespaceId: string; agentId: string },
+  ids: string[],
+) {
+  const batch = randomUUID();
+  return withPool(migrationUrl, async (db) => {
+    await publishRuntimeEvidence(db, directory, batch, scope, ids);
+    const { rows } = await db.query<{ digest: string }>(
+      "SELECT segment_sha256 AS digest FROM occ.runtime_evidence_batches WHERE id=$1",
+      [batch],
+    );
+    return { batch, segment: join(directory, rows[0]!.digest + ".parquet") };
+  });
+}
+
+export async function withoutSegment(segment: string, read: () => Promise<void>) {
+  await fs.rename(segment, segment + ".away");
+  try {
+    await read();
+  } finally {
+    await fs.rename(segment + ".away", segment);
+  }
+}
+
+async function disclosures(pool: Fixture["pool"], requestId: string) {
+  assert.ok(requestId);
+  const result = await pool.query(
+    `SELECT id FROM occ.audit_events WHERE kind='access'
+       AND action IN ('openclaw.audit.agent.read','openclaw.audit.agent.message.read')
+       AND details->'__occAuditMetadata'->>'requestId'=$1`,
+    [requestId],
+  );
+  return result.rowCount;
+}
+
+export async function assertWithheld(pool: Fixture["pool"], response: ReadResponse, status = 503) {
+  assert.equal(response.statusCode, status, response.body);
+  assert.equal(response.json().data, undefined);
+  assert.equal(await disclosures(pool, response.json().meta.requestId), 0);
+}
+
+export async function retire(migrationUrl: string, batch: string) {
+  await withPool(migrationUrl, async (db) => {
+    const changed = await db.query(
+      "UPDATE occ.runtime_evidence_batches SET retired=true WHERE id=$1",
+      [batch],
+    );
+    assert.equal(changed.rowCount, 1);
+  });
+}
+
+export async function retireDuringReply(
+  transcript: Transcript,
+  migrationUrl: string,
+  batch: string,
+  read: () => Promise<ReadResponse>,
+) {
+  const before = transcript.paths.length;
+  transcript.setMessageHandler(async ({ messageId }) => {
+    assert.ok(messageId && transcript.messages.has(messageId));
+    await retire(migrationUrl, batch);
+    return { ok: true, message: transcript.messages.get(messageId) };
+  });
+  try {
+    const response = await read();
+    assert.equal(transcript.paths.length, before + 1);
+    return response;
+  } finally {
+    transcript.setMessageHandler(({ messageId }) => {
+      assert.ok(messageId);
+      return { ok: true, message: transcript.messages.get(messageId) };
+    });
+  }
+}
+
 export async function checkParquetReads(
   t: TestContext,
   fixture: Pick<Fixture, "app" | "pool" | "inject" | "controller">,
-  transcript: Awaited<ReturnType<typeof startAuditTranscriptPeer>>,
+  transcript: Transcript,
   options: ParquetTestOptions,
   namespaceId: string,
   agentId: string,
@@ -97,14 +175,6 @@ export async function checkParquetReads(
   const segment = join(directory, binding.segment + ".parquet");
   const bytes = await fs.readFile(segment);
   assert.equal(createHash("sha256").update(bytes).digest("hex"), binding.segment);
-  const disclosures = async (requestId: string) =>
-    (
-      await pool.query(
-        `SELECT id FROM occ.audit_events WHERE kind='access' AND action IN ('openclaw.audit.agent.read','openclaw.audit.agent.message.read')
-     AND details->'__occAuditMetadata'->>'requestId'=$1`,
-        [requestId],
-      )
-    ).rowCount;
   const positive = async () => {
     const current = await page();
     assert.equal(current.statusCode, 200, current.body);
@@ -114,14 +184,12 @@ export async function checkParquetReads(
     assert.equal(linked.statusCode, 200, linked.body);
     assert.deepEqual(linked.json().data, earlier.json().data);
     for (const response of [current, linked]) {
-      assert.equal(await disclosures(response.json().meta.requestId), 1);
+      assert.equal(await disclosures(pool, response.json().meta.requestId), 1);
     }
   };
   const refused = async (response: Awaited<ReturnType<typeof message>>, status = 503) => {
-    assert.equal(response.statusCode, status, response.body);
-    assert.equal(response.json().data, undefined);
+    await assertWithheld(pool, response, status);
     assert.ok(!response.body.includes(directory) && !response.body.includes(binding.segment));
-    assert.equal(await disclosures(response.json().meta.requestId), 0);
   };
   await positive();
   // A reader with the mount disabled still sees the binding and must refuse.
@@ -262,26 +330,7 @@ export async function checkParquetReads(
   // Retire the file while the Gateway already has the request. Its successful
   // response must still be withheld and no disclosure may commit.
   const before = transcript.paths.length;
-  transcript.setMessageHandler(async ({ messageId }) => {
-    assert.ok(messageId);
-    await withPool(migrationUrl, async (db) => {
-      const changed = await db.query(
-        "UPDATE occ.runtime_evidence_batches SET retired=true WHERE id=$1",
-        [batch],
-      );
-      assert.equal(changed.rowCount, 1);
-    });
-    return { ok: true, message: transcript.messages.get(messageId) };
-  });
-  try {
-    await refused(await message());
-    assert.equal(transcript.paths.length, before + 1);
-  } finally {
-    transcript.setMessageHandler(({ messageId }) => {
-      assert.ok(messageId);
-      return { ok: true, message: transcript.messages.get(messageId) };
-    });
-  }
+  await refused(await retireDuringReply(transcript, migrationUrl, batch, message));
   await refused(await page());
   await refused(await message());
   assert.equal(transcript.paths.length, before + 1);
@@ -296,15 +345,7 @@ export async function checkParquetReads(
   );
   await duringRead(
     () => inject("GET", lookaheadPath),
-    async () => {
-      await withPool(migrationUrl, async (db) => {
-        const changed = await db.query(
-          "UPDATE occ.runtime_evidence_batches SET retired=true WHERE id=$1",
-          [lookaheadBatch],
-        );
-        assert.equal(changed.rowCount, 1);
-      });
-    },
+    () => retire(migrationUrl, lookaheadBatch),
     503,
     join(directory, lookahead.rows[0]!.segment + ".parquet"),
   );

@@ -9,7 +9,14 @@ import { startAuditTranscriptPeer } from "../helpers/audit-transcript-peer.ts";
 import type { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { createRuntimeAuditHarness, readAllAuditEvents } from "../helpers/runtime-audit-harness.ts";
 import { waitUntil } from "../helpers/wait-for.ts";
-import { checkParquetReads, type ParquetTestOptions } from "./postgres-agent-audit-parquet-case.ts";
+import {
+  assertWithheld,
+  checkParquetReads,
+  publishForRead,
+  retireDuringReply,
+  withoutSegment,
+  type ParquetTestOptions,
+} from "./postgres-agent-audit-parquet-case.ts";
 import { credential, startListener } from "./postgres-agent-audit-gateway-case.ts";
 
 type Fixture = Awaited<ReturnType<typeof createPostgresAgentApp>>;
@@ -193,6 +200,9 @@ export async function checkClassifierReads(
     return { scope, approvalId, messageId, reason, eligible };
   });
 
+  // A transcript can precede its verdict. Keep this link inside an earlier
+  // window so listing it later depends on a verdict outside the page.
+  const linkTime = new Date(Date.now() - 1000).toISOString();
   for (const [scope, approvalId] of [
     [call, safeId],
     [other, secretId],
@@ -207,7 +217,8 @@ export async function checkClassifierReads(
     [other, secretId, privateId],
     ...reasons.map(({ scope, approvalId, messageId }) => [scope, approvalId, messageId] as const),
   ] as const) {
-    await send(reasonLink(scope, approvalId, transcriptMessageId, "denied"));
+    const link = reasonLink(scope, approvalId, transcriptMessageId, "denied");
+    await send(approvalId === safeId ? { ...link, occurredAt: linkTime } : link);
   }
 
   const events = await readAllAuditEvents(readPage);
@@ -637,4 +648,60 @@ export async function checkClassifierReads(
   );
   await hiddenWithoutLookup(replayEntry.reviewId, 2);
   await producer.close();
+
+  // Publish only the verdict. The SQL link and Gateway message stay valid.
+  const verdictEvent = events.find(
+    (entry) =>
+      entry.event === "runtime_activity" &&
+      entry.action === "openclaw.runtime.approval.resolved" &&
+      entry.details.approvalId === safeId,
+  );
+  assert.ok(verdictEvent && Date.parse(verdictEvent.occurredAt) > Date.parse(linkTime));
+  const { batch, segment } = await publishForRead(
+    parquet,
+    {
+      installationId: controller.installation.id,
+      namespaceId: revision.namespaceId,
+      agentId: revision.agentId,
+    },
+    [verdictEvent.id],
+  );
+  const read = () => readByApproval(safeId);
+  const page = () => inject("GET", `${auditPath}?end=${linkTime}&limit=100`);
+  const visible = await page();
+  assert.equal(visible.statusCode, 200, visible.body);
+  assert.ok(
+    (visible.json().data as AgentAuditPage).events.some(
+      (event) => event.id === permitted.json().data.event.id,
+    ),
+  );
+  await t.test("a missing verdict blocks the reason before Gateway contact", async () => {
+    const before = transcript.paths.length;
+    await withoutSegment(segment, async () => assertWithheld(pool, await read()));
+    assert.equal(transcript.paths.length, before);
+  });
+  const published = await read();
+  assert.equal(published.statusCode, 200, published.body);
+  assert.deepEqual(published.json().data, permitted.json().data);
+  await t.test("retiring the verdict during a Gateway reply withholds the reason", async () => {
+    await assertWithheld(
+      pool,
+      await retireDuringReply(transcript, parquet.migrationUrl, batch, read),
+    );
+  });
+  await t.test("a retired verdict blocks the SQL link before Gateway contact", async () => {
+    const before = transcript.paths.length;
+    await assertWithheld(pool, await read());
+    assert.equal(transcript.paths.length, before);
+  });
+  await t.test("a retired off-page verdict blocks disclosure of the link", async () => {
+    await assertWithheld(pool, await page());
+  });
+
+  // The retired verdict still counts. A second verdict hides the link even
+  // when both decisions agree.
+  await send(verdict(call, safeId, "deny"));
+  const before = transcript.paths.length;
+  assert.equal((await read()).statusCode, 404);
+  assert.equal(transcript.paths.length, before);
 }

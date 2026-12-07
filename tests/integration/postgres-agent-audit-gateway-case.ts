@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
+import fs from "node:fs/promises";
 import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
 import type { TestContext } from "node:test";
 import { checkServerIdentity, createSecureContext } from "node:tls";
@@ -24,9 +25,16 @@ import {
 } from "../../packages/occ/src/index.ts";
 import { privateBootstrapDirectory } from "../helpers/bootstrap-installation.mjs";
 import { selfSigned } from "../helpers/certificates.ts";
+import type { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { withPool } from "../helpers/postgres-database.mjs";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
 import { checkManagedMcpAudit } from "./postgres-agent-audit-mcp-case.ts";
+import {
+  assertWithheld,
+  publishForRead,
+  retire,
+  withoutSegment,
+} from "./postgres-agent-audit-parquet-case.ts";
 import { checkOpenShellHeadroom, checkSandboxAudit } from "./postgres-agent-audit-sandbox-case.ts";
 import { checkToolAudit } from "./postgres-agent-audit-tools-case.ts";
 
@@ -137,6 +145,8 @@ export async function checkGatewayAudit(
     app: App;
     pool: pg.Pool;
     state: PostgresPlatformState;
+    inject: Awaited<ReturnType<typeof createPostgresAgentApp>>["inject"];
+    directory: string;
     migrationUrl: string;
     /** The same API and receiver over a pool whose shared audit storage limit is `maxBytes`. */
     startCappedApp: (
@@ -654,11 +664,11 @@ export async function checkGatewayAudit(
   const installation = await state.loadInstallation();
   assert.ok(installation);
   const requestId = `req_${randomUUID()}`;
-  const finishedAt = new Date().toISOString();
+  const finishedAt = new Date(Date.now() - 1000).toISOString();
   const completionIdHash = createHash("sha256")
     .update(`audit-chat-completion-v1:${turn.turnId}`)
     .digest("hex");
-  const terminal = new AuditEventFactory().create({
+  const terminal = new AuditEventFactory({ clock: () => finishedAt }).create({
     installationId: installation.id,
     namespaceId: revision.namespaceId,
     actorId: input.actorId,
@@ -711,7 +721,7 @@ export async function checkGatewayAudit(
   // A producer can confirm the turn without knowing which saved message caused it.
   const unlinked = {
     ...envelope(),
-    occurredAt: finishedAt,
+    occurredAt: new Date(Date.parse(finishedAt) + 1).toISOString(),
     ...session,
     action: "openclaw.runtime.turn.started",
     turnId: turn.turnId,
@@ -737,16 +747,6 @@ export async function checkGatewayAudit(
   );
   assert.ok(linkedHttp?.event === "http_chat");
   assert.equal(linkedHttp.turnId, turn.turnId);
-
-  // The same completion ID reported in a second session is ambiguous.
-  // A later query must remove the link instead of selecting either session.
-  const ambiguous = { ...unlinked, eventId: randomUUID(), sessionId: randomUUID() };
-  assert.equal(await post(ambiguous, replacement.token), 204);
-  const ambiguousHttp = (await input.readPage(revision.agentId)).events.find(
-    (entry) => entry.id === terminal.id,
-  );
-  assert.ok(ambiguousHttp?.event === "http_chat");
-  assert.equal(ambiguousHttp.turnId, undefined);
 
   // Start at the Gateway's worker channel. The producer has a separate upstream
   // integration test. Exercise the OCE subscriber, private listener, storage and read API.
@@ -899,6 +899,120 @@ export async function checkGatewayAudit(
   );
   // The refused event is intact and stores normally under the default limit.
   assert.equal(await post(refused, replacement.token), 204);
+
+  // Publish after the concurrent Sandbox read. That case needs a single SQL snapshot.
+  // The turn is outside the entire page window (including lookahead), but
+  // inside the correlation interval. Only the turn has a file binding.
+  const path = `/namespaces/${revision.namespaceId}/agents/${revision.agentId}/audit-events`;
+  const windowPage = () => input.inject("GET", `${path}?end=${finishedAt}&limit=100`);
+  const chat = async () => {
+    const reply = await windowPage();
+    assert.equal(reply.statusCode, 200, reply.body);
+    const { events }: AgentAuditPage = reply.json().data;
+    const event = events.find((entry) => entry.id === terminal.id);
+    assert.ok(event?.event === "http_chat");
+    return event;
+  };
+  assert.equal((await chat()).turnId, turn.turnId);
+  const scope = {
+    installationId: installation.id,
+    namespaceId: revision.namespaceId,
+    agentId: revision.agentId,
+  };
+  const { segment } = await publishForRead(input, scope, [unlinkedEvent.id]);
+  assert.equal((await chat()).turnId, turn.turnId);
+  const completion = {
+    ...unlinked,
+    eventId: randomUUID(),
+    action: "openclaw.runtime.turn.completed",
+    outcome: "succeeded",
+  };
+  await withoutSegment(segment, async () => {
+    await t.test("a missing off-page turn blocks disclosure of its ID", async () => {
+      await assertWithheld(pool, await windowPage());
+    });
+    // Another observation of the same turn must not mask the missing file.
+    assert.equal(await post(completion, replacement.token), 204);
+    await t.test("an unbound completion cannot replace a published start", async () => {
+      await assertWithheld(pool, await windowPage());
+    });
+    // An unavailable match still counts against uniqueness. Neither session
+    // supplies a turn ID now, so this page no longer needs the file.
+    const ambiguous = { ...unlinked, eventId: randomUUID(), sessionId: randomUUID() };
+    assert.equal(await post(ambiguous, replacement.token), 204);
+    assert.equal((await chat()).turnId, undefined);
+  });
+
+  await t.test(
+    "only distinct published events outside the selection consume the extra read limit",
+    async (child) => {
+      // Copy the accepted completion into an isolated historical window to
+      // exercise the limit without sending a burst of duplicate observations.
+      const at = "2021-01-02T00:00:00.000Z";
+      const next = "2021-01-02T00:00:00.001Z";
+      const ids = Array.from({ length: 101 }, () => `aud_${randomUUID()}`);
+      const copies = await pool.query(
+        `INSERT INTO occ.audit_events
+         (id, occurred_at, kind, actor_id, action, namespace_id, resource_kind, resource_id, outcome, details)
+       SELECT copy.id, $1::timestamptz + copy.offset_ms * interval '1 millisecond',
+              kind, actor_id, action, namespace_id, resource_kind, resource_id, outcome, details
+       FROM occ.audit_events CROSS JOIN unnest($2::text[]) WITH ORDINALITY AS copy(id, offset_ms)
+       WHERE namespace_id=$3 AND resource_id=$4 AND action=$5 AND details->>'agentRevisionId'=$6
+         AND details->>'sessionId'=$7 AND details->>'turnId'=$8`,
+        [
+          at,
+          ids,
+          revision.namespaceId,
+          revision.agentId,
+          completion.action,
+          replacementId,
+          session.sessionId,
+          turn.turnId,
+        ],
+      );
+      assert.equal(copies.rowCount, ids.length);
+      const id = `aud_${randomUUID()}`;
+      await state.auditSink.append({
+        ...terminal,
+        id,
+        occurredAt: at,
+        requestId: `req_${randomUUID()}`,
+        details: { ...terminal.details, startedAt: at, finishedAt: at },
+      });
+      const read = (end: string) => input.inject("GET", `${path}?end=${end}&limit=2`);
+      const expectTurn = async (end: string) => {
+        const response = await read(end);
+        assert.equal(response.statusCode, 200, response.body);
+        const { events, nextCursor }: AgentAuditPage = response.json().data;
+        assert.deepEqual(
+          events.map((entry) => entry.id),
+          end === at ? [id] : [ids[0], id],
+        );
+        assert.equal(nextCursor, null);
+        const event = events.find((entry) => entry.id === id);
+        assert.ok(event?.event === "http_chat");
+        assert.equal(event.turnId, turn.turnId);
+      };
+      await expectTurn(at);
+      const { batch, segment: completions } = await publishForRead(input, scope, ids.slice(1));
+      await expectTurn(at);
+      await publishForRead(input, scope, [ids[0]!]);
+      await assertWithheld(pool, await read(at));
+      // Bringing one observation onto the page leaves exactly 100 extra IDs.
+      const opens = child.mock.method(fs, "open");
+      try {
+        await expectTurn(next);
+        assert.equal(
+          opens.mock.calls.filter(({ arguments: [file] }) => file === completions).length,
+          1,
+        );
+      } finally {
+        opens.mock.restore();
+      }
+      await retire(migrationUrl, batch);
+      await assertWithheld(pool, await read(next));
+    },
+  );
 
   // A lost Secret makes Compute issue a new token for the same revision. Registering it
   // replaces the stale grant, but never takes over another revision's credential.

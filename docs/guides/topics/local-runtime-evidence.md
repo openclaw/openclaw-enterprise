@@ -50,9 +50,19 @@ window and open the earlier link again. Compare the events and exact message.
 Cursors are opaque and may differ. [First Agent Smoke](../../testing/ci/first-agent-smoke.md)
 also removes and restores the selected file in its own disposable installation.
 
-If the API cannot read or verify a selected file, it withholds the response with
-HTTP 503. Check the batch status, mount and file ownership. Restore the exact
-verified bytes from your private backup. Disabling the mount, deleting a file or
-retiring a batch cannot re-enable its retained SQL copy. Unpublished events stay
-readable under the same authorization rules. There is no automatic publication,
-eviction, transcript archive, or production storage qualification.
+An unpublished event can depend on a published event outside the page or time
+window. For a unique HTTP chat match, OCC verifies every matching published
+turn start or completion. For a classifier reason, OCC checks the verdict before
+listing the link or contacting the Gateway. It checks the binding again before
+returning the reason.
+
+OCC returns HTTP 503 if a required file is unavailable or invalid. Check the
+batch status, mount and file ownership. Restore the exact verified bytes from
+your private backup. Disabling the mount, deleting a file or retiring a batch
+cannot re-enable its retained SQL copy.
+
+OCC also returns HTTP 503 if a read needs more than 100 distinct published events
+in addition to the requested link or page and its pagination lookahead. A smaller
+page can help if several entries need different events. This limit excludes
+unpublished events. There is no automatic publication, eviction, transcript
+archive or production storage qualification.
