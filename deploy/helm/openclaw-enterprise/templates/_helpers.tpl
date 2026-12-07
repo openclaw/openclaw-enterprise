@@ -108,6 +108,7 @@ true
 {{- if .Values.repositoryCredentials.delivery -}}{{- fail "repositoryCredentials.delivery is retired; select the independent broker with repositoryCredentials.enabled" -}}{{- end -}}
 {{- if hasKey .Values "workspaceFiles" -}}{{- fail "workspaceFiles is retired; configure private Envoy Gateway routing under gatewayRouting" -}}{{- end -}}
 {{- if or (not (kindIs "map" .Values.controlPlaneAudit)) (not (kindIs "bool" .Values.controlPlaneAudit.enabled)) -}}{{- fail "controlPlaneAudit.enabled must be a boolean" -}}{{- end -}}
+{{- if and (hasKey .Values.controlPlaneAudit "requireDisclosureReceipt") (not (kindIs "bool" .Values.controlPlaneAudit.requireDisclosureReceipt)) -}}{{- fail "controlPlaneAudit.requireDisclosureReceipt must be a boolean" -}}{{- end -}}
 {{- range $name, $image := .Values.images -}}
 {{- include "openclaw.validateImageReference" (dict "label" (printf "images.%s" $name) "image" $image) -}}
 {{- end -}}

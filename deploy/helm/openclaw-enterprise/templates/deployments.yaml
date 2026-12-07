@@ -353,6 +353,10 @@ spec:
               value: production
             - name: OCC_CONTROL_PLANE_AUDIT_ENABLED
               value: {{ ternary "true" "false" $.Values.controlPlaneAudit.enabled | quote }}
+            {{- if eq $component "api" }}
+            - name: OCC_CONTROL_PLANE_AUDIT_REQUIRE_DISCLOSURE_RECEIPT
+              value: {{ $.Values.controlPlaneAudit.requireDisclosureReceipt | default false | quote }}
+            {{- end }}
             {{- if $openShellAudit }}
             - name: OCC_CHART_OPENSHELL_AUDIT
               value: "true"

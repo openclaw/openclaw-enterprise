@@ -35,6 +35,7 @@ services:
       NODE_ENV: development
       OCC_HOST: 0.0.0.0
       OCC_PORT: 3000
+      OCC_CONTROL_PLANE_AUDIT_REQUIRE_DISCLOSURE_RECEIPT: "${OCC_CONTROL_PLANE_AUDIT_REQUIRE_DISCLOSURE_RECEIPT-false}"
       OCC_DATABASE_URL: postgresql://occ_app:occ-app-local@postgres:5432/openclaw_enterprise
       OCC_AUTH_SECRET: ${OCC_AUTH_SECRET:-openclaw-development-auth-secret-minimum-32-bytes}
       OCC_AUTH_BASE_URL: ${OCC_DEVELOPMENT_BROWSER_ORIGIN:?HTTPS browser origin is required; use occ dev up}

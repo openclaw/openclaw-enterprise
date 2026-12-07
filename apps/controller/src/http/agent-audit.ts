@@ -78,7 +78,7 @@ export async function getAgentAuditEventContent(
 ) {
   const { controller, auth, session, actorId, namespaceId, agentId, request, reply } = input;
   reply.header("cache-control", "no-store");
-  const data = await auth.withSessionAuthority(session, () =>
+  const read = auth.withSessionAuthority(session, () =>
     controller.readAgentAuditContent(
       actorId,
       namespaceId,
@@ -112,6 +112,7 @@ export async function getAgentAuditEventContent(
       (decision) => disclosure(input, decision, "audit.content.read", { auditEventId, ref }),
     ),
   );
+  const data = await read.catch((error: unknown) => reportFailure(input, error));
   reply.send({ data, meta: { requestId: request.id } });
 }
 
@@ -162,7 +163,7 @@ export async function getAgentAuditEventMessage(
   }
 
   // Release the database locks during the Gateway call. Recheck the session,
-  // both grants and the active revision, and stage disclosure before sending text.
+  // both grants and the active revision, and record the disclosure before sending text.
   await select(record).catch((error: unknown) => reportFailure(input, error));
   reply.send({ data: { event, message }, meta: { requestId: request.id } });
 }

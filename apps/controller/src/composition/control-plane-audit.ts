@@ -1,9 +1,10 @@
 import { NativeIAMDriver } from "@openclaw-enterprise/iam";
 import type { Pool } from "pg";
-import type {
-  AgentAuditState,
-  PlatformUnitOfWork,
-  PostgresPlatformState,
+import {
+  AgentAuditDisclosureUnavailableError,
+  type AgentAuditState,
+  type PlatformUnitOfWork,
+  type PostgresPlatformState,
 } from "@openclaw-enterprise/occ";
 
 interface ChartRuntimeAudit {
@@ -58,8 +59,19 @@ export function chartRuntimeAudit(value: string | undefined): ChartRuntimeAudit 
 
 export function postgresAgentAuditState(
   state: PostgresPlatformState,
+  requireDisclosureReceipt = false,
 ): AgentAuditState<PlatformUnitOfWork> {
   return {
+    async recordDisclosure(unit, event) {
+      if (!requireDisclosureReceipt) {
+        return unit.audit.append(event);
+      }
+      try {
+        await state.appendAuditReceipt(unit, event);
+      } catch {
+        throw new AgentAuditDisclosureUnavailableError();
+      }
+    },
     deliveryHealth: () => state.auditDelivery.health(),
     metadataRetention: (unit, installationId) =>
       state.auditPolicy(unit).metadataRetention(installationId),
@@ -125,13 +137,31 @@ export function controlPlaneAuditEnabled(
   mode: "development" | "production",
   value: string | undefined,
 ): boolean {
+  return auditBoolean("OCC_CONTROL_PLANE_AUDIT_ENABLED", value, mode === "development");
+}
+
+export function apiAuditSettings(
+  mode: "development" | "production",
+  env: Readonly<NodeJS.ProcessEnv>,
+) {
+  return {
+    controlPlaneAuditEnabled: controlPlaneAuditEnabled(mode, env.OCC_CONTROL_PLANE_AUDIT_ENABLED),
+    requireDisclosureReceipt: auditBoolean(
+      "OCC_CONTROL_PLANE_AUDIT_REQUIRE_DISCLOSURE_RECEIPT",
+      env.OCC_CONTROL_PLANE_AUDIT_REQUIRE_DISCLOSURE_RECEIPT,
+      false,
+    ),
+  };
+}
+
+function auditBoolean(name: string, value: string | undefined, fallback: boolean): boolean {
   if (value === undefined) {
-    return mode === "development";
+    return fallback;
   }
   if (value === "true" || value === "false") {
     return value === "true";
   }
-  throw new Error("OCC_CONTROL_PLANE_AUDIT_ENABLED must be true or false.");
+  throw new Error(`${name} must be true or false.`);
 }
 
 export class OpenShellAuditPoolSizeError extends Error {

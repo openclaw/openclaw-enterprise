@@ -1,4 +1,7 @@
-import { chartRuntimeAudit } from "../../apps/controller/src/composition/control-plane-audit.ts";
+import {
+  apiAuditSettings,
+  chartRuntimeAudit,
+} from "../../apps/controller/src/composition/control-plane-audit.ts";
 import { selectedImageMigrationEntry } from "../../scripts/lib/selected-image-migration.ts";
 import assert from "node:assert/strict";
 import { ConfigurationValidationError } from "../../packages/contracts/src/index.ts";
@@ -79,16 +82,24 @@ import {
 
 const execute = promisify(execFile);
 
-test("the single audit switch configures private Gateway HTTPS and scopes audit Secrets", async () => {
+test("the chart configures API disclosure independently of private Gateway HTTPS and audit Secrets", async () => {
   const cases = [
     { audit: false, routing: true, exporter: true },
     { audit: true, routing: true, listenerPort: 10445 },
     { audit: true, routing: true, apiPort: 10445, listenerPort: 10446, exporter: true },
-    { audit: true, routing: true, metricsPort: 10445, listenerPort: 10446 },
+    { audit: true, routing: true, metricsPort: 10445, listenerPort: 10446, strict: true },
     { audit: true, routing: true, apiPort: 10445, metricsPort: 10446, listenerPort: 10447 },
-    { audit: true, routing: false, exporter: true },
+    { audit: true, routing: false, exporter: true, strict: true },
   ];
-  for (const { audit, apiPort, metricsPort, routing, listenerPort, exporter = false } of cases) {
+  for (const {
+    audit,
+    apiPort,
+    metricsPort,
+    routing,
+    listenerPort,
+    exporter = false,
+    strict = false,
+  } of cases) {
     const privateAudit = audit && routing;
     const openShellAudit = privateAudit && exporter;
     const objects = await resources(
@@ -97,6 +108,7 @@ test("the single audit switch configures private Gateway HTTPS and scopes audit 
           {
             ...(routing ? gatewayRoutingValues : {}),
             "controlPlaneAudit.enabled": String(audit),
+            ...(strict && { "controlPlaneAudit.requireDisclosureReceipt": "true" }),
             ...(exporter && { "controlPlaneAudit.openShellExporterSecret": "exporter-secret" }),
             ...(apiPort === undefined ? {} : { "api.port": String(apiPort) }),
             ...(metricsPort === undefined ? {} : { "metrics.port": String(metricsPort) }),
@@ -127,6 +139,15 @@ test("the single audit switch configures private Gateway HTTPS and scopes audit 
       const { spec } = findResource(objects, "Deployment", `openclaw-enterprise-${component}`);
       const pod = spec.template.spec;
       const container = pod.containers.find((item) => item.name === component);
+      const env = Object.fromEntries(container.env.map(({ name, value }) => [name, value]));
+      if (component === "api") {
+        assert.deepEqual(apiAuditSettings("production", env), {
+          controlPlaneAuditEnabled: audit,
+          requireDisclosureReceipt: strict,
+        });
+      } else {
+        assert.equal(env.OCC_CONTROL_PLANE_AUDIT_REQUIRE_DISCLOSURE_RECEIPT, undefined);
+      }
       const auditConfig = container.env.find((item) => item.name === "OCC_CHART_RUNTIME_AUDIT");
       assert.equal(
         container.env.some((item) => item.name === "OCC_CHART_OPENSHELL_AUDIT"),
@@ -313,6 +334,17 @@ test("the single audit switch configures private Gateway HTTPS and scopes audit 
   await assert.rejects(
     renderProductionChart({}, { strings: { "controlPlaneAudit.enabled": "false" } }),
     /controlPlaneAudit\.enabled must be a boolean/,
+  );
+  await assert.rejects(
+    renderProductionChart(
+      {},
+      { strings: { "controlPlaneAudit.requireDisclosureReceipt": "false" } },
+    ),
+    /controlPlaneAudit\.requireDisclosureReceipt must be a boolean/,
+  );
+  await assert.rejects(
+    renderProductionChart({ "controlPlaneAudit.requireDisclosureReceipt": "null" }),
+    /controlPlaneAudit\.requireDisclosureReceipt must be a boolean/,
   );
 });
 

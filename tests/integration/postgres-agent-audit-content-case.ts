@@ -9,6 +9,7 @@ import { startAuditTranscriptPeer } from "../helpers/audit-transcript-peer.ts";
 import type { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { createRuntimeAuditHarness, readAllAuditEvents } from "../helpers/runtime-audit-harness.ts";
 import { waitUntil } from "../helpers/wait-for.ts";
+import type { CheckDisclosure } from "./postgres-agent-audit-disclosure-case.ts";
 import { credential, startListener } from "./postgres-agent-audit-gateway-case.ts";
 
 type Fixture = Awaited<ReturnType<typeof createPostgresAgentApp>>;
@@ -18,6 +19,8 @@ export async function checkClassifierReads(
   fixture: Pick<Fixture, "app" | "state" | "computeDriver" | "controller" | "inject" | "pool">,
   agentPath: string,
   gatewayKey: string,
+  checkDisclosure: CheckDisclosure,
+  revokeContent: () => Promise<number>,
 ) {
   const { controller, computeDriver, inject, state, app, pool } = fixture;
   const sessionId = randomUUID();
@@ -571,4 +574,27 @@ export async function checkClassifierReads(
   );
   await hiddenWithoutLookup(replayEntry.reviewId, 2);
   await producer.close();
+
+  const auditEventId = permitted.json().data.event.id as string;
+  const expectDenied = await checkDisclosure(t, {
+    namespaceId: revision.namespaceId,
+    agentId: revision.agentId,
+    path: `${auditPath}/${auditEventId}/message`,
+    action: "openclaw.audit.agent.message.read",
+    permission: "read_audit_content",
+    details: { auditEventId },
+    data: { message: { role: "toolResult", classifierReason: approved } },
+    privateText: approved,
+    gateway: { key: gatewayKey, driver: serving },
+  });
+
+  // Revoke while the Gateway has the request. OCC must release the first
+  // transaction for the revocation and recheck both grants before disclosure.
+  let revocationStatus: number | undefined;
+  transcript.setMessageHandler(async () => {
+    revocationStatus = await revokeContent();
+    return { ok: true, message: transcript.messages.get(resultId) };
+  });
+  await expectDenied();
+  assert.equal(revocationStatus, 204);
 }

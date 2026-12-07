@@ -32,10 +32,7 @@ records selected administrative facts. The
 [Collector](../../../deploy/logging/collector.yaml) exports selected diagnostics
 and excludes conversation content. Neither supplies complete execution history.
 
-Use the existing audit foundation instead of introducing another universal event
-model. This retains the useful separation between operational diagnostics,
-activity evidence and content found in Google audit/tracing and ChatGPT
-compliance APIs, without copying their infrastructure or schemas.
+Keep diagnostics, activity evidence and content separate in the existing event model.
 
 ## Proposal
 
@@ -211,11 +208,16 @@ including from content and free-text metadata. Capture attachment details only;
 exclude file bytes and access links, including inside bounded serialized content.
 
 IAM owns exact-resource metadata, content and export permissions. Administrative
-or ordinary Agent access does not implicitly grant conversation access. Queue an observation of authorized disclosure; failure to save that observation
-must not deny the permitted read. An opaque content reference must be resolved only
-under its exact Namespace, Agent and event scope, with current metadata and content
-grants checked before disclosure. Content responses must not be cached. This RFC does not broaden
-RFC-0013's administrative view or supersede its History/access restrictions.
+and ordinary Agent access confer no conversation access. Resolve content only
+under the exact Namespace, Agent and event with both current grants. Do not
+cache responses or broaden RFC-0013 History access.
+
+Queue disclosure observations by default. If the operator enables
+[`controlPlaneAudit.requireDisclosureReceipt`](../../../docs/reference/settings/production.md#control-plane-audit),
+commit one access record in the final authority transaction for each Agent
+audit page (even empty), linked message or protected item. Record authorization
+without copying content. Withhold data on write failure or uncertain commit.
+In either mode reauthorize after Gateway I/O. A receipt cannot prove delivery.
 
 Every storing milestone must define basic retention, capacity, deletion and
 access rules before enablement. State owns enforcement. M4 must define bounded retention and capacity, exact-resource

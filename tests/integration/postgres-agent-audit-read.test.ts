@@ -14,6 +14,7 @@ import { databaseUrl, disposableMigrationUrl, withPool } from "../helpers/postgr
 import { grantAgentSecretOperate } from "../helpers/postgres-harness-auth.ts";
 import { readAllAuditEvents } from "../helpers/runtime-audit-harness.ts";
 import { waitUntil } from "../helpers/wait-for.ts";
+import { disclosureChecks } from "./postgres-agent-audit-disclosure-case.ts";
 import { checkClassifierReads } from "./postgres-agent-audit-content-case.ts";
 import { checkProtectedReads } from "./postgres-protected-audit-read-case.ts";
 import { checkMixedAuditHistory } from "./postgres-audit-mixed-history-case.ts";
@@ -30,7 +31,7 @@ const migrationUrl = process.env.OCC_TEST_AGENT_AUDIT_READ_MIGRATION_DATABASE_UR
 const disclosureAction = "openclaw.audit.agent.read";
 
 test(
-  "Agent audit pages require an exact current grant and independently deliver disclosures",
+  "Agent audit reads require exact grants and honor the Installation disclosure policy",
   {
     skip: migrationUrl ? false : "Prepare the dedicated postgres-platform file fixture.",
     timeout: 90_000,
@@ -194,9 +195,21 @@ test(
     });
     assert.equal(otherSession.statusCode, 400, otherSession.body);
 
+    const checkDisclosure = disclosureChecks(fixture, verifiedMigrationUrl, authSecret);
+    const expectDeniedPage = await checkDisclosure(t, {
+      namespaceId: namespace.id,
+      agentId: agent.id,
+      path: auditPath + "?end=2001-01-01T00:00:00.000Z",
+      action: disclosureAction,
+      permission: "read_audit",
+      details: { returnedCount: 0 },
+      data: { events: [] },
+    });
+
     // Revocation takes effect on every page, even when the client already holds a cursor.
     const revoked = await inject("DELETE", `${iamPath}/access-bindings/${grant.json().data.id}`);
     assert.equal(revoked.statusCode, 204, revoked.body);
+    await expectDeniedPage();
     const oldPage = await inject("GET", `${auditPath}?cursor=${firstPage.nextCursor}`);
     assert.equal(oldPage.statusCode, 403, oldPage.body);
     assert.deepEqual(await disclosure(oldPage.json().meta.requestId), []);
@@ -526,9 +539,10 @@ test(
             resourceId,
           });
           assert.equal(response.statusCode, 201, response.body);
+          return response.json().data.id as string;
         };
         // A peer grant gives no access to this chat, even when the caller knows the event ID.
-        await bind(peerAgent.id);
+        const peerGrant = await bind(peerAgent.id);
         assert.equal((await read()).statusCode, 403);
         assert.equal((await readTool()).statusCode, 403);
         const peerToolRead = await inject("GET", `${peerPath}/audit-events/${tool.id}/message`);
@@ -553,7 +567,16 @@ test(
         assert.equal((await inject("GET", `${path}?messageId=other`)).statusCode, 400);
         // The peer has both grants. A current revision can open only an approved
         // reason for an independently recorded automatic decision.
-        await checkClassifierReads(child, fixture, peerPath, auditGatewayKey);
+        await checkClassifierReads(
+          child,
+          fixture,
+          peerPath,
+          auditGatewayKey,
+          checkDisclosure,
+          async () =>
+            (await inject("DELETE", `${iamPath}/access-bindings/${peerGrant}`)).statusCode,
+        );
+        await bind(peerAgent.id);
         const removed = await inject(
           "DELETE",
           `${iamPath}/access-bindings/${grantedAgain.json().data.id}`,
@@ -573,7 +596,15 @@ test(
     );
     await t.test(
       "protected content uses exact current grants and survives an audit outage",
-      async () => checkProtectedReads(fixture, other, authSecret, verifiedMigrationUrl),
+      async (child) =>
+        checkProtectedReads(
+          child,
+          fixture,
+          other,
+          authSecret,
+          verifiedMigrationUrl,
+          checkDisclosure,
+        ),
     );
     await t.test(
       "legacy and v2 policy and tool evidence coexist without breaking v5 pages",

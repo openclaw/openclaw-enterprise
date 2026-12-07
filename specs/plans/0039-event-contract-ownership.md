@@ -142,7 +142,7 @@ for new evidence. Keep existing Installation defaults. The frontend ships separa
    owner. Metadata must never contain raw protected content.
 2. Deliver OCC and runtime evidence through bounded background work with stable
    IDs, limited retries, independent health, and honest gap reporting. Remove
-   audit-only API, chat, mutation, worker, tool, and disclosure gates. Preserve
+   audit-only API, chat, ordinary mutation, worker and tool gates. Preserve
    permission, approval, claim, receipt, and business-state checks. Move worker
    recovery facts out of the audit ledger into exact work-scoped State before
    removing transactional worker evidence. Never repeat an effect to reconstruct
@@ -175,7 +175,9 @@ removing attachment payloads and links. The versioned Agent reader preserves leg
 entries and returns generic event metadata and content descriptors separately when
 clients opt into projection v6. Existing clients and live v5 cursors remain on v5
 by default. An exact-event content endpoint checks both direct Agent audit grants at read time,
-returns `no-store`, and queues disclosure without gating the read. Real PostgreSQL
+returns `no-store` and uses the same disclosure policy as pages and linked
+messages. By default OCC queues access records. Operators can require a committed
+receipt before release on all three routes. Real PostgreSQL
 tests lock the ledger during permitted and restricted reads and verify recovery.
 Installation administrators can save explicit capture bounds and, when permitted,
 set a Namespace override while holding read access to that exact Namespace. Policy

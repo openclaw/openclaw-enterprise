@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-07"
-last_updated_session: "authoring-run/9cbb228a-acab-4a28-ad08-a8ddd2ad56bc"
+last_updated_session: "authoring-run/206cc5bf-d260-4a96-91fd-6a9a6e4e77aa"
 ---
 
 # Audit ledger flow
@@ -43,14 +43,21 @@ graph TD
   Read["Evidence read"] --> Grant{"Exact audit permissions?"}
   Grant -->|No| Deny
   Grant -->|Yes| Disclose["Read scoped evidence and recheck authority"]
-  Disclose --> Result
-  Disclose --> Observation
+  Disclose --> Required{"Require disclosure receipt?"}
+  Required -->|No| Confirm{"Read commit confirmed?"}
+  Confirm -->|Yes| Observation
+  Confirm -->|Yes| Result
+  Confirm -->|No| Withhold["Withhold evidence"]
+  Required -->|Yes| Receipt{"Access row and read commit confirmed?"}
+  Receipt -->|Yes| Result
+  Receipt -->|No| Withhold
+  Disclose -->|Read fails| Withhold
   classDef storage fill:#EDF2F7,stroke:#879AB0,color:#25364A,stroke-width:1px
   classDef operation fill:#EBF3F0,stroke:#7F9D93,color:#2B4038,stroke-width:1px
   classDef gate fill:#F7F1E5,stroke:#B3A078,color:#514532,stroke-width:1px
   class Ledger,Buffer storage
   class Request,Effect,Observation,Writer,Retry,Health,Gap,Read,Disclose,Result operation
-  class Auth,Grant,Deny gate
+  class Auth,Grant,Deny,Required,Confirm,Receipt gate
 ```
 
 ## Execution Trace
@@ -120,11 +127,19 @@ Earlier Namespace observations keep their original scope.
 ### 5. Evidence reads retain exact authorization
 
 `packages/occ/src/agent-audit-reader.ts:createAgentAuditReader` checks direct `read_audit` on the exact
-Agent under State/IAM authority. Linked message reads also require direct
-`read_audit_content`, recheck the active revision and session, and return only
-permitted fields. Disclosure observations are queued independently. Failure of
-the authorization or resource transaction itself still prevents disclosure.
-Cursors remain encrypted and scoped to session, Agent, and window.
+Agent under State/IAM authority. Linked messages and saved content also require
+direct `read_audit_content`. OCC checks saved content locally. For linked messages
+it releases locks during Gateway I/O, then repeats authorization and checks the
+link and running revision in a new transaction.
+
+`apps/controller/src/composition/control-plane-audit.ts:postgresAgentAuditState`
+selects [disclosure delivery](../reference/settings/production.md#control-plane-audit).
+By default the final transaction stages one access observation, including for
+an empty page. When a receipt is required, it inserts that same metadata
+directly with `appendAuditReceipt` and skips the queue. A failed insert withholds
+the response. In both modes OCC checks the session again and waits for confirmed
+commit before returning data. Cursors remain encrypted and scoped to session,
+Agent and window.
 
 ### 6. Runtime producers deliver observations in the background
 
@@ -217,6 +232,8 @@ the native Credential Proxy does not issue those receipts.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 07:19: Trace optional committed disclosure receipts and the final session check. (authoring-run/206cc5bf-d260-4a96-91fd-6a9a6e4e77aa - c67c79197c5626faacff8b3406c2d3ea7bc16636)
 
 - 2026-12-07 07:03: Distinguish the installation Job receipt from queued observations. (authoring-run/9cbb228a-acab-4a28-ad08-a8ddd2ad56bc - d735ffa5f945dc2ce6e5c049e30437c483746ee5)
 

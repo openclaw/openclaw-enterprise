@@ -219,7 +219,9 @@ Namespace isolation, and explicit Secret bindings constrain access. Secret
 values stay out of OCC resource responses, Agent revisions, and audit records.
 Required authorization failures block mutations. The installation Job commits a
 [bootstrap receipt](reference/authentication.md#installation-and-account-ownership)
-with the first administrator grants. Background audit delivery can fail independently.
+with the first administrator grants. Operators can also require a committed
+[access record](reference/settings/production.md#control-plane-audit) for Agent
+audit reads. Background delivery can fail independently.
 
 Operators must configure disjoint trusted Gateway and untrusted Harness node
 pools. Sharing a namespace trusts its workload managers with both roles; credential

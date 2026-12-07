@@ -57,6 +57,7 @@ export interface DeletedAgentPosition {
 
 /** Holds current resource and authorization state through the disclosure commit. */
 export interface AgentAuditState<Unit> {
+  recordDisclosure(unit: Unit, event: AuditEvent): Promise<void>;
   deliveryHealth(): AuditDeliveryHealth;
   metadataRetention(
     unit: Unit,

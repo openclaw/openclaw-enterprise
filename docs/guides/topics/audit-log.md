@@ -34,8 +34,8 @@ Secret, ServiceAccount, or CredentialSource record the returned ID and
 Namespace; admission, lists, and failed reads identify the Installation.
 Request records omit bodies and raw URLs.
 
-Audit delivery is asynchronous. A full, unavailable, or delayed writer cannot
-block an otherwise permitted request or change its selected response. Independent
+OCC delivers these API observations asynchronously. A stalled writer cannot
+change the selected response. Independent
 `audit.delivery_health` diagnostics report delays and known losses. A process
 crash can lose buffered observations without an exact count. For
 `http.commit_outcome_unknown`, inspect the resource and work State before
@@ -204,7 +204,8 @@ files; normal vacuum and disk monitoring remain necessary, and backups follow
 their own lifecycle.
 Capacity limits apply to evidence writers. When a tier is full, the Gateway
 queue retries within its bounds and OCC reports delayed or missing records;
-permitted Agent work, send receipts, evidence reads, and worker claims continue.
+ordinary Agent work, send receipts and worker claims continue.
+A full ledger can block fresh installation and reads that require a receipt.
 OCC does not delete evidence before its retention deadline to make room. Preserve
 existing rows and monitor database free disk space separately. A database
 administrator can provision space, raise `occ.control_plane_audit_max_bytes`
@@ -260,11 +261,17 @@ runtime turn is saved.
 
 Set `limit` from 1 to 100 (default 50). Pass `nextCursor` as `cursor` within
 15 minutes using the same session and Agent; OCC keeps the original time window.
-OCC checks authority before returning evidence. Disclosure records for pages
-(including empty pages), linked messages and captured content can arrive later
-or be lost even when the read succeeds. While Control Plane
-audit is off, the list returns `501`; stored history is readable again when
-audit is on.
+While Control Plane audit is off, the list returns `501`. Both recording modes
+require current authority and a confirmed read transaction.
+
+By default, OCC queues access records for pages (even empty ones), linked
+messages and captured content. A record can arrive late or be lost.
+With [required receipts](../../reference/settings/production.md#control-plane-audit),
+OCC commits one access record before releasing data. A failed write or uncertain
+commit returns `503` without data. The record can still exist after a lost reply
+or disconnect. It identifies the reader and authorized selection, omits the body
+and cannot prove delivery. Metadata retention applies. This setting does not
+change capture, normal chat, runtime logs or tool execution.
 
 ### Read captured content
 
@@ -334,7 +341,7 @@ the completion. `messageLink` is `linked`, `input_hidden`, `input_blocked`,
 | `403`  | Check both direct grants on this Agent.                                                                                                                                                         |
 | `404`  | `revision_unavailable`: event's revision cannot serve the lookup. `message_unavailable`: history cannot return eligible turn text (≤ 64 KiB) or permitted tool fields. Neither proves deletion. |
 | `501`  | Installation must use Native IAM, PostgreSQL, and Control Plane audit with managed Gateway routing.                                                                                             |
-| `503`  | Gateway lookup or the authorized read transaction failed. Retry later.                                                                                                                          |
+| `503`  | Gateway lookup, the read transaction or a required receipt failed. A lost reply can leave a committed receipt.                                                                                  |
 
 ## Access and limitations
 
