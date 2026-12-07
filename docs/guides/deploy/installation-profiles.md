@@ -206,8 +206,12 @@ Rendering does not resolve provider addresses or create a provider allowlist.
 
 ### External sign-in and trusted proxies
 
-Activation is one-way. Keep enabled providers in later renders. Google and
-[OIDC](oidc-sign-in.md) require an HTTPS Console origin and the existing `recoveryUserId`.
+Google and [OIDC](oidc-sign-in.md) require an HTTPS Console origin and the
+existing `recoveryUserId`. After activation, you can
+[remove an OIDC provider](oidc-operations.md#manage-multiple-oidc-providers)
+if another external provider remains configured. To remove the last provider,
+[return to password-only sign-in](auth-maintenance.md#deactivate-external-sign-in)
+with all writers stopped.
 
 - `controlPlane.google: {}` uses the default Secret. Google disables native access.
 - For OIDC, set `issuer`, `authorizationUrl`, `tokenUrl`, `jwksUrl` and optional
