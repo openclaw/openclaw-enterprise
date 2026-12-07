@@ -131,8 +131,8 @@ On GitHub, open `cluster-browser-access.md` in the same directory for browser ac
 
 ## Remove the example
 
-Delete the Agent while OCC is running. Remove only resources you created for this installation. Leave reused dependencies, namespaces, keys, policies and storage with their owners.
+These steps cover the standalone Applications created above. Check every consumer before changing or deleting resources. If a parent Application or ApplicationSet manages a child, stop here. Have its owner prevent automatic deletion and recreation, inspect finalizers and verify how resources will be retained before changing the parent.
 
-1. Follow the platform cleanup for your OCC Helm release and its listener. **Skip the OpenShell Helm uninstall and the check that the release is absent.** A release with that name may belong to another team.
-2. For Applications you created, remove their definitions from any parent first. Use non-cascading deletion (`argocd app delete <app> --cascade=false`) to keep resources for individual review. Cascading deletion can remove shared CRDs and their instances.
-3. Check for other consumers before retiring OpenShell, then Agent Sandbox. Preserve claims, databases and matching keys until their owners approve disposal.
+1. Delete your Agent while OCC is running. Leave reused dependencies, namespaces, keys, policies and storage with their owners.
+2. Review the platform cleanup commands individually. Remove only your OCC Helm release and its dedicated resources. **Skip the OpenShell Helm uninstall and the check that the release is absent.** A release with that name may belong to another team.
+3. For each standalone Application you created, use non-cascading deletion (`argocd app delete <app> --cascade=false`). This keeps the resources for individual review. Retire dedicated OpenShell resources before Agent Sandbox. Preserve shared CRDs, claims, databases and matching keys until their owners approve disposal.
