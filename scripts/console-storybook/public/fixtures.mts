@@ -16,7 +16,11 @@ import type {
   SecretReference,
 } from "@openclaw-enterprise/contracts";
 import type { Static } from "typebox";
-import type { NamedOidcProvider, PendingSignIn } from "./scenario-groups/sign-in.mts";
+import {
+  pendingProviders,
+  type NamedOidcProvider,
+  type PendingSignIn,
+} from "./scenario-groups/sign-in.mts";
 import type { StoredConfiguration } from "./configuration-store.mts";
 import { createConfigurationStore } from "./configuration-store.mts";
 import { candidateDeploymentError } from "./deployment-fixture.mts";
@@ -221,11 +225,13 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
     sessionStorage.removeItem("occ.console." + key);
   }
   if (scenario.pendingSignIn) {
+    const { route, label } = pendingProviders[scenario.pendingSignIn];
     sessionStorage.setItem("occ.console.signedIn", "provider");
     sessionStorage.setItem(
       "occ.console.providerAttempt",
       JSON.stringify({
-        ...scenario.pendingSignIn,
+        route,
+        label,
         attemptId: "a".repeat(43),
         time: Date.now(),
         intent: null,

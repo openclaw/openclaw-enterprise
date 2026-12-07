@@ -50,10 +50,22 @@ export type NamedOidcProvider = {
   authorizationUrl: string;
 };
 
-export type PendingSignIn = {
-  route: "google" | NamedOidcProvider["route"];
-  label: string;
-};
+const partner = {
+  key: "partner",
+  route: "oidc/partner",
+  label: "Partner SSO",
+  authorizationUrl: "https://partner.example.test/authorize",
+} satisfies NamedOidcProvider;
+
+// Stories select a public demonstration identity. Only these fixed fields
+// belong in the pending record shared with the Console.
+export const pendingProviders = {
+  google: { route: "google", label: "Google" },
+  oidc: { route: "oidc", label: "single sign-on" },
+  partner: { route: partner.route, label: partner.label },
+} satisfies Record<string, { route: "google" | NamedOidcProvider["route"]; label: string }>;
+
+export type PendingSignIn = keyof typeof pendingProviders;
 
 type SignInScenario = {
   group: "Pages/Sign in";
@@ -83,12 +95,6 @@ export function signInScenarios({
   click(text: string): { click: string };
   account: readonly { selector: string; click: boolean }[];
 }) {
-  const partner = {
-    key: "partner",
-    route: "oidc/partner",
-    label: "Partner SSO",
-    authorizationUrl: "https://partner.example.test/authorize",
-  } satisfies NamedOidcProvider;
   const submitPassword = [
     { selector: "#username", value: "operator@example.com" },
     { selector: "#password", value: "demo-only" },
@@ -165,7 +171,7 @@ export function signInScenarios({
       name: "Unconfirmed sign-in in a shared browser",
       path: "/console/?authError=oidc&authReason=account-disabled",
       oidcProviders: [partner],
-      pendingSignIn: { route: partner.route, label: partner.label },
+      pendingSignIn: "partner",
       description:
         "Another sign-in set the browser cookie. The error names a different provider, so the tab asks you to start again and keeps the other session private.",
       steps: [
@@ -253,7 +259,7 @@ export function signInScenarios({
       group: "Pages/Sign in",
       name: "Recovery-only OIDC callback rejected",
       path: "/console/?authError=oidc",
-      pendingSignIn: { route: "oidc", label: "single sign-on" },
+      pendingSignIn: "oidc",
       signedOut: true,
       oidcEnabled: true,
       passwordRecoveryOnly: true,
@@ -264,7 +270,7 @@ export function signInScenarios({
       group: "Pages/Sign in",
       name: "OIDC callback rejected",
       path: "/console/?authError=oidc",
-      pendingSignIn: { route: "oidc", label: "single sign-on" },
+      pendingSignIn: "oidc",
       signedOut: true,
       oidcEnabled: true,
       description:
@@ -274,7 +280,7 @@ export function signInScenarios({
       group: "Pages/Sign in",
       name: "OIDC result not confirmed",
       path: "/console/",
-      pendingSignIn: { route: "oidc", label: "single sign-on" },
+      pendingSignIn: "oidc",
       oidcEnabled: true,
       rules: [{ path: "/api/auth/providers/oidc/result", method: "POST", status: 401 }],
       description:
@@ -308,7 +314,7 @@ export function signInScenarios({
       group: "Pages/Sign in",
       name: "Google callback rejected",
       path: "/console/?authError=google",
-      pendingSignIn: { route: "google", label: "Google" },
+      pendingSignIn: "google",
       signedOut: true,
       googleEnabled: true,
       description:
@@ -318,7 +324,7 @@ export function signInScenarios({
       group: "Pages/Sign in",
       name: "Google account disabled",
       path: "/console/?authError=google&authReason=account-disabled",
-      pendingSignIn: { route: "google", label: "Google" },
+      pendingSignIn: "google",
       signedOut: true,
       googleEnabled: true,
       description:
@@ -328,7 +334,7 @@ export function signInScenarios({
       group: "Pages/Sign in",
       name: "Recovery-only account disabled",
       path: "/console/?authError=oidc&authReason=account-disabled",
-      pendingSignIn: { route: "oidc", label: "single sign-on" },
+      pendingSignIn: "oidc",
       signedOut: true,
       oidcEnabled: true,
       passwordRecoveryOnly: true,
@@ -339,7 +345,7 @@ export function signInScenarios({
       group: "Pages/Sign in",
       name: "Recovery-only provider outage",
       path: "/console/?authError=oidc&authReason=provider-unavailable",
-      pendingSignIn: { route: "oidc", label: "single sign-on" },
+      pendingSignIn: "oidc",
       signedOut: true,
       oidcEnabled: true,
       passwordRecoveryOnly: true,
@@ -350,7 +356,7 @@ export function signInScenarios({
       group: "Pages/Sign in",
       name: "Google result not confirmed",
       path: "/console/",
-      pendingSignIn: { route: "google", label: "Google" },
+      pendingSignIn: "google",
       googleEnabled: true,
       rules: [{ path: "/api/auth/providers/google/result", method: "POST", status: 401 }],
       description:
