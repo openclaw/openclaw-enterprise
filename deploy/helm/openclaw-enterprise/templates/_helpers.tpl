@@ -96,6 +96,31 @@
 true
 {{- end -}}
 {{- end -}}
+{{- /* Argo renders every revision as an install. Only the first sync may bootstrap. */ -}}
+{{- define "openclaw.initializationMode" -}}
+{{- if not (hasKey .Values.installation "argoCD") -}}
+{{- ternary "bootstrap" "upgrade" .Release.IsInstall -}}
+{{- else -}}
+{{- $argo := .Values.installation.argoCD -}}
+{{- if or (not (kindIs "map" $argo)) (not (has $argo.phase (list "bootstrap" "verify"))) -}}
+{{- fail "installation.argoCD.phase must be bootstrap or verify" -}}
+{{- end -}}
+{{- if or .Release.IsUpgrade .Values.installation.attemptId .Values.installation.upgradeAttemptId .Values.preprovisionedNamespace (ne .Values.database.upgradeMigration "hook") -}}
+{{- fail "installation.argoCD requires a dedicated Argo CD installation without Helm release operations, separate migrations or a preprovisioned Namespace" -}}
+{{- end -}}
+{{- if or (ne (len $argo) 2) (not (kindIs "string" $argo.installationId)) -}}
+{{- fail "installation.argoCD requires exactly phase and installationId" -}}
+{{- end -}}
+{{- if eq $argo.phase "bootstrap" -}}
+{{- if or $argo.installationId (ne (toString .Values.worker.replicaCount) "0") -}}
+{{- fail "Argo bootstrap requires an empty installationId and worker.replicaCount=0" -}}
+{{- end -}}
+{{- else if not (regexMatch "^ins_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$" $argo.installationId) -}}
+{{- fail "Argo verify requires phase and the recorded installation.argoCD.installationId" -}}
+{{- end -}}
+{{- $argo.phase -}}
+{{- end -}}
+{{- end -}}
 {{- define "openclaw.validate" -}}
 {{- $repositoryBroker := .Values.repositoryCredentials.enabled -}}
 {{- $repositoryGit := include "openclaw.repositoryCredentials.gitEnabled" . -}}
@@ -618,6 +643,7 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- end -}}
 {{- if and $routing.enabled (not $routing.private.issuerRef.name) -}}{{- $roles = append $roles (list "the generated Gateway root CA" (include "openclaw.gatewayRouting.rootSecretName" .)) -}}{{- end -}}
 {{- $roles = concat $roles (list (list "installation.secretName" .Values.installation.secretName) (list "database.secretName" .Values.database.secretName) (list "auth.secretName" .Values.auth.secretName)) -}}
+{{- /* Reserve the bootstrap Secret even when Argo verifies without mounting it. */ -}}
 {{- if .Release.IsInstall -}}{{- $roles = append $roles (list "bootstrap.credentials.secretName" .Values.bootstrap.credentials.secretName) -}}{{- end -}}
 {{- if $routing.enabled -}}{{- $roles = append $roles (list "gatewayRouting.private.tlsSecretName" (include "openclaw.gatewayRouting.tlsSecretName" .)) -}}{{- end -}}
 {{- if .Values.backend.chatgpt.enabled -}}{{- $roles = append $roles (list "backend.chatgpt.secretName" .Values.backend.chatgpt.secretName) -}}{{- end -}}

@@ -3117,8 +3117,13 @@ test(
     const serviceName = gatewayServiceName(gatewayNamespace, gatewayName);
     const hostname = defaultGatewayHostname(gatewayNamespace, gatewayName, envoyNamespace);
     const rootSecret = rootSecretName(gatewayNamespace, gatewayName);
+    const image = `registry.example.invalid/envoy@sha256:${"b".repeat(64)}`;
     const configured = await renderObjects(
-      { ...gatewayRoutingValues, ...controlPlaneSelectorValues },
+      {
+        ...gatewayRoutingValues,
+        ...controlPlaneSelectorValues,
+        "gatewayRouting.envoyImage": image,
+      },
       { omit: ["gatewayRouting.enabled"] },
     );
     const alternateNamespace = "openclaw-alt";
@@ -3185,6 +3190,13 @@ test(
     const envoyProxy = configured.find(({ kind }) => kind === "EnvoyProxy");
     assert.equal(envoyProxy.metadata.name, gatewayName);
     assert.equal(envoyProxy.metadata.namespace, gatewayNamespace);
+    assert.equal(envoyProxy.spec.provider.kubernetes.envoyDeployment.container.image, image);
+    const unpinned = findResource(alternateObjects, "EnvoyProxy", gatewayName);
+    assert.equal(unpinned.spec.provider.kubernetes.envoyDeployment?.container?.image, undefined);
+    await assert.rejects(
+      renderObjects({ ...gatewayRoutingValues, "gatewayRouting.envoyImage": "envoy:latest" }),
+      /gatewayRouting.envoyImage must be an approved immutable SHA-256 image reference/,
+    );
     // The credential-checking proxy must stay on the trusted control-plane pool.
     assert.deepEqual(envoyProxy.spec.provider.kubernetes.envoyDeployment?.pod?.nodeSelector, {
       "oce-role": "control",

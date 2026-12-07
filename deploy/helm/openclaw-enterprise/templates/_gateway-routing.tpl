@@ -136,6 +136,9 @@
 {{- end -}}
 
 {{- define "openclaw.gatewayRouting.validate" -}}
+{{- with .Values.gatewayRouting.envoyImage -}}
+{{- include "openclaw.validateImageReference" (dict "label" "gatewayRouting.envoyImage" "image" .) -}}
+{{- end -}}
 {{- $routing := .Values.gatewayRouting -}}
 {{- if not (kindIs "bool" $routing.enabled) -}}{{- fail "gatewayRouting.enabled must be a boolean" -}}{{- end -}}
 {{- range $key, $_ := $routing -}}
@@ -145,7 +148,7 @@
 {{- fail "Remove obsolete gatewayRouting.envoyHttpsTargetPort. Helm derives the Envoy Pod port from gatewayRouting.private.listenerPort" -}}
 {{- else if eq $key "sandbox" -}}
 {{- fail "gatewayRouting.sandbox is obsolete. Use gatewayRouting.public.domains, listenerPort, tlsSecretName and ingressPeers" -}}
-{{- else if not (has $key (list "enabled" "gatewayClassName" "gatewayName" "envoyNamespace" "serviceType" "tenantGatewayPort" "envoyGatewayPodLabels" "private" "public")) -}}
+{{- else if not (has $key (list "enabled" "gatewayClassName" "gatewayName" "envoyNamespace" "envoyImage" "serviceType" "tenantGatewayPort" "envoyGatewayPodLabels" "private" "public")) -}}
 {{- fail (printf "unknown gatewayRouting.%s" $key) -}}
 {{- end -}}
 {{- end -}}
