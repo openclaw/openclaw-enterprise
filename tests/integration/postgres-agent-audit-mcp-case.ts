@@ -38,7 +38,7 @@ export async function checkManagedMcpAudit(
     token: string;
     agentId: string;
     revisionId: string;
-    readPage: (cursor?: string) => Promise<AgentAuditPage>;
+    readPage: (cursor?: string, projectionVersion?: 6) => Promise<AgentAuditPage>;
   },
 ) {
   const harness = await createRuntimeAuditHarness(t, {
@@ -126,9 +126,16 @@ export async function checkManagedMcpAudit(
     ["tool_attempt.completed", { attemptId, outcome: "unknown" }],
   ] as const;
   const events = await readAllAuditEvents(readPage);
+  const modern = await readAllAuditEvents((cursor) => readPage(cursor, 6));
   for (const [suffix, fields] of expected) {
     const row = byAction.get(suffix.startsWith("agent.") ? suffix : prefix + suffix)!;
-    const entry = events.find(({ id }) => id === row.id);
+    const legacy = events.find(({ id }) => id === row.id);
+    const current = modern.filter(({ id }) => id === row.id);
+    assert.equal(current.length, 1);
+    if (row.action === authorization) {
+      assert.equal(legacy, undefined, "v5 clients cannot decode managed authorization");
+    }
+    const entry = row.action === authorization ? current[0] : legacy;
     assert.ok(entry?.event === "runtime_activity");
     const details: Record<string, unknown> = {
       toolName: `${server}_${tool}`,

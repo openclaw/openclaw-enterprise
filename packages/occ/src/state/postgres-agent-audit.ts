@@ -179,7 +179,9 @@ export const SELECT_AGENT_AUDIT = `
       WHERE ${pageWindow}
         AND resource_kind = 'agent' AND kind = 'runtime_activity' AND resource_id = $2
         AND action IN (${runtimeActionSql})
-        AND (action <> 'agent.tool_attempt.authorized' OR details ? 'runtimeSource')
+        -- Managed authorization is new in v6. Exclude it before LIMIT and lookahead
+        -- for v5, while preserving historical tool_attempt.admitted records.
+        AND (action <> 'agent.tool_attempt.authorized' OR ($8::integer=6 AND details ? 'runtimeSource'))
         AND ${eligibleReasonLink}
       ${pageOrder})
     UNION ALL

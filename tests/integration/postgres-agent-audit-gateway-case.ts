@@ -148,7 +148,7 @@ export async function checkGatewayAudit(
     codex: AgentRevision;
     replacementId: string;
     actorId: string;
-    readPage: (agentId: string, cursor?: string) => Promise<AgentAuditPage>;
+    readPage: (agentId: string, cursor?: string, projectionVersion?: 6) => Promise<AgentAuditPage>;
     warnings: () => readonly Readonly<Record<string, unknown>>[];
   },
 ) {
@@ -646,7 +646,7 @@ export async function checkGatewayAudit(
     token: replacement.token,
     agentId: revision.agentId,
     revisionId: replacementId,
-    readPage: (cursor?: string) => input.readPage(revision.agentId, cursor),
+    readPage: (cursor, version) => input.readPage(revision.agentId, cursor, version),
   });
   const linkedEvent = events.find(
     (entry) =>

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { Check } from "typebox/value";
+import { AgentAuditResponse } from "../../packages/contracts/src/api/agent-audit.ts";
 import { auditContentCipher } from "../../packages/audit/src/index.ts";
 import type { AgentAuditPage, AuditEvent } from "../../packages/contracts/src/index.ts";
 import type { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
@@ -20,6 +22,10 @@ export async function checkMixedAuditHistory(
       [controller.installation.id],
     )
   ).rows[0].version as string;
+  // Isolate the page window from deployment and disclosure records. Interleave v6-only
+  // rows before, between and after the records understood by the original v5 client.
+  const end = Date.now() - 3_600_000;
+  let occurredAt = end;
   const make = (
     action: string,
     kind: AuditEvent["kind"],
@@ -29,7 +35,7 @@ export async function checkMixedAuditHistory(
     id: `aud_${randomUUID()}`,
     installationId: controller.installation.id,
     namespaceId: namespace.id,
-    occurredAt: new Date().toISOString(),
+    occurredAt: new Date(occurredAt--).toISOString(),
     actorId: principal.id,
     resource: { kind: "agent", id: agent.id, namespaceId: namespace.id },
     action,
@@ -47,16 +53,22 @@ export async function checkMixedAuditHistory(
     attemptId: "mixed-attempt",
     observedBy: "managed_mcp",
   };
-  const legacy = make(
-    "agent.tool_attempt.authorized",
-    "runtime_activity",
-    {
-      ...common,
-      runtimeSource: "openclaw",
-    },
-    2,
-  );
-  await state.auditSink.append(legacy);
+  const runtime = { ...common, runtimeSource: "openclaw" };
+  const authorize = (attemptId: string) =>
+    make("agent.tool_attempt.authorized", "runtime_activity", { ...runtime, attemptId }, 2);
+  const managed = authorize("latest-attempt");
+  const completed = make("openclaw.runtime.tool_attempt.completed", "runtime_activity", {
+    ...runtime,
+    outcome: "succeeded",
+  });
+  const intervening = authorize("another-attempt");
+  const started = make("openclaw.runtime.tool_attempt.started", "runtime_activity", runtime);
+  const admitted = make("openclaw.runtime.tool_attempt.admitted", "runtime_activity", runtime);
+  const trailing = authorize("earlier-attempt");
+  const rows = [managed, completed, intervening, started, admitted, trailing];
+  for (const row of rows) {
+    await state.auditSink.append(row);
+  }
   const v2 = make("agent.tool_attempt.authorized", "runtime_activity", common, 2);
   const item = auditContentCipher(secret).protect(
     {
@@ -93,7 +105,7 @@ export async function checkMixedAuditHistory(
     2,
   );
   state.observeProtectedAudit(approval, []);
-  const ids = [legacy.id, v2.id, mutation.id, policy.id, approval.id];
+  const ids = [...rows, v2, mutation, policy, approval].map((row) => row.id);
   await waitUntil(
     "mixed legacy and v2 observations to arrive",
     async () =>
@@ -104,42 +116,51 @@ export async function checkMixedAuditHistory(
         )
       ).rows[0].count === ids.length,
   );
-  const old = await inject("GET", `${base}?limit=100`);
-  assert.equal(old.statusCode, 200, old.body);
-  const oldPage = old.json().data as AgentAuditPage;
-  assert.equal(oldPage.projectionVersion, 5);
+  const windowEnd = encodeURIComponent(new Date(end).toISOString());
+  async function pages(version: 5 | 6, limit: number, expected: string[]) {
+    const projection = version === 6 ? "&projectionVersion=6" : "";
+    const events: AgentAuditPage["events"][number][] = [];
+    let query = `limit=${limit}&end=${windowEnd}`;
+    for (let offset = 0; offset < expected.length; offset += limit) {
+      const response = await inject("GET", `${base}?${query}${projection}`);
+      assert.equal(response.statusCode, 200, response.body);
+      const body: unknown = response.json();
+      assert.ok(Check(AgentAuditResponse, body));
+      const page = body.data;
+      assert.equal(page.projectionVersion, version);
+      assert.deepEqual(
+        page.events.map((event) => event.id),
+        expected.slice(offset, offset + limit),
+      );
+      events.push(...page.events);
+      if (offset + limit >= expected.length) {
+        assert.equal(page.nextCursor, null, "only visible rows count toward lookahead");
+        break;
+      }
+      assert.ok(page.nextCursor);
+      query = `cursor=${encodeURIComponent(page.nextCursor)}`;
+      if (offset === 0) {
+        const other = version === 6 ? "" : "&projectionVersion=6";
+        assert.equal((await inject("GET", `${base}?${query}${other}`)).statusCode, 400);
+      }
+    }
+    return events;
+  }
+  const visible = [completed, started, admitted];
+  const visibleIds = visible.map((row) => row.id);
+  const old = await pages(5, 1, visibleIds);
   assert.deepEqual(
-    oldPage.events.filter((e) => ids.includes(e.id)).map((e) => e.id),
-    [legacy.id],
+    old.map((row) => row.event === "runtime_activity" && row.action),
+    visible.map((row) => row.action),
   );
-  const first = await inject("GET", `${base}?limit=1`);
-  assert.ok(first.json().data.nextCursor);
-  const continued = await inject(
-    "GET",
-    `${base}?cursor=${encodeURIComponent(first.json().data.nextCursor)}`,
-  );
-  assert.equal(continued.statusCode, 200, continued.body);
-  assert.equal(continued.json().data.projectionVersion, 5);
-  const modernFirst = await inject("GET", `${base}?limit=1&projectionVersion=6`);
-  assert.equal(modernFirst.statusCode, 200, modernFirst.body);
-  const modernCursor = modernFirst.json().data.nextCursor;
-  assert.ok(modernCursor);
-  assert.equal(
-    (await inject("GET", `${base}?cursor=${encodeURIComponent(modernCursor)}`)).statusCode,
-    400,
-  );
-  const modernContinued = await inject(
-    "GET",
-    `${base}?projectionVersion=6&cursor=${encodeURIComponent(modernCursor)}`,
-  );
-  assert.equal(modernContinued.statusCode, 200, modernContinued.body);
-  assert.equal(modernContinued.json().data.projectionVersion, 6);
-  const mixed = await inject("GET", `${base}?limit=100&projectionVersion=6`);
-  assert.equal(mixed.statusCode, 200, mixed.body);
-  const events = (mixed.json().data as AgentAuditPage).events.filter((e) => ids.includes(e.id));
-  assert.equal(events.length, ids.length);
-  assert.equal(new Set(events.map((e) => e.id)).size, ids.length);
-  assert.equal(events.find((e) => e.id === legacy.id)?.event, "runtime_activity");
+  await pages(5, 3, visibleIds);
+  const events = await pages(6, 2, ids);
+  for (const row of [managed, intervening, trailing]) {
+    const entry = events.find((e) => e.id === row.id);
+    assert.ok(entry?.event === "runtime_activity");
+    assert.equal(entry.action, "agent.tool_attempt.authorized");
+    assert.equal(entry.details.observedBy, "managed_mcp");
+  }
   const modern = events.find((e) => e.id === v2.id);
   assert.ok(modern?.event === "agent_activity");
   assert.deepEqual(modern.content, [item.descriptor]);

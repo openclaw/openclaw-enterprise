@@ -388,11 +388,14 @@ test(
         codex: peerDeployment.json().data,
         replacementId: deploymentId,
         actorId: principal.id,
-        readPage: async (agentId, cursor) => {
-          const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "?limit=100";
+        readPage: async (agentId, cursor, projectionVersion) => {
+          const query = new URLSearchParams(cursor ? { cursor } : { limit: "100" });
+          if (projectionVersion) {
+            query.set("projectionVersion", String(projectionVersion));
+          }
           const response = await inject(
             "GET",
-            `/namespaces/${namespace.id}/agents/${agentId}/audit-events${query}`,
+            `/namespaces/${namespace.id}/agents/${agentId}/audit-events?${query}`,
           );
           assert.equal(response.statusCode, 200, response.body);
           return response.json().data;
