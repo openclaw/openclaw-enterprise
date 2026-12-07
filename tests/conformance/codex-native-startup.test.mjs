@@ -935,10 +935,10 @@ test("Compute preserves admitted Codex commands and forwards proxy settings on n
       const { command } = fixture.provisions[0].requirements;
       if (legacy) {
         // Keep the pre-proxy launch shape for this persisted admission. The
-        // workspace supervisor now opts its OpenClaw child into namespace proof.
+        // supervisor's Doctor gate follows the pinned OpenClaw agent schema.
         assert.equal(
           createHash("sha256").update(JSON.stringify(command)).digest("hex"),
-          "03d7beedec322d2fe8dab06e09d3c0f892eba4a6b798f27dea071719811ca41d",
+          "64ae02c630d530cba3aa8fa5f4dd3898457b6eb1e9907d0946a11d858af4f162",
           "a stored Sandbox must keep the command for its pre-proxy admission",
         );
       }

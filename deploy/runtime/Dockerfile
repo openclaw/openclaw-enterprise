@@ -215,7 +215,7 @@ COPY --from=openclaw-source /source/ ./
 
 # TODO: Remove this bridge after selecting native setup renewal with bounded saved-device fallback.
 COPY deploy/runtime/openclaw-node-setup-renewal.patch /tmp/openclaw-node-setup-renewal.patch
-RUN echo '5e54684504cff8470d997b6413526287ac87227196bf88d9c8f95d15de42696f  /tmp/openclaw-node-setup-renewal.patch' | sha256sum --check --strict \
+RUN echo 'f0d5c0baf66e5936e38decfb58368b78604a4a35c51100bc1e60ea9a31db0495  /tmp/openclaw-node-setup-renewal.patch' | sha256sum --check --strict \
     && git apply /tmp/openclaw-node-setup-renewal.patch
 
 # Remove after the pinned core includes upstream #196972 and its final-write handoff prerequisite.

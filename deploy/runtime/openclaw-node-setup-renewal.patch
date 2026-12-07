@@ -4868,10 +4868,10 @@ index b78949925..bb73f3483 100644
 +  },
 +);
 diff --git a/src/cli/node-cli/gateway-options.ts b/src/cli/node-cli/gateway-options.ts
-index ab7265d12..15da68d08 100644
+index ab7265d12..1c0514df1 100644
 --- a/src/cli/node-cli/gateway-options.ts
 +++ b/src/cli/node-cli/gateway-options.ts
-@@ -1,12 +1,4 @@
+@@ -1,20 +1,8 @@
 -import { parseCanonicalIpAddress } from "@openclaw/net-policy/ip";
 -import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 -import { requireTlsFingerprint } from "../../../packages/gateway-client/src/client-address-utils.js";
@@ -4885,7 +4885,15 @@ index ab7265d12..15da68d08 100644
  import { decodePairingSetupCode } from "../../pairing/setup-code.js";
  
  type NodePairGatewayOptions = ReturnType<typeof resolveNodePairGatewayPayload>;
-@@ -54,78 +46,3 @@ export function resolveNodePairGatewayPayload(payload: ReturnType<typeof decodeP
+
+-function gatewayHostForComparison(host: string): string {
+-  return host.includes(":") ? (parseCanonicalIpAddress(host)?.toString() ?? host) : host;
+-}
+-
+ function gatewayConfigFromUrl(
+   url: string,
+   tlsFingerprint?: string,
+@@ -54,78 +42,3 @@ export function resolveNodePairGatewayPayload(payload: ReturnType<typeof decodeP
      candidates,
    };
  }

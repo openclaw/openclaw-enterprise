@@ -42,7 +42,7 @@ async function gatewayProcessEnvironment(containerName: string) {
     containerName,
     "node",
     "-e",
-    'const fs = require("node:fs"); for (const pid of fs.readdirSync("/proc")) { try { if (fs.readFileSync("/proc/" + pid + "/cmdline", "utf8").startsWith("openclaw-gateway")) { process.stdout.write(fs.readFileSync("/proc/" + pid + "/environ", "utf8")); break; } } catch {} }',
+    'const fs = require("node:fs"); for (const pid of fs.readdirSync("/proc")) { try { const argv = fs.readFileSync("/proc/" + pid + "/cmdline", "utf8").split(String.fromCharCode(0)); if (argv[0]?.trim() === "openclaw-gateway" || (argv[1] === "/app/openclaw.mjs" && argv[2] === "gateway")) { process.stdout.write(fs.readFileSync("/proc/" + pid + "/environ", "utf8")); break; } } catch {} }',
   ]);
   assert.notEqual(stdout, "", "the native Gateway process must be running");
   return stdout.split("\0");
