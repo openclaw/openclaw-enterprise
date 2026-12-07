@@ -124,6 +124,10 @@ test(
           ...defaults.drivers.configuration,
           configuration: { ...defaults.drivers.configuration.configuration, authentication },
         },
+        secret: {
+          ...defaults.drivers.secret,
+          configuration: { ...defaults.drivers.secret.configuration, authentication },
+        },
         sandbox: {
           id: "strands-box-sandbox",
           configuration: stockBoxSelection(name),
