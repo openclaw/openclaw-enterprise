@@ -22,6 +22,8 @@ This record preserves the dated changes to the credential source lifecycle flow.
 
 - 2026-12-03 18:34: Trace Box delivery checks and GitHub App deployment failures. (authoring-run/134cd6d2-3858-41ae-805a-064a7a61defc - 10dd25fd13edde2861ad52614f573aaecc213513)
 
+- 2026-12-03 17:45: Let every OpenShell process use model routes without ceiling entries.
+
 - 2026-12-03 17:35: Clarify what a delivery retry verifies for each TokenService. (authoring-run/1fa47705-5132-4510-876f-a163fea555c9 - da849b9147d313e5fa49f0ee6faecdaffc4c4d19)
 
 - 2026-12-03 17:03: Explain why automatic renewal leaves a shorter-lived token valid. (authoring-run/a33e4ca2-2629-4e05-a7f4-7a6130351b85 - b71fb22c92101baaae89033915e929e846ca1239)

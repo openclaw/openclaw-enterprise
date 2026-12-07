@@ -4,154 +4,249 @@ kind: reference/driver
 
 # IAMDriver contract
 
+**Interface contents**
+
+- [Properties](#properties)
+  - [`id`](#property-id)
+  - [`capability`](#property-capability)
+  - [`implementation`](#property-implementation)
+  - [`computeLifecycleHooks`](#property-compute-lifecycle-hooks)
+  - [`namespaceLifecycleHooks`](#property-namespace-lifecycle-hooks)
+  - [`namespacePolicyTransaction`](#property-namespace-policy-transaction)
+- [Methods](#methods)
+  - [`lookupIdentity`](#method-lookup-identity)
+  - [`authorize`](#method-authorize)
+  - [`coversIdentityAccess`](#method-covers-identity-access)
+  - [`listNamespaceRoles`](#method-list-namespace-roles)
+  - [`getNamespaceRole`](#method-get-namespace-role)
+  - [`createNamespaceRole`](#method-create-namespace-role)
+  - [`deleteNamespaceRole`](#method-delete-namespace-role)
+  - [`listNamespaceAccessBindings`](#method-list-namespace-access-bindings)
+  - [`getNamespaceAccessBinding`](#method-get-namespace-access-binding)
+  - [`createNamespaceAccessBinding`](#method-create-namespace-access-binding)
+  - [`deleteNamespaceAccessBinding`](#method-delete-namespace-access-binding)
+  - [`listNamespaceServicePrincipals`](#method-list-namespace-service-principals)
+  - [`getNamespaceServicePrincipal`](#method-get-namespace-service-principal)
+  - [`createNamespaceServicePrincipal`](#method-create-namespace-service-principal)
+  - [`createOwnerBinding`](#method-create-owner-binding)
+  - [`applyConfiguredPolicy`](#method-apply-configured-policy)
+
 ## Overview
 
-`IAMDriver` resolves provisioned identities and decides whether they may act on a
-specific platform resource. Authentication establishes the caller's issuer and
-subject; the Driver resolves the corresponding identity and evaluates authority.
-OpenClaw Control Plane (OCC) owns request admission, resource scope, mutations,
-and audit records.
-
-Trusted Installation YAML requires one IAM Driver and defaults to native IAM;
-operators can select an installed package. See [Driver selection](selection.md)
-and the [authorization reference](../authorization.md).
+OpenClaw Control Plane (OCC) uses one IAM Driver to resolve provisioned identities
+and decide whether a caller can act on a specific resource. Select native IAM or
+an installed package. OCC owns request admission, resource scope, mutations and
+audit records. [Authentication](../authentication.md) verifies credentials.
 
 ## Interface
 
+[`IAMDriver`](../../../packages/contracts/src/drivers/iam/index.ts) extends
+[`Driver`](../../../packages/contracts/src/drivers/index.ts). The
+[API](../../../apps/controller/src/index.ts),
+[controller](../../../packages/occ/src/controller-authority.ts) and
+[worker](../../../apps/controller/src/worker.ts) use the selected instance in
+their process.
+
+### Properties
+
+| Property                                                                       | Requirement | Value and meaning                                                                                                                                                                   |
+| ------------------------------------------------------------------------------ | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| <a id="property-id"></a>`id`                                                   | Required    | Installation-selected Driver ID. Decisions must identify this Driver.                                                                                                               |
+| <a id="property-capability"></a>`capability`                                   | Required    | Must be `"iam"`.                                                                                                                                                                    |
+| <a id="property-implementation"></a>`implementation`                           | Required    | Must match the selected bundled implementation or installed package and version.                                                                                                    |
+| <a id="property-compute-lifecycle-hooks"></a>`computeLifecycleHooks`           | Optional    | [Workload hooks](compute.md#optional-selected-driver-hooks). Supply `beforeWorkloadStart`, `beforeWorkloadStop`, or both. Compute must accept them. Omit for no workload callbacks. |
+| <a id="property-namespace-lifecycle-hooks"></a>`namespaceLifecycleHooks`       | Optional    | Supply `ensureNamespace` and optionally `deleteNamespace`. Deletion requires Compute to implement `checkNamespaceDeletion`. Omit for no Namespace callbacks.                        |
+| <a id="property-namespace-policy-transaction"></a>`namespacePolicyTransaction` | Optional    | Set to `"platform-unit-of-work"` to write policy in OCC's transaction. Policy reads do not require this declaration.                                                                |
+
+### Methods
+
+All methods return promises. The [policy operations](../../../packages/occ/src/iam-policy-operations.ts)
+receive a repository in `context.policy`. If a Namespace policy API operation
+needs a missing method, OCC returns `503 DEPENDENCY_UNAVAILABLE`.
+
+| Method                                                                                  | Requirement | Caller and behavior                                                                                                                                                           |
+| --------------------------------------------------------------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| <a id="method-lookup-identity"></a>`lookupIdentity`                                     | Required    | Resolve `issuer` and `subject`, or `servicePrincipalId`, with optional `namespaceId`. Return one provisioned Identity or `undefined`.                                         |
+| <a id="method-authorize"></a>`authorize`                                                | Required    | Decide the exact `action` on `resource` for `principalId`. Return `allowed`, `reason`, `driverId` and `evidence`.                                                             |
+| <a id="method-covers-identity-access"></a>`coversIdentityAccess`                        | Optional    | Return `true` only if `principalId` covers every effective grant of `targetIdentityId` at the same or a broader scope. Omission prevents service key issuance and revocation. |
+| <a id="method-list-namespace-roles"></a>`listNamespaceRoles`                            | Optional    | List Roles in the Namespace.                                                                                                                                                  |
+| <a id="method-get-namespace-role"></a>`getNamespaceRole`                                | Optional    | Return the Namespace Role by ID or `undefined`.                                                                                                                               |
+| <a id="method-create-namespace-role"></a>`createNamespaceRole`                          | Optional    | Store and return a Role with the supplied permissions and optional name.                                                                                                      |
+| <a id="method-delete-namespace-role"></a>`deleteNamespaceRole`                          | Optional    | Delete the exact unreferenced Role. Return whether deletion succeeded.                                                                                                        |
+| <a id="method-list-namespace-access-bindings"></a>`listNamespaceAccessBindings`         | Optional    | List Namespace bindings, including existing Group and broad bindings.                                                                                                         |
+| <a id="method-get-namespace-access-binding"></a>`getNamespaceAccessBinding`             | Optional    | Return the Namespace binding by ID or `undefined`.                                                                                                                            |
+| <a id="method-create-namespace-access-binding"></a>`createNamespaceAccessBinding`       | Optional    | Bind an identity to a Namespace Role on one exact resource. Return the binding.                                                                                               |
+| <a id="method-delete-namespace-access-binding"></a>`deleteNamespaceAccessBinding`       | Optional    | Delete the exact binding. Return whether deletion succeeded.                                                                                                                  |
+| <a id="method-list-namespace-service-principals"></a>`listNamespaceServicePrincipals`   | Optional    | List non-Agent ServicePrincipals in the Namespace.                                                                                                                            |
+| <a id="method-get-namespace-service-principal"></a>`getNamespaceServicePrincipal`       | Optional    | Return one such ServicePrincipal by ID or `undefined`.                                                                                                                        |
+| <a id="method-create-namespace-service-principal"></a>`createNamespaceServicePrincipal` | Optional    | Create and return a non-Agent identity in one Namespace with no grants or keys.                                                                                               |
+| <a id="method-create-owner-binding"></a>`createOwnerBinding`                            | Optional    | Create and return the creator’s Owner binding. OCC skips this grant if omitted.                                                                                               |
+| <a id="method-apply-configured-policy"></a>`applyConfiguredPolicy`                      | Optional    | Apply configured Roles, Groups and Group bindings. Return changes for audit. If OCC skips this method, new accounts receive no configured default Group memberships.          |
+
 ### Identity and authorization operations
 
-The [shared interface](../../../packages/contracts/src/drivers/iam/index.ts) requires two
-methods. Optional `coversIdentityAccess(request)` takes a `principalId` and
-`targetIdentityId` and returns `true` only when the principal already holds
-every grant of the target at the same or a broader scope. OCC requires it before
-issuing or revoking a service key and before changing a human account; a Driver
-without it cannot issue or revoke service keys.
+For a session, the API passes the authenticated issuer and subject. For a service
+key, it passes the ServicePrincipal ID and any admitted Namespace. The result must
+match that non-Agent ServicePrincipal and scope. Lookup receives no password,
+session token or key value. It creates no account or grant.
 
-| Method                  | Contract                                                                                                                                                                                                                                                                                                                                                                  |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `lookupIdentity(input)` | Takes an authenticated `issuer`, `subject`, and optional Namespace scope. Returns one provisioned Identity, or `undefined` when no identity can be established. It does not create an account or grant a Role.                                                                                                                                                            |
-| `authorize(request)`    | Takes a `principalId`, exact action, and server-owned resource reference. For an `agent_revision` or `sandbox_policy`, OCC also passes `parentAgentId`, the owning Agent from stored state, and an exact binding on that Agent applies its Role's permissions for the requested kind. Returns an allow or deny decision with a reason, selected `driverId`, and evidence. |
-
-Evidence identifies the contributing identity, Groups, AccessBindings, Roles,
-and Restrictions. OCC uses it to attribute audit records. The worker rejects
-malformed decisions, including a mismatched Driver identity; an invalid result
-cannot grant permission.
+Service key issuance and revocation require Installation `administer` and grant
+coverage. Human account controls also require native IAM, a current human session
+and a trusted browser origin. Changes to an enrolled account require coverage of
+its Principal's grants.
 
 ### Namespace policy operations
 
-Optional Namespace policy methods list, read, create, or delete Roles and
-AccessBindings, and list, read, or create ServicePrincipals. OCC supplies their
-policy repository. Writes require the Driver to declare
-`namespacePolicyTransaction: "platform-unit-of-work"` and participate in that
-original transaction; policy and audit must commit or roll back together.
-OCC rejects a write before invoking a Driver without that declaration. Reads
-remain available when their methods are implemented.
+The [Namespace policy API](../authorization.md#manage-namespace-policy) requires
+Installation `administer` and exact Namespace `read`. Binding creation also
+requires `read` on the target and `getNamespaceRole`. Each delete needs its
+matching get method. OCC supplies the Namespace and generates IDs for creates.
+
+For writes, declare `namespacePolicyTransaction` and use the supplied
+`IAMPolicyRepository` in the original transaction. Policy and its success audit
+must commit or roll back together. OCC rechecks authority under lock and refuses
+to invoke the write method without the declaration. The same transaction
+requirement applies to configured policy and Owner bindings.
 
 ### Configured policy and Owner binding operations
 
-These optional methods support [Default users](../authorization/default-users.md).
-They have the same transaction requirement as Namespace policy writes; OCC
-returns `503 DEPENDENCY_UNAVAILABLE` when a Driver has one without that
-declaration.
+OCC skips each automatic write if it overrides authorization, the selected
+Driver does not own the controller’s policy, or the Driver lacks that method.
+Otherwise the transaction declaration is mandatory. If OCC uses
+`applyConfiguredPolicy`, startup requires it even when YAML omits `iam`.
 
-| Method                                  | Contract                                                                                                                                                                                                                                                                                   |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `applyConfiguredPolicy(context, input)` | Takes `policy` (configured `roles`, `groups`, and Group `bindings`, with configured IDs) and an optional `namespaceId`. Makes the configured rows match `policy` and returns what it created, updated, and deleted. With `namespaceId`, it only writes what is missing for that Namespace. |
-| `createOwnerBinding(context, input)`    | Takes binding `id`, `namespaceId`, `principalId`, the configured Owner `roleId`, and an optional `resourceKind` and `resourceId`. Binds that identity to the Role: exact, or Namespace-wide with no resource.                                                                              |
+At API startup and after bootstrap, reconcile only Roles, Groups and Group
+bindings with configured ID prefixes. OCC supplies the desired policy and
+resolved Namespace IDs. Add missing rows, update changed Roles and remove
+obsolete configured rows. New Group bindings can apply Installation-wide or
+in a `provisioning` or `ready` Namespace. OCC retains still-configured bindings
+in other Namespaces. A remaining binding blocks removal of its Role or Group.
+Deleting a configured Group also removes its memberships.
 
-OCC calls `applyConfiguredPolicy` at startup and when it creates a Namespace,
-and `createOwnerBinding` after each create when `ownerRole` is set. It skips each
-when the Driver has no such method. The supplied `IAMPolicyRepository` provides
-`listConfiguredPolicy`, `putConfiguredRole`, `deleteConfiguredRole`,
-`createConfiguredGroup`, `deleteConfiguredGroup`, `createOCCBinding`, and
-`deleteConfiguredBinding` for these methods. They change only rows with
-configured ID prefixes, and write bindings only to configured Roles, in a
-`provisioning` or `ready` Namespace or Installation-wide.
+When creating a Namespace with configured policy, OCC passes `namespaceId`.
+The shared contract limits additions to missing bindings in that Namespace
+and the missing Roles and Groups those bindings name. Native IAM checks all
+supplied Roles and Groups, adds any missing ones and leaves existing ones
+unchanged. It reconciles bindings only in that Namespace. Use the supplied
+[`IAMPolicyRepository`](../../../packages/contracts/src/drivers/iam/index.ts).
+
+With `iam.ownerRole`, OCC supplies the binding ID, Namespace, creator and configured
+Role in the transaction that creates a [supported resource](../authorization/default-users.md#creators-own-what-they-create).
+For a Namespace, OCC omits both target fields and the binding covers that
+Namespace. For any other supported resource, OCC supplies both `resourceKind`
+and `resourceId`. Preserve that exact scope.
 
 ## IAM
 
-The authentication system verifies credentials; the IAM Driver resolves the
-provisioned Principal or ServicePrincipal and decides access. OCC supplies the
-resource scope. A backend credential or installed package identity does not
-replace the caller's authority. An explicit applicable binding can grant access;
-Restrictions override grants. ServicePrincipals use their own scoped bindings
-and do not inherit a human Principal's Group membership.
+In native IAM, an applicable AccessBinding must grant the action through its Role. Matching
+Restrictions override grants. Human Principals can receive Group grants.
+ServicePrincipals use their own bindings. For `agent_revision` and `sandbox_policy`,
+an exact Agent binding can grant the requested permission when OCC includes
+the owning `parentAgentId`. Some checks omit it.
 
-When the worker picks up queued operations, it rechecks the original actor's
-authority against current policy. Revocation therefore affects later decisions;
-a denied request or unavailable authority cannot become an allow. See
-[authentication](../authentication.md) for sessions and password handling.
+To list Agent audit events, a human Principal needs `read_audit` directly on
+that Agent. To [open linked content](../../guides/topics/audit-log.md#open-a-linked-message-or-tool-content),
+the Principal also needs `read_audit_content` directly on the same Agent.
+
+OCC uses the decision evidence for audit. It contains optional `identityId` and
+arrays of `groupIds`, `bindingIds`, `roleIds` and `restrictionIds`. The controller
+and worker reject malformed decisions and mismatched Driver IDs. A denial or
+unavailable authority cannot grant access. The worker rechecks current authority
+for the original actor on queued work such as Namespace creation.
 
 ## Lifecycle
 
-Startup creates the selected IAM Driver. The API and worker use it for later
-lookups and decisions; policy remains persisted platform state and is not frozen
-in Installation YAML or a deployment. The shared interface has no startup or
-disposal hook.
+Startup creates the selected Driver. The IAM interface has no separate startup
+or disposal method. In this example the verified session matches one Principal
+and the Namespace exists.
+
+```mermaid
+sequenceDiagram
+    participant C as Caller
+    participant O as OCC
+    participant I as Native IAM
+    C->>O: Read Namespace by ID
+    O->>I: lookupIdentity with issuer and subject
+    I->>O: Return matching Principal
+    O->>I: authorize read on that Namespace
+    I->>O: Return decision and evidence
+    alt Valid allow
+        O->>O: Read the exact Namespace from State
+        O->>C: Return Namespace
+    else Denial or invalid decision
+        O->>C: Refuse the read
+    end
+```
 
 ### Native IAM behavior
 
-The native Driver reads controller-owned IAM state once per PostgreSQL State unit
-of work, such as one list request, and validates and indexes it once there; a
-lookup or decision outside a unit opens its own. A later unit reads the policy
-again, so a revocation applies to the next request. The Driver accepts only an
-empty startup configuration. Lookup returns no identity for
-an absent or ambiguous match, invalid scope, or invalid policy. Authorization
-denies invalid requests or policy, unknown identities, cross-Namespace identity
-use, and requests without an applicable grant. A storage error propagates instead
-of becoming permission. Principal Group membership may contribute a grant.
+Native IAM loads stored policy for each lookup and decision. It can reuse the
+validated index for an immutable PostgreSQL State snapshot within one unit of
+work. Later units see committed changes, including revocations, without a restart.
+
+For grant coverage only, Agent `administer` covers `read_logs` at the same or
+a narrower target scope. The reverse does not apply.
+
+Lookup returns `undefined` for invalid scope or policy and for absent or ambiguous
+matches. Authorization denies invalid requests or policy, unknown identities,
+cross-Namespace use of scoped identities and missing grants. Storage errors propagate.
+
+## Configuration
+
+When [Installation YAML](../configuration.md#installation-startup-configuration)
+selects Drivers, include `drivers.iam`. Restart the API and worker with the same
+configuration after changes. There are no per-resource IAM Driver settings.
+
+| Setting                     | Type   | Requirement | Value, default, and constraints                                                                                                                                              |
+| --------------------------- | ------ | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `drivers.iam.id`            | string | Required    | Nonempty Driver ID.                                                                                                                                                          |
+| `drivers.iam.configuration` | object | Required    | Must match the implementation's closed schema. Native IAM accepts only `{}`.                                                                                                 |
+| `drivers.iam.package`       | string | Optional    | Exact installed npm package name. Omit to select native IAM.                                                                                                                 |
+| `iam`                       | object | Optional    | [Default users and configured Roles](../authorization/default-users.md). Omission gives OCC an empty desired policy at startup, which can remove previously configured rows. |
 
 ## Limits
 
 ### Installed Driver boundary
 
-Installed factories receive the controller-owned `platformState` and must read
-current policy through `loadNativeIAMState()` for both methods. Tenants and
-Installation YAML cannot supply this object. Installed code runs with
-control-plane authority: startup can validate its identity and interface but
-cannot prove it honors persisted policy. The Installation operator must review
-the package; see [package trust](selection.md).
-
-IAM does not own sign-in, passwords, token issuance, or automatic account
-provisioning. Existing authorization policy remains the canonical source for
-supported resource actions and Restrictions.
+The operator must review installed code. It runs with control-plane authority.
+OCC supplies `platformState` to the factory. Tenants and YAML cannot supply it.
+Installed Drivers must call `platformState.loadNativeIAMState()` for each lookup
+and authorization decision. Startup checks the selected identity and required
+methods but cannot prove that the package honors stored policy. OCC has no
+fallback authorization provider.
 
 ## Troubleshooting
 
-| Symptom                                                     | What to check                                                                                                                                    |
-| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Valid credentials do not resolve an identity                | Check the issuer and subject, Namespace scope, and that exactly one matching identity was provisioned. Signing in does not provision a Role.     |
-| A known identity is denied                                  | Check the exact action and resource, applicable bindings and Roles, and overriding Restrictions. For a ServicePrincipal, check its own bindings. |
-| Previously queued work is denied                            | Check whether the original caller or its grant was revoked. Restore only the intended permission or start a newly authorized operation.          |
-| IAM or policy storage is unavailable                        | Restore the dependency and retry reads. Check uncertain writes below. Never treat errors or malformed decisions as permission.                   |
-| Creates or startup return `503` with an `iam` configuration | Check that the Driver declares `namespacePolicyTransaction: "platform-unit-of-work"` with its configured policy and owner methods.               |
+| Symptom                                          | Check                                                                                              | Recovery and expected result                                                                                                                                                                            |
+| ------------------------------------------------ | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Valid credentials resolve no identity            | Check issuer and subject or ServicePrincipal ID, scope and duplicate matches.                      | Correct provisioning or scope. Lookup must resolve one matching identity.                                                                                                                               |
+| A known identity is denied                       | Check the action, target, bindings, Roles and Restrictions. Check a ServicePrincipal's own grants. | Correct only the intended access. Verify the exact operation.                                                                                                                                           |
+| Queued work is denied                            | Check whether the original actor or grant was revoked.                                             | Confirm the intended policy. Start a new operation only with current authority and verify its result.                                                                                                   |
+| IAM or policy reads fail                         | Check storage, required methods and decision evidence.                                             | Restore the dependency or correct the Driver. Retry the read and verify its result.                                                                                                                     |
+| Startup or a create fails with configured policy | Check the transaction declaration and bindings that still use removed Roles or Groups.             | Use a transactional implementation. [Reconcile references](../authorization/default-users.md#how-occ-applies-the-configuration) with the intended policy, restart both processes and verify the result. |
 
-For a Namespace policy write, `503 DEPENDENCY_UNAVAILABLE` alone does not
-tell you whether the write committed. If `error.message` starts with
-`The operation outcome is unknown.`, save `meta.requestId`. Do not repeat
-the write automatically.
+For a Namespace policy write, `503 DEPENDENCY_UNAVAILABLE` alone cannot establish
+whether it committed. If `error.message` starts with `The operation outcome is unknown.`,
+save `meta.requestId`. Do not repeat the write automatically.
 
-With Installation `administer` and `read` on the Namespace, [list or read the
-policy resources](../authorization.md#manage-namespace-policy). Check Role IDs
-and permissions, AccessBinding subjects, Roles and targets, or ServicePrincipal
-IDs. Repeating a create can add another resource with a new ID. The API cannot
+With Installation `administer` and Namespace `read`, [inspect current policy](../authorization.md#manage-namespace-policy).
+Compare Role IDs and permissions, binding subjects, Roles and targets, or
+ServicePrincipal IDs. A repeated create can allocate another ID. The API cannot
 delete a ServicePrincipal.
 
-Current policy shows what exists now. The request ID helps trace the write.
-It cannot confirm a commit or prevent duplicates. Give the approximate time,
-caller, Namespace and any request and resource IDs to a platform operator with
-[approved database access](../../guides/topics/audit-log.md#access-and-limitations).
-Ask them to check for a successful mutation audit event. If the evidence is
-inconclusive, leave the write unresolved.
+Current policy and the request ID cannot prove a commit or prevent duplicates.
+Give the approximate time, caller, Namespace and available request and resource
+IDs to an operator with [approved database access](../../guides/topics/audit-log.md#access-and-limitations).
+Ask them to find a successful mutation audit event. Leave the write unresolved
+if the evidence is inconclusive.
 
 ## Implementations
 
-- [Native IAM Driver](../../../packages/iam/src/index.ts): bundled implementation
-  using OCC's stored IAM state.
-- Operator-installed IAM packages use the same shared methods and controller-owned
-  state; see [selection and package requirements](selection.md).
+- [Native IAM](../../../packages/iam/src/index.ts) is bundled and is the Compose development default without YAML.
+- [Operator-installed IAM packages](selection.md) must be direct controller production dependencies pinned to their exact installed versions.
 
 ## Related
 
 - [Authorization policy](../authorization.md) and [authentication](../authentication.md)
+- [Driver selection and package trust](selection.md)
 - [OCC resource operations](../../../packages/occ/src/controller-authority.ts) and [worker authorization](../../../apps/controller/src/worker.ts)
