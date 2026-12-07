@@ -100,7 +100,7 @@ function checkGatewayOwners(
 
 type Request = Awaited<ReturnType<typeof arrangeProductionTopology>>["request"];
 
-async function deploymentSucceeded(request: Request, agentPath: string, revisionId: string) {
+async function readDeploymentStatus(request: Request, agentPath: string, revisionId: string) {
   const deployment = await request("GET", `${agentPath}/deployments/${revisionId}`).catch(() =>
     assert.fail("Cannot read Gateway deployment status."),
   );
@@ -113,13 +113,11 @@ async function deploymentSucceeded(request: Request, agentPath: string, revision
       work.deploymentId === revisionId,
     "Expected the exact Gateway deployment.",
   );
-  if (work.status === "queued" || work.status === "running") {
-    return false;
+  const status = work.status;
+  if (status === "queued" || status === "running") {
+    return status;
   }
-  assert.ok(
-    work.status === "succeeded",
-    "Gateway deployment failed or returned an unknown status.",
-  );
+  assert.ok(status === "succeeded", "Gateway deployment failed or returned an unknown status.");
   const current = await request("GET", agentPath).catch(() =>
     assert.fail("Cannot read the active Gateway revision."),
   );
@@ -131,13 +129,26 @@ async function deploymentSucceeded(request: Request, agentPath: string, revision
       agent.activeRevisionId === revisionId,
     "The completed Gateway deployment must be active.",
   );
-  return true;
+  return status;
 }
 
 // The worker can replace a prepared Gateway after publishing the active revision.
-async function waitForDeployment(request: Request, agentPath: string, revisionId: string) {
-  await waitFor("Gateway deployment to finish", () =>
-    deploymentSucceeded(request, agentPath, revisionId),
+async function waitForDeployment(
+  request: Request,
+  agentPath: string,
+  revisionId: string,
+  phase?: "Agent A's replacement" | "the queued candidate's retry",
+) {
+  let description = "Gateway deployment to finish";
+  await waitFor(
+    () => description,
+    async () => {
+      const status = await readDeploymentStatus(request, agentPath, revisionId);
+      if (phase) {
+        description = `${phase} to finish (last Gateway deployment status was ${status})`;
+      }
+      return status === "succeeded";
+    },
   );
 }
 
@@ -850,8 +861,18 @@ test(
     ]);
     const agents = `/namespaces/${namespaceId}/agents`;
     const retriedPath = `${agents}/${loser.id}`;
-    await waitForDeployment(topology.adminRequest, `${agents}/${agentAId}`, replacementId);
-    await waitForDeployment(topology.adminRequest, retriedPath, loser.revisionId);
+    await waitForDeployment(
+      topology.adminRequest,
+      `${agents}/${agentAId}`,
+      replacementId,
+      "Agent A's replacement",
+    );
+    await waitForDeployment(
+      topology.adminRequest,
+      retriedPath,
+      loser.revisionId,
+      "the queued candidate's retry",
+    );
 
     const gatewayName = `gateway-${hash(loser.id)}`;
     const readGateway = async (kind: "Deployment" | "Service") => {
@@ -947,7 +968,8 @@ test(
     let details = "the retried Gateway";
     const observe = async () => {
       assert.ok(
-        await deploymentSucceeded(topology.adminRequest, retriedPath, loser.revisionId),
+        (await readDeploymentStatus(topology.adminRequest, retriedPath, loser.revisionId)) ===
+          "succeeded",
         "The retried deployment must remain complete.",
       );
       assert.ok(
