@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import type { ServerResponse } from "node:http";
 import { createServer } from "node:https";
 import test from "node:test";
 import {
@@ -581,27 +582,17 @@ test("a TLS failure at the OIDC token endpoint logs cause tls", async (t) => {
 });
 
 test("three named OIDC providers isolate callback concurrency while sharing the start budget", async (t) => {
-  const providersEnv = {
-    OCC_AUTH_OIDC_PROVIDERS: "a,b,c",
-    OCC_AUTH_OIDC_A_ISSUER: "https://a.idp.example.test/",
-    OCC_AUTH_OIDC_A_AUTHORIZATION_URL: "https://a.idp.example.test/a/authorize",
-    OCC_AUTH_OIDC_A_TOKEN_URL: "https://a.idp.example.test/a/token",
-    OCC_AUTH_OIDC_A_JWKS_URL: "https://a.idp.example.test/a/jwks",
-    OCC_AUTH_OIDC_A_CLIENT_ID: "client-a",
-    OCC_AUTH_OIDC_A_CLIENT_SECRET: "secret-a",
-    OCC_AUTH_OIDC_B_ISSUER: "https://b.idp.example.test/",
-    OCC_AUTH_OIDC_B_AUTHORIZATION_URL: "https://b.idp.example.test/b/authorize",
-    OCC_AUTH_OIDC_B_TOKEN_URL: "https://b.idp.example.test/b/token",
-    OCC_AUTH_OIDC_B_JWKS_URL: "https://b.idp.example.test/b/jwks",
-    OCC_AUTH_OIDC_B_CLIENT_ID: "client-b",
-    OCC_AUTH_OIDC_B_CLIENT_SECRET: "secret-b",
-    OCC_AUTH_OIDC_C_ISSUER: "https://c.idp.example.test/",
-    OCC_AUTH_OIDC_C_AUTHORIZATION_URL: "https://c.idp.example.test/c/authorize",
-    OCC_AUTH_OIDC_C_TOKEN_URL: "https://c.idp.example.test/c/token",
-    OCC_AUTH_OIDC_C_JWKS_URL: "https://c.idp.example.test/c/jwks",
-    OCC_AUTH_OIDC_C_CLIENT_ID: "client-c",
-    OCC_AUTH_OIDC_C_CLIENT_SECRET: "secret-c",
-  };
+  const providersEnv: Record<string, string> = { OCC_AUTH_OIDC_PROVIDERS: "a,b,c" };
+  for (const key of ["a", "b", "c"]) {
+    const prefix = `OCC_AUTH_OIDC_${key.toUpperCase()}`;
+    const issuer = `https://${key}.idp.example.test/`;
+    providersEnv[`${prefix}_ISSUER`] = issuer;
+    providersEnv[`${prefix}_AUTHORIZATION_URL`] = `${issuer}${key}/authorize`;
+    providersEnv[`${prefix}_TOKEN_URL`] = `${issuer}${key}/token`;
+    providersEnv[`${prefix}_JWKS_URL`] = `${issuer}${key}/jwks`;
+    providersEnv[`${prefix}_CLIENT_ID`] = `client-${key}`;
+    providersEnv[`${prefix}_CLIENT_SECRET`] = `secret-${key}`;
+  }
   const configured = oidcLoginConfigurations(providersEnv).map((entry) => {
     const { enrollment: configuredEnrollment, ...config } = entry.config;
     assert.equal(configuredEnrollment, undefined);
@@ -609,49 +600,38 @@ test("three named OIDC providers isolate callback concurrency while sharing the 
   });
   const providerC = configured.find((entry) => entry.key === "c");
   assert.ok(providerC, "expected named provider c");
-  const providerCId = providerInstanceId("oidc", {
-    issuer: providerC.config.issuer,
-    clientId: providerC.config.clientId,
-  });
+  const providerCId = providerInstanceId("oidc", providerC.config);
   const multiPinned = new Set(
     configured.flatMap(({ config }) => [config.tokenUrl, config.jwksUrl]),
   );
 
-  const heldResponses: { a: Array<() => void>; b: Array<() => void> } = { a: [], b: [] };
-  const releaseHeld = () => {
-    for (const key of ["a", "b"] as const) {
-      while (heldResponses[key].length > 0) {
-        heldResponses[key].shift()?.();
-      }
+  // Count open token exchanges so an expired callback cannot free a slot unnoticed.
+  const held = { a: new Set<ServerResponse>(), b: new Set<ServerResponse>() };
+  function releaseHeld() {
+    for (const response of [...held.a, ...held.b]) {
+      response.writeHead(503, { "content-type": "application/json" }).end("{}");
     }
-  };
+    held.a.clear();
+    held.b.clear();
+  }
   t.after(releaseHeld);
 
   const { port } = await startProviderServer(t, async (request, response) => {
     if (request.url === "/a/token" || request.url === "/b/token") {
       await readProviderRequestBody(request);
-      const bucket = request.url === "/a/token" ? heldResponses.a : heldResponses.b;
-      await new Promise<void>((resolve) => {
-        const done = () => resolve();
-        bucket.push(done);
-        response.once("close", done);
-      });
-      if (!response.writableEnded) {
-        response.writeHead(503, { "content-type": "application/json" });
-        response.end(JSON.stringify({}));
+      if (response.destroyed) {
+        return;
       }
+      const open = request.url === "/a/token" ? held.a : held.b;
+      open.add(response);
+      response.once("close", () => open.delete(response));
       return;
     }
     if (request.url === "/c/token") {
       await readProviderRequestBody(request);
-      const now = Math.floor(Date.now() / 1000);
-      const tokenC = signer.sign({
+      const tokenC = idToken(callbackState, {
         iss: providerC.config.issuer,
         aud: providerC.config.clientId,
-        sub: subject,
-        iat: now - 5,
-        exp: now + 3600,
-        nonce: oidcNonce(secret, callbackState),
       });
       response.writeHead(200, { "content-type": "application/json" });
       response.end(JSON.stringify({ access_token: "fixture-access-c", id_token: tokenC }));
@@ -709,76 +689,49 @@ test("three named OIDC providers isolate callback concurrency while sharing the 
         }),
       },
     });
-  const namedCallback = (
-    fixture: ReturnType<typeof createLoginFixture>,
-    route: string,
-    ip: string,
-    query = `state=${callbackState}&code=fixture-code`,
-  ) =>
-    fixture.auth.handler(
-      new Request(`${origin}/api/auth/oce/providers/${route}/callback?${query}`, {
-        headers: {
-          cookie: `__Host-occ_login_attempt=${attemptBinding}`,
-          "x-occ-client-ip": ip,
-        },
-      }),
-    );
 
-  await t.test(
-    "holding providers a and b at global max (4 + 4 = 8) does not starve c",
-    async () => {
-      const fixture = createMultiFixture();
-      const pending: Promise<Response>[] = [];
-      try {
-        for (let i = 1; i <= 4; i += 1) {
-          pending.push(namedCallback(fixture, "oidc/a", `10.0.10.${i}`));
-        }
-        for (let i = 5; i <= 8; i += 1) {
-          pending.push(namedCallback(fixture, "oidc/b", `10.0.10.${i}`));
-        }
-        await until(() => heldResponses.a.length === 4 && heldResponses.b.length === 4);
-        // Both stalled providers are saturated at their own per-provider concurrency caps (4).
-        assert.equal((await namedCallback(fixture, "oidc/a", "10.0.10.9")).status, 429);
-        assert.equal((await namedCallback(fixture, "oidc/b", "10.0.10.10")).status, 429);
-        // Healthy provider c still completes its callback with 200 while all 8 slots on a+b are held.
-        const healthy = await namedCallback(fixture, "oidc/c", "10.0.10.11");
-        assert.equal(healthy.status, 200);
-        assertSafeEqual(await healthy.json(), { authenticated: true }, "healthy c callback body");
-      } finally {
-        releaseHeld();
-        await Promise.all(pending);
+  async function checkIsolation(limit: number, sharedIp?: string) {
+    const fixture = createMultiFixture();
+    const query = `state=${callbackState}&code=fixture-code`;
+    let client = 0;
+    function callback(key: string) {
+      client += 1;
+      const url = `${origin}/api/auth/oce/providers/oidc/${key}/callback?${query}`;
+      return fixture.auth.handler(
+        new Request(url, {
+          headers: {
+            cookie: `__Host-occ_login_attempt=${attemptBinding}`,
+            "x-occ-client-ip": sharedIp ?? `10.0.10.${client}`,
+          },
+        }),
+      );
+    }
+
+    const pending: Promise<Response>[] = [];
+    try {
+      for (let i = 0; i < limit; i += 1) {
+        pending.push(callback("a"), callback("b"));
       }
-    },
+      await until(() => held.a.size === limit && held.b.size === limit);
+      assert.equal((await callback("a")).status, 429);
+      assert.equal((await callback("b")).status, 429);
+
+      const healthy = await callback("c");
+      assert.equal(healthy.status, 200);
+      assertSafeEqual(await healthy.json(), { authenticated: true }, "healthy c callback body");
+      assert.equal(held.a.size, limit);
+      assert.equal(held.b.size, limit);
+    } finally {
+      releaseHeld();
+      await Promise.all(pending);
+    }
+  }
+
+  await t.test("c signs in while a and b each hold four callbacks across distinct IPs", () =>
+    checkIsolation(4),
   );
-
-  await t.test(
-    "holding providers a and b from the same trusted-proxy IP (2 + 2 = 4) does not starve c",
-    async () => {
-      const fixture = createMultiFixture();
-      const sharedIp = "10.0.11.1";
-      const pending: Promise<Response>[] = [];
-      try {
-        for (let i = 0; i < 2; i += 1) {
-          pending.push(namedCallback(fixture, "oidc/a", sharedIp));
-          pending.push(namedCallback(fixture, "oidc/b", sharedIp));
-        }
-        await until(() => heldResponses.a.length === 2 && heldResponses.b.length === 2);
-        // Both stalled providers are saturated for this trusted-proxy IP (2 each).
-        assert.equal((await namedCallback(fixture, "oidc/a", sharedIp)).status, 429);
-        assert.equal((await namedCallback(fixture, "oidc/b", sharedIp)).status, 429);
-        // Healthy provider c still completes with 200 from the exact same trusted-proxy IP.
-        const healthy = await namedCallback(fixture, "oidc/c", sharedIp);
-        assert.equal(healthy.status, 200);
-        assertSafeEqual(
-          await healthy.json(),
-          { authenticated: true },
-          "healthy c same-IP callback body",
-        );
-      } finally {
-        releaseHeld();
-        await Promise.all(pending);
-      }
-    },
+  await t.test("c signs in from the same IP that holds two callbacks each on a and b", () =>
+    checkIsolation(2, "10.0.11.1"),
   );
 
   await t.test("named providers share the 30/min start budget per trusted-proxy IP", async () => {

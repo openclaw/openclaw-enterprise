@@ -1,18 +1,23 @@
 # Enable OIDC sign-in
 
-Generic OpenID Connect (OIDC) lets people sign in through one configured identity
-provider (IdP). For an existing OCE account, attach the person's exact IdP identity
-explicitly. To create new accounts at first login, configure
+Generic OpenID Connect (OIDC) lets people sign in through one or more configured
+identity providers (IdPs). For an existing OCE account, attach the person's exact IdP
+identity explicitly. To create new accounts at first login, configure
 [OIDC enrollment](../../reference/authentication/team-enrollment.md) with an
 admission rule and initial access. Neither path links accounts by email.
 For existing direct GitHub installations, follow the [upgrade procedure](oidc-upgrade.md).
 
-It uses the same guarded
-[single-controller profile](../../reference/authentication/external-sign-in.md#external-sign-in-profile)
-as Google: exact `Origin` checks, PKCE (`S256`), one-use state, the
-`__Host-` browser-binding cookie, the shared admission limits, eight-hour sessions, and
-the `attemptId`, login receipt and one-use result exchange. You can enable OIDC alone or
-together with Google. One issuer is supported per Installation.
+You can enable OIDC alone or together with Google. Both use the same
+[session and recovery controls](../../reference/authentication/external-sign-in.md#session-and-recovery-controls).
+
+The Helm chart and installation profile configure one unnamed provider. For
+[named providers](../../reference/settings/oidc.md#multiple-oidc-providers),
+set the API environment directly. Before upgrading either configuration, check
+the [startup rules](../../reference/settings/oidc.md#startup-checks-for-both-configurations).
+
+Before enabling named providers, install a Console that reads `oidcProviders`
+and [prepare the provisioning change](oidc-operations.md#change-or-restore-providers).
+A Console that reads only `oidcSignIn` cannot offer keyed routes.
 
 ## Requirements
 
@@ -32,20 +37,26 @@ together with Google. One issuer is supported per Installation.
 
 ## Register the client
 
-Create a confidential web client (authorization code flow, no implicit grant) with one
-redirect URI: `OCC_AUTH_BASE_URL` followed by `/api/auth/providers/oidc/callback`, for
-example `https://occ.example.com/api/auth/providers/oidc/callback`. The controller
-sends PKCE and a nonce. It requests `openid`, adding `email`, `profile` and
-configured additional scopes when enrollment is enabled. Save the client ID and secret to protected files.
+Create a confidential web client for each provider. Use the authorization code
+flow and disable the implicit grant. Append the correct callback path to
+`OCC_AUTH_BASE_URL` and register that exact redirect URI.
+
+- For flat configuration, use `/api/auth/providers/oidc/callback`. At most one
+  named provider can keep this path with `OCC_AUTH_OIDC_<KEY>_LEGACY_CALLBACK=true`.
+- For each other named provider, use
+  `/api/auth/providers/oidc/<key>/callback`. For example, register
+  `https://occ.example.com/api/auth/providers/oidc/staff/callback` for `staff`.
+
+The controller uses PKCE (`S256`) and a nonce. It requests `openid`. With
+enrollment enabled, it adds `email`, `profile` and configured additional scopes.
+Save the client ID and secret to protected files.
 
 For first-login account creation, configure the IdP to include a standard `email`
 and the admission group claim in its signed ID token. A single group may be a
-string; multiple groups use an array of strings. Set
-`auth.oidc.enrollment.createAccount.requireVerifiedEmail: false` only when your
-policy permits creating accounts with unverified email. The default is `true`.
-The same field works in `controlPlane.oidc.enrollment` for installation profiles
-and in the `OCC_AUTH_OIDC_ENROLLMENT` JSON object. See the
-[enrollment policy](../../reference/authentication/team-enrollment.md) for claim
+string. For multiple groups, use an array of strings. In that provider's
+`enrollment` settings, set `createAccount.requireVerifiedEmail: false` only when
+your policy permits accounts with unverified email. The default is `true`.
+See the [enrollment policy](../../reference/authentication/team-enrollment.md) for claim
 validation, initial access and collision handling.
 
 Copy four values from the IdP's discovery document
@@ -69,6 +80,8 @@ token's `iss`.
 The `issuer` value must equal the ID token's `iss` exactly, trailing slash included.
 
 ## Configure the chart
+
+For named providers, skip this chart example and go to [activation](#enable-and-check-sign-in).
 
 Create a dedicated Secret, distinct from every other Secret the chart reads, including
 the Google one:
@@ -101,30 +114,26 @@ OIDC supports [native browser access](native-admin.md); enable it separately
 when users need Agent chat or administration.
 
 Rendering fails on the URL rules above, a shared Secret, an HTTP base URL,
-an unknown `tokenAuth`, or a label over 40 characters. The API refuses the same
-values at startup. The API uses the chart's unrestricted
+an unknown `tokenAuth`, or a label over 40 characters. The API also checks
+its settings at startup. It uses the chart's unrestricted
 [control-plane egress](../../reference/settings/production.md#required-production-controller-environment).
 Check DNS, routing, TLS trust, and destination-side ingress if the provider is unreachable.
 
-The API reads these variables; see
-[production settings](../../reference/settings/oidc.md):
+## Enable and check sign-in
 
-| Variable                                                     | Source                                                    |
-| ------------------------------------------------------------ | --------------------------------------------------------- |
-| `OCC_AUTH_OIDC_ISSUER`                                       | `auth.oidc.issuer`                                        |
-| `OCC_AUTH_OIDC_AUTHORIZATION_URL`, `_TOKEN_URL`, `_JWKS_URL` | `auth.oidc.authorizationUrl`, `tokenUrl`, `jwksUrl`       |
-| `OCC_AUTH_OIDC_CLIENT_ID`, `OCC_AUTH_OIDC_CLIENT_SECRET`     | `auth.oidc` Secret keys                                   |
-| `OCC_AUTH_OIDC_TOKEN_AUTH`                                   | `auth.oidc.tokenAuth`, rendered only when not the default |
-| `OCC_AUTH_OIDC_DISPLAY_NAME`                                 | `auth.oidc.displayName`, rendered only when set           |
-| `OCC_AUTH_RECOVERY_USER_ID`                                  | `auth.recoveryUserId`                                     |
+Follow the [stopped activation procedure](production-installation.md#enable-external-browser-sign-in).
+For a direct API configuration, use the
+[controller variables](../../reference/settings/oidc.md) in place of the chart
+settings. Keep the same recovery, writer shutdown and access checks.
+Before reopening access, check `GET /api/auth/providers`. Anyone who can reach
+this endpoint can read the labels, provider keys and authorization URLs.
+Keep secrets out of these values.
 
-Enable it with the same stopped maintenance as
-[Google](google-sign-in.md#enable-it). `GET /api/auth/providers` then returns
-`oidc: true` and `oidcSignIn: {label, authorizationUrl}`, and the Console shows
-**Continue with** the label (default "single sign-on"). That route needs no session, so
-anyone who can reach the Console can read the label and the IdP's authorization URL, as
-they could by starting a sign-in; neither is secret, but choose a label you are content to
-publish.
+With the chart settings above, expect `oidc: true` and `oidcSignIn` with the
+label (default `single sign-on`) and authorization URL. For named providers,
+check every key and [sign-in route](../../reference/authentication/external-sign-in.md#browser-callback-and-audit)
+in `oidcProviders`. Verify a fresh sign-in to the intended account through each
+route and check the recovery password before restricting password access.
 
 ## Trust a private IdP CA
 
@@ -258,47 +267,91 @@ needs no restart.
 
 ## Find a person's subject
 
-OCE identifies an IdP account only by the ID token's `sub` claim for this issuer.
+Ask the IdP administrator to verify the exact ID token `sub` for this person,
+issuer and application. Use the app's subject mapping or a signed ID token
+for this person after verifying its signature, issuer, audience and validity.
+Keep tokens private. OCE attaches the supplied subject without contacting the IdP.
 
-- **Keycloak:** the user's ID on the user's **Details** page in the admin console; see
-  [Keycloak](oidc-keycloak.md#find-a-persons-subject).
-- **Okta:** the user ID (`00u…`) in the user's profile URL or the Users API.
-- **Auth0:** the `user_id` (for example `auth0|…`) on the user's page.
-- **Entra ID:** `sub` is pairwise per application and is not shown in the portal; OCE
-  does not yet offer another claim. Entra ID is not verified with OCE.
+Use the [Keycloak user ID](oidc-keycloak.md#find-a-persons-subject), Okta ID
+(profile URL or Users API) or Auth0 `user_id` (user page) only if the app
+emits it as `sub`. Pairwise subjects can differ by app. Entra ID uses
+pairwise subjects and remains unverified with OCE.
+Stop if you cannot establish `sub`. Never substitute a username or email.
 
 ## Attach and detach
 
-As a human Installation administrator, [sign in as a human administrator](../../reference/authentication/service-api-keys.md#sign-in-as-a-human-administrator)
-so `OCC_URL`, `OCC_ORIGIN` and `OCC_SESSION_COOKIE_JAR` are set, and set `USER_ID` to the
-account's `id`. Read the account version, then attach:
+[Sign in as a human Installation administrator](../../reference/authentication/service-api-keys.md#sign-in-as-a-human-administrator)
+to set `OCC_URL`, `OCC_ORIGIN` and `OCC_SESSION_COOKIE_JAR`. You must hold
+every grant of the target Principal. Attach only someone you trust with those
+grants. A new method ends all sessions for that account.
+
+Set `USER_ID` to the OCE user ID and `SUBJECT` to the [verified subject](#find-a-persons-subject)
+(1–255 printable ASCII characters without spaces). Choose one request below.
+Keep the provider configuration fixed until you confirm the outcome. Never
+include the client secret in an attachment.
+
+For a **named provider**, replace `partner` with its key in
+`OCC_AUTH_OIDC_PROVIDERS`, even for the legacy callback. Take `ISSUER` and
+`CLIENT_ID` from that provider's [settings](../../reference/settings/oidc.md#multiple-oidc-providers)
+(`OCC_AUTH_OIDC_PARTNER_ISSUER` and `OCC_AUTH_OIDC_PARTNER_CLIENT_ID` here).
+Check the issuer against IdP discovery and the client ID against the app
+registration. Keep these verified values with the request. Use the exact
+configured values after trimming, including any trailing slash in the issuer.
 
 ```bash
-VERSION="$(curl --fail-with-body --silent --show-error \
-  --cookie "$OCC_SESSION_COOKIE_JAR" -H "Origin: $OCC_ORIGIN" \
-  "$OCC_URL/api/auth/accounts/$USER_ID" | jq -er .data.version)" &&
-jq -n --arg subject '<sub>' --argjson version "$VERSION" \
-  '{subject: $subject, expectedVersion: $version}' |
+PROVIDER=oidc/partner
+IDENTITY="$(jq -n --arg subject "$SUBJECT" --arg issuer "$ISSUER" \
+  --arg client "$CLIENT_ID" \
+  '{subject: $subject, expectedIssuer: $issuer, expectedClientId: $client}')"
+```
+
+For **flat configuration**, check `OCC_AUTH_OIDC_ISSUER` and
+`OCC_AUTH_OIDC_CLIENT_ID` the same way. In Helm, use `auth.oidc.issuer` and
+the client ID that `auth.oidc.clientIdKey` selects in the provider Secret.
+The account version cannot detect a provider change. In named mode this
+request returns `409 RESOURCE_CONFLICT` after authorization.
+
+```bash
+PROVIDER=oidc
+IDENTITY="$(jq -n --arg subject "$SUBJECT" '{subject: $subject}')"
+```
+
+Pause other changes to this account. Read it and keep the result private.
+
+```bash
+ACCOUNT_URL="$OCC_URL/api/auth/accounts/$USER_ID"
+BEFORE="$(curl --fail-with-body --silent --show-error \
+  --cookie "$OCC_SESSION_COOKIE_JAR" -H "Origin: $OCC_ORIGIN" "$ACCOUNT_URL")" &&
+  jq -e .data <<<"$BEFORE"
+```
+
+Check `PROVIDER`, `IDENTITY`, the user, Principal, enabled state and methods.
+Stop if a command failed or anything differs. Send the version you checked.
+
+```bash
+BODY="$(jq -e --argjson identity "$IDENTITY" \
+  '$identity + {expectedVersion: .data.version}' <<<"$BEFORE")" &&
   curl --fail-with-body --silent --show-error \
     --cookie "$OCC_SESSION_COOKIE_JAR" -H "Origin: $OCC_ORIGIN" \
     -H 'Content-Type: application/json' --data-binary @- \
-    "$OCC_URL/api/auth/accounts/$USER_ID/providers/oidc"
+    "$ACCOUNT_URL/providers/$PROVIDER" <<<"$BODY"
 ```
 
-The subject is 1–255 printable ASCII characters without spaces. The call returns `409`
-when OIDC is off, the version is stale, the account is disabled, or another account
-holds the subject ("The external identity is already assigned."). Attachment advances
-the account version and ends the account's sessions. The method's `providerId` starts
-with `oidc:`.
+Success returns `data.userId`. Sign in again if you changed your own account.
+Repeat the read with `AFTER` in place of `BEFORE`. Compare both results to
+[identify the exact method](oidc-operations.md#identify-an-attached-method).
 
-Before detaching an identity, have the person start a new session on the same
-account with a sign-in method they will keep. If they cannot sign in, stop.
-If you plan to disable a provider or change the password policy, verify that the
-method will still work.
+For `409`, check configuration, version, disabled state and whether another
+account holds the identity. Never replay an uncertain write. Resolve its
+outcome and verify the subject and provider before preparing a new request.
 
-Use `POST /api/auth/accounts/:userId/methods/:methodId/detach` with the current
-account version. Detaching removes the identity and ends all sessions for that
-account, including password sessions.
+Before detaching, verify a fresh sign-in to the same account with a method
+that will remain available under the planned password and provider settings.
+Stop if either method is uncertain. Read the account again. Send
+`POST /api/auth/accounts/:userId/methods/:methodId/detach` with the verified
+method ID in the path and current version in the body, for example `{"expectedVersion":7}`.
+Detachment ends every account session, including password sessions. Verify
+the retained sign-in again.
 
 When OCE creates an account at first OIDC sign-in, it generates a password and
 discards it. For accounts you create manually, see
@@ -306,16 +359,14 @@ discards it. For accounts you create manually, see
 
 ## Changes, rotation and outages
 
-- The provider instance is derived from the issuer and client ID. Changing either is a
-  new instance: attach every identity again, then detach the old methods. Sessions
-  signed in through the old instance, or through OIDC once it is removed, end on their
-  next request. Detaching an old method ends every session of that account.
+- When [changing or restoring providers](oidc-operations.md#change-or-restore-providers),
+  verify replacement access and detach retired methods. Removing settings alone
+  can leave those methods usable when you restore the provider. Removing the
+  last external provider requires [stopped maintenance](auth-maintenance.md#deactivate-external-sign-in).
 - Rotating only the client secret needs one API restart and keeps attachments; signing-key
   rotation needs none. See [Rotate the client secret](oidc-operations.md#rotate-the-client-secret).
-- An IdP outage fails sign-in closed while sessions and the recovery password keep
-  working. When the IdP is down before the person reaches it, OCE sees nothing; when it
-  fails after, the Console says sign-in is unavailable. OIDC shares the external sign-in
-  budgets with Google. See [Read an outage](oidc-operations.md#read-an-outage).
+- During an IdP outage, existing sessions and the recovery password still work.
+  See [Read an outage](oidc-operations.md#read-an-outage).
 - OCE does not learn when the IdP disables someone, and sign-out is local. For
   offboarding, see [Offboard a person](oidc-operations.md#offboard-a-person).
 

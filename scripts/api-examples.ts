@@ -965,8 +965,16 @@ export const responseExamples = {
   getAuthProviders: {
     google: false,
     oidc: false,
-    password: true,
-    sessionBinding: false,
+    oidcProviders: [
+      {
+        key: "okta",
+        route: "oidc/okta",
+        label: "Company SSO",
+        authorizationUrl: "https://idp.example.test/authorize",
+      },
+    ],
+    password: false,
+    sessionBinding: true,
   },
   getAuthSession: null,
   signInEmail: { authenticated: true },
@@ -997,7 +1005,7 @@ export const responseExamples = {
   },
   startNamedOidcSignIn: {
     attemptId: "example".padEnd(43, "0"),
-    url: "https://identity.example.com/authorize?client_id=example&state=example-browser-bound-state",
+    url: "https://idp.example.test/authorize?client_id=console&state=example-browser-bound-state",
   },
   confirmGoogleSignIn: { sessionKey },
   confirmOidcSignIn: { sessionKey },

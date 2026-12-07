@@ -1,23 +1,108 @@
 # Operate OIDC sign-in
 
-These procedures keep a running [OIDC sign-in](oidc-sign-in.md) working: rotating the
-client secret and signing keys, reading an IdP outage, offboarding a person, and
-checking the audit record. Commands assume the chart's `openclaw-system` namespace and
-the `occ-oidc-login` Secret from [Configure the chart](oidc-sign-in.md#configure-the-chart).
+The chart examples use the namespace and Secret from
+[OIDC setup](oidc-sign-in.md#configure-the-chart). Use your own names.
+
+## Check settings before an image upgrade
+
+[Run preflight](production-upgrade.md#rehearse-before-the-maintenance-window)
+with the selected controller image. Rendering alone cannot check Secret values.
+The API Job parses its own environment and disables Kubernetes Service links.
+Before stopping writers, check variable names added only to the serving API
+by Service links, admission policies or local overrides. For example, a Service
+named `occ-auth-oidc-proxy` can add `OCC_AUTH_OIDC_PROXY_SERVICE_HOST`.
+The API rejects that unknown name even if OIDC is off. Resolve collisions
+before upgrading. Keep inputs unchanged through recovery. Resume skips this check.
+
+For `API sign-in check failed`, confirm cleanup and check that the image
+includes the sign-in parser. Review chart settings and referenced Secrets
+privately against the [startup rules](../../reference/settings/oidc.md#startup-checks-for-both-configurations).
+For example, rename an OIDC button labeled Google if Google sign-in is enabled.
+
+Correct authentication settings outside the image upgrade. Follow the
+[provider change](#change-or-restore-providers) or [secret rotation](#rotate-the-client-secret)
+procedure. Repeat preflight with fresh evidence. After rollout, verify sign-in
+and account access.
+
+## Change or restore providers
+
+A provider key or callback change preserves attachments if the issuer and client ID
+stay the same. Changing the issuer or client ID creates a new instance.
+Removing settings leaves old methods in place. Restoring the same pair can
+allow fresh sign-in and [restore access with an unexpired cookie](../../reference/authentication/external-sign-in.md#session-and-recovery-controls).
+
+1. Verify recovery password access. Save the settings and account mappings
+   privately. [Identify the old methods](#identify-an-attached-method) while
+   you can verify them. Register new callbacks first. Plan a working sign-in
+   for each user. To keep both trusted instances available, you can stage
+   them as named providers with a [compatible Console](oidc-sign-in.md).
+2. Restrict ingress and pause provisioning. Resolve writes already sent and
+   discard queued requests. A current account read alone cannot settle an
+   uncertain write. At each switch, follow the [stopped change procedure](production-installation.md#enable-external-browser-sign-in).
+   Drain and stop the old controller. It can accept a named request that
+   matches its old settings. Keep ingress restricted throughout.
+3. Start one controller. Check the routes in `GET /api/auth/providers`.
+   Update scripts to [attach by key, issuer and client ID](oidc-sign-in.md#attach-and-detach)
+   for every named provider. Attach verified subjects for new instances.
+4. Have each affected active user verify a fresh sign-in to the original
+   account with a method they will keep. Stop if that fails. Detach retired
+   methods and repeat sign-in. Remove obsolete settings and callbacks.
+   Removing the last external provider requires [stopped deactivation](auth-maintenance.md#deactivate-external-sign-in).
+5. Check recovery, expected access and admission refusals before reopening.
+   Keep disabled accounts disabled. Review enrollment because a detached
+   identity can still qualify for a new account. Resume provisioning with new requests.
+
+For **rollback**, repeat these steps with the previous settings. Before
+restoring a provider, detach methods that must stay retired. If only sessions
+must end, [revoke account sessions](../../reference/authentication/external-sign-in.md#session-and-recovery-controls).
+Revocation permits fresh sign-in. Restoring settings cannot undo account
+changes. Verify identity and access again before reattaching any method.
+
+An unconsumed sign-in attempt can match again if you restore its issuer,
+client ID, secret, enrollment policy and callback URL within five minutes
+of starting it. To rule out earlier attempts, keep callbacks closed until
+five minutes after the last old start.
+
+For **any switch to flat settings**, including replacement of one flat
+provider with another, verify the sole issuer and client before rebuilding
+requests. An old request can attach the same subject under the wrong client.
+Keep ingress restricted if you cannot verify access.
+
+## Identify an attached method
+
+Compare `data.methods` from `GET /api/auth/accounts/:userId` before and after
+one [confirmed attachment](oidc-sign-in.md#attach-and-detach) with no other
+changes. For a new attachment, expect one added method with the exact subject
+and an account version increase of one. Record its `methodId`, full `providerId`
+and `subject` privately with the verified issuer, client ID and user ID.
+
+If the identity is already attached, success adds no method or attachment
+audit. Identify the existing method in one of these ways.
+
+- Match the full provider ID, subject, user ID and method ID to your verified record.
+- With approved database access, use `authentication.method.attach` only if
+  you can trace it to the verified request. Match `details.userId` and `details.methodId`
+  to the current account and check the subject. The event omits the issuer,
+  client, provider ID and subject.
+- [Trace a successful sign-in](../topics/audit-log.md#investigate-an-external-sign-in)
+  through a verified route while its mapping is stable.
+
+Stop if you cannot identify exactly one method or the evidence conflicts.
+A label, provider ID prefix or subject alone can match multiple methods.
 
 ## Rotate the client secret
 
-The API reads the client secret from the Secret only at startup, and OCE stores
-nothing derived from it, so a secret-only change needs one API restart. It needs no
-writer stop, no worker restart and no ingress closure. Attachments remain, because the
-provider instance comes from the issuer and client ID. Sign-ins started before the
-restart are invalidated and must be started again; existing sessions survive.
+Restart the API once to load the new client secret. Workers and ingress can keep
+running. Existing sessions and attachments survive because the issuer and client ID
+stay the same. PostgreSQL retains pending attempts across the restart. Each attempt
+is bound to the secret used at sign-in start, so users of the rotated provider must
+start again. Unexpired attempts for unchanged providers can finish as usual.
 
 1. Create the new secret in the IdP. If the IdP can keep the previous secret valid for a
    grace period, as Keycloak's client-secret rotation policy can, sign-in keeps working
-   until step 3. Otherwise the IdP refuses the running API from this moment: every OIDC
-   sign-in fails as `PROVIDER_UNAVAILABLE` with `cause: client_rejected` until the API
-   restarts, so do steps 2 and 3 at once.
+   until step 3. Otherwise, do steps 2 and 3 together. If the IdP rejects the
+   old secret, the API reports `PROVIDER_UNAVAILABLE` and logs `client_rejected`
+   for that provider.
 2. Save the new secret to the protected file and replace the Secret in place. The plain
    `kubectl create secret` command fails once the Secret exists:
 
@@ -64,12 +149,13 @@ existing OCE sessions survive rotation.
   connection. If no callback reaches OCE, there is no callback failure for
   OCE to log or audit.
 - **The API cannot complete token exchange or fetch the JWKS.** Both requests
-  share a 10-second deadline. For provider unavailability, the API returns the
-  browser to `/console/?authError=oidc&authReason=provider-unavailable`.
-  The Console suggests trying later or using **Recovery sign-in** in
-  `recovery-only` mode. Check the `PROVIDER_UNAVAILABLE` audit reason and
-  the `step` and `cause` in the
-  [`authentication.provider-unavailable-warning` log](../../reference/authentication/external-sign-in.md#external-sign-in-profile).
+  share a 10-second deadline. For example, an outage on the keyed `staff` route
+  redirects the browser to `/console/?authError=oidc/staff&authReason=provider-unavailable`.
+  The unkeyed callback uses `/console/?authError=oidc&authReason=provider-unavailable`,
+  including when a named provider keeps that callback.
+  Try later or use the recovery password. Check the `PROVIDER_UNAVAILABLE`
+  audit reason and the `step` and `cause` in the
+  [`authentication.provider-unavailable-warning` log](../../reference/authentication/external-sign-in.md#browser-callback-and-audit).
 
 For `timeout` or `connect_refused`, check IdP health. From the API Pod's network,
 resolve the token and JWKS hostnames. Compare each address with the egress rules
@@ -98,8 +184,8 @@ Existing sessions remain valid during an IdP outage. The recovery account
 can sign in with its password. Under `passwordSignIn: all`, other enabled,
 enrolled users can also use a known password. OIDC enrollment provides none.
 
-For `EXTERNAL_IDENTITY_REJECTED`, the Console can suggest attaching an identity
-at `/console/?authError=oidc`. Token verification can fail the same way.
+For `EXTERNAL_IDENTITY_REJECTED`, the Console can suggest attaching an identity.
+Token verification can fail with the same redirect.
 Check ID token verification, including signature, issuer, audience, expiry
 and nonce. Confirm the provider instance before changing attachments.
 A disabled account returns `authReason=account-disabled`. A callback failure
@@ -141,13 +227,17 @@ Use approved database access to read sign-in records in `occ.audit_events`.
 To find a specific attempt, see [Investigate an external sign-in](../topics/audit-log.md#investigate-an-external-sign-in).
 
 Sign-in rows have the action `authentication.login` and an `outcome` of `success`
-or `denied`. For external sign-ins, `details.provider` identifies the provider.
-A denial records its reason in `details.__occAuditMetadata.reasonCode`.
+or `denied`. For external sign-ins, `details.provider` identifies the family
+(`oidc` or `google`). Use `details.providerId` to distinguish named OIDC
+instances, including one that keeps the legacy callback.
+Flat OIDC login records omit `providerId`. A denial records its reason in
+`details.__occAuditMetadata.reasonCode`.
 
 ```sql
 SELECT occurred_at, outcome,
        details -> '__occAuditMetadata' ->> 'reasonCode' AS reason_code,
-       details ->> 'provider' AS provider
+       details ->> 'provider' AS provider,
+       details ->> 'providerId' AS provider_id
 FROM occ.audit_events
 WHERE action = 'authentication.login'
   AND occurred_at > now() - interval '1 hour'

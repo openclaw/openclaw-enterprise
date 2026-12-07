@@ -14,6 +14,7 @@ import {
   humanLoginConfiguration,
   type HumanLoginConfiguration,
 } from "./auth/index.ts";
+import { OidcSettingsError } from "./auth/oidc.ts";
 import { readFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import { closeResources } from "./composition/close-resources.ts";
@@ -140,6 +141,9 @@ function startupFailureCode(error: unknown): string {
 
 /** The log fields that name a startup failure: its `code`, and for some causes, more. */
 export function startupFailureFields(error: unknown) {
+  if (error instanceof OidcSettingsError) {
+    return { code: "OIDC_PROVIDER_SETTINGS_INVALID", reason: error.reason };
+  }
   if (error instanceof OpenShellAuditPoolSizeError) {
     return { code: "DATABASE_CONFIGURATION_INVALID", reason: error.message };
   }
@@ -150,7 +154,10 @@ export function startupFailureFields(error: unknown) {
     return {
       code: "OIDC_ENROLLMENT_ROLE_INVALID",
       reason:
-        "Set auth.oidc.enrollment.createAccount.role.id to an Installation-scoped Role from the Installation iam configuration.",
+        "Use an existing Installation-scoped Role from the Installation iam configuration. " +
+        "For flat OIDC set auth.oidc.enrollment.createAccount.role.id. " +
+        "For named OIDC set createAccount.role.id in OCC_AUTH_OIDC_KEY_ENROLLMENT. " +
+        "Replace KEY with the uppercase provider key. Change hyphens to underscores.",
     };
   }
   return (

@@ -219,7 +219,8 @@ Using approved database access, inspect recent sign-in outcomes:
 ```sql
 SELECT occurred_at, outcome,
        details -> '__occAuditMetadata' ->> 'reasonCode' AS reason,
-       details ->> 'provider' AS provider, details ->> 'subject' AS subject,
+       details ->> 'provider' AS provider, details ->> 'providerId' AS provider_id,
+       details ->> 'subject' AS subject,
        details ->> 'attemptId' AS attempt_id
 FROM occ.audit_events
 WHERE action = 'authentication.login'
@@ -228,11 +229,19 @@ WHERE action = 'authentication.login'
 ORDER BY occurred_at DESC;
 ```
 
-Failures before identity verification omit `subject`. To trace one attempt, the
-user can share only `attemptId` from `/api/auth/providers/oidc/start` or
-`/api/auth/providers/google/start` (never authorization URLs, callbacks,
-cookies, or codes). Unmatched callbacks have no audit row, and `attemptId` does
-not correlate separate attempts.
+To trace one known sign-in, ask only for `data.attemptId` from the start
+response. Each attempt has its own ID. Keep audit results, authorization
+URLs, callbacks, tokens, cookies and codes private. Unmatched callbacks have
+no login audit row. Failures before identity verification omit `subject`.
+
+To [identify an attached method](../deploy/oidc-operations.md#identify-an-attached-method),
+verify which provider served the route at sign-in. The audit omits the key.
+Find the `success` row by attempt ID. On that row, also select
+`details ->> 'userId'` and `details ->> 'methodId'`. Match both IDs and
+the exact subject to the current account.
+For named OIDC, also match the full `provider_id`, even on the legacy callback.
+Flat OIDC login records omit it. Read the full ID from the matching account
+method. Older records can lack fields. Stop if you cannot establish the mapping.
 
 ## Read an Agent’s audit events
 

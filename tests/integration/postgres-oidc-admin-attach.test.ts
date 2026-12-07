@@ -1,21 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { assertApiError } from "../helpers/api-error.ts";
-import { cookieHeaderFromSetCookie } from "../helpers/auth-session.ts";
 import { providerInstanceId } from "../helpers/human-login-transport.ts";
-import { createOidcProvider, type OidcIssuerEndpoints } from "../helpers/oidc-provider.ts";
 import {
   assertConsoleSignIn,
   clientAddresses,
   consoleOrigin as origin,
   currentSession,
+  defaultInstallSettings,
   oidcUpgradeSettings,
 } from "../helpers/production-sign-in.mjs";
-import type { SignInSettings } from "../helpers/sign-in-chart.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
 import { preparePostgresSignInInstallation } from "../helpers/postgres-sign-in-installation.ts";
 import {
+  namedOidcProviders,
   readAccount,
   type SignInApp,
   accountPrincipalId,
@@ -28,10 +27,12 @@ import {
   recordData,
   record,
   integer,
+  text,
   type SessionHeaders,
 } from "../helpers/postgres-sign-in-test-boundaries.ts";
 
 const password = "attach-member-password";
+const flatClientId = "attach-client-id";
 const adminSubject = "9100001";
 const secondSubject = "9100002";
 
@@ -51,7 +52,7 @@ test(
         password,
         secrets: {
           "occ-auth/secret": "attach-admin-auth-test-secret-at-least-32-bytes",
-          "occ-oidc-login/client-id": "attach-client-id",
+          "occ-oidc-login/client-id": flatClientId,
           "occ-oidc-login/client-secret": "attach-client-secret",
         },
       },
@@ -72,7 +73,8 @@ test(
       },
     });
     let adminHeaders: SessionHeaders;
-    const app = await composeApp(oidcUpgradeSettings(admin.id));
+    const flat = oidcUpgradeSettings(admin.id);
+    const app = await composeApp(flat);
     apps.push(app);
     const attach = (
       headers: Record<string, string>,
@@ -480,331 +482,224 @@ test(
     );
 
     await t.test(
-      "administrators attach, read and detach named OIDC providers via providerKey and legacy routes",
+      "named OIDC attachment requires the key and current issuer and client after a callback moves",
       async () => {
-        const corpIssuer: OidcIssuerEndpoints = {
-          issuer: "https://corp-attach.idp.example.test/",
-          authorizationUrl: "https://corp-attach.idp.example.test/authorize",
-          tokenUrl: "https://corp-attach.idp.example.test/oauth/token",
-          jwksUrl: "https://corp-attach.idp.example.test/.well-known/jwks.json",
-        };
-        const partnerIssuer: OidcIssuerEndpoints = {
-          issuer: "https://partner-attach.idp.example.test/",
-          authorizationUrl: "https://partner-attach.idp.example.test/authorize",
-          tokenUrl: "https://partner-attach.idp.example.test/oauth/token",
-          jwksUrl: "https://partner-attach.idp.example.test/.well-known/jwks.json",
-        };
-        const corpClientId = "attach-corp-client";
-        const corpClientSecret = "attach-corp-secret";
-        const partnerClientId = "attach-partner-client";
-        const partnerClientSecret = "attach-partner-secret";
-        const corpProviderId = providerInstanceId("oidc", {
-          issuer: corpIssuer.issuer,
-          clientId: corpClientId,
-        });
-        const partnerProviderId = providerInstanceId("oidc", {
-          issuer: partnerIssuer.issuer,
-          clientId: partnerClientId,
-        });
-        const corpIdp = createOidcProvider({
-          issuer: corpIssuer,
-          clientId: corpClientId,
-          clientSecret: corpClientSecret,
-        });
-        const partnerIdp = createOidcProvider({
-          issuer: partnerIssuer,
-          clientId: partnerClientId,
-          clientSecret: partnerClientSecret,
-        });
-        const originalFetch = globalThis.fetch;
-        t.mock.method(globalThis, "fetch", (input: string | URL | Request, init?: RequestInit) => {
-          const request = new Request(input, init);
-          const url = new URL(request.url);
-          if (url.origin === new URL(corpIssuer.issuer).origin) {
-            return corpIdp.answer(request);
-          }
-          if (url.origin === new URL(partnerIssuer.issuer).origin) {
-            return partnerIdp.answer(request);
-          }
-          return originalFetch(input, init);
-        });
-        const secretRef = (name: string, key: string) => ({ secretKeyRef: { name, key } });
-        const multiSettings: SignInSettings = {
-          OCC_AUTH_SECRET: secretRef("occ-auth", "secret"),
-          OCC_AUTH_BASE_URL: origin,
-          OCC_AUTH_RECOVERY_USER_ID: admin.id,
-          OCC_AUTH_OIDC_PROVIDERS: "corp,partner",
-          OCC_AUTH_OIDC_CORP_ISSUER: corpIssuer.issuer,
-          OCC_AUTH_OIDC_CORP_AUTHORIZATION_URL: corpIssuer.authorizationUrl,
-          OCC_AUTH_OIDC_CORP_TOKEN_URL: corpIssuer.tokenUrl,
-          OCC_AUTH_OIDC_CORP_JWKS_URL: corpIssuer.jwksUrl,
-          OCC_AUTH_OIDC_CORP_CLIENT_ID: secretRef("occ-oidc-corp", "client-id"),
-          OCC_AUTH_OIDC_CORP_CLIENT_SECRET: secretRef("occ-oidc-corp", "client-secret"),
-          OCC_AUTH_OIDC_CORP_LEGACY_CALLBACK: "true",
-          OCC_AUTH_OIDC_PARTNER_ISSUER: partnerIssuer.issuer,
-          OCC_AUTH_OIDC_PARTNER_AUTHORIZATION_URL: partnerIssuer.authorizationUrl,
-          OCC_AUTH_OIDC_PARTNER_TOKEN_URL: partnerIssuer.tokenUrl,
-          OCC_AUTH_OIDC_PARTNER_JWKS_URL: partnerIssuer.jwksUrl,
-          OCC_AUTH_OIDC_PARTNER_CLIENT_ID: secretRef("occ-oidc-partner", "client-id"),
-          OCC_AUTH_OIDC_PARTNER_CLIENT_SECRET: secretRef("occ-oidc-partner", "client-secret"),
-          OCC_AGENT_NATIVE_ADMIN_ENABLED: "false",
-          OCC_AGENT_NATIVE_ADMIN_DOMAIN: "agents.oce.example.internal",
-          OCC_GATEWAY_API_KEY_PATH: "/etc/openclaw/gateway-api-key/key",
-        };
-        const multiSecrets = {
-          "occ-auth/secret": "attach-admin-auth-test-secret-at-least-32-bytes",
-          "occ-oidc-corp/client-id": corpClientId,
-          "occ-oidc-corp/client-secret": corpClientSecret,
-          "occ-oidc-partner/client-id": partnerClientId,
-          "occ-oidc-partner/client-secret": partnerClientSecret,
-        };
-        const previousApp = await composeApp(
-          {
-            ...multiSettings,
-            OCC_AUTH_OIDC_PARTNER_ISSUER: "https://previous.idp.example.test/",
-          },
-          { secrets: multiSecrets },
-        );
-        apps.push(previousApp);
-        const multiAdminHeaders = await signedInHeaders(previousApp, origin, admin, address());
-        const namedUser = await createAccount(previousApp, multiAdminHeaders, {
+        // Prepare a valid flat request. Both password sessions and the account version
+        // survive replacement of the controller, so none of them identifies the provider.
+        const multiAdminHeaders = await signedInHeaders(app, origin, admin, address());
+        const namedUser = await createAccount(app, multiAdminHeaders, {
           email: "attach-named-oidc@example.test",
           password,
           roleId: roles.reader.id,
         });
-        const initial = await readAccount(previousApp, multiAdminHeaders, namedUser.id);
-        const readerHeaders = await signedInHeaders(previousApp, origin, namedUser, address());
+        const readerHeaders = await signedInHeaders(app, origin, namedUser, address());
+        const initial = await readAccount(app, multiAdminHeaders, namedUser.id);
+        const identity = { subject: "shared-sub", expectedVersion: initial.version };
+        await app.close();
+        apps.pop();
+
+        // Naming the original client keeps the existing attachment and callback.
+        const previousApp = await composeApp({
+          ...defaultInstallSettings,
+          OCC_AGENT_NATIVE_ADMIN_ENABLED: "false",
+          OCC_AUTH_RECOVERY_USER_ID: admin.id,
+          OCC_AUTH_OIDC_PROVIDERS: "partner",
+          OCC_AUTH_OIDC_PARTNER_LEGACY_CALLBACK: "true",
+          OCC_AUTH_OIDC_PARTNER_ISSUER: flat.OCC_AUTH_OIDC_ISSUER,
+          OCC_AUTH_OIDC_PARTNER_AUTHORIZATION_URL: flat.OCC_AUTH_OIDC_AUTHORIZATION_URL,
+          OCC_AUTH_OIDC_PARTNER_TOKEN_URL: flat.OCC_AUTH_OIDC_TOKEN_URL,
+          OCC_AUTH_OIDC_PARTNER_JWKS_URL: flat.OCC_AUTH_OIDC_JWKS_URL,
+          OCC_AUTH_OIDC_PARTNER_CLIENT_ID: flat.OCC_AUTH_OIDC_CLIENT_ID,
+          OCC_AUTH_OIDC_PARTNER_CLIENT_SECRET: flat.OCC_AUTH_OIDC_CLIENT_SECRET,
+        });
+        apps.push(previousApp);
+        const previousLogin = await oidcSignIn(
+          previousApp,
+          origin,
+          provider,
+          { subject: adminSubject },
+          address(),
+        );
+        await assertConsoleSignIn(previousApp, previousLogin.callback, admin.id);
         const stale = {
-          subject: "partner-sub-1",
-          expectedVersion: initial.version,
-          expectedIssuer: "https://previous.idp.example.test/",
-          expectedClientId: partnerClientId,
+          ...identity,
+          expectedIssuer: flat.OCC_AUTH_OIDC_ISSUER,
+          expectedClientId: flatClientId,
         };
         await previousApp.close();
         apps.pop();
+
+        // The callback stays at the same issuer but now belongs to a different
+        // client. The original key keeps its client ID and changes issuer.
+        const { corp, partner } = namedOidcProviders(t, {
+          corp: {
+            issuer: provider.issuer,
+            clientId: "attach-corp-client",
+            clientSecret: "attach-corp-secret",
+          },
+          partner: {
+            issuer: "https://partner-attach.idp.example.test/",
+            clientId: flatClientId,
+            clientSecret: "attach-partner-secret",
+          },
+        });
+        const corpProviderId = providerInstanceId("oidc", corp.identity);
+        const partnerProviderId = providerInstanceId("oidc", partner.identity);
+        const multiSettings = {
+          ...defaultInstallSettings,
+          OCC_AGENT_NATIVE_ADMIN_ENABLED: "false",
+          OCC_AUTH_RECOVERY_USER_ID: admin.id,
+          OCC_AUTH_OIDC_PROVIDERS: "corp,partner",
+          ...corp.settings,
+          OCC_AUTH_OIDC_CORP_LEGACY_CALLBACK: "true",
+          ...partner.settings,
+        };
+        const multiSecrets = {
+          "occ-auth/secret": "attach-admin-auth-test-secret-at-least-32-bytes",
+          ...corp.secrets,
+          ...partner.secrets,
+        };
         const multiApp = await composeApp(multiSettings, { secrets: multiSecrets });
         apps.push(multiApp);
-        const partner = { expectedIssuer: partnerIssuer.issuer, expectedClientId: partnerClientId };
-        const corp = { expectedIssuer: corpIssuer.issuer, expectedClientId: corpClientId };
-        const submit = (body: Record<string, unknown>, headers = multiAdminHeaders) =>
-          injectLocalhost(
+        const account = () => readAccount(multiApp, multiAdminHeaders, namedUser.id);
+        const submit = (
+          route: string,
+          body: Record<string, unknown>,
+          headers = multiAdminHeaders,
+          userId = namedUser.id,
+        ) =>
+          injectLocalhost(multiApp, "POST", `/api/auth/accounts/${userId}/providers/${route}`, {
+            headers,
+            body,
+          });
+        async function detach(methodId: string, version: number) {
+          const result = await changeAccount(
             multiApp,
-            "POST",
-            `/api/auth/accounts/${namedUser.id}/providers/oidc/partner`,
-            { headers, body },
+            multiAdminHeaders,
+            namedUser.id,
+            `methods/${methodId}/detach`,
+            version,
           );
+          assert.equal(result.statusCode, 200, result.body);
+        }
+        async function signIn(route: string, provider: typeof corp, subject: string) {
+          const attempt = await provider.start(multiApp, route, { subject }, address());
+          return attempt.callback(multiApp);
+        }
+        const signInCorp = (subject: string) => signIn("oidc", corp, subject);
+        const signInPartner = () => signIn("oidc/partner", partner, identity.subject);
 
-        // The administrator and account version survive a remap of the same provider key.
-        assertApiError(await submit(stale, readerHeaders), 403, "FORBIDDEN");
-        assertApiError(await submit(stale), 409, "RESOURCE_CONFLICT");
+        const sessions = async () =>
+          (
+            await pool.query<{ id: string }>(
+              "SELECT id FROM occ.session WHERE user_id = $1 ORDER BY id",
+              [namedUser.id],
+            )
+          ).rows;
+        const attachments = async () =>
+          (await state.transact((unit) => unit.audit.list()))
+            .filter(
+              ({ action, details }) =>
+                action === "authentication.method.attach" && details?.userId === namedUser.id,
+            )
+            .map(({ details }) => details?.methodId);
+        const sessionsBefore = await sessions();
+        assert.equal(sessionsBefore.length, 1);
+        assert.deepEqual(await attachments(), []);
+
+        // Check permission before reporting a mismatch. For an administrator
+        // the old unkeyed request must fail even though the browser URL still works.
+        assertApiError(await submit("oidc", identity, readerHeaders), 403, "FORBIDDEN");
+        const refused = await submit("oidc", identity);
+        assertApiError(refused, 409, "RESOURCE_CONFLICT");
+        assert.match(
+          text(record(record(refused.json()).error).message),
+          /providerKey.*expectedIssuer.*expectedClientId/,
+        );
+
+        const current = { ...identity, ...partner.expected };
+        assertApiError(await submit("oidc/partner", stale, readerHeaders), 403, "FORBIDDEN");
+        assertApiError(await submit("oidc/partner", current, readerHeaders), 403, "FORBIDDEN");
+        assertApiError(await submit("oidc/partner", stale), 409, "RESOURCE_CONFLICT");
+        assertApiError(await submit("oidc/corp", stale), 409, "RESOURCE_CONFLICT");
+        for (const incomplete of [
+          { ...identity, expectedIssuer: current.expectedIssuer },
+          { ...identity, expectedClientId: current.expectedClientId },
+        ]) {
+          assert.equal((await submit("oidc/partner", incomplete)).statusCode, 400);
+        }
         assertApiError(
-          await submit({
-            ...stale,
-            expectedIssuer: partnerIssuer.issuer,
-            expectedClientId: "previous-client",
-          }),
+          await submit("oidc/unknown", { ...identity, ...corp.expected }),
           409,
           "RESOURCE_CONFLICT",
         );
-        assert.equal(
-          (await submit({ subject: stale.subject, expectedVersion: initial.version })).statusCode,
-          400,
-        );
-        assert.deepEqual(await readAccount(multiApp, multiAdminHeaders, namedUser.id), initial);
+        assert.deepEqual(await account(), initial);
+        assert.deepEqual(await sessions(), sessionsBefore);
         assert.ok(await currentSession(multiApp, readerHeaders.cookie));
-        const attachments = (await state.transact((unit) => unit.audit.list())).filter(
-          ({ action, details }) =>
-            action === "authentication.method.attach" && details?.userId === namedUser.id,
-        );
-        assert.deepEqual(attachments, []);
+        assert.deepEqual(await attachments(), []);
 
-        const attachPath = (
-          headers: Record<string, string>,
-          userId: string,
-          providerPath: string,
-          subject: string,
-          expectedVersion: number,
-          expectedProvider?: typeof partner,
-        ) =>
-          injectLocalhost(
-            multiApp,
-            "POST",
-            `/api/auth/accounts/${userId}/providers/${providerPath}`,
-            {
-              headers,
-              body: { ...expectedProvider, subject, expectedVersion },
-            },
-          );
-        const namedSignIn = async (
-          route: string,
-          idpFixture: ReturnType<typeof createOidcProvider>,
-          subject: string,
-        ) => {
-          const remoteAddress = address();
-          const start = await injectLocalhost(
-            multiApp,
-            "POST",
-            `/api/auth/providers/${route}/start`,
-            {
-              remoteAddress,
-              headers: { origin },
-            },
-          );
-          assert.equal(start.statusCode, 200, start.body);
-          const url = String(recordData(start.json()).url);
-          const attemptState = new URL(url).searchParams.get("state");
-          assert.ok(attemptState);
-          const code = idpFixture.authorize(url, { subject });
-          const bindingCookie = cookieHeaderFromSetCookie(start.headers["set-cookie"]);
-          return multiApp.inject({
-            url: `/api/auth/providers/${route}/callback?state=${attemptState}&code=${code}`,
-            remoteAddress,
-            headers: { cookie: bindingCookie },
-          });
-        };
-
-        // Refusing unknown :providerKey and unauthorized caller writes no state.
-        const unknown = await attachPath(
-          multiAdminHeaders,
-          namedUser.id,
-          "oidc/unknown",
-          "unknown-sub",
-          initial.version,
-          partner,
-        );
-        assertApiError(unknown, 409, "RESOURCE_CONFLICT");
-        const forbidden = await attachPath(
-          readerHeaders,
-          namedUser.id,
-          "oidc/partner",
-          "partner-sub-1",
-          initial.version,
-          partner,
-        );
-        assertApiError(forbidden, 403, "FORBIDDEN");
-        assert.deepEqual(await readAccount(multiApp, multiAdminHeaders, namedUser.id), initial);
-
-        // Attach partner via /providers/oidc/partner and sign in via /providers/oidc/partner/*.
-        const partnerAttached = await attachPath(
-          multiAdminHeaders,
-          namedUser.id,
-          "oidc/partner",
-          "partner-sub-1",
-          initial.version,
-          partner,
-        );
+        const partnerAttached = await submit("oidc/partner", current);
         assert.equal(partnerAttached.statusCode, 200, partnerAttached.body);
-        const afterPartner = await readAccount(multiApp, multiAdminHeaders, namedUser.id);
+        assert.equal(recordData(partnerAttached.json()).userId, namedUser.id);
+        const afterPartner = await account();
         assert.equal(afterPartner.version, initial.version + 1);
         assert.equal(await currentSession(multiApp, readerHeaders.cookie), null);
-        assert.ok(
-          afterPartner.methods.some(
-            (m) => m.providerId === partnerProviderId && m.subject === "partner-sub-1",
-          ),
-        );
-        await assertConsoleSignIn(
-          multiApp,
-          await namedSignIn("oidc/partner", partnerIdp, "partner-sub-1"),
-          namedUser.id,
-        );
-
-        // Attach legacyCallback: true provider (corp) via :providerKey (/providers/oidc/corp).
-        const corpAttachedByKey = await attachPath(
-          multiAdminHeaders,
-          namedUser.id,
-          "oidc/corp",
-          "corp-sub-1",
-          afterPartner.version,
-          corp,
-        );
-        assert.equal(corpAttachedByKey.statusCode, 200, corpAttachedByKey.body);
-        const afterCorpByKey = await readAccount(multiApp, multiAdminHeaders, namedUser.id);
-        const corpMethod = afterCorpByKey.methods.find(
-          (m) => m.providerId === corpProviderId && m.subject === "corp-sub-1",
-        );
-        assert.ok(corpMethod, "corp attached via /providers/oidc/corp");
-        await assertConsoleSignIn(
-          multiApp,
-          await namedSignIn("oidc", corpIdp, "corp-sub-1"),
-          namedUser.id,
-        );
-
-        // Detach corp, confirm corp sign-in fails while partner stays valid, then re-attach corp
-        // via legacy /providers/oidc and verify it targets the exact same corpProviderId.
-        const detachedCorp = await changeAccount(
-          multiApp,
-          multiAdminHeaders,
-          namedUser.id,
-          `methods/${corpMethod.methodId}/detach`,
-          afterCorpByKey.version,
-        );
-        assert.equal(detachedCorp.statusCode, 200, detachedCorp.body);
-        assert.equal(
-          (await namedSignIn("oidc", corpIdp, "corp-sub-1")).headers.location,
-          "/console/?authError=oidc",
-        );
-        await assertConsoleSignIn(
-          multiApp,
-          await namedSignIn("oidc/partner", partnerIdp, "partner-sub-1"),
-          namedUser.id,
-        );
-
-        const afterCorpDetach = await readAccount(multiApp, multiAdminHeaders, namedUser.id);
-        const corpAttachedLegacy = await attachPath(
-          multiAdminHeaders,
-          namedUser.id,
-          "oidc",
-          "corp-sub-2",
-          afterCorpDetach.version,
-        );
-        assert.equal(corpAttachedLegacy.statusCode, 200, corpAttachedLegacy.body);
-        const afterCorpLegacy = await readAccount(multiApp, multiAdminHeaders, namedUser.id);
-        assert.ok(
-          afterCorpLegacy.methods.some(
-            (m) => m.providerId === corpProviderId && m.subject === "corp-sub-2",
-          ),
-        );
-        await assertConsoleSignIn(
-          multiApp,
-          await namedSignIn("oidc", corpIdp, "corp-sub-2"),
-          namedUser.id,
-        );
-
-        // Both /providers/oidc and /providers/oidc/corp share corpProviderId, so attaching the
-        // same corp subject to another account via /providers/oidc/corp conflicts with 409.
-        const memberAccount = await readAccount(multiApp, multiAdminHeaders, member.id);
-        const dupCorp = await attachPath(
-          multiAdminHeaders,
-          member.id,
-          "oidc/corp",
-          "corp-sub-2",
-          memberAccount.version,
-          corp,
-        );
-        assertApiError(dupCorp, 409, "RESOURCE_CONFLICT");
-
-        // Detach partner and verify partner sign-in is refused while corp sign-in still works.
-        const partnerMethod = afterCorpLegacy.methods.find(
-          (m) => m.providerId === partnerProviderId && m.subject === "partner-sub-1",
+        const partnerMethod = afterPartner.methods.find(
+          (m) => m.providerId === partnerProviderId && m.subject === identity.subject,
         );
         assert.ok(partnerMethod);
-        const detachedPartner = await changeAccount(
-          multiApp,
-          multiAdminHeaders,
-          namedUser.id,
-          `methods/${partnerMethod.methodId}/detach`,
-          afterCorpLegacy.version,
-        );
-        assert.equal(detachedPartner.statusCode, 200, detachedPartner.body);
+        assert.deepEqual(await attachments(), [partnerMethod.methodId]);
+        await assertConsoleSignIn(multiApp, await signInPartner(), namedUser.id);
+
+        // The same subject at corp has no access until independently attached.
+        // A second write prepared at the original version must also fail.
         assert.equal(
-          (await namedSignIn("oidc/partner", partnerIdp, "partner-sub-1")).headers.location,
-          "/console/?authError=oidc/partner",
+          (await signInCorp(identity.subject)).headers.location,
+          "/console/?authError=oidc",
         );
-        await assertConsoleSignIn(
-          multiApp,
-          await namedSignIn("oidc", corpIdp, "corp-sub-2"),
-          namedUser.id,
+        assertApiError(
+          await submit("oidc/corp", { ...identity, ...corp.expected }),
+          409,
+          "RESOURCE_CONFLICT",
         );
+        const corpAttached = await submit("oidc/corp", {
+          ...identity,
+          ...corp.expected,
+          expectedVersion: afterPartner.version,
+        });
+        assert.equal(corpAttached.statusCode, 200, corpAttached.body);
+        const afterCorp = await account();
+        const corpMethod = afterCorp.methods.find(
+          (m) => m.providerId === corpProviderId && m.subject === identity.subject,
+        );
+        assert.ok(corpMethod);
+        await assertConsoleSignIn(multiApp, await signInCorp(identity.subject), namedUser.id);
+
+        const memberAccount = await readAccount(multiApp, multiAdminHeaders, member.id);
+        const duplicate = await submit(
+          "oidc/corp",
+          { ...identity, ...corp.expected, expectedVersion: memberAccount.version },
+          multiAdminHeaders,
+          member.id,
+        );
+        assertApiError(duplicate, 409, "RESOURCE_CONFLICT");
+
+        // Detaching either method leaves the other usable, including after reattachment.
+        await detach(corpMethod.methodId, afterCorp.version);
+        assert.equal(
+          (await signInCorp(identity.subject)).headers.location,
+          "/console/?authError=oidc",
+        );
+        await assertConsoleSignIn(multiApp, await signInPartner(), namedUser.id);
+        const reattached = await submit("oidc/corp", {
+          ...corp.expected,
+          subject: "corp-sub-2",
+          expectedVersion: (await account()).version,
+        });
+        assert.equal(reattached.statusCode, 200, reattached.body);
+        await detach(partnerMethod.methodId, (await account()).version);
+        assert.equal((await signInPartner()).headers.location, "/console/?authError=oidc/partner");
+        await assertConsoleSignIn(multiApp, await signInCorp("corp-sub-2"), namedUser.id);
       },
     );
   },

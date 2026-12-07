@@ -15,11 +15,17 @@ const cursorExamples: Record<string, string | undefined> = {
   listAgentAuditEvents: "YXVkaXQtbmV4dC1wYWdl",
   getAgentDeploymentRuntimeLogs: "v1.ZXhhbXBsZQ." + "x".repeat(43),
 };
+const externalSignInOperations = new Set([
+  "startGoogleSignIn",
+  "confirmGoogleSignIn",
+  "startOidcSignIn",
+  "confirmOidcSignIn",
+  "startNamedOidcSignIn",
+  "confirmNamedOidcSignIn",
+]);
 const rateLimitCodes: Record<string, string | undefined> = {
   createAuthAccount: "RATE_LIMITED",
   signInEmail: "RATE_LIMITED",
-  startNamedOidcSignIn: "RATE_LIMITED",
-  confirmNamedOidcSignIn: "RATE_LIMITED",
   completeNamespaceConnection: "RATE_LIMITED",
   completeNamespaceConnectionAtCallback: "RATE_LIMITED",
   previewPluginRelease: "RATE_LIMITED",
@@ -121,7 +127,11 @@ export function documentApiExamples<T>(document: T): T {
         const response = record(rawResponse, `${name} ${status} response`);
         const isError = Number(status) >= 400;
         let failure = lookupFailure(status);
-        if (status === "429") {
+        // External sign-in omits Retry-After. Keep its example separate from other RATE_LIMITED responses.
+        const externalSignInLimit = status === "429" && externalSignInOperations.has(name);
+        if (externalSignInLimit) {
+          failure = ["RATE_LIMITED", "Too many attempts. Wait a minute, then try again."];
+        } else if (status === "429") {
           const code = Object.hasOwn(rateLimitCodes, name) ? rateLimitCodes[name] : undefined;
           if (!code) {
             throw new Error(`Missing rate limit example: ${name}`);
@@ -149,7 +159,7 @@ export function documentApiExamples<T>(document: T): T {
             if (!failure) {
               throw new Error(`Missing error example: ${name} ${status}`);
             }
-            const key = failure[0];
+            const key = externalSignInLimit ? "ExternalSignInRateLimit" : failure[0];
             sharedExamples[key] = {
               summary: failure[0],
               value: { error: { code: failure[0], message: failure[1] }, meta },

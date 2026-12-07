@@ -1752,6 +1752,9 @@ run_preflight_jobs() {
             fi
           elif [[ "$component" == migration ]]; then
             message="the selected controller image could not confirm database migration compatibility. See preflight-migration.log and preflight-migration-status.json in $evidence_dir. No additional OCC writer was stopped; reconcile the database history, migrator access, or database connectivity before retrying."
+          elif [[ "$component" == api && "$preflight_action" == job && "$logs_status" == 0 ]] &&
+            grep -Fxq 'API sign-in check failed.' "$evidence_dir/preflight-api.log"; then
+            message="API sign-in check failed. No OCC writer was stopped. Check the selected controller image, chart authentication settings and referenced Secrets privately. See docs/guides/deploy/upgrade-checklist.md. Confirm cleanup before repeating preflight with a new evidence directory."
           elif [[ -n "$draft_refusals" ]]; then
             message="the selected controller image refuses to deploy $(grep -c '^Agent draft refused: ' "$evidence_dir/preflight-api.log") recorded Agent draft(s):
 $draft_refusals
