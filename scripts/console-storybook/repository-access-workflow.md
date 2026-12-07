@@ -71,6 +71,18 @@ check that **Reload draft** appears and Save is disabled. Select **Reload draft*
 and check that the current account is shown. This preview simulates the refusal.
 The controller-backed browser test replaces the account after the Save reread.
 
+## Check a saved GitHub account
+
+Open **Pages / Agent detail / Check a saved GitHub account**
+(`pages-agent-detail--saved-git-hub-account-loading`). The preview delays each
+simulated read by three seconds. While the account list loads, **GitHub account
+and Client** should show **Saved account** and **Save repository access** should
+stay disabled. The Console then shows `acme` while its repositories load.
+Check that `acme/docs` has **Read-only Git**. Remove it and select **Cancel**.
+The same checks run again and restore the selection. Change the access to
+**Read/write Git** and save. Check that the account appears again and the
+saved access reads **Read/write Git**.
+
 ## Reload after a stale selection Save
 
 Open **Pages / Agent detail / Reload after a stale repository selection Save**

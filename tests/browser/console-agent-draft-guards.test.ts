@@ -1751,11 +1751,58 @@ test("Console approves a discovered GitHub account and saves only assigned repos
     await memberPage.getByLabel("GitHub access for acme/site").locator("option").allTextContents(),
     ["Read-only Git"],
   );
-  const saved = responseTo(memberPage, "PATCH", fixture.origin + agents + "/" + agent.id);
-  await memberPage.getByRole("button", { name: "Save repository access" }).click();
+  const agentUrl = fixture.origin + agents + "/" + agent.id;
+  const optionsUrl = agentUrl + "/repository-options";
+  const accountPicker = memberPage.getByRole("combobox", { name: "GitHub account and Client" });
+  const saveAccess = memberPage.getByRole("button", { name: "Save repository access" });
+  const expectSavedAccount = async () => {
+    assert.deepEqual(await accountPicker.locator("option:checked").allTextContents(), [
+      "Saved account",
+    ]);
+    assert.equal(await accountPicker.isDisabled(), true);
+  };
+  // Save rebuilds the editor. Hold the real account list before the separate GitHub check.
+  const accounts = await holdRequests(t, memberPage, optionsUrl, {
+    method: "GET",
+    once: true,
+    afterServer: true,
+  });
+  const saved = responseTo(memberPage, "PATCH", agentUrl);
+  await saveAccess.click();
   const assignment = await saved;
   assert.equal(assignment.status(), 200, await assignment.text());
-  await memberPage.getByText("Repository access saved.").waitFor();
+  const savedNotice = memberPage.getByText("Repository access saved.", { exact: true });
+  await savedNotice.waitFor();
+  try {
+    const list = await accounts.requested;
+    assert.ok(list);
+    assert.equal(list.status(), 200, await list.text());
+    const catalog: RepositoryOptionListResponse = await list.json();
+    assert.equal(
+      catalog.meta.githubInstallations?.[0]?.githubInstallationId,
+      fixtureInstallationId,
+    );
+    await memberPage.getByText("Loading approved repositories…", { exact: true }).waitFor();
+    await expectSavedAccount();
+    assert.equal(await memberPage.locator(".repository-options").getAttribute("aria-busy"), "true");
+    assert.equal(await saveAccess.isDisabled(), true);
+  } finally {
+    accounts.release();
+  }
+  const assignedAccount = memberPage.getByText(
+    `GitHub account · acme · ${clients[0].displayName} · Installation ${fixtureInstallationId}`,
+    { exact: true },
+  );
+  await assignedAccount.waitFor();
+  await waitForInputValue(memberPage.getByLabel("GitHub access for acme/site"), "read");
+  assert.equal(await memberPage.locator(".repository-options").getAttribute("aria-busy"), "false");
+  // Populating the choices can push the focused confirmation below the viewport.
+  assert.equal(await hasFocus(savedNotice), true);
+  const noticeInView = await savedNotice.evaluate((node) => {
+    const bounds = node.getBoundingClientRect();
+    return bounds.top >= 0 && bounds.bottom <= globalThis.innerHeight;
+  });
+  assert.ok(noticeInView, "the saved notice stays in view when repository choices return");
   // Live selection already fixes the Git grant. A second network editor would
   // offer conflicting permissions the deployment cannot accept.
   assert.equal(await memberPage.getByRole("button", { name: "Manage permissions" }).count(), 0);
@@ -1765,6 +1812,39 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   assert.equal(selected.repositoryRef, "73");
   assert.equal(selected.repository, "acme/site");
   assert.equal(selected.access, "read");
+
+  await t.test("a refused account read on Cancel keeps the assignment unverified", async (t) => {
+    const requests = apiRequests(memberPage, fixture.origin);
+    await memberPage.getByRole("button", { name: "Remove acme/site" }).click();
+    await waitForEnabled(saveAccess);
+    // Let the editor reopen with update access, then refuse just the account read.
+    const held = await holdRequests(t, memberPage, optionsUrl, { method: "GET", once: true });
+    await memberPage.getByRole("button", { name: "Cancel", exact: true }).click();
+    await held.requested;
+    await memberPage.getByText("Loading approved repositories…", { exact: true }).waitFor();
+    await expectSavedAccount();
+    const refused = responseTo(memberPage, "GET", optionsUrl);
+    const denial = restrict(fixture.policy, "update", "agent", {
+      namespaceId,
+      resourceId: agent.id,
+    });
+    try {
+      held.release();
+      assert.equal((await refused).status(), 403);
+    } finally {
+      liftRestriction(fixture.policy, denial);
+    }
+    await memberPage
+      .getByText(notIncluded("loading repository choices for this Agent", "Agent update on it"))
+      .waitFor();
+    await expectSavedAccount();
+    assert.equal(await saveAccess.isDisabled(), true);
+    await memberPage.getByRole("button", { name: "Retry repository choices" }).click();
+    await assignedAccount.waitFor();
+    await waitForInputValue(memberPage.getByLabel("GitHub access for acme/site"), "read");
+    assert.equal(await saveAccess.isDisabled(), true);
+    assert.equal(pathRequests(requests, "PATCH", agents + "/" + agent.id).length, 0);
+  });
 
   // Reach real admission through Deploy. This fixture stops before Worker activation.
   const beforeDeploy = github.issuesOfTokens.length;
@@ -2183,6 +2263,20 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   await access.getByLabel("acme installation " + fixtureInstallationId).uncheck();
   await access.getByRole("button", { name: "Save installations" }).click();
   await access.getByText("This Client has no approved GitHub installations.").waitFor();
+
+  // A successful empty account list now confirms that the saved installation is unavailable.
+  const missing = responseTo(memberPage, "GET", optionsUrl);
+  await memberPage.goto(draft);
+  const empty = await missing;
+  assert.equal(empty.status(), 200, await empty.text());
+  assert.deepEqual((await empty.json()).meta.githubInstallations, []);
+  await memberPage.locator('.repository-options[aria-busy="false"]').waitFor({ state: "attached" });
+  assert.equal(await accountPicker.isDisabled(), true);
+  assert.equal(
+    await accountPicker.locator("option:checked").textContent(),
+    "Saved installation unavailable",
+  );
+  assert.equal(await saveAccess.isDisabled(), true);
 });
 
 test("Shared GitHub Client edits preserve other grants and respect a separate Installation limit", async (t) => {
