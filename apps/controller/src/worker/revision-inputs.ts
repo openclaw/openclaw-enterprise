@@ -1,6 +1,7 @@
 import {
   assertExecutionReleaseAllowed,
   credentialSourceMatchesSnapshot,
+  embeddedModelSourceAuth,
   isNativeStagedRepositoryRevision,
   isSecretHarnessAuth,
   importedPluginDigest,
@@ -13,7 +14,6 @@ import {
   type ResolvedHarnessAuth,
   type Secret,
   type SecretBindings,
-  type SecretEnvironmentProjection,
 } from "@openclaw-enterprise/contracts";
 import {
   DependencyUnavailableError,
@@ -175,9 +175,12 @@ export async function resolveRevisionHarnessAuth(
     harnessAuth = { ...auth, backendRef: secret.backendRef };
   } else if (revision.harnessAuth.method === "credential_source") {
     const auth = revision.harnessAuth;
+    const embeddedModel = embeddedModelSourceAuth(revision.harness, auth);
     if (
       auth.tokenServiceInstanceId === undefined ||
-      !revision.credentialDeployment ||
+      (embeddedModel
+        ? auth.sourceType !== "static" || revision.credentialDeployment !== undefined
+        : revision.credentialDeployment === undefined) ||
       currentTokenServiceInstanceId() !== auth.tokenServiceInstanceId
     ) {
       return refuseRevisionInputs("CREDENTIAL_SOURCE_UNAVAILABLE");
@@ -206,8 +209,7 @@ export async function resolveRevisionHarnessAuth(
 }
 
 export function createRevisionCredentialResolver(dependencies: RevisionCredentialDependencies) {
-  const { state, compute, secretDriverId, credentialDeliveryRef, currentTokenServiceInstanceId } =
-    dependencies;
+  const { state, compute, credentialDeliveryRef, currentTokenServiceInstanceId } = dependencies;
 
   async function resolveRevisionSecretContext(
     revision: Readonly<AgentRevision>,
@@ -237,20 +239,10 @@ export function createRevisionCredentialResolver(dependencies: RevisionCredentia
     if ("result" in bindings) {
       return bindings;
     }
-    if (
-      Object.values(bindings.bindings).some(({ source }) => source.kind === "secret") &&
-      (typeof secretDriverId !== "string" || revision.secretDriverId !== secretDriverId)
-    ) {
-      return refuseRevisionInputs("SECRET_DRIVER_MISMATCH");
-    }
-
-    const resolved = await state.read(async (view) => {
-      const projections: SecretEnvironmentProjection[] = [];
-      for (const [name, binding] of Object.entries(bindings.bindings)) {
-        if (binding.source.kind === "credential_source") {
-          if (operation === "withdraw") {
-            continue;
-          }
+    const targets = Object.values(bindings.bindings);
+    if (operation === "reconcile" && targets.length > 0) {
+      const available = await state.read(async (view) => {
+        for (const binding of targets) {
           const source = await view.credentialSources.findCredentialSource(
             binding.source.namespaceId,
             binding.source.id,
@@ -271,32 +263,14 @@ export function createRevisionCredentialResolver(dependencies: RevisionCredentia
             currentTokenServiceInstanceId() !== revision.gatewayTokenServiceInstanceId ||
             withdrawal !== undefined
           ) {
-            return refuseRevisionInputs("CREDENTIAL_SOURCE_UNAVAILABLE");
+            return false;
           }
-          continue;
         }
-        const secret = await view.secrets.findSecret(binding.source.namespaceId, binding.source.id);
-        if (
-          secret === undefined ||
-          secret.namespaceId !== revision.namespaceId ||
-          secret.driverId !== secretDriverId ||
-          !projectableSecretBackend(secret.backendRef)
-        ) {
-          return refuseRevisionInputs("SECRET_BINDING_UNAVAILABLE");
-        }
-        projections.push({
-          name,
-          secretId: secret.id,
-          namespaceId: secret.namespaceId,
-          agentId: revision.agentId,
-          backendRef: secret.backendRef,
-        });
+        return true;
+      });
+      if (!available) {
+        return refuseRevisionInputs("CREDENTIAL_SOURCE_UNAVAILABLE");
       }
-      return { projections };
-    });
-
-    if ("result" in resolved) {
-      return resolved;
     }
 
     const model = await resolveRevisionHarnessAuth(revision, dependencies);
@@ -365,7 +339,6 @@ export function createRevisionCredentialResolver(dependencies: RevisionCredentia
       Promise<Readonly<Record<string, InspectedPluginPackage>> | undefined> | undefined;
     return {
       context: {
-        secretEnvironment: Object.freeze(resolved.projections),
         ...(imported.length > 0 && {
           loadImportedPluginReleases: () =>
             (importedMaterial ??= state.read(async (view) => {

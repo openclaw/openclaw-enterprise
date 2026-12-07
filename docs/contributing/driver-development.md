@@ -18,8 +18,8 @@ enforce, and which failures must stop the operation:
 - [Plugin](../reference/drivers/plugin.md) and [ServiceAccount](../reference/drivers/service-account.md)
 
 Installed npm packages can implement **Compute, Configuration, IAM, or Sandbox**.
-The bundled OpenShell Sandbox supplies Credential Proxy through the same
-registration when TokenService is selected. See
+The Installation selects Sandbox and Credential Proxy separately. The bundled
+OpenShell Drivers can share a registration. See
 [develop a Credential Proxy Driver](credential-proxy-driver.md). Secret, Plugin,
 and ServiceAccount have bundled selections only. To change one of those
 capabilities, update its bundled implementation.

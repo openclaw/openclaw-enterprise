@@ -127,6 +127,46 @@ function failureDiagnostics(value: unknown) {
   };
 }
 
+test("only bounded Gateway observations survive passing and failing reports", async () => {
+  const kind = "gateway-after-refusal";
+  const allowed = [
+    { kind, target: "same-pod", read: "matched" },
+    { kind, target: "different-pod", read: "different" },
+    { kind, target: "none", read: "http-503" },
+    { kind, target: "unconfirmed", read: "http-404" },
+    { kind, target: "none", read: "unconfirmed" },
+  ];
+  const privateValue = "private-workspace-detail";
+  const messages = [
+    ...allowed.map((value) => JSON.stringify(value)),
+    JSON.stringify({ ...allowed[0], extra: privateValue }),
+    JSON.stringify({ ...allowed[0], target: privateValue }),
+    JSON.stringify({ ...allowed[0], read: privateValue }),
+    JSON.stringify({ kind, read: "matched" }),
+    `{"kind":"gateway-after-refusal","read":"${privateValue}"`,
+  ];
+  const diagnostics = messages.map((message) => ({
+    type: "test:diagnostic",
+    data: { file: "channel.test.ts", message: `openclaw-ci-measurement ${message}` },
+  }));
+  for (const type of ["test:pass", "test:fail"]) {
+    const measurements: unknown[] = [];
+    const types: string[] = [];
+    for await (const chunk of reporter([...diagnostics, { type, data: { name: "channel" } }])) {
+      assert.equal(chunk.includes(privateValue), false);
+      const event: unknown = JSON.parse(chunk);
+      assert.ok(isRecord(event) && typeof event.type === "string" && isRecord(event.data));
+      types.push(event.type);
+      if (event.data.kind === "measurement") {
+        measurements.push(event.data.measurement);
+      }
+    }
+    assert.deepEqual(measurements, allowed);
+    assert.ok(types.includes(type));
+    assert.equal(types.includes("test:output"), type === "test:fail");
+  }
+});
+
 test("only the failed upgrade case retains a known native profile stage", async () => {
   const file = join(process.cwd(), "tests/integration/native-profile-upgrade-k3d-real.test.ts");
   const name =

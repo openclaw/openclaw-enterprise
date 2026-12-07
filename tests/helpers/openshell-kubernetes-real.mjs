@@ -1,5 +1,5 @@
 import { OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
-import { DEPLOYMENT_FAILURE_STEPS } from "../../packages/occ/src/deployment-failure-steps.ts";
+import { DEPLOYMENT_FAILURE_STEPS, runtimeFailureCause } from "../../packages/occ/src/index.ts";
 import { sha256Hex } from "../../packages/utils/src/index.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -20,6 +20,7 @@ import {
   withinDiagnosticDeadline,
 } from "./kubernetes-real.ts";
 import { readCodexPolicyThread } from "./codex-policy-thread-evidence.ts";
+import { diagnosticQuery } from "./openshell-worker-diagnostics.ts";
 import { runGatewayInstallation } from "./openshell-installation.ts";
 
 import { parseJson, record } from "./egress-observation-values.ts";
@@ -201,11 +202,17 @@ export function registerOpenShellInstallationCleanups(context, operations) {
 }
 
 export class OpenShellDeploymentFailedError extends Error {
-  constructor(revisionId, code, workerEvents = []) {
+  constructor(revisionId, code, { workerEvents = [], probeCause } = {}) {
     // Only emit codes from the controller's fixed deployment failure vocabulary.
     const reason =
       typeof code === "string" && Object.hasOwn(DEPLOYMENT_FAILURE_STEPS, code) ? code : undefined;
     let detail = reason;
+    if (reason === "RUNTIME_MODEL_PROBE_FAILED") {
+      const cause = runtimeFailureCause(probeCause);
+      if (cause) {
+        detail = `${reason}: ${cause.kind}${cause.detail ? ` ${cause.detail}` : ""}`;
+      }
+    }
     if (reason === "RUNTIME_CODEX_PERMISSION_POLICY_INCOMPATIBLE") {
       const completed = workerEvents.findLast(
         (event) =>
@@ -227,6 +234,67 @@ export class OpenShellDeploymentFailedError extends Error {
     );
     this.code = reason;
   }
+}
+
+/**
+ * @param {Parameters<typeof waitForOpenShellRevisionActivation>[0]} waitFor
+ * @param {{
+ *   description: string,
+ *   pool: import("pg").Pool,
+ *   namespaceId: string,
+ *   agentId: string,
+ *   revisionId: string,
+ *   events: readonly Readonly<Record<string, unknown>>[],
+ * }} options
+ */
+export function waitForOpenShellWorkerCompletion(waitFor, options) {
+  const { description, pool, namespaceId, agentId, revisionId, events } = options;
+  const workId = `agent_revision:${revisionId}:reconcile`;
+  const activated = (code) => code === "REVISION_ACTIVATED" || code === "REVISION_ALREADY_ACTIVE";
+  const completion = () =>
+    events.find(
+      (event) =>
+        event.event === "worker.completed" &&
+        event.namespaceId === namespaceId &&
+        event.agentId === agentId &&
+        event.revisionId === revisionId &&
+        event.workId === workId &&
+        event.outcome === "success" &&
+        activated(event.code),
+    );
+
+  // The pointer can appear before work finishes. Even the last retry can emit
+  // "retry", so only the original committed row can establish terminal failure.
+  let committed = false;
+  return waitFor(description, async () => {
+    const event = completion();
+    if (event || committed) {
+      return event;
+    }
+    const result = await diagnosticQuery(
+      pool,
+      `SELECT state, reason_code,
+              result_data #>> '{runtimeFailure,code}' AS runtime_code,
+              result_data #> '{runtimeFailure,cause}' AS runtime_cause
+       FROM occ.controller_work
+       WHERE namespace_id = $1 AND agent_id = $2 AND revision_id = $3
+         AND idempotency_key = $4 AND state IN ('failed_permanent', 'succeeded')`,
+      [namespaceId, agentId, revisionId, workId],
+    ).catch(() => undefined);
+    const row = result?.rows[0];
+    if (row) {
+      if (row.state !== "succeeded" || !activated(row.reason_code)) {
+        const probeCause =
+          row.state === "failed_permanent" && row.runtime_code === "MODEL_PROBE_FAILED"
+            ? row.runtime_cause
+            : undefined;
+        throw new OpenShellDeploymentFailedError(revisionId, row.reason_code, { probeCause });
+      }
+      committed = true;
+    }
+    // The event may arrive during the read. A successful row alone is insufficient.
+    return completion();
+  });
 }
 
 export function waitForOpenShellRevisionActivation(
@@ -264,11 +332,9 @@ export function waitForOpenShellRevisionActivation(
     assert.equal(deployment.status, 200, "OpenShell deployment status read failed.");
     const status = deployment.data.status;
     if (status === "failed") {
-      throw new OpenShellDeploymentFailedError(
-        revisionId,
-        deployment.data.error?.code,
+      throw new OpenShellDeploymentFailedError(revisionId, deployment.data.error?.code, {
         workerEvents,
-      );
+      });
     }
     if (reportDeploymentStatusOnTimeout) {
       // Each completed read replaces the observation, including an unknown status.
@@ -746,6 +812,10 @@ function createOpenShellSandboxConfiguration({
 
 export function createOpenShellTokenServiceInstallationConfiguration(options) {
   const installation = createOpenShellSandboxConfiguration(options);
+  installation.drivers.credential_proxy = {
+    id: installation.drivers.sandbox.id,
+    implementation: "openshell",
+  };
   installation.drivers.token_service = { id: "occ", configuration: {} };
   return installation;
 }

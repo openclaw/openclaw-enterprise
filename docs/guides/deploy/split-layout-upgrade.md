@@ -241,7 +241,7 @@ Restore it from the preserved export. If import already stopped, check the saved
 map and reuse any target resources it created.
 
 In the target Namespace, [issue a fresh ServiceAccount PAT](../../reference/service-accounts.md#account-and-credential-lifecycle).
-Use the returned `credential.sourceId` as the model Source when you
+Use the returned `data.credentialSourceId` as the model Source when you
 [create the Dedicated Codex Agent through the API](deploy-first-agent.md#2-create-the-configuration-and-agent).
 Follow the guide to grant Source access and deploy. Record the new Agent ID to
 match its workspace archive. Remove direct ServiceAccount selections from any

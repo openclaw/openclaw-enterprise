@@ -329,8 +329,15 @@ export function createPresetFields(
   const appliedId = launch.applied?.id ?? "";
   // Marked once, when the returned Preset's fields are built.
   let refused = returning;
-  // Disabled until the list arrives, and while the form holds saved resources: a new Preset
-  // would replace them, as Start over does.
+  // Keep a restored choice visible and dismissible even if the list is slow or unavailable.
+  // Only a listed Preset can be read. The placeholder cannot be chosen again.
+  let pendingOption =
+    retained && retained.id !== appliedId
+      ? element("option", { value: retained.id, disabled: true }, "Previously selected Preset")
+      : undefined;
+  // Keep the chooser enabled after dismissal. Disabling it mid-keystroke
+  // drops focus until the reader presses Tab.
+  const restoredChoice = Boolean(pendingOption);
   let listed = false;
   let locked = false;
   let defaultId: string | undefined;
@@ -338,17 +345,18 @@ export function createPresetFields(
   let origin: "shortcut" | undefined;
   // The shortcut shows with the status that names the default Preset: nothing chosen or used.
   const updateSelector = () => {
-    selector.disabled = locked || !listed;
+    selector.disabled = locked || (!listed && !restoredChoice);
     startDefault.hidden = selector.disabled || !defaultId || Boolean(selector.value || appliedId);
   };
-  // The Preset a filled form shows stays named while the list loads.
+  const appliedName = launch.appliedName ?? "Preset in use";
   const selector = element(
     "select",
-    { id: "agent-preset", disabled: true },
+    { id: "agent-preset", disabled: !restoredChoice },
     element("option", { value: "" }, "No Preset"),
-    ...(launch.applied ? [element("option", { value: appliedId }, launch.appliedName ?? "")] : []),
+    launch.applied ? element("option", { value: appliedId }, appliedName) : null,
+    pendingOption,
   );
-  selector.value = appliedId;
+  selector.value = retained?.id ?? appliedId;
   const status = element(
     "p",
     { className: "hint", role: "status", id: `${selector.id}-status` },
@@ -380,7 +388,7 @@ export function createPresetFields(
   let loadVersion = 0;
   // The chooser's selection and variables, kept with Create Agent's draft.
   const capture = (): PresetDraft | undefined =>
-    selector.value
+    selector.value && !pendingOption
       ? {
           id: selector.value,
           touched,
@@ -618,23 +626,49 @@ export function createPresetFields(
       }
     }
   });
+  // A read can make Use Preset available after a refusal. Refresh the advice without moving focus.
+  let showChoiceError = false;
+  function updateChoiceError() {
+    if (!showChoiceError) {
+      setFieldError(selector, "");
+      return;
+    }
+    const keepLabel =
+      Array.from(selector.options).find((option) => option.value === appliedId)?.label ??
+      appliedName;
+    setFieldError(
+      selector,
+      applyButton.hidden
+        ? `This Preset is not applied. Choose ${keepLabel} to keep this draft.`
+        : `Select Use Preset to replace this draft, or choose ${keepLabel} to keep it.`,
+    );
+  }
   selector.addEventListener("change", async () => {
-    const version = ++loadVersion;
     const selectedId = selector.value;
+    if (pendingOption?.value === selectedId) {
+      return;
+    }
+    const version = ++loadVersion;
     const applyDefault = origin === "shortcut";
     origin = undefined;
+    pendingOption?.remove();
+    pendingOption = undefined;
     updateSelector();
-    setFieldError(selector, "");
     if (retained?.id !== selectedId) {
       retained = undefined;
+      refused = undefined;
+      showChoiceError = false;
     }
     touched = Boolean(retained?.touched);
     selected = undefined;
     fields = [];
     inputs.replaceChildren();
     feedback.textContent = "";
-    status.textContent = selectedId || appliedId ? "" : idle;
+    if (listed) {
+      status.textContent = selectedId || appliedId ? "" : idle;
+    }
     applyButton.hidden = true;
+    updateChoiceError();
     // The form already holds the applied Preset's values: there is nothing to fill in or use.
     if (selectedId === appliedId) {
       return;
@@ -789,9 +823,11 @@ export function createPresetFields(
         updatePasswordField(fieldEntry);
         return fieldEntry;
       });
-      status.textContent =
-        "Fill in the variables, then use this Preset to create an editable draft.";
+      status.textContent = fields.length
+        ? "Fill in the variables, then use this Preset to create an editable draft."
+        : "You can edit the settings after applying this Preset.";
       applyButton.hidden = false;
+      updateChoiceError();
       // Create Agent refused the setting these variables filled: its refusal shows under each,
       // and focus moves to the first to change (finding 3122). Focus scrolls only the field into
       // view, so at phone width the refusal under it can start below the fold: it scrolls in too.
@@ -874,13 +910,22 @@ export function createPresetFields(
               "install default-codex or another Preset, or to give you Preset read on one",
             )}`;
       status.textContent = appliedId ? "" : idle;
-      // An applied Preset the list no longer holds leaves No Preset selected.
-      selector.value = appliedId;
+      // Returning to the applied draft needs no read, even if the list no longer includes it.
+      if (appliedId && !presets.some((preset) => preset.id === appliedId)) {
+        selector.append(element("option", { value: appliedId }, `${appliedName} (in this draft)`));
+      }
+      if (pendingOption && !presets.some((preset) => preset.id === retained?.id)) {
+        selector.append(pendingOption);
+        status.textContent = "The previously selected Preset is unavailable.";
+      } else {
+        pendingOption = undefined;
+      }
+      selector.value = retained?.id ?? appliedId;
       updateSelector();
-      if (retained?.id !== appliedId && presets.some((preset) => preset.id === retained?.id)) {
-        // A selection the form does not use yet shows its variables again.
-        selector.value = retained?.id ?? "";
+      if (selector.value !== appliedId && !pendingOption) {
         selector.dispatchEvent(new Event("change"));
+      } else {
+        updateChoiceError();
       }
     })
     .catch((error) => {
@@ -901,20 +946,13 @@ export function createPresetFields(
       locked = value;
       updateSelector();
     },
-    // A Preset chosen and not used is not in the draft, so Create Agent would leave it out
-    // without a word. Asks the reader to use it or go back to what the form holds, and returns
-    // whether it asked. A locked chooser cannot change, so it does not ask. No Preset is never
-    // such a choice: selecting it empties the form at once or returns to the Preset in use.
+    // Ask before either save locks the form. Going back to the applied choice needs no read.
     refuseUnused() {
       if (locked || !selector.value || selector.value === appliedId) {
         return false;
       }
-      setFieldError(
-        selector,
-        `This Preset is not used yet. Select Use Preset to fill the form from it, or choose ${
-          launch.applied ? (launch.appliedName ?? "the Preset in use") : "No Preset"
-        } to keep this draft.`,
-      );
+      showChoiceError = true;
+      updateChoiceError();
       revealField(selector);
       selector.focus();
       return true;

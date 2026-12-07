@@ -195,7 +195,7 @@ export async function checkEmbeddedGatewayRecoveryKey() {
         },
       ]);
     }
-    await driver.prepareRevision(revision, { ...context, secretEnvironment: [] });
+    await driver.prepareRevision(revision, context);
     const deployments = [...objects.values()].filter(({ kind }) => kind === "Deployment");
     assert.ok(deployments.length > 0);
     for (const deployment of deployments) {
@@ -254,7 +254,7 @@ export async function checkProductionExampleWorkloadResources() {
   const { driver, revision, objects, context } = workspaceSetupFixture(false, true, undefined, {
     resources,
   });
-  await driver.prepareRevision(revision, { ...context, secretEnvironment: [] });
+  await driver.prepareRevision(revision, context);
   const container = (prefix: string) => {
     const deployment = [...objects.values()].find(
       ({ kind, metadata }) => kind === "Deployment" && metadata.name.startsWith(prefix),
@@ -278,7 +278,7 @@ export async function checkProductionExampleWorkloadResources() {
 export async function checkRenderedExecStringBudget() {
   for (const embedded of [true, false]) {
     const { driver, revision, objects, state, context } = workspaceSetupFixture(embedded);
-    const revisionContext = { ...context, secretEnvironment: [] };
+    const revisionContext = context;
     await driver.prepareRevision(revision, revisionContext);
     // Readiness admits the dedicated workspace node, whose supervisor embeds Codex.
     state.ready = true;
@@ -515,10 +515,7 @@ export async function checkEmbeddedMainRosterWorkspace() {
       },
     },
   };
-  assert.equal(
-    (await driver.prepareRevision(configured, { ...context, secretEnvironment: [] })).ready,
-    false,
-  );
+  assert.equal((await driver.prepareRevision(configured, context)).ready, false);
   const gateway = [...objects.values()].find(
     ({ kind, metadata }) => kind === "Deployment" && metadata.name.startsWith("gateway-"),
   );

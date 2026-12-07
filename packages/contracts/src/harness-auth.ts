@@ -4,9 +4,28 @@ import { HarnessAuthBindingSchema } from "./api/common.ts";
 import type {
   HarnessAuthBinding,
   HarnessAuthSnapshot,
+  RevisionHarnessDescriptor,
   SecretReference,
   ServiceAccountReference,
 } from "./index.ts";
+
+/** The model Source delivered to the shared Gateway Pod in embedded OpenClaw. */
+export function embeddedModelSourceAuth(
+  harness: Pick<RevisionHarnessDescriptor, "id" | "mode"> | undefined,
+  auth: HarnessAuthSnapshot | undefined,
+):
+  | Extract<
+      HarnessAuthSnapshot,
+      { readonly method: "credential_source"; readonly tokenServiceInstanceId: string }
+    >
+  | undefined {
+  return harness?.id === "openclaw" &&
+    harness.mode === "embedded" &&
+    auth?.method === "credential_source" &&
+    auth.tokenServiceInstanceId !== undefined
+    ? auth
+    : undefined;
+}
 
 /** Source ownership, rather than the native login mode, selects credential resolution. */
 export function isSecretHarnessAuth<T extends HarnessAuthBinding | null | undefined>(

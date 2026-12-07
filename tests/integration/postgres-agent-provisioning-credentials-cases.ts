@@ -21,67 +21,81 @@ import {
   provisioningBody,
   provisioningError,
   provisioningRow,
+  secretRef,
 } from "./postgres-agent-provisioning-setup.ts";
 
 export function registerCredentialCases() {
   test(
-    "a retained legacy proxy provisioning plan refuses status and retry with recovery guidance",
+    "retained provisioning plans with obsolete proxy or Configuration bindings explain how to recover",
     { ...requiresPostgres, timeout: 60_000 },
     async (context) => {
       const fixture = await createFixture(context);
       const namespace = await fixture.bootstrapNamespace();
       const actorId = await fixture.administratorPrincipalId();
-      const workId = `agent-provisioning:${randomUUID().replaceAll("-", "")}`;
-      const proxySecret = await createNamespaceSecret(
+      const secret = await createNamespaceSecret(
         fixture,
         namespace.id,
-        "legacy-proxy-authorization",
+        "legacy-credential",
         `Basic ${Buffer.from(`synthetic:${randomUUID()}`).toString("base64")}`,
       );
-      const { requestId, ...plan } = provisioningBody(
-        namespace.id,
-        await createProvisioningSecrets(fixture, namespace.id),
-      );
-      // Reproduce the immutable plan shape saved by the old release. By upgrade time the
-      // failed job is retained for status, but it cannot be executed using its legacy selection.
-      await fixture.state.transact((unit) =>
-        unit.provisioning.create({
-          workId,
-          namespaceId: namespace.id,
-          actorId,
-          requestId,
-          requestFingerprint: "0".repeat(64),
-          plan: {
-            ...plan,
-            gatewayManagedMode: true,
-            networkProxy: { url: "https://proxy.example:8443", credentialSecretId: proxySecret.id },
-            drivers: {
-              compute: fixture.computeDriver.id,
-              configuration: fixture.configurationDriver.id,
-              iam: "native-iam",
+      const model = await createProvisioningSecrets(fixture, namespace.id);
+      for (const legacy of ["proxy", "configuration"]) {
+        const workId = `agent-provisioning:${randomUUID().replaceAll("-", "")}`;
+        const { requestId, ...plan } = provisioningBody(namespace.id, model);
+        const obsolete =
+          legacy === "proxy"
+            ? { networkProxy: { url: "https://proxy.example:8443", credentialSecretId: secret.id } }
+            : {
+                configuration: {
+                  ...plan.configuration,
+                  values: {
+                    ...plan.configuration.values,
+                    cron: { webhookToken: "${WEBHOOK_TOKEN}" },
+                  },
+                  secretBindings: { WEBHOOK_TOKEN: { source: secretRef(namespace.id, secret.id) } },
+                },
+              };
+        // Reproduce the immutable plan shape saved by the old release. By upgrade time the
+        // failed job is retained for status, but it cannot be executed using its legacy selection.
+        await fixture.state.transact((unit) =>
+          unit.provisioning.create({
+            workId,
+            namespaceId: namespace.id,
+            actorId,
+            requestId,
+            requestFingerprint: "0".repeat(64),
+            plan: {
+              ...plan,
+              gatewayManagedMode: true,
+              ...obsolete,
+              drivers: {
+                compute: fixture.computeDriver.id,
+                configuration: fixture.configurationDriver.id,
+                iam: "native-iam",
+              },
             },
-          },
-        }),
-      );
-      const claim = await claimProvisioningWork(fixture.pool, workId);
-      const failure = { code: "PROVISIONING_REJECTED", message: PROVISIONING_NOT_COMPLETED };
-      await fixture.state.transact((unit) =>
-        unit.provisioning.recordFailure(
-          claim,
-          { completedPhase: "admitted", progress: { error: failure } },
-          { disposition: "permanent", ...failure },
-        ),
-      );
-      const path = `/namespaces/${namespace.id}/agents/provision/${workId}`;
-      for (const result of [
-        await fixture.request("GET", path),
-        await fixture.request("POST", `${path}/retry`),
-      ]) {
-        assertApiError(result, 409, "RESOURCE_CONFLICT");
-        assert.match(
-          provisioningError(result).message ?? "",
-          /Submit a new Agent provisioning request\./,
+          }),
         );
+        const claim = await claimProvisioningWork(fixture.pool, workId);
+        const failure = { code: "PROVISIONING_REJECTED", message: PROVISIONING_NOT_COMPLETED };
+        await fixture.state.transact((unit) =>
+          unit.provisioning.recordFailure(
+            claim,
+            { completedPhase: "admitted", progress: { error: failure } },
+            { disposition: "permanent", ...failure },
+          ),
+        );
+        const path = `/namespaces/${namespace.id}/agents/provision/${workId}`;
+        for (const result of [
+          await fixture.request("GET", path),
+          await fixture.request("POST", `${path}/retry`),
+        ]) {
+          assertApiError(result, 409, "RESOURCE_CONFLICT");
+          assert.match(
+            provisioningError(result).message ?? "",
+            /Submit a new Agent provisioning request\./,
+          );
+        }
       }
     },
   );
@@ -205,7 +219,7 @@ export function registerCredentialCases() {
         agents: 0,
         configurations: 0,
         revisions: 0,
-        secrets: 2,
+        secrets: 1,
         source_grants: 0,
       });
     },

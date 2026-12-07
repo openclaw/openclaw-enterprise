@@ -887,7 +887,7 @@ test("the SandboxPolicy read shows only current Namespace repository approvals",
     repositoryAdmission: "selected",
     extraRepositories: ["manual"],
     controllerOptions: {
-      ...installationControllerOptions(loaded.installation),
+      ...installationControllerOptions(loaded),
       driverConfigurations: [sandboxRegistration("repository-admission-openshell")],
     },
   });

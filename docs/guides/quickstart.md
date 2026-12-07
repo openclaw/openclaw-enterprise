@@ -23,8 +23,9 @@ For local OpenShell with native Git or Codex plugins, start with [Setup OCE on l
 ## Requirements
 
 - Linux or macOS, with commands run from the OCE repository root.
-- Docker Engine or [Podman](deploy/local-kubernetes-development.md#start-the-profile), k3d, kubectl, Helm, jq, Bash, and Python 3.
-- [Go 1.27.3](../../go.mod), [pnpm 11.15.1](../../package.json), and Node.js `>=24.22.1 <26 || >=26.12.1`.
+- Docker Engine or [Podman](deploy/local-kubernetes-development.md#start-the-profile), k3d, kubectl, Helm, and Git.
+- [Go 1.27.3](../../go.mod) and Node.js `>=24.22.1 <26 || >=26.12.1`. The default startup requires Node.js. The deployment commands also use it to find the default state directory.
+- Bash, `jq`, and Python 3 to [deploy an Agent](#deploy-an-agent). The default `occ dev up` does not require Python 3 or `yq`.
 - About 20 GB of free container-engine storage for the first build; on macOS, this must be inside the Docker or Podman VM.
 - Free local ports `3000` (API), `8443` (browser console), and `6443` (Kubernetes), or [configured alternatives](../reference/settings/development.md#required-development-controller-environment).
 - An OpenAI API key to [deploy an Agent](#deploy-an-agent); no model credential is needed to install the platform.
@@ -139,7 +140,7 @@ export TENANT_NAMESPACE
 ```
 
 Continue at [Prepare each Agent](deploy/production-agents.md#prepare-each-agent),
-select the **embedded OpenClaw** example, supply its model credential, and
+select **embedded OpenClaw**, register a static OpenAI Credential Source, and
 complete the deployment and model-response checks. Start at that section;
 do not repeat the production installation or Namespace RoleBinding steps.
 

@@ -3,6 +3,7 @@ import type {
   NamespaceDeleteResult,
   NamespaceDeletionEligibility,
 } from "../namespace-lifecycle.ts";
+import type { CredentialDeploymentContext } from "../credential-proxy/index.ts";
 import type { ConfigurationValidationOptions } from "../configuration/index.ts";
 import type {
   CredentialDeploymentConfiguration,
@@ -26,7 +27,6 @@ import type {
   Scope,
   SourceProviderPresetId,
   SecretBindings,
-  SecretEnvironmentProjection,
 } from "../../index.ts";
 import type {
   RepositoryCredentialMaterialRef,
@@ -54,14 +54,17 @@ export type AgentChatCompletionsResolution =
   | { readonly status: "unsupported" };
 
 export interface ComputeRevisionContext {
+  readonly dispatchStagedWrite?: CredentialDeploymentContext["dispatchStagedWrite"];
   readonly loadImportedPluginReleases?: () => Promise<
     Readonly<Record<string, InspectedPluginPackage>> | undefined
   >;
   /** Worker-owned authorization and resolution for exported Gateway startup credentials. */
   readonly gatewayStartupCredentials?: {
     authorize(signal: AbortSignal): Promise<void>;
+    /** Compute names the provider variable only for an embedded model. Other names come from Configuration. */
     resolve(
       signal: AbortSignal,
+      embeddedModelEnvironment?: string,
     ): Promise<
       Readonly<Record<string, { readonly value: string; readonly sourceVersion?: string }>>
     >;
@@ -81,7 +84,6 @@ export interface ComputeRevisionContext {
   readonly harnessAuth: ResolvedHarnessAuth;
   /** Non-model sources resolved again at dispatch, in admission order. */
   readonly credentialSources?: readonly Readonly<StoredCredentialSource>[];
-  readonly secretEnvironment: readonly SecretEnvironmentProjection[];
   /** Worker-owned Source access for the upstream proxy slot; never project it to Gateway. */
   readonly networkProxyCredential?: {
     authorize(signal: AbortSignal): Promise<void>;
@@ -263,7 +265,8 @@ export interface ComputeDriver extends Driver {
   ): Promise<SandboxHarnessObservation>;
   /** Admission capability check, not release authority. Missing support fails closed. */
   validateExecutionAdmission?(
-    revision: Pick<AgentRevision, "executionAdmission" | "egressPlan" | "credentialDeployment">,
+    revision: Pick<AgentRevision, "executionAdmission" | "egressPlan" | "credentialDeployment"> &
+      Partial<Pick<AgentRevision, "harness" | "harnessAuth" | "credentialSources">>,
     /** Only the release of a revision already in durable custody can use its historical contract. */
     source?: SelectedDriverRegistration | "stored",
   ): void;

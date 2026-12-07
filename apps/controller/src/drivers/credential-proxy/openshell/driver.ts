@@ -131,7 +131,6 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     }
     if (
       !selection.id ||
-      selection.id !== selection.sandbox.id ||
       selection.implementation !== "openshell" ||
       selection.sandbox.implementation !== selection.implementation ||
       selection.sandbox.harnessResource === undefined
@@ -1262,8 +1261,8 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     const baseline = asRecord(sandbox?.spec?.policy);
     if (
       !baseline ||
-      context.revision.sandboxPolicy?.driverId !== this.id ||
-      context.revision.sandboxPolicy.implementation !== this.implementation
+      context.revision.sandboxPolicy?.driverId !== this.sandbox.id ||
+      context.revision.sandboxPolicy.implementation !== this.sandbox.implementation
     ) {
       throw new OpenShellCredentialDeliveryRefusedError();
     }
