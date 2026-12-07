@@ -21,6 +21,7 @@ type PostgresAdminOptions = {
   port: unknown;
   database?: string;
   statements: readonly string[];
+  beforeStatements?: () => Promise<void>;
   timeoutMs?: number;
 };
 
@@ -53,6 +54,7 @@ export async function runPostgresAdmin({
   port,
   database = "postgres",
   statements,
+  beforeStatements,
   timeoutMs,
 }: PostgresAdminOptions): Promise<void> {
   if (!Number.isSafeInteger(Number(port)) || Number(port) <= 0) {
@@ -95,6 +97,9 @@ export async function runPostgresAdmin({
       throw adminError(`${where}: connect failed: ${errorMessage(error)}`, "connect", {
         cause: error,
       });
+    }
+    if (beforeStatements) {
+      await beforeStatements();
     }
     for (const statement of statements) {
       current = statement;

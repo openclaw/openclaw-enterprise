@@ -21,6 +21,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { startObservabilityPhase } from "./observability-phase-notice.ts";
 import { withStateLock } from "./state-lock.ts";
 import { quoteIdentifier, runPostgresAdmin } from "./postgres-admin.ts";
@@ -57,7 +58,6 @@ type CommandRunner = (
   args: string[],
   options?: CommandOptions,
 ) => Promise<{ stdout: string }>;
-type DropResult = { error?: unknown };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object";
@@ -184,6 +184,16 @@ function assertCleanupState(state: unknown): asserts state is CleanupState {
   if (!Array.isArray(state.resources)) {
     throw new Error("Cleanup state resources must be an array.");
   }
+  // Database selection and the results collected before locking both use these IDs.
+  const resources = state.resources.map(resourceFields);
+  if (resources.some((resource) => resource.kind === "postgres-database")) {
+    const ids = new Set<string>();
+    for (const resource of resources) {
+      assertString(resource.id, "cleanup resource ID");
+      assert.ok(!ids.has(resource.id), "Cleanup state resource IDs must be unique.");
+      ids.add(resource.id);
+    }
+  }
 }
 
 async function readState(
@@ -270,6 +280,7 @@ function assertOwnedK3dImage(
 function assertOwnedDatabase(value: unknown): asserts value is string {
   if (
     typeof value !== "string" ||
+    value.length > 63 ||
     !/^(?:openclaw_ci|openclaw_failures|openclaw_k8s)_[a-z0-9_]+$/.test(value)
   ) {
     throw new Error(`Refusing to drop unowned database: ${value}`);
@@ -309,6 +320,7 @@ async function cleanupComposePostgres(
   resource: CleanupResource,
   state: CleanupState,
   statePath: string,
+  verifyVolume: boolean,
 ) {
   if (
     resource.directory !== undefined &&
@@ -351,7 +363,14 @@ async function cleanupComposePostgres(
       `Refusing unconfirmed PostgreSQL bootstrap SQL ownership: ${resource.directory}`,
     );
   }
-  await execFile(process.env.OCC_DOCKER_BIN ?? "docker", args, {
+  const engine = process.env.OCC_DOCKER_BIN ?? "docker";
+  if (resource.status === "ready") {
+    // Even an empty in-memory list can still have a ready row on disk if
+    // recording the last DROP failed. Persist retirement before releasing the port.
+    resource.status = "teardown";
+    await writeState(statePath, state);
+  }
+  await execFile(engine, args, {
     env: {
       OCC_POSTGRES_PORT: String(resource.port),
       ...(resource.directory === undefined
@@ -359,6 +378,19 @@ async function cleanupComposePostgres(
         : { OPENCLAW_CI_POSTGRES_INIT_SQL: join(resource.directory, "init-local.sql") }),
     },
   });
+  if (verifyVolume) {
+    // Compose can leave an in-use volume behind. Keep the journal for another attempt.
+    const volumes = await execFile(engine, [
+      "volume",
+      "ls",
+      "-q",
+      "--filter",
+      `name=${resource.name}_occ_postgres_data`,
+    ]);
+    if (volumes.stdout.trim()) {
+      throw new Error("The PostgreSQL project volume remains after Compose cleanup.");
+    }
+  }
   if (resource.directory !== undefined) {
     let entries: Dirent<string>[];
     try {
@@ -380,23 +412,96 @@ async function cleanupComposePostgres(
   }
 }
 
-async function cleanupDatabase(resource: CleanupResource, state: CleanupState) {
-  assertResourceOwner(resource, state);
-  assertOwnedDatabase(resource.name);
-  const composeEntry = state.resources.find((entry) => {
-    const candidate = resourceFields(entry);
-    return candidate.kind === "compose-postgres" && candidate.name === resource.composeProject;
-  });
-  if (!composeEntry) {
-    return;
+// A refused CREATE and a lost success reply leave the same planned record.
+// Even a ready record is ambiguous if another attempt names the same database.
+function databaseReceipt(database: CleanupResource, state: CleanupState) {
+  assertResourceOwner(database, state);
+  assertOwnedDatabase(database.name);
+  assertOwnedName("openclaw_ci_pg_", database.composeProject, "Compose PostgreSQL project");
+  const resources = state.resources.map(resourceFields);
+  const projects = resources.filter(
+    (entry) => entry.kind === "compose-postgres" && entry.name === database.composeProject,
+  );
+  const [project] = projects;
+  if (project) {
+    composeArgs(project, state);
+    // Bootstrap-only cleanup can return without ever running Compose.
+    if (
+      projects.length !== 1 ||
+      (project.status !== "ready" && project.status !== "teardown") ||
+      project.port !== database.port ||
+      (project.directory !== undefined &&
+        (project.directoryCreated !== true || project.initSqlCreated !== true))
+    ) {
+      throw new Error("Database does not match one owned PostgreSQL project.");
+    }
   }
-  const compose = resourceFields(composeEntry);
-  // Checks the server is this state's owned lane server before connecting to its port.
-  composeArgs(compose, state);
-  // FORCE ends the database's remaining sessions first.
+  const deferred =
+    database.status !== "ready" ||
+    project?.status === "teardown" ||
+    resources.some(
+      (entry) =>
+        entry.kind === "postgres-database" &&
+        entry.id !== database.id &&
+        entry.composeProject === database.composeProject &&
+        typeof entry.name === "string" &&
+        // PostgreSQL truncates identifiers at 63 bytes. Owned names are ASCII.
+        entry.name.slice(0, 63) === database.name,
+    );
+  return { database, project, deferred };
+}
+
+async function cleanupPostgresProject(
+  project: CleanupResource,
+  state: CleanupState,
+  statePath: string,
+  selected: ReadonlySet<unknown>,
+) {
+  const databases = state.resources
+    .map(resourceFields)
+    .filter((entry) => entry.kind === "postgres-database" && entry.composeProject === project.name);
+  const pending = new Set<CleanupResource>();
+  for (const database of databases) {
+    if (!selected.has(database.id)) {
+      throw new Error("Refusing to remove a PostgreSQL project with unselected databases.");
+    }
+    if (databaseReceipt(database, state).deferred) {
+      pending.add(database);
+    }
+  }
+  await cleanupComposePostgres(project, state, statePath, databases.length > 0);
+  // Retire these rows and the project in one journal write. A ready DROP that
+  // just failed keeps its own error and receipt for the caller's normal retry.
+  state.resources = state.resources.filter((entry) => !pending.has(resourceFields(entry)));
+}
+
+type DatabaseReceipt = ReturnType<typeof databaseReceipt>;
+type DropResult = DatabaseReceipt | { error: unknown };
+
+function checkDrop(receipt: DatabaseReceipt, state: CleanupState) {
+  const current = state.resources
+    .map(resourceFields)
+    .find((entry) => entry.id === receipt.database.id);
+  if (!current || !isDeepStrictEqual(receipt, databaseReceipt(current, state))) {
+    throw new Error("PostgreSQL cleanup state changed during the drop.");
+  }
+}
+
+async function cleanupDatabase(receipt: DatabaseReceipt, unlockedPath?: string) {
+  const { database, project, deferred } = receipt;
+  assert.ok(!deferred, "Database removal requires full lane cleanup.");
+  if (!project) {
+    return; // A failed ready drop can outlive successful project teardown.
+  }
+  assertOwnedDatabase(database.name);
   await runPostgresAdmin({
-    port: compose.port,
-    statements: [`DROP DATABASE IF EXISTS ${quoteIdentifier(resource.name)} WITH (FORCE)`],
+    port: project.port,
+    statements: [`DROP DATABASE IF EXISTS ${quoteIdentifier(database.name)} WITH (FORCE)`],
+    // A selected cleanup can pause between its snapshot and connecting. Check
+    // the journal once connected, before sending SQL, without serializing drops.
+    ...(unlockedPath === undefined
+      ? {}
+      : { beforeStatements: async () => checkDrop(receipt, await readState(unlockedPath)) }),
     timeoutMs: databaseDropTimeoutMs(),
   });
 }
@@ -825,6 +930,7 @@ async function cleanupResource(
   resource: CleanupResource,
   state: CleanupState,
   statePath: string,
+  selected: ReadonlySet<unknown>,
   identity?: K3dCleanupIdentity,
 ) {
   switch (resource.kind) {
@@ -877,11 +983,8 @@ async function cleanupResource(
       });
       break;
     }
-    case "postgres-database":
-      await cleanupDatabase(resource, state);
-      break;
     case "compose-postgres":
-      await cleanupComposePostgres(resource, state, statePath);
+      await cleanupPostgresProject(resource, state, statePath, selected);
       break;
     case "k3d-image":
       await cleanupK3dImage(resource, state);
@@ -981,13 +1084,16 @@ async function dropDatabases(
       resource.laneTemplate === undefined &&
       resourceIds.includes(resource.id)
     ) {
-      results.set(
-        resource.id,
-        await cleanupDatabase(resource, state).then(
-          () => ({}),
-          (error: unknown) => ({ error }),
-        ),
-      );
+      try {
+        const receipt = databaseReceipt(resource, state);
+        if (receipt.deferred) {
+          continue;
+        }
+        await cleanupDatabase(receipt, path);
+        results.set(resource.id, receipt);
+      } catch (error) {
+        results.set(resource.id, { error });
+      }
     }
   }
   return results;
@@ -1025,7 +1131,6 @@ async function stateExists(path: string, regularFile = false) {
   }
 }
 
-// `dropped` maps the ids of databases dropped before the lock to {}, or to { error }.
 async function cleanupLockedResourceIds(
   path: string,
   resourceIds?: readonly unknown[],
@@ -1059,13 +1164,24 @@ async function cleanupLockedResourceIds(
       continue;
     }
     try {
-      if (!dropped.has(resource.id)) {
-        await cleanupResource(resource, state, path, authority.k3dIdentity);
-      } else {
-        const result = dropped.get(resource.id);
-        if (result && "error" in result) {
+      const result = dropped.get(resource.id);
+      if (result) {
+        if ("error" in result) {
           throw result.error;
         }
+        checkDrop(result, state);
+      } else if (resource.kind === "postgres-database") {
+        // Project cleanup may already have retired this row.
+        if (!state.resources.includes(entry)) {
+          continue;
+        }
+        const receipt = databaseReceipt(resource, state);
+        if (receipt.deferred && receipt.project && selected.has(receipt.project.id)) {
+          continue;
+        }
+        await cleanupDatabase(receipt);
+      } else {
+        await cleanupResource(resource, state, path, selected, authority.k3dIdentity);
       }
       state.resources = state.resources.filter(
         (candidate) => resourceFields(candidate).id !== resource.id,
@@ -1081,7 +1197,11 @@ async function cleanupLockedResourceIds(
   }
 
   if (failures.length > 0) {
-    await writeState(path, state);
+    try {
+      await writeState(path, state);
+    } catch (error) {
+      failures.push(`journal:${errorMessage(error)}`);
+    }
     throw new Error(`Cleanup failed for ${failures.join(", ")}`);
   }
   // The complete lifecycle owns the lane journal until final cleanup.

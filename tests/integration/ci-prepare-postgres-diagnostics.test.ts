@@ -12,6 +12,7 @@ import {
   spawnResult,
   writePostgresState,
 } from "../helpers/ci-prepare-fixture.ts";
+import { commandCalls, writeCommand } from "../helpers/fake-commands.ts";
 import { rejectPostgresStartup, startFakePostgres } from "../helpers/fake-postgres-server.ts";
 import { readJsonLines } from "../helpers/json-lines.ts";
 
@@ -20,6 +21,7 @@ const childPath = fileURLToPath(
 );
 const scenarios = [
   { stage: "database-create", failure: "query", queries: ["create"], timedOut: false },
+  { stage: "database-create", failure: "lost-reply", queries: ["create"], timedOut: false },
   { stage: "database-create", failure: "connect", queries: [], timedOut: false },
   { stage: "database-schema", failure: "query", queries: ["create", "schema"], timedOut: false },
   {
@@ -65,10 +67,18 @@ describe(
             ? await rejectPostgresStartup(t)
             : await startFakePostgres({
                 onQuery: (query) => {
-                  if (
-                    failure === "query" &&
-                    (stage === "database-create") === query.startsWith("CREATE DATABASE ")
-                  ) {
+                  if (query.startsWith("CREATE DATABASE ")) {
+                    if (failure === "lost-reply") {
+                      // The server can commit before the client loses the reply.
+                      return { disconnect: true };
+                    }
+                    if (stage === "database-create") {
+                      return {
+                        error: "secret-canary-server-message: already exists",
+                        sqlState: "42P04",
+                      };
+                    }
+                  } else if (stage === "database-schema") {
                     return { error: "secret-canary-server-message" };
                   }
                 },
@@ -117,14 +127,18 @@ ${terminate}
         assert.equal(result.status, 0, result.stderr);
         assertChildExited(pid);
         const error: unknown = JSON.parse(result.stdout);
-        assert.deepEqual(error, { code: "CI_PREPARATION_COMMAND_FAILED", ...diagnostic });
+        assert.deepEqual(error, {
+          code: "CI_PREPARATION_COMMAND_FAILED",
+          ...diagnostic,
+          failure: failure === "lost-reply" ? "query" : failure,
+        });
 
         const journal = asRecord(JSON.parse(await readFile(statePath, "utf8")));
         const resources: unknown = journal?.resources;
         assert.ok(Array.isArray(resources) && resources.length === 2);
         const database = asRecord(resources[1]);
         assert.ok(database && typeof database.name === "string");
-        // Cleanup must retain ownership of a database whose setup failed partway.
+        // A rejected CREATE, a lost reply and a failed migration leave the same record.
         assert.deepEqual(resources[0], server);
         assert.equal(database.kind, "postgres-database");
         assert.equal(database.owner, server.owner);
@@ -154,6 +168,25 @@ ${terminate}
             }),
             queries,
           );
+
+          if (stage === "database-create" || failure === "exit") {
+            const beforeCleanup = postgres.queries();
+            const log = join(root, "compose.log");
+            const docker = await writeCommand(root, "docker", "exit 0", { log });
+            const env = { PATH: root, OCC_DOCKER_BIN: docker };
+            const cleanup = await spawnResult(
+              process.execPath,
+              ["scripts/ci/cleanup.ts", "--state", statePath],
+              { env },
+            );
+            assert.deepEqual(postgres.queries(), beforeCleanup);
+            assert.equal(cleanup.status, 0, cleanup.stderr);
+            assert.deepEqual(await commandCalls(log), [
+              `compose -f ${server.composeFile} -p ${server.name} down --volumes --remove-orphans`,
+              `volume ls -q --filter name=${server.name}_occ_postgres_data`,
+            ]);
+            await assert.rejects(stat(statePath), { code: "ENOENT" });
+          }
         }
 
         if (failure === "spawn") {
