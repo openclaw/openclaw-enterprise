@@ -18,6 +18,8 @@ const cursorExamples: Record<string, string | undefined> = {
 const rateLimitCodes: Record<string, string | undefined> = {
   createAuthAccount: "RATE_LIMITED",
   signInEmail: "RATE_LIMITED",
+  startNamedOidcSignIn: "RATE_LIMITED",
+  confirmNamedOidcSignIn: "RATE_LIMITED",
   completeNamespaceConnection: "RATE_LIMITED",
   completeNamespaceConnectionAtCallback: "RATE_LIMITED",
   previewPluginRelease: "RATE_LIMITED",
