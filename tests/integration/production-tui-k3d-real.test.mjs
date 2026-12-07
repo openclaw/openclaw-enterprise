@@ -1141,13 +1141,13 @@ test(
       const secondaryRevision = await api(
         "POST",
         `/namespaces/${namespace.id}/agents/${secondaryAgent.id}/deploy`,
-        undefined,
+        { development: true },
         202,
       );
       const stoppedRevision = await api(
         "POST",
         `/namespaces/${namespace.id}/agents/${stoppedAgent.id}/deploy`,
-        undefined,
+        { development: true },
         202,
       );
       await waitFor(
@@ -1321,7 +1321,7 @@ test(
         const revision = await api(
           "POST",
           `/namespaces/${namespace.id}/agents/${agent.id}/deploy`,
-          undefined,
+          { development: true },
           202,
         );
         const configMap = `gateway-${agentHash}-rev-${hash(revision.id)}`;
@@ -1994,7 +1994,7 @@ test(
         revisions.map(({ id }) => id),
         [stoppedBaselineRevision],
       );
-      const resumed = await api("POST", `${stoppedAgentPath}/deploy`, undefined, 202);
+      const resumed = await api("POST", `${stoppedAgentPath}/deploy`, { development: true }, 202);
       assert.notEqual(resumed.id, stoppedBaselineRevision);
       await waitFor("the explicit deployment to select its ready revision", async () => {
         const current = await api("GET", stoppedAgentPath);

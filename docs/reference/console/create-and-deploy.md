@@ -32,7 +32,7 @@ as the reason Dedicated OpenClaw is disabled.
    Codex accepts an [OpenAI API key](https://platform.openai.com/api-keys), a PAT from [OpenAI admin](https://admin.openai.com/) → workspace → **Service accounts**, or [experimental ChatGPT OAuth](../../guides/deploy/credential-lifecycle.md#use-a-personal-codex-login). OpenClaw accepts provider API keys.
    Under **Model credential**, choose a ready Namespace Source, **Add new credential…** (API key or PAT), or **Sign in with OAuth** (Codex). Discovery requires Source `read`. Binding requires exact `operate`. After enrollment, creation saves a draft. Changing provider or method clears incompatible selections.
 
-   The managed Credential Proxy accepts matching model presets or supported Codex sign-in. The older interceptor accepts a plain API key Source. In development mode, direct Codex also supports static API keys and imported `codex-pat` Sources. Embedded requires development mode for model credentials and accepts only static Sources, including static Template Sources. It cannot use PATs.
+   The managed Credential Proxy accepts matching model presets or supported Codex sign-in. The older interceptor accepts a plain API key Source. Direct Codex supports static API keys and imported `codex-pat` Sources. Embedded accepts only static Sources, including static Template Sources. It cannot use PATs.
    No model is preselected. Choose a starter model or **Enter model ID manually**. Returning to the list preserves listed models and other settings; reselect an unlisted ID.
 
 4. Check Installation, credential, and runtime model support. Primary and
@@ -61,8 +61,11 @@ as the reason Dedicated OpenClaw is disabled.
 7. Optionally edit **Plugins**, **Configuration**, or **Workspace files**. Presets prefill
    overrides. Omitted files use OpenClaw defaults. Clear a field to submit an empty file.
    The browser submits LF newlines. See [initial contents](../agents.md#initial-contents-at-creation) for limits.
-8. Select **Create Agent** to submit Configuration Source bindings, Agent inputs, any direct
-   model Credential Source reference, repositories, and workspace files for supported Dedicated provisioning.
+8. If creation deploys the Agent, **Development mode** starts off. Select it for
+   [test deployments](../agents/deployment.md#development-mode) that run Embedded,
+   run without a Sandbox, or let the Agent, Harness or tools read credentials.
+   If creation saves a stopped draft, make this choice when you deploy.
+9. Select **Create Agent**.
    A field to correct selects its tab.
    Create opens the first revision's **Deployment** tab for progress and recovery as soon as
    it can read the deployment. If Create sees job success first, it opens **Configuration**.
@@ -135,7 +138,7 @@ and invalid responses. Errors include request IDs, never upstream response bodie
 Listing rejection does not prove model execution is denied; manual entry remains
 available.
 
-Model Sources require a selected TokenService and a compatible delivery profile. Direct model delivery additionally requires operator-enabled development deployments. Saving a Source does not prove provider acceptance or runtime readiness. See
+Model Sources require a selected TokenService and a compatible delivery profile. Saving a Source does not prove provider acceptance or runtime readiness. See
 [harness authentication](../agents.md#harness-authentication).
 
 Successful draft saves retain IDs and freeze inputs, including authentication.
@@ -230,8 +233,10 @@ prove provider acceptance, runtime readiness, or a channel connection.
 
 ## Deploy a new version
 
-Open **Open draft** and select **Deploy new version** after storing
-credentials, saving channel Credential Source bindings, and selecting harness authentication.
+Select **Open draft**. Save credentials, channel bindings and Harness authentication.
+For a test deployment that needs [development mode](../agents/deployment.md#development-mode),
+select **Development mode** each time. Then select **Deploy new version**.
+The saved version shows your choice. A Preset or previous version cannot select it for you.
 To change plugins, edit **Plugins**, select **Save plugin selections**, then
 deploy. Deployment uses saved Configuration, plugins, and [Gateway managed mode](../agent-native-admin.md#gateway-managed-mode); it does
 not redeploy or roll back viewed snapshots. Each accepted deployment creates a new

@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
-updated: 2026-12-05
-last_updated_session: authoring-run/4f6c8999-e011-45e6-b783-bd3bf0d624ad
+updated: 2026-12-07
+last_updated_session: authoring-run/c4b688f4-f7c1-4097-a482-080c405d9698
 ---
 
 # Secret Storage and Gateway Delivery Flow
@@ -99,7 +99,10 @@ selected Installation before enrollment or replacement. An incomplete lookup
 cannot establish that a Source is missing. The command stops in that case.
 First Agent grants the Agent permission to use the selected Source. Embedded
 OpenClaw and plain Kubernetes Codex receive a static key directly. Both paths
-require `occ.development: true`. Codex with OpenShell uses Credential Proxy.
+require `--development` each time First Agent deploys because tools can read
+the key. First Agent checks the choice before asking for or replacing the key.
+It can inspect an existing deployment without that flag. Codex with OpenShell
+uses Credential Proxy.
 
 Use the [Local Setup guide](../guides/deploy/local-setup.md) for the supported
 profiles and [deployment recovery](../guides/operate/local-setup-troubleshooting.md#first-agent-deployment-fails)
@@ -118,8 +121,8 @@ stages the Gateway values for that revision. The Gateway Pod references the
 staged keys in its environment. Compute checks authorization before launch.
 A replacement Pod can reuse the same revision's copy.
 
-The [development setting](../reference/settings/development.md) controls
-delivery that lets Agent tools read a usable credential. Embedded OpenClaw
+OCC checks the revision's [development choice](../reference/agents/deployment.md#development-mode)
+before it lets Agent tools read a usable credential. Embedded OpenClaw
 shares the Gateway environment. With a separate Gateway, its Configuration
 bindings stay in the Gateway Pod. Workload managers who can change Pods in
 that namespace remain trusted.
@@ -160,6 +163,8 @@ versions. Keep values out of logs and diagnostics.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 22:24: Require opt-in for each direct First Agent deployment. (authoring-run/c4b688f4-f7c1-4097-a482-080c405d9698 - cf05ac70fe37e165ddec22b873720724e2b373c3)
 
 - 2026-12-05 05:49: Clarify the first model grant and which workload receives the key. (authoring-run/4f6c8999-e011-45e6-b783-bd3bf0d624ad - 1c76efa6ea5218831778a5515e1c5b1c3b7ce0ac)
 

@@ -4,10 +4,6 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import {
-  createKubernetesClient,
-  validateExplicitK3dLoopbackContext,
-} from "../helpers/kubernetes-real.ts";
 import { readTwoClusterInputs } from "../helpers/kubernetes-two-cluster-inputs.ts";
 
 const execute = promisify(execFile);
@@ -21,6 +17,10 @@ test(
     // and worker credentials. Neither the controller nor its Drivers are mocked.
     const { configuration, origin, authMethod, modelEnvironment, modelCredential } =
       await readTwoClusterInputs(configurationFile, process.env);
+    // Each preflight rejection runs in a fresh process. Load the cluster fixtures
+    // only after the inputs pass validation.
+    const { createKubernetesClient, validateExplicitK3dLoopbackContext } =
+      await import("../helpers/kubernetes-real.ts");
     const key = JSON.parse(await readFile(configuration.serviceKeyFile, "utf8")).data.key;
     assert.equal(typeof key, "string");
     const planes = {};
@@ -83,11 +83,6 @@ test(
       return envelope.data;
     }
 
-    assert.equal(
-      (await api("GET", "/installation")).capabilities?.development,
-      true,
-      "Two-cluster Codex uses direct model delivery. Set occ.development: true on this test Installation.",
-    );
     const tenant = await api("POST", "/namespaces", { name: `two-cluster-${randomUUID()}` });
     const base = `/namespaces/${tenant.id}`;
     const namespaces = {};
@@ -188,7 +183,7 @@ test(
       return revision;
     }
     async function deploy() {
-      return waitForDeployment(await api("POST", `${agentPath}/deploy`));
+      return waitForDeployment(await api("POST", `${agentPath}/deploy`, { development: true }));
     }
     const authenticationPolicies = async () =>
       (await dp.resources("networkpolicies", namespaces.execution)).filter((policy) =>
@@ -360,7 +355,7 @@ test(
     const invalidKey = `${authMethod === "codex_pat" ? "at-" : ""}test-only-invalid-${randomUUID()}`;
     await api("PATCH", sourcePath, { secret: invalidKey });
     assert.equal(await modelDigest(liveHarness), digest(modelCredential));
-    const rejected = await api("POST", `${agentPath}/deploy`);
+    const rejected = await api("POST", `${agentPath}/deploy`, { development: true });
     const expectedFailure =
       authMethod === "codex_pat"
         ? { check: "login", code: "LOGIN_FAILED" }
@@ -404,7 +399,7 @@ test(
     // Exclusive RWO replacement stops the predecessor. Workspace access can be
     // unavailable until valid credentials start its successor; verify retention below.
     await api("PATCH", sourcePath, { secret: modelCredential });
-    const successor = await api("POST", `${agentPath}/deploy`);
+    const successor = await api("POST", `${agentPath}/deploy`, { development: true });
     // Exclusive RWO replacement must stop the rejected workload before the
     // Agent-owned policy selects the corrected successor.
     await dp.waitFor("exclusive successor authentication policy", async () => {

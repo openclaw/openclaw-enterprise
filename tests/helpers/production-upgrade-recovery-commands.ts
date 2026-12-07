@@ -1912,7 +1912,7 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
                       id: "agt_test",
                       status: "active",
                       desiredRuntimeState: state.channelAgentStopped ? "stopped" : "running",
-                      executionMode: "embedded",
+                      executionMode: state.agentExecutionMode,
                       deploymentInProgress: false,
                       ...(state.channelAgentStopped
                         ? {}

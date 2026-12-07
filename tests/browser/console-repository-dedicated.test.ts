@@ -113,6 +113,7 @@ test("a Dedicated Agent admits repository access and keeps it when a draft adds 
       result.url() === `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/deploy` &&
       result.request().method() === "POST",
   );
+  await page.getByLabel("Development mode").check();
   await deploy.click();
   const admitted = await admittedResponse;
   assert.equal(admitted.status(), 202, await admitted.text());

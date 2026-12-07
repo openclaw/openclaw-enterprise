@@ -493,6 +493,7 @@ test("Dedicated Agent provisioning refuses a taken Agent name at admission and m
   assert.equal(await page.getByLabel("Agent name").getAttribute("aria-invalid"), null);
   await waitForEnabled(page.getByRole("button", { name: "Create Agent" }));
   const refused = page.waitForResponse(provisionPost);
+  await page.getByLabel("Development mode").check();
   await page.getByRole("button", { name: "Create Agent" }).click();
   const response = await refused;
   // Admission answers Agent create's 409 instead of accepting a job that can only fail
@@ -542,6 +543,7 @@ test("A taken-name refusal after an unknown provisioning outcome unlocks the nam
   await page.locator("#create-agent-form").waitFor();
   const name = page.getByLabel("Agent name");
   await name.fill("Taken after loss");
+  await page.getByLabel("Development mode").check();
   await pickCodexCredential(page, fixture, namespace);
   await page.getByRole("button", { name: "Create Agent" }).click();
   await page
@@ -560,6 +562,7 @@ test("A taken-name refusal after an unknown provisioning outcome unlocks the nam
   // fixture has no transactional provisioning queue, so an accepted plan ends at its 503 (as in
   // the managed Source test below), not at a taken-name or different-plan 409.
   await name.fill("Free after loss");
+  await page.getByLabel("Development mode").check();
   const resent = page.waitForResponse(
     (response) => response.url() === provisionUrl && response.request().method() === "POST",
   );
@@ -746,6 +749,9 @@ test("Create Agent submits a managed model Source to guided provisioning", async
       const sourceResponse = page.waitForResponse(
         (response) => response.url() === sourceUrl && response.request().method() === "POST",
       );
+      const development = page.getByLabel("Development mode");
+      assert.equal(await development.isChecked(), false);
+      await development.check();
       const provisioning = submitCreateAgent(page, fixture, namespace.id, {
         path: "agents/provision",
         status: 503,
@@ -776,6 +782,8 @@ test("Create Agent submits a managed model Source to guided provisioning", async
         `/namespaces/${namespace.id}/agents/validate`,
       );
       assert.equal(preflight.length, 1);
+      assert.equal(object(preflight[0]!.body).development, true);
+      assert.equal(payload.development, true);
       assert.deepEqual(object(preflight[0]!.body).harnessAuth, { method: "api_key" });
       assert.ok(
         requests.indexOf(preflight[0]!) <
@@ -3154,7 +3162,12 @@ test("When the Sandbox Driver's settings refuse Dedicated OpenClaw, Create Agent
 // fixture built with `options` whose Kubernetes Compute cannot place a Dedicated Agent, and
 // submits it. The binding fixes the harness to Codex, so the refusal's "select Embedded
 // OpenClaw" advice is one this form cannot follow.
-async function submitBoundCodexPreset(t: TestContext, options: ConsoleOptions, name: string) {
+async function submitBoundCodexPreset(
+  t: TestContext,
+  options: ConsoleOptions,
+  name: string,
+  deploy = false,
+) {
   const fixture = await createConsoleAppFixture(t, options);
   await fixture.bootstrap();
   const namespace = await readyNamespace(fixture, name);
@@ -3191,6 +3204,9 @@ async function submitBoundCodexPreset(t: TestContext, options: ConsoleOptions, n
   await page.getByLabel("Name", { exact: true }).fill("bound-codex");
   await page.locator(".create-preset").getByLabel("Model", { exact: true }).fill("gpt-4.1");
   await page.getByRole("button", { name: "Use Preset" }).click();
+  if (deploy) {
+    await page.getByLabel("Development mode").check();
+  }
   const agentsPath = `${fixture.origin}/namespaces/${namespace.id}/agents`;
   const refused = page.waitForResponse(
     (response) =>
@@ -3220,6 +3236,7 @@ test("Provisioning names the placement setting a Codex-bound Preset cannot work 
     t,
     provisioningDrivers({ channelRuntime: true, routed: false }),
     "Unplaceable bound Codex",
+    true,
   );
   assert.equal(new URL(response.url()).pathname, `/namespaces/${namespace.id}/agents/provision`);
   await assertPlacementRequirement(page, response);

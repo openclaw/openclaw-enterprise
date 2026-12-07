@@ -884,6 +884,7 @@ test("Agent deployment shows the API's reason when it rejects the saved model", 
   await login(page, fixture, url);
   const deploy = page.getByRole("button", { name: "Deploy new version" });
   await waitForEnabled(deploy);
+  await page.getByLabel("Development mode").check();
   await deploy.click();
   assert.equal((await rejected).status(), 400);
   // The generic "check the entered values" text cannot tell the user which setting to fix.
@@ -897,7 +898,7 @@ test("Agent deployment shows the API's reason when it rejects the saved model", 
 
 // A draft an older release saved with a setting the pinned OpenClaw has since retired: save
 // refuses the setting, and deploy admission refuses the stored row with the same message. The
-// draft's next step says that message with Deploy held, instead of "Ready to deploy." and a
+// draft's next step says that message with Deploy held, instead of "Credentials ready." and a
 // refusal only after Deploy (finding 2810). Removing the setting makes the draft ready again.
 test("A draft that keeps a retired OpenClaw setting shows deployment's refusal before Deploy", async (t) => {
   const configurationDriver = createTestConfigurationDriver({ id: "console-configuration" });
@@ -1358,7 +1359,7 @@ for (const viewport of [
       )
       .waitFor();
     assert.equal(await enable.count(), 0);
-    await card.getByText("Ready to deploy.", { exact: true }).waitFor();
+    await card.getByText("Credentials ready.", { exact: true }).waitFor();
     assert.equal(await card.getByText(reason).count(), 0);
     await expectNoHorizontalScroll(page);
   });
@@ -1436,7 +1437,7 @@ for (const viewport of [
         "Gateway password access is enabled in the saved Configuration. Deploy a new version to apply it.",
       )
       .waitFor();
-    await card.getByText("Ready to deploy.", { exact: true }).waitFor();
+    await card.getByText("Credentials ready.", { exact: true }).waitFor();
     assert.equal(await card.getByText(reason).count(), 0);
     await expectNoHorizontalScroll(page);
   });
@@ -1555,7 +1556,7 @@ for (const viewport of [
         fixed: values,
       },
       // A model provider key spelling is the only problem: deploy refuses it after the other
-      // stored-row rules, so the page holds Deploy instead of showing Ready to deploy (3093).
+      // stored-row rules, so the page holds Deploy instead of showing Credentials ready (3093).
       {
         name: "Provider key",
         stored: {
@@ -1567,7 +1568,7 @@ for (const viewport of [
         fixed: values,
       },
       // A plugins.deny item that is not text is the only problem: deploy refuses it last of the
-      // stored-row rules, so the page holds Deploy instead of showing Ready to deploy (3102).
+      // stored-row rules, so the page holds Deploy instead of showing Credentials ready (3102).
       {
         name: "Plugin list",
         stored: {
@@ -1737,7 +1738,7 @@ test("A member without Agent create sends no Compute preflight for a plugin entr
     member.credentials,
   );
   const card = page.locator(".agent-draft-actions");
-  await card.getByText("Ready to deploy.", { exact: true }).waitFor();
+  await card.getByText("Credentials ready.", { exact: true }).waitFor();
   await waitForEnabled(card.getByRole("button", { name: "Deploy new version", exact: true }));
   const reason = pluginEntryKeyVariantRefusal("plugins.entries.File-Transfer", "file-transfer");
   assert.equal(await card.getByText(reason, { exact: true }).count(), 0);
@@ -1821,7 +1822,7 @@ for (const viewport of [
         detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"),
       );
       const card = page.locator(".agent-draft-actions");
-      await card.getByText("Ready to deploy.", { exact: true }).waitFor();
+      await card.getByText("Credentials ready.", { exact: true }).waitFor();
       await waitForEnabled(card.getByRole("button", { name: "Deploy new version", exact: true }));
       assert.equal(await card.getByText(reason, { exact: true }).count(), 0);
       assert.deepEqual(
@@ -1907,7 +1908,7 @@ for (const viewport of [
         detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"),
       );
       const card = draftActions(page);
-      await card.getByText("Ready to deploy.", { exact: true }).waitFor();
+      await card.getByText("Credentials ready.", { exact: true }).waitFor();
       await waitForEnabled(card.getByRole("button", { name: "Deploy new version", exact: true }));
       assert.equal(
         await card.getByText(KUBERNETES_WORKSPACE_NODE_PASSWORD_REFUSAL, { exact: true }).count(),
@@ -1998,7 +1999,7 @@ for (const viewport of [
         detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"),
       );
       const card = page.locator(".agent-draft-actions");
-      await card.getByText("Ready to deploy.", { exact: true }).waitFor();
+      await card.getByText("Credentials ready.", { exact: true }).waitFor();
       await waitForEnabled(card.getByRole("button", { name: "Deploy new version", exact: true }));
       assert.equal(
         await card.getByText(KUBERNETES_ALLOW_USERS_REFUSAL, { exact: true }).count(),
@@ -2946,6 +2947,7 @@ test("Agent detail saves plugin changes for the next revision without changing a
       response.url().endsWith(`/agents/${agent.id}/deploy`) &&
       response.request().method() === "POST",
   );
+  await page.getByLabel("Development mode").check();
   await page.getByRole("button", { name: "Deploy new version" }).click();
   assert.equal((await deploy).status(), 202);
   await page.waitForURL(

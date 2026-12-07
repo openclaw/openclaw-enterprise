@@ -104,7 +104,7 @@ async function createDraftFromProvisionPlan(
   namespaceId: string,
   plan: Record<string, unknown>,
 ) {
-  const { requestId: _requestId, configuration, ...fields } = plan;
+  const { requestId: _requestId, development: _development, configuration, ...fields } = plan;
   const createdConfiguration = await fixture.request(
     "POST",
     `/namespaces/${namespaceId}/configurations`,

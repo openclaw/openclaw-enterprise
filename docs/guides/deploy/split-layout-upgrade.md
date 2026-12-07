@@ -84,7 +84,7 @@ cluster-admin access. Select the cluster with `--context` or `--kubeconfig`.
 4. [Upgrade the control plane](production-upgrade.md#upgrade-the-control-plane)
    and the runtime as usual.
 5. Deploy each Agent `apply` listed as running (`occ agent deploy <id>`) that is
-   not running yet, and check it. A Gateway from the 2026-09-28 release
+   not running yet, and check it. Add `--development` if required. A Gateway from the 2026-09-28 release
    migrates its agent database at its first start, about 15 seconds longer.
 6. Delete the old namespaces. After this there is no way back:
 
@@ -215,7 +215,11 @@ workspace files, transcripts or credentials.
    Namespaces, including skipped sources: its flat map cannot keep their destinations separate. Preserve the
    export and restore those colliding resources manually; do not alter IDs in the bundle.
 
-   It creates the Namespaces and exits `3` while they are `provisioning`.
+   Automatic import leaves [development mode](../../reference/agents/deployment.md#development-mode)
+   off. Use `--no-deploy` to skip all deployments. Review each restored Agent
+   that needs this mode, then run `occ agent deploy NEW_ID --development`.
+
+   Import creates the Namespaces and exits `3` while they are `provisioning`.
    [Grant tenant RoleBindings](production-agents.md#grant-tenant-rolebindings)
    for each one, then run the same command again. The ID map records every old
    and new ID. If a Source already exists without a saved mapping, the importer

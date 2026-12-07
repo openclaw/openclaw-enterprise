@@ -113,7 +113,7 @@ test("draft Agent offers deployment without a generated-credential step", async 
   );
   const { page, artifacts } = await newPage(t, fixture);
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
-  await page.getByText("Ready to deploy.", { exact: true }).waitFor();
+  await page.getByText("Credentials ready.", { exact: true }).waitFor();
   // The deploy explanation is in the page's disclosure, beside the draft's next step.
   await page.getByText("What this page can tell you", { exact: true }).click();
   await page.getByText(/Connection credentials are generated automatically/).waitFor();
@@ -152,6 +152,12 @@ test("draft Agent offers deployment without a generated-credential step", async 
   await waitForEnabled(deploy);
   await page.unroute(deployUrl);
 
+  // A new deployment starts unchecked, even when the previous revision used development mode.
+  const development = page.getByLabel("Development mode");
+  assert.equal(await development.isChecked(), false);
+  await deploy.click();
+  await page.getByRole("alert").filter({ hasText: "without an execution Sandbox" }).waitFor();
+  await development.check();
   const deployResponse = page.waitForResponse(
     (response) =>
       response.url() === `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/deploy` &&
@@ -159,7 +165,10 @@ test("draft Agent offers deployment without a generated-credential step", async 
   );
   await deploy.click();
   assert.equal((await deployResponse).status(), 202);
+  await page.getByText("Development mode on", { exact: true }).waitFor();
   await page.screenshot({ path: join(artifacts, "runtime-credentials.png"), fullPage: true });
+  await page.goto(detailUrl(fixture, namespace.id, agent.id, "draft", "configuration").href);
+  assert.equal(await development.isChecked(), false);
 });
 
 // A 503 that refused the deploy before admission created no version, so Deploy names its reason
@@ -178,7 +187,7 @@ test("Deploy names a 503 refused before admission and keeps Deploy available", a
   );
   const { page } = await newPage(t, fixture);
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
-  await page.getByText("Ready to deploy.", { exact: true }).waitFor();
+  await page.getByText("Credentials ready.", { exact: true }).waitFor();
   const deploy = page.getByRole("button", { name: "Deploy new version" });
   const deployUrl = `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/deploy`;
   let answer:
@@ -269,7 +278,7 @@ test("Deploy names a 503 refused before admission and keeps Deploy available", a
     if (!available) {
       // An unknown outcome keeps Deploy disabled until the reader refreshes.
       await page.reload();
-      await page.getByText("Ready to deploy.", { exact: true }).waitFor();
+      await page.getByText("Credentials ready.", { exact: true }).waitFor();
     }
   }
   const revisions = await fixture.request(
@@ -329,6 +338,7 @@ test("active Agent can deploy the current saved draft as a new version", async (
       response.url() === `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}/deploy` &&
       response.request().method() === "POST",
   );
+  await page.getByLabel("Development mode").check();
   await page.getByRole("button", { name: "Deploy new version" }).click();
   const response = await deployResponse;
   assert.equal(response.status(), 202);
@@ -450,6 +460,7 @@ test("revision deployment blocks unavailable reads and does not replay a lost re
   configurationUnavailable = false;
   await page.reload();
   await waitForEnabled(deploy);
+  await page.getByLabel("Development mode").check();
   await deploy.click();
   await page.getByText(/Outcome unknown/).waitFor();
   assert.equal(await deploy.isDisabled(), true);
@@ -663,6 +674,7 @@ test("operator-managed console binding saves and deploys without a managed crede
   const deployed = page.waitForResponse(
     (r) => r.url().endsWith(`/agents/${agent.id}/deploy`) && r.request().method() === "POST",
   );
+  await page.getByLabel("Development mode").check();
   await page.getByRole("button", { name: "Deploy new version" }).click();
   const response = await deployed;
   assert.equal(response.status(), 202);

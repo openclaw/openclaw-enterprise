@@ -47,6 +47,7 @@ function revision(plugins: PluginRevisionState): AgentRevision {
     executionAdmission: { version: 2, mode: "unprotected" },
     namespaceId,
     agentId: "agent-plugin-compute",
+    development: true,
     revision: 1,
     backendId: null,
     configurationId: "cfg_00000000-0000-4000-8000-000000000016",

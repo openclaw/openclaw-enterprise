@@ -77,8 +77,8 @@ Deployment requires a dedicated Codex Agent with a Harness authentication
 binding. The draft has no running workspace.
 
 **The default receiver lets Codex and its tools read the model credential.**
-Enable [development mode](../settings.md#allow-agent-tools-to-read-credentials-in-a-test-installation)
-only in a test Installation. Use an invented key that your controlled
+Enable [development mode](../agents/deployment.md#development-mode)
+on each test deployment. Use an invented key that your controlled
 [Responses endpoint](kubernetes-compute/model-provider.md) accepts. Leave
 Credential Proxy and repository credentials unconfigured.
 
@@ -101,8 +101,6 @@ Credential Proxy and repository credentials unconfigured.
    This example disables projection of the Agent identity token.
 
 ```yaml
-occ:
-  development: true
 drivers:
   compute:
     configuration:
@@ -136,7 +134,7 @@ drivers:
    without a Connection Template. Once it is ready, set `harnessAuth.method`
    to `credential_source` and use its ID in
    [both model binding fields](../agents.md#harness-authentication).
-5. Deploy the Agent. The deployer and Agent both need
+5. Select **Development mode** when deploying. The deployer and Agent both need
    [permission to operate that Source](../credential-sources/managed-static.md#deploy-an-agent-with-the-source).
    Verify that the model answers and that you can read and write a workspace file.
 
@@ -242,7 +240,7 @@ Omit `stockLauncher` for the receiver.
 
 ### Use a managed OpenAI Source
 
-Before replacing or rolling back controller software, [retire running managed stock Box revisions with the original API and Worker](../../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair). This applies when the controller changes. For dedicated keys, follow the image-pair steps.
+Before changing controller versions, [retire managed stock Box revisions with the original API and Worker](../../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair). For dedicated keys, follow the image-pair steps.
 
 Select the [Strands Box Credential Proxy](selection.md#select-a-credential-proxy)
 with the same ID as the Sandbox. Use an OCE-managed Namespace, `occ` TokenService,
@@ -257,7 +255,10 @@ agentGrants:
     allowRepositoryAccess: true # optional: GitHub App repository access
 ```
 
-Only the named Agent uses this Source under `v8` `standalone` admission. Leave `sandboxNetworkPolicyCeiling` empty; managed plugins and executable-specific rules remain unavailable.
+Under `v8` `standalone` admission, this Source grant covers every process
+in the named Agent. Leave `sandboxNetworkPolicyCeiling` empty. Managed plugins
+remain unavailable. [Additional model routes and renewal](../../design/credential-proxy-architecture.md#which-limits-belong-to-the-runtime)
+are proposed.
 
 #### Repository access and direct API Sources
 

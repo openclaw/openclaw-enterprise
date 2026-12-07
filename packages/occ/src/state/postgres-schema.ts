@@ -706,6 +706,7 @@ export const agentRevisions = occSchema.table(
     agentId: text("agent_id").notNull(),
     revisionNumber: bigint("revision_number", { mode: "number" }).notNull(),
     backendId: text("backend_id"),
+    development: boolean("development").notNull().default(false),
     gatewayManagedMode: boolean("gateway_managed_mode").notNull().default(true),
     networkProxyUrl: text("network_proxy_url"),
     networkProxyCredentialSourceId: text("network_proxy_credential_source_id"),

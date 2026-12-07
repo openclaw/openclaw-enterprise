@@ -551,7 +551,6 @@ export async function createConsoleAppFixture(t, options = {}) {
     createController(installation) {
       /** @type {import("../../packages/occ/src/index.ts").ControllerOptions} */
       const controllerOptions = {
-        development: true,
         ...(options.oauthIssuer === undefined ? {} : { oauthIssuer: options.oauthIssuer }),
         state: platformState,
         authenticationStateEncryptionSecret: authSecret,

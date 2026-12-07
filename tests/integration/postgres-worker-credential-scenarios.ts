@@ -85,11 +85,6 @@ export async function sourceWorkerInstallation(
 ) {
   const paired = options.paired && buildSandboxInstallation();
   const installation = paired ?? createInstallationDriverConfiguration();
-  // Without a Sandbox these fixtures give the model key to the Harness.
-  // Paired Gateway and Envoy scenarios exercise the default production setting.
-  if (!paired) {
-    Object.assign(installation.occ, { development: true });
-  }
   installation.drivers.compute.id = options.compute?.id ?? fixture.compute.id;
   if (paired) {
     Object.assign(paired.drivers, {
@@ -154,33 +149,28 @@ export async function sourceWorkerInstallation(
       },
     },
   };
-  async function controllerFor(drivers: typeof runtime) {
-    const controller = new OpenClawController(fixture.installation, {
-      state: fixture.state,
-      ...installationControllerOptions(drivers),
-      gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(drivers),
-      backends: options.backends ?? drivers.installation.backend,
-      ...(paired && {
-        nativeWorkerSupport: "custom-image",
-        namespaceLifecycleBindings: drivers.namespaceLifecycleBindings,
-      }),
-      recordOperations: true,
-    });
-    for (const capability of ["iam", "configuration"] as const) {
-      const driver = fixture.controller.selectedDriver(capability);
-      controller.registerDriver(driver);
-      controller.selectDriver(capability, driver.id);
-    }
-    for (const driver of [compute, secretDriver]) {
-      controller.registerDriver(driver);
-      controller.selectDriver(driver.capability, driver.id);
-    }
-    installSelectedSandboxDrivers(controller, drivers);
-    await installTokenServiceDriver(controller, drivers, fixture.state);
-
-    return controller;
+  const controller = new OpenClawController(fixture.installation, {
+    state: fixture.state,
+    ...installationControllerOptions(runtime),
+    gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(runtime),
+    backends: options.backends ?? runtime.installation.backend,
+    ...(paired && {
+      nativeWorkerSupport: "custom-image",
+      namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
+    }),
+    recordOperations: true,
+  });
+  for (const capability of ["iam", "configuration"] as const) {
+    const driver = fixture.controller.selectedDriver(capability);
+    controller.registerDriver(driver);
+    controller.selectDriver(capability, driver.id);
   }
-  const controller = await controllerFor(runtime);
+  for (const driver of [compute, secretDriver]) {
+    controller.registerDriver(driver);
+    controller.selectDriver(driver.capability, driver.id);
+  }
+  installSelectedSandboxDrivers(controller, runtime);
+  await installTokenServiceDriver(controller, runtime, fixture.state);
 
   const namespaceId = fixture.namespace.id;
   const namespace = core.addNamespace(namespaceId);
@@ -213,7 +203,6 @@ export async function sourceWorkerInstallation(
   return {
     compute,
     controller,
-    controllerFor,
     core,
     runtime,
     namespaceId,
@@ -291,13 +280,6 @@ export async function gatewaySourceWorkerFixture(
 
   return {
     ...setup,
-    restricted: {
-      ...setup.runtime,
-      installation: {
-        ...setup.runtime.installation,
-        occ: { cluster: setup.runtime.installation.occ.cluster },
-      },
-    },
     transport,
     placeholder,
     stagedWrites,

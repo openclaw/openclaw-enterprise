@@ -419,7 +419,6 @@ export const credentialSourceScenarios = {
     group: "Pages/Create Agent",
     name: "Direct model delivery excludes Template Sources",
     path: create,
-    development: true,
     dedicatedModelDelivery: "direct",
     initialCredentialSources: [previewTemplateSource, ...previewModelSources],
     actions: [

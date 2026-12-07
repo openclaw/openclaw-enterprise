@@ -48,7 +48,6 @@ type CreateAgentScenario = {
   rules?: Parameters<typeof createFixtureFetch>[0];
   initialCredentialSources?: readonly CredentialSourceResponse["data"][];
   deviceAuthorization?: true;
-  development?: true;
   dedicatedModelDelivery?: "direct" | "interceptor" | "proxy";
   modelCredentialSourcePresets?: InstallationCapabilities["modelCredentialSourcePresets"];
   namespaceStatus?: NamespaceStatus;
@@ -1171,7 +1170,8 @@ export const createAgentProvisioningScenarios = {
     description:
       "Once provisioning creates the Agent and hands off its first deployment, Create Agent opens that version's Deployment tab instead of waiting for the deployment to finish.",
     steps: [
-      "Click Create Agent. The form shows “Provisioning Agent…”, then opens the new Agent on its Deployment tab.",
+      "Development mode starts unchecked for this first deployment. Select it for this simulation.",
+      "Click Create Agent. The form opens the new Agent on its Deployment tab. Open Configuration to see Development mode on.",
       "Confirm Deployment activity shows the first deployment still in progress, and the provisioning job is no longer polled.",
     ],
   },
@@ -1702,7 +1702,6 @@ export const createAgentProvisioningScenarios = {
     path: create,
     openclawExecutionModes: ["embedded"],
     embeddedModelSources: true,
-    development: true,
     initialCredentialSources: [
       { ...previewTemplateSource, name: "Model key with a Connection Template" },
     ],
@@ -2858,7 +2857,6 @@ export const createAgentProvisioningScenarios = {
     path: create,
     openclawExecutionModes: ["embedded"],
     embeddedModelSources: true,
-    development: true,
     initialCredentialSources: [previewTemplateSource],
     presetAgent: {
       executionMode: "embedded",

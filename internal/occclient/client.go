@@ -407,13 +407,18 @@ func (err *UnconfirmedDeployError) Error() string {
 	return message
 }
 
-// DeployAgent deploys an Agent and creates an immutable revision. Without
-// overrides it sends no body, which OCC treats as no overrides; servers that
-// predate Harness overrides refuse any body.
-func (client *Client) DeployAgent(namespaceID, agentID string, overrides map[string]any) (any, error) {
+// DeployAgent creates an immutable revision with this request's settings.
+func (client *Client) DeployAgent(namespaceID, agentID string, overrides map[string]any, development bool) (any, error) {
 	var body any
-	if len(overrides) > 0 {
-		body = map[string]any{"harnessOverrides": overrides}
+	if len(overrides) > 0 || development {
+		settings := map[string]any{}
+		if len(overrides) > 0 {
+			settings["harnessOverrides"] = overrides
+		}
+		if development {
+			settings["development"] = true
+		}
+		body = settings
 	}
 	status, header, responseBody, err := client.execute(
 		http.MethodPost,
@@ -442,6 +447,7 @@ func (client *Client) DeployAgent(namespaceID, agentID string, overrides map[str
 // FirstDeploymentIntent identifies the reviewed saved Configuration and one caller intent.
 // Key is nonsecret and must be reused unchanged for exact recovery.
 type FirstDeploymentIntent struct {
+	Development             *bool          `json:"development,omitempty"`
 	HarnessOverrides        map[string]any `json:"harnessOverrides,omitempty"`
 	Key                     string         `json:"key"`
 	ExpectedConfigurationID string         `json:"expectedConfigurationId"`
@@ -487,6 +493,9 @@ func (client *Client) RecoverAgentFirstDeployment(namespaceID, agentID string, i
 		return nil, err
 	}
 	query := url.Values{}
+	if intent.Development != nil {
+		query.Set("development", strconv.FormatBool(*intent.Development))
+	}
 	if intent.HarnessOverrides != nil {
 		encoded, err := json.Marshal(intent.HarnessOverrides)
 		if err != nil {

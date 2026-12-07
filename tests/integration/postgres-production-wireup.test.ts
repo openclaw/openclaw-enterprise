@@ -177,7 +177,6 @@ function parseLogEvents(stderr: string) {
 }
 
 type DriverOptions = {
-  development?: boolean;
   includeDefaults?: boolean;
   files?: string[];
   configurationRoot?: string;
@@ -185,7 +184,6 @@ type DriverOptions = {
 };
 
 async function productionDrivers({
-  development,
   includeDefaults = false,
   files,
   configurationRoot,
@@ -194,7 +192,6 @@ async function productionDrivers({
   const base = createInstallationDriverConfiguration();
   const configuration = {
     ...base,
-    ...(development ? { occ: { ...base.occ, development } } : {}),
     drivers: { ...base.drivers, plugin: [{ id: "occ-plugin", configuration: {} }] },
     ...(iam === undefined ? {} : { iam }),
     presets: { includeDefaults, ...(files === undefined ? {} : { files }) },
@@ -783,7 +780,6 @@ test(
       const apiLog = memoryLog();
       const startupPhases: { phase: ProductionStartupPhase; durationMs: number }[] = [];
       const startupDrivers = await productionDrivers({
-        development: true,
         includeDefaults: true,
         configurationRoot: join(passwordDirectory, "configurations"),
       });
@@ -884,7 +880,6 @@ test(
       assert.equal(authorized.status, 200);
       async function assertBootstrapInstallationResponse(response: Response) {
         const payload = record(parsePrivateJson(await response.text(), "installation response"));
-        assert.equal(record(record(payload.data).capabilities).development, true);
         assert.ok(
           recordId(payload.data) === recordId(row(installation)),
           "credential must authorize the bootstrapped Installation",
@@ -1058,9 +1053,6 @@ test(
         ],
       });
       assert.deepEqual(await readOpenClaw(), rolledBack.data);
-      // First Agent must see the running API's setting after restart, even with the same database.
-      const current = await request("GET", "/installation");
-      assert.equal(record(record(current.data).capabilities).development, undefined);
       await restart({ includeDefaults: true });
       const afterRestart = await request("GET", presetPath);
       assert.deepEqual(

@@ -478,12 +478,13 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
       );
       return { agent, metadata };
     });
-    return prepareDeploymentChannels(agent, metadata);
+    return prepareDeploymentChannels(agent, metadata, input.development === true);
   }
 
   async function prepareDeploymentChannels(
     agent: Readonly<Agent>,
     metadata: DeploymentConfigurationMetadata | undefined,
+    development: boolean,
   ): Promise<PreparedDeploymentChannels> {
     if (metadata?.kind !== "agent") {
       throw new ScopeViolationError("The Agent Configuration is unavailable.");
@@ -493,7 +494,7 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
       dependencies.credentialPolicy,
       dependencies.sandboxDriver(),
       agent,
-      metadata.secretBindings,
+      development,
     );
     const configurationDriver = dependencies.configurationDriver();
     const configuration = exactConfiguration(

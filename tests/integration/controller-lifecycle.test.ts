@@ -248,7 +248,6 @@ function createSandboxDriver(options: SandboxOptions = {}) {
 function createController(iam: IAMDriver = createIAMDriver(), options: ControllerOptions = {}) {
   let nextIdentifier = 0;
   const controller = new OpenClawController(installation, {
-    development: true,
     ...options,
     now: () => new Date("2026-08-15T00:00:00.000Z"),
     createId: (kind) =>
@@ -312,7 +311,7 @@ test("Agent stop records an authorized Agent-scoped target without deleting its 
   await bindHarnessAuth(controller, created);
   const revision = await controller.deployAgent(
     "principal-admin",
-    { namespaceId: namespace.id, agentId: created.id },
+    { development: true, namespaceId: namespace.id, agentId: created.id },
     resolveApprovedDevelopmentHarness,
   );
   assert.equal(
@@ -706,7 +705,7 @@ test("authorized resources retain exact Namespace ownership without metadata-onl
   await bindHarnessAuth(controller, agent);
   const firstRevision = await controller.deployAgent(
     "principal-admin",
-    { namespaceId: namespace.id, agentId: agent.id },
+    { development: true, namespaceId: namespace.id, agentId: agent.id },
     resolveApprovedDevelopmentHarness,
   );
   assert.equal(Object.hasOwn(firstRevision, "installationId"), false);
@@ -735,7 +734,7 @@ test("authorized resources retain exact Namespace ownership without metadata-onl
   });
   const nextRevision = await controller.deployAgent(
     "principal-admin",
-    { namespaceId: namespace.id, agentId: agent.id },
+    { development: true, namespaceId: namespace.id, agentId: agent.id },
     resolveApprovedDevelopmentHarness,
   );
   assert.equal(nextRevision.revision, 2);
@@ -828,7 +827,7 @@ test("deployment refuses with 503 and creates nothing when an earlier revision i
   const deploy = () =>
     controller.deployAgent(
       "principal-admin",
-      { namespaceId: namespace.id, agentId: agent.id },
+      { development: true, namespaceId: namespace.id, agentId: agent.id },
       resolveApprovedDevelopmentHarness,
     );
   const first = await deploy();
@@ -887,7 +886,7 @@ test("deployment fails closed when no Compute Driver is selected", async () => {
   await assert.rejects(
     controller.deployAgent(
       "principal-admin",
-      { namespaceId: namespace.id, agentId: agent.id },
+      { development: true, namespaceId: namespace.id, agentId: agent.id },
       resolveApprovedDevelopmentHarness,
     ),
     DependencyUnavailableError,
@@ -927,7 +926,7 @@ test("Agent configuration references stay mutable while deployment admits deeply
   await assert.rejects(
     controller.deployAgent(
       "principal-admin",
-      { namespaceId: namespace.id, agentId: agent.id },
+      { development: true, namespaceId: namespace.id, agentId: agent.id },
       resolveApprovedDevelopmentHarness,
     ),
     NamespaceNotReadyError,
@@ -973,7 +972,7 @@ test("Agent configuration references stay mutable while deployment admits deeply
   assert.equal(controller.pendingOperations().length, 1);
   const first = await controller.deployAgent(
     "principal-admin",
-    { namespaceId: namespace.id, agentId: agent.id },
+    { development: true, namespaceId: namespace.id, agentId: agent.id },
     resolveApprovedDevelopmentHarness,
   );
   assert.equal(first.revision, 1);
@@ -1048,7 +1047,7 @@ test("Agent configuration references stay mutable while deployment admits deeply
   });
   const second = await controller.deployAgent(
     "principal-admin",
-    { namespaceId: namespace.id, agentId: agent.id },
+    { development: true, namespaceId: namespace.id, agentId: agent.id },
     resolveApprovedDevelopmentHarness,
   );
   assert.equal(second.revision, 2);
@@ -1229,7 +1228,7 @@ test("Strands admission binds Dedicated Codex to the revision listener", async (
     );
     const revision = await controller.deployAgent(
       "principal-admin",
-      target,
+      { ...target, development: true },
       resolveApprovedDevelopmentHarness,
     );
     const codexEntry = nested(revision.configuration, "plugins", "entries", "codex");
@@ -1370,7 +1369,7 @@ test("Sandbox admission applies provider-owned Agent configuration before freezi
 
   const revision = await controller.deployAgent(
     "principal-admin",
-    target,
+    { ...target, development: true },
     resolveApprovedDevelopmentHarness,
   );
 
@@ -1439,7 +1438,11 @@ test("deployment refuses stored OpenClaw after the Installation selects unsuppor
   controller.registerDriver(refused);
   controller.selectDriver("sandbox", refused.id);
   await assert.rejects(
-    controller.deployAgent("principal-admin", target, resolveApprovedDevelopmentHarness),
+    controller.deployAgent(
+      "principal-admin",
+      { ...target, development: true },
+      resolveApprovedDevelopmentHarness,
+    ),
     { name: "ConfigurationHarnessError", message: reason },
   );
   assert.deepEqual(
@@ -1473,7 +1476,7 @@ test("Sandbox Drivers without an Agent configuration hook preserve the admitted 
 
   const revision = await controller.deployAgent(
     "principal-admin",
-    target,
+    { ...target, development: true },
     resolveApprovedDevelopmentHarness,
   );
 
@@ -1531,7 +1534,11 @@ for (const { title, implementation, namespaceName, agentName, configureAgent, me
     );
 
     await assert.rejects(
-      controller.deployAgent("principal-admin", target, resolveApprovedDevelopmentHarness),
+      controller.deployAgent(
+        "principal-admin",
+        { ...target, development: true },
+        resolveApprovedDevelopmentHarness,
+      ),
       { name: "ScopeViolationError", message },
     );
     assert.deepEqual(
@@ -1559,7 +1566,7 @@ for (const facets of [["networking"], ["filesystem"], ["process"], ["networking"
     // A provider's declared subset is sufficient to admit and persist a revision.
     const revision = await controller.deployAgent(
       "principal-admin",
-      target,
+      { ...target, development: true },
       resolveApprovedDevelopmentHarness,
     );
     assert.equal(revision.sandboxDriverId, sandbox.id);
@@ -1604,7 +1611,7 @@ test("dedicated native OpenClaw with the pinned runtime requires a full-facet pr
 
     const deployment = controller.deployAgent(
       "principal-admin",
-      target,
+      { ...target, development: true },
       resolveApprovedDevelopmentHarness,
     );
     if (refusal === undefined) {
@@ -1670,7 +1677,7 @@ test("deploy refuses for the Agent service principal's missing grant without nam
   await assert.rejects(
     controller.deployAgent(
       "principal-admin",
-      { namespaceId: namespace.id, agentId: agent.id },
+      { development: true, namespaceId: namespace.id, agentId: agent.id },
       resolveApprovedDevelopmentHarness,
     ),
     (error) => {
@@ -1759,7 +1766,7 @@ test("selected Sandbox Drivers fail closed for embedded Agents regardless of dec
     await assert.rejects(
       controller.deployAgent(
         "principal-admin",
-        { namespaceId: namespace.id, agentId: agent.id },
+        { development: true, namespaceId: namespace.id, agentId: agent.id },
         resolveApprovedDevelopmentHarness,
       ),
       { name: "ConfigurationHarnessError", message },
@@ -1811,7 +1818,7 @@ test("configuration updates and admission reject unauthorized or foreign exact A
   await assert.rejects(
     controller.deployAgent(
       "principal-unbound",
-      { namespaceId: namespace.id, agentId: agent.id },
+      { development: true, namespaceId: namespace.id, agentId: agent.id },
       resolveApprovedDevelopmentHarness,
     ),
     AuthorizationDeniedError,
@@ -1838,7 +1845,7 @@ test("the one-shot lifecycle harness gates deployment and tombstones an empty Na
   await assert.rejects(
     controller.deployAgent(
       "principal-admin",
-      { namespaceId: namespace.id, agentId: agent.id },
+      { development: true, namespaceId: namespace.id, agentId: agent.id },
       resolveApprovedDevelopmentHarness,
     ),
     NamespaceNotReadyError,
@@ -1850,7 +1857,7 @@ test("the one-shot lifecycle harness gates deployment and tombstones an empty Na
     (
       await controller.deployAgent(
         "principal-admin",
-        { namespaceId: namespace.id, agentId: agent.id },
+        { development: true, namespaceId: namespace.id, agentId: agent.id },
         resolveApprovedDevelopmentHarness,
       )
     ).agentId,
@@ -2408,7 +2415,7 @@ test("two Namespace tenants cannot create or deploy each other's Agents", async 
   await bindHarnessAuth(controller, agentB);
   const revisionB = await controller.deployAgent(
     "principal-tenant-b",
-    { namespaceId: namespaceB.id, agentId: agentB.id },
+    { development: true, namespaceId: namespaceB.id, agentId: agentB.id },
     resolveApprovedDevelopmentHarness,
   );
   assert.equal(revisionB.namespaceId, namespaceB.id);
@@ -2418,7 +2425,7 @@ test("two Namespace tenants cannot create or deploy each other's Agents", async 
   await assert.rejects(
     controller.deployAgent(
       "principal-tenant-b",
-      { namespaceId: namespaceB.id, agentId: agentA.id },
+      { development: true, namespaceId: namespaceB.id, agentId: agentA.id },
       resolveApprovedDevelopmentHarness,
     ),
     ScopeViolationError,

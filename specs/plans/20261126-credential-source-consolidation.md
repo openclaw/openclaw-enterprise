@@ -37,16 +37,17 @@ Keep ordinary Slack user and channel IDs in Configuration.
 ## Public Secret retirement
 
 - [x] [Model bindings](https://github.com/openclaw/openclaw-enterprise/pull/8235)
-  select a Credential Source. Direct startup accepts only static Sources.
-  If Agent tools can read the value, the operator must
-  [enable development delivery](../../docs/reference/settings.md#allow-agent-tools-to-read-credentials-in-a-test-installation).
-  Plain Kubernetes Codex receives its key in the Harness. A separate Gateway
-  never receives that binding. A Proxy refusal cannot switch to direct delivery.
+      select a Credential Source. Direct startup accepts only static Sources.
+      If Agent tools can read the value, the deployer must select
+      [development mode](../../docs/reference/agents/deployment.md#development-mode)
+      for that deployment.
+      Plain Kubernetes Codex receives its key in the Harness. A separate Gateway
+      never receives that binding. A Proxy refusal cannot switch to direct delivery.
 - [x] [Remove the public resource](https://github.com/openclaw/openclaw-enterprise/pull/8237).
-  The Console, CLI, API, IAM and database no longer expose Namespace Secrets.
-  The [storage amendment](../rfcs/20261203-secret-driver-storage.md) leaves five
-  internal Driver operations. No caller needs `resolve`. Device login has its
-  own identifier schema and keeps existing session IDs.
+      The Console, CLI, API, IAM and database no longer expose Namespace Secrets.
+      The [storage amendment](../rfcs/20261203-secret-driver-storage.md) leaves five
+      internal Driver operations. No caller needs `resolve`. Device login has its
+      own identifier schema and keeps existing session IDs.
 
 Users must recreate old credentials as Sources and update bindings. OCC does
 not import values or translate grants.

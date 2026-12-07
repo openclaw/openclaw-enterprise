@@ -993,6 +993,7 @@ export function registerRetainedPlanCase() {
         await fixture.request(
           "POST",
           `/namespaces/${namespace.id}/agents/${failed.agentId}/deploy`,
+          { body: { development: true } },
         ),
         await fixture.request("PATCH", `/namespaces/${namespace.id}/agents/${failed.agentId}`, {
           body: { configurationId: failed.configurationId },

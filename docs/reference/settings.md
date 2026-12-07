@@ -90,46 +90,8 @@ paired native Credential Proxy for managed Source delivery.
 For contributor test variables, fixtures, and commands, see the
 [testing guides](../testing/README.md).
 
-## Allow Agent tools to read credentials in a test Installation
-
-By default, OCC refuses a deployment if Agent code, its Harness or its tools
-can read or copy a usable application credential that OCE supplies. For
-example, an Embedded Agent shares its Gateway. A webhook token in the
-Gateway environment is available to that Agent.
-
-For testing with disposable credentials, set `development` under `occ`
-in the Installation YAML. Keep your existing cluster name and other settings.
-
-```yaml
-occ:
-  cluster: test
-  development: true
-```
-
-Restart the API and Worker with the same file. The API reports
-`capabilities.development: true` on `GET /installation` when enabled.
-Omitting the setting or setting it to `false` disables it. Agents cannot
-override it. `NODE_ENV` controls process startup independently.
-
-| Delivery                                                                                            | Requires opt-in                                     |
-| --------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| Embedded OpenClaw reads a model key or another Gateway credential                                   | Yes                                                 |
-| Kubernetes starts Dedicated Codex directly, or the default Strands Box receiver gives Codex the key | Yes                                                 |
-| The Harness can copy a Repository broker session token                                              | Yes, even if the upstream token stays in the broker |
-| A separate Gateway or Envoy receives a credential that Agent tools cannot read                      | No                                                  |
-| A trusted proxy or stock launcher inserts the credential and the Harness sees only a placeholder    | No                                                  |
-
-One readable copy is enough. The setting leaves grants, routes, credential
-types and Driver requirements unchanged. A failed proxy request cannot fall
-back to direct delivery. Protect credentials that you install outside OCE
-separately, including credentials on an SSH host.
-
-Before turning this off, pause new deployments and stop the affected
-Agents. Confirm that their workloads and delivery copies are gone. Rotate
-any credentials they could have copied. Restart every API and Worker
-before resuming deployments. A Worker checks queued starts and repairs
-against its current setting. Changing the file cannot revoke a running
-Agent's copy.
+Choose [development mode](agents/deployment.md#development-mode) separately
+for each Agent deployment. The controller process environment cannot opt in.
 
 ## Deployment and startup
 

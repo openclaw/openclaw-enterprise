@@ -417,6 +417,7 @@ export async function exactRevisionBinding(context: TestContext) {
       id: identifier("rev"),
       namespaceId: namespace.id,
       agentId: agent.id,
+      development: true,
       revision: 1,
       backendId: null,
       configurationId: configuration.id,

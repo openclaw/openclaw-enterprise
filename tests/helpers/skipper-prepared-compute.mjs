@@ -225,7 +225,7 @@ export async function prepareComputeSkipper(t, inputPath, repositoryRef, lifecyc
   t.after(() => pool.end());
   await configureSkipperTransport(api, agentPath);
   await checkpoint("deploy-request-started", { agentId: agent.id });
-  const revision = identified(await api("POST", agentPath + "/deploy", undefined, 202));
+  const revision = identified(await api("POST", agentPath + "/deploy", { development: true }, 202));
   const harnessSelection = record(revision.harness);
   assert.equal(harnessSelection.mode, "dedicated");
   assert.equal(harnessSelection.id, "codex");

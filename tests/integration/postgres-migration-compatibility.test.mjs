@@ -1612,6 +1612,7 @@ function upgradedCanonicalData(data) {
         network_proxy_token_service_instance_id:
           value.network_proxy_token_service_instance_id ?? null,
         first_deployment_digest: null,
+        development: false,
         admitted_spec: Object.hasOwn(value.admitted_spec, "execution_admission")
           ? withRequestHeaders(value.admitted_spec)
           : {
@@ -2291,6 +2292,10 @@ WHERE s.id=$1`,
         ok: true,
         history: "preConfigurationCredentialSources",
       });
+      // A pre-existing revision never opts into development during migration.
+      for (const { value } of before.agent_revisions) {
+        value.development = false;
+      }
       assert.deepEqual(await canonicalData(db), before);
       assert.deepEqual(await owners(), originalOwners);
       assert.equal(

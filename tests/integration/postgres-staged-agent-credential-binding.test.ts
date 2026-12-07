@@ -523,7 +523,6 @@ test(
         requestAudit: true,
         controllerOptions: {
           ...installationControllerOptions(undefined),
-          development: true,
           iamConfiguration: controllerIAMConfiguration(defaultUsersIAM()),
           recordOperations: true,
         },
@@ -1390,11 +1389,15 @@ test(
         .statusCode,
       204,
     );
-    const deniedDeploy = await memberRequest("POST", `${base}/agents/${agent.id}/deploy`, {});
+    const deniedDeploy = await memberRequest("POST", `${base}/agents/${agent.id}/deploy`, {
+      development: true,
+    });
     assert.equal(deniedDeploy.statusCode, 403, deniedDeploy.body);
     // The administrator's deploy must grant the previously ungranted Agent principal to reach
     // the delivery refusal. That same transaction must roll back its Role, binding, and audit.
-    const authorizedDeploy = await inject("POST", `${base}/agents/${agent.id}/deploy`, {});
+    const authorizedDeploy = await inject("POST", `${base}/agents/${agent.id}/deploy`, {
+      development: true,
+    });
     assert.equal(authorizedDeploy.statusCode, 409, authorizedDeploy.body);
     assert.match(authorizedDeploy.json().error.message, /do not support Gateway Source delivery/);
     assert.deepEqual(await deploymentEffects(), noDeploymentEffects);
@@ -5957,7 +5960,7 @@ test(
         const unsupportedGateway = await directRequest(
           "POST",
           `${directBase}/agents/${embeddedAgent.id}/deploy`,
-          {},
+          { development: true },
           409,
           app,
         );

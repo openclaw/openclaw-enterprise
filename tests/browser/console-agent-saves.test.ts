@@ -539,6 +539,7 @@ const inPlaceCases: {
           response.request().method() === "POST" &&
           response.url().endsWith(`/namespaces/${c.namespace.id}/agents/${c.agent.id}/deploy`),
       );
+      await page.getByLabel("Development mode").check();
       await page.getByRole("button", { name: "Deploy new version" }).click();
       assert.equal((await deploying).status(), 202);
     },

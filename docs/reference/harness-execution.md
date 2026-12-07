@@ -65,7 +65,7 @@ The worker rechecks authority and source ownership before runtime effects.
 
 Bind a ready [model Source](agents.md#harness-authentication) for both the
 deployer and the Agent. If Agent code can read any usable credential, enable
-[development mode](settings.md#allow-agent-tools-to-read-credentials-in-a-test-installation)
+[development mode](agents/deployment.md#development-mode)
 and use test credentials.
 
 | Execution                                                        | Model delivery                                                                                                                                                                      |

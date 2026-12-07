@@ -50,7 +50,8 @@ deploying again. Replacing the model key is not a demonstrated fix for this erro
 
 For `RUNTIME_AUTHENTICATION_FAILED`, check the model credential and model access.
 To replace the key, rerun your original First Agent command for the same Agent
-with `--replace-key`. The helper updates the existing Source and redeploys that
+with `--replace-key`. For Embedded or plain Kubernetes Codex, also pass
+`--development` to authorize the new deployment. The helper updates the existing Source and redeploys that
 Agent. Other Agents that share the Source can also be affected. Redeploy
 workloads that receive the key at startup. Run
 `node scripts/first-agent.ts --help` for supported options. For other codes,

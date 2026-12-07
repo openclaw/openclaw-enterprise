@@ -28,6 +28,7 @@ export function registerGatewayPasswordProjection(): void {
       id: "revision-password-projection",
       namespaceId: namespace.id,
       agentId,
+      development: true,
       revision: 1,
       backendId: null,
       executionAdmission: { version: 2, mode: "unprotected" },

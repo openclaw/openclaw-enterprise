@@ -240,6 +240,7 @@ async function redeployWithNativeAdminAccess(topology, publicOrigin, nativeDomai
   const deployed = await topology.request(
     "POST",
     `/namespaces/${topology.agent.namespaceId}/agents/${topology.agent.id}/deploy`,
+    { development: true },
   );
   assert.equal(deployed.status, 202, JSON.stringify(deployed.error));
   await waitFor(`native-admin revision ${deployed.data.id} activation`, async () => {
@@ -2051,7 +2052,7 @@ export async function runOidcAgentChatUpgradeScenario(
   });
   assert.equal(created.status, 201, JSON.stringify(created.error));
   const agentPath = `${namespacePath}/agents/${created.data.id}`;
-  const deployed = await ownerRequest("POST", agentPath + "/deploy");
+  const deployed = await ownerRequest("POST", agentPath + "/deploy", { development: true });
   assert.equal(deployed.status, 202, JSON.stringify(deployed.error));
   await waitFor("the OIDC owner's first Agent revision", async () => {
     const observed = await ownerRequest("GET", agentPath);
@@ -2232,7 +2233,7 @@ export async function runOidcAgentChatUpgradeScenario(
       "controller rollout alone must not manufacture a new Agent deployment",
     );
     onUpgradeStage?.("agent-reactivation");
-    const next = await ownerRequest("POST", agentPath + "/deploy");
+    const next = await ownerRequest("POST", agentPath + "/deploy", { development: true });
     assert.equal(next.status, 202, JSON.stringify(next.error));
     assert.notEqual(next.data.id, deployed.data.id, "normal deploy must create the new revision");
     deployed.data = next.data;

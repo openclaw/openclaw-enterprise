@@ -1624,14 +1624,14 @@ func TestFirstDeploymentCommandsUseExplicitRoutes(t *testing.T) {
 						t.Errorf("decode first-deployment request: %v", err)
 						return
 					}
-					if body["key"] != "review-1" || body["expectedConfigurationId"] != configurationID || body["expectedGeneration"] != float64(3) {
+					if body["development"] != true || body["key"] != "review-1" || body["expectedConfigurationId"] != configurationID || body["expectedGeneration"] != float64(3) {
 						t.Errorf("body = %#v", body)
 					}
 				} else {
 					if r.Method != http.MethodGet || r.ContentLength > 0 {
 						t.Errorf("recovery must be bodyless GET")
 					}
-					if r.URL.RawQuery != "" {
+					if r.URL.RawQuery != "development=true" {
 						t.Errorf("unexpected query: %s", r.URL.RawQuery)
 					}
 
@@ -1642,7 +1642,7 @@ func TestFirstDeploymentCommandsUseExplicitRoutes(t *testing.T) {
 				}
 				_, _ = w.Write([]byte(`{"data":{"revisionId":"` + testRevision1ID + `","namespaceId":"` + testNamespaceID + `","agentId":"` + testAgentID + `","configurationId":"` + configurationID + `","configurationGeneration":3,"createdAt":"2026-10-30T00:00:00.000Z"},"meta":{"requestId":"test"}}`))
 			})
-			stdout, stderr, err := runOCCAgainst(t, handler, firstDeploymentArgs(command, "3", "--namespace", testNamespaceID, "--output", "json")...)
+			stdout, stderr, err := runOCCAgainst(t, handler, append(firstDeploymentArgs(command, "3", "--namespace", testNamespaceID, "--output", "json"), "--development")...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1689,9 +1689,9 @@ func TestFirstDeploymentLostResponsePrintsExactRecoveryCommand(t *testing.T) {
 	configurationID := "cfg_55555555-5555-4555-8555-555555555555"
 	var out, notices bytes.Buffer
 	command := New(&out, &notices)
-	command.SetArgs(firstDeploymentArgs("deploy-first", "3",
+	command.SetArgs(append(firstDeploymentArgs("deploy-first", "3",
 		"--url", server.URL, "--service-key-file", keyFile, "--ca-bundle", caBundle,
-		"--timeout-seconds", "17", "--namespace", testNamespaceID))
+		"--timeout-seconds", "17", "--namespace", testNamespaceID), "--development"))
 	err := command.Execute()
 	if !errors.Is(err, io.EOF) {
 		t.Fatalf("lost original transport cause: %v", err)
@@ -1713,7 +1713,7 @@ func TestFirstDeploymentLostResponsePrintsExactRecoveryCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Split(strings.TrimSuffix(string(parsed), "\x00"), "\x00")
-	want := []string{"--url", server.URL, "--service-key-file", keyFile, "--ca-bundle", caBundle, "--timeout-seconds", "17", "--namespace", testNamespaceID, "agent", "recover-first-deployment", testAgentID, "--key", "review-1", "--configuration", configurationID, "--generation", "3"}
+	want := []string{"--url", server.URL, "--service-key-file", keyFile, "--ca-bundle", caBundle, "--timeout-seconds", "17", "--namespace", testNamespaceID, "agent", "recover-first-deployment", testAgentID, "--key", "review-1", "--configuration", configurationID, "--generation", "3", "--development=true"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("recovery arguments = %q, want %q", got, want)
 	}
@@ -2046,7 +2046,7 @@ func TestDeployRetainsRequestedOverridesInsteadOfResolvedDefaults(t *testing.T) 
 		return map[string]any{
 			"id": testRevision1ID, "namespaceId": testNamespaceID, "agentId": testAgentID,
 			"revision": 1, "backendId": nil, "configurationId": "cfg_55555555-5555-4555-8555-555555555555",
-			"configurationKind": "agent", "configurationGeneration": 1, "gatewayManagedMode": false,
+			"configurationKind": "agent", "configurationGeneration": 1, "gatewayManagedMode": false, "development": true,
 			"configuration": map[string]any{"agents": map[string]any{"defaults": map[string]any{"model": "codex/gpt-5"}}},
 			"harness": map[string]any{"id": "codex", "version": "fixture", "mode": "dedicated", "overrides": overrides,
 				"configuration": map[string]any{"modelProvider": map[string]any{"protocol": "openai-responses", "baseUrl": "https://previous.example.com/v1", "supportsStandaloneWebSearch": false}}},
@@ -2081,10 +2081,10 @@ func TestDeployRetainsRequestedOverridesInsteadOfResolvedDefaults(t *testing.T) 
 		revision map[string]any
 		// summaries is the revision list page; nil means the CLI must not list.
 		summaries []any
-		// body is the deploy request body; nil means none. OCC treats a missing
-		// body as no overrides, and servers older than Harness overrides refuse a body.
-		body   map[string]any
-		notice string
+		// A prior development opt-in never carries over with the overrides.
+		development bool
+		body        map[string]any
+		notice      string
 		// refusal is the expected error; the CLI must then send no deploy request.
 		refusal string
 	}{
@@ -2092,6 +2092,7 @@ func TestDeployRetainsRequestedOverridesInsteadOfResolvedDefaults(t *testing.T) 
 		// overrides, so an upgrade resolves the current default instead of inventing one.
 		{name: "inherited default", revision: readable(map[string]any{})},
 		{name: "requested override", revision: readable(provider), body: map[string]any{"harnessOverrides": provider}},
+		{name: "explicit development", revision: readable(provider), development: true, body: map[string]any{"harnessOverrides": provider, "development": true}},
 		{
 			// A revision saved before OCC recorded Harness settings requested none.
 			name: "read error and summary without overrides", revision: unreadable,
@@ -2161,7 +2162,11 @@ func TestDeployRetainsRequestedOverridesInsteadOfResolvedDefaults(t *testing.T) 
 					t.Fatal(err)
 				}
 			})
-			out, notices, err := runOCCAgainst(t, handler, "--namespace", testNamespaceID, "agent", "deploy", testAgentID, "--retain-harness-overrides", testRevision1ID)
+			args := []string{"--namespace", testNamespaceID, "agent", "deploy", testAgentID, "--retain-harness-overrides", testRevision1ID}
+			if test.development {
+				args = append(args, "--development")
+			}
+			out, notices, err := runOCCAgainst(t, handler, args...)
 			want := []string{"GET " + base + "/revisions/" + testRevision1ID}
 			if test.summaries != nil {
 				want = append(want, "GET "+base+"/revisions")

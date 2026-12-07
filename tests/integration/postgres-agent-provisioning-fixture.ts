@@ -162,7 +162,7 @@ function installationDrivers({
   return {
     // The fixture injects Drivers directly and omits loader-only definitions and a logging level.
     installation: {
-      occ: { cluster: "postgres-agent-provisioning", development: true },
+      occ: { cluster: "postgres-agent-provisioning" },
       logging: {},
       backend: [
         ...(repoDriver === undefined

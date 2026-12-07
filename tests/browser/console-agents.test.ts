@@ -140,6 +140,7 @@ test("Agent creation enrolls one model Source, preserves workspace files and sav
   await openAdvancedSettings(page);
   await page.getByLabel("Configuration JSON").fill(JSON.stringify(values, null, 2));
   const stagedValues = JSON.parse(await page.getByLabel("Configuration JSON").inputValue());
+  assert.equal(await page.getByLabel("Development mode").isVisible(), false);
   await openCreateTab(page, "basics");
   await page.getByLabel("Agent name").fill("A".repeat(200));
   const sourceResponse = page.waitForResponse(
@@ -1027,6 +1028,7 @@ async function routeProvisionedRevision(
     namespaceId: agent.namespaceId,
     agentId: agent.id,
     revision: 1,
+    development: true,
     backendId: agent.backendId,
     configurationId: agent.configurationId,
     configurationGeneration,
@@ -1249,6 +1251,7 @@ test("Dedicated Agent creation opens deployment details after provisioning with 
   await page.getByLabel("AGENTS.md", { exact: true }).fill("# Provision edited\n");
   await openCreateTab(page, "configuration");
   await page.getByLabel("Configuration JSON").fill(JSON.stringify(values, null, 2));
+  await page.getByLabel("Development mode").check();
   const provisionResponse = page.waitForResponse(
     (response) =>
       response.url() === `${fixture.origin}/namespaces/${namespace.id}/agents/provision` &&
@@ -1348,6 +1351,7 @@ test("Dedicated Agent creation keeps provisioning when optional repository disco
   await openCreateTab(page, "basics");
   await page.getByLabel("Agent name", { exact: true }).fill("Model-only Agent");
   await enterManualModel(page, "model-only-test-key", "gpt-5.1");
+  await page.getByLabel("Development mode").check();
   const admission = page.waitForResponse(
     (response) =>
       response.url().endsWith(`/namespaces/${namespace.id}/agents/provision`) &&
@@ -1738,6 +1742,7 @@ test("Dedicated Agent creation reuses its saved model Source reference after pro
       response.url() === `${fixture.origin}/namespaces/${namespace.id}/agents/provision` &&
       response.request().method() === "POST",
   );
+  await page.getByLabel("Development mode").check();
   await page.getByRole("button", { name: "Create Agent" }).click();
   assert.equal((await firstProvisionResponse).status(), 503);
   await page

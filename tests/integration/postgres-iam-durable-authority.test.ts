@@ -326,7 +326,6 @@ async function createFixture(t: TestContext) {
       controller.installation,
       {
         state,
-        development: true,
         iamConfiguration,
         oauthIssuer,
         recordOperations: false,
@@ -935,7 +934,7 @@ test(
           await f.request(
             "POST",
             `/namespaces/${namespaceId}/agents/${candidate.agent.id}/deploy`,
-            undefined,
+            { development: true },
             candidate.app,
           ),
           202,

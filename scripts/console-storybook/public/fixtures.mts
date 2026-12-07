@@ -1080,7 +1080,6 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
             mayInspectDelivery &&
             (capabilities?.dedicatedModelDelivery || capabilities?.openclaw?.embeddedModelSources)
               ? {
-                  ...(capabilities.development ? { development: true } : {}),
                   ...(capabilities.dedicatedModelDelivery
                     ? { dedicatedModelDelivery: capabilities.dedicatedModelDelivery }
                     : {}),

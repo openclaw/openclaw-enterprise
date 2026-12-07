@@ -1729,14 +1729,9 @@ export class ControllerWorker {
     validatePersistedNativeIAMState(await this.loadIAMState());
     this.attachLifecycleDrivers(this.iam);
     const qualifyGatewayDelivery = gatewayStartupSourceDelivery(this.tokenServiceDrivers);
-    const {
-      modelCredentialPreset,
-      supportsCredentialDeployment,
-      development,
-      dedicatedModelDelivery,
-    } = this.startupOptions;
+    const { modelCredentialPreset, supportsCredentialDeployment, dedicatedModelDelivery } =
+      this.startupOptions;
     const provisioningOptions = {
-      ...(development === undefined ? {} : { development }),
       ...(dedicatedModelDelivery && { dedicatedModelDelivery }),
       oauthIssuer: oauthIssuerOperations,
       namespaceLifecycleBindings: this.namespaceLifecycleBindings,
@@ -5664,7 +5659,7 @@ export class ControllerWorker {
       if (activeMaintenance) {
         await this.recoverPendingCredentialWithdrawals(claim, revision);
       }
-      // Stop and withdrawal above stay available after the operator disables development.
+      // Stop and withdrawal above stay available even if launch is refused.
       // A revision with no pinned Sandbox still runs on Compute after a Sandbox is installed.
       const sandbox = revision.sandboxDriverId === this.sandbox?.id ? this.sandbox : undefined;
       const placement = startupModelSourceAuth(revision.harness, revision.harnessAuth)?.startup;
@@ -5672,7 +5667,7 @@ export class ControllerWorker {
         mode: revision.harness.mode,
         sandbox,
         harnessAuth: revision.harnessAuth,
-        gatewayBindings: revision.secretBindings,
+        development: revision.development,
         repositorySession:
           revision.repositoryCredentials !== undefined &&
           revision.repositoryCredentials.authorization !== "credential_source",

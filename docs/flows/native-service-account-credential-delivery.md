@@ -1,7 +1,7 @@
 ---
 created: 2026-08-24
-updated: 2026-12-05
-last_updated_session: authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5
+updated: 2026-12-07
+last_updated_session: authoring-run/b524071a-ca00-4be7-932b-b5ee0eea679c
 ---
 
 # Harness Authentication Binding Flow
@@ -13,7 +13,7 @@ OCC saves the authorized binding at deployment. The Worker checks it again
 before launch. The Installation determines who can use the value.
 
 - **Direct startup.** The Harness and its tools can read a static key or a
-  supported Codex PAT. This requires [development mode](../reference/settings.md#allow-agent-tools-to-read-credentials-in-a-test-installation).
+  supported Codex PAT. This requires [development mode](../reference/agents/deployment.md#development-mode).
 - **Proxy.** The trusted interceptor supplies the credential. The Harness
   uses a placeholder.
 - **SSH.** The `runtime` method uses host credentials. OCC checks Gateway
@@ -280,6 +280,8 @@ admitted requests. Recovery requires an authorized model binding. See
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 22:34: Link the direct delivery requirements for each deployment. (authoring-run/b524071a-ca00-4be7-932b-b5ee0eea679c - cf05ac70fe37e165ddec22b873720724e2b373c3)
 
 - 2026-12-05 05:42: Trace model Source admission, startup delivery and proxied authentication. (authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5 - 4ee79c7f25f88d07c9a93c39a3d19b718457c843)
 - 2026-12-03 08:47: Document the embedded Gateway's response when it cannot create the probe directory. (authoring-run/b2f6c370-5c3f-4797-ad55-035eed2d6cbd - 637ad46e5547832515bdcfee75655fc424e86009)

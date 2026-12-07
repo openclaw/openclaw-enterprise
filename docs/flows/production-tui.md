@@ -1,15 +1,15 @@
 ---
 created: 2026-08-31
-updated: 2026-12-05
-last_updated_session: authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5
+updated: 2026-12-07
+last_updated_session: authoring-run/b524071a-ca00-4be7-932b-b5ee0eea679c
 ---
 
 # Production TUI Flow
 
 ## Overview
 
-This test uses the production API and Worker with
-[`occ.development: true`](../reference/settings.md#allow-agent-tools-to-read-credentials-in-a-test-installation).
+This test uses the production API and Worker. The deployer selects
+[development mode](../reference/agents/deployment.md#development-mode).
 The Embedded Agent and its tools can read the model key in the Gateway Pod.
 
 An operator provisions a Namespace and embedded OpenClaw Agent
@@ -222,6 +222,8 @@ ConfigMap-mounted gateway is Running and Ready.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 22:34: Use per-deployment consent for the Embedded test. (authoring-run/b524071a-ca00-4be7-932b-b5ee0eea679c - cf05ac70fe37e165ddec22b873720724e2b373c3)
 
 - 2026-12-05 05:25: Trace Embedded model Source admission and delivery. (authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5 - a066cbda2834b9a64d5c9e5009ca3b4e8be56fbb)
 - 2026-11-22 19:36: Link the production TUI operator procedure. (authoring-run/3af918e3-ad57-434f-9d89-62efe847bb3b - 0e314b4d4baca1cdc90e98d1c2265a453d5a37d0)

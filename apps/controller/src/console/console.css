@@ -2754,12 +2754,13 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 @media (max-width: 520px) {
   /* Phone: keep the next deployment action close to its checklist. */
   .agent-draft-actions .card-actions {
+    column-gap: var(--space-2);
     margin-top: var(--space-3);
     padding-top: var(--space-3);
   }
-  /* Phone: Deploy is full width, its status under it. */
+  /* Keep the development choice beside Deploy when both fit. */
   .agent-draft-actions .card-actions > button {
-    flex: 1 1 100%;
+    flex: 1 1 auto;
   }
   .agent-draft-actions .card-actions > [role="status"] {
     order: 0;

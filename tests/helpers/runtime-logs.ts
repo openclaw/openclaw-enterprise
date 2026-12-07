@@ -480,7 +480,6 @@ export async function createRuntimeLogFixture(options: RuntimeLogFixtureOptions 
     createController(installation) {
       platformState = new InMemoryPlatformState({ auditSink });
       controller = new OpenClawController(installation, {
-        development: true,
         state: platformState,
         namespaceLifecycleBindings:
           options.sandboxDriver?.ensureNamespace === undefined
@@ -596,6 +595,7 @@ export async function createRuntimeLogFixture(options: RuntimeLogFixtureOptions 
     const deployed = await request(
       "POST",
       `/namespaces/${namespace.id}/agents/${agentData.id}/deploy`,
+      { body: { development: true } },
     );
     assert.equal(deployed.status, 202, deployed.text);
     const deployedData = resourceData(deployed.data);

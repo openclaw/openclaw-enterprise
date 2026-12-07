@@ -2,6 +2,12 @@
 
 Simulations cannot verify persistence or runtime behavior.
 
+In **Pages / Agent detail / Startup credential uses Installation destination**,
+deploy with **Development mode** off. After refusal, select it and deploy again.
+Verify **Development mode on**. Reopen the draft and check that the box is clear.
+Repeat at 390 px. Check the same choice in **Create Agent / Initial deployment
+opens its Agent**.
+
 At desktop and phone widths, open **Limited Agent Operator** from **Pages /
 Agent detail**. The Policy denials link opens **Workspace files** with one
 **Operator access** badge. Switch from **IDENTITY.md** to **AGENTS.md**. Choose

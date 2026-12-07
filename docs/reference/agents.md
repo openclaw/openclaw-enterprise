@@ -157,7 +157,7 @@ include these fields in the Agent request, replacing the example ID in both plac
 ```
 
 The Installation determines [how the Harness uses the credential](harness-execution.md#harness-authentication).
-For direct startup, choose a static Source. The Installation operator must enable development mode.
+For direct startup, choose a static Source. Opt in to [development mode](agents/deployment.md#development-mode) on deployment.
 Only Dedicated Codex accepts the `codex-pat` preset.
 
 Personal [Codex OAuth device login](../guides/deploy/credential-lifecycle.md#use-a-personal-codex-login)

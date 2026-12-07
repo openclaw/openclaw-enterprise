@@ -146,6 +146,7 @@ async function queueRevision(
     id: identifier("rev"),
     namespaceId: agent.namespaceId,
     agentId: agent.id,
+    development: true,
     revision: revisionNumber,
     configurationId: configuration.id,
     configurationKind: configuration.kind,

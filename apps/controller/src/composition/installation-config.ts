@@ -172,7 +172,7 @@ export interface InstallationStartupConfiguration {
   readonly repositoryNetworkPolicyCeiling?: RepositoryNetworkPolicyCeiling;
   /** RFC-0026 configured Roles, Groups, and Group bindings; see the configuration reference. */
   readonly iam?: InstallationIAMConfiguration;
-  readonly occ: { readonly cluster: string; readonly development?: boolean };
+  readonly occ: { readonly cluster: string };
   readonly logging: LoggingConfiguration;
   readonly presets?: { readonly includeDefaults: boolean; readonly files?: readonly string[] };
   readonly observability?: { readonly url: string };
@@ -246,7 +246,6 @@ export function installationControllerOptions(
   repositoryRegistry = drivers?.repositoryRegistry,
 ): Pick<
   ControllerOptions,
-  | "development"
   | "dedicatedModelDelivery"
   | "driverConfigurations"
   | "sandboxNetworkPolicyCeiling"
@@ -272,7 +271,6 @@ export function installationControllerOptions(
       ? (["openai", "codex-pat"] as const)
       : undefined;
   return {
-    development: installation?.occ.development === true,
     dedicatedModelDelivery,
     modelCredentialSourcePresets,
     modelCredentialPreset: resolveModelCredentialPreset,
@@ -1032,12 +1030,8 @@ async function composeInstallationConfiguration(
   const { includeDefaults, bundledPresetVersions, defaultPresets, shadowedDefaultPresets } =
     await loadInstallationPresets(configuration, configurationPath);
   const occ = object(configuration.occ, "occ");
-  closed(occ, ["cluster", "development"], "occ");
+  closed(occ, ["cluster"], "occ");
   const cluster = nonempty(occ.cluster, "occ.cluster");
-  const development = occ.development;
-  if (development !== undefined && typeof development !== "boolean") {
-    throw new Error("occ.development must be a boolean.");
-  }
   const sandboxNetworkPolicyCeiling = configuration.sandboxNetworkPolicyCeiling;
   if (sandboxNetworkPolicyCeiling !== undefined) {
     validateSandboxNetworkGrants(sandboxNetworkPolicyCeiling, "/sandboxNetworkPolicyCeiling");
@@ -1747,7 +1741,7 @@ async function composeInstallationConfiguration(
         } satisfies SelectedDriverConfiguration)
       : undefined;
   const installation = Object.freeze({
-    occ: Object.freeze({ cluster, ...(development === undefined ? {} : { development }) }),
+    occ: Object.freeze({ cluster }),
     ...(sandboxNetworkPolicyCeiling === undefined ? {} : { sandboxNetworkPolicyCeiling }),
     ...(repositoryNetworkPolicyCeiling === undefined ? {} : { repositoryNetworkPolicyCeiling }),
     ...(iamSettings === undefined ? {} : { iam: iamSettings }),

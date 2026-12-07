@@ -1500,6 +1500,7 @@ test("Agent stop confirmation uses the real API, preserves Agent state, and depl
 
   await page.getByRole("tab", { name: "Configuration", exact: true }).click();
   await page.getByRole("button", { name: "Open draft", exact: true }).last().click();
+  await page.getByLabel("Development mode").check();
   await page.getByRole("button", { name: "Deploy new version" }).click();
   await page.waitForURL(/revision=rev_/);
   const running = wireBody(
@@ -2539,6 +2540,7 @@ test("a version editor without Agent update can recover a failed deployment from
   const deploying = page.waitForResponse(
     (r) => r.request().method() === "POST" && r.url().endsWith(path + "/deploy"),
   );
+  await page.getByLabel("Development mode").check();
   await page.getByRole("button", { name: "Deploy new version" }).click();
   const deployed = await deploying;
   assert.equal(deployed.status(), 202);

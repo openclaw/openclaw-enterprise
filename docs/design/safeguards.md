@@ -40,9 +40,10 @@ and admission limits.
 A Configuration binding delivers a static value to the Gateway. A direct
 model binding delivers it to the Harness. With Dedicated execution the Gateway
 receives only its own bindings. With Embedded execution the Agent shares the
-Gateway process and can read both. OCC requires the Installation's
-[development setting](../reference/settings.md) whenever Agent code can
-read a usable credential. This includes a copyable repository session token.
+Gateway process and can read both. The deployer must select
+[development mode](../reference/agents/deployment.md#development-mode) for
+each Embedded or unsandboxed deployment and whenever Agent code can read
+a usable credential. This includes a copyable repository session token.
 
 For startup delivery, Compute puts each approved value in a Kubernetes Secret
 for the recipient and revision. A container restart reuses that copy. After

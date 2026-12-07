@@ -170,7 +170,6 @@ export async function createTenantReaderFixture<Overrides extends object>({
         ? {
             createController(installation) {
               controller = new OpenClawController(installation, {
-                development: true,
                 state: platformState,
                 recordOperations,
                 ...(gatewayStartupSourceDelivery && { gatewayStartupSourceDelivery }),

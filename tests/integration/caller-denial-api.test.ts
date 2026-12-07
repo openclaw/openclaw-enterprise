@@ -159,7 +159,12 @@ test("a caller's own denial names the missing grant without disclosing what the 
     sent.message,
     callerDenied("Configuration read", `Configuration ${agent.configurationId}`),
   );
-  const stored = await refusal("POST", `${agents}/${agent.id}/deploy`, undefined, editorSession);
+  const stored = await refusal(
+    "POST",
+    `${agents}/${agent.id}/deploy`,
+    { development: true },
+    editorSession,
+  );
   assert.equal(
     stored.message,
     callerDenied("Configuration read", "a Configuration this request uses"),
@@ -181,7 +186,7 @@ test("a caller's own denial names the missing grant without disclosing what the 
     refusal(
       "POST",
       `${agents}/${agent.id}/deploy`,
-      undefined,
+      { development: true },
       await memberSession(fixture, label, namespace.id, grants),
     );
   assert.equal(
@@ -258,6 +263,7 @@ test("an Agent principal's deploy refusal names its bound Source only to a calle
   ];
   const refusal = async (label: string, grants: Grants) => {
     const response = await fixture.request("POST", deployPath, {
+      body: { development: true },
       session: await memberSession(fixture, label, namespace.id, grants),
     });
     assertApiError(response, 403, "FORBIDDEN", label);
@@ -320,7 +326,9 @@ test("a missing Agent Source grant records the exact denial before revision deli
   );
   // This selected Native IAM evaluator reads the fixture's separate policy state. OCC cannot
   // safely write an automatic grant into that authority, so the Agent's real denial must surface.
-  const denied = await fixture.request("POST", `${base}/${agent.id}/deploy`);
+  const denied = await fixture.request("POST", `${base}/${agent.id}/deploy`, {
+    body: { development: true },
+  });
   assertApiError(denied, 403, "FORBIDDEN", "Agent principal");
   const denial = fixture.auditSink.events.findLast(
     (entry: AuditEvent) => entry.kind === "authorization_denial",
