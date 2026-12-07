@@ -12,6 +12,8 @@ This record preserves the dated changes to the credential source lifecycle flow.
 
 - 2026-12-04 18:20: Document `preparedSourceIds`, locked staged handoff rechecks, pre- vs. post-preparation withdrawals, and refusal auditing.
 
+- 2026-12-04 15:19: Trace pending withdrawal and the next Worker claim. (authoring-run/0a1be1d4-9e34-4192-9362-6af9bc1618da - da176bf05ba63d9675c515d9a0de0456d30587d4)
+- 2026-12-04 15:15: Reconcile the staged handoff checks with current OpenShell enrollment and model access. (authoring-run/0a1be1d4-9e34-4192-9362-6af9bc1618da - 30f9db8f151eb15bcab682c414e7dcd707abb132)
 - 2026-12-04 12:26: Clarify when Worker checks authority and releases locks. (authoring-run/e70a416c-91a7-4c7e-a56c-efd1f6fb024d - e5a2254cdd6749d2072cfc9ebb8503c713c121c5)
 
 - 2026-12-04 03:21: Trace Plugin HEAD denials and withdrawal of older rules. (authoring-run/376f888b-5beb-4300-99ab-3b69ed78914d - 2136eb9482898fd0f99b9f7aef72370244dc5bc6)
@@ -21,6 +23,8 @@ This record preserves the dated changes to the credential source lifecycle flow.
 - 2026-12-03 18:59: Reconcile OpenShell issuance with OCC Box renewal and rejected-grant recovery. (authoring-run/554ced89-ec77-415c-9e80-78bb7d72a331 - 8f970020a1e93918b279bfdf16b479d36dd1a69a)
 
 - 2026-12-03 18:34: Trace Box delivery checks and GitHub App deployment failures. (authoring-run/134cd6d2-3858-41ae-805a-064a7a61defc - 10dd25fd13edde2861ad52614f573aaecc213513)
+
+- 2026-12-03 17:45: Let every OpenShell process use model routes without ceiling entries.
 
 - 2026-12-03 17:35: Clarify what a delivery retry verifies for each TokenService. (authoring-run/1fa47705-5132-4510-876f-a163fea555c9 - da849b9147d313e5fa49f0ee6faecdaffc4c4d19)
 

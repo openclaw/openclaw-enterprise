@@ -3,6 +3,7 @@ import type {
   CredentialDeploymentTarget,
   CredentialProjection,
 } from "../../credential-deployment.ts";
+import type { CredentialDeploymentContext } from "../credential-proxy/index.ts";
 import type { RepositoryWorkerRestartDisposition } from "../compute/index.ts";
 import type { Driver } from "../index.ts";
 import type {
@@ -152,12 +153,6 @@ export interface SandboxNamespaceContext {
   readonly namespace: Readonly<Namespace>;
   readonly kubernetes: unknown;
   readonly signal: AbortSignal;
-}
-
-export interface SandboxActivationContext extends SandboxNamespaceContext {
-  readonly revision: Readonly<AgentRevision>;
-  /** Managed stock Box requires this check immediately before issuing a new release. */
-  readonly authorizeStagedRelease?: () => Promise<void>;
 }
 
 export interface SandboxHarnessContext extends SandboxNamespaceContext {
@@ -353,7 +348,10 @@ export interface SandboxDriver extends Driver {
     projections: readonly CredentialProjection[],
   ): Promise<void>;
   /** Start the prepared Harness during authorized revision activation. */
-  activateStagedHarness?(context: SandboxActivationContext): Promise<void>;
+  activateStagedHarness?(
+    context: SandboxNamespaceContext &
+      Pick<CredentialDeploymentContext, "revision" | "dispatchStagedWrite">,
+  ): Promise<void>;
   provisionHarness?(context: SandboxHarnessContext): Promise<SandboxResourceRef>;
   /**
    * Returns the provider-owned transport for the exact provisioned Harness. When present,

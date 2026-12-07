@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: 2026-12-05
-last_updated_session: authoring-run/83265db9-89e2-4d91-b249-1a4e1ae9c615
+updated: 2026-12-07
+last_updated_session: authoring-run/00571ba7-a146-49f6-9ed7-aab69d03f137
 ---
 
 # Credential source lifecycle flow
@@ -128,7 +128,7 @@ OCC rechecks model, Plugin and direct Template versions together, then selected 
 
 Compute opens authenticated operator enrollment on an idle Sandbox without model routes. `authorizedCredentialDeployment` matches each Source’s identity, type and TokenService to the revision. It checks caller and Agent access and saved `repositoryAccess` in configured and live modes (`repositoryAccessAuthorizesStagedRevision`). It refuses pending withdrawals or unavailable Sources and records authorized IDs in `preparedSourceIds`.
 
-Under IAM, Namespace, Agent and claim locks, the [Worker](controller-worker.md#5-invoke-compute-while-renewing-the-live-claim) rechecks the revision, repository authority, withdrawals and permissions before it calls `proxy.configureDeployment`. It releases the locks before it waits for the result. Each resolver callback checks authority under the same locks before it returns cached material or starts a read. It checks again after a fresh read. `finalizeRevision` audits IAM refusals as `authorization_denial`.
+The [Worker](controller-worker.md#5-invoke-compute-while-renewing-the-live-claim) locks IAM, Namespace, Agent and claim, checks revision, repository authority, withdrawals and permissions, then calls `proxy.configureDeployment`. It unlocks before awaiting the result. Resolvers recheck before cached delivery or reads and after fresh reads. `finalizeRevision` audits IAM refusals as `authorization_denial`.
 
 With OCC custody, Worker resolves each Source once per preparation. OpenShell Proxy checks each version before attachment; mismatches delay activation until fresh delivery. Static updates refresh copies; each binding gets a fresh placeholder.
 
@@ -144,7 +144,7 @@ Sandbox rejects overlapping public routes and unsupported broad Plugin grants. [
 
 `apps/controller/src/worker.ts:authorizedCredentialDeployment`, `apps/controller/src/worker.ts:stagedRevision`, `apps/controller/src/drivers/compute/kubernetes/index.ts:activateRevision`
 
-Worker combines `preparedSourceIds` from preparation and activation. It repeats the locked checks when it calls `activateRevision`, including the active revision pointer after publication. Already authorized work can finish while the SDK authenticates or sends. Admitting Stop or withdrawal must block a [first Box release](strands-box-companion.md#managed-source-startup). The entry check alone cannot guarantee this.
+Worker combines `preparedSourceIds` from preparation and activation, then rechecks authority and active revision at handoff. For initial Box material and release, it rechecks after SDK authentication, immediately before POST. A [release already sent](strands-box-companion.md#managed-source-startup) can reach the launcher after Stop.
 
 OpenShell OAuth requires eligible custody and a Provider-version readiness receipt. Sandbox starts the Harness. Compute publishes chat and delegated browser routes after authenticated readiness and workspace-node enrollment. Pending readiness delays activation. Terminal errors fail it.
 
@@ -154,13 +154,13 @@ On Stop, Compute deletes the Sandbox and retains the saved target until Proxy co
 
 `packages/occ/src/agent-credential-withdrawal.ts:withdrawAgentCredentialSource`, `apps/controller/src/worker.ts:processCredentialWithdrawal`, `apps/controller/src/drivers/compute/kubernetes/index.ts:withdrawCredentialSource`, `apps/controller/src/drivers/credential-proxy/openshell/driver.ts:removeDeployment`
 
-OCC checks `agent:operate`, records a pending withdrawal and queues work. A reconcile already holding the Agent’s claim can see the pending request. Once it releases the claim, the withdrawal Worker can claim the Agent and recheck the requester.
+OCC checks `agent:operate`, records pending withdrawal and queues work. Reconciliation can see the request while holding the Agent claim. After release, the withdrawal Worker can claim the Agent and recheck the requester.
 
 On OpenShell, [withdrawal](../../apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts) preserves independent grants and rejects overlaps. Only withdrawal accepts an older literal Plugin read without its `HEAD` denial; if kept, Sandbox adds the denial. Proxy detaches the binding from its recorded target and confirms a `REVOKED` receipt or Sandbox absence; unconfirmed removal stays pending (`DEPENDENCY_UNAVAILABLE`).
 
-On Box, withdrawing the model Source blocks new OCC HTTP chats; withdrawing only a direct or GitHub Source leaves the model eligible. After any withdrawal, refresh checks refuse delivery for every Source on that revision; cached Pod material stays usable until Stop confirms Pod and copies are gone.
+Box model withdrawal blocks new OCC HTTP chats. Direct or GitHub withdrawal leaves the model eligible. Any withdrawal blocks refresh for every Source on that revision. Cached material remains usable until Stop confirms Pod and copy removal.
 
-A separate [Gateway startup binding](../reference/credential-sources/withdrawal.md#withdraw-a-source-from-an-agent) to the same static Source also requires runtime retirement, even after Proxy detaches its copy.
+A [Gateway startup binding](../reference/credential-sources/withdrawal.md#withdraw-a-source-from-an-agent) to the same static Source requires runtime retirement even after Proxy detach.
 
 Worker omits optional Plugin, repository and direct bindings confirmed `revoked` before preparation. Maintenance of remaining non-repository routes can continue unless the repository is `retiring`. A pending or confirmed withdrawal for a Source in `preparedSourceIds` blocks the next Worker handoff (`DependencyUnavailableError`). Refusal does not confirm removal. Missing required models or failed readiness also block activation. OpenShell Proxy waits until loaded policy and Provider fingerprint agree.
 
@@ -233,7 +233,7 @@ With Source creation permission, [enroll a static `codex-pat` Source](../guides/
 PostgreSQL tests use controlled transports here.
 
 - [OpenShell](../../tests/integration/postgres-staged-agent-credential-binding.test.ts) covers admission, Stop, withdrawal, detach and maintenance.
-- Strands Box covers [release and renewal](../../tests/integration/postgres-staged-strands-credential-binding.test.ts) and [repository changes, withdrawal and refusal audits](../../tests/integration/postgres-staged-strands-github-admission.test.ts).
+- Strands Box covers [release and renewal](../../tests/integration/postgres-staged-strands-credential-binding.test.ts) and [repository changes, rollback and refusal at each startup write](../../tests/integration/postgres-staged-strands-github-admission.test.ts).
 - [Worker](../../tests/integration/postgres-worker-agent-revision-credential-sources.test.ts) covers PATCH, retry authorization and Proxy receipts.
 
 For retries, match audit events to `credential.resolution_failed` or `credential.delivery_failed` by Namespace, Source and request. Logs omit credentials and backend errors.
@@ -252,9 +252,10 @@ For retries, match audit events to `credential.resolution_failed` or `credential
 
 ## Changelog
 
+- 2026-12-07 18:14: Link model renewal and both Strands startup checks. (authoring-run/00571ba7-a146-49f6-9ed7-aab69d03f137 - d93d138cfae8d86e4d3bec615181b4e6f5ccc54b)
+- 2026-12-06 00:42: Link the Box checks to their PostgreSQL suite. (authoring-run/224db829-f9b8-4d7d-b806-2d825d094acc - c97d2b6de3e8c320b21b124fa3fe3cfd4af6b33a)
 - 2026-12-05 08:36: Link the Strands checks in their separate PostgreSQL suites. (authoring-run/83265db9-89e2-4d91-b249-1a4e1ae9c615 - 9bc88c9172fac23fa0e510af0e1e19fa09a81f99)
-- 2026-12-04 15:19: Trace pending withdrawal and the next Worker claim. (authoring-run/0a1be1d4-9e34-4192-9362-6af9bc1618da - da176bf05ba63d9675c515d9a0de0456d30587d4)
-- 2026-12-04 15:15: Reconcile the staged handoff checks with current OpenShell enrollment and model access. (authoring-run/0a1be1d4-9e34-4192-9362-6af9bc1618da - 30f9db8f151eb15bcab682c414e7dcd707abb132)
-- 2026-12-03 17:45: Let every OpenShell process use model routes without ceiling entries.
+- 2026-12-04 23:33: Reconcile staged Box dispatch with pending withdrawal and serialized Worker claims. (authoring-run/d9fe46a7-38c7-43a7-8649-527a7740d868 - 242fc27b89d9f87b629bee77b8f5916ed0371dcc)
+- 2026-12-04 21:32: Document staged Box dispatch and the Stop limitation. (authoring-run/8e8cc703-1bba-4379-b538-c7aa1153dbfb - 30f9db8f151eb15bcab682c414e7dcd707abb132)
 
 Earlier entries are preserved in [credential source lifecycle documentation history](credential-source-lifecycle/history.md).

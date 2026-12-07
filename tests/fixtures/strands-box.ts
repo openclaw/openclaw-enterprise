@@ -10,12 +10,17 @@ import {
 import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
 import type { OpenClawConfigurationDocument } from "../../packages/contracts/src/index.ts";
 import { agentRuntimeConfiguration } from "../../packages/occ/src/agent-harness-topology.ts";
+import { containerProgram } from "../conformance/kubernetes-workload-program-cases.ts";
 import type { CleanupRegistrar } from "../helpers/cleanup-registrar.ts";
 import { socketDirectory } from "../helpers/socket-directory.ts";
 import { gatewayRouting } from "../helpers/kubernetes-routed-scenarios.mjs";
 import { providerEndpointFixture } from "./kubernetes-provider-endpoint.mjs";
 
 type Context = Parameters<typeof strandsBoxResources>[0];
+
+export function boxWorkspaceProgram(command: readonly string[]) {
+  return containerProgram({ args: command.slice(command.indexOf("-e") + 1) });
+}
 
 export async function preparedHarness(): Promise<Context> {
   return (await preparedHarnessFixture()).context;
@@ -25,12 +30,13 @@ export async function preparedHarness(): Promise<Context> {
 export async function preparedHarnessFixture(
   configuration?: OpenClawConfigurationDocument,
   configureWith?: StrandsBoxSandboxDriver,
+  identity?: Pick<Context["revision"], "id" | "agentId" | "revision" | "servicePrincipalId">,
 ) {
   // Capture the real Compute-generated launch description, including the
   // distinct model and transport keys in one revision-owned Secret.
   const fixture = providerEndpointFixture({
     servicePrincipalCredentials: { mode: "disabled" },
-    ...(configuration !== undefined && { revisionOverrides: { configuration } }),
+    revisionOverrides: { ...identity, ...(configuration !== undefined && { configuration }) },
   });
   if (configuration !== undefined && configureWith !== undefined) {
     // Admit the Configuration as the Agent workflow does, through the Sandbox Driver.

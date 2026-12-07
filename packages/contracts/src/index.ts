@@ -1873,7 +1873,6 @@ export type {
   SandboxResourceRef,
   SandboxHarnessEndpoint,
   SandboxNamespaceContext,
-  SandboxActivationContext,
   SandboxHarnessContext,
   SandboxHarnessWithdrawalContext,
   SandboxHarnessStatusContext,

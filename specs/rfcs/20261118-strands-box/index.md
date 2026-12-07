@@ -177,22 +177,14 @@ checks both before admitting a new revision. Editing the URL alone grants nothin
   metadata and HTTPS transport in the Harness. Continue to refuse Codex PATs,
   interactive login inside Box and WebSocket credential delivery.
 
-**Check access before release.** A grant can change while Box verifies launch
-material. This amendment extends the activation input. Pass the Worker
-callback `authorizeStagedRelease` through
-`ComputeRevisionContext` to `SandboxDriver.activateStagedHarness`. It is
-optional for other profiles. Before issuing a new release, managed stock Box
-must call it after checking the target and material. The Worker rechecks the
-claim, both principals' grants and the revision's Source approvals. If the
-callback is missing or refuses, keep the launcher held. Check owner and expiry
-before writing the release. The IAM check and Kubernetes write are separate
-operations. Revocation after release follows the existing withdrawal procedure.
-
-This release check covers the grant used to start the Agent. The separate
+**Check both startup writes.** Use the existing
 [authorization at send](strands-box-held-launch.md#authorization-at-send)
-requirement also covers the initial material write. It requires the Worker to
-recheck authority as each Kubernetes request starts. The release check alone
-does not satisfy that requirement.
+for initial material and for release. After the handoff commits, the Worker
+checks its claim, the revision, both principals and Source approvals. It
+checks again through `dispatchStagedWrite` as the authenticated request starts.
+A refusal blocks the write. Box checks ownership and expiry. It can adopt an
+existing matching release after expiry. A replacement launcher needs fresh
+material. Stop or withdrawal cannot recall a request that already started.
 
 #### Development exception for the default receiver
 

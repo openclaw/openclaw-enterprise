@@ -1,4 +1,7 @@
-import { isGitHubIssueCreationRequest } from "../../repo/github/access/registry.ts";
+import {
+  isGitHubIssueCreationRequest,
+  isGitHubRepositoryReadRequest,
+} from "../../repo/github/access/registry.ts";
 import {
   DIRECT_CREDENTIAL_ENVIRONMENT_MAX_LENGTH,
   DIRECT_CREDENTIAL_ENVIRONMENT_PATTERN,
@@ -196,7 +199,8 @@ function isValidRepositoryMatch(rule: CredentialInjectionRule): boolean {
     return (
       (method === "POST" &&
         /^\/repos\/[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}\/pulls$/u.test(path)) ||
-      isGitHubIssueCreationRequest(match)
+      isGitHubIssueCreationRequest(match) ||
+      isGitHubRepositoryReadRequest(match)
     );
   }
   return false;

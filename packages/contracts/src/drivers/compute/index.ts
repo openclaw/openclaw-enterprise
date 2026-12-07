@@ -3,6 +3,7 @@ import type {
   NamespaceDeleteResult,
   NamespaceDeletionEligibility,
 } from "../namespace-lifecycle.ts";
+import type { CredentialDeploymentContext } from "../credential-proxy/index.ts";
 import type { ConfigurationValidationOptions } from "../configuration/index.ts";
 import type {
   CredentialDeploymentConfiguration,
@@ -53,6 +54,7 @@ export type AgentChatCompletionsResolution =
   | { readonly status: "unsupported" };
 
 export interface ComputeRevisionContext {
+  readonly dispatchStagedWrite?: CredentialDeploymentContext["dispatchStagedWrite"];
   readonly loadImportedPluginReleases?: () => Promise<
     Readonly<Record<string, InspectedPluginPackage>> | undefined
   >;
@@ -72,8 +74,6 @@ export interface ComputeRevisionContext {
     expected: CredentialDeploymentConfiguration,
     signal: AbortSignal,
   ) => Promise<{ readonly credentialProjections: readonly CredentialProjection[] }>;
-  /** Pass the Worker's current grant check to the Sandbox for a new staged release. */
-  readonly authorizeStagedRelease?: () => Promise<void>;
   /** An active provider's maintenance pass may update its existing Harness only. */
   readonly existingHarnessOnly?: true;
   /** Verify the live Worker-owned grant and exact broker session immediately before releasing it. */

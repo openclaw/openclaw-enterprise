@@ -122,5 +122,66 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
 
 - [`image-pair-qualification`](../../scripts/ci/test-suites/image-pair-qualification.json): requires staged old and new controller and broker images. See [image-pair qualification](docker.md#repository-image-pair-qualification).
 - [Strands listener replacement](../../scripts/ci/test-suites/strands-listener-replacement.json) requires a disposable, active Strands Agent in a loopback k3d cluster, the standard Helm worker, and an authenticated OCC CLI. The test replaces the Harness Pod, checks that both clients refuse its new certificate, and deploys a fresh revision to restore the Agent.
+- [`strands-stock-workspaces`](../../scripts/ci/test-suites/strands-stock-workspaces.json)
+  edits and redeploys two disposable [dedicated-key Agents](../reference/drivers/strands-box.md#stock-launcher-preview).
+  Use one approved self-managed Installation and one OCE-managed Restricted tenant.
+  Keep stock admission, pinned images, node profiles and NetworkPolicies enforced.
+  Exclude other writers and grant changes. Leave single-Agent pilots and managed Sources alone.
+
+  1. Block external traffic. Serve the stock hostname privately with verified TLS
+     and distinct synthetic keys. Authenticate each Agent and answer readiness
+     probes. Verify arrivals independently.
+  2. Enable [file access](../guides/deploy/workspace-routing.md#agent-workspace-files).
+     Create two dedicated Codex Agents separately. Seed `USER.md` through
+     `initialWorkspaceFiles` with `Disposable workspace A` or `Disposable workspace B`
+     plus one newline. Deploy both.
+  3. Supply the manifest inputs, using the peer inputs for B. Use numeric loopback HTTP
+     for OCC and private [key responses](../reference/authentication/service-api-keys.md)
+     for distinct Namespace service principals. Each needs [read and operate](../reference/agents/workspace-files.md#live-file-access),
+     [deploy](../reference/agents/deployment.md#versions-and-deployment), current and
+     future revision read, Configuration read and applicable Secret operate.
+     Exclude access to the other Agent.
+  4. Verify the disposable loopback cluster, kubeconfig context and tenant UID.
+     The trusted observer reads Pods, Namespace, claims, volumes and listener
+     ConfigMaps. Only the observer needs Pod exec to check `workspace-node`.
+  5. On Linux, use a new attempt path under a private directory. Set
+     `CI_RUNNER_DEADLINE_MS` (absolute epoch milliseconds) within the approved window.
+     Raise the 30-minute default for preparation and the 40-minute case.
+     Check `CI_RUNNER_TEST_TIMEOUT_MS`. Reserve cleanup time.
+  6. Export `OCC_TEST_STRANDS_WORKSPACE_RECEIPT` to a new absolute file path outside
+     the attempt. Use a trusted directory you own (0700), without symlinks.
+     Keep the private JSON lines file (0600) for audit and recovery.
+
+  ```sh
+  test -d "$(dirname -- "${OCC_TEST_STRANDS_WORKSPACE_RECEIPT:?}")" &&
+  node scripts/ci/run-tests.ts run strands-stock-workspaces --lifecycle complete \
+    --attempt "${PRIVATE_FRESH_ATTEMPT:?}"
+  ```
+
+  Expect `403 FORBIDDEN` for cross-Agent API reads and writes. Match the receipt’s
+  request IDs (eight denials, four writes, two deployments) to audit actors,
+  key IDs, actions and targets. Verify actors against the original key responses.
+  Each replacement Pod must retain its Agent’s claim, volume and edit before new writes. The [file check](../../tests/helpers/strands-stock-workspaces.ts)
+  plants markers and checks separate mounts, local UID 1000 and absent peer
+  paths (`ENOENT`) in the file node. Check [other isolation boundaries](../flows/strands-box-companion.md#stock-launcher) separately.
+
+  For **native workload evidence**, run a separate approved rehearsal.
+  Plant distinct markers. Use controlled chats in both Agents before and
+  after redeployment. Substitute unique directories and fresh copy names.
+  Require `cat own/marker` and `cp own/marker own/copy` to succeed.
+  Require `cat peer/marker` and `cp own/marker peer/copy` to fail.
+  Match commands, call IDs and terminal results to completed turns.
+  Verify copies and unchanged peer files independently.
+
+  The receipt records intent before changes. Treat missing replies or partial
+  lines as uncertain. Check audit and state without replay.
+  The runner leaves both Agents in place. Stop each exact revision, verify
+  retirement, revoke test keys and remove owned resources. Check claim and
+  volume disposition before retiring the guarded setup.
+
 - Run [`strands-stock-model`](../../scripts/ci/test-suites/strands-stock-model.json) on a disposable [stock launcher installation](../reference/drivers/strands-box.md#stock-launcher-preview) with HTTP chat enabled. Supply the OCC URL on `127.0.0.1` or `[::1]`, a service key authorized to read the Agent and send chat, the Namespace ID and the Agent ID. For staged delivery, set `OCC_TEST_STRANDS_STOCK_SOURCE_ID` to the expected managed Source ID. Leave it unset for direct API key delivery. The test checks the saved revision’s Sandbox identity, sends one message in a fresh conversation and requires the exact reply on the same active revision. A live provider may charge for the turn. To check credential substitution separately, use a synthetic key and a controlled HTTPS origin. Match the test’s SHA-256 digest to the challenge in the authenticated Responses request.
+  - To test GitHub reads, use a dedicated, idle test Agent with a staged Source. Select **Read** on one private test repository. Leave a second test repository in the same App installation outside the selection. Verify both issues exist. Use real GitHub or a controlled HTTPS origin that requires the expected credential.
+  - After deployment, give the selected issue a fresh title of `BOX_READ_` followed by 32 random lowercase hexadecimal digits. Keep it out of prompts, the workspace and prior conversations. Set `OCC_TEST_STRANDS_STOCK_WITNESS_SHA256` to the SHA-256 of those title bytes without a newline. Set `OCC_TEST_STRANDS_STOCK_GITHUB_ISSUE` and `OCC_TEST_STRANDS_STOCK_DENIED_ISSUE` to the respective lowercase `https://github.com/owner/repo/issues/number` URLs.
+  - Use an operator already authorized to read the Harness Pod and run `kubectl exec` in its trusted launcher on this disposable installation. Set `OCC_TEST_KUBERNETES_KUBECONFIG`, `OCC_TEST_KUBERNETES_CONTEXT`, `OCC_TEST_PROVIDER_TENANT` (Kubernetes namespace) and `OCC_TEST_STRANDS_STOCK_POD`. Keep this access outside the Agent.
+  - The test checks the installed skill against this checkout and asks the Agent to use it in two more chats. It checks the private title and fresh Box decisions for both GET requests in the same run. The journal stays in the Pod. Inspect the tool trace separately to verify which skill and client the Agent used. On a controlled origin, also verify authenticated arrival for the first issue and no request for the second.
 - [`provider-cutover`](../../scripts/ci/test-suites/provider-cutover.json) requires a disposable, active dedicated Agent with namespace-local Harness routing, its tenant on local k3d, and an authenticated loopback OCC CLI. The [test](../../tests/integration/provider-cutover-real.test.ts) deploys a new revision, temporarily denies its Harness Deployment, verifies that the Gateway has no candidate route, then releases the hold and checks the activated route.
