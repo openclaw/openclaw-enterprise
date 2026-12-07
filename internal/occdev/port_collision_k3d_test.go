@@ -2,7 +2,9 @@ package occdev
 
 import (
 	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -76,6 +78,98 @@ func TestComposeKubernetesStartupLetsAnEnvFileMoveTheDefaultAPIPort(t *testing.T
 	// proves the real loader accepted the .env port before startup creates resources.
 	if err == nil || !strings.Contains(err.Error(), "container engine cannot consume the resolved Compose configuration") {
 		t.Fatalf("expected startup past the port checks, got %v", err)
+	}
+}
+
+func TestComposeKubernetesStartupChecksProjectResources(t *testing.T) {
+	const listVolumes = "volume ls --filter name=demo_ --format {{json .Name}}"
+	const listNetworks = "network ls --filter name=demo_ --format {{json .Name}}"
+	for _, tc := range []struct {
+		name, command, reply, want string
+		wantExit                   int
+	}{
+		{
+			"failed network listing", listNetworks,
+			"echo private_engine_stdout; echo private_engine_stderr >&2; exit 7",
+			"cannot check network names for Compose project demo", 7,
+		},
+		{
+			"trailing garbage", listVolumes, `echo '"demo_other" private_engine_garbage'`,
+			"invalid name in engine listing", 0,
+		},
+		{
+			"null after a name", listNetworks, `printf '%s\n' '"demo_other"' null`,
+			"invalid name in engine listing", 0,
+		},
+		{
+			"default volume", listVolumes, `echo '"demo_occ_postgres_data"'`,
+			"Compose resource already exists: demo_occ_postgres_data", 0,
+		},
+		{
+			"additional volume", listVolumes, `printf '%s\n' '"demo_other"' '"demo_audit"'`,
+			"Compose resource already exists: demo_audit", 0,
+		},
+		// Docker can omit a plugin volume from a successful listing and still find it by name.
+		{
+			"unlisted default", "volume inspect --format {{.Name}} demo_occ_configuration_data",
+			"echo demo_occ_configuration_data", "Compose resource already exists: demo_occ_configuration_data", 0,
+		},
+		{
+			"unlisted additional volume", "volume inspect --format {{.Name}} demo_audit",
+			"echo demo_audit", "Compose resource already exists: demo_audit", 0,
+		},
+		{"neighbor", listVolumes, `echo '"demo_audit_backup"'`, "", 0},
+		// Splitting on spaces or trimming a decoded name would invent a collision.
+		{"network neighbors", listNetworks, `printf '%s\n' '"spare demo_development copy"' '"demo_development\n"'`, "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			commands := composeAPIPortCollisionFixture(t, "", "4000", "6443", map[string]string{
+				"docker": shellQuote(tc.command) + ") " + tc.reply + " ;;\n",
+			})
+			t.Setenv("OCC_DEVELOPMENT_COMPOSE_PROJECT", "demo")
+			repository := os.Getenv("OCC_TEST_REPOSITORY")
+			// Only the rendered model names this volume. The default data volume is
+			// absent from this model and must still be checked before startup.
+			model := `{"services":{"postgres":{"volumes":["audit:/audit"]}},"volumes":{"audit":{}}}`
+			if err := os.WriteFile(filepath.Join(repository, "compose.native-admin.yaml"), []byte(model), 0600); err != nil {
+				t.Fatal(err)
+			}
+			err := Up(context.Background(), Options{Repository: repository})
+			if tc.want == "" {
+				// The fixture rejects the saved configuration at the provider. Reaching
+				// that point proves a neighboring name did not block startup.
+				if err == nil || !strings.Contains(err.Error(), "container engine cannot consume the resolved Compose configuration") {
+					t.Fatalf("expected startup past the resource checks, got %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("expected startup to refuse the project")
+			}
+			if strings.Contains(err.Error(), "private_engine_") {
+				t.Fatal("engine output appeared in the startup error")
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want %q, got %v", tc.want, err)
+			}
+			if tc.wantExit != 0 {
+				var exit *exec.ExitError
+				if !errors.As(err, &exit) || exit.ExitCode() != tc.wantExit {
+					t.Fatal("startup lost the engine failure")
+				}
+				if !strings.Contains(err.Error(), "list networks on the selected engine, then retry occ dev up") {
+					t.Fatal("missing listing recovery advice")
+				}
+			}
+			if _, err := os.Stat(os.Getenv("OCC_DEVELOPMENT_STATE_DIRECTORY")); !os.IsNotExist(err) {
+				t.Fatalf("unexpected startup state: %v", err)
+			}
+			for _, command := range commands() {
+				if strings.HasPrefix(command, "docker compose ") && command != "docker compose version" {
+					t.Fatal("admission reached Compose setup or rollback")
+				}
+			}
+		})
 	}
 }
 
@@ -207,7 +301,8 @@ func composeAPIPortCollisionFixture(t *testing.T, shellAPI, renderedAPI, kuberne
 "version --format {{json .Server}}") echo '{"Platform":{"Name":"Docker Engine - Community"}}' ;;
 "info"|"compose version"|"info --format "*) ;;
 "ps --all --quiet --filter "*|"volume ls --quiet --filter "*|"network ls --quiet --filter "*) ;;
-"volume inspect "*|"network inspect "*) exit 1 ;;
+"volume ls --filter name="*|"network ls --filter name="*) ;;
+"volume inspect "*) exit 1 ;;
 `,
 		"k3d":     `"cluster list -o json") echo '[]' ;;`,
 		"kubectl": "",

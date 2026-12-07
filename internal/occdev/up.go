@@ -1,6 +1,7 @@
 package occdev
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -623,6 +625,7 @@ func (r *runner) validateResourceOwnership(ctx context.Context, rendered any, s 
 	}
 	for _, kind := range []string{"volume", "network"} {
 		resources, _ := config[kind+"s"].(map[string]any)
+		keys := make([]string, 0, len(resources))
 		for key, item := range resources {
 			resource, _ := item.(map[string]any)
 			if external, exists := resource["external"]; exists && external != false {
@@ -635,9 +638,10 @@ func (r *runner) validateResourceOwnership(ctx context.Context, rendered any, s 
 			if name != s.ComposeProject+"_"+key {
 				return fmt.Errorf("Compose %s %s must use project-owned name %s_%s", kind, key, s.ComposeProject, key)
 			}
-			if _, err := r.output(ctx, r.engine, kind, "inspect", name); err == nil {
-				return fmt.Errorf("Compose resource already exists: %s", name)
-			}
+			keys = append(keys, key)
+		}
+		if err := r.checkComposeNames(ctx, s.ComposeProject, kind, keys...); err != nil {
+			return err
 		}
 	}
 	services, _ := config["services"].(map[string]any)
@@ -665,6 +669,7 @@ func escapeInterpolation(value any) any {
 	}
 	return value
 }
+
 func (r *runner) ensureAbsent(ctx context.Context, s *developmentState) error {
 	exists, err := r.clusterExists(ctx, s.Cluster)
 	if err != nil {
@@ -684,14 +689,55 @@ func (r *runner) ensureAbsent(ctx context.Context, s *developmentState) error {
 			}
 		}
 	}
-	// Unlabelled resources with the names Compose would adopt also belong to someone else.
-	for _, resource := range []struct{ kind, name string }{{"volume", "occ_postgres_data"}, {"volume", "occ_configuration_data"}, {"network", "development"}} {
-		if _, err := r.output(ctx, r.engine, resource.kind, "inspect", s.ComposeProject+"_"+resource.name); err == nil {
-			return fmt.Errorf("Compose resource already exists: %s_%s", s.ComposeProject, resource.name)
+	if err := r.checkComposeNames(ctx, s.ComposeProject, "volume", "occ_postgres_data", "occ_configuration_data"); err != nil {
+		return err
+	}
+	return r.checkComposeNames(ctx, s.ComposeProject, "network", "development")
+}
+
+// A failed inspect can mean either absence or denied access. Require a
+// successful listing and match exact names, including unlabelled resources
+// that Compose could adopt. The engine filter can also return neighbors.
+func (r *runner) checkComposeNames(ctx context.Context, project, kind string, keys ...string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	listingError := func(cause error) error {
+		return fmt.Errorf("cannot check %s names for Compose project %s: %w\n"+
+			"Check that you can list %s on the selected engine, then retry occ dev up.", kind, project, cause, kind+"s")
+	}
+	prefix := project + "_"
+	// A network name can contain spaces or newlines. Keep each name in one record.
+	data, err := r.output(ctx, r.engine, kind, "ls", "--filter", "name="+prefix, "--format", "{{json .Name}}")
+	if err != nil {
+		return listingError(err)
+	}
+	for line := range bytes.Lines(data) {
+		var name string
+		if err := json.Unmarshal(line, &name); err != nil || name == "" {
+			return listingError(errors.New("invalid name in engine listing"))
+		}
+		if key, ok := strings.CutPrefix(name, prefix); ok && slices.Contains(keys, key) {
+			return fmt.Errorf("Compose resource already exists: %s", name)
+		}
+	}
+	if r.engine == "docker" && kind == "volume" {
+		// Docker can omit an uncached plugin volume when the driver fails to list
+		// its volumes. Compose can still find it by name. A failed lookup alone
+		// proves nothing, so keep the successful listing above mandatory.
+		for _, key := range keys {
+			name := prefix + key
+			if _, err := r.output(ctx, r.engine, "volume", "inspect", "--format", "{{.Name}}", name); err == nil {
+				return fmt.Errorf("Compose resource already exists: %s", name)
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
+
 func (r *runner) waitCompleted(ctx context.Context, s *developmentState, service string, timeout time.Duration) error {
 	return poll(ctx, timeout, func(ctx context.Context) (bool, error) {
 		id, err := r.composeServiceID(ctx, s, service)
