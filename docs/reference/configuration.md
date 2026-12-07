@@ -17,15 +17,15 @@ trusted startup YAML, not in Agent Configurations.
 Every Agent Configuration has the required, immutable `kind: "agent"`. Its
 `values` holds the native OpenClaw document, including `env`, `file`, and `exec`
 SecretRefs. The optional `secretBindings` field binds exact Namespace-owned
-Secrets to selected gateway environment variables; the Secret Driver stores the
-values separately. A reviewed Configuration Driver, bundled or installed, stores
-the native document in development and production. The bundled Kubernetes Driver
-uses one `openclaw.json` ConfigMap entry, so values must serialize to less than
-1 MiB; a save over that is refused with
-`400 INVALID_REQUEST` and a message naming the limit. Configuration POST/PATCH
-bodies allow six times 1 MiB plus 32 KiB (6.2 MiB), room for the values and the
-envelope in six-byte JSON escapes; a caller without the create or update grant
-is refused before the body is read.
+Secrets or supported static CredentialSources to selected Gateway environment variables; the selected owner stores values separately. A reviewed Configuration Driver, bundled or installed, stores
+the native document in development and production. The bundled Kubernetes Driver stores
+`values` in one `openclaw.json` ConfigMap entry. At 1 MiB or more of serialized
+UTF-8 JSON, saves return `400 INVALID_REQUEST` with the limit. Shorten the settings and retry.
+
+The default Configuration POST/PATCH limit is 6,488,064 bytes,
+6 × (1 MiB + 32 KiB), allowing six-byte JSON escapes throughout.
+Oversized bodies return `413 PAYLOAD_TOO_LARGE`. OCC checks the
+create or update grant before reading the body.
 
 Console presentation uses a separate API-only [theme bundle](console/theming.md),
 selected with `OCC_CONSOLE_THEME_DIR`. It does not change persisted Installation
@@ -146,13 +146,13 @@ skip a number. Do not send `kind`, `generation`, or ownership fields in a PATCH.
 Successful DELETE returns HTTP `204` with no body.
 
 `expectedGeneration` is an optional positive safe integer from the caller's last
-GET. OCC compares it with the current generation while holding the Configuration
-lock. A mismatch returns `409 RESOURCE_CONFLICT` without replacing values or
-Secret bindings or incrementing the generation. Read the Configuration again,
-merge the intended edits with its current values, and submit that generation;
-do not retry the stale body with a newer number. Omitting `expectedGeneration`
-replaces whichever generation is current, without this freshness check. The
-console's Configuration and channel saves include it.
+GET. OCC checks it against the current generation under the Configuration lock.
+A mismatch returns `409 RESOURCE_CONFLICT` without changing values, Secret
+bindings, or generation. Read again, merge intended edits with current values,
+and submit that generation; do not retry the stale body with a newer number or
+omit `expectedGeneration`, which replaces the current generation without checking
+freshness. If reload fails, see [Driver troubleshooting](drivers/configuration.md#troubleshooting).
+The console includes it in Configuration and channel saves.
 
 Creation requires `kind: "agent"`; missing or unsupported kinds are rejected.
 `values` must be a JSON object. It can contain the nested objects,
@@ -213,7 +213,7 @@ permission for the exact Configuration. Unauthenticated requests return `401`.
 
 ## Credentials and channels
 
-Never put plaintext credentials in Configuration values. Use unresolved native SecretRefs and authorized same-Namespace Secret bindings for gateway credentials; select model credentials through Agent `harnessAuth`. See [Configuration secrets and channels](configuration/secrets.md) for binding permissions, complete examples, runtime delivery, and supported Slack/Teams settings.
+Never put plaintext credentials in Configuration values. Bind Gateway environment variables to ready static Credential Sources in the same Namespace. Reference those variables with native SecretRefs. Select model credentials through Agent `harnessAuth`. See [Configuration secrets and channels](configuration/secrets.md) for binding permissions, complete examples, runtime delivery, and supported Slack/Teams settings.
 
 <a id="agent-references-and-immutable-revisions" class="anchor-alias"></a>
 
@@ -283,11 +283,11 @@ The Kubernetes Configuration Driver stores live native documents in tenant Confi
 - **Configuration operation returns `404`:** Confirm the Configuration ID
   belongs to the Namespace in the request path.
 - **Configuration update returns `409 RESOURCE_CONFLICT`:** A detail at
-  `/expectedGeneration` means your copy is stale. Read the Configuration again,
-  merge your changes, and send the generation you just read. In the console,
-  choose **Reload draft**, review the result, and save only the changes you still
-  intend. Rereading does not clear a provisioning reservation, which also returns
-  `409` but has no `/expectedGeneration` detail.
+  `/expectedGeneration` means your copy is stale. Read again, merge your changes,
+  and send that generation. In the console, choose **Reload draft**, review it,
+  and save only changes you still intend. If reload fails, see
+  [Driver troubleshooting](drivers/configuration.md#troubleshooting). Rereading
+  cannot clear a provisioning reservation, which also returns `409` without that detail.
 - **Configuration deletion returns `409`:** An Agent still references that
   Configuration. Reassign every referencing Agent, or
   [delete the Agents](agents.md#deletion) and wait for teardown before retrying.
@@ -300,13 +300,10 @@ The Kubernetes Configuration Driver stores live native documents in tenant Confi
 
 ## Gateway tool policy
 
-Dedicated OpenClaw on Kubernetes and Codex on Kubernetes or Docker apply the
-Gateway policy after plugin grants; embedded OpenClaw applies a policy only when the
-Configuration sets one. Model access requires concrete names in
-`tools.gatewayPolicy.allow`. Plugin approval and `tools.alsoAllow` alone grant
-no model tools.
-
-Select reviewed task tools, for example:
+Dedicated OpenClaw (Kubernetes) and Codex (Kubernetes or Docker) apply your policy
+or the [baseline](../../apps/controller/src/drivers/compute/gateway-tool-policy.ts)
+after plugin grants. Embedded OpenClaw applies only explicit policies.
+Name tools in `tools.gatewayPolicy.allow`. Plugin grants and `tools.alsoAllow` cannot extend it.
 
 ```json
 {
@@ -319,22 +316,25 @@ Select reviewed task tools, for example:
 }
 ```
 
-Enable Diffs as a plugin. Omitting the policy uses the
-[baseline](../../apps/controller/src/drivers/compute/gateway-tool-policy.ts);
-empty `allow` withholds Gateway tools. Action-bearing tools, such as `dashboard`,
-require explicit allowed actions. Baseline actions can only narrow; administrative tools and
-additional baseline actions are rejected. Profiles, denies and Codex dynamic-tool
-exclusions still apply. Save and deployment refuse such a policy; a running
-revision keeps an older one until its next deployment.
+Enable the Diffs plugin. List actions for tools like `dashboard`.
+Save and deployment reject administrative tools and enforce baseline action limits.
+Profiles, denies and Codex dynamic-tool exclusions apply.
 
-Dedicated composition also sets `automations.scope: "caller"` and
-`allowCommandJobs: false` under `tools.gatewayPolicy`, plus `agents.defaults.modelSelectionScope: "session"` and
-`cron.triggers.enabled: false`.
+The baseline lets `automations.plan` reserve names before `automations.add` in one turn.
+Planning schedules nothing.
+Dedicated Gateways set `tools.gatewayPolicy.automations.scope: "caller"`,
+`tools.gatewayPolicy.automations.allowCommandJobs: false`, `agents.defaults.modelSelectionScope: "session"`
+and `cron.triggers.enabled: false`.
 
-Deploy a revision to change the saved policy after old work ends.
-[Gateway managed mode](agents/gateway-managed-mode.md) governs local allowlist
-changes. The [deployment flow](../flows/agent-plugins.md#4-prepare-native-runtime-state-and-hand-off-readiness)
-details compatibility checks.
+`allow: []` denies Gateway task tools. Native Codex subagents may run.
+On supported Harnesses, goals you start in the OpenClaw Control UI can trigger
+follow-up turns. Send `/goal pause` or `/goal complete` in that session.
+
+The baseline permits `get_goal` (read) and `update_goal` (complete or block).
+For model access, append missing names to an explicit `allow` list.
+For `[]`, use `["get_goal", "update_goal"]`. Preserve other settings.
+[Deploy a new revision](../flows/agent-plugins.md#4-prepare-native-runtime-state-and-hand-off-readiness)
+after work ends. [Managed mode](agents/gateway-managed-mode.md) governs local edits.
 
 ## Related
 

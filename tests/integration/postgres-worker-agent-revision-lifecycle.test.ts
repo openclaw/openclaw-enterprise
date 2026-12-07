@@ -22,7 +22,7 @@ import {
 import type { PostgresPlatformState } from "../../packages/occ/src/state/postgres-state.ts";
 import type { PostgresWorkQueue } from "../../packages/occ/src/state/postgres-work-queue.ts";
 import { jsonLineDestination, requireLogRecord } from "../helpers/json-lines.ts";
-import { requiresPostgres } from "../helpers/postgres-backend-state.mjs";
+import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { withNamespaceLockHeld } from "../helpers/postgres-locks.ts";
 import type { WorkerEvent } from "../helpers/postgres-worker-refused-candidate.ts";
 import { createWorkerRevisionFixtures } from "../helpers/postgres-worker-revision-fixture.mjs";
@@ -238,7 +238,7 @@ revisionTest(
     const activations: {
       revisionId: AgentRevision["id"];
       activeRevisionId: AgentRevision["id"] | null;
-      secretEnvironment: ComputeRevisionContext["secretEnvironment"] | null;
+      method: ComputeRevisionContext["harnessAuth"]["method"] | null;
     }[] = [];
     let failed = false;
 
@@ -248,7 +248,7 @@ revisionTest(
         activations.push({
           revisionId: revision.id,
           activeRevisionId: (await fixture.currentAgent(owner))?.activeRevisionId ?? null,
-          secretEnvironment: activationContext?.secretEnvironment ?? null,
+          method: activationContext?.harnessAuth.method ?? null,
         });
         if (!failed) {
           failed = true;
@@ -265,8 +265,16 @@ revisionTest(
     assert.deepEqual(
       activations.filter(({ revisionId }) => revisionId === candidate.id),
       [
-        { revisionId: candidate.id, activeRevisionId: candidate.id, secretEnvironment: [] },
-        { revisionId: candidate.id, activeRevisionId: candidate.id, secretEnvironment: [] },
+        {
+          revisionId: candidate.id,
+          activeRevisionId: candidate.id,
+          method: candidate.harnessAuth.method,
+        },
+        {
+          revisionId: candidate.id,
+          activeRevisionId: candidate.id,
+          method: candidate.harnessAuth.method,
+        },
       ],
     );
 

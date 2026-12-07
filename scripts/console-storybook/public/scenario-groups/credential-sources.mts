@@ -7,7 +7,6 @@ const replacementId = "cs_00000000-0000-4000-8000-000000000021";
 const codexPatId = "cs_00000000-0000-4000-8000-000000000023";
 type StaticSource = Extract<CredentialSourceResponse["data"], { type: "static" }>;
 type OAuthSource = Extract<CredentialSourceResponse["data"], { type: "oauth2-refresh-token" }>;
-type ProxySource = Extract<CredentialSourceResponse["data"], { ownerCapability: string }>;
 const source = (id: string, name: string): StaticSource => ({
   id,
   namespaceId,
@@ -24,14 +23,18 @@ export const previewModelSources = [
   source(sourceId, "Research model"),
   source(replacementId, "Replacement model"),
 ] as const;
+export const previewChannelProxyCredential: StaticSource = {
+  ...source("cs_00000000-0000-4000-8000-000000000029", "Channel proxy credential (simulated)"),
+  config: {},
+};
 const templateSourceId = "cs_00000000-0000-4000-8000-000000000022";
-const previewTemplateSource: StaticSource = {
+export const previewTemplateSource: StaticSource = {
   ...source(templateSourceId, "Reporting credential"),
   config: {},
   connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000005",
 };
 const oauthSourceId = "cs_00000000-0000-4000-8000-000000000024";
-const previewOAuthSource: OAuthSource = {
+const previewOAuthSource = {
   id: oauthSourceId,
   namespaceId,
   name: "Support OAuth",
@@ -52,31 +55,53 @@ const previewOAuthSource: OAuthSource = {
   state: "ready",
   ref: { kind: "credential_source", namespaceId, id: oauthSourceId },
   createdAt: "2026-09-01T12:00:00.000Z",
-};
-const proxySourceId = "cs_00000000-0000-4000-8000-000000000025";
-const previewProxySource: ProxySource = {
-  id: proxySourceId,
-  namespaceId,
-  name: "Repository metadata",
-  type: "credential-free-repository-metadata",
-  ownerCapability: "credential_proxy",
-  config: {
-    origin: "https://api.github.com",
-    repository_id: "12345",
-    repository: "example/widgets",
-    agent_id: "agt_00000000-0000-4000-8000-000000000001",
-    authority: "execution",
-  },
-  secrets: {},
-  egress: { adoption: "credential_free", retention: "none" },
+} satisfies OAuthSource;
+const registeringId = "cs_00000000-0000-4000-8000-000000000029";
+const registeringOAuthSource: OAuthSource = {
+  ...previewOAuthSource,
+  id: registeringId,
+  name: "Unfinished support login",
   state: "registering",
-  ref: { kind: "credential_source", namespaceId, id: proxySourceId },
+  ref: { kind: "credential_source", namespaceId, id: registeringId },
 };
+const gitHubId = "cs_00000000-0000-4000-8000-000000000030";
+const registeringGitHubSource = {
+  id: gitHubId,
+  namespaceId,
+  name: "Repository access",
+  type: "github-app-installation",
+  state: "registering",
+  ref: { kind: "credential_source", namespaceId, id: gitHubId },
+  createdAt: "2026-09-01T12:00:00.000Z",
+  clientId: "ccr_00000000-0000-4000-8000-000000000008",
+  scope: {
+    appId: "12345",
+    installationId: "67890",
+    repositories: [{ repository: "example/widgets", repositoryId: "42" }],
+    permissions: { metadata: "read", contents: "read" },
+  },
+} satisfies CredentialSourceResponse["data"];
 const previewInventory = [
   ...previewModelSources,
   previewTemplateSource,
-  previewOAuthSource,
-  previewProxySource,
+  {
+    ...previewOAuthSource,
+    // This grant predates the Template and Client used for new sign-ins.
+    connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000014",
+    consent: {
+      ...previewOAuthSource.consent,
+      oauthClientId: "ccr_00000000-0000-4000-8000-000000000016",
+      clientId: "support-demo-legacy",
+    },
+    status: {
+      state: "failed",
+      refresh: {
+        state: "failed",
+        failureCode: "consent_upgrade_required",
+        recoveryAction: "reauthorize",
+      },
+    },
+  } satisfies OAuthSource,
 ];
 const previewCodexPatSource: StaticSource = {
   ...source(codexPatId, "Codex PAT"),
@@ -99,15 +124,19 @@ const previewCodexOAuthSource: OAuthSource = {
     issuer: "https://auth.openai.com",
     tokenUrl: "https://auth.openai.com/oauth/token",
     clientId: "storybook-codex-client",
-    account: { accountId: "storybook-account", planType: "demo", isFedramp: false },
+    account: {
+      accountId: "storybook-account",
+      planType: "demo",
+      isFedramp: false,
+    },
   },
 };
 
 const path = `/console/secrets?namespace=${namespaceId}`;
 const createInventorySource = [
-  click("Create Source"),
+  click("Create Credential Source"),
+  { selector: "#credential-source-choice", value: "model:openai" },
   { selector: "#credential-source-name", value: "Inventory model" },
-  { selector: "#credential-source-purpose", value: "model:openai" },
   { selector: "#credential-source-value", value: "dummy-story-credential" },
   { selector: 'button[form="credential-source-form"]', click: true },
 ] as const;
@@ -117,9 +146,13 @@ export const credentialSourceScenarios = {
     name: "Credentials",
     path,
     oauthCatalog: "ready",
-    initialCredentialSources: previewInventory,
+    initialCredentialSources: [
+      registeringOAuthSource,
+      registeringGitHubSource,
+      ...previewInventory,
+    ],
     description:
-      "Inspect the single Credentials tab with readable static, OAuth and protected Proxy Source metadata alongside Namespace Secrets. The fixture contains no credential values, and the page does not show OAuth consent or Proxy configuration.",
+      "Inspect the GitHub App and OAuth Sources during registration. Another OAuth account needs reconnection after an upgrade.",
   },
   credentialsSourceEmpty: {
     group: "Pages/Credentials",
@@ -127,7 +160,7 @@ export const credentialSourceScenarios = {
     path,
     initialCredentialSources: [],
     description:
-      "The simulated inventory is empty. Create Source remains available when the Namespace is ready.",
+      "The simulated inventory is empty. Create Credential Source remains available when the Namespace is ready.",
   },
   credentialsSourceLoading: {
     group: "Pages/Credentials",
@@ -135,7 +168,7 @@ export const credentialSourceScenarios = {
     path,
     rules: [{ suffix: "/credential-sources", method: "GET", hold: true }],
     description:
-      "The Source collection is still loading. Namespace Secrets remain available in the same Credentials tab.",
+      "The Credential Source collection is still loading. No stale Source metadata is shown.",
   },
   credentialsSourceReadDenied: {
     group: "Pages/Credentials",
@@ -151,7 +184,7 @@ export const credentialSourceScenarios = {
       },
     ],
     description:
-      "The simulated Source read is denied because Namespace access was revoked. The entire Credentials page clears, including Secret metadata.",
+      "The simulated Source read is denied because Namespace access was revoked. Source metadata is cleared.",
   },
   credentialsSourceCreate: {
     group: "Pages/Credentials",
@@ -159,9 +192,135 @@ export const credentialSourceScenarios = {
     path,
     oauthCatalog: "ready",
     initialCredentialSources: previewInventory,
-    actions: [click("Create Source")],
+    actions: [click("Create Credential Source")],
     description:
-      "Choose an approved model preset or static Bearer Template and enter a dummy credential. The simulated API saves only public metadata in the list.",
+      "Choose a built-in preset or a Connection Template. Static choices show a write-only field. OAuth choices show sign-in options or compatible Clients.",
+  },
+  credentialsSourceStatic: {
+    group: "Pages/Credentials",
+    name: "Create a static credential",
+    path,
+    oauthCatalog: "ready",
+    actions: [
+      click("Create Credential Source"),
+      { selector: "#credential-source-choice", value: "plain" },
+    ],
+    description:
+      "The Static credential preset asks for a Source name and a write-only credential value. Enter a dummy value, select Show value, then switch presets and return. The value is empty and masked again.",
+  },
+  credentialsSourceCodexOAuth: {
+    group: "Pages/Credentials",
+    name: "Create with Codex OAuth",
+    path,
+    oauthCatalog: "ready",
+    deviceAuthorization: true,
+    actions: [
+      click("Create Credential Source"),
+      { selector: "#credential-source-choice", value: "builtin:codex-oauth" },
+    ],
+    description:
+      "Codex OAuth offers the existing device sign-in control without asking for a static value. The preview does not complete a provider login.",
+  },
+  credentialsSourceOAuthTemplate: {
+    group: "Pages/Credentials",
+    name: "Create with an OAuth Template",
+    path,
+    oauthCatalog: "ready",
+    actions: [
+      click("Create Credential Source"),
+      {
+        selector: "#credential-source-choice",
+        value: "template:ctp_00000000-0000-4000-8000-000000000004",
+      },
+      {
+        selector: "#credential-source-client",
+        value: "ccr_00000000-0000-4000-8000-000000000006",
+      },
+    ],
+    description:
+      "Choose a Credential Client that matches the issuer and allows the exact token URL. The Source appears only after a successful callback.",
+  },
+  credentialsSourceOAuthNoClient: {
+    group: "Pages/Credentials",
+    name: "OAuth Template without a compatible Client",
+    path,
+    oauthCatalog: "ready",
+    rules: [{ suffix: "/connections/oauth-clients", method: "GET", data: [] }],
+    actions: [
+      click("Create Credential Source"),
+      {
+        selector: "#credential-source-choice",
+        value: "template:ctp_00000000-0000-4000-8000-000000000004",
+      },
+    ],
+    description:
+      "The simulated eligible-client list is empty. The form explains that a compatible available Client is required and cannot start consent.",
+  },
+  credentialsSourceReplaceValue: {
+    group: "Pages/Credentials",
+    name: "Replace a static Source value",
+    path,
+    initialCredentialSources: [previewModelSources[0]],
+    actions: [
+      click("Replace value"),
+      { selector: "#credential-source-replacement-value", value: "dummy-story-replacement" },
+    ],
+    description:
+      "Replace value opens a masked write-only field for a ready static Source. Submit the dummy value to simulate a successful update; no replacement material is retained or returned.",
+  },
+  credentialsSourceDeleteReferenced: {
+    group: "Pages/Credentials",
+    name: "Delete blocked by a reference",
+    path,
+    initialCredentialSources: [previewTemplateSource],
+    rules: [
+      {
+        suffix: `/credential-sources/${templateSourceId}`,
+        method: "DELETE",
+        status: 409,
+        code: "RESOURCE_CONFLICT",
+        message: "The Credential Source is still referenced by an Agent or Plugin.",
+      },
+    ],
+    actions: [
+      click("Delete Source"),
+      { selector: 'button[form="credential-source-action-form"]', click: true },
+    ],
+    description:
+      "A simulated 409 refuses deletion while the Source has a blocking reference. The error remains visible and the inventory retains the Source.",
+  },
+  credentialsSourceDisconnectDenied: {
+    group: "Pages/Credentials",
+    name: "OAuth disconnect denied",
+    path,
+    initialCredentialSources: [previewOAuthSource],
+    rules: [
+      {
+        suffix: `/credential-sources/${oauthSourceId}`,
+        method: "DELETE",
+        status: 403,
+        code: "FORBIDDEN",
+        message: `Not authorized: this needs CredentialSource delete on CredentialSource ${oauthSourceId}. Ask an Installation administrator to grant it.`,
+      },
+    ],
+    actions: [
+      click("Disconnect"),
+      { selector: 'button[form="credential-source-action-form"]', click: true },
+    ],
+    description:
+      "A simulated exact delete denial keeps the OAuth Source. The Console also explains that the account owner can disconnect with exact Source read and operate access.",
+  },
+  credentialsSourceOwnerDisconnect: {
+    group: "Pages/Credentials",
+    name: "OAuth account owner disconnect",
+    path,
+    initialCredentialSources: [previewOAuthSource],
+    actions: [
+      click("Disconnect"),
+      { selector: 'button[form="credential-source-action-form"]', click: true },
+    ],
+    description:
+      "The simulated authorized account-owner disconnect removes the OAuth Source from the inventory. Storybook does not verify real IAM, revocation, or TokenService custody.",
   },
   credentialsSourceCreatedUnreadable: {
     group: "Pages/Credentials",
@@ -191,7 +350,7 @@ export const credentialSourceScenarios = {
     ],
     actions: createInventorySource,
     description:
-      "The simulated create succeeds, then Namespace access is denied on the inventory read. The page states that creation succeeded, clears both inventories, and shows the exact denial.",
+      "The simulated create succeeds, then Namespace access is denied on the inventory read. The page confirms creation, clears stale Source rows, and shows the exact denial.",
   },
   createExistingSourceLoading: {
     group: "Pages/Create Agent",
@@ -252,6 +411,21 @@ export const credentialSourceScenarios = {
       "Select Refresh Source list and confirm Research model stays selected before creating the Agent.",
     ],
   },
+  createWithPresetCredentialSource: {
+    group: "Pages/Create Agent",
+    name: "Preset with a model Credential Source",
+    path: create,
+    modelCredentialSourcePresets: ["openai"],
+    initialCredentialSources: [previewModelSources[0]],
+    presetAgent: { harnessAuth: { method: "credential_source", sourceId } },
+    description:
+      "Use a Preset that already names a ready static Source for a dedicated Codex Agent.",
+    steps: [
+      "Choose Research assistant, enter an Agent name, and select Use Preset.",
+      "Check that Preset authentication displays the Credential Source ID without asking for a value.",
+      "Select Create Agent. The simulated provisioning request uses the same model Source ID.",
+    ],
+  },
   createExistingSourceUnsupportedDestination: {
     group: "Pages/Create Agent",
     name: "Existing Source destination mismatch",
@@ -267,7 +441,7 @@ export const credentialSourceScenarios = {
       click("Enter model ID manually"),
       { selector: "#agent-model-manual", value: "gpt-5.1" },
       { selector: "#agent-model-credential", value: sourceId },
-      { selector: ".launch-advanced summary", click: true },
+      { selector: "#create-tab-configuration", click: true },
       {
         selector: "#configuration-json",
         value: JSON.stringify(
@@ -296,7 +470,7 @@ export const credentialSourceScenarios = {
       click("Create Agent"),
     ],
     description:
-      "The selected Source preset does not authorize the custom destination in Advanced settings. The form refuses the save before writing Configuration or Agent state.",
+      "The selected Source preset does not authorize the custom destination on the Configuration tab. The form refuses the save before writing Configuration or Agent state.",
   },
   createExistingSourceDenied: {
     group: "Pages/Create Agent",
@@ -333,6 +507,23 @@ export const credentialSourceScenarios = {
     actions: [{ selector: "#harness-auth-existing-source", value: replacementId }],
     description:
       "Choose another ready Source and save authentication. The simulated Agent PATCH replaces the Harness Source Reference without enrolling another Source. An active Agent must complete Stop before deployment of the replacement.",
+  },
+  credentialsReplaceEmbeddedSource: {
+    group: "Components/Credentials",
+    name: "Replace an Embedded OpenClaw Credential Source",
+    path: `/console/agents/agt_00000000-0000-4000-8000-000000000001?namespace=${namespaceId}&revision=draft&tab=credentials`,
+    harnessId: "openclaw",
+    agentExecutionMode: "embedded",
+    openclawExecutionModes: ["embedded"],
+    embeddedModelSources: true,
+    auth: "api-source",
+    initialCredentialSources: [previewTemplateSource],
+    actions: [{ selector: "#harness-auth-existing-source", value: previewTemplateSource.id }],
+    description:
+      "Select a ready static Template Source for an Embedded OpenClaw draft. The notice explains that Embedded is a testing mode, the Gateway and its tools can use the key directly, and Source updates require a managed redeploy. Saving simulates the Agent PATCH; it does not deploy the Agent.",
+    steps: [
+      "Select Save authentication source. Confirm the draft shows the selected Source and its previous Source is no longer selected.",
+    ],
   },
   credentialsFirstManagedSource: {
     group: "Components/Credentials",
@@ -443,7 +634,7 @@ export const credentialSourceScenarios = {
         message: "Template discovery unavailable.",
       },
     ],
-    actions: [click("Create Source")],
+    actions: [click("Create Credential Source")],
     description:
       "Template discovery fails in the simulated API. The form still offers model presets and leaves Source authorization and owner support to the actual registration request.",
   },
@@ -452,16 +643,23 @@ export const credentialSourceScenarios = {
     name: "Credential Source create outcome unknown",
     path,
     oauthCatalog: "ready",
-    rules: [{ suffix: "/credential-sources", method: "POST", lostAnswer: true, once: true }],
+    rules: [
+      {
+        suffix: "/credential-sources",
+        method: "POST",
+        lostAnswer: true,
+        once: true,
+      },
+    ],
     actions: [
-      click("Create Source"),
+      click("Create Credential Source"),
+      { selector: "#credential-source-choice", value: "model:openai" },
       { selector: "#credential-source-name", value: "Uncertain model" },
-      { selector: "#credential-source-purpose", value: "model:openai" },
       { selector: "#credential-source-value", value: "dummy-story-credential" },
       { selector: 'button[form="credential-source-form"]', click: true },
     ],
     description:
-      "The simulated API saves a Source and loses its reply. The cleared form and Create Source action remain blocked until Refresh checks the inventory.",
+      "The simulated API saves a Source and loses its reply. The cleared form and Create Credential Source action remain blocked until Refresh checks the inventory.",
     steps: [
       "Close the dialog, select Refresh, and confirm Uncertain model appears in the inventory.",
     ],
@@ -503,9 +701,9 @@ export const credentialSourceScenarios = {
       },
     ],
     actions: [
-      click("Create Source"),
+      click("Create Credential Source"),
+      { selector: "#credential-source-choice", value: "model:openai" },
       { selector: "#credential-source-name", value: "Denied model" },
-      { selector: "#credential-source-purpose", value: "model:openai" },
       { selector: "#credential-source-value", value: "dummy-story-credential" },
       { selector: 'button[form="credential-source-form"]', click: true },
     ],

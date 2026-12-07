@@ -220,11 +220,15 @@ an optional `detail` token from this closed vocabulary. A Codex `detail` ending
 
 OpenClaw's `format` covers an unknown model or a request the provider rejected
 as malformed, such as invalid provider settings. A 429 or usage limit is
-`rate_limit`. A rejected credential is
-`RUNTIME_AUTHENTICATION_FAILED` and a timeout `RUNTIME_MODEL_PROBE_TIMEOUT`;
-neither has a cause. Compute drops any other cause but keeps the
-code, so a cause never carries native output, provider text, or credentials. The
-console shows it as **Cause**, and `occ agent deployment-status` prints it.
+`rate_limit`. Compute drops unknown causes but keeps the code, so a cause never
+carries native output, provider text, or credentials. The console shows it as
+**Cause**, and `occ agent deployment-status` prints it.
+
+`RUNTIME_AUTHENTICATION_FAILED` means authentication failed during startup.
+For example, a missing external access token can stop Codex startup before any
+model request. A login or model check that reports HTTP 401 or 403 can produce
+the same code. Check the credential and its access to the selected model.
+Neither this code nor `RUNTIME_MODEL_PROBE_TIMEOUT` includes a `cause` field.
 
 <a id="the-active-revision-after-a-failed-deployment" class="anchor-alias"></a>
 
@@ -255,7 +259,7 @@ it remains selected; credential disposal may remain pending.
 Kubernetes embedded replacement reports ready while the predecessor still
 serves, so the worker sets the pointer first. Activation then replaces the
 shared gateway, and the new gateway runs the startup model probe. If that
-probe rejects the credential, the deployment fails with
+probe reports an authentication failure, the deployment fails with
 `RUNTIME_AUTHENTICATION_FAILED` (or, for a probe that timed out after its retries,
 `RUNTIME_MODEL_PROBE_TIMEOUT`). Unless cleanup stops it, the failed version stays selected;
 its predecessor has already been replaced. OCC

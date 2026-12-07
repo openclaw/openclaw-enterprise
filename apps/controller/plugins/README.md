@@ -13,12 +13,11 @@ The Plugin Driver registers each package by version. Publish changed release byt
 
 The package’s OCE extension declares `policyScope: "enablement_only"`. The Plugin Driver advertises this scope for the versioned plugin ID so the Console can render the same enable switch as a Codex plugin before catalog discovery completes. OCC refuses tool approvals, reviewers, and per-tool overrides for these packages.
 
-Google Workspace’s optional `account` slot refers to a credential attached to the Agent.
-OpenShell supplies the worker with a placeholder. The request guard checks the
-[pinned operation map](./oce-google-workspace/ai.openclaw.oce/operations.json) and the source’s host, path and scope limits before
-OpenShell substitutes the bearer. The Agent can also attach credentials for use
-outside the plugin. The [operator guide](../../../docs/guides/credential-proxy.md#enable-google-workspace-requests-from-a-dedicated-worker)
-describes registration and verification. See the [operation map generator](../../../scripts/google-operation-map/README.md) for coverage and regeneration.
+Select an OAuth Source in the optional Google Workspace `account` slot.
+OCC intersects the [reviewed operations](./oce-google-workspace/ai.openclaw.oce/operations.json)
+with that Source's Template. The Credential Proxy supplies the bearer on admitted requests.
+See the [operator guide](../../../docs/guides/topics/openclaw-plugins.md#deploy-and-verify)
+and [operation map generator](../../../scripts/google-operation-map/README.md).
 
 The package follows the Agent Plugins JSON schema and keeps skills beside the manifest.
 For the packaging conventions, see the [OpenAI plugin structure](https://developers.openai.com/plugins/build/plugins#plugin-structure)

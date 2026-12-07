@@ -54,8 +54,13 @@ async function recordNativeChatTurn(page, marker, frames, media, clip) {
   let stopping;
   let timer;
   const stop = () => (stopping ??= recording?.dispose());
+  const finishRecording = () => {
+    clearTimeout(timer);
+    return stop();
+  };
+  let result;
   try {
-    return await submitChatTurnWithAssistantProof(page, marker, frames, waitFor, async () => {
+    result = await submitChatTurnWithAssistantProof(page, marker, frames, waitFor, async () => {
       // The helper has navigated away from settings. Start only on the synthetic
       // chat composer, after authentication; never record login or raw config.
       await waitForStockUi(page);
@@ -67,14 +72,20 @@ async function recordNativeChatTurn(page, marker, frames, media, clip) {
       // Bound review footage without shortening the real model-turn deadline.
       timer = setTimeout(() => {
         void stop().catch(() => {
-          // The finally block awaits the same promise and reports any failure.
+          // finishRecording awaits the same promise when the turn settles.
         });
       }, 60_000);
     });
-  } finally {
-    clearTimeout(timer);
-    await stop();
+  } catch (error) {
+    try {
+      await finishRecording();
+    } catch {
+      // Preserve the chat failure if stopping the recording also fails.
+    }
+    throw error;
   }
+  await finishRecording();
+  return result;
 }
 
 function hostSuffixPattern(domain) {
@@ -1018,13 +1029,17 @@ async function assertSharedNativeSessions(context, { topology, browser, ingress,
       );
     })(),
   ]).catch(async (error) => {
-    const audit = await topology.observerPool.query(
-      `SELECT action, details->'nativeAdmin'->>'closeReason' AS reason
-       FROM occ.audit_events WHERE actor_id = $1 AND resource_id = $2
-       AND action LIKE 'openclaw.agents.native_admin.%' ORDER BY occurred_at`,
-      [withdrawn.principalId, topology.agent.id],
-    );
-    context.diagnostic(`withdrawal audit: ${JSON.stringify(audit.rows)}`);
+    try {
+      const audit = await topology.observerPool.query(
+        `SELECT action, details->'nativeAdmin'->>'closeReason' AS reason
+         FROM occ.audit_events WHERE actor_id = $1 AND resource_id = $2
+         AND action LIKE 'openclaw.agents.native_admin.%' ORDER BY occurred_at`,
+        [withdrawn.principalId, topology.agent.id],
+      );
+      context.diagnostic(`withdrawal audit: ${JSON.stringify(audit.rows)}`);
+    } catch {
+      // Preserve the withdrawal failure if its audit diagnostic also fails.
+    }
     throw error;
   });
   const elapsedMs = performance.now() - started;
@@ -1204,7 +1219,12 @@ async function delegationSecret(topology) {
 function boundaryProbe(
   topology,
   key,
-  { browser = true, authenticated = true, readProfile = true } = {},
+  {
+    browser = true,
+    authenticated = true,
+    readProfile = true,
+    identity = "oce:v1:" + "a".repeat(64),
+  } = {},
 ) {
   const routing = topology.workspaceGateway.routing;
   const authority = routing.endpointPort
@@ -1216,7 +1236,7 @@ function boundaryProbe(
     ...(authenticated ? { apiKey: topology.workspaceGateway.apiKey } : {}),
     readProfile,
     extraHeaders: {
-      "x-occ-identity": "oce:v1:" + "a".repeat(64),
+      "x-occ-identity": identity,
       "x-openclaw-scopes": "operator.admin",
       ...(key === undefined ? {} : { "x-occ-browser-key": key }),
     },
@@ -1265,6 +1285,11 @@ async function assertRevisionDelegationBoundaries(context, topology) {
     valid.profileId,
     "the machine route must strip browser identity and credential headers",
   );
+  // The service key authorizes machine traffic only on the machine path.
+  // A machine identity on the browser path would skip native delegation.
+  const misplaced = await boundaryProbe(topology, undefined, { identity: "occ-workspace-files" });
+  assert.equal(misplaced.connected, false);
+  assert.equal(misplaced.httpStatus, 404);
   const connection = await topology.workspaceGateway.connect(topology);
   await connection.assertSecurity();
 
@@ -1313,10 +1338,10 @@ async function assertRevisionDelegationBoundaries(context, topology) {
     sibling.gatewayPod = await waitForReadyGatewayPod(sibling, revision.data.id);
     const siblingKey = (await delegationSecret(sibling)).key;
     assert.equal(siblingKey === key, false, "different Agents must have independent credentials");
-    await waitFor(
-      "sibling native route",
-      async () => (await boundaryProbe(sibling, siblingKey)).connected || undefined,
-    );
+    await waitFor("sibling native route and profile", async () => {
+      const probe = await boundaryProbe(sibling, siblingKey);
+      return probe.connected === true && Boolean(probe.profileId);
+    });
     await assertDelegationDenied(sibling, key, "another Agent's real credential must be rejected");
     await assertDelegationDenied(
       topology,
@@ -1699,7 +1724,9 @@ export async function runNativeAdminScenario(context) {
     false,
     "redeployment rotates the revision credential",
   );
-  assert.equal((await boundaryProbe(topology, activeKey)).connected, true);
+  const active = await boundaryProbe(topology, activeKey);
+  assert.equal(active.connected, true);
+  assert.ok(active.profileId, "the redeployed revision resolves the native profile");
   await assertDelegationDenied(
     topology,
     previousDelegationKey,
@@ -1798,7 +1825,15 @@ export async function runOidcAgentChatScenario(context) {
   await runOidcAgentChatUpgradeScenario(context);
 }
 
-export async function runOidcAgentChatUpgradeScenario(context, upgrade = undefined) {
+/**
+ * @param {Awaited<ReturnType<typeof import("../../scripts/ci/prepare.ts").prepareNativeProfileUpgradeDatabase>>} [upgrade]
+ * @param {(stage: import("../../scripts/ci/reporter-diagnostics.ts").NativeProfileUpgradeStage) => void} [onUpgradeStage]
+ */
+export async function runOidcAgentChatUpgradeScenario(
+  context,
+  upgrade = undefined,
+  onUpgradeStage,
+) {
   const issuer = process.env.OCC_TEST_KEYCLOAK_ISSUER;
   const secrets = JSON.parse(await readFile(process.env.OCC_TEST_KEYCLOAK_SECRETS_FILE, "utf8"));
   const caCert = await readFile(process.env.OCC_TEST_KEYCLOAK_CA_CERT, "utf8");
@@ -1979,10 +2014,11 @@ export async function runOidcAgentChatUpgradeScenario(context, upgrade = undefin
     (await requestFor(returningOwnerPage)("GET", "/api/auth/session")).data.user.id,
     alice.userId,
   );
-  const secretRole = await role("Use selected model", [
-    { action: "operate", resourceKind: "secret" },
+  const modelRef = topology.secretApi.model.ref;
+  const modelRole = await role("Use selected model", [
+    { action: "operate", resourceKind: modelRef.kind },
   ]);
-  await bind(alice, secretRole, "secret", topology.secretApi.model.ref.id);
+  await bind(alice, modelRole, modelRef.kind, modelRef.id);
 
   assert.equal((await ownerRequest("GET", "/installation")).status, 403);
   const capabilities = await ownerRequest("GET", `${namespacePath}/agent-capabilities`);
@@ -1991,7 +2027,7 @@ export async function runOidcAgentChatUpgradeScenario(context, upgrade = undefin
 
   // The saved embedded draft has no Agent-specific origins or app-server transport.
   // Drop the fixture's Gateway password reference: ordinary create derives the new
-  // Agent's browser profile, and the model Secret is separately bound by reference.
+  // Agent's browser profile, with its own model binding.
   const values = structuredClone(topology.secretApi.configuration.values);
   delete values.gateway.auth.password;
   const configuration = await ownerRequest("POST", `${namespacePath}/configurations`, {
@@ -2004,6 +2040,7 @@ export async function runOidcAgentChatUpgradeScenario(context, upgrade = undefin
     executionMode: "embedded",
     configurationId: configuration.data.id,
     harnessAuth: topology.agent.harnessAuth,
+    credentialSources: topology.agent.credentialSources,
     nativeAdmin: true,
     expectedConfigurationGeneration: configuration.data.generation,
   });
@@ -2016,6 +2053,7 @@ export async function runOidcAgentChatUpgradeScenario(context, upgrade = undefin
     assert.equal(observed.status, 200);
     return observed.data.activeRevisionId === deployed.data.id;
   });
+  onUpgradeStage?.("baseline");
   const ownerStatus = await ownerRequest("GET", agentPath + "/native-admin");
   assert.equal(ownerStatus.status, 200);
   assert.equal(ownerStatus.data.status, "available");
@@ -2134,6 +2172,7 @@ export async function runOidcAgentChatUpgradeScenario(context, upgrade = undefin
     assert.equal(identity.rows.length, 1);
     await ownerNativePage.close();
     await legacyPage.close();
+    onUpgradeStage?.("installation-upgrade");
     await waitFor("old controller work to settle before replacing both writers", async () => {
       const queued = await topology.observerPool.query(
         "SELECT count(*) AS pending FROM occ.controller_work WHERE state IN ('queued','claimed')",
@@ -2142,6 +2181,7 @@ export async function runOidcAgentChatUpgradeScenario(context, upgrade = undefin
     });
     const images = await topology.upgradeInstallation();
     context.diagnostic("native upgrade controller image custody: " + JSON.stringify(images));
+    onUpgradeStage?.("retained-identity");
     assert.deepEqual(
       (
         await topology.observerPool.query(
@@ -2186,6 +2226,7 @@ export async function runOidcAgentChatUpgradeScenario(context, upgrade = undefin
       previousPod.metadata.uid,
       "controller rollout alone must not manufacture a new Agent deployment",
     );
+    onUpgradeStage?.("agent-reactivation");
     const next = await ownerRequest("POST", agentPath + "/deploy");
     assert.equal(next.status, 202, JSON.stringify(next.error));
     assert.notEqual(next.data.id, deployed.data.id, "normal deploy must create the new revision");
@@ -2212,6 +2253,7 @@ export async function runOidcAgentChatUpgradeScenario(context, upgrade = undefin
       currentPod.spec.containers.find(({ name }) => name === "gateway").image,
       process.env.OCC_TEST_KUBERNETES_GATEWAY_IMAGE,
     );
+    onUpgradeStage?.("continuity-and-access");
     for (const claim of claimUids) {
       assert.equal(
         (await resource("persistentvolumeclaim", claim.name, topology.gatewayPlacement)).metadata
@@ -2482,6 +2524,7 @@ export async function runOidcAgentChatUpgradeScenario(context, upgrade = undefin
   }
   if (upgrade !== undefined) {
     assert.notEqual(operatorProfile.id, legacy.sharedProfileId);
+    onUpgradeStage?.("selective-withdrawal-regrant");
     const stillOwner = await recordNativeChatTurn(
       ownerNativePage,
       "upgraded-owner-live-" + randomUUID(),
@@ -2546,6 +2589,7 @@ export async function runOidcAgentChatUpgradeScenario(context, upgrade = undefin
     const marker = "upgraded-regrant-" + randomUUID();
     const reply = await recordNativeChatTurn(nativePage, marker, frames, media, "upgraded-regrant");
     await assertNativeAttribution(nativePage, reply, operatorProfile.id, marker);
+    onUpgradeStage?.("recovery-and-finish");
     await assertDelegationSecretRecovery(
       {
         ...topology,

@@ -544,8 +544,11 @@ func verifyDevelopmentKeycloakClient(ctx context.Context, client *http.Client, c
 	var token struct {
 		AccessToken string `json:"access_token"`
 	}
-	if err := developmentKeycloakDo(client, request, &token); err != nil || token.AccessToken == "" {
-		return fmt.Errorf("Keycloak administrator sign-in failed: %v", err)
+	if err := developmentKeycloakDo(client, request, &token); err != nil {
+		return fmt.Errorf("Keycloak administrator sign-in failed: %w", err)
+	}
+	if token.AccessToken == "" {
+		return fmt.Errorf("Keycloak administrator sign-in returned an empty access token")
 	}
 	var clients []struct {
 		ID           string   `json:"id"`

@@ -54,6 +54,31 @@ check the effective policy and a normal Agent turn; a saved selection alone does
 not prove approval routing. See the [approval policy](../../reference/agent-plugins.md#approval-policy)
 and [runtime proof limits](../../reference/drivers/plugin-bundled.md#native-mappings-and-limits).
 
+## Import a plugin for a dedicated OpenClaw Agent
+
+Use Kubernetes Compute with the OpenClaw Plugin Driver. Review the package
+before publication. Its scripts can run with the Agent's permissions. The
+Gateway can select a same-name workspace skill over the imported skill.
+
+1. Open **Namespaces** and select **Import plugin** on the destination
+   Namespace. You need `namespace:publish_plugins`. Choose a `.tar`, `.tgz`,
+   or `.tar.gz` package up to 16 MiB. Leave the marketplace entry blank for
+   a root plugin. For an entry whose files are in the archive, enter its name.
+2. Select **Preview package**. Check the skill names, hosted MCP endpoints,
+   and excluded components. Select **Publish to Namespace**. Publication
+   creates an immutable release. It grants no credentials.
+3. With Namespace `read` and Agent `read` and `update`, open the dedicated
+   Agent's **Plugins** tab. In **Configure plugins**, select the release.
+   A skill-only release needs no account. For each hosted server you enable,
+   select an approved Source, then [load and select tools](#configure-a-hosted-mcp-plugin).
+4. Save the selections. With Agent `deploy`, select **Deploy new version**.
+   On a fresh turn, verify the skill's expected result or a harmless tool call.
+   For a mixed release, check both. If a skill gives an unexpected result, check
+   the workspace for a skill with the same name.
+
+See [Namespace plugin releases](../../reference/namespace-plugin-releases.md)
+for release identity, credential checks, and native skill precedence.
+
 <a id="configure-slack-search"></a>
 
 ## Configure a hosted MCP plugin

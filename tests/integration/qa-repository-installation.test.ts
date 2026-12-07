@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { startPreparedGitHubGitOwner } from "../../apps/controller/src/backends/repository-credentials/prepared-git-owner.ts";
 import { loadInstallationConfiguration } from "../../apps/controller/src/composition/installation-config.ts";
+import { checkConfiguration } from "../../apps/controller/src/composition/repository-credentials/check-config.ts";
 import { loadConfiguration } from "../../apps/controller/src/composition/repository-credentials/config.ts";
 import { createSystemClock } from "../../apps/controller/src/drivers/repo/access/clock.ts";
 import {
@@ -184,7 +185,6 @@ test("QA repository inputs start the controller, worker owner and repository ser
   assert.equal(loaded.repositoryAdmission.backendId, registry.backendId);
   assert.ok(installation.repository);
   assert.equal(loaded.repositoryAdmission.policy.id, installation.repository.id);
-  assert.equal(loaded.repositoryGitDriver, undefined);
   assert.equal("authorityIdentity" in loaded ? loaded.authorityIdentity : undefined, undefined);
   assert.equal(
     "resolveRepositoryDelivery" in loaded ? loaded.resolveRepositoryDelivery : undefined,
@@ -208,12 +208,8 @@ test("QA repository inputs start the controller, worker owner and repository ser
   const owner = await startWorkerOwner(loaded);
   await owner.close();
 
-  const service = await loadConfiguration(join(root, "service-config.json"), createSystemClock());
-  try {
-    assert.equal(service.authority, "github-prepared-git-registry");
-  } finally {
-    service.close();
-  }
+  const service = await checkConfiguration(join(root, "service-config.json"));
+  assert.equal(service.authority, "github-prepared-git-registry");
 });
 
 test("QA repository grant only narrows an operator's write grant", () => {
@@ -317,7 +313,7 @@ test("the retired QA repository shape is refused at startup", async (t) => {
       mode: "production",
       environment: { OCC_CONFIG_PATH: join(root, "installation.yaml") },
     }),
-    /drivers\.repo native admission is retired/,
+    /drivers\.repo startup admission is retired/,
   );
   await assert.rejects(
     loadConfiguration(join(root, "service-config.json"), createSystemClock()),
