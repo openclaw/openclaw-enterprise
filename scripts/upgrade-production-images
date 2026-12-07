@@ -3888,7 +3888,7 @@ occ could not determine the Harness overrides that each Agent's active revision 
     warn "Fix the errors above. See dispatch/*.rejected for the refusal history. Do not deploy these Agents yourself. The upgrade retries each refused or unsent request once on resume."
   fi
   if ((${#unknown[@]} || refusal_count)); then
-    die "Once you have confirmed every outcome and fixed any errors, repeat the original command with --resume and the same evidence directory."
+    die "Once you have confirmed every outcome and fixed any errors, resume with the original checkout, inputs and evidence directory. For a profile, use the resume subcommand and keep the required attestations. Otherwise add --resume to the original command."
   fi
 fi
 

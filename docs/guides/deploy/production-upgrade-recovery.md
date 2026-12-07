@@ -17,7 +17,7 @@ prior actions. Confirm preparation never finished before using fresh evidence.
 For immutable Secret refusal, [stage a successor before preparation](immutable-installation-upgrade.md)
 or [preserve the prepared attempt](production-upgrade-command.md#stop-when-the-recorded-installation-secret-is-immutable).
 
-Reconcile processes, Helm, migration, rollout and dispatch. Add `--resume`
+Reconcile processes, Helm, migration, rollout and dispatch. Resume
 with unchanged paths, kubeconfig, OCC URL, scripts, flow, chart and equivalent
 candidates. Resume checks images, nodes, live state, any selected
 `controller-compatibility-results.json` and both Secrets' UIDs and data on a
@@ -169,7 +169,7 @@ For stalled ReplicaSet creation, check [namespace object capacity](upgrade-check
 
 ## Correct a refused Agent deployment
 
-First reconcile **all unknown deployments** as described above. These include
+First reconcile **all unknown deployments**, including
 HTTP 408 and 5xx responses. If you cannot identify a revision, do not resume.
 
 Startup preflight catches some errors before writers stop. During deployment,
@@ -182,8 +182,9 @@ saved no revision. Correct each cause.
   no request. Resolve the reported error.
 - If OCC rejected the service key, point `OCC_SERVICE_KEY_FILE` at a new key.
 
-Repeat the original command with `--resume`. It retries each refused request
-once. Do not deploy these Agents yourself.
+Use the [profile resume command](production-upgrade-command.md#recover-an-interrupted-run)
+or add `--resume` to the original command if you did not use a profile.
+Resume retries each refusal once. Do not deploy these Agents yourself.
 
 ## Correct a Doctor failure
 

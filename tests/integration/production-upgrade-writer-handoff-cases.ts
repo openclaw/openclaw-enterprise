@@ -1492,7 +1492,7 @@ exec "$real_python" "$@"
   const correctRefusals =
     "upgrade-production-images: Fix the errors above. See dispatch/*.rejected for the refusal history. Do not deploy these Agents yourself. The upgrade retries each refused or unsent request once on resume.";
   const resumeAdvice =
-    "upgrade-production-images: Once you have confirmed every outcome and fixed any errors, repeat the original command with --resume and the same evidence directory.";
+    "upgrade-production-images: Once you have confirmed every outcome and fixed any errors, resume with the original checkout, inputs and evidence directory. For a profile, use the resume subcommand and keep the required attestations. Otherwise add --resume to the original command.";
   for (const { name, error, refusal, keyRefused = false, notSent = false } of [
     {
       name: "HTTP 400",
@@ -1621,6 +1621,7 @@ exec "$real_python" "$@"
       resumeAdvice,
     ]);
 
+    assert.equal((await f.state()).dispatches, 3, "each Agent gets one initial request");
     const calls = f.commands.length;
     await assert.rejects(f.run("--resume"), /unknown deployment outcome/);
     assert.equal(
