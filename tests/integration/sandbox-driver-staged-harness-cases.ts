@@ -54,6 +54,7 @@ import {
   intersectCredentialRequests,
   type AgentRevision,
   type DeploymentCredentialBinding,
+  type SandboxNetworkPolicyDefault,
 } from "../../packages/contracts/src/index.ts";
 import { SandboxRevisionUnsupportedError } from "../../packages/occ/src/index.ts";
 import { startGitSmartHttpFixture } from "../fixtures/repository-credentials/git.ts";
@@ -174,6 +175,7 @@ async function stagedModelFixture({
   harnessId,
   agentGrant,
   googleList = false,
+  sandboxNetworkPolicyDefaults,
   configuration = openShellWorkspaceHarnessConfiguration(),
 }: {
   mode: "service" | "legacy";
@@ -181,6 +183,7 @@ async function stagedModelFixture({
   harnessId: "openclaw" | "codex";
   agentGrant: boolean;
   googleList?: boolean;
+  sandboxNetworkPolicyDefaults?: readonly SandboxNetworkPolicyDefault[];
   configuration?: ReturnType<typeof openShellWorkspaceHarnessConfiguration>;
 }) {
   const gateway = workspaceGatewayClient();
@@ -195,6 +198,7 @@ async function stagedModelFixture({
       ? { ...backend, drivers: { ...backend.drivers, token_service: "openshell-token-service" } }
       : backend,
     stagedRepositoryPolicy: true,
+    ...(sandboxNetworkPolicyDefaults && { sandboxNetworkPolicyDefaults }),
   };
   const driver =
     mode === "service"
@@ -447,12 +451,6 @@ export async function verifyStagedModelPolicyObservation(
   mode: "service" | "legacy",
   nativeSourceOwner = false,
 ): Promise<void> {
-  // The captured pre-direct command belongs to a revision without public reads.
-  // Exercise that frozen policy alongside the current TokenService default.
-  const configuration = openShellWorkspaceHarnessConfiguration();
-  if (mode === "service" && !nativeSourceOwner) {
-    Object.assign(configuration.policy, { allowPublicGitReads: false });
-  }
   const {
     gateway,
     driver,
@@ -470,7 +468,8 @@ export async function verifyStagedModelPolicyObservation(
     nativeSourceOwner,
     harnessId: mode === "service" ? "openclaw" : "codex",
     agentGrant: true,
-    configuration,
+    // The captured pre-direct command belongs to a revision without public reads.
+    ...(mode === "service" && !nativeSourceOwner && { sandboxNetworkPolicyDefaults: [] }),
   });
   if (mode === "service") {
     if (!nativeSourceOwner) {

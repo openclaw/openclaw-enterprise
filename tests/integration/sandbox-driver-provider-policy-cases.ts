@@ -15,7 +15,8 @@ import { asRecord } from "../../packages/utils/src/index.ts";
 import { storedSandbox } from "./sandbox-driver-gateway-response-fixture.ts";
 import { openShellWorkspaceHarnessConfiguration } from "./sandbox-driver-installation-fixture.ts";
 import { verifyManagedMcpProjection } from "./sandbox-driver-managed-mcp-rules-cases.ts";
-import { openShellDriver } from "./sandbox-driver-openshell-fixture.ts";
+import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
+import { backendFor, openShellDriver } from "./sandbox-driver-openshell-fixture.ts";
 import { completeSandboxRevision } from "./sandbox-driver-revision-fixture.ts";
 import { runtimeSandboxFixture } from "./sandbox-driver-startup-orchestration.ts";
 import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
@@ -95,10 +96,11 @@ export function registerManagedPluginPolicyCases(): void {
   test("OpenShell launch and live updates keep public Git reads scoped to the admitted revision without an App", async () => {
     const client = workspaceGatewayClient();
     const options = openShellWorkspaceHarnessConfiguration();
-    const enabled = openShellDriver(client, options);
-    const disabled = openShellDriver(client, {
-      ...options,
-      policy: { ...options.policy, allowPublicGitReads: false },
+    const selection = { id: "openshell-sandbox", backend: backendFor(client) };
+    const enabled = new OpenShellSandboxDriver(options, selection);
+    const disabled = new OpenShellSandboxDriver(options, {
+      ...selection,
+      sandboxNetworkPolicyDefaults: [],
     });
     const {
       context,

@@ -40,9 +40,13 @@ import {
   type V1NetworkPolicySpec,
 } from "@kubernetes/client-node";
 import { isIP } from "node:net";
-import { requireConfiguration } from "@openclaw-enterprise/contracts";
+import {
+  requireConfiguration,
+  requireNoSandboxNetworkPolicyDefaults,
+} from "@openclaw-enterprise/contracts";
 import type {
   AgentRevision,
+  SandboxNetworkPolicyDefault,
   CredentialDeploymentContext,
   CredentialDeploymentConfiguration,
   CredentialDeploymentTarget,
@@ -562,12 +566,14 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     options: StrandsBoxOptions,
     selection: {
       readonly id: string;
+      readonly sandboxNetworkPolicyDefaults?: readonly SandboxNetworkPolicyDefault[];
       readonly authentication: KubernetesAuthentication;
       readonly dns: KubernetesWorkloadPeer;
       readonly routing: KubernetesGatewayRoutingOptions;
     },
   ) {
     requireConfiguration(StrandsBoxSandboxDriver, options);
+    requireNoSandboxNetworkPolicyDefaults(selection.sandboxNetworkPolicyDefaults);
     this.options = immutableCopy(options);
     this.routing = immutableCopy(selection.routing);
     this.dns = immutableCopy(selection.dns);

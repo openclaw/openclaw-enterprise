@@ -14,14 +14,20 @@ import (
 )
 
 type sandboxNetworkPolicy struct {
-	NetworkPolicies     []any
-	AllowPublicGitReads *bool
+	NetworkPolicies []any
+	Defaults        networkPolicyDefaults
 }
 
 func (s *developmentState) setSandboxNetworkPolicy(policy *sandboxNetworkPolicy) {
 	if policy != nil {
 		s.SandboxNetworkPolicies = policy.NetworkPolicies
-		s.AllowPublicGitReads = policy.AllowPublicGitReads
+		s.SandboxNetworkPolicyDefaults = policy.Defaults
+	}
+}
+
+func (s *developmentState) addSandboxNetworkPolicyDefaults(config map[string]any) {
+	if s.SandboxNetworkPolicyDefaults != nil {
+		config["sandboxNetworkPolicyDefaults"] = s.SandboxNetworkPolicyDefaults
 	}
 }
 
@@ -45,28 +51,46 @@ func (r *runner) loadSandboxNetworkPolicies(ctx context.Context, sandboxDriver s
 		return nil, fmt.Errorf("Sandbox network policy file must be readable and at most 1 MiB")
 	}
 	var document struct {
-		NetworkPolicies     []any     `yaml:"networkPolicies"`
-		AllowPublicGitReads yaml.Node `yaml:"allowPublicGitReads"`
+		NetworkPolicies yaml.Node `yaml:"networkPolicies"`
+		Defaults        yaml.Node `yaml:"sandboxNetworkPolicyDefaults"`
 	}
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&document); err != nil {
 		return nil, fmt.Errorf("invalid Sandbox network policy file: %w", err)
 	}
-	if decoder.Decode(new(any)) != io.EOF || document.NetworkPolicies == nil {
-		return nil, fmt.Errorf("Sandbox network policy file requires one document with a networkPolicies list")
+	if decoder.Decode(new(any)) != io.EOF || (document.NetworkPolicies.Kind == 0 && document.Defaults.Kind == 0) {
+		return nil, fmt.Errorf("Sandbox network policy file requires one document with networkPolicies, sandboxNetworkPolicyDefaults, or both")
 	}
-	policy := &sandboxNetworkPolicy{NetworkPolicies: document.NetworkPolicies}
-	// Omission inherits the Driver default. Reject null instead of silently opting in.
-	if value := document.AllowPublicGitReads; value.Kind != 0 {
-		if value.ShortTag() != "!!bool" || value.Decode(&policy.AllowPublicGitReads) != nil {
-			return nil, fmt.Errorf("allowPublicGitReads must be true or false")
+	policy := &sandboxNetworkPolicy{}
+	if rules := document.NetworkPolicies; rules.Kind != 0 {
+		if err := rules.Decode(&policy.NetworkPolicies); err != nil {
+			return nil, fmt.Errorf("invalid networkPolicies: %w", err)
+		}
+		if policy.NetworkPolicies == nil {
+			return nil, fmt.Errorf("networkPolicies must be a list")
+		}
+	}
+	// Decoding directly into []string can drop null entries or coerce other scalars.
+	// Leave name, duplicate and compatibility checks to the Installation validator.
+	if defaults := document.Defaults; defaults.Kind != 0 {
+		if defaults.Kind != yaml.SequenceNode || defaults.ShortTag() != "!!seq" {
+			return nil, fmt.Errorf("sandboxNetworkPolicyDefaults must be a list")
+		}
+		policy.Defaults = make([]string, len(defaults.Content))
+		for i, name := range defaults.Content {
+			if name.Kind != yaml.ScalarNode || name.ShortTag() != "!!str" {
+				return nil, fmt.Errorf("sandboxNetworkPolicyDefaults[%d] must be a string", i)
+			}
+			policy.Defaults[i] = name.Value
 		}
 	}
 	state := &developmentState{}
 	state.setSandboxNetworkPolicy(policy)
 	configuration := openShellInstallationConfiguration(state, nil, nil)["configuration"]
-	input, err := json.Marshal(configuration)
+	installation := map[string]any{"configuration": configuration}
+	state.addSandboxNetworkPolicyDefaults(installation)
+	input, err := json.Marshal(installation)
 	if err != nil {
 		return nil, fmt.Errorf("invalid Sandbox network policy values: %w", err)
 	}

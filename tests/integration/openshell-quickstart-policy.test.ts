@@ -177,8 +177,7 @@ test("quickstart retains the native Codex artifact network rule without permitti
 test("quickstart preserves the operator's Git opt-out and repository settings", async (t) => {
   const directory = await temporaryDirectory(t, "oce-quickstart-repository-");
   const file = join(directory, "installation.yaml");
-  const input = installation(example.networkPolicies);
-  input.drivers.sandbox.configuration.policy.allowPublicGitReads = false;
+  const input = { ...installation(example.networkPolicies), sandboxNetworkPolicyDefaults: [] };
   input.repository.configuration.sessionDurationSeconds = 900;
   await writeFile(file, dumpYaml(input), { mode: 0o600 });
   const result = edit(directory);

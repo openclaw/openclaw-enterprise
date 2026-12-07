@@ -86,6 +86,7 @@ import {
 } from "./policy.ts";
 import type {
   SandboxNetworkGrant,
+  SandboxNetworkPolicyDefault,
   SandboxNetworkPolicyScope,
   RepositoryNetworkPolicy,
   SandboxPolicySnapshot,
@@ -273,7 +274,6 @@ export interface OpenShellSandboxDriverOptions {
       readonly runAsGroup: string;
     };
     readonly networkPolicies: readonly OpenShellNetworkPolicyRule[];
-    readonly allowPublicGitReads?: boolean;
     readonly codexArtifactRuleNames?: readonly string[];
   };
   readonly sandboxNamePrefix?: string;
@@ -283,6 +283,7 @@ export interface OpenShellSandboxDriverOptions {
 }
 
 export interface OpenShellSandboxDriverSelection {
+  readonly sandboxNetworkPolicyDefaults?: readonly SandboxNetworkPolicyDefault[];
   readonly runtimeAudit?: {
     bind(revision: Readonly<AgentRevision>, sandboxId: string): Promise<void>;
     unbind(revision: Readonly<AgentRevision>): Promise<void>;
@@ -2410,9 +2411,12 @@ function networkPolicies(options: OpenShellSandboxDriverOptions) {
 
 // Only new revisions get the generated rule. Snapshotless revisions still use
 // networkPolicies() at launch, and live edits keep their frozen defaults.
-function deploymentNetworkPolicies(options: OpenShellSandboxDriverOptions) {
+function deploymentNetworkPolicies(
+  options: OpenShellSandboxDriverOptions,
+  defaults: readonly SandboxNetworkPolicyDefault[] | undefined,
+) {
   const configured = networkPolicies(options);
-  if (options.policy.allowPublicGitReads === false) {
+  if (defaults !== undefined && !defaults.includes("github-public-git")) {
     return configured;
   }
   if (
@@ -2420,13 +2424,13 @@ function deploymentNetworkPolicies(options: OpenShellSandboxDriverOptions) {
     openShellNetworkRouteMayOverlap(configured, { host: "github.com", port: 443 })
   ) {
     // Preserve existing operator routes, including the old local Git rule.
-    if (options.policy.allowPublicGitReads === true) {
+    if (defaults !== undefined) {
       throw new ConfigurationValidationError([
         {
-          path: "/policy/networkPolicies",
+          path: `/sandboxNetworkPolicyDefaults/${defaults.indexOf("github-public-git")}`,
           code: "INVALID_VALUE",
           message:
-            "Remove conflicting policy names or routes to github.com:443 before enabling public Git reads.",
+            "github-public-git conflicts with policy.networkPolicies. Remove the conflicting name or github.com:443 route, or omit this default.",
         },
       ]);
     }
@@ -2434,6 +2438,15 @@ function deploymentNetworkPolicies(options: OpenShellSandboxDriverOptions) {
   }
   configured[PUBLIC_GIT_READ_RULE_NAME] = publicGitReadRule();
   return configured;
+}
+
+export function validateOpenShellSandboxNetworkPolicyDefaults(
+  options: Readonly<OpenShellSandboxDriverOptions>,
+  defaults: readonly SandboxNetworkPolicyDefault[] | undefined,
+): void {
+  if (defaults?.length) {
+    deploymentNetworkPolicies(options, defaults);
+  }
 }
 
 function networkPolicyBinaries(policy: OpenShellNetworkPolicyRule) {
@@ -2746,7 +2759,7 @@ function validateOptions(options: OpenShellSandboxDriverOptions): void {
     }
     networkPolicyNames.add(name);
   }
-  deploymentNetworkPolicies(options);
+  networkPolicies(options);
   if (
     options.providers !== undefined &&
     (!Array.isArray(options.providers) ||
@@ -2853,7 +2866,6 @@ export const configurationSchema = Object.freeze({
       required: ["process", "networkPolicies"],
       additionalProperties: false,
       properties: {
-        allowPublicGitReads: { type: "boolean" },
         codexArtifactRuleNames: {
           type: "array",
           items: { type: "string", minLength: 1 },
@@ -3218,6 +3230,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
   private readonly backend: Backend<OpenShellGateway>;
   private readonly operatorOwnedKubernetesResources: boolean;
   private readonly stagedRepositoryPolicy: boolean;
+  private readonly sandboxNetworkPolicyDefaults: readonly SandboxNetworkPolicyDefault[] | undefined;
 
   private get nativeSourceOwner(): boolean {
     return this.backend.drivers.token_service !== undefined;
@@ -3232,6 +3245,8 @@ export class OpenShellSandboxDriver implements SandboxDriver {
   constructor(options: OpenShellSandboxDriverOptions, selection: OpenShellSandboxDriverSelection) {
     this.runtimeAudit = selection.runtimeAudit;
     requireConfiguration(OpenShellSandboxDriver, options);
+    this.sandboxNetworkPolicyDefaults = selection.sandboxNetworkPolicyDefaults?.slice();
+    validateOpenShellSandboxNetworkPolicyDefaults(options, this.sandboxNetworkPolicyDefaults);
     this.id = nonempty(selection.id ?? "sandbox-openshell-local", "OpenShell Sandbox Driver ID");
     this.implementation = nonempty(
       selection.implementation ?? "openshell",
@@ -4775,7 +4790,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
   }
 
   private deploymentNetworkDefaults(version: number, consumer: string | null | undefined) {
-    const defaults = deploymentNetworkPolicies(this.options);
+    const defaults = deploymentNetworkPolicies(this.options, this.sandboxNetworkPolicyDefaults);
     const names = this.options.policy.codexArtifactRuleNames;
     if (consumer === undefined || !names?.length) {
       return defaults;

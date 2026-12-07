@@ -23,6 +23,8 @@ const pythonNetworkPolicy = `networkPolicies:
         tls: skip
 `
 
+const pinnedPublicGit = "sandboxNetworkPolicyDefaults: [github-public-git]\n"
+
 func TestSandboxNetworkPolicyRejectsInvalidInputBeforeProvisioning(t *testing.T) {
 	repository, err := filepath.Abs("../..")
 	if err != nil {
@@ -38,12 +40,18 @@ func TestSandboxNetworkPolicyRejectsInvalidInputBeforeProvisioning(t *testing.T)
 		"invalid port":             {input: strings.Replace(pythonNetworkPolicy, "443", "70000", 1), code: "INVALID_VALUE"},
 		"invalid TLS":              {input: strings.Replace(pythonNetworkPolicy, "tls: skip", "tls: invalid", 1), path: "/policy/networkPolicies/0/endpoints/0/tls", code: "INVALID_VALUE"},
 		"reserved rule":            {input: strings.Replace(pythonNetworkPolicy, "python-web", "workspace-node-enrollment", 1), path: "/policy/networkPolicies/0/name", code: "INVALID_VALUE"},
-		"generated rule collision": {input: "allowPublicGitReads: true\n" + strings.Replace(pythonNetworkPolicy, "python-web", "oce-public-git-reads", 1), path: "/policy/networkPolicies", code: "INVALID_VALUE"},
+		"generated rule collision": {input: pinnedPublicGit + strings.Replace(pythonNetworkPolicy, "python-web", "oce-public-git-reads", 1), path: "/sandboxNetworkPolicyDefaults/0", code: "INVALID_VALUE"},
 		"duplicate rule":           {input: pythonNetworkPolicy + strings.TrimPrefix(pythonNetworkPolicy, "networkPolicies:\n"), path: "/policy/networkPolicies/1/name", code: "INVALID_VALUE"},
-		"multiple documents":       {input: pythonNetworkPolicy + "---\n" + pythonNetworkPolicy, message: "requires one document with a networkPolicies list"},
-		"missing list":             {input: "allowPublicGitReads: false\n", message: "requires one document with a networkPolicies list"},
-		"null public Git choice":   {input: "allowPublicGitReads: null\n" + pythonNetworkPolicy, message: "allowPublicGitReads"},
-		"overlapping Git rule":     {input: "allowPublicGitReads: true\n" + strings.Replace(pythonNetworkPolicy, "example.com", "github.com", 1), path: "/policy/networkPolicies", code: "INVALID_VALUE"},
+		"multiple documents":       {input: pythonNetworkPolicy + "---\n" + pythonNetworkPolicy, message: "requires one document"},
+		"missing lists":            {input: "{}\n", message: "requires one document"},
+		"retired boolean":          {input: "allowPublicGitReads: false\n" + pythonNetworkPolicy, yamlError: true},
+		"null rules":               {input: pinnedPublicGit + "networkPolicies: null\n", message: "networkPolicies must be a list"},
+		"null defaults":            {input: "sandboxNetworkPolicyDefaults: null\n" + pythonNetworkPolicy, message: "sandboxNetworkPolicyDefaults must be a list"},
+		"scalar defaults":          {input: "sandboxNetworkPolicyDefaults: github-public-git\n", message: "sandboxNetworkPolicyDefaults must be a list"},
+		"null entry":               {input: "sandboxNetworkPolicyDefaults: [null]\n", message: "sandboxNetworkPolicyDefaults[0] must be a string"},
+		"unknown default":          {input: "sandboxNetworkPolicyDefaults: [unknown]\n", message: "/sandboxNetworkPolicyDefaults"},
+		"duplicate default":        {input: "sandboxNetworkPolicyDefaults: [github-public-git, github-public-git]\n", message: "/sandboxNetworkPolicyDefaults"},
+		"overlapping Git rule":     {input: pinnedPublicGit + strings.Replace(pythonNetworkPolicy, "example.com", "github.com", 1), path: "/sandboxNetworkPolicyDefaults/0", code: "INVALID_VALUE"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
@@ -122,29 +130,34 @@ assert.equal(new URL(gateway.endpoint).protocol, managed ? "https:" : "http:");
 assert.equal(gateway.auth?.mode, managed ? "mtls" : undefined);
 assert.equal(configuration.backend.some(b => b.type === "github"), managed);
 assert.equal(Object.hasOwn(configuration, "repository"), managed);
+assert.equal(JSON.stringify(configuration.sandboxNetworkPolicyDefaults) ?? "", process.argv[3]);
 const runtime = await loadInstallationConfiguration(options);
 assert.equal(Boolean(runtime.repositoryAdmission?.live), managed);
 const { defaults } = runtime.nativeCredentialDelivery.sandbox.admitNetworkPolicy([], 1);
-assert.deepEqual(Object.keys(defaults), process.argv.slice(3));
+assert.deepEqual(Object.keys(defaults).sort(), process.argv.slice(4));
 `
 	for _, tc := range []struct {
-		name                          string
-		kubernetesOnly, disablePublic bool
+		name                string
+		kubernetesOnly      bool
+		input, defaultsJSON string
+		rules               []string
 	}{
-		{"compose/default", false, false},
-		{"compose/disabled", false, true},
-		{"kubernetes/default", true, false},
-		{"kubernetes/disabled", true, true},
+		{"compose/default", false, "", "", []string{"oce-public-git-reads"}},
+		{"compose/disabled", false, "sandboxNetworkPolicyDefaults: []\n", "[]", nil},
+		{"kubernetes/default", true, "networkPolicies: []\n", "", []string{"oce-public-git-reads"}},
+		{"kubernetes/disabled", true, "sandboxNetworkPolicyDefaults: []\n", "[]", nil},
+		{"kubernetes/pinned with custom rule", true, pinnedPublicGit + pythonNetworkPolicy, `["github-public-git"]`, []string{"oce-public-git-reads", "python-web"}},
+		{"compose/operator conflict", false, strings.Replace(pythonNetworkPolicy, "example.com", "github.com", 1), "", []string{"python-web"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			state := &developmentState{SandboxDriver: "openshell", Cluster: "occ-test", directory: t.TempDir()}
 			if tc.kubernetesOnly {
 				state = kubernetesOnlyOpenShellState(t)
 			}
-			args := []string{"--input-type=module", "-e", program, filepath.Join(state.directory, "installation.yaml"), state.DeploymentMode}
-			if tc.disablePublic {
+			args := []string{"--input-type=module", "-e", program, filepath.Join(state.directory, "installation.yaml"), state.DeploymentMode, tc.defaultsJSON}
+			if tc.input != "" {
 				path := filepath.Join(state.directory, "policy.yaml")
-				if err := os.WriteFile(path, []byte("allowPublicGitReads: false\nnetworkPolicies: []\n"), 0600); err != nil {
+				if err := os.WriteFile(path, []byte(tc.input), 0600); err != nil {
 					t.Fatal(err)
 				}
 				r := newRunner(Options{Repository: repository, SandboxNetworkPolicyFile: path})
@@ -153,18 +166,59 @@ assert.deepEqual(Object.keys(defaults), process.argv.slice(3));
 					t.Fatal(err)
 				}
 				state.setSandboxNetworkPolicy(policy)
-			} else {
-				args = append(args, "oce-public-git-reads")
 			}
-			if err := writeInstallation(state, "runtime@"+profileTestDigest, &openShellDevelopmentAssets{}, "10.43.0.50", "", "10.42.0.1/32"); err != nil {
+			// An empty saved selection must survive a state round trip. Losing it
+			// would silently enable recommended access in the rendered Installation.
+			data, err := json.Marshal(state)
+			if err != nil {
 				t.Fatal(err)
 			}
+			restored := &developmentState{directory: state.directory}
+			if err := json.Unmarshal(data, restored, json.RejectUnknownMembers(true)); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeInstallation(restored, "runtime@"+profileTestDigest, &openShellDevelopmentAssets{}, "10.43.0.50", "", "10.42.0.1/32"); err != nil {
+				t.Fatal(err)
+			}
+			args = append(args, tc.rules...)
 			command := exec.Command("node", args...)
 			command.Dir = repository
 			if output, err := command.CombinedOutput(); err != nil {
 				t.Fatalf("load local OpenShell Installation: %v\n%s", err, output)
 			}
 		})
+	}
+}
+
+func TestSandboxNetworkPolicyRejectsAmbiguousSavedDefaults(t *testing.T) {
+	state := kubernetesOnlyOpenShellState(t)
+	state.DockerHost = "unix:///var/run/docker.sock"
+	state.KeyPath = filepath.Join(state.directory, "initial-admin-service-key.json")
+	if err := os.WriteFile(filepath.Join(state.directory, ".openclaw-development"), []byte(stateMarker), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := rewriteState(state); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readState(state.directory); err != nil {
+		t.Fatal(err)
+	}
+	// Neither a retired opt-out nor null may silently become omission.
+	path := filepath.Join(state.directory, "state.json")
+	record := readJSONFile(t, path)
+	for key, value := range map[string]any{"allowPublicGitReads": false, "sandboxNetworkPolicyDefaults": nil} {
+		record[key] = value
+		data, err := json.Marshal(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readState(state.directory); err == nil || !strings.Contains(err.Error(), key) {
+			t.Fatalf("expected state to reject %s, got %v", key, err)
+		}
+		delete(record, key)
 	}
 }
 
@@ -201,7 +255,7 @@ func TestSandboxNetworkPolicySnapshotPreservesGeneratedRules(t *testing.T) {
 	}
 	policy := installation["drivers"].(map[string]any)["sandbox"].(map[string]any)["configuration"].(map[string]any)["policy"].(map[string]any)
 	rules := policy["networkPolicies"].([]any)
-	if _, explicit := policy["allowPublicGitReads"]; explicit || len(rules) != 1 || rules[0].(map[string]any)["name"] != "python-web" {
+	if _, explicit := installation["sandboxNetworkPolicyDefaults"]; explicit || len(rules) != 1 || rules[0].(map[string]any)["name"] != "python-web" {
 		t.Fatalf("generated and supplied rules were not retained: %v", rules)
 	}
 	endpoint := rules[0].(map[string]any)["endpoints"].([]any)[0].(map[string]any)

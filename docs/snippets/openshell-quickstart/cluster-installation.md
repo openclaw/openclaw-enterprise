@@ -59,8 +59,8 @@ jq -n --arg cluster "$CLUSTER_NAME" --arg controller "${CONTROLLER_IMAGE:?}" --a
 ```
 
 New Agent revisions can clone public GitHub repositories over HTTPS by default.
-To omit this rule, set `drivers.sandbox.configuration.policy.allowPublicGitReads`
-to `false` in `$RUN_DIR/installation.json` before installing OCC.
+To omit this rule, set the top-level `"sandboxNetworkPolicyDefaults": []`
+in `$RUN_DIR/installation.json` before installing OCC.
 
 Templates disable channels. For Slack, [enable managed channel egress and verify
 its dependencies](channel-egress.md#enable-channels-in-the-kubernetes-and-eks-quickstarts)

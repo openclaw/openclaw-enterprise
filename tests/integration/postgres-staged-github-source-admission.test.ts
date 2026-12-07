@@ -459,6 +459,10 @@ function openShellGitCase(mode: "configured" | "live") {
         return {
           workspace,
           version: target.admission.policy_version,
+          configuration_instance_id: target.admission.instance_id,
+          config_revision: target.admission.config_revision,
+          provider_attachment_epoch:
+            gateway.sandboxes.get(sandboxName)?.spec?.provider_attachment_epoch,
           policy_hash: target.admission.policy_hash,
           configuration_admitted: true,
           policy: structuredClone(target.effectivePolicy),
@@ -735,6 +739,7 @@ function openShellGitCase(mode: "configured" | "live") {
         loadedPolicy,
         effectivePolicy,
         admission: {
+          instance_id: randomUUID(),
           policy_version: 1,
           policy_hash: "a".repeat(64),
           config_revision: "1",
@@ -2928,10 +2933,11 @@ function openShellGitCase(mode: "configured" | "live") {
 
     // Supervisor readiness still cannot clear pending delivery if Gateway policy omits injection.
     delete gitEndpoint.provider_credentialed;
+    const readsBeforeServing = target.policyReads;
     target.serving = true;
     await waitFor(
       "two maintenance sweeps to recheck the invalid Repository policy",
-      () => target.policyReads >= 2 || undefined,
+      () => target.policyReads >= readsBeforeServing + 2 || undefined,
       20_000,
     );
     assert.equal((await readReceipt()).deliveryPending, true);
@@ -3157,6 +3163,7 @@ function openShellGitCase(mode: "configured" | "live") {
       loadedPolicy: writeLoadedPolicy,
       effectivePolicy: writeEffectivePolicy,
       admission: {
+        instance_id: randomUUID(),
         policy_version: 1,
         policy_hash: "b".repeat(64),
         config_revision: "1",

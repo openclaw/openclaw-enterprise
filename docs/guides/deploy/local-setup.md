@@ -74,8 +74,8 @@ The [plugin network policy](../../snippets/openshell-quickstart/plugin-network-p
 
 By default, Agents can clone public GitHub repositories over HTTPS without
 an App. To [turn off public Git reads](local-sandbox-network-policy.md#turn-off-public-git-reads),
-add `allowPublicGitReads: false` at the top level of `$RUN_DIR/artifacts.yaml`
-before startup. Keep its package rules.
+add `sandboxNetworkPolicyDefaults: []` at the top level of
+`$RUN_DIR/artifacts.yaml` before startup. Keep its package rules.
 
 ```bash
 # Select an isolated state directory and the Kubernetes-only OpenShell profile.

@@ -469,6 +469,7 @@ func writeInstallation(s *developmentState, reference string, openShell *openShe
 			}},
 		},
 	}
+	s.addSandboxNetworkPolicyDefaults(config)
 	if len(s.SandboxNetworkPolicyCeiling) == 0 {
 		delete(config, "sandboxNetworkPolicyCeiling")
 	}
@@ -578,9 +579,6 @@ func openShellInstallationConfiguration(s *developmentState, workspaceResources 
 	policy := map[string]any{
 		"process":         map[string]string{"runAsUser": "1000", "runAsGroup": "1000"},
 		"networkPolicies": append([]any{}, s.SandboxNetworkPolicies...),
-	}
-	if s.AllowPublicGitReads != nil {
-		policy["allowPublicGitReads"] = *s.AllowPublicGitReads
 	}
 	return map[string]any{
 		"id": openShellSandboxID,

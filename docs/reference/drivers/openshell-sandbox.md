@@ -76,7 +76,7 @@ drivers:
 
 Without `policy.filesystem`, read-only paths include `/bin`, `/usr`, `/lib`, `/proc`, `/dev/urandom`, `/etc`, `/var/log`, `/app`, and `/opt/devtools`. Writable paths include `/tmp`, `/dev/null`, the image workdir, approved mounts, and `/sandbox/.openclaw-runtime`.
 
-An explicit policy replaces defaults; the Driver adds required mounts, the runtime root, and `/tmp`. Include `/opt/devtools` in `policy.filesystem.readOnly` for packaged native tools. Deploy a new revision to change an existing Sandbox’s launch policy.
+Explicit `policy.filesystem` replaces filesystem defaults. The Driver adds required mounts, the runtime root and `/tmp`. Include `/opt/devtools` in `policy.filesystem.readOnly` for packaged native tools. Deploy a new revision to change an existing Sandbox’s launch policy.
 
 Startup rejects unknown Kubernetes, policy, and Gateway readiness keys. Use quoted non-negative quantities in `kubernetes.agentResources`. Sizing uses `spec.template.resources`; operator mounts remain in `spec.template.driver_config`. Ephemeral-storage defaults are `256Mi` request and `1Gi` limit. Provider templates can override sizing; verify the rendered container resources. Legacy adoption and maintenance reject sizing in `driver_config`. Redeploy after upgrading. See [service-mode recovery](kubernetes-openshell-compute.md#lifecycle-and-retained-files).
 
@@ -96,13 +96,13 @@ Use unique network policy names and nonempty executable paths (`workspace-node-e
 
 ### Public Git reads
 
-New revisions allow [public GitHub reads](../repository-credentials/access-levels.md#public-git-reads).
-Opt out with `policy.allowPublicGitReads: false`. Conflicting Installation
-rules take precedence by default. Explicit `true` rejects conflicts.
-Remove overlapping Agent additions or opt out before saving or deploying.
+New revisions allow [public GitHub reads](../repository-credentials/access-levels.md#public-git-reads)
+even with `networkPolicies: []`. Set [`sandboxNetworkPolicyDefaults: []`](../sandbox-policies.md#authority-and-admission)
+at the Installation root to disable optional rules. Remove overlapping Agent additions or
+opt out before saving or deploying.
 
 Before downgrading, retire affected revisions. Restore a nonempty
-`networkPolicies` list and remove `allowPublicGitReads`.
+`networkPolicies` list and remove `sandboxNetworkPolicyDefaults`.
 
 ### Codex Plugin artifact rules
 

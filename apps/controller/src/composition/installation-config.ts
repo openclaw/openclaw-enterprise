@@ -44,6 +44,8 @@ import {
 import {
   isSupportedPermission,
   parseRepositoryNetworkPolicyCeiling,
+  parseSandboxNetworkPolicyDefaults,
+  requireNoSandboxNetworkPolicyDefaults,
   PERMISSION_ACTIONS,
   RepositoryNetworkPolicyAdmissionError,
   RESOURCE_KINDS,
@@ -53,6 +55,7 @@ import {
 import type {
   RepositoryNetworkPolicyCeiling,
   SandboxNetworkGrant,
+  SandboxNetworkPolicyDefault,
 } from "@openclaw-enterprise/contracts";
 import { asRecord } from "@openclaw-enterprise/utils";
 import { readFile } from "node:fs/promises";
@@ -166,6 +169,7 @@ export interface SelectedDriverConfiguration<T = ConfigurationRecord> {
 export interface InstallationStartupConfiguration {
   readonly repository?: SelectedDriverConfiguration;
   readonly sandboxNetworkPolicyCeiling?: readonly SandboxNetworkGrant[];
+  readonly sandboxNetworkPolicyDefaults?: readonly SandboxNetworkPolicyDefault[];
   readonly repositoryNetworkPolicyCeiling?: RepositoryNetworkPolicyCeiling;
   /** RFC-0026 configured Roles, Groups, and Group bindings; see the configuration reference. */
   readonly iam?: InstallationIAMConfiguration;
@@ -947,6 +951,9 @@ async function composeInstallationConfiguration(
   if (configuration === undefined && options.mode === "production") {
     throw new Error("OCC_CONFIG_PATH must identify the Installation startup YAML.");
   }
+  const sandboxNetworkPolicyDefaults = parseSandboxNetworkPolicyDefaults(
+    configuration?.sandboxNetworkPolicyDefaults,
+  );
   if (
     configuration === undefined ||
     (options.mode === "development" &&
@@ -956,6 +963,7 @@ async function composeInstallationConfiguration(
       configuration.presets === undefined &&
       configuration.repositoryNetworkPolicyCeiling === undefined)
   ) {
+    requireNoSandboxNetworkPolicyDefaults(sandboxNetworkPolicyDefaults);
     if (environment.OCC_CHART_GATEWAY_ROUTING !== undefined) {
       throw new ChartListenerMismatchError(
         "OCC_CHART_GATEWAY_ROUTING requires an Installation with a Compute Driver selection.",
@@ -1198,6 +1206,9 @@ async function composeInstallationConfiguration(
           packageRoot,
           options.packageRoot !== undefined,
         );
+  if (!sandboxSelection || sandboxPackage || options.createSandboxDriver) {
+    requireNoSandboxNetworkPolicyDefaults(sandboxNetworkPolicyDefaults);
+  }
   const boxPackage =
     sandboxSelection?.id === "strands-box-sandbox" && sandboxPackage === undefined
       ? await import("../drivers/sandbox/strands-box/driver.ts")
@@ -1516,6 +1527,7 @@ async function composeInstallationConfiguration(
         sandbox.configuration as unknown as StrandsBoxOptions,
         {
           id: sandbox.id,
+          ...(sandboxNetworkPolicyDefaults && { sandboxNetworkPolicyDefaults }),
           authentication: kubernetes.authentication,
           dns: kubernetes.network.dns,
           routing: kubernetes.gatewayRouting,
@@ -1561,6 +1573,7 @@ async function composeInstallationConfiguration(
       id: sandbox.id,
       implementation: sandbox.implementation,
       backend: openShell,
+      ...(sandboxNetworkPolicyDefaults && { sandboxNetworkPolicyDefaults }),
       operatorOwnedKubernetesResources: preprovisionedNamespace !== undefined,
       stagedRepositoryPolicy: repositoryDeliveryMode === "token-service",
     });
@@ -1673,6 +1686,7 @@ async function composeInstallationConfiguration(
   const installation = Object.freeze({
     occ: Object.freeze({ cluster }),
     ...(sandboxNetworkPolicyCeiling === undefined ? {} : { sandboxNetworkPolicyCeiling }),
+    ...(sandboxNetworkPolicyDefaults && { sandboxNetworkPolicyDefaults }),
     ...(repositoryNetworkPolicyCeiling === undefined ? {} : { repositoryNetworkPolicyCeiling }),
     ...(iamSettings === undefined ? {} : { iam: iamSettings }),
     presets: Object.freeze({ includeDefaults }),

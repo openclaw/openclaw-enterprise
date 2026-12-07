@@ -1,7 +1,7 @@
 ---
 created: "2026-09-21"
 updated: 2026-12-07
-last_updated_session: authoring-run/ab266f13-2550-49df-a5cf-7f739ffc9d81
+last_updated_session: authoring-run/b7cbe5ed-d719-481f-a23b-c982789705b6
 ---
 
 # OpenShell Sandbox provisioning flow
@@ -132,21 +132,17 @@ Supervisor grants accumulate per Namespace. Protected Git preserves DNS and API
 egress through ready endpoints. Empty discovery warns and removes stale rules.
 Failed discovery aborts. Uninstall removes recorded policies.
 
-`internal/occdev/sandbox_network_policy.go:loadSandboxNetworkPolicies` validates
-persisted policies (maximum 1 MiB) before adding them to generated rules.
-Cleanup verifies cluster, project and volume ownership.
-See [startup network policy](../guides/deploy/local-sandbox-network-policy.md).
+`internal/occdev/sandbox_network_policy.go:loadSandboxNetworkPolicies` checks
+[startup policy](../guides/deploy/local-sandbox-network-policy.md) (1 MiB maximum)
+before provisioning. Installation-level `sandboxNetworkPolicyDefaults` preserves
+`[]` across reloads. Omission selects compatible defaults for new revisions only.
+Cleanup checks cluster, project and volume ownership.
 
-`writeInstallation` selects the GitHub Backend and Repo Driver only for the
-Kubernetes-only profile, where `authenticatedOpenShell()` enables mutual TLS.
-Compose omits both. The Kubernetes and EKS guides use
-`docs/snippets/openshell-quickstart/kubernetes/installation.jq`.
-Operators supply App keys and grants.
-
-At revision admission, the OpenShell Driver adds an inspected GitHub read rule
-unless the operator disables it or supplies a conflicting rule. Saved revisions
-keep their defaults. For managed access, OCC TokenService holds the credentials.
-The paired Credential Proxy delivers them for admitted repository selections.
+`writeInstallation` selects the GitHub Backend and Repo Driver only with
+Kubernetes-only mutual TLS (`authenticatedOpenShell()`). Compose omits both.
+Kubernetes and EKS guides use `docs/snippets/openshell-quickstart/kubernetes/installation.jq`.
+Operators supply App keys and grants. Credential Proxy delivers OCC TokenService
+credentials only for admitted selections.
 
 ### 0.1. Check Harness mode support
 
@@ -407,6 +403,8 @@ setup, retry and restart under setgid parents. It excludes Kubernetes and model 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 17:37: Trace the local selection of built-in network rules. (authoring-run/b7cbe5ed-d719-481f-a23b-c982789705b6 - 68076d0d0)
 
 - 2026-12-07 08:18: Gate managed GitHub setup on Gateway authentication. (authoring-run/ab266f13-2550-49df-a5cf-7f739ffc9d81 - 3a72aa1ae)
 

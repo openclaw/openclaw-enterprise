@@ -18,7 +18,7 @@ have no supported in-place upgrade command.
 - [ ] Review [public GitHub reads](../repository-credentials.md#set-github-app-access-for-an-openshell-agent)
       for new OpenShell revisions. To opt out, freeze deployments, upgrade the
       controller, then [apply](production-installation-changes.md)
-      `drivers.sandbox.configuration.policy.allowPublicGitReads: false` before
+      top-level `sandboxNetworkPolicyDefaults: []` before
       any runtime upgrade or deployment.
 - [ ] Missing `presets.files` under `/app/deploy/presets/` stop image preflight
       before quiescence. Remove obsolete entries and restart first. The helper
