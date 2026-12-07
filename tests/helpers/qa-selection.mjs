@@ -12,6 +12,7 @@ const scenarioPresets = {
   "openshell-template-resources": ["Codex"],
   "openshell-optional-plugin-withdrawal": ["OpenClaw"],
   "openshell-token-service-agent": ["OpenClaw"],
+  "openshell-actions-logs": ["OpenClaw"],
   "model-ui": ["OpenClaw"],
   "codex-search-config": ["Codex"],
   "harness-overrides": ["OpenClaw", "Codex"],
@@ -35,21 +36,22 @@ export function selectQaMatrix(env = process.env) {
   assert.ok(["all", "OpenClaw", "Codex"].includes(preset), "invalid QA preset selection");
   const allScenarios = Object.keys(scenarioPresets);
   const input = env.OCC_TEST_QA_SCENARIOS ?? "all";
+  // These scenarios own their prepared installation or setup outside the shared cells.
+  const separate = new Set([
+    "native-restart",
+    "channel-egress-upgrade",
+    "namespace-lifecycle",
+    "oidc-agent-chat",
+    "scratch-volume",
+    "openshell-linear-read",
+    "openshell-template-resources",
+    "openshell-optional-plugin-withdrawal",
+    "openshell-token-service-agent",
+    "openshell-actions-logs",
+    "harness-overrides",
+  ]);
   const defaultScenarios = allScenarios.filter(
-    (name) =>
-      ![
-        "native-restart",
-        "channel-egress-upgrade",
-        "namespace-lifecycle",
-        "oidc-agent-chat",
-        "scratch-volume",
-        "openshell-linear-read",
-        "openshell-template-resources",
-        "openshell-optional-plugin-withdrawal",
-        "openshell-token-service-agent",
-        "codex-search-config",
-        "harness-overrides",
-      ].includes(name),
+    (name) => !separate.has(name) && name !== "codex-search-config",
   );
   const scenarios =
     input === "all" ? defaultScenarios : input.split(",").map((name) => name.trim());
@@ -75,6 +77,12 @@ export function selectQaMatrix(env = process.env) {
     assert.equal(scenarios.length, 1, "oidc-agent-chat requires an exclusive QA selection");
     assert.equal(installation, "kubernetes", "oidc-agent-chat requires Kubernetes");
     assert.equal(preset, "OpenClaw", "oidc-agent-chat requires the OpenClaw preset");
+  }
+  const actionsLogs = scenarios.includes("openshell-actions-logs");
+  if (actionsLogs) {
+    assert.equal(scenarios.length, 1, "Job log withdrawal requires an exclusive QA selection");
+    assert.equal(installation, "kubernetes", "Job log withdrawal requires Kubernetes");
+    assert.equal(preset, "OpenClaw", "Job log withdrawal requires Dedicated OpenClaw");
   }
   const tokenServiceAgent = scenarios.includes("openshell-token-service-agent");
   if (tokenServiceAgent) {
@@ -111,51 +119,16 @@ export function selectQaMatrix(env = process.env) {
       installation: value,
       preset: name,
       scenarios: scenarios.filter(
-        (scenario) =>
-          ![
-            "native-restart",
-            "channel-egress-upgrade",
-            "openshell-template-resources",
-            "namespace-lifecycle",
-            "scratch-volume",
-            "openshell-linear-read",
-            "harness-overrides",
-            "oidc-agent-chat",
-            "openshell-optional-plugin-withdrawal",
-            "openshell-token-service-agent",
-          ].includes(scenario) && applies(scenario, value, name),
+        (scenario) => !separate.has(scenario) && applies(scenario, value, name),
       ),
       unselected: allScenarios.filter(
         (scenario) =>
-          ![
-            "native-restart",
-            "channel-egress-upgrade",
-            "openshell-template-resources",
-            "namespace-lifecycle",
-            "scratch-volume",
-            "openshell-linear-read",
-            "harness-overrides",
-            "oidc-agent-chat",
-            "openshell-optional-plugin-withdrawal",
-            "openshell-token-service-agent",
-          ].includes(scenario) &&
+          !separate.has(scenario) &&
           applies(scenario, value, name) &&
           !scenarios.includes(scenario),
       ),
       notApplicable: allScenarios.filter(
-        (scenario) =>
-          ![
-            "native-restart",
-            "channel-egress-upgrade",
-            "openshell-template-resources",
-            "namespace-lifecycle",
-            "scratch-volume",
-            "openshell-linear-read",
-            "harness-overrides",
-            "oidc-agent-chat",
-            "openshell-optional-plugin-withdrawal",
-            "openshell-token-service-agent",
-          ].includes(scenario) && !applies(scenario, value, name),
+        (scenario) => !separate.has(scenario) && !applies(scenario, value, name),
       ),
     })),
   );
@@ -180,6 +153,19 @@ export function selectQaMatrix(env = process.env) {
   const activeScenarios = [...new Set(cells.flatMap((cell) => cell.scenarios))];
   const repository = activeScenarios.some((name) => name.startsWith("git-"));
   const requiredEnv = [];
+  if (actionsLogs) {
+    requiredEnv.push(
+      "OCC_URL",
+      "OCC_SERVICE_KEY_FILE",
+      "OCC_TEST_OPENSHELL_TOKEN_SERVICE_GATEWAY_ENDPOINT",
+      "OCC_TEST_OPENSHELL_TOKEN_SERVICE_CA_FILE",
+      "OCC_TEST_OPENSHELL_TOKEN_SERVICE_MANAGEMENT_CERT_FILE",
+      "OCC_TEST_OPENSHELL_TOKEN_SERVICE_MANAGEMENT_KEY_FILE",
+      "OCC_TEST_QA_ARTIFACTS",
+      "OCC_TEST_QA_ACTIONS_INPUT_FILE",
+      "OCC_TEST_QA_ACTIONS_WITHDRAW_AGENT",
+    );
+  }
   if (tokenServiceAgent) {
     requiredEnv.push(...tokenServiceAgentLane.requiredEnv);
   }
@@ -410,6 +396,7 @@ export function selectQaMatrix(env = process.env) {
     presets,
     optionalPluginWithdrawal,
     tokenServiceAgent,
+    actionsLogs,
     templateResources,
     cells,
     scenarios,

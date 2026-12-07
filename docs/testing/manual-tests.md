@@ -10,6 +10,7 @@ These lanes have no configured recurring GitHub runs and are excluded from
 `ci`, `full`, and Full Integration dispatch. Select a lane explicitly after
 completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#results-and-cleanup).
 
+- The explicit [Actions job log test](actions-job-logs.md) clears repository access on one disposable Agent.
 - [`channel-egress-upgrade`](../../scripts/ci/test-suites/channel-egress-upgrade.json): requires prepared source/target controller images, the pre-PR-6529 chart, a disposable enforcing cluster, and authorized model/Slack credentials. Run both database modes through the [explicit QA scenario](slack.md#one-off-channel-upgrade-proof).
 - [`postgres-azure-workload-identity`](../../scripts/ci/test-suites/postgres-azure-workload-identity.json): see [Azure PostgreSQL tests](postgresql.md#azure-workload-identity-connections).
 - [`ssh-host`](../../scripts/ci/test-suites/ssh-host.json): requires a disposable Linux/systemd host. Its optional model selector adds provider execution. See [SSH tests](ssh.md).

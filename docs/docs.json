@@ -593,6 +593,10 @@
                         "label": "Access Levels"
                       },
                       {
+                        "page": "reference/repository-credentials/actions-job-logs",
+                        "label": "Actions Job Logs"
+                      },
+                      {
                         "page": "reference/repository-credentials/prepared-native-git",
                         "label": "Prepared Git (Separate)"
                       },
@@ -1069,6 +1073,7 @@
               "testing/openshell-permission-diagnostics",
               "testing/ci/openshell-execution",
               "testing/repository-credentials",
+              "testing/actions-job-logs",
               "testing/static-egress",
               "testing/static-egress-upgrade",
               "testing/protected-repository-custody"

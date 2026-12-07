@@ -175,6 +175,7 @@ See [channel upgrade](../slack.md#one-off-channel-upgrade-proof) and
 `gateway-startup-credentials` (Codex on Kubernetes). Each cell runs only the scenarios
 its Preset and installation support. Other scenarios, including `namespace-lifecycle`,
 require explicit selection.
+Run [`openshell-actions-logs`](../actions-job-logs.md) alone on a prepared pair. It has no hosted job.
 Invalid selections fail before provisioning; missing inputs fail selected checks.
 Without `OCC_TEST_QA_MATRIX=1`, the suite skips.
 

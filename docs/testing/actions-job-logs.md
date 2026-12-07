@@ -1,0 +1,66 @@
+# Test Actions job logs on installed OpenShell
+
+This test **clears all repository access on the first Agent**. Reserve two
+disposable Dedicated OpenClaw Agents for this test alone. Use Kubernetes,
+OpenShell service mode, synchronized clocks, an authorized model with native
+exec, and the image containing the [job reader](../reference/repository-credentials/actions-job-logs.md).
+In one Namespace and App installation, assign each Agent Read with job logs
+for a different private repository. Deploy both.
+
+Choose two known failed jobs. Each log must give one exit diagnostic and one
+error line. Independently verify the exit code and one-based line number.
+Set `OCC_TEST_QA_ACTIONS_INPUT_FILE` to a private JSON file with
+`namespaceId`, `runtimeImage` (full digest reference), `withdraw` and `peer`.
+Both Agent objects need `agentId`, `revisionId`, `version` (saved
+`repositoryAssignmentVersion`), numeric ID strings `repository` and `job`,
+and integers `exitCode` and `errorLine`.
+
+For example, the first Agent object can have this shape. Replace all values.
+Use different Agent, revision, repository and job IDs for the peer.
+
+```json
+{
+  "agentId": "agt_<uuid>",
+  "revisionId": "rev_<uuid>",
+  "version": "<32 lowercase hexadecimal digits>",
+  "repository": "76",
+  "job": "34",
+  "exitCode": 7,
+  "errorLine": 2
+}
+```
+
+Set `OCC_TEST_QA_ACTIONS_WITHDRAW_AGENT` to the first Agent ID.
+Supply `OCC_URL`, `OCC_SERVICE_KEY_FILE` and the four
+`OCC_TEST_OPENSHELL_TOKEN_SERVICE_` Gateway management inputs in the
+[manifest](../../scripts/ci/test-suites/qa-matrix.json). Permit reads,
+chat and the specified Clear. Use a service key file with the key in `data.key`.
+The OCC HTTP and Gateway HTTPS origins must use loopback.
+Set `OCC_TEST_QA_ARTIFACTS` to a fresh private
+directory outside the attempt. Use private regular files for both JSON inputs.
+
+```sh
+CI_RUNNER_DEADLINE_MS=$(node -p 'Date.now()+2400000') CI_RUNNER_TEST_TIMEOUT_MS=1800000 \
+OCC_TEST_QA_INSTALLATION=kubernetes OCC_TEST_QA_PRESET=OpenClaw \
+OCC_TEST_QA_SCENARIOS=openshell-actions-logs \
+node scripts/ci/run-tests.ts run qa-matrix --lifecycle complete \
+  --attempt "${PRIVATE_FRESH_ATTEMPT:?}"
+```
+
+Check `result.json` in the attempt and `matrix.json` under the evidence directory.
+Require a passing `openshell-actions-logs` stage. Expect both reads,
+a policy denial for the peer job on the first Agent,
+withdrawal on the same revision and another successful peer read. A separate
+fresh request checks host denial even if the reader stops locally. Previously
+issued links can remain usable until expiry.
+
+Use an exclusive Sandbox. OpenShell reports the HTTP path for the excluded
+job. A DNS or connection refusal after Clear identifies the host. It has no
+HTTP path. Missing or ambiguous evidence fails the test. The scenario checks
+Gateway policy and behavior. To verify which headers a storage server
+receives, use a separately controlled endpoint.
+
+Leave access withdrawn. If interrupted, inspect the original assignments,
+turns, Providers and `actions-*.txt` in the QA artifacts. Reconcile Clear
+before any retry. After turns stop, remove only verified test files and
+retire the reserved Agents. Never publish logs or signed links.

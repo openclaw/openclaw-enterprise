@@ -332,6 +332,16 @@ test(
         "openshell-optional-plugin-withdrawal",
       );
     }
+    if (selection.actionsLogs) {
+      const { verifyOpenShellActionsLogs } = await import("../helpers/openshell-actions-logs.ts");
+      await stage(
+        context,
+        "kubernetes/OpenClaw/OpenShell",
+        "read a known job, refuse its sibling and withdraw access while the peer still reads",
+        () => verifyOpenShellActionsLogs(artifacts),
+        "openshell-actions-logs",
+      );
+    }
     if (selection.tokenServiceAgent) {
       await stage(
         context,

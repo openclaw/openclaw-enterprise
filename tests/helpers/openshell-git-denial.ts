@@ -105,30 +105,30 @@ function fingerprint(line: ObservedLogLine): string {
     .digest("hex");
 }
 
-function eventTime(value: string | null) {
+export function eventTime(value: string | null) {
   // The real gRPC adapter emits UTC with nine fractional digits. Reject date
   // normalization, but compare millisecond buckets so the final bucket survives.
   assert.ok(
     typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{9}Z$/.test(value),
-    "Git denial has no canonical event time",
+    "OpenShell has no canonical event time",
   );
   const time = Date.parse(value);
   assert.ok(
     Number.isSafeInteger(time) &&
       time >= 0 &&
       new Date(time).toISOString() === `${value.slice(0, 23)}Z`,
-    "Git denial has an invalid event time",
+    "OpenShell has an invalid event time",
   );
   return { milliseconds: time, timestamp: value };
 }
 
-function policyWarning(line: ObservedLogLine): boolean {
+export function endpointPolicyWarning(line: ObservedLogLine, host: string): boolean {
   if (
     line.source !== "sandbox" ||
     line.level !== "WARN" ||
     line.target !== "openshell_supervisor_network::proxy" ||
     line.message !== "Denied staged transparent connection" ||
-    line.fields.reason !== "endpoint github.com:443 is not allowed by any policy"
+    line.fields.reason !== `endpoint ${host}:443 is not allowed by any policy`
   ) {
     return false;
   }
@@ -166,6 +166,14 @@ function appendedIndex(baseline: readonly string[], current: readonly string[]):
     "Git denial log history changed",
   );
   return appendedAt;
+}
+
+/** Refuse a missing or ambiguous boundary instead of reusing a previous turn. */
+export function appendedSandboxLogs(
+  before: readonly OpenShellSandboxLogLine[],
+  current: readonly OpenShellSandboxLogLine[],
+) {
+  return current.slice(appendedIndex(before.map(fingerprint), current.map(fingerprint)));
 }
 
 function stagedDenial(line: ObservedLogLine): boolean {
@@ -333,7 +341,7 @@ export function createOpenShellGitDenial({
             assert.ok(!observedMarker, "Git denial staged evidence follows its DNS marker");
             stage = "policy-pair";
             assert.ok(
-              policyWarning(warning),
+              endpointPolicyWarning(warning, "github.com"),
               "Git denial has competing or unpaired staged records",
             );
             const line = lines[index + 1];
