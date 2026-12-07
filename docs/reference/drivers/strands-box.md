@@ -242,7 +242,7 @@ Omit `stockLauncher` for the receiver.
 
 ### Use a managed OpenAI Source
 
-Before replacing or rolling back controller software, [retire running managed stock Box revisions with the original API and Worker](../../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair). This applies when the controller changes. For dedicated keys, follow the image-pair steps.
+Before changing controller versions, [retire managed stock Box revisions with the original API and Worker](../../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair). For dedicated keys, follow the image-pair steps.
 
 Select the [Strands Box Credential Proxy](selection.md#select-a-credential-proxy)
 with the same ID as the Sandbox. Use an OCE-managed Namespace, `occ` TokenService,
@@ -257,7 +257,10 @@ agentGrants:
     allowRepositoryAccess: true # optional: GitHub App repository access
 ```
 
-Only the named Agent uses this Source under `v8` `standalone` admission. Leave `sandboxNetworkPolicyCeiling` empty; managed plugins and executable-specific rules remain unavailable.
+Under `v8` `standalone` admission, this Source grant covers every process
+in the named Agent. Leave `sandboxNetworkPolicyCeiling` empty. Managed plugins
+remain unavailable. [Additional model routes and renewal](../../design/credential-proxy-architecture.md#which-limits-belong-to-the-runtime)
+are proposed.
 
 #### Repository access and direct API Sources
 
