@@ -1,53 +1,57 @@
 # Recover a partial production upgrade
 
-Keep one operator and the maintenance freeze. Use the original checkout and private
+Keep one operator, the maintenance freeze, the original checkout and private
 [evidence directory](production-upgrade.md). Aliases share its lock.
-Changed directory identity blocks live access.
+Live access requires unchanged directory identity and valid journals.
 
-Keep the original runtime journal `<evidence-directory>.dispatch-state` separate from
-evidence backups. Missing or invalid journals block live access.
+Separate the runtime journal `<evidence-directory>.dispatch-state` from evidence backups.
 For [separate migrations](separate-database-upgrade.md#apply-and-verify-the-prepared-migration),
-retain the journal and keep writers stopped through verification and cleanup.
+retain any `<evidence-directory>.migration-state.json` and keep writers
+stopped through verification and cleanup.
 
-Restored evidence can hide deployments. Check OCC history and audit records
-after possible restoration. Without `prepared`, preserve evidence and reconcile
-prior actions. Confirm preparation never finished before using fresh evidence.
+Restored evidence can hide deployments. Check OCC history and audit records.
+Without `prepared`, preserve evidence and reconcile prior actions. Confirm preparation
+never finished before using fresh evidence.
 
 `--preflight-only` keeps writers serving and cannot resume.
 For immutable Secret refusal, [stage a successor before preparation](immutable-installation-upgrade.md)
 or [preserve the prepared attempt](production-upgrade-command.md#stop-when-the-recorded-installation-secret-is-immutable).
 
-Reconcile processes, Helm, migration, rollout and dispatch. Resume
-with unchanged paths, kubeconfig, OCC URL, scripts, flow, chart and equivalent
-candidates. Resume checks images, nodes, live state, any selected
-`controller-compatibility-results.json` and both Secrets' UIDs and data on a
-[reference switch](immutable-installation-upgrade.md).
+Before [resuming](#resume-an-unfinished-prepared-upgrade), reconcile all process, Helm,
+migration, rollout and dispatch outcomes.
 
-Verify uncertain completion against live state. Preserve `completed` markers,
-which block resume before live access. Clean up without repeating rollout or
-Doctor. New upgrades need fresh evidence.
+Verify uncertain completion against live state. Preserve `completed`, which blocks
+resume before live access. Clean up without repeating rollout or Doctor.
+New upgrades need fresh evidence.
 
 ## Correct unusable comparison inputs
 
-`Cannot compare upgrade YAML` requires readable YAML mappings (including candidates)
-without empty documents and writable evidence. Correct inputs before retrying;
-this does not establish drift.
+`Cannot compare upgrade YAML` does not prove drift. Retry with writable evidence
+and readable YAML mappings (including candidates) without empty documents.
 
 ## Clean up preflight resources
 
-Follow [preflight cleanup](production-preflight-cleanup.md) to remove recorded
-Jobs and dependencies after an interrupted preflight. Preserve the original
-evidence and `.upgrade-lock`; first confirm the helper, children and accepted
-remote operations have settled. Successful cleanup does not authorize resume,
-unlock the upgrade or establish database state.
+After interruption, preserve evidence and `.upgrade-lock`. Once the helper, children
+and accepted remote operations settle, [remove recorded Jobs and dependencies](production-preflight-cleanup.md).
+Cleanup cannot authorize resume, unlock the upgrade or establish database state.
 
 ## Resume an unfinished prepared upgrade
+
+Resume checks script and flow hashes.
+Older helpers can overwrite case-only edits to protected Helm values.
+Before `--resume`, confirm Bash starts the helper with `nocasematch` off.
+Check exported `BASHOPTS` and `BASH_ENV` startup scripts.
+
+Use unchanged paths, kubeconfig, OCC URL and chart with equivalent candidates.
+Resume checks images, nodes, live state, any selected
+`controller-compatibility-results.json` and both Secrets' UIDs and data on a
+[reference switch](immutable-installation-upgrade.md).
 
 Failed application identity or migration preflight blocks further stops and
 Helm submission. Inspect the latest `upgrade-preflight-resume.*/preflight-{api,worker,migration}.log`
 and `preflight-*-logs.err`. Reconcile connection or migration failures and
-unknown creates. Use the original, hash-matching checkout to run
-`--cleanup-preflight` for historical `migration-preflight-resume.*` attempts.
+unknown creates. For older `migration-preflight-resume.*` attempts, run
+`--cleanup-preflight` from the original checkout.
 
 For `--verify-agent`, keep `agent-continuity.json` and review
 `agent-continuity-after*.json`. Restore readiness for the recorded revision
