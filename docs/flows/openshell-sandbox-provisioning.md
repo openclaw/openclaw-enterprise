@@ -1,7 +1,7 @@
 ---
 created: "2026-09-21"
-updated: 2026-12-06
-last_updated_session: authoring-run/8dddd2cc-4dab-4322-8ca1-1b3ca28649fd
+updated: "2026-12-07"
+last_updated_session: "authoring-run/7e4d7a88-ffc7-441b-ae0f-4ce8339941d1"
 ---
 
 # OpenShell Sandbox provisioning flow
@@ -38,10 +38,15 @@ graph TD
 
 The [Kubernetes-only launcher](docker-compose-development.md#5-prepare-the-optional-openshell-development-profile)
 installs a managed OpenShell Gateway, OpenShell workspace StorageClass and private
-Envoy routes. It scopes API and worker workload access to the bootstrap OCE
-Namespace, not the OpenShell Harness namespace. Compose installs the same
-managed integration and retains the administrator kubeconfig for its disposable
-cluster. Both profiles manage the Harness through the OpenShell API. The
+Envoy routes. After Compute creates the bootstrap OCE Namespace,
+`internal/occdev/openshell_k3d.go:configureManagedOpenShellTenant` verifies its
+identity, saves its name in `namespaceWorker.tenantNamespace`, and upgrades the
+release before applying tenant RoleBindings. The chart preserves the restriction
+on worker Namespace writes when the repository or Keycloak steps upgrade with
+those values. The Kubernetes quickstart saves the same setting before granting
+workload access to the tenant. Neither grants workload access in the OpenShell
+Harness namespace. Compose installs the same managed integration and retains the
+administrator kubeconfig for its disposable cluster. Both profiles manage the Harness through the OpenShell API. The
 launcher enables `enable_gateway_service_routing` in the OpenShell 0.1.11 chart
 so OCC and the Agent Gateway can connect to Harness HTTP and WebSocket services.
 
@@ -208,6 +213,8 @@ setup, retry and restart under setgid parents. It excludes Kubernetes and model 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 09:43: Trace how Helm retains the bootstrap Namespace write scope. (authoring-run/7e4d7a88-ffc7-441b-ae0f-4ce8339941d1 - b7da4530943cb4b8f9d02d3b43c87cda6fb3d717)
 
 - 2026-12-03 11:02: Trace managed Workspace setup with the OpenShell 0.1.11 Gateway listener. (authoring-run/489ab2b3-7eba-4137-8fd8-7502b8dd4ed8 - 1a197ac46398b8fd3f0cdca9c9f0d517e9ea1505)
 - 2026-12-06 01:24: Trace managed GitHub configuration in fresh OpenShell quickstarts. (authoring-run/8dddd2cc-4dab-4322-8ca1-1b3ca28649fd - da40f288)

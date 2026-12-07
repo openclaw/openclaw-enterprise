@@ -80,6 +80,13 @@ authenticated, TLS-checked, read-only Kubernetes Namespace access before serving
 requests or claiming work. Installed Drivers validate their own reviewed
 configuration and implementation-specific prerequisites.
 
+After bootstrap, set Helm `namespaceWorker.tenantNamespace` to the existing
+OCE tenant's Kubernetes name to limit worker Namespace writes. The worker can
+patch or delete that Namespace but cannot create Namespaces. It still has
+cluster-wide Namespace read access. Keep the value on upgrades. This setting
+neither grants workload access nor changes bootstrap; do not combine it with
+`preprovisionedNamespace`.
+
 Agent workspace-file requests use the selected Compute Driver's private gateway
 endpoint; [private Agent gateway routes](../drivers/kubernetes-compute/networking-and-isolation.md#private-agent-gateway-routes)
 define the hostname contract and each setting's role.

@@ -14,6 +14,12 @@ source docs/snippets/openshell-quickstart/stage-session.sh
 node scripts/ci/k3d-quickstart/setup-blocks.ts "$RUN_DIR"
 source "$RUN_DIR/setup-before-browser.sh"
 
+# The operator-session upgrade must preserve the launcher's Namespace write scope.
+worker_sa="system:serviceaccount:$PLATFORM_NS:openclaw-enterprise-worker"
+kube auth can-i patch "namespaces/$TENANT_NAMESPACE" --as="$worker_sa" --quiet
+[[ $(kube auth can-i create namespaces --as="$worker_sa" || true) == no ]]
+[[ $(kube auth can-i delete "namespaces/openshell-openshell-gateway-$TENANT_NAMESPACE" --as="$worker_sa" || true) == no ]]
+
 # Verify the bootstrap file in the same Agent workspace before and after onboarding.
 revision=$(request GET "$base/agents/$agent" | jq -er .data.activeRevisionId)
 harness_namespace="openshell-openshell-gateway-${TENANT_NAMESPACE:?}"

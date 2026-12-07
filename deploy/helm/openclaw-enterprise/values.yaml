@@ -339,6 +339,11 @@ worker:
   maxAttempts: 5
   convergenceTimeoutMs: 900000
 
+# After bootstrap, restrict Namespace writes to this existing tenant's Kubernetes name.
+# Empty allows the worker to provision new Namespaces.
+namespaceWorker:
+  tenantNamespace: ""
+
 # Closed OpenShell canary only: operator-owned Namespace, no initialization Job.
 # Bind the existing OCE Namespace ID and independently observed Kubernetes UID.
 preprovisionedNamespace: {}
