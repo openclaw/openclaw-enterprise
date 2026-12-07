@@ -14,7 +14,7 @@ Compute prepares a Strands Box Harness for each dedicated Kubernetes Codex Agent
 
 Configure [Kubernetes Compute and Strands Box](../reference/drivers/strands-box.md). Compute passes the revision, namespace and workload requirements through [`apps/controller/src/drivers/compute/kubernetes/harness/runtime.ts:SandboxHarnessRuntime.prepare`](../../apps/controller/src/drivers/compute/kubernetes/harness/runtime.ts).
 
-Build the provider layer from [its Dockerfile](../../deploy/runtime/strands-box/Dockerfile) for the target OCE runtime architecture. Supply reviewed `strands-box`, `strands-box-sock-alias` and `strands-box-contain-trampoline` binaries, matching modules in `bridge/`, and build arguments `OCE_RUNTIME_IMAGE` and `STRANDS_BOX_SOURCE_REVISION`. The image runs as `node`.
+[Build the companion](../guides/integrations/build-strands-box-companion.md) for the target OCE runtime architecture with reviewed `strands-box`, `strands-box-sock-alias` and `strands-box-contain-trampoline` binaries, matching modules in `bridge/`, and [its Dockerfile](../../deploy/runtime/strands-box/Dockerfile). The image runs as `node`.
 
 ## Flow
 
@@ -60,8 +60,9 @@ Both listeners allow five seconds from TCP acceptance for the TLS handshake. On 
 The [opt-in preview](../reference/drivers/strands-box.md#stock-launcher-preview)
 uses unmodified Box v0.3.3. Both launchers set `EXPERIMENTAL_LINUX_SUPPORT=TRUE`.
 Kubernetes supplies the model key to the trusted launcher, which passes it to Box.
-Keep the key inaccessible to the Agent and its children inside Box. Only the
-workspace node connects to the Gateway. The Agent reaches OpenAI through Box.
+The Agent and its children run inside Box in the same container. They must be
+unable to read the key from either process. The workspace node connects to the
+Gateway. The Agent has no Gateway tunnel and reaches OpenAI through Box.
 
 Verify the [Linux archive](https://github.com/strands-agents/box/releases/tag/v0.3.3)
 and extracted binaries before building.
@@ -77,19 +78,18 @@ and extracted binaries before building.
 | `amd64`      | `strands-box-contain-trampoline` | `1360d73dd4de035765cbc719867a20a474d4d328d9300425e627bd5abbc7c159` |
 | `amd64`      | `strands-box-sock-alias`         | `768298a2d285413dec6181efe965c28c84f79ad887cfe59e721a81c17e5c0465` |
 
-Keep the unchanged `oce-strands-box-v0.3.1` AppArmor and seccomp profiles and
-RuntimeClass guard. Before using v0.3.3, verify profile enforcement, restored
-procfs masks and the required matching listener certificate receipt. Qualify the
-Agent and a child process as described below. Artifacts alone are insufficient.
+Before deploying v0.3.3, verify admission, enforced `oce-strands-box-v0.3.1` AppArmor and seccomp profiles, restored procfs masks and the matching listener certificate receipt. Qualify the Agent and a child process. Artifacts alone are insufficient.
 
-Use an isolated cluster. The [guarded tenant](../reference/drivers/kubernetes-compute/configuration.md#guarded-managed-inference)
-forbids exemptions. For managed inference, [startup](../../apps/controller/src/composition/installation-config.ts)
-checks the approved file. [Box](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts)
+On [EKS 1.36](../guides/deploy/strands-box-installation.md), use a dedicated key and keep the RuntimeClass exemption off. [Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts) verifies the managed tenant UID, Gateway membership and Pod Security labels; Configuration and Secrets verify the tenant before storage access. For [retirement](../guides/deploy/strands-box-installation.md#6-retire-or-recover), [`scripts/lib/stock-box-transition.ts:prepareStockBoxTransition`](../../scripts/lib/stock-box-transition.ts) checks bound inputs offline; only unbind accepts a saved zero Worker count after verifying a completed API-only bind, and all unbinds require verified Restricted enforcement first.
+
+The separate [managed inference preview](../reference/drivers/kubernetes-compute/configuration.md#guarded-managed-inference)
+also forbids exemptions. [Startup](../../apps/controller/src/composition/installation-config.ts)
+checks the approved file. The [Sandbox Driver](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts)
 rechecks the Namespace before Worker authorization for material and release.
 
-The following setup keeps tenant labels Restricted. Its RuntimeClass exemption
-skips all Pod Security checks for that class cluster-wide. Keep the validating
-policy active throughout the exemption.
+### Self-managed admission
+
+Isolate the Kubernetes 1.35 cluster and keep tenant labels Restricted. Exempting `oce-strands-box` skips every Pod Security check for that class cluster-wide. Keep the validating policy and Deny binding active throughout.
 
 1. Pin the provider image by digest and verify the Box release binaries.
    Select `kubernetes.io/arch: arm64` or `kubernetes.io/arch: amd64` to match
@@ -99,27 +99,24 @@ policy active throughout the exemption.
    The seccomp generator requires the OCI Linux specification from an ordinary
    Restricted container using the reviewed containerd defaults.
 2. Install the [admission policy and deny binding](../../deploy/runtime/strands-box/admission/render.mjs)
-   for the target Kubernetes namespace name, exact image, and ReplicaSet
-   controller ServiceAccount. Pass the Kubernetes `request.namespace` value
-   (the OCE-managed `oce-<15-hex>` name or a pre-created Restricted Kubernetes
-   namespace registered via `existingNamespace`), not the OCE Namespace display
-   name. Match that name and apply the required Compute settings in the
-   [Stock launcher preview](../reference/drivers/strands-box.md#stock-launcher-preview)
-   configuration. Verify policy status before installing the class and its
-   exemption. Only trusted operators may change policy, bindings, the class or
-   node profiles. Keep workload templates, configuration, Secrets and exec or
-   attach access exclusive to trusted operators and OCE. Exclude untrusted
-   mutating webhooks. The Pod creator check identifies the controller, not the
-   Deployment author.
+   for the exact image, ReplicaSet controller ServiceAccount and
+   `request.namespace`. Use the same namespace in the
+   [stock launcher configuration](../reference/drivers/strands-box.md#stock-launcher-preview)
+   with its required Compute settings. Use the managed `oce-<15-hex>` name or
+   a pre-created Restricted namespace registered via `existingNamespace`.
+   Verify policy status before installing the class and exemption. Only trusted
+   operators may change policies, bindings, the class or node profiles. Restrict
+   workload templates, configuration, Secrets, exec and attach to trusted operators
+   and OCE. Exclude untrusted mutating webhooks. The creator check identifies
+   the controller only. Restrict who can write its Deployment.
 3. Check [admission](../../deploy/runtime/strands-box/admission/check.mjs)
    against the generated Deployment. The lab uses the
-   `kube-system:replicaset-controller` ServiceAccount. Compare sensitive path access inside Box
-   and in a child process with a Restricted container on the same node.
-   Use a disposable value. Confirm the launcher passes it to Box and that neither
-   the Agent nor its child can recover it from either process, including after
-   deletion of the launcher’s JavaScript environment entry. Verify a Box
-   request succeeds.
-   Repeat qualification after Box, node or runtime upgrades.
+   `kube-system:replicaset-controller` ServiceAccount. Compare sensitive path
+   access in the Agent and child against a same-node Restricted container.
+   Confirm the launcher passes a disposable value to Box and neither Agent nor
+   child can recover it, even after the launcher deletes its JavaScript
+   environment entry. Verify a Box request succeeds. Requalify after Box, node
+   or runtime upgrades.
 4. Stop the Agent and confirm its Pods are gone before teardown. Remove the
    exemption before removing the guard. Deleting the policy or binding first
    removes protection even with `failurePolicy: Fail`.
@@ -282,5 +279,6 @@ Inspect revision and Pod status. Keep bearer headers and Secret values out of lo
 ## Changelog
 
 - 2026-12-07 08:22: Shorten the default transport explanation and preserve earlier changes in the linked history. (authoring-run/a4a1615f-ddd8-45f0-bfa9-65a8fefdbc49 - 7779ccb03dd46b8ec15e11a22c136ccad964b015)
+- 2026-12-06 10:49: Document EKS stock Box installation and unbind after API-only bind. (authoring-run/f4b4d980-9513-4f58-a713-51830953c7f7 - 78554224a32d0471a84da89a17207f330bc34773)
 
 [Earlier entries](strands-box-companion/history.md).

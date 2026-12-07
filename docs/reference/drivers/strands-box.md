@@ -165,20 +165,25 @@ deletion steps.
 
 ## Stock launcher preview
 
-Use a separate, operator-controlled installation. The launcher accepts one
-Kubernetes namespace and rejects others (`SANDBOX_HARNESS_UNSUPPORTED`).
-In managed Source mode, `agentGrants` allows **one Agent per installation**,
-even if Agents share a Source.
+For dedicated keys on EKS 1.36, follow the [EKS guide](../../guides/deploy/strands-box-installation.md)
+for an OCE-managed tenant. Verify the independent
+[all-Pod guard](kubernetes-compute/configuration.md#guarded-stock-box-tenant)
+before switching to Baseline, and keep the RuntimeClass exemption off.
+
+For self-managed Kubernetes 1.35, use an isolated, operator-controlled
+installation. The launcher rejects requests outside its single Kubernetes namespace
+(`SANDBOX_HARNESS_UNSUPPORTED`). In managed Source mode, `agentGrants` allows
+**one Agent per installation**, even with a shared Source.
 
 [Build and verify the companion](../../guides/integrations/build-strands-box-companion.md).
-Run the Worker to create a managed tenant. During setup, allow only operator
-access, block deployments and keep the RuntimeClass exemption off.
+Run the Worker to create a managed tenant. Restrict access to operators, block
+deployments and keep the RuntimeClass exemption off during setup.
 
 [Install](../../guides/deploy/production-installation.md) with the stock settings
-below. For `stockLauncher.namespace`, choose an unused name outside `oce-`
-that differs from the control-plane namespace. Never create or adopt it.
-Start in dedicated-key mode. Omit `agentGrants`, the GitHub Backend,
-`repository` and its ceiling. Allow only `api.openai.com:443`.
+below. For `stockLauncher.namespace`, pick an unused name outside `oce-`
+that differs from the control-plane namespace; never create or adopt it.
+Start in dedicated-key mode (omit `agentGrants`, the GitHub Backend,
+`repository` and its ceiling; allow only `api.openai.com:443`).
 For managed Sources, select the `occ` TokenService now and follow the
 [managed Source setup](#use-a-managed-openai-source).
 
@@ -187,7 +192,7 @@ For managed Sources, select the `occ` TokenService now and follow the
    - Existing Kubernetes namespace: [prepare it for Compute](kubernetes-compute/networking-and-isolation.md#namespaces-and-isolation) with the external ownership annotation, Restricted labels and tenant RoleBindings, then register via [`existingNamespace`](../namespaces.md#ownership-and-supported-operations).
      Never pass the OCE display name (for example, `team-test`) or `controlPlanePeer.namespace`.
 
-2. For a Restricted Namespace, install the rendered [admission policy and deny binding](../../flows/strands-box-companion.md#stock-launcher) before enabling the RuntimeClass exemption. Verify tenant RBAC and exclude alternate writers first. For Kubernetes 1.36 with Baseline enforcement, follow the [guarded tenant procedure](kubernetes-compute/configuration.md#guarded-stock-box-tenant) and verify its independently supplied all-Pod guard before switching enforcement.
+2. Install the rendered [admission policy and deny binding](../../flows/strands-box-companion.md#self-managed-admission) before enabling the RuntimeClass exemption. Verify tenant RBAC and exclude alternate writers first.
 3. Configure `drivers.compute.configuration` and `strands-box-sandbox` with the Compute settings, `network.providerHarness` supervisor route, matching `kubernetes.io/arch` (`arm64` or `amd64`) and node seccomp profile, and control-plane peer. Replace `oce-0123456789abcde` with your Kubernetes namespace name:
 
 ```yaml
@@ -216,11 +221,11 @@ drivers:
 
 Omit `agentGrants` for a dedicated key. For managed inference, [register the pair](#use-a-managed-openai-source).
 
-[Apply changes](../../guides/deploy/production-installation-changes.md) with matching chart and images. On an immutable startup Secret, stage a successor Secret (`installation.secretName`, same Installation ID and key) and retain the original until rollout and API/Worker startup checks pass.
+[Apply changes](../../guides/deploy/production-installation-changes.md) with matching chart and images. On an immutable startup Secret, stage a successor Secret (`installation.secretName`, same Installation ID and key) and keep the original until rollout checks pass.
 
-Set `servicePrincipalCredentials: { mode: disabled }`. Stock rejects projected service account tokens. Keep the OpenAI defaults.
+Set `servicePrincipalCredentials: { mode: disabled }`. Stock rejects projected tokens. Keep the OpenAI defaults. Omit the receiver `baseUrl`.
 
-Dedicated-key mode serves a dedicated Codex Agent with a static OpenAI API key on unmodified Box 0.3.3 (`EXPERIMENTAL_LINUX_SUPPORT=TRUE`). Verify release artifacts and requalify profiles per [stock launcher requirements](../../flows/strands-box-companion.md#stock-launcher). Box issues a placeholder substituted only on `POST api.openai.com/v1/responses`; set OpenAI spending limits since every container process can call it. It uses `unprotected` admission (no Git, extra endpoints, standalone search or managed plugins). When migrating from another launcher, stop old revisions first using a fresh Agent and key while retaining the original Worker for cleanup. Stop halts execution; rotate static keys after retirement or revoke immediately at OpenAI. Omit `stockLauncher` to keep the receiver.
+Dedicated-key mode serves a dedicated Codex Agent with a static OpenAI API key on unmodified Box 0.3.3 (`EXPERIMENTAL_LINUX_SUPPORT=TRUE`). Verify release artifacts and requalify profiles per [stock launcher requirements](../../flows/strands-box-companion.md#stock-launcher). Box substitutes its placeholder only on `POST api.openai.com/v1/responses`; set OpenAI spending limits since every container process can call it. It uses `unprotected` admission (no Git, extra endpoints, standalone search or managed plugins). When migrating launchers, stop old revisions first with a fresh Agent/key while retaining the original Worker for cleanup. Stop halts execution; rotate or revoke static keys after retirement. Omit `stockLauncher` to keep the receiver.
 
 ### Use a managed OpenAI Source
 

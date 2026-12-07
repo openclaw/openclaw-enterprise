@@ -684,6 +684,7 @@ export async function attachStagedBoxKubernetesHarness(
   });
 
   return {
+    gatewayName,
     harnessName,
     podUid,
     holdPodOnDelete() {

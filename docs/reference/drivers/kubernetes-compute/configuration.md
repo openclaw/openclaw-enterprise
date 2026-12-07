@@ -291,7 +291,9 @@ and release mounts. Reject a dedicated key, refresh mount or extra identity.
 A Namespace read cannot prevent a later change by another writer.
 
 Follow the [controller handoff](../../../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair)
-in both directions. Removing the grant alone cannot switch modes.
+in both directions. Even stopped managed revisions can prevent dedicated-key
+startup. Recover with the compatible managed predecessor. Keep guards and
+restrictions on uncertainty.
 
 ## Experimental execution cluster
 
