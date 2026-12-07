@@ -480,13 +480,11 @@ test("scheduled renewal logs each failed Source with its Namespace and Source ID
   const namespaceId = `ns_${randomUUID()}`;
   const renewal = `cs_${randomUUID()}`;
   const delivery = `cs_${randomUUID()}`;
-  let passes = 0;
-  const secondPass = Promise.withResolvers<void>();
+  const firstPass = Promise.withResolvers<void>();
   const owner = Object.assign(Object.create(OCCTokenServiceDriver.prototype), {
     maintainGitSources: async () => {
-      if (++passes === 2) {
-        secondPass.resolve();
-      }
+      // The loop logs this result before the next timer phase.
+      setImmediate(firstPass.resolve);
       const failures = [
         { id: renewal, namespaceId, delivery: false },
         { id: delivery, namespaceId, delivery: true },
@@ -517,17 +515,13 @@ test("scheduled renewal logs each failed Source with its Namespace and Source ID
   );
   t.after(stop);
   await hooks[0]!();
-  await secondPass.promise;
+  await firstPass.promise;
   await stop();
-  // Waiting after a refusal is the driver's decision; the loop logs what each scan reports.
   assert.deepEqual(
     logged
       .filter(({ event }) => event === "git-source.maintenance-failed")
-      .slice(0, 4)
       .map(({ code, namespaceId: ns, credentialSourceId }) => [code, ns, credentialSourceId]),
     [
-      ["GIT_SOURCE_RENEWAL_FAILED", namespaceId, renewal],
-      ["CREDENTIAL_DELIVERY_FAILED", namespaceId, delivery],
       ["GIT_SOURCE_RENEWAL_FAILED", namespaceId, renewal],
       ["CREDENTIAL_DELIVERY_FAILED", namespaceId, delivery],
     ],

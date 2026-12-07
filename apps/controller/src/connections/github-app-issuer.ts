@@ -41,30 +41,20 @@ export class GitHubTokenRefusedError extends Error {
 }
 
 /**
- * GitHub throttles with 429, or with 403 and an exhausted quota, a Retry-After header or a
- * rate-limit message. Returns the wait it asks for: the later of the retry and reset times,
- * or a minute when it gives neither. The anonymous reader keeps its own copy of this rule:
- * it is one file that imports nothing from the Controller.
+ * The wait after a 4xx mint: the later of GitHub's Retry-After and the reset of an exhausted
+ * quota, or a minute when it names neither. At most one token lifetime (an hour, GitHub's
+ * longest quota window), so a wrong value cannot park the Source.
  */
-function throttledMintWaitMs(
-  status: number,
+function refusedMintWaitMs(
   headers: Readonly<Record<string, string | string[] | undefined>>,
-  body: Buffer,
   now: number,
-): number | undefined {
-  const exhausted = headers["x-ratelimit-remaining"] === "0";
-  const throttled =
-    status === 429 ||
-    (status === 403 &&
-      (exhausted ||
-        Boolean(headers["retry-after"]) ||
-        /rate limit|abuse detection/i.test(body.subarray(0, 4096).toString())));
-  if (!throttled) {
-    return undefined;
-  }
-  const reset = exhausted ? Math.max(1, Number(headers["x-ratelimit-reset"]) - now / 1000) : 0;
-  const seconds = Math.max(Number(headers["retry-after"]) || 0, reset || 0) || 60;
-  return Math.max(1, seconds) * 1000;
+): number {
+  const reset =
+    headers["x-ratelimit-remaining"] === "0"
+      ? Math.max(1, Number(headers["x-ratelimit-reset"]) - now / 1000)
+      : 0;
+  const seconds = Math.max(Number(headers["retry-after"]) || 0, reset || 0);
+  return Math.min(seconds * 1000 || refusedMintRetryMs, tokenLifetimeMs);
 }
 
 export interface GitHubAppIssuerOptions {
@@ -279,8 +269,7 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
     try {
       return {
         status: reply.status,
-        // Set only for a throttled reply, which carries no token.
-        throttledMs: throttledMintWaitMs(reply.status, reply.headers, reply.body, now()),
+        headers: reply.headers,
         ...parseInstallationTokenResponse(reply.body),
       };
     } finally {
@@ -368,9 +357,7 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
         const reply = await mint(scope.installationId, jwt, body, signal);
         candidate = reply.token;
         if (reply.status >= 400 && reply.status < 500) {
-          // Wait as long as GitHub asks for a throttle, but at most one token lifetime
-          // (an hour, GitHub's longest quota window), so a wrong value cannot park the Source.
-          retryAfterMs = Math.min(reply.throttledMs ?? refusedMintRetryMs, tokenLifetimeMs);
+          retryAfterMs = refusedMintWaitMs(reply.headers, now());
         }
         if (
           projection?.expiresAt === invalidGitHubGrantExpiry &&
