@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-07"
-last_updated_session: "authoring-run/2eb07838-ea4c-4da6-a624-9b4b0534bff3"
+last_updated_session: "authoring-run/087cc9f0-96c4-4e98-aa4b-4366d1b5b549"
 ---
 
 # Audit ledger flow
@@ -131,9 +131,11 @@ Deploy a new revision to pick up the default. See
 
 The runtime and OCC share the bounded filter in
 `packages/audit/src/protected-content.ts:sanitize`.
-It removes recognized credentials, including Cookie and Set-Cookie headers.
-It checks decoded JSON strings. If the byte limit or ambiguous quoting hides
-the end of a credential, the filter can discard the rest of that text.
+The filter checks decoded text for credentials, including Cookie and
+Set-Cookie headers and signed links. It finds overlapping matches before
+it replaces any text. It omits entries if the key contains a recognized
+credential or encodes a JSON string, object or array. If the byte limit or
+ambiguous quoting hides a boundary, the filter can discard extra text.
 For recognized attachments it keeps selected display names, media types,
 counts and sizes. It drops paths, URLs and payloads, including arrays of
 file bytes. Unrecognized sensitive text can survive. Treat captured content
@@ -201,6 +203,8 @@ the native Credential Proxy does not issue those receipts.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 01:57: Explain how the filter handles overlapping credentials, byte limits and sensitive keys. (authoring-run/087cc9f0-96c4-4e98-aa4b-4366d1b5b549 - 187920d33cf76892fbe683f5e63c4ab1d0806fb6)
 
 - 2026-12-07 01:13: Describe how the accompanying filter handles quoted credentials and attachment arrays. (authoring-run/2eb07838-ea4c-4da6-a624-9b4b0534bff3 - e2ad8f1f7edcb4d6dbb4bf42a24f412040f5bb30)
 

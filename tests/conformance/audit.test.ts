@@ -57,6 +57,7 @@ import { startAuditTranscriptPeer } from "../helpers/audit-transcript-peer.ts";
 import { createTranscriptCapture } from "../../deploy/runtime/managed-runtime-audit/transcript-observations.mjs";
 import { selfSigned } from "../helpers/certificates.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
+import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import { waitFor, waitUntil, within } from "../helpers/wait-for.ts";
 
 // Production callers create an event with the factory, then append it to the sink.
@@ -1253,7 +1254,10 @@ test("transcript capture fences reopened runs and excludes ambiguous linked inpu
   capture.close();
 });
 
-test("runtime transcript delivery removes credential values and private attachment locations", async (t) => {
+test("runtime delivery removes credential values and private attachment locations", async (t) => {
+  const maxItemBytes = 4096;
+  const credentialUrl = (password: string) =>
+    syntheticCredentialUrl({ username: "alice", password, host: "example.test" });
   const deliveries: Record<string, unknown>[] = [];
   const { openRevisionSink } = await runtimeAuditSinkFixture(
     t,
@@ -1264,7 +1268,7 @@ test("runtime transcript delivery removes credential values and private attachme
       }
       return 204;
     },
-    { version: randomUUID(), enabled: true, maxItemBytes: 4096 },
+    { version: randomUUID(), enabled: true, maxItemBytes },
   );
   const sink = await openRevisionSink("rev_filtered", randomBytes(32).toString("base64url"));
   await waitUntil("runtime capture policy", () => sink.captureStatus()?.enabled === true);
@@ -1282,6 +1286,9 @@ test("runtime transcript delivery removes credential values and private attachme
         type: "text",
         text: JSON.stringify({
           line: JSON.stringify("password='head\\' private-tail'"),
+          // Filtering the embedded assignment first used to erase @ and expose the prefix.
+          link: "before " + credentialUrl("private-prefix-token='tail'") + " after",
+          byUrl: { "https://example.test/report?token=private-key": 1, public: 2 },
           attachment: { filename: "sample.bin", file: [65, 66, 67, 68], size: 4 },
         }),
       },
@@ -1302,8 +1309,27 @@ test("runtime transcript delivery removes credential values and private attachme
   assert.match(wire, /"filename":"sample\.bin"/u);
   assert.match(wire, /"size":4/u);
   assert.match(wire, /"file":\[\]/u);
-  assert.doesNotMatch(wire, /private|quoted/u);
   transcript.close();
+
+  // The header shrinks enough to fit a leaked password. Cut inside it, before @,
+  // and immediately after @, when the filter still cannot see the host.
+  const tail = "\nvisible " + credentialUrl("private-password");
+  for (const offset of [-2, 0, 1]) {
+    const value = "Cookie: ".padEnd(maxItemBytes - tail.indexOf("@") - offset, "x") + tail;
+    sink.capture({ action: "agent.tool_call.result_observed", eventId: randomUUID() }, [
+      { kind: "tool_result", value },
+    ]);
+  }
+  await waitUntil("bounded tool deliveries", () => deliveries.length === 4);
+  assert.doesNotMatch(JSON.stringify(deliveries), /private|quoted/u);
+  assert.match(wire, /before \[REDACTED\] after/u);
+  assert.match(wire, /"byUrl":\{"public":2\}/u);
+  for (const delivery of deliveries.slice(1)) {
+    const item = JSON.stringify(delivery.items);
+    assert.match(item, /visible/u);
+    assert.match(item, /"partial":true/u);
+    assert.match(item, /"redacted":true/u);
+  }
   await sink.close();
 });
 
@@ -2961,6 +2987,7 @@ test("protected text removes complete headers and quoted secrets even at the cap
   const quoted = 'password="private first private-tail"';
   for (const value of [
     adjacent,
+    'password="token=head" private-tail"',
     'Cookie: password="private first\nprivate-tail"',
     JSON.stringify(quoted),
     JSON.stringify(JSON.stringify(quoted)),
@@ -2995,6 +3022,18 @@ test("protected text removes complete headers and quoted secrets even at the cap
   assert.match(String(prepared.value), /keep this line/u);
   assert.match(String(prepared.value), /keep this suffix/u);
   assert.doesNotMatch(String(prepared.value), /private/u);
+});
+
+test("protected maps omit sensitive keys without overwriting ordinary entries", () => {
+  const value = {
+    "[REDACTED]": "keep",
+    '"pass\\u0077ord=private-value"': "omit",
+    "https://example.test/report?sig=private-key": "omit",
+  };
+  const item = prepareRuntimeAuditContent("tool_result", value, 4096);
+  assert.ok(item?.redacted);
+  assert.ok(item.value && typeof item.value === "object");
+  assert.deepEqual(Object.entries(item.value), [["[REDACTED]", "keep"]]);
 });
 
 test("nested attachments expose details only across message, model, and tool content", () => {

@@ -12,6 +12,7 @@ import { PostgresPlatformState } from "../../packages/occ/src/index.ts";
 import { createAuditDelivery } from "../../deploy/runtime/managed-runtime-audit/sink.mjs";
 import { createToolAudit } from "../../deploy/runtime/managed-runtime-audit/tools.ts";
 import type { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
+import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import { waitUntil } from "../helpers/wait-for.ts";
 import { credential, startListener } from "./postgres-agent-audit-gateway-case.ts";
 import { checkRuntimeHookContent } from "./postgres-runtime-hook-content-case.ts";
@@ -85,6 +86,8 @@ export async function checkRuntimeProtectedContent(
       ts: Date.now(),
       data: { phase: "attempt_started", name: "read", toolCallId, attemptId },
     });
+    const credentialUrl = (password: string) =>
+      syntheticCredentialUrl({ username: "alice", password, host: "example.test" });
     tracker.afterToolCall(
       {
         toolName: "read",
@@ -93,6 +96,12 @@ export async function checkRuntimeProtectedContent(
         result: {
           text: 'Cookie: session=private-cookie; other=private-other\npassword="private first private-tail" runtime marker',
           line: JSON.stringify("password='head\\' private-tail'"),
+          link: "before " + credentialUrl("private-prefix-token='tail'") + " after",
+          byUrl: {
+            "https://example.test/report?sig=private-key": 1,
+            public: 2,
+            token: "private-value",
+          },
           files: [
             { filename: "https://example.test/private-download" },
             { filename: "C:\\private-dir\\notes.txt" },
@@ -104,6 +113,13 @@ export async function checkRuntimeProtectedContent(
             bytes: "attachment-must-not-travel",
             url: "https://example.test/private",
           },
+          // The item limit falls inside this password. The header shrinks on
+          // the wire, so an exposed prefix would fit in the encrypted record.
+          clipped:
+            "Cookie: " +
+            "x".repeat(2048) +
+            "\nvisible " +
+            credentialUrl("private-cut-" + "x".repeat(4096)),
         },
       },
       context,
@@ -217,7 +233,12 @@ export async function checkRuntimeProtectedContent(
     const content = output.json().data.content;
     assert.match(content, /runtime marker/u);
     assert.doesNotMatch(content, /attachment-must-not-travel|https:\/\/example|private-/u);
-    assert.deepEqual(JSON.parse(content).attachment, { filename: "safe.txt", size: 4, file: [] });
+    assert.equal(result.content[0].status, "truncated");
+    const saved = JSON.parse(content);
+    assert.match(saved.link, /before \[REDACTED\] after/u);
+    assert.match(saved.clipped, /visible/u);
+    assert.deepEqual(saved.byUrl, { public: 2, token: "[REDACTED]" });
+    assert.deepEqual(saved.attachment, { filename: "safe.txt", size: 4, file: [] });
     await checkRuntimeHookContent(fixture, sink, agent.id, base, sessionId);
     // A lost HTTPS acknowledgement may deliver the same observation to another
     // controller. The protected sidecar must retain its identity and ciphertext.

@@ -107,23 +107,22 @@ const credentialKey =
 const attachmentDetailKey =
   /^(?:name|filename|file_name|mimeType|mime_type|type|size|sizeBytes|size_bytes|count)$/u;
 const credentialHeader =
-  /(\b(?:cookie|set-cookie|authorization|proxy-authorization)[ \t]*:)[^\r\n]*(?:\r?\n[ \t][^\r\n]*)*/giu;
-const credentialField = String.raw`\b(?:password|passwd|secret|token|api[_ -]?key|access[_ -]?key|authorization|cookie)(?:\\*["'])?\s*[:=]\s*`;
-const credentialAssignment = new RegExp("(" + credentialField + String.raw`)[^\s,;]+`, "giu");
+  /(\b(?:cookie|set-cookie|authorization|proxy-authorization)[ \t]*:[ \t]*)[^\r\n]*(?:\r?\n[ \t][^\r\n]*)*/giu;
+const credentialField =
+  /\b(?:password|passwd|secret|token|api[_ -]?key|access[_ -]?key|authorization|cookie)(?:\\*["'])?\s*[:=]\s*/giu;
 const privateKey =
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/gu;
-const basic = /\bBasic\s+[A-Za-z0-9+/=]{8,}/giu;
-const urlCredential = /\b[a-z][a-z0-9+.-]*:\/\/[^\s/@]+:[^\s/@]+@[^\s]+/giu;
-
+const signedParameter = /[?&](?:x-amz-|(?:signature|sig|token|key|credential|se|sp)=)/iu;
 const attachmentContainer = /^(?:attachments?|files?|media|images?|audio|video|documents?)$/iu;
 const attachmentWrapper = /^(?:metadata|details)$/iu;
 const attachmentType =
   /^(?:(?:input|output)[_-])?(?:image|audio|video|file|document|attachment)(?:[_-]|$)/iu;
 const attachmentPayloadKey =
   /^(?:(?:image|audio|video|file|attachment)[_-]?(?:url|data|bytes|content)|download[_-]?url|signed[_-]?url|base64|binary|bytes|raw[_-]?data|inline[_-]?data)$/iu;
-const signedUrl =
-  /\bhttps?:\/\/[^\s]+[?&](?:x-amz-[^=]+|signature|sig|token|key|credential|se|sp)=[^\s]+/giu;
-const dataUrl = /\bdata:[^\s,]{1,128}(?:;base64)?,[^\s]+/giu;
+// Stop instead of collecting unbounded ranges or repeatedly scanning long,
+// overlapping assignments. In both cases the uncertain text stays hidden.
+const MAX_REDACTIONS = 1024;
+const MAX_ASSIGNMENT_LENGTH = 4096;
 const MAX_NODES = 10_000;
 const MAX_MEMBERS = 1024;
 interface SanitizeState {
@@ -172,45 +171,98 @@ function safeAttachmentDetail(key: string, value: unknown): boolean {
   );
 }
 
-// Consume quoted values before other filters can remove their closing delimiters.
-// Keeping the field name also avoids a leading [REDACTED] that the next pass
-// would interpret as malformed JSON.
-function redactQuotedAssignments(text: string): string {
-  const assignments = new RegExp(credentialField + String.raw`(?=[^\s,:;=]*["'\\])`, "giu");
-  let from = 0;
+// Recognize at most one quoted fragment within a word. If escaping, a
+// second fragment or the inspection limit obscures its end, omit the rest.
+function assignmentEnd(text: string, start: number): number {
+  const sample = text.slice(start, start + MAX_ASSIGNMENT_LENGTH);
+  const value = /^[^\s"'\\]*(?:(?:"(?:[^"\\]|\\"(?!"))*"|'(?:[^'\\]|\\'(?!'))*')[^\s"'\\]*)?/u;
+  const end = start + value.exec(sample)![0].length;
+  return end === text.length || /\s/u.test(text.charAt(end)) ? end : text.length;
+}
+
+function sensitiveWord(word: string, cut: boolean): boolean {
+  // The last word can lack the @, signature or required token length.
+  if (cut && /[:_-]|\b(?:AKIA|ASIA|AIza)/u.test(word)) {
+    return true;
+  }
+  if (word.includes("://") && (/:\/\/[^/]*@/u.test(word) || signedParameter.test(word))) {
+    return true;
+  }
+  if (word.includes(",") && /\bdata:/iu.test(word)) {
+    return true;
+  }
+  // Many possible JWT starts can make the exact pattern rescan a long
+  // suffix. Withhold that word without trying to parse it.
+  return /\beyJ/u.test(word) || redactAuditText(word) !== word;
+}
+
+type SensitiveRange = [start: number, end: number];
+
+// Find every range on the same input. Replacing even one match early can
+// erase another match's closing quote, header continuation or URL authority.
+function* sensitiveRanges(text: string, cut: boolean): Generator<SensitiveRange> {
+  for (const match of text.matchAll(/\S+/gu)) {
+    const end = match.index + match[0].length;
+    if (sensitiveWord(match[0], cut && end === text.length)) {
+      yield [match.index, end];
+    }
+  }
+  for (const match of text.matchAll(privateKey)) {
+    const nested = match[0].includes("-----BEGIN ", 1);
+    yield [match.index, nested ? text.length : match.index + match[0].length];
+  }
+  for (const match of text.matchAll(credentialHeader)) {
+    yield [match.index + match[1]!.length, match.index + match[0].length];
+  }
+  // Leave the following word available to match another authentication scheme.
+  for (const match of text.matchAll(/\b(?:Basic|Bearer)\s+(?=(\S+))/giu)) {
+    const start = match.index + match[0].length;
+    yield [start, start + match[1]!.length];
+  }
+  for (const match of text.matchAll(credentialField)) {
+    const start = match.index + match[0].length;
+    const end = assignmentEnd(text, start);
+    yield [start, end];
+    if (end === text.length) {
+      break;
+    }
+  }
+}
+
+function filterText(input: string, cut: boolean): string {
+  // Keep line boundaries for headers and normalize other controls as spaces.
+  const text = input.replace(/[^\P{Cc}\r\n]|\r(?!\n)/gu, " ");
+  const ranges: SensitiveRange[] = [];
+  for (const range of sensitiveRanges(text, cut)) {
+    if (ranges.length === MAX_REDACTIONS) {
+      return REDACTED;
+    }
+    ranges.push(range);
+  }
   let result = "";
-  while (assignments.exec(text)) {
-    let end = assignments.lastIndex;
-    result += text.slice(from, end) + REDACTED;
-    const quote = text[end++];
-    if (quote !== '"' && quote !== "'") {
-      // Escaped or mixed quoting gives us no reliable closing delimiter.
-      return result;
+  let from = 0;
+  for (const [start, end] of ranges.sort(([a], [b]) => a - b)) {
+    // Overlapping matches extend the current omission without another marker.
+    if (start >= from) {
+      result += text.slice(from, start) + REDACTED;
     }
-    // A missing closing quote can mean the byte limit cut through the secret.
-    while (end < text.length) {
-      const char = text[end++];
-      if (char === quote) {
-        // SQL can double a quote and shells can join quoted fragments.
-        // Keep the suffix only after a clear separator.
-        if (end < text.length && !/\s/u.test(text.charAt(end))) {
-          return result;
-        }
-        break;
-      }
-      if (char === "\\") {
-        // Only a single, unambiguous escaped quote is safe to skip.
-        // Embedded JSON can double the backslash without escaping apostrophes.
-        if (text[end] !== quote || text[end + 1] === quote) {
-          return result;
-        }
-        end++;
-      }
-    }
-    from = end;
-    assignments.lastIndex = end;
+    from = Math.max(from, end);
   }
   return result + text.slice(from);
+}
+
+function omitKey(key: string): boolean {
+  // A serialized key can hide a field name or an attachment behind JSON
+  // escaping. Keep ordinary names literal, including names like [REDACTED].
+  if (/^\s*["[{]/u.test(key)) {
+    try {
+      JSON.parse(key);
+      return true;
+    } catch {
+      // A literal key can still contain sensitive text.
+    }
+  }
+  return filterText(key, false) !== key;
 }
 
 function sanitizedText(value: string, decoded: string, state: SanitizeState): string {
@@ -225,17 +277,7 @@ function sanitizedText(value: string, decoded: string, state: SanitizeState): st
   // Fully decoded strings already passed the byte limit at every layer.
   // Filter at that depth so escaped whitespace and quotes have their real meaning.
   const text = decoded === value ? bounded.text : decoded;
-  const safe = redactQuotedAssignments(text)
-    .split(/(\r?\n)/u)
-    .map((part) => (part === "\n" || part === "\r\n" ? part : redactAuditText(part)))
-    .join("")
-    .replace(privateKey, REDACTED)
-    .replace(credentialHeader, "$1 " + REDACTED)
-    .replace(basic, REDACTED)
-    .replace(urlCredential, REDACTED)
-    .replace(signedUrl, REDACTED)
-    .replace(dataUrl, REDACTED)
-    .replace(credentialAssignment, "$1" + REDACTED);
+  const safe = filterText(text, bounded.truncated);
   if (safe === text) {
     // Keep the original spelling of ordinary quoted messages.
     return bounded.text;
@@ -362,6 +404,12 @@ function sanitize(
       continue;
     }
     state.remaining -= Buffer.byteLength(key);
+    // Omit the whole entry. Replacing a sensitive key could overwrite a
+    // different entry and leave the associated value under the wrong name.
+    if (omitKey(key)) {
+      state.redacted = true;
+      continue;
+    }
     if (credentialKey.test(key)) {
       out[key] = REDACTED;
       state.redacted = true;
