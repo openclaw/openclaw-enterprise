@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
 updated: "2026-12-07"
-last_updated_session: "authoring-run/ae17c483-ed71-491a-92cf-52e3ff268d7b"
+last_updated_session: "authoring-run/f8f3ad87-cbf8-4843-a4c0-8429370d9af4"
 ---
 
 # Agent repository credential flow
@@ -285,11 +285,12 @@ Codex checks the named profile at thread start, resume, fork and turns.
 ### 5. Authenticate native Git and route GitHub CLI commands
 
 `projectGatewayRevision` disables bundled `github` for Dedicated TokenService Git.
-Compute loads `github-repository-rest` from `/usr/local/lib/oce/skills` when
-the Source grant permits issue or pull request creation or private reads.
-It remaps `github` selections. Both Harnesses use the catalog. Codex calls
-`skills_read`. The binding supplies the placeholder.
-A retained revision with the skill keeps its ConfigMap.
+For issue creation, pull request creation or private reads, Compute maps
+`github` to `github-repository-rest` in `/usr/local/lib/oce/skills`.
+With Box, both Pods copy the skills to `/home/node/.oce/skills` so the
+Gateway can list the path that the Shell reads. [Retire managed Box revisions
+before replacing the controller](../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair).
+Codex calls `skills_read`. The binding supplies the placeholder.
 
 Configuration routes canonical HTTPS hosts to the Gateway. The helper checks
 host, path, generation and deadline before returning a bearer.
@@ -393,8 +394,10 @@ See [repository credential tests](../testing/repository-credentials.md).
 
 ## Changelog
 
+- 2026-12-07 10:43: Retain Box skill setup and retirement instructions. (authoring-run/f8f3ad87-cbf8-4843-a4c0-8429370d9af4 - 5c2d2c0775f95ae40cae5c82307446bcb4324062)
 - 2026-12-07 09:01: Distinguish unassigned Agents from saved accounts. (authoring-run/ae17c483-ed71-491a-92cf-52e3ff268d7b - aeff3bab7164521509f3bab0833aab2da86b3f78)
 - 2026-12-07 00:54: Clarify empty Box selections. (authoring-run/1d03bb65-91cd-430c-aa24-d08c057763a9 - 80f3cc8100da223d25944c299bdecf6d0a0bc43a)
+- 2026-12-07 00:12: Trace Box skill copies. (authoring-run/304fd23c-463b-4e60-8f98-80d6b6ef33f5 - 2c53f2c50030ecd2a54e8f5594923bec56e2d9d1)
 - 2026-12-07 00:08: Allow model-only Box deployment with an assigned account. (authoring-run/52d23fc8-f90c-4337-b403-8423a5650b5a - 3e69d41fcbf50e6265c2a3636c125a79b32b04ca)
 
 [Earlier changes](agent-repository-credentials/history.md)
