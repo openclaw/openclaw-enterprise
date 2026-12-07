@@ -31,7 +31,10 @@ both integration modes. The input labels `operator` and `managed` select
 `integrationMode: legacy` and `integrationMode: service`, respectively.
 Prepare two disposable loopback k3d installations with
 enforcing NetworkPolicies, this branch's API and worker, compatible OpenShell
-APIs, and digest-pinned Codex and Gateway images. Prepare a ready Namespace, a
+APIs, and digest-pinned Codex and Gateway images. Use cgroup v2 nodes and omit
+`policy.filesystem` so both Sandboxes use the
+[default filesystem policy](../reference/drivers/openshell-sandbox/filesystem-policy.md).
+Prepare a ready Namespace, a
 Dedicated Codex Configuration and a ready TokenService Credential Source for
 its model. Give the observer permission to list Pods and get
 `sandboxes.agents.x-k8s.io` in the Harness namespace, and to list Pods and
@@ -84,8 +87,15 @@ passed at the same commit.
 
 The scenario deploys an Agent through the API, compares its Pod resources,
 checks operator mounts, reads and writes a workspace file, and completes a model
-turn. Cleanup removes the test Agent, Role and grant. The prepared Source stays
-in the Namespace.
+turn. Inside the Sandbox, it reads `/sys/fs/cgroup/cpu.max` and `memory.max`
+and compares them with the container limits. It requires `0::/` in
+`/proc/self/cgroup`, a workload-scoped `cgroup2` mount at `/sys/fs/cgroup`
+(mount root `/` in `/proc/self/mountinfo`, the shell's own PID listed in
+`/sys/fs/cgroup/cgroup.procs`, and zero child cgroup directories under
+`/sys/fs/cgroup`), and a denied write to the cgroup mount. A whole-core or
+millicore CPU limit and a memory limit in bytes, `Ki`, `Mi` or `Gi` are
+supported. Cleanup removes the test Agent, Role and grant. The prepared Source
+stays in the Namespace.
 
 Focused lifecycle tests additionally check missing or changed resource readback,
 protobuf round trips, and refusal of managed sizing changes before update/start.

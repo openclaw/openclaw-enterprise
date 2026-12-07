@@ -298,6 +298,12 @@ export const OPENSHELL_CODEX_APP_SERVER_POLICY = Object.freeze({
   sandbox: "danger-full-access",
   approvalsReviewer: "user",
 } as const);
+/**
+ * `/sys/fs/cgroup` lets runtimes in the Sandbox size thread pools and heaps from the container's
+ * CPU and memory limits. Landlock otherwise denies those reads, and runtimes fall back to host
+ * CPU counts. Grant only `/sys/fs/cgroup` read-only, never `/sys`; see
+ * docs/reference/drivers/openshell-sandbox/filesystem-policy.md for the visibility boundary.
+ */
 const OPENSHELL_DEFAULT_READ_ONLY_PATHS = Object.freeze([
   "/bin",
   "/usr",
@@ -308,6 +314,7 @@ const OPENSHELL_DEFAULT_READ_ONLY_PATHS = Object.freeze([
   "/var/log",
   "/app",
   "/opt/devtools",
+  "/sys/fs/cgroup",
 ]);
 const OPENSHELL_DEFAULT_READ_WRITE_PATHS = Object.freeze(["/tmp", "/dev/null"]);
 const APP_SERVER_PORT_ENVIRONMENT = "APP_SERVER_PORT";
@@ -1406,12 +1413,7 @@ function sandboxLaunchSpec(
     },
     policy: {
       version: 1,
-      filesystem: layout.filesystem,
-      landlock: { compatibility: "hard_requirement" },
-      process: {
-        run_as_user: options.policy.process.runAsUser,
-        run_as_group: options.policy.process.runAsGroup,
-      },
+      ...sandboxStaticPolicy(layout.filesystem, options.policy.process),
       network_policies: {
         ...defaults,
         ...additions,
@@ -1424,6 +1426,20 @@ function sandboxLaunchSpec(
     providers: sandboxProviders(options, requirements, runtimeProvider),
     command: layout.command,
     restart_policy: SANDBOX_RESTART_POLICY,
+  };
+}
+
+export function sandboxStaticPolicy(
+  filesystem: ReturnType<typeof filesystemPolicy>,
+  process: Readonly<OpenShellSandboxDriverOptions["policy"]["process"]>,
+) {
+  return {
+    filesystem,
+    landlock: { compatibility: "hard_requirement" as const },
+    process: {
+      run_as_user: process.runAsUser,
+      run_as_group: process.runAsGroup,
+    },
   };
 }
 

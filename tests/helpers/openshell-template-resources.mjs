@@ -167,6 +167,34 @@ async function prepareInstallation(context, input, selection) {
   return { fixture, gateway, workspace, signal, agent, revision, turn };
 }
 
+// ExecSandbox returns only an exit status, so each cgroup check has its own.
+const cgroupProofFailures = {
+  11: "The Sandbox must see only its own cgroup: /proc/self/cgroup is not 0::/ (cgroup v2, private namespace)",
+  12: "The Harness must read its CPU limit from /sys/fs/cgroup/cpu.max",
+  13: "The Harness must read its memory limit from /sys/fs/cgroup/memory.max",
+  14: "The cgroup grant must be read-only",
+  15: "The Sandbox /sys/fs/cgroup mount must be a cgroup2 filesystem rooted at / in /proc/self/mountinfo",
+  16: "The Sandbox /sys/fs/cgroup mount must be scoped to the workload's own cgroup (current PID missing from /sys/fs/cgroup/cgroup.procs)",
+  17: "The Sandbox /sys/fs/cgroup mount must not expose unrelated host or sibling cgroup subdirectories",
+};
+
+// The kubelet writes cpu.max as quota and period in microseconds (using the node's
+// configured cpuCFSQuotaPeriod, default 100 ms) and memory.max in bytes.
+function cgroupLimits(limits) {
+  const cpu = /^(?:([0-9]+)|([0-9]+)m)$/.exec(limits?.cpu ?? "");
+  const memory = /^([0-9]+)(Ki|Mi|Gi)?$/.exec(limits?.memory ?? "");
+  assert.ok(
+    cpu && memory,
+    "Give the CPU limit in cores or millicores and the memory limit in bytes, Ki, Mi or Gi",
+  );
+  const millicores = cpu[1] === undefined ? Number(cpu[2]) : Number(cpu[1]) * 1000;
+  const shift = { Ki: 10n, Mi: 20n, Gi: 30n }[memory[2]] ?? 0n;
+  return {
+    cpuMillicores: String(millicores),
+    memoryMax: String(BigInt(memory[1]) << shift),
+  };
+}
+
 export async function verifyOpenShellTemplateResources(context, inputFile, workspaceMode) {
   const input = JSON.parse(await readFile(inputFile, "utf8"));
   assert.equal(input.disposable, true, "Resource proof requires a disposable installation");
@@ -307,6 +335,48 @@ export async function verifyOpenShellTemplateResources(context, inputFile, works
     0,
     "The deployed Harness must retain workspace access",
   );
+  // Runtimes size thread pools and heaps from these files. Read them as the Harness does,
+  // under the Sandbox's Landlock policy, and compare them with the Pod's own limits.
+  const filesystem = current.spec.policy?.filesystem;
+  assert.ok(
+    filesystem?.read_only?.includes("/sys/fs/cgroup"),
+    "Omit policy.filesystem so the Sandbox uses the default filesystem policy",
+  );
+  const { cpuMillicores, memoryMax } = cgroupLimits(container.resources.limits);
+  const cgroupProof = await gateway.execSandbox(
+    {
+      workspace,
+      sandbox: current.name,
+      command: [
+        "/bin/sh",
+        "-c",
+        `[ "$(cat /proc/self/cgroup)" = "0::/" ] || exit 11
+         mount_ok=0
+         while read -r _ _ _ root mp _ rest; do
+           [ "$root" = "/" ] && [ "$mp" = "/sys/fs/cgroup" ] || continue
+           case " $rest " in *" - cgroup2 "*) mount_ok=1 ;; esac
+         done < /proc/self/mountinfo
+         [ "$mount_ok" = 1 ] || exit 15
+         grep -qx "$$" /sys/fs/cgroup/cgroup.procs || exit 16
+         for d in /sys/fs/cgroup/*/ /sys/fs/cgroup/.[!.]*/ /sys/fs/cgroup/..?*/; do
+           [ -d "$d" ] && exit 17
+         done
+         read -r cpu_quota cpu_period < /sys/fs/cgroup/cpu.max || exit 12
+         case "$cpu_quota:$cpu_period" in ''|*[!0-9:]*) exit 12 ;; esac
+         [ -n "$cpu_quota" ] && [ -n "$cpu_period" ] && [ "$cpu_quota" -gt 0 ] && [ "$cpu_period" -gt 0 ] || exit 12
+         [ $((cpu_quota * 1000)) -eq $(($1 * cpu_period)) ] || exit 12
+         [ "$(cat /sys/fs/cgroup/memory.max)" = "$2" ] || exit 13
+         if true 2>/dev/null >/sys/fs/cgroup/cgroup.procs; then exit 14; fi`,
+        "cgroup-proof",
+        cpuMillicores,
+        memoryMax,
+      ],
+      stdin: "",
+      timeoutSeconds: 25,
+    },
+    signal(),
+  );
+  assert.equal(cgroupProof, 0, cgroupProofFailures[cgroupProof] ?? `exit ${cgroupProof}`);
   await turn();
   return {
     workspaceMode,

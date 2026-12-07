@@ -522,6 +522,10 @@
                         "label": "OpenShell"
                       },
                       {
+                        "page": "reference/drivers/openshell-sandbox/filesystem-policy",
+                        "label": "OpenShell Filesystem Policy"
+                      },
+                      {
                         "page": "reference/drivers/openshell-sandbox/harness-providers",
                         "label": "OpenShell Harness Providers"
                       },
