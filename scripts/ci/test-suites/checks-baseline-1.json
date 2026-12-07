@@ -100,6 +100,7 @@
     "tests/integration/strands-box-git.test.ts",
     "tests/conformance/strands-box-adoption.test.ts",
     "tests/conformance/strands-box-status.test.ts",
+    "tests/conformance/strands-box-restricted.test.ts",
     "tests/conformance/strands-box-stock.test.ts",
     "tests/conformance/strands-box-staged-lifecycle.test.ts",
     "tests/integration/secret-driver-startup.test.ts",
@@ -404,6 +405,14 @@
       "path": "tests/conformance/strands-box-status.test.ts"
     },
     {
+      "path": "tests/conformance/strands-box-restricted.test.ts",
+      "expectedTests": [
+        "Restricted primary gate checks both Binding paths and only dry-run mutations",
+        "Restricted reserve gate checks both Binding paths and only dry-run mutations",
+        "Restricted overlap identifies the exact primary evidence still required on each request"
+      ]
+    },
+    {
       "path": "tests/conformance/strands-box-stock.test.ts",
       "expectedTests": [
         "only the stock supervisor receives the API key and unmasked procfs",
@@ -423,6 +432,8 @@
         "stock-credsd serves rotating tokens over Unix socket and reloads renewals from tokens.json",
         "stock-credsd leases a rotating token for 30 seconds so Box asks again and gets a renewal",
         "httpDestinations deduplicates trailing-slash equivalent paths and retains the broader path in both orderings",
+        "stock tenant admission requires one explicit managed identity, version and operator registration",
+        "stock admission checker requires the API's exact denial and rejects ambiguous evidence",
         "admission policy renderer restricts stock-refresh Secret exclusively to staged box-workload",
         "admission check fails fast on TTY or empty stdin and runs checks for a piped manifest",
         "custom Dedicated Codex configurations reach the revision listener in stock and receiver modes",
@@ -529,7 +540,9 @@
       "path": "tests/integration/profile-renderer.test.ts",
       "expectedTests": [
         "preflight rejects noncanonical SHA-256 image digests",
-        "preflight refuses bootstrap Secret collisions as fresh Helm does"
+        "preflight refuses bootstrap Secret collisions as fresh Helm does",
+        "stock-box profile and admission pin the same Kubernetes image reference",
+        "stock transition CLI stages bind and unbind from the mounted bytes and effective values"
       ]
     },
     {

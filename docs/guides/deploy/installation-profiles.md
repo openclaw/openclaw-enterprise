@@ -1,29 +1,32 @@
 # Render installation profiles
 
-For a [custom production installation](production-installation.md), choose a
-profile and [render Helm values and Installation YAML](#render-files) from JSON.
-For OpenShell, use [Kubernetes setup](kubernetes-setup.md) or
-[EKS setup](eks-openshell-setup.md) and its first-Agent session.
+For a [custom production installation](production-installation.md),
+[render Helm values and Installation YAML](#render-files) from JSON.
+For OpenShell, follow [Kubernetes setup](kubernetes-setup.md) or
+[EKS setup](eks-openshell-setup.md) through the first Agent session.
 
-Profiles render configuration; they do not create clusters, Secrets, databases,
-DNS, certificates, hosted plugin
-credentials, ChatGPT service accounts, repository registries, or Slack consumers.
-Prepare [routing prerequisites](workspace-routing.md#requirements) before installation;
-rendering does not verify cluster readiness.
+Before installation, meet the [routing prerequisites](workspace-routing.md#requirements).
+Rendering neither checks cluster readiness nor provisions clusters, Secrets,
+databases, DNS, certificates, hosted plugin credentials, ChatGPT service
+accounts, repository registries or Slack consumers.
 
 ## Choose a profile
 
-Use `openclaw` for embedded OpenClaw Agents with the bundled OpenClaw
-PluginDriver. Operators select plugins manually or through the API. Embedded
-OpenClaw cannot enable external Slack channels; the Standard OpenClaw preset
-must leave channels disabled.
+For new `stock-box` installations on EKS, see
+[Install OCE with Strands Box](strands-box-installation.md) for node preparation,
+guarded tenant transition, Agent verification and recovery.
 
-Use `codex` for dedicated Codex Agents with the bundled Codex PluginDriver.
-Hosted plugin discovery and runtime authentication accept a `codex_pat` token
-(a same-Namespace Secret or a PAT entered during Agent creation) or a Codex OAuth
-Source from ChatGPT sign-in. Sign-in requires a selected TokenService Driver
-that supports device authorization; the rendered profile selects only the Plugin
-Driver. Rendering supplies neither the credential nor a ready catalog.
+The following steps cover `openclaw` and `codex`. Each selects its bundled
+PluginDriver.
+
+- `openclaw` runs embedded OpenClaw Agents. Select plugins manually or via the
+  API. Embedded Agents cannot use external Slack channels. Keep channels
+  disabled in the Standard OpenClaw Preset.
+- `codex` runs dedicated Codex Agents. For hosted plugin discovery and runtime
+  authentication, supply a `codex_pat` (same-Namespace Secret or PAT entered
+  at Agent creation) or a Codex OAuth Source from ChatGPT sign-in. For sign-in,
+  separately select a TokenService Driver supporting device authorization.
+  Rendering supplies no credentials or ready catalog.
 
 Both profiles enable:
 
@@ -49,18 +52,16 @@ Memory requests reserve measured usage between turns. Limits cover measured peak
 | Codex Harness                   | `768Mi`  | `6Gi` | 0.45 to 0.57 GiB between turns, 1 GiB running a test suite, 1.9 GiB running `tsc`; lint, `tsc` and tests together were OOM-killed at `2Gi` and reached a `4Gi` limit                                                                                                        |
 | Container default               | `128Mi`  | `2Gi` | containers that set no resources                                                                                                                                                                                                                                            |
 
-Plan node memory per Agent: an embedded OpenClaw Agent reserves `2560Mi`, and a
-dedicated Codex Agent reserves `3328Mi`: `2560Mi` for its Gateway on the
-`runtime.gatewayNodeSelector` pool and `768Mi` for its Harness on the
-`runtime.nodeSelector` pool. With initial workspace files, the Harness Pod also
-runs a setup init container that requests `2560Mi`. Kubernetes reserves the
-larger init or app request, so the Agent reserves `5120Mi`. A Harness runs the
-Agent's shell commands, so builds and test suites in large repositories can need
-more than `6Gi`; raise `resources.agent.limits.memory` in the Installation for
-such workloads. Limits reserve no node memory, so Harnesses building at the
-same time on one node can together exhaust it, and the kubelet then evicts Pods
-using more than their requests first; size agents nodes for the turns
-you expect to run concurrently.
+Each embedded Agent reserves `2560Mi`. Dedicated Codex reserves `3328Mi` across
+the Gateway (`2560Mi` on `runtime.gatewayNodeSelector`) and Harness (`768Mi`
+on `runtime.nodeSelector`). Initial workspace files raise the total to `5120Mi`.
+Kubernetes reserves the larger of the init and app requests, so the Harness Pod
+reserves the setup init container's `2560Mi`.
+
+Size nodes for concurrent turns. For large builds or tests, raise
+`resources.agent.limits.memory` in the Installation if Harness shell commands
+need more than `6Gi`. Limits reserve no memory. Concurrent builds can exhaust
+a node, and kubelet evicts Pods exceeding their requests first.
 
 Denying the 11 bundled plugins an OpenAI-only Agent does not use
 (`plugins.deny`) saved only about 50 MiB. Profile input cannot change these values; for others, write the Installation from the production example (see
