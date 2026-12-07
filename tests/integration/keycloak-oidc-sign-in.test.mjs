@@ -17,6 +17,7 @@ import pg from "pg";
 import { chromium } from "playwright";
 import { oidcLoginConfiguration, oidcProviderId } from "../../apps/controller/src/auth/oidc.ts";
 import { providerJSON } from "../../apps/controller/src/auth/provider-transport.ts";
+import { createOccMetrics } from "../../apps/controller/src/metrics/index.ts";
 import { PostgresPlatformState } from "../../packages/occ/src/index.ts";
 import { chromiumTrustArg, startHttpsIngress } from "../helpers/console-app.mjs";
 import { installationRoles } from "../helpers/postgres-sign-in-installation.ts";
@@ -253,6 +254,7 @@ const unmeasured = (_operation, promise) => promise;
  *   settings?: import("../helpers/sign-in-chart.ts").SignInSettings,
  *   secrets?: Record<string, string>,
  *   replaceSettings?: boolean,
+ *   metrics?: import("../../apps/controller/src/metrics/index.ts").OccMetrics,
  * }} ConsoleOverrides
  */
 
@@ -290,7 +292,12 @@ async function serveConsole(t, tokenAuth, overrides = {}, wait = unmeasured) {
     const secrets = nextOverrides.replaceSettings
       ? (nextOverrides.secrets ?? {})
       : { ...prepared.composition.secrets, ...nextOverrides.secrets };
-    const nextApp = await composeProductionSignIn(t, { databaseUrl, settings, secrets });
+    const nextApp = await composeProductionSignIn(t, {
+      databaseUrl,
+      settings,
+      secrets,
+      ...(nextOverrides.metrics === undefined ? {} : { metrics: nextOverrides.metrics }),
+    });
     app = nextApp;
     checkActive();
     await nextApp.listen({ host: "127.0.0.1", port: 0 });
@@ -1045,16 +1052,15 @@ async function setupDualAccount(app, prepared, email, bindings) {
   return { adminHeaders, account, principalId };
 }
 
-async function serveMultiProviderConsole(t, prepared, providers, extraSettings = {}) {
-  const served = await serveConsole(
-    t,
-    "client_secret_post",
-    buildMultiProviderConfig(prepared, providers, extraSettings),
-  );
+async function serveMultiProviderConsole(t, prepared, providers, extraSettings = {}, options = {}) {
+  const config = (next, nextExtra) => ({
+    ...buildMultiProviderConfig(prepared, next, nextExtra),
+    ...(options.metrics === undefined ? {} : { metrics: options.metrics }),
+  });
+  const served = await serveConsole(t, "client_secret_post", config(providers, extraSettings));
   return {
     getApp: served.getApp,
-    restart: (next, nextExtra = extraSettings) =>
-      served.restart(buildMultiProviderConfig(prepared, next, nextExtra)),
+    restart: (next, nextExtra = extraSettings) => served.restart(config(next, nextExtra)),
   };
 }
 
@@ -1382,9 +1388,22 @@ test(
     const corpUser = await corp.user(`alice-rot-corp-${suffix}`);
     const partnerUser = await partner.user(`alice-rot-partner-${suffix}`);
 
-    const server = await serveMultiProviderConsole(t, prepared, [corpProvider, partnerProvider], {
-      OCC_AUTH_PASSWORD_SIGN_IN: "recovery-only",
-    });
+    const metrics = createOccMetrics("api");
+    const unmatchedOidcCallbacks = async () => {
+      const count =
+        /^occ_sign_in_unmatched_callbacks_total\{[^}]*provider="oidc"[^}]*\} (\d+)$/m.exec(
+          await metrics.exposition(),
+        )?.[1];
+      assert.ok(count !== undefined, "oidc unmatched callback counter is present");
+      return Number(count);
+    };
+    const server = await serveMultiProviderConsole(
+      t,
+      prepared,
+      [corpProvider, partnerProvider],
+      { OCC_AUTH_PASSWORD_SIGN_IN: "recovery-only" },
+      { metrics },
+    );
     const { account, principalId } = await setupDualAccount(
       server.getApp(),
       prepared,
@@ -1407,6 +1426,18 @@ test(
     const inFlight = await startProviderSignIn(t, prepared, partnerProvider, partnerUser, {
       submit: false,
     });
+    assertAuthorizationRequest(prepared, inFlight.opened.authorizations, {
+      clientId: partnerProvider.clientId,
+      redirectUri: `${origin}${inFlight.paths.callbackPath}`,
+    });
+    assert.deepEqual(
+      inFlight.opened.authorizationStatuses,
+      [200],
+      "Keycloak showed its login form for the paused partner sign-in",
+    );
+    const originalState = text(inFlight.opened.authorizations[0]?.get("state"));
+    assert.match(originalState, /^[A-Za-z0-9_-]{43}$/);
+    assert.equal(inFlight.opened.callbacks.length, 0, "no callback before submitting paused login");
 
     // Rotate partner's secret in live Keycloak (verifies direct HTTP 401 for the previous secret).
     const rotatedSecret = await rotateKeycloakClientSecret(
@@ -1439,6 +1470,20 @@ test(
     assert.equal((await readBrowserSession(partnerActive.page))?.user.id, account.id);
     assert.equal((await readBrowserSession(recoveryActive.page))?.user.id, prepared.adminId);
 
+    const attemptCookies = (await inFlight.opened.page.context().cookies(origin)).filter(
+      (cookie) => cookie.name === "__Host-occ_login_attempt",
+    );
+    assert.equal(attemptCookies.length, 1, "paused browser kept its attempt binding cookie");
+    const [attemptCookie] = attemptCookies;
+    assert.ok(attemptCookie);
+    assert.match(attemptCookie.value, /^[A-Za-z0-9_-]{43}$/);
+    const loginAudits = async () =>
+      (await prepared.state.transact((u) => u.audit.list())).filter(
+        ({ action }) => action === "authentication.login",
+      );
+    const beforePreRotation = await authRowCounts(prepared.pool);
+    const loginAuditsBefore = (await loginAudits()).length;
+    const unmatchedBefore = await unmatchedOidcCallbacks();
     const preRotationCallback = nextResponse(inFlight.opened.page, inFlight.paths.callbackPath);
     await inFlight.opened.page.locator("#kc-login").click();
     await assertCallbackRefused(
@@ -1447,36 +1492,99 @@ test(
       "/console/?authError=oidc/partner",
       "Could not sign in with Partner Keycloak",
     );
+    assert.equal(
+      inFlight.opened.callbacks.length,
+      1,
+      "resumed partner login reached the controller callback once",
+    );
+    const [resumedCallback] = inFlight.opened.callbacks;
+    assert.ok(resumedCallback);
+    assert.deepEqual(resumedCallback.searchParams.getAll("state"), [originalState]);
+    assert.deepEqual(
+      resumedCallback.searchParams.getAll("error"),
+      [],
+      "Keycloak returned no OAuth error on the resumed login",
+    );
+    const resumedCodes = resumedCallback.searchParams.getAll("code");
+    assert.equal(resumedCodes.length, 1, "Keycloak returned one authorization code");
+    const [resumedCode] = resumedCodes;
+    assert.ok(resumedCode && resumedCode.length > 0, "authorization code is non-empty");
+    assert.equal(
+      await unmatchedOidcCallbacks(),
+      unmatchedBefore + 1,
+      "resumed pre-rotation attempt was counted as an unmatched callback",
+    );
+    assert.equal(
+      (await loginAudits()).length,
+      loginAuditsBefore,
+      "unmatched pre-rotation callback wrote no matched-attempt login audit",
+    );
+    assert.deepEqual(await authRowCounts(prepared.pool), beforePreRotation);
     const partnerFresh = await completeProviderSignIn(t, prepared, rotatedPartner, partnerUser, {
       expectedUserId: account.id,
     });
 
     // Removing partner lazily retires its sessions once each while keeping corp and recovery active.
-    const endedAudits = async () =>
-      (await prepared.state.transact((u) => u.audit.list())).filter(
-        ({ action }) => action === "authentication.session.end",
-      );
-    const endedBefore = (await endedAudits()).length;
     const partnerProviderId = oidcProviderId({
       issuer: partnerRealm.issuer,
       clientId: partnerProvider.clientId,
     });
-    await server.restart([corpProvider]);
-
-    assert.equal(await readBrowserSession(partnerActive.page), null);
-    assert.equal(await readBrowserSession(partnerFresh.page), null);
-    assert.equal(await readBrowserSession(partnerActive.page), null);
-
-    const newEnded = (await endedAudits()).slice(endedBefore);
-    assert.equal(newEnded.length, 2, "both partner sessions recorded PROVIDER_NOT_CONFIGURED");
-    for (const audit of newEnded) {
+    const endedAudits = async () =>
+      (await prepared.state.transact((u) => u.audit.list())).filter(
+        ({ action }) => action === "authentication.session.end",
+      );
+    const baselineEndedIds = new Set((await endedAudits()).map(({ id }) => id));
+    const newEndedAudits = async () =>
+      (await endedAudits()).filter(({ id }) => !baselineEndedIds.has(id));
+    const assertPartnerRetirementAudit = (audit) => {
+      assert.ok(audit);
       assert.equal(audit.kind, "mutation");
       assert.equal(audit.outcome, "success");
       assert.equal(audit.actorId, principalId);
       assert.equal(audit.details?.userId, account.id);
       assert.equal(audit.details?.providerId, partnerProviderId);
       assert.equal(audit.details?.reason, "PROVIDER_NOT_CONFIGURED");
-    }
+    };
+    await server.restart([corpProvider]);
+    assert.equal(
+      (await newEndedAudits()).length,
+      0,
+      "no PROVIDER_NOT_CONFIGURED audit before partner session lookups",
+    );
+
+    assert.equal(await readBrowserSession(partnerActive.page), null);
+    const afterFirstLookup = await newEndedAudits();
+    assert.equal(
+      afterFirstLookup.length,
+      1,
+      "first partner session lookup emits one PROVIDER_NOT_CONFIGURED audit (+1)",
+    );
+    const [firstAudit] = afterFirstLookup;
+    assert.ok(firstAudit);
+    assertPartnerRetirementAudit(firstAudit);
+
+    assert.equal(await readBrowserSession(partnerFresh.page), null);
+    const afterSecondLookup = await newEndedAudits();
+    assert.equal(
+      afterSecondLookup.length,
+      2,
+      "second partner session lookup emits one PROVIDER_NOT_CONFIGURED audit (+1)",
+    );
+    const secondOnly = afterSecondLookup.filter(({ id }) => id !== firstAudit.id);
+    assert.equal(secondOnly.length, 1, "second lookup appended one distinct audit row");
+    assertPartnerRetirementAudit(secondOnly[0]);
+
+    assert.equal(await readBrowserSession(partnerActive.page), null);
+    const afterRepeatLookup = await newEndedAudits();
+    assert.equal(
+      afterRepeatLookup.length,
+      2,
+      "repeating the first partner session lookup emits no extra audit (0)",
+    );
+    assert.deepEqual(
+      afterRepeatLookup.map(({ id }) => id).sort(),
+      afterSecondLookup.map(({ id }) => id).sort(),
+    );
 
     assert.equal((await readBrowserSession(corpActive.page))?.user.id, account.id);
     assert.equal((await readBrowserSession(recoveryActive.page))?.user.id, prepared.adminId);
