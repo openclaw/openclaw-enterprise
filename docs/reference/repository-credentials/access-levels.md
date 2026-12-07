@@ -46,18 +46,19 @@ and [withdrawal](../credential-sources/withdrawal.md).
 
 ### Reading private issues and pull requests
 
-On OpenShell with OCC TokenService and a Console-managed App account, both
-Read and Write can read issues and pull requests on the selected repositories
-when the App grants both Issues and Pull requests read (or write). Each GET
+On OpenShell or Strands Box with OCC TokenService and a Console-managed App
+account, both Read and Write can include issue and pull request reads. The App,
+Source and Namespace must allow at least read access to both Issues and Pull
+requests on every repository on the token. Each GET
 family covers the collection and its descendants on `/repos/{owner}/{repo}/issues/**`
 and `/repos/{owner}/{repo}/pulls/**`, plus `/repositories/{id}/issues/**` and
 `/repositories/{id}/pulls/**` so `gh api --paginate` can follow GitHub's `Link`
-headers. It adds no write operations; existing issue and pull request creation
-keep their own checks.
+headers. Issue and pull request creation keep their own checks.
 
 Review the selection and deploy a new revision. A running Agent cannot gain
-these reads by renewing its token. Box and configured registries retain their
-current routes. Stock OpenShell does not yet require TLS on inspected read
+these reads by renewing its token. Box requires `api.github.com:443` and applies
+the grant to the [whole Agent revision](../drivers/strands-box.md#repository-access-and-direct-api-sources).
+Configured registries keep their current routes. Stock OpenShell does not yet require TLS on inspected read
 routes ([OpenShell #6138](https://github.com/NVIDIA/OpenShell/pull/6138)).
 
 ### Optional Installation limit across Clients
