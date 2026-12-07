@@ -210,13 +210,10 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
   // Preview frames share tab storage, so every scenario sets pending-attempt and signed-in
   // marks itself rather than inheriting them from an earlier preview.
   if (scenario.pendingOidcAttempt) {
-    const label =
-      scenario.oidcProviders?.find((provider) => provider.route === "oidc")?.label ??
-      "single sign-on";
     // Simulates returning from an OIDC callback started in this tab.
     sessionStorage.setItem(
       "occ.console.externalAttempt",
-      JSON.stringify({ route: "oidc", label, attemptId: "a".repeat(43) }),
+      JSON.stringify({ route: "oidc", label: "single sign-on", attemptId: "a".repeat(43) }),
     );
   } else if (scenario.pendingGoogleAttempt) {
     // Simulates returning from a Google callback started in this tab.
