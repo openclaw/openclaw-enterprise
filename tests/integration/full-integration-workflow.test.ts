@@ -389,6 +389,7 @@ function assertLaneAdmission(workflow: Workflow, execution: Workflow) {
             selected_lane:
               name === "logging-collector" && event_name === "workflow_dispatch" ? name : "all",
             run_all: "true",
+            has_keycloak_oidc_k3d: "true",
           },
         },
         slack: { result: "success" },
@@ -722,6 +723,69 @@ test("manual dev-up workflow prepares the complete lane and aggregates its exact
   assert.equal(keycloakK3dJob.environment, undefined);
   assert.equal(keycloakK3dJob.needs, "preflight");
   assert.equal(keycloakK3dJob["runs-on"], "blacksmith-4vcpu-ubuntu-2404");
+  const baseJobContext = {
+    cancelled: () => false,
+    github: {
+      repository: "openclaw/openclaw-enterprise",
+      ref: "refs/heads/main",
+      ref_type: "branch",
+      run_attempt: "1",
+      event_name: "workflow_dispatch",
+    },
+  };
+  assert.equal(
+    workflowCondition(present(keycloakK3dJob.if), {
+      ...baseJobContext,
+      needs: {
+        preflight: {
+          result: "success",
+          outputs: { selected_lane: "all", has_keycloak_oidc_k3d: "true" },
+        },
+      },
+    }),
+    true,
+    "keycloak-oidc-k3d must run for lane=all when tested source registers the lane",
+  );
+  assert.equal(
+    workflowCondition(present(keycloakK3dJob.if), {
+      ...baseJobContext,
+      needs: {
+        preflight: {
+          result: "success",
+          outputs: { selected_lane: "all", has_keycloak_oidc_k3d: "false" },
+        },
+      },
+    }),
+    false,
+    "keycloak-oidc-k3d must skip for lane=all on historical source_sha lacking the lane",
+  );
+  const jobStateDir = await temporaryDirectory(t, "keycloak-k3d-historical-");
+  const jobStateSource = jobStateProgram(
+    await readFile(
+      new URL("../../.github/workflows/full-integration-execution.yml", import.meta.url),
+      "utf8",
+    ),
+  );
+  for (const [lane, expectedPresent] of [
+    ["all", false],
+    ["keycloak-oidc-k3d", true],
+  ] as const) {
+    const result = spawnSync(process.execPath, ["--input-type=commonjs"], {
+      input: jobStateSource,
+      encoding: "utf8",
+      env: {
+        RUNNER_TEMP: jobStateDir,
+        SELECTED_LANE: lane,
+        NEEDS_JSON: JSON.stringify({
+          preflight: { result: "success", outputs: { has_keycloak_oidc_k3d: "false" } },
+          "keycloak-oidc-k3d": { result: "skipped" },
+        }),
+      },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const recorded = jsonRecord(await readFile(join(jobStateDir, "needs.json"), "utf8"));
+    assert.equal("keycloak-oidc-k3d" in recorded, expectedPresent, `lane=${lane}`);
+  }
   assert.ok(laneOptions.includes("keycloak-oidc-k3d"));
   assert.ok(present(workflow.jobs["full-aggregate"]).needs?.includes("keycloak-oidc-k3d"));
   assert.equal(array(groups.ci).includes("keycloak-oidc-k3d"), false);
