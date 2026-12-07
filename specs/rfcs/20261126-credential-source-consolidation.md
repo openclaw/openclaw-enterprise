@@ -11,8 +11,9 @@ author: stevenlee-oai
 The [implementation plan](../plans/20261126-credential-source-consolidation.md#public-secret-retirement)
 records the removal of public Namespace Secrets and the remaining runtime checks.
 The [storage amendment](20261203-secret-driver-storage.md) changes the Driver
-interface proposed below. The [Installation setting](../../docs/reference/settings.md#allow-agent-tools-to-read-credentials-in-a-test-installation)
-governs delivery when Agent code can read the credential.
+interface proposed below. When Agent code can read the credential, the deployer must select
+[development mode](../../docs/reference/agents/deployment.md#development-mode)
+for that deployment.
 
 ## Decision
 
