@@ -96,11 +96,11 @@ That requirement applies in both modes.
   the renderer computes the Helm checksum. For production, use a supported
   delivery path that keeps credentials out of Agent tools.
 
-Both current renderer examples need opt-in for their intended workloads.
-`openclaw` targets Embedded OpenClaw. `codex` targets plain Kubernetes
-Dedicated Codex. We plan to retire both named profiles separately and keep
-the shared renderer. The same rule applies to workloads selected through
-custom inputs or Presets.
+The `openclaw` and `codex` examples need opt-in for their intended workloads.
+They select Embedded OpenClaw and plain Kubernetes Dedicated Codex, respectively.
+We plan to retire these two profiles separately and keep the shared renderer.
+For any profile, custom input or Preset, check which credentials the workload
+can read.
 
 ### Turn development mode off
 
