@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFile, stat } from "node:fs/promises";
+import { readFile, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { fixture } from "../helpers/ci-prepare-fixture.ts";
+import { readLaneAction } from "./full-integration-workflow-fixture.ts";
 
 const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
 
@@ -39,6 +40,41 @@ function runShell(command: string, env: NodeJS.ProcessEnv) {
     encoding: "utf8",
   });
 }
+
+test("pnpm setup rejects affected declared and resolved managers", async (t) => {
+  const root = await fixture(t);
+  const manifest = join(root, "package.json");
+  const output = join(root, "outputs");
+  const calls = join(root, "corepack-calls");
+  await writeFile(manifest, JSON.stringify({ packageManager: "pnpm@12.9.0" }));
+  const steps = await readLaneAction("setup-pnpm-store-cache");
+  const setup = steps.find((step) => step.name === "Setup pnpm from packageManager");
+  const record = steps.find((step) => step.id === "pnpm-version");
+  assert.ok(typeof setup?.run === "string");
+  assert.ok(typeof record?.run === "string");
+  const env = {
+    GITHUB_ACTION_PATH: join(repositoryRoot, ".github/actions/setup-pnpm-store-cache"),
+    PACKAGE_MANAGER_FILE: manifest,
+    PROJECT_DIR: root,
+    GITHUB_OUTPUT: output,
+    GITHUB_ENV: join(root, "env"),
+    GITHUB_PATH: join(root, "path"),
+    COREPACK_CALLS: calls,
+  };
+  const declared = runShell(`corepack() { echo called >> "$COREPACK_CALLS"; }\n${setup.run}`, env);
+  assert.equal(declared.status, 1, declared.stderr);
+  assert.match(declared.stderr, /CVE-2026-145650/);
+  await assert.rejects(stat(calls), { code: "ENOENT" });
+  for (const [version, status] of [
+    ["12.9.0", 1],
+    ["11.15.1", 0],
+  ] as const) {
+    await writeFile(output, "");
+    const resolved = runShell(`pnpm() { printf '%s\\n' '${version}'; }\n${record.run}`, env);
+    assert.equal(resolved.status, status, resolved.stderr);
+    assert.equal(await readFile(output, "utf8"), status === 0 ? `pnpm-version=${version}\n` : "");
+  }
+});
 
 test("focused CI selection fails before tool setup or lane preparation", async () => {
   const steps = await loadLaneActionSteps();
