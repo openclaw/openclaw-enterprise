@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { text } from "node:stream/consumers";
@@ -62,6 +62,7 @@ import {
   gatewayRouting,
   routedGatewayConfiguration,
 } from "../helpers/kubernetes-routed-scenarios.mjs";
+import { fileProgram, workspaceClaim } from "../helpers/strands-stock-workspaces.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 type Context = Parameters<typeof strandsBoxResources>[0];
@@ -175,6 +176,74 @@ test("only the stock supervisor receives the API key and unmasked procfs", async
   assert.ok(receiver.pod.containers.every((c) => !c.securityContext?.procMount));
   assert.match(receiver.data["box.toml"]!, /container-agent = true/u);
   assert.match(receiver.workload.secretEnvironment.OPENAI_API_KEY, /^\/run\/strands-secrets\//u);
+});
+
+test("stock Box keeps one workspace claim per Agent across revisions", async () => {
+  // Prepare each revision through Compute. Match the stock Pod's two mounts to the
+  // actual claim object, independently of the implementation's naming convention.
+  async function claim(agentId: string, revision: number) {
+    const id = "rev_" + randomUUID();
+    const { context, objects } = await preparedHarnessFixture(undefined, undefined, {
+      agentId,
+      revision,
+      id,
+      servicePrincipalId: `service-agent-${agentId}`,
+    });
+    assert.equal(context.revision.id, id);
+    const name = workspaceClaim(render(context).pod);
+    const pvc = [...objects.values()].find(
+      (object) =>
+        object.kind === "PersistentVolumeClaim" &&
+        object.metadata.namespace === context.namespace.name &&
+        object.metadata.name === name,
+    );
+    assert.ok(pvc, "The stock Pod must use a claim prepared in its tenant.");
+    assert.equal(pvc.metadata.annotations["openclaw.dev/namespace-id"], context.namespace.id);
+    assert.equal(pvc.metadata.annotations["openclaw.dev/agent-id"], agentId);
+    return { tenant: context.namespace.name, name };
+  }
+  const a = "agt_" + randomUUID();
+  const b = "agt_" + randomUUID();
+  const first = await claim(a, 1);
+  const peer = await claim(b, 1);
+  assert.equal(peer.tenant, first.tenant);
+  assert.notEqual(peer.name, first.name);
+  assert.deepEqual(await claim(a, 2), first);
+});
+
+test("stock workspace checks reject a visible peer", async (t) => {
+  const root = await temporaryDirectory(t, "stock-workspace-");
+  await chmod(root, 0o700);
+  const content = "local edit";
+  await writeFile(join(root, "USER.md"), content);
+  function check(phase: "seed" | "check") {
+    // Run the same serialized file check as the ordinary file node. Use the local
+    // test UID. This control needs no cluster or assumption about the host UID.
+    const input = fileProgram(root, process.getuid!(), {
+      phase,
+      content,
+      own: "own",
+      peer: "peer",
+      marker: "own bytes",
+    });
+    const result = spawnSync(process.execPath, ["--input-type=module", "-"], {
+      input,
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  }
+  assert.equal(check("seed"), "verified");
+  assert.equal(check("check"), "verified");
+  await writeFile(join(root, "USER.md"), "stale");
+  assert.equal(check("check"), "USER.md");
+  await writeFile(join(root, "USER.md"), content);
+  await mkdir(join(root, "peer"));
+  const peer = join(root, "peer", "marker");
+  await writeFile(peer, "peer bytes");
+  assert.equal(check("check"), "peer path");
+  assert.equal(await readFile(peer, "utf8"), "peer bytes");
 });
 
 function standaloneGitPolicy() {
