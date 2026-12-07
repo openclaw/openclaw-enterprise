@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: "2026-12-06"
-last_updated_session: "authoring-run/b6a74686-be02-492e-8270-a933d36b5a92"
+updated: "2026-12-07"
+last_updated_session: "authoring-run/2ca48483-c3b6-4379-8493-d0cb96a1dd10"
 ---
 
 # Audit ledger flow
@@ -122,6 +122,14 @@ Cursors remain encrypted and scoped to session, Agent, and window.
 
 ### 6. Runtime producers deliver observations in the background
 
+The runtime and OCC share the bounded filter in
+`packages/audit/src/protected-content.ts:sanitize`.
+It removes recognized credential values, including Cookie and Set-Cookie
+headers and quoted assignments cut off by the byte limit. For attachments it
+keeps selected display names, media types, counts and sizes, and drops paths,
+URLs and payloads. Unrecognized sensitive text can survive. Treat captured
+content as sensitive.
+
 `deploy/runtime/managed-runtime-audit/sink.mjs:createAuditDelivery` stores signed
 metadata observations in the bounded Gateway SQLite spool and retries private
 HTTPS delivery. The receiver authenticates revision scope before committing;
@@ -184,6 +192,8 @@ the native Credential Proxy does not issue those receipts.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 00:00: Describe the shared capture filter and its limits. (authoring-run/2ca48483-c3b6-4379-8493-d0cb96a1dd10 - 9c43f8868d1d96ba8581ad3651b9747f44cc75e9)
 
 - 2026-12-06 23:52: Trace provisioning scope at the work transition. (authoring-run/b6a74686-be02-492e-8270-a933d36b5a92 - f3e0dc5f6a466d5537930569d6d7acc3bfc9f14e)
 

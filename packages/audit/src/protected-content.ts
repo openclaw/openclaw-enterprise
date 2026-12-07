@@ -106,8 +106,10 @@ const credentialKey =
   /(?:authorization|cookie|credential|password|passwd|secret|token|api[_-]?key|private[_-]?key|access[_-]?key)/iu;
 const attachmentDetailKey =
   /^(?:name|filename|file_name|mimeType|mime_type|type|size|sizeBytes|size_bytes|count)$/u;
+const credentialHeader =
+  /(\b(?:cookie|set-cookie|authorization|proxy-authorization)[ \t]*:)[^\r\n]*(?:\r?\n[ \t][^\r\n]*)*/giu;
 const credentialAssignment =
-  /\b(?:password|passwd|secret|token|api[_ -]?key|access[_ -]?key|authorization)\s*[:=]\s*[^\s,;]+/giu;
+  /\b(?:password|passwd|secret|token|api[_ -]?key|access[_ -]?key|authorization|cookie)["']?\s*[:=]\s*/giu;
 const privateKey =
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/gu;
 const basic = /\bBasic\s+[A-Za-z0-9+/=]{8,}/giu;
@@ -144,6 +146,67 @@ function isAttachment(object: object): boolean {
     (key) => ownData(object, key) !== undefined,
   );
 }
+function safeAttachmentDetail(key: string, value: unknown): boolean {
+  if (["size", "sizeBytes", "size_bytes", "count"].includes(key)) {
+    return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+  }
+  if (typeof value !== "string" || value.length > 255) {
+    return false;
+  }
+  if (key === "type" && attachmentType.test(value) && /^[a-z0-9_-]+$/iu.test(value)) {
+    return true;
+  }
+  if (key === "type" || key === "mimeType" || key === "mime_type") {
+    return /^(?:application|audio|font|image|message|model|multipart|text|video)\/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$/iu.test(
+      value,
+    );
+  }
+  const name = value.trim();
+  return (
+    name !== "" &&
+    name !== "." &&
+    name !== ".." &&
+    !name.startsWith("{") &&
+    !name.startsWith("[") &&
+    !/[\\/:<>"|?*\p{Cc}]|%2f|%5c/iu.test(value)
+  );
+}
+
+// Keep the field name. A leading [REDACTED] would look like malformed JSON
+// when the controller checks a runtime observation a second time.
+function redactAssignments(text: string): string {
+  const assignments = new RegExp(credentialAssignment);
+  let from = 0;
+  let result = "";
+  while (assignments.exec(text)) {
+    let end = assignments.lastIndex;
+    result += text.slice(from, end) + REDACTED;
+    const quote = text[end];
+    if (quote === '"' || quote === "'") {
+      // A missing closing quote can mean the byte limit cut through the secret.
+      end++;
+      while (end < text.length) {
+        const char = text[end++];
+        if (char === quote) {
+          break;
+        }
+        if (char === "\\") {
+          end++;
+        }
+      }
+    } else {
+      // An escaped opening quote in serialized text has no reliable word boundary.
+      const stop = text[end] === "\\" && /["']/u.test(text[end + 1] ?? "") ? /[\r\n]/u : /[\s,;]/u;
+      while (end < text.length && !stop.test(text[end]!)) {
+        end++;
+      }
+    }
+    from = end;
+    assignments.lastIndex = end;
+  }
+  return result + text.slice(from);
+}
+
 function sanitizedText(value: string, state: SanitizeState): string {
   // Slice before encoding or running regular expressions. No operation below sees
   // an unbounded source string, even when a provider returns a huge result.
@@ -153,16 +216,17 @@ function sanitizedText(value: string, state: SanitizeState): string {
     state.truncated = true;
   }
   state.remaining -= Buffer.byteLength(bounded.text);
-  const safe = bounded.text
+  const filtered = bounded.text
     .split(/(\r?\n)/u)
     .map((part) => (part === "\n" || part === "\r\n" ? part : redactAuditText(part)))
     .join("")
     .replace(privateKey, REDACTED)
+    .replace(credentialHeader, "$1 " + REDACTED)
     .replace(basic, REDACTED)
     .replace(urlCredential, REDACTED)
     .replace(signedUrl, REDACTED)
-    .replace(dataUrl, REDACTED)
-    .replace(credentialAssignment, REDACTED);
+    .replace(dataUrl, REDACTED);
+  const safe = redactAssignments(filtered);
   state.redacted ||= safe !== bounded.text;
   return safe;
 }
@@ -276,20 +340,10 @@ function sanitize(
       state.redacted = true;
       continue;
     }
-    if (
-      restricted &&
-      !attachmentDetailKey.test(key) &&
-      !attachmentContainer.test(key) &&
-      !attachmentWrapper.test(key)
-    ) {
-      state.redacted = true;
-      continue;
-    }
-    if (
-      restricted &&
-      attachmentDetailKey.test(key) &&
-      !(typeof item === "string" || typeof item === "number")
-    ) {
+    const detail = restricted && attachmentDetailKey.test(key);
+    const nestedAttachment =
+      attachmentContainer.test(key) || (restricted && attachmentWrapper.test(key));
+    if (restricted && !nestedAttachment && !(detail && safeAttachmentDetail(key, item))) {
       state.redacted = true;
       continue;
     }
@@ -299,14 +353,7 @@ function sanitize(
       state.redacted = true;
       continue;
     }
-    out[key] = sanitize(
-      item,
-      restricted && attachmentDetailKey.test(key)
-        ? false
-        : restricted || attachmentContainer.test(key),
-      state,
-      depth + 1,
-    );
+    out[key] = sanitize(item, nestedAttachment, state, depth + 1);
   }
   return out;
 }

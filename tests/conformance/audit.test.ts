@@ -1253,6 +1253,50 @@ test("transcript capture fences reopened runs and excludes ambiguous linked inpu
   capture.close();
 });
 
+test("runtime transcript delivery removes credential values and private attachment locations", async (t) => {
+  const deliveries: Record<string, unknown>[] = [];
+  const { openRevisionSink } = await runtimeAuditSinkFixture(
+    t,
+    (path, body) => {
+      if (path === "/internal/runtime-audit/content") {
+        deliveries.push(body);
+        return 202;
+      }
+      return 204;
+    },
+    { version: randomUUID(), enabled: true, maxItemBytes: 4096 },
+  );
+  const sink = await openRevisionSink("rev_filtered", randomBytes(32).toString("base64url"));
+  await waitUntil("runtime capture policy", () => sink.captureStatus()?.enabled === true);
+  const transcript = createTranscriptCapture(sink);
+  const sessionId = randomUUID();
+  const runId = randomUUID();
+  transcript.start(sessionId, runId);
+  transcript.input(sessionId, runId, "question", {
+    content: [
+      {
+        type: "text",
+        text: 'Cookie: id=private-first; session=private-second\r\npassword="private \\"quoted\\" private-tail" visible',
+      },
+      { type: "file", filename: "report.pdf", mimeType: "application/pdf" },
+      {
+        type: "file",
+        filename: "/private-dir/report.pdf",
+        mimeType: "https://example.test/private-type",
+      },
+    ],
+  });
+  transcript.settle(sessionId, runId, "succeeded", "linked");
+  await waitUntil("filtered transcript delivery", () => deliveries.length === 1);
+  const wire = JSON.stringify(deliveries[0]?.items);
+  assert.match(wire, /visible/u);
+  assert.match(wire, /report\.pdf/u);
+  assert.match(wire, /application\/pdf/u);
+  assert.doesNotMatch(wire, /private|quoted/u);
+  transcript.close();
+  await sink.close();
+});
+
 test("an actively owned encrypted question survives a long turn under the runtime queue bounds", async (t) => {
   const deliveries: Record<string, unknown>[] = [];
   const { openRevisionSink } = await runtimeAuditSinkFixture(
@@ -2900,6 +2944,25 @@ test("protected content stays off by default, respects the Installation ceiling,
   assert.equal(cipher.open(scope, truncated.payload), "hi ");
 });
 
+test("protected text removes complete headers and quoted secrets even at the capture boundary", () => {
+  const input = [
+    "keep this line",
+    "sEt-CoOkIe: session=private-cookie; Path=/private-path",
+    "\tprivate-folded",
+    "Authorization: Custom private-auth",
+    "authorization=Bearer private-bearer",
+    "https://example.test/private-url?token=private-query",
+    "password='private first; private last' keep this suffix",
+    'token="private first\nprivate continuation that crosses the budget"',
+  ].join("\n");
+  const budget = input.indexOf(" that crosses");
+  const prepared = prepareRuntimeAuditContent("message_input", input, budget);
+  assert.ok(prepared?.partial && prepared.redacted);
+  assert.match(String(prepared.value), /keep this line/u);
+  assert.match(String(prepared.value), /keep this suffix/u);
+  assert.doesNotMatch(String(prepared.value), /private/u);
+});
+
 test("nested attachments expose details only across message, model, and tool content", () => {
   const cipher = auditContentCipher("test-only-secret-for-protected-audit-content-12345");
   const scope = {
@@ -2936,6 +2999,9 @@ test("nested attachments expose details only across message, model, and tool con
             bytes: "raw-file-bytes",
             metadata: { mimeType: "application/pdf", signedUrl: "signed-link" },
           },
+          { filename: "/private-path/report.pdf", size: "private-size", count: -1 },
+          { file_name: "C:\\private-path\\report.pdf", type: "https://example.test/private-type" },
+          { name: "https://example.test/download", mime_type: "private-type" },
         ],
       },
     ],
@@ -2945,9 +3011,18 @@ test("nested attachments expose details only across message, model, and tool con
     assert.equal(result.descriptor.status, "redacted");
     assert.ok(result.payload);
     const opened = cipher.open(scope, result.payload);
-    assert.ok(opened.includes("photo.png") && opened.includes("report.pdf"));
+    assert.deepEqual(JSON.parse(opened).messages[0].attachments, [
+      { filename: "report.pdf", size: 14, metadata: { mimeType: "application/pdf" } },
+      {},
+      {},
+      {},
+    ]);
+    assert.ok(opened.includes("photo.png"));
     for (const forbidden of [
       "attachment-bytes",
+      "private-path",
+      "private-size",
+      "private-type",
       "raw-file-bytes",
       "untyped-file-bytes",
       "https://",

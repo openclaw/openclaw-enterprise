@@ -91,7 +91,11 @@ export async function checkRuntimeProtectedContent(
         toolCallId,
         runId,
         result: {
-          text: "runtime marker",
+          text: 'Cookie: session=private-cookie; other=private-other\npassword="private first private-tail" runtime marker',
+          files: [
+            { filename: "https://example.test/private-download" },
+            { filename: "C:\\private-dir\\notes.txt" },
+          ],
           attachment: {
             filename: "safe.txt",
             bytes: "attachment-must-not-travel",
@@ -208,9 +212,10 @@ export async function checkRuntimeProtectedContent(
     );
     assert.equal(output.statusCode, 200, output.body);
     assert.match(output.json().data.content, /runtime marker/u);
+    assert.match(output.json().data.content, /safe\.txt/u);
     assert.doesNotMatch(
       output.json().data.content,
-      /attachment-must-not-travel|https:\/\/example/u,
+      /attachment-must-not-travel|https:\/\/example|private-/u,
     );
     await checkRuntimeHookContent(fixture, sink, agent.id, base, sessionId);
     // A lost HTTPS acknowledgement may deliver the same observation to another
