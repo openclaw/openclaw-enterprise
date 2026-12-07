@@ -1017,7 +1017,7 @@ exec "$0.fixture" "$@"
           statePath,
           JSON.stringify({
             ...stopped,
-            preflightFault: { target: "migration", mode: "migration-apply-ack-staging" },
+            preflightFault: { target: "migration", mode: "migration-ack-staging" },
             preflightResults: {
               "--apply-for-installation": {
                 phase: "Succeeded",
@@ -3977,6 +3977,72 @@ exec "$0.fixture" "$@"
     const state = await assertStoppedBeforeWriters(f);
     assert.equal(state.dispatches, 0);
   });
+
+  for (const slot of ["migration", "migration-pod"] as const) {
+    test(`resume reports a missing ${slot} receipt after a partial writer stop`, async (t) => {
+      const f = await fixture(t);
+      // The API stop succeeds before the Worker stop fails.
+      await runWithInjectedFault(f, "fail-scale-worker");
+      const before = await f.state();
+      assert.deepEqual([before.api, before.worker], [0, 1]);
+      const apiStop = await f.readEvidence("quiescence-api-deployment.json");
+      const priorDeletes = (await readDeleteRequests(f)).length;
+      const uid = "private-resume-job-uid";
+      before.preflightFault = { target: "migration", mode: `${slot}-ack-staging`, uid };
+      await writeFile(join(f.directory, "state.json"), JSON.stringify(before));
+
+      const failure = await runForFailure(f.run, "--resume");
+      assert.equal(failure.code, 1);
+      const after = await f.state();
+      assert.deepEqual([after.api, after.worker, after.helmSubmissions ?? 0], [0, 1, 0]);
+      assert.equal(await f.readEvidence("quiescence-api-deployment.json"), apiStop);
+      assert.deepEqual(await f.events(), ["scale-api"]);
+
+      // The live UID permits cleanup even though the local identity record was never published.
+      const attempt = (await readdir(f.evidence)).find((name) =>
+        name.startsWith("upgrade-preflight-resume."),
+      );
+      assert.ok(attempt);
+      const identity = `preflight-${slot}-identity.json`;
+      assert.equal(await f.readEvidence(attempt, `.${identity}.tmp`), uid + "\n");
+      assert.equal(existsSync(join(f.evidence, attempt, identity)), false);
+      const job = await readEvidenceObject(f, join(attempt, "preflight-migration-job.json"));
+      const secret = await readEvidenceObject(f, join(attempt, "preflight-secret-identity.json"));
+      const jobName = `job.batch/${field(job.metadata, "name")}`;
+      const secretName = `secret/${secret.name}`;
+      const deletes = (await readDeleteRequests(f)).slice(priorDeletes);
+      assert.deepEqual(
+        deletes.filter(({ resource }) => resource === jobName || resource === secretName),
+        [
+          { resource: jobName, uid, propagationPolicy: "Foreground" },
+          { resource: secretName, uid: secret.uid, propagationPolicy: "Background" },
+        ],
+      );
+      const preflight = requireRecoveryPreflight(after);
+      assert.deepEqual(preflight.jobs, {});
+      assert.deepEqual(preflight.pods, {});
+      assert.deepEqual(preflight.secrets, {});
+
+      const observed =
+        slot === "migration" ? /preflight create acknowledged/ : /preflight child Pod observed/;
+      assert.match(failure.stderr, observed);
+      assert.doesNotMatch(failure.stderr, /no OCC writer was stopped|ownership unconfirmed/i);
+      assert.ok(failure.stderr.includes(identity));
+      assert.match(failure.stderr, /keep previously stopped writers offline/i);
+      assert.match(failure.stderr, /Preserve the original evidence directory/);
+      assert.match(failure.stderr, /Confirm cleanup of temporary preflight resources/);
+      const output = commandStdout(failure.error) + failure.stderr;
+      const privateValues = [f.evidence, uid, secret.uid];
+      if (slot === "migration-pod") {
+        const pod = await readEvidenceObject(f, join(attempt, "preflight-migration-status.json"));
+        privateValues.push(field(pod.metadata, "uid"));
+      }
+      for (const value of privateValues) {
+        assert.ok(typeof value === "string" && value.length > 0 && !output.includes(value));
+      }
+      assert.doesNotMatch(output, /Traceback|DeleteOptions|identity\.json\.tmp/);
+    });
+  }
 
   // Cleanup cases read the inventory after the script creates preflight state.
   registerPreflightCleanupTests(async (t, options) => {

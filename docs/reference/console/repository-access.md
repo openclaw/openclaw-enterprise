@@ -61,6 +61,11 @@ While a repository save is pending, **Account → Settings** keeps the editor op
 and asks you to wait. After a successful save, Settings opens normally.
 An interrupted save may complete; inspect the saved draft before retrying.
 
+A GitHub permission can change while the account assignment stays the same.
+If the Console says repository access was not saved, it keeps your edits.
+**Cancel** discards your edits and reloads the draft. Before you save again,
+check the GitHub account and review its current repository choices.
+
 Failed rediscovery keeps unsaved repository choices for retry and
 navigation in explicitly selected Preset forms.
 **Create Agent** stays blocked until discovery succeeds and filters choices against

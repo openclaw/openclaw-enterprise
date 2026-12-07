@@ -1,9 +1,8 @@
 # Record the pre-upgrade baseline
 
-Before the [production image upgrade](production-upgrade.md), record the Helm,
-Kubernetes, OCC, PostgreSQL and workspace state listed in the
-[upgrade checklist](upgrade-checklist.md#record-the-starting-state). Use this baseline for
-comparison and restore rehearsal before maintenance. The upgrade helper records the release it changes.
+Record the [starting state](upgrade-checklist.md#record-the-starting-state)
+for rehearsal and comparison before the [production image upgrade](production-upgrade.md).
+The helper records the release it changes.
 
 ## Set the inputs
 
@@ -329,10 +328,11 @@ Only one writer may update the private baseline. The host needs Bash,
   set +x
   set -euo pipefail
   umask 077
+  # The container needs GNU find 4.9+ and sort -z.
   HARNESS_POD='<exact-pod-name>'
   WORKSPACE=/home/node/workspace
   REPRESENTATIVE_FILE='<existing-file>'
-  evidence="$BASELINE/workspace-$AGENT_ID.txt"
+  evidence="${BASELINE:?}/workspace-${AGENT_ID:?}.txt"
   "${kube[@]}" -n "$TENANT_NAMESPACE" get pod "$HARNESS_POD" -o json 2>/dev/null |
     jq -e --arg agent "$AGENT_ID" '
       .metadata.labels["openclaw.dev/agent"] == $agent and
@@ -346,13 +346,17 @@ Only one writer may update the private baseline. The host needs Bash,
     bash -e -o pipefail -c '
       cd -- "$1"
       case "$2" in ""|.|..|*/*) exit 1 ;; esac
-      [[ -f "$2" && ! -L "$2" ]]
+      [[ ! -L "$2" && -f "$2" ]]
       hash=$(sha256sum < "$2")
       count=$(find . -type f -printf . | wc -c)
-      printf "%s %s complete\n" "${hash%% *}" "$count"
+      export LC_ALL=C
+      metadata=$(find . -print0 | sort -z |
+        find -files0-from - -maxdepth 0 -printf "%p\0%y\0%m\0%l\0" | sha256sum)
+      printf "%s %s %s complete\n" "${hash%% *}" "$count" "${metadata%% *}"
     ' bash "$WORKSPACE" "$REPRESENTATIVE_FILE" 2>/dev/null |
-    jq -eRrs 'capture("\\A(?<hash>[0-9a-f]{64}) (?<count>[0-9]+) complete\\n\\z") | .hash, .count' >"$capture" || exit 1
-  [[ ! -d "$evidence" ]] || exit 1
+    jq -eRrs 'capture("\\A(?<hash>[0-9a-f]{64}) (?<count>[0-9]+) (?<meta>[0-9a-f]{64}) complete\\n\\z")
+      | .hash, .count, .meta' >"$capture" || exit 1
+  [[ ! -e "$evidence" && ! -L "$evidence" ]] || exit 1
   mv -- "$capture" "$evidence" || exit 1
 )
 ```
@@ -365,6 +369,23 @@ For embedded Agents, specify the exact Gateway Pod, use `gateway` for the
 workload role and container, and set `WORKSPACE=/home/node/.openclaw/workspace`.
 If you use the dedicated Codex seccomp profile, [record its hash](codex-sandbox.md)
 on every eligible node.
+
+### Compare workspace metadata
+
+Line three hashes sorted paths, types, modes and raw targets without following
+links. Check ownership, ACLs and other required contents separately.
+Without a Pod or sample file, compare protected storage directly. Keep stopped
+Agents stopped.
+
+Set `ORIGINAL` to the source baseline. With writes paused, repeat for the same
+file using the isolated copy’s `kube` context, Pod and fresh `BASELINE`.
+Require exit 0 from both captures and this comparison.
+
+```bash
+original="${ORIGINAL:?}/workspace-${AGENT_ID:?}.txt"
+copy="${BASELINE:?}/workspace-$AGENT_ID.txt"
+[[ ! "$original" -ef "$copy" ]] && cmp -s "$original" "$copy"
+```
 
 ## Compare the candidate with the installed manifest
 
@@ -417,20 +438,15 @@ not run.
 
 ## Compare after the upgrade
 
-Record the baseline again in a new directory and compare. Expect new image
-digests and Pod names, new Helm revisions, the new controller image and
-Installation checksum in the live values, receipts appended by the release's
-migrations and, after a runtime release, new selected Agent revision IDs. Several of an
-Agent's NetworkPolicies and, for a dedicated Agent, its Harness Service select
-the selected version, so a runtime release changes the Agent revision ID in those
-selectors. A dedicated Agent's gateway Deployment, Service and HTTPRoute can
-also be recreated; the Service gets a new cluster IP and the HTTPRoute new
-Agent revision annotations. Agents add and delete
-their own workspace files, so the file count can change slightly. Investigate
-any other change, in particular a changed PVC UID, a missing or altered earlier
-receipt, any other NetworkPolicy, Service or RoleBinding change, a different
-workspace hash, or a workspace that is empty or nearly so.
+Repeat in a fresh directory, including the remaining
+[checklist inventory](upgrade-checklist.md#record-the-starting-state).
+Expect new digests, Pod names, Helm revisions, live controller image and
+Installation checksum, and appended migration receipts. Runtime releases
+change selected Agent revision IDs and matching NetworkPolicy and Harness
+Service selectors. Dedicated Gateway Deployment, Service and HTTPRoute
+replacement can change the cluster IP and revision annotations.
 
-Use the checklist to record the remaining Configuration inventory and the
-Preset, Backend, service account, audit, session, gateway, authentication,
-credential, repository and CredentialSource items.
+Reconcile count and metadata changes with Agent writes. Investigate other
+differences, especially changed PVC UIDs, missing or altered receipts,
+NetworkPolicy, Service or RoleBinding changes, different file hashes and
+empty or nearly empty workspaces.
