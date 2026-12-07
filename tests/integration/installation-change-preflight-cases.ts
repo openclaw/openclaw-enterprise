@@ -139,7 +139,7 @@ export async function argoReconciliationCase() {
     for (const [name, wave] of [
       ["oce-bootstrap-isolation", "-30"],
       ["openclaw-enterprise-initialization", "-20"],
-    ]) {
+    ] as const) {
       const resource = objects.find((item) => asRecord(asRecord(item)?.metadata)?.name === name);
       assert.deepEqual(asRecord(asRecord(resource)?.metadata)?.annotations, annotations(wave));
     }
@@ -162,8 +162,11 @@ export async function argoReconciliationCase() {
             "argocd.argoproj.io/hook-delete-policy": "BeforeHookCreation",
           },
     );
-    assert.equal(pod.initContainers[0].name, "installation-check");
-    assert.deepEqual(pod.initContainers[1].args, [
+    const [check, migration] = pod.initContainers;
+    assert.equal(check?.name, "installation-check");
+    assert.ok(migration);
+    assert.equal(migration.name, "migration");
+    assert.deepEqual(migration.args, [
       ...selectedImageMigrationEntry,
       ...(fresh ? ["--expect-empty"] : ["--require-current-for-installation", id]),
     ]);
@@ -176,7 +179,10 @@ export async function argoReconciliationCase() {
         pod,
       ),
     );
-    assert.deepEqual(pod.containers[0].args, [
+    const [administrator] = pod.containers;
+    assert.ok(administrator);
+    assert.equal(administrator.name, "bootstrap");
+    assert.deepEqual(administrator.args, [
       "scripts/bootstrap-installation.mjs",
       ...(fresh ? ["--require-fresh"] : ["--verify-existing", id]),
     ]);
@@ -185,7 +191,7 @@ export async function argoReconciliationCase() {
       fresh,
     );
     assert.equal(
-      pod.containers[0].env?.some(({ name }) => name.endsWith("_INPUT_FILE")),
+      administrator.env?.some(({ name }) => name.endsWith("_INPUT_FILE")),
       fresh,
     );
   }
