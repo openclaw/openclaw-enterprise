@@ -24,12 +24,20 @@ cp "$change/accepted.json" "$RUN_DIR/accepted-app.json"
 
 ## Run a full sync
 
-Confirm the Argo CLI and kubectl target the same installation. Review both resolved commits, the live manual sync policy, Helm overrides and desired manifests. Exclude automated sync, retries, resource selection, apply-only, force, replace and pruning. [Selective sync skips hooks](https://argo-cd.readthedocs.io/en/stable/user-guide/sync-waves/). The chart cannot enforce operator permissions or compare previous Git revisions.
+Confirm the Argo CLI and kubectl target the same installation. Review both resolved commits, the live manual sync policy, Helm overrides and desired manifests. Exclude automated sync, retries, resource selection, apply-only, force, replace and pruning. [Selective sync skips hooks](https://argo-cd.readthedocs.io/en/stable/user-guide/sync-waves/). Check ownership on every change, including new names, cluster roles, policies in shared namespaces and the verification Job. Inspect `metadata.managedFields` on existing objects. Argo CD 3.6.4 can take conflicting fields during server-side apply even without the CLI force option. `FailOnSharedResource=true` only catches resources tracked by another Application. Stop if another writer owns a field you intend to change.
 
 ```bash
 run=$(mktemp -d "$RUN_DIR/sync.XXXXXXXX")
 printf 'Keep this private sync directory: %s\n' "$run"
-declare -p RUN_DIR KUBECONFIG CONTEXT APPS SITE OCC_SERVICE_KEY_FILE > "$run/inputs.sh"
+# Keep paths and nonsecret settings for a fresh shell, even before save_session.
+declare -p RUN_DIR KUBECONFIG CONTEXT APPS SITE OCC_SERVICE_KEY_FILE \
+  PLATFORM CLUSTER_NAME PLATFORM_NS RELEASE CLUSTER_DOMAIN assets \
+  CONTROLLER_IMAGE ENVOY_IMAGE > "$run/inputs.sh"
+for name in EKS_CLUSTER AWS_REGION OPENSHELL_NAMESPACE OCC_SECRET_DIR; do
+  if declare -p "$name" >/dev/null 2>&1; then
+    declare -p "$name" >> "$run/inputs.sh"
+  fi
+done
 app() { "${k[@]}" -n argocd get application oce -o json; }
 job() { "${k[@]}" -n oce-system get job "$1" -o json; }
 app > "$run/before.json"
@@ -50,7 +58,7 @@ After inspecting the files, submit once. On a timeout or disconnect, inspect the
 
 ```bash
 "${k[@]}" -n oce-system get job oce-verify --ignore-not-found -o jsonpath='{.metadata.uid}' > "$run/previous-verify"
-if argocd app sync oce --strategy hook --retry-limit 0 --timeout 600 &&
+if argocd app sync oce --strategy hook --info "run=${run##*/}" --retry-limit 0 --timeout 600 &&
    argocd app wait oce --operation --sync --health --timeout 600; then
   echo "Check the operation and Job below."
 else
@@ -63,10 +71,13 @@ After success, run these reads separately. Require a new successful operation on
 
 ```bash
 app > "$run/result.json"
-jq -e --slurpfile before "$run/before.json" '
+jq -e --arg run "${run##*/}" --slurpfile before "$run/before.json" '
   .status.operationState as $op |
   .metadata.uid == $before[0].metadata.uid and .spec == $before[0].spec and
-  $op.startedAt != $before[0].status.operationState.startedAt and
+  .operation == null and
+  any($op.operation.info[]?; .name == "run" and .value == $run) and
+  ($op.operation.sync.resources | length) == 0 and
+  .status.sync.revisions == [.spec.sources[].targetRevision] and
   $op.phase == "Succeeded" and
   $op.syncResult.revisions == [.spec.sources[].targetRevision] and
   .status.sync.status == "Synced" and .status.health.status == "Healthy"
@@ -118,12 +129,12 @@ k=(kubectl --kubeconfig "$KUBECONFIG" --context "$CONTEXT")
 app() { "${k[@]}" -n argocd get application oce -o json; }
 job() { "${k[@]}" -n oce-system get job "$1" -o json; }
 app > "$run/reconnected.json"
-jq '.status.operationState | {phase,startedAt,finishedAt,revisions:.syncResult.revisions}' "$run/reconnected.json"
+jq '.status.operationState | {phase,startedAt,finishedAt,info:.operation.info,revisions:.syncResult.revisions}' "$run/reconnected.json"
 ```
 
-Match the Application UID, operation time and commits to the original request. Observe a running operation to completion. Preserve Job and Pod identities, outcomes and logs privately. On confirmed success finish the read checks for that attempt. For the intentional wrong-ID test require the specific refusal and unchanged workloads before submitting the correction.
+Match the Application UID, the `run` tag (the last part of the directory name) and both commits to the original request. If the original operation is missing or another operation replaced it, stop and reconcile before writing. Observe a running operation to completion. Preserve Job and Pod identities, outcomes and logs privately. On confirmed success finish the read checks for that attempt. After the first sync, return to [binding the Installation](argocd-control-plane.md#bind-the-installation-and-start-the-worker) in the restored shell. Use your original AWS login and private owner files. For the intentional wrong-ID test require the specific refusal and unchanged workloads before submitting the correction.
 
 - **Interrupted bootstrap.** Reconnect to the original attempt. A missing Job cannot establish an empty database. Migrations, authentication and Installation creation can commit separately. Check [bootstrap recovery](../../reference/authentication/service-api-keys.md#recover-an-incomplete-bootstrap), including the administrator, key, default Namespace and audit evidence. A completed bootstrap can precede a failed rollout. Stop on either failure or uncertain identity. This experiment has no automatic recovery for a partial first install. Preserve the Job and use a separate fresh installation if necessary.
 - **Failed verification.** Existing writers can keep serving. Stop on pending migrations or unexplained identity drift. For a known configuration error, restore the last verified immutable settings with the same ID and a new full sync. Inspect both Deployments after a partial rollout. A Git revert cannot undo database writes. Never return to bootstrap.
-- **Changed Envoy addresses.** Recheck the approved proxy image and actual ready peers. Stage the corrected file in another immutable Secret. Review its checksum, name and contents before updating the site values. The annotation and checksum are operator records.
-- **Removal.** Delete Agents while OCC is running. Stop syncs, remove the OCC Application without cascading and retire its owned resources before its dependencies. Skip Helm uninstall for Argo-owned components. Preserve shared resources, claims and keys.
+- **Changed Envoy addresses.** Recheck the approved proxy image and actual ready peers. Run `bash "$RUN_DIR/kubernetes/trusted-envoy-peers.sh" "$RUN_DIR/kubeconfig"` into a new private file. Stage the corrected Installation in another immutable Secret. Check the stored bytes and ID before changing the site reference and checksum. After verification and rollout, confirm the live peers still match. Preserve the previous session files, then update `$RUN_DIR/trusted-peers.json`, `$INSTALLATION_FILE` and `$VALUES_FILE` to match the accepted configuration. Run `deployment_preflight` before deploying another Agent.
+- **Removal.** Delete Agents while OCC is running. Stop syncs, remove the OCC Application without cascading and retire its owned resources before its dependencies. Skip the quickstart Helm uninstall commands for OCC and OpenShell. Leave reused dependencies with their owners. Preserve shared resources, claims and keys.

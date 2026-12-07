@@ -4,6 +4,8 @@ On a prepared cluster, point one [Application](../../../deploy/examples/argocd/o
 
 **Use a fresh evaluation installation.** Keep the chart and images fixed. This example supports configuration changes at the same release. Pending migrations block rollout. For coordinated upgrades, writer shutdown and Helm recovery, choose the [CLI-managed release](argocd.md#install-occ-once) from the start.
 
+Keep optional channel egress disabled. The example project excludes the extra routes and worker-populated Secrets used by that fleet. Skip the optional channel setup in the shared guides.
+
 The installation has two phases.
 
 1. **Bootstrap once.** Start with zero workers. A retained Job requires empty migration history, runs migrations and registers the first administrator.
@@ -13,7 +15,7 @@ The installation has two phases.
 
 Follow [cluster preparation](argocd.md) through OpenShell readiness. Reuse existing dependencies when available. On EKS, run [prerequisite diagnosis](eks-openshell-setup.md#check-the-prepared-resources) and check the port mappings and network policies.
 
-In step 2 of [EKS installation](eks-openshell-installation.md#2-install-openshell-and-bootstrap-occ) or [Kubernetes setup](kubernetes-setup.md#2-install-openshell-and-bootstrap-occ), keep the protected Bash session. Set `CLUSTER_DOMAIN`, then run **Prepare OCC after OpenShell is ready** through creation of `occ-installation-startup`. Stop before `occ installation install`. On GitHub, the shared commands are in `docs/snippets/openshell-quickstart/cluster-installation.md`.
+In step 2 of [EKS installation](eks-openshell-installation.md#2-install-openshell-and-bootstrap-occ) or [Kubernetes setup](kubernetes-setup.md#2-install-openshell-and-bootstrap-occ), keep the protected Bash session. Set `CLUSTER_DOMAIN`, then run **Prepare OCC after OpenShell is ready** through creation of `occ-installation-startup`. Stop before `occ installation install`. On GitHub, open `docs/snippets/openshell-quickstart/cluster-installation.md` and its browser instructions in `cluster-browser-access.md`.
 
 ## Supply bootstrap credentials
 
@@ -86,8 +88,18 @@ yq -o=json "$SITE/oce/values.yaml" |
 cp "$RUN_DIR/next-values.yaml" "$SITE/oce/values.yaml"
 ```
 
+Read the staged Secret back privately before publishing. If a secret controller manages the file, wait for the new version first. A checksum change can trigger rollout before the intended bytes arrive.
+
+```bash
+kube -n "$PLATFORM_NS" get secret "$next" -o json |
+  jq -er --arg id "$id" '
+    select(.immutable and .metadata.annotations["openclaw.dev/installation-id"] == $id) |
+    .data["installation.yaml"] | strings' |
+  base64 -d | cmp - "$INSTALLATION_FILE"
+```
+
 Publish the reviewed site file. In the **same Application change**, advance the values commit and set `helm.valuesObject.installation.argoCD.installationId` to the recorded ID. Keep that ID for the life of the installation. Protect the deployment repository against reverting this transition.
 
-[Update the Application and verify the sync](argocd-sync.md). Both database connections must identify the recorded Installation. Check that the original bootstrap Job remains, then retire its Secret when no active consumer needs it. Keep the owner files in protected storage.
+[Update the Application and verify the sync](argocd-sync.md). Both database connections must identify the recorded Installation. Check that the original bootstrap Job remains and both Deployments are ready. Authenticate with the original account. Preserve its recovery files. Retire the bootstrap Secret with its owner once no active consumer needs it. Keep its name reserved in the Application. Repeat a full sync to confirm that verification works without the Secret.
 
 Resume step 3 at **Apply tenant bindings** and [deploy an Agent](deploy-first-agent.md). Skip optional procedures that call Helm. Use [repeat sync and recovery](argocd-sync.md) for later changes.
