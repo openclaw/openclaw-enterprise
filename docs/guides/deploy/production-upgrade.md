@@ -54,10 +54,10 @@ interface. Privately record its Agent and location.
   preflight Jobs, Secrets and NetworkPolicies, lists Jobs, reads Pods, logs and
   Installation Secrets, and gets, patches and watches Deployments. Rendered
   cert-manager Certificates require server-side dry-run apply.
-  Preparation checks named `update` permission for changed mutable Installation
-  Secrets. Apply and resume check named `patch` permission before stopping a
-  running worker. A confirmed denial stops the command. An inconclusive check
-  warns. Staged immutable Secrets remain read-only.
+  Preparation and resume check `update` on the named Installation Secret only
+  for pending writes. Staged immutable Secrets remain read-only. Apply and resume
+  check `patch` before stopping a running worker. Denials stop the command.
+  Inconclusive checks warn.
 - for the bundled Collector, grant `get` on its config Secret in the release namespace.
   [Refresh that Secret](../observability.md#refresh-the-collector-configuration-on-upgrade)
   from the release checkout and restart the Collector, including for image-only releases.
@@ -353,30 +353,28 @@ for [older state](../../reference/drivers/kubernetes-compute/storage-and-credent
 Upgraded runtime image; controller image remained unchanged and <count> running Agents selected new revisions.
 ```
 
-To release both images together, pass both options; one Helm release applies
-both before deploying the recorded fleet.
+One Helm release applies the selected images before fleet deployment.
 
 ## Verify the release
 
 Keep evidence private. Match `source-revision` to the target source commit,
 `.id` in `installation-after.json` to the expected Installation ID, and `.version`
 in `after-helm-status.json` to this upgrade's deployed Helm revision.
-`after-helm-status.txt` summarizes that same response.
-The `completed` marker confirms Helm revision, API and worker rollout,
-authenticated Installation access, and any selected
-[replacement fleet checks](#upgrade-agent-runtimes) or
-[optional continuity check](#upgrade-the-control-plane).
-For errors or a missing marker, [recover before retrying](production-upgrade-recovery.md).
+`after-helm-status.txt` summarizes the response.
+`completed` confirms Helm revision, authenticated Installation access and selected
+[fleet](#upgrade-agent-runtimes) or [continuity](#upgrade-the-control-plane) checks.
+In `after-workloads.json`, each API and worker Deployment must match its rollout
+UID and generation with one updated, available replica. On error or a missing
+marker, save these observations before [recovery](production-upgrade-recovery.md).
+Resume can replace them.
 
-Confirm current readiness with [monitoring](production-handoff.md#connect-alerts-to-a-response)
-or manual checks. Before ending the interruption window, complete the
-[retained installation checks](upgrade-checklist.md#verify-the-retained-installation)
-with passing post-rollout results for the target release and expected Agent
-revision. Use manual checks for missing, stale, or inconclusive synthetic evidence. Investigate failures and reconcile uncertain writes before
-repeating checks.
+Before ending maintenance, confirm current readiness with [monitoring](production-handoff.md#connect-alerts-to-a-response)
+or manual checks. Require passing [post-rollout checks](upgrade-checklist.md#verify-the-retained-installation)
+for the target release and expected Agent revision. Check manually if synthetic
+evidence is missing, stale or inconclusive. Investigate failures and reconcile
+uncertain writes before retrying.
 
-To check continuity, reopen the test conversation, find its marker, and get a
-fresh reply.
+If you recorded a marker, reopen the conversation, find the marker and get a fresh reply.
 
 After traffic selection, [verify the served Console](production-upgrade-console.md).
 

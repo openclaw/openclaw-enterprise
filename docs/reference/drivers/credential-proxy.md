@@ -7,8 +7,15 @@ kind: reference/driver
 **Interface contents**
 
 - [Properties](#properties)
+  - [`id`](#property-id)
+  - [`implementation`](#property-implementation)
+  - [`capability`](#property-capability)
 - [Methods](#methods)
-- [Historical protected egress](#historical-protected-egress)
+  - [`deployProxy`](#method-deployproxy)
+  - [`configureDeployment`](#method-configuredeployment)
+  - [`getDeploymentStatus`](#method-getdeploymentstatus)
+  - [`removeDeployment`](#method-removedeployment)
+  - [`notifyCredentialUpdated`](#method-notifycredentialupdated)
 
 ## Overview
 
@@ -31,7 +38,7 @@ defines the canonical `CredentialProxyDriver` contract, which extends `Driver`.
 
 | Property                                                                                                 | Requirement | Value and meaning                                                                                                                                                                                                                   |
 | -------------------------------------------------------------------------------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`, `implementation`                                                                                   | Required    | Identify the selected Driver and its implementation.                                                                                                                                                                                |
+| <a id="property-id"></a>`id`, <a id="property-implementation"></a>`implementation`                       | Required    | Identify the selected Driver and its implementation.                                                                                                                                                                                |
 | <a id="property-capability"></a>`capability`                                                             | Required    | `credential_proxy`; native managed delivery.                                                                                                                                                                                        |
 | <a id="property-requires-runtime-retirement-for-withdrawal"></a>`requiresRuntimeRetirementForWithdrawal` | Optional    | Set `true` when staged bindings drop only at runtime stop. Withdrawals wait for retirement, maintenance reads `observeCredentialDeployment` behind a pending non-model withdrawal, and terminal credential failures retire the Pod. |
 
@@ -66,9 +73,33 @@ an exact scheme or username.
 | <a id="method-removedeployment"></a>`removeDeployment`               | Required    | Compute removes only the named target's bindings or unbound resources left by failed staging.                                                                                                          |
 | <a id="method-notifycredentialupdated"></a>`notifyCredentialUpdated` | Optional    | TokenService notifies the Proxy of an update for one Source. With no delivery resource, the Proxy does nothing. Otherwise, it resolves only when transfer is needed and confirms serving copies.       |
 
-OCC currently registers native delivery with Sandbox; independent composition is
-planned. OpenShell prepares admitted HTTP and managed MCP projections with a
-Provider per projection. See [current support and limits](../credential-sources.md#implementation-status).
+OpenShell prepares admitted HTTP and managed MCP projections with one Provider
+per projection. See [current support and limits](../credential-sources.md#implementation-status).
+
+### Startup write dispatch
+
+The Worker supplies `dispatchStagedWrite` to Credential Proxy through
+`CredentialDeploymentContext`. Compute passes the callback from
+`ComputeRevisionContext` to Sandbox activation. Box requires it to create
+the initial material Secret or the first release ConfigMap. If the callback
+is absent, Box refuses the write.
+
+The Worker waits for the enclosing handoff transaction to commit before either
+checkpoint. Credential configuration also waits for its configuration transaction.
+A rollback prevents the write.
+
+1. Before Kubernetes SDK discovery or authentication, call `dispatchStagedWrite`
+   with a no-op and wait for the Worker transaction to commit. If it fails,
+   do not start the SDK request.
+2. After authentication, call it again. The Worker locks and rechecks authority
+   for the claim, Namespace, Agent, revision and prepared Sources. Start the POST
+   synchronously inside the supplied function and return its promise. Deferring
+   the send would release the locks before the write starts. The Worker waits
+   for the response after leaving the transaction.
+
+Propagate authority and transaction failures. If the SDK loses a reply, read
+and verify the exact owned object before adopting it. Adoption does not send
+a new CREATE. The callback cannot cancel a POST that has already started.
 
 <a id="legacy-protected-egress"></a>
 <a id="delivery-profiles"></a>
@@ -115,12 +146,14 @@ Compute prepares an idle Sandbox and calls `deployProxy`. It reports the actual
 target to the Worker, which binds Source resolvers to the admitted credential
 bindings and calls `configureDeployment`. Compute receives only the returned
 projections and checks `getDeploymentStatus` before the Worker releases the Agent.
-For OCC custody, the Proxy resolves the
-Source to initialize or update existing delivery copies. For native OpenShell
-custody, it attaches the authoritative Provider. TokenService commits a
-replacement before notification; a failed delivery retries the committed value
-without minting another token. Removal or withdrawal detaches the exact binding;
-TokenService retains Source custody until Source deletion.
+
+For OCC custody, the Proxy resolves the Source to create or update delivery
+copies. For native OpenShell custody, it attaches the authoritative Provider.
+TokenService saves a replacement before it notifies the Proxy. Retrying
+delivery uses the current stored credential without requesting another rotation.
+
+Removal or withdrawal detaches the binding. TokenService retains custody until
+Source deletion.
 
 OpenShell pushes Source updates to revisions deployed before a Sandbox Driver
 configuration change when the Driver identity and implementation match. If a new
@@ -129,10 +162,10 @@ activation stays pending until the next rotation or repair rewrites that copy.
 
 ## Configuration
 
-Select TokenService, a compatible Sandbox, and an explicit
-[`drivers.credential_proxy` implementation](selection.md#select-a-credential-proxy).
-Bundled OpenShell can serve both capabilities from one registration and shares
-the configured OpenShell Backend across them.
+For managed delivery, select TokenService and a compatible Sandbox. Set
+`id` and `implementation` in [`drivers.credential_proxy`](selection.md#select-a-credential-proxy).
+OpenShell can use one registration or two. Both configurations share the
+same Sandbox and Gateway.
 
 ## Limits
 
@@ -145,19 +178,24 @@ prove that a running Harness consumed the credential.
 
 ## Troubleshooting
 
-- If deployment remains unready, inspect the exact target, policy, binding, and
-  expected credential version. Do not treat desired configuration as receipt.
-- If update delivery fails after commit, retry the committed version through the
-  [Source API](../credential-sources.md#retry-credential-delivery).
+| Symptom                                   | Check                                                                                  | Recovery and expected result                                                                                                             |
+| ----------------------------------------- | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Deployment stays unready                  | Compare the target, policy, bindings and credential versions with the expected values. | Correct the mismatch. Confirm readiness with `getDeploymentStatus`.                                                                      |
+| Delivery failed after OCC saved an update | Check each Source result and the Agent’s access.                                       | Fix the cause and [retry delivery to the Agent](../credential-sources.md#retry-credential-delivery). Expect `succeeded` for each Source. |
+
+A delivery retry uses the current stored credential and can affect other
+Agents bound to the Source. Check each result even when the API returns HTTP 200.
 
 ## Implementations
 
-The bundled OpenShell Sandbox supplies native managed delivery. Its
-[Sandbox reference](openshell-sandbox.md) and the [Source lifecycle flow](../../flows/credential-source-lifecycle.md)
-state the current scope and evidence limits.
+- [OpenShell](openshell-sandbox.md) attaches Providers for admitted HTTP and
+  managed MCP requests. See the [Source lifecycle](../../flows/credential-source-lifecycle.md).
+- [Stock Strands Box](strands-box.md#use-a-managed-openai-source) uses OCC
+  TokenService and whole-Agent grants. See [launcher startup and renewal](../../flows/strands-box-companion.md#managed-source-startup).
 
 ## Related
 
+- [Historical protected egress](#historical-protected-egress)
 - [Credential design](../../design/credential-proxy.md)
 - [Credential Sources](../credential-sources.md)
 - [Sandbox Driver](sandbox.md)

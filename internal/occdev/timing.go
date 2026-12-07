@@ -3,12 +3,29 @@ package occdev
 import (
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"syscall"
 	"time"
 )
+
+// Podman Compose keeps these stages serial. Each marker replaces
+// the previous one. Use fixed names, and clear before leaving tracked work.
+func (r *runner) progress(stage string) {
+	if !r.podmanProgress {
+		return
+	}
+	line := "\n[occ-dev-progress] stage=" + stage + "\n"
+	if r.opts.Out == os.Stdout {
+		// QA closes the pipe before cancellation. A normal os.Stdout.Write
+		// on EPIPE can terminate the launcher with SIGPIPE during rollback.
+		_, _ = syscall.Write(syscall.Stdout, []byte(line))
+		return
+	}
+	fmt.Fprint(r.opts.Out, line)
+}
 
 // Report expensive development commands without their arguments, environment or
 // output. Commands still run directly under their original cancellation context.

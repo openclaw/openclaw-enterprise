@@ -21,7 +21,10 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defaultAgentModel } from "../../apps/controller/src/console/agents/starter-model.mts";
 
-import { proveControlledChannelProxy } from "./first-agent-smoke/channel-proxy.ts";
+import {
+  proveControlledChannelProxy,
+  readChannelProxyAddress,
+} from "./first-agent-smoke/channel-proxy.ts";
 import { buildImages, writeReleaseSelection } from "./first-agent-smoke/images.ts";
 import { createStepRecorder, log, workDirectory } from "./first-agent-smoke/process.ts";
 import {
@@ -31,7 +34,6 @@ import {
   clusterName,
   routeModelProvider,
   startLocalSetup,
-  type LocalSetup,
   type SmokeAgent,
   type SmokeStack,
 } from "./first-agent-smoke/setup.ts";
@@ -148,6 +150,7 @@ async function smoke() {
     OCC_DEVELOPMENT_COMPUTE_DRIVER: "kubernetes",
     OCC_DEVELOPMENT_CONTROL_PLANE: "kubernetes",
     OCC_DEVELOPMENT_SANDBOX_DRIVER: "none",
+    OCC_DEVELOPMENT_CHANNEL_EGRESS: "1",
     OCC_DEVELOPMENT_CONTAINER_ENGINE: "docker",
     OCC_DEVELOPMENT_STATE_DIRECTORY: join(await realpath(workDirectory), "local-setup"),
     OCC_DEVELOPMENT_KUBERNETES_CLUSTER: clusterName,
@@ -155,6 +158,16 @@ async function smoke() {
   };
   delete environment.OCC_DEVELOPMENT_SIGN_IN;
   delete environment.OPENAI_API_KEY;
+  const installed = await smokeStep("local-setup", () => startLocalSetup(environment)).catch(
+    async (error: unknown) => {
+      await diagnostics(undefined);
+      throw error;
+    },
+  );
+  // No model or Agents exist yet. Report a bridge failure without collecting their logs.
+  await step("check the local k3d bridge for channel proxies", () =>
+    readChannelProxyAddress(installed.state.cluster),
+  );
   const modelCredentials = {
     embedded: `sk-oce-smoke-${randomUUID()}`,
     codex: `sk-oce-smoke-${randomUUID()}`,
@@ -167,7 +180,6 @@ async function smoke() {
       scryptSync(value, credentialSalt, 32).toString("hex"),
     ]),
   );
-  let diagnosticStack: (LocalSetup & Partial<SmokeStack>) | undefined;
   // Run every audit check to completion so each appears in the timing report.
   async function settleAll(
     operations: readonly (() => Promise<void>)[],
@@ -187,8 +199,6 @@ async function smoke() {
     }
   }
   try {
-    const installed = await smokeStep("local-setup", () => startLocalSetup(environment));
-    diagnosticStack = installed;
     const agents: SmokeAgent[] = [];
     const setup = Object.assign(installed, { agents });
     const namespaces = (await setup.api("GET", "/namespaces")) as { name: string; id: string }[];
@@ -382,16 +392,11 @@ async function smoke() {
       },
     );
     await smokeStep("controlled-channel-proxy", async () => {
-      await proveControlledChannelProxy(
-        stack,
-        [codex, control],
-        modelDirectory,
-        workspaceReads.step,
-      );
+      await proveControlledChannelProxy(stack, [codex, control], modelDirectory, workspaceReads);
       workspaceReads.assertComplete();
     });
   } catch (error) {
-    await diagnostics(diagnosticStack);
+    await diagnostics(installed);
     throw error;
   }
 }
