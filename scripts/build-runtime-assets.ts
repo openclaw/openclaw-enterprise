@@ -44,11 +44,11 @@ const appliedPatches: readonly AppliedPatch[] = [
   },
   {
     file: "openclaw-node-setup-renewal.patch",
-    sha256: "b757a808bb3bd367ee605021d213fb66b4940d9664001d7fa63a775259e136c8",
+    sha256: "5e54684504cff8470d997b6413526287ac87227196bf88d9c8f95d15de42696f",
   },
   {
     file: "openclaw-planned-completion.patch",
-    sha256: "9731a0d169b4a86b12f9f811ef925e5099cd82ead49b7c050489e73eef3eb6dc",
+    sha256: "1840e849e8d0ec611fe353a3a66f580b16be2f6b3c8402fee389c3263dff72b1",
   },
   {
     file: "openclaw-http-chat-input.patch",

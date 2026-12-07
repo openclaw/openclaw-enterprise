@@ -215,12 +215,12 @@ COPY --from=openclaw-source /source/ ./
 
 # TODO: Remove this bridge after selecting native setup renewal with bounded saved-device fallback.
 COPY deploy/runtime/openclaw-node-setup-renewal.patch /tmp/openclaw-node-setup-renewal.patch
-RUN echo 'b757a808bb3bd367ee605021d213fb66b4940d9664001d7fa63a775259e136c8  /tmp/openclaw-node-setup-renewal.patch' | sha256sum --check --strict \
+RUN echo '5e54684504cff8470d997b6413526287ac87227196bf88d9c8f95d15de42696f  /tmp/openclaw-node-setup-renewal.patch' | sha256sum --check --strict \
     && git apply /tmp/openclaw-node-setup-renewal.patch
 
 # Remove after the pinned core includes upstream #196972 and its final-write handoff prerequisite.
 COPY deploy/runtime/openclaw-planned-completion.patch /tmp/openclaw-planned-completion.patch
-RUN echo '9731a0d169b4a86b12f9f811ef925e5099cd82ead49b7c050489e73eef3eb6dc  /tmp/openclaw-planned-completion.patch' | sha256sum --check --strict \
+RUN echo '1840e849e8d0ec611fe353a3a66f580b16be2f6b3c8402fee389c3263dff72b1  /tmp/openclaw-planned-completion.patch' | sha256sum --check --strict \
     && git apply /tmp/openclaw-planned-completion.patch
 
 # Link a single chat-completions input to its server-assigned completion ID.

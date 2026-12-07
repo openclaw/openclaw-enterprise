@@ -757,23 +757,22 @@ index d706f3884..8038d9261 100644
      cpuCount,
      ...(cpuModel ? { cpuModel } : {}),
 diff --git a/src/gateway/server-request-lifecycle.ts b/src/gateway/server-request-lifecycle.ts
-index 4a1378289..dadf935fb 100644
+index 4a1378289..aeec8ef97 100644
 --- a/src/gateway/server-request-lifecycle.ts
 +++ b/src/gateway/server-request-lifecycle.ts
-@@ -10,7 +10,12 @@ import {
+@@ -10,7 +10,10 @@ import {
    GATEWAY_SUSPEND_UNAVAILABLE_REASON,
  } from "../../packages/gateway-protocol/src/restart-unavailable.js";
  import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
-+<<<<<<< HEAD
- import { isGatewaySuspendDrainActive } from "../infra/gateway-suspend-coordinator.js";
-+||||||| parent of 8bf87b93c (openclaw-planned-completion)
-+=======
-+import { isGatewayCompletionWaitActive } from "../infra/gateway-suspend-coordinator.js";
-+>>>>>>> 8bf87b93c (openclaw-planned-completion)
+-import { isGatewaySuspendDrainActive } from "../infra/gateway-suspend-coordinator.js";
++import {
++  isGatewayCompletionWaitActive,
++  isGatewaySuspendDrainActive,
++} from "../infra/gateway-suspend-coordinator.js";
  import {
    getGatewayRestartDrainSignal,
    getGatewaySuspendAdmissionPhase,
-@@ -28,9 +33,22 @@ const SUSPEND_CONTROL_METHODS = new Set([
+@@ -28,9 +31,22 @@ const SUSPEND_CONTROL_METHODS = new Set([
    "gateway.suspend.handoff",
  ]);
  

@@ -9690,7 +9690,7 @@ index fc3ffba6c..99e3e7ea7 100644
    notifyRegisteredNodeHostCommandDisconnect: mocks.disconnectPlugins,
    isRegisteredNodeHostCommandDuplex: vi.fn((command: string) => command === "test.duplex"),
 diff --git a/src/node-host/runtime.ts b/src/node-host/runtime.ts
-index bf819cc53..74e59fb35 100644
+index bf819cc53..9be7f888b 100644
 --- a/src/node-host/runtime.ts
 +++ b/src/node-host/runtime.ts
 @@ -1,6 +1,6 @@
@@ -9710,7 +9710,7 @@ index bf819cc53..74e59fb35 100644
  } from "./plugin-node-host.js";
  import {
    requireRequestedCommands,
-@@ -154,617 +154,681 @@ export async function prepareNodeHostRuntime(params?: {
+@@ -154,617 +154,696 @@ export async function prepareNodeHostRuntime(params?: {
    const config = params?.config ?? (await captureRuntimeConfigAsyncReader()());
    const env = params?.env ?? process.env;
    const platform = process.platform;
@@ -9765,6 +9765,8 @@ index bf819cc53..74e59fb35 100644
 -    folders: config.nodeHost?.workerRuns?.folders,
 -  };
 -  let preparedWorkerWorkspace: NodeWorkerWorkspaceRuntime | undefined;
++    commandAllowlist,
++  });
    let preparedContainerSupervisor: ReturnType<typeof createNodeWorkerSupervisor> | undefined;
 -  let preparedContainerCapacity: NodeWorkerCapacitySnapshot | undefined;
 -  let preparedContainerInitialized = false;
@@ -9803,6 +9805,16 @@ index bf819cc53..74e59fb35 100644
 -        throw new Error(
 -          'Container-isolated node workers are unsupported on Windows because native paths cannot be mounted at their container paths; run the node host on Linux or macOS, or set isolation to "none".',
 -        );
++  try {
++    const pathEnv = ensureNodePathEnv();
++    env.PATH = pathEnv;
++    const installedAppsSharingEnabled =
++      platform === "darwin" && params?.installedAppsSharingEnabled === true;
++    const desktopHostConfig = resolveNodeDesktopHostConfig({
++      config: config.desktop?.host,
++      desktopSharingEnabled: params?.desktopSharingEnabled,
++      platform,
++      ephemeral: params?.ephemeral,
 +    });
 +    const availabilityContext = { config, env };
 +    const resolvePluginNodeHost = () =>
@@ -9998,7 +10010,7 @@ index bf819cc53..74e59fb35 100644
 +          throw new Error(
 +            'Container-isolated node workers are unsupported on Windows because native paths cannot be mounted at their container paths; run the node host on Linux or macOS, or set isolation to "none".',
 +          );
-+        }
+         }
 +        const containerEngine = await resolveNodeWorkerContainerEngine({ env });
 +        preparedContainerSupervisor = createNodeWorkerSupervisor({
 +          env,
@@ -10022,7 +10034,7 @@ index bf819cc53..74e59fb35 100644
 +          } else {
 +            logDebug(`node-host: worker capacity reconciliation failed: ${String(error)}`);
 +          }
-         }
++        }
 +      } catch (error) {
 +        await disablePreparedWorkerHosting(error);
        }
@@ -10318,8 +10330,6 @@ index bf819cc53..74e59fb35 100644
 -              phase: "rpc-received",
 -              invokeId: frame.id,
 -              launchId: frame.idempotencyKey,
--            });
--          }
 +        let skillBins = new SkillBinsCache(client, pathEnv);
 +        const activeInvokes = new Map<string, ActiveNodeInvoke>();
 +        const pendingInvokes = new Set<Promise<void>>();
@@ -10367,6 +10377,10 @@ index bf819cc53..74e59fb35 100644
 +              if (!closing) {
 +                publishInventory();
 +              }
++              return resolved;
+             });
+-          }
++        const refreshAvailability = () => {
            if (closing) {
              return;
            }
