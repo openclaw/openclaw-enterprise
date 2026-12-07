@@ -478,6 +478,34 @@ export function registerProviderCases() {
         },
       );
 
+      await t.test("Helm escapes literal OIDC settings for Pod environment expansion", async () => {
+        const literal = "$(OCC_AUTH_OIDC_CORP_CLIENT_SECRET)/$$";
+        const escaped = "$$(OCC_AUTH_OIDC_CORP_CLIENT_SECRET)/$$$$";
+        const base = "https://partner.idp.example.test/";
+        const objects = await render(
+          multiProviderValues({
+            "auth.oidc.providers.partner.issuer": base + literal,
+            "auth.oidc.providers.partner.authorizationUrl": base + literal,
+            "auth.oidc.providers.partner.tokenUrl": base + literal,
+            "auth.oidc.providers.partner.jwksUrl": base + literal,
+            "auth.oidc.providers.partner.displayName": literal,
+            "auth.oidc.providers.partner.enrollment.admission.groupsClaim": "groups",
+            "auth.oidc.providers.partner.enrollment.admission.anyOf[0]": literal,
+          }),
+        );
+        const env = signInSettings(deploymentEnv(objects, "api"));
+        assert.equal(env.OCC_AUTH_OIDC_PARTNER_ISSUER, base + escaped);
+        assert.equal(env.OCC_AUTH_OIDC_PARTNER_AUTHORIZATION_URL, base + escaped);
+        assert.equal(env.OCC_AUTH_OIDC_PARTNER_TOKEN_URL, base + escaped);
+        assert.equal(env.OCC_AUTH_OIDC_PARTNER_JWKS_URL, base + escaped);
+        assert.equal(env.OCC_AUTH_OIDC_PARTNER_DISPLAY_NAME, escaped);
+        const enrollment = env.OCC_AUTH_OIDC_PARTNER_ENROLLMENT;
+        assert.ok(typeof enrollment === "string");
+        assert.deepEqual(JSON.parse(enrollment), {
+          admission: { anyOf: [escaped], groupsClaim: "groups" },
+        });
+      });
+
       await t.test(
         "the API checks the exact issuer rendered by Helm against its Unicode version",
         async () => {
@@ -649,6 +677,14 @@ export function registerProviderCases() {
               OCC_AUTH_OIDC_PARTNER_DISPLAY_NAME: "\u3000\u00a0",
             }),
           /OCC_AUTH_OIDC_PARTNER_DISPLAY_NAME must be 1 to 40 printable characters/,
+        );
+        assert.throws(
+          () =>
+            oidcLoginConfigurations({
+              ...baseEnv,
+              OCC_AUTH_OIDC_PARTNER_DISPLAY_NAME: "corp  sso",
+            }),
+          /Duplicate OIDC sign-in button label/,
         );
         assert.throws(
           () =>

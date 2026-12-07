@@ -54,6 +54,11 @@ export interface HumanLoginProviders {
   readonly passwordSignIn?: "recovery-only";
 }
 
+interface MatchedAttempt {
+  readonly attemptId: string;
+  readonly providerId?: string;
+}
+
 // What one external provider contributes to the shared start/callback/result flow.
 interface ExternalProvider {
   readonly providerId: string;
@@ -215,7 +220,7 @@ export function createHumanLogin(
   const proofScope = new AsyncLocalStorage<{
     proof?: HumanAuthenticationProof;
     result?: { attemptId: string; expiresAt?: number };
-    audit?: { provider: ExternalProviderName; subject: string; attemptId: string };
+    audit?: MatchedAttempt & { provider: ExternalProviderName; subject: string };
   }>();
   const googleLogin =
     config.google === undefined
@@ -290,10 +295,10 @@ export function createHumanLogin(
   async function rejectExternal(
     provider: ExternalProviderName,
     reason: "EXTERNAL_IDENTITY_REJECTED" | "PROVIDER_UNAVAILABLE",
-    attemptId: string,
+    audit: MatchedAttempt,
     identity?: { subject: string; login?: string | undefined },
   ): Promise<never> {
-    await state.recordDenied(reason, provider, identity, { attemptId });
+    await state.recordDenied(reason, provider, identity, audit);
     if (reason === "PROVIDER_UNAVAILABLE") {
       throw APIError.fromStatus("UNAUTHORIZED", {
         message: "Authentication was not accepted.",
@@ -309,10 +314,10 @@ export function createHumanLogin(
   async function refuseDisabled(
     provider: ExternalProviderName,
     userId: string,
-    attemptId: string,
+    audit: MatchedAttempt,
     identity?: { subject: string; login?: string | undefined },
   ): Promise<never> {
-    await state.recordDenied("ACCOUNT_DISABLED", provider, { userId, ...identity }, { attemptId });
+    await state.recordDenied("ACCOUNT_DISABLED", provider, { userId, ...identity }, audit);
     throw APIError.fromStatus("UNAUTHORIZED", {
       message: "Authentication was not accepted.",
       code: "ACCOUNT_DISABLED",
@@ -487,6 +492,7 @@ export function createHumanLogin(
     name: ExternalProviderName,
     route: string,
     provider: ExternalProvider,
+    providerKey?: string,
   ) {
     const providerCallback =
       externalCount > 1
@@ -561,6 +567,10 @@ export function createHumanLogin(
                 return refuseUnmatched(name);
               }
               const attemptId = loginAttemptId(ctx.context.secret, digest(stateValue));
+              const audit: MatchedAttempt =
+                providerKey === undefined
+                  ? { attemptId }
+                  : { attemptId, providerId: provider.providerId };
               if (error) {
                 // RFC 6749 section 4.1.2.1: the provider reports its own failure.
                 if (error === "server_error" || error === "temporarily_unavailable") {
@@ -568,9 +578,9 @@ export function createHumanLogin(
                     step: "authorization",
                     cause: "provider_error",
                   });
-                  return rejectExternal(name, "PROVIDER_UNAVAILABLE", attemptId);
+                  return rejectExternal(name, "PROVIDER_UNAVAILABLE", audit);
                 }
-                return rejectExternal(name, "EXTERNAL_IDENTITY_REJECTED", attemptId);
+                return rejectExternal(name, "EXTERNAL_IDENTITY_REJECTED", audit);
               }
               ctx.setCookie(bindingCookie, "", { ...cookieAttributes, maxAge: 0 });
               const exchange = await provider.exchange(
@@ -583,7 +593,7 @@ export function createHumanLogin(
                 if (exchange.denial === "PROVIDER_UNAVAILABLE") {
                   providerUnavailable(provider, name, exchange.failure);
                 }
-                return rejectExternal(name, exchange.denial, attemptId);
+                return rejectExternal(name, exchange.denial, audit);
               }
               let snapshot = await state.snapshotExternal(
                 provider.providerId,
@@ -591,7 +601,7 @@ export function createHumanLogin(
                 attempt.createdAt,
               );
               if (snapshot === undefined) {
-                return rejectExternal(name, "EXTERNAL_IDENTITY_REJECTED", attemptId, {
+                return rejectExternal(name, "EXTERNAL_IDENTITY_REJECTED", audit, {
                   subject: exchange.subject,
                 });
               }
@@ -600,7 +610,7 @@ export function createHumanLogin(
                 let account;
                 if ("missing" in snapshot) {
                   if (!enrollment.createAccount.enabled || enrollment.profile === undefined) {
-                    return rejectExternal(name, "EXTERNAL_IDENTITY_REJECTED", attemptId, {
+                    return rejectExternal(name, "EXTERNAL_IDENTITY_REJECTED", audit, {
                       subject: exchange.subject,
                     });
                   }
@@ -629,7 +639,7 @@ export function createHumanLogin(
                   });
                 } catch (error) {
                   if (error instanceof ResourceConflictError) {
-                    return rejectExternal(name, "EXTERNAL_IDENTITY_REJECTED", attemptId, {
+                    return rejectExternal(name, "EXTERNAL_IDENTITY_REJECTED", audit, {
                       subject: exchange.subject,
                     });
                   }
@@ -637,12 +647,12 @@ export function createHumanLogin(
                 }
               }
               if (snapshot === undefined || "missing" in snapshot) {
-                return rejectExternal(name, "EXTERNAL_IDENTITY_REJECTED", attemptId, {
+                return rejectExternal(name, "EXTERNAL_IDENTITY_REJECTED", audit, {
                   subject: exchange.subject,
                 });
               }
               if ("disabled" in snapshot) {
-                return refuseDisabled(name, snapshot.userId, attemptId, {
+                return refuseDisabled(name, snapshot.userId, audit, {
                   subject: exchange.subject,
                 });
               }
@@ -652,7 +662,7 @@ export function createHumanLogin(
                 {
                   proof: snapshot.proof,
                   result,
-                  audit: { provider: name, subject: exchange.subject, attemptId },
+                  audit: { provider: name, subject: exchange.subject, ...audit },
                 },
                 () => ctx.context.internalAdapter.createSession(snapshot.user.id, false),
               );
@@ -752,7 +762,7 @@ export function createHumanLogin(
     ExternalProviderEndpoints[keyof ExternalProviderEndpoints]
   > = {};
   for (const entry of oidcLogins) {
-    const endpoints = externalProviderEndpoints("oidc", entry.route, entry.provider);
+    const endpoints = externalProviderEndpoints("oidc", entry.route, entry.provider, entry.key);
     if (entry.route === "oidc") {
       oidcPluginEndpoints.oceOidcStart = endpoints.start;
       oidcPluginEndpoints.oceOidcCallback = endpoints.callback;

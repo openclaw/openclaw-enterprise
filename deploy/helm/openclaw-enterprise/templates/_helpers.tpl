@@ -343,6 +343,8 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- else -}}
 {{- $buttonLabel = $key -}}
 {{- end -}}
+{{- /* The Console collapses runs of ASCII spaces in button text. */ -}}
+{{- $buttonLabel = regexReplaceAll " +" $buttonLabel " " -}}
 {{- range $existing := $seenLabels -}}
 {{- if regexMatch (printf "^(?i:%s)$" (regexQuoteMeta $buttonLabel)) $existing -}}
 {{- fail (printf "%s display label %q conflicts with another configured sign-in provider label %q" $label $buttonLabel $existing) -}}

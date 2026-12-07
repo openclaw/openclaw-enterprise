@@ -1326,6 +1326,22 @@ test(
           /auth\.oidc\.providers\.partner\.displayName must be 1 to 40 printable characters/,
       },
       {
+        label: "duplicate button labels after collapsing spaces",
+        controlPlane: {
+          google: undefined,
+          oidc: { providers: twoProviders({}, { displayName: "corp  sso" }) },
+        },
+        values: {
+          auth: {
+            google: { enabled: false },
+            oidc: { enabled: true, providers: twoProviders({}, { displayName: "corp  sso" }) },
+          },
+        },
+        accepted: false,
+        rendererError: /conflicts with another configured sign-in provider label/,
+        chartError: /conflicts with another configured sign-in provider label/,
+      },
+      {
         label: "Unicode case-folded duplicate labels",
         controlPlane: {
           google: undefined,

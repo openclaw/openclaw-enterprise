@@ -41,9 +41,13 @@ Each provider entry accepts:
 | `enrollment`                                        | Optional per-provider [OIDC enrollment policy](../authentication/team-enrollment.md).                                  |
 | `legacyCallback`                                    | Optional boolean; at most one provider may set `true` to keep `/api/auth/providers/oidc/callback` during migration.    |
 
-Effective Console button labels must be distinct under Unicode simple case folding
-across all configured OIDC providers and `"Google"` when `auth.google.enabled` is
-`true`. Each configured provider must also use a distinct `(issuer, clientId)` pair.
+Choose distinct Console button labels, including “Google” when Google sign-in is
+enabled. The comparison collapses repeated ASCII spaces and uses Unicode simple
+case folding. Each provider also needs a distinct `(issuer, clientId)` pair.
+
+Enter literal values in Helm, including any dollar signs. The chart preserves
+them in OIDC endpoints, labels and enrollment settings when Kubernetes builds
+the API container environment.
 
 In multi-provider mode, the chart renders `OCC_AUTH_OIDC_PROVIDERS` with the sorted
 comma-separated provider keys, plus per-provider variables prefixed with

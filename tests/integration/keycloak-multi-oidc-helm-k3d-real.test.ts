@@ -1482,6 +1482,9 @@ test(
       displayName: "single sign-on",
       legacyCallback: true,
     };
+    // Use the generated, nonsecret client ID as a marker for expansion of an earlier Secret reference.
+    const partnerLabel = "$(OCC_AUTH_OIDC_CORP_CLIENT_ID) $$";
+    const partnerButton = "Continue with " + partnerLabel;
     const partnerProvider = {
       issuer: partnerRealm.issuer,
       authorizationUrl: partnerRealm.authorizationUrl,
@@ -1491,7 +1494,7 @@ test(
       clientIdKey: "client-id",
       clientSecretKey: "client-secret",
       tokenAuth: "client_secret_basic",
-      displayName: "Partner Keycloak",
+      displayName: partnerLabel,
       enrollment: {
         admission: { groupsClaim: "groups", anyOf: [partnerGroup.name] },
         createAccount: { enabled: false },
@@ -1570,6 +1573,7 @@ test(
     assert.equal(multiProviders.oidc, true);
     assert.equal(multiProviders.password, false);
     assert.equal(multiProviders.sessionBinding, true);
+    assert.equal(JSON.stringify(multiProviders).includes(corpClient.clientId), false);
     assert.deepEqual(multiProviders.oidcProviders, [
       {
         key: "corp",
@@ -1580,7 +1584,7 @@ test(
       {
         key: "partner",
         route: "oidc/partner",
-        label: "Partner Keycloak",
+        label: partnerLabel,
         authorizationUrl: partnerRealm.authorizationUrl,
       },
     ]);
@@ -1625,7 +1629,7 @@ test(
       .getByRole("button", { name: "Continue with single sign-on", exact: true })
       .waitFor({ state: "visible", timeout: 20_000 });
     await partnerProbePage
-      .getByRole("button", { name: "Continue with Partner Keycloak", exact: true })
+      .getByRole("button", { name: partnerButton, exact: true })
       .waitFor({ state: "visible", timeout: 20_000 });
     assert.equal(
       await partnerProbePage.getByLabel("Email", { exact: true }).isVisible(),
@@ -1637,7 +1641,7 @@ test(
     const partnerFresh = await signInWithKeycloak(t, browser, {
       origin,
       keycloakOrigin,
-      buttonLabel: "Continue with Partner Keycloak",
+      buttonLabel: partnerButton,
       username: partnerAlice.username,
       password: partnerAlice.password,
       expectedCallbackPath: "/api/auth/providers/oidc/partner/callback",
@@ -1651,9 +1655,7 @@ test(
     t.after(() => deniedContext.close());
     const deniedPage = await deniedContext.newPage();
     await deniedPage.goto(`${origin}/console/`);
-    await deniedPage
-      .getByRole("button", { name: "Continue with Partner Keycloak", exact: true })
-      .click();
+    await deniedPage.getByRole("button", { name: partnerButton, exact: true }).click();
     await deniedPage.waitForURL((url) => url.origin === keycloakOrigin, { timeout: 30_000 });
     await deniedPage.locator("#username").fill(partnerOutsider.username);
     await deniedPage.locator("#password").fill(partnerOutsider.password);
@@ -1668,7 +1670,7 @@ test(
     assert.equal(deniedResponse.status(), 302);
     assert.equal(deniedResponse.headers().location, "/console/?authError=oidc/partner");
     await deniedPage
-      .getByText("Could not sign in with Partner Keycloak")
+      .getByText("Could not sign in with " + partnerLabel)
       .first()
       .waitFor({ timeout: 20_000 });
     assert.equal(await readBrowserSession(deniedPage), null);

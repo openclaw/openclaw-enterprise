@@ -424,18 +424,19 @@ spec:
             {{- range $key := $oidcKeys }}
             {{- $provider := index $oidcProviders $key }}
             {{- $prefix := ternary "OCC_AUTH_OIDC_" (printf "OCC_AUTH_OIDC_%s_" (upper (replace "-" "_" $key))) (eq $key "") }}
+            {{- /* Kubelet expands $(NAME) in literal env values, including references to earlier Secret entries. */}}
             {{- if hasKey $provider "enrollment" }}
             - name: {{ $prefix }}ENROLLMENT
-              value: {{ toJson $provider.enrollment | quote }}
+              value: {{ toJson $provider.enrollment | replace "$" "$$" | quote }}
             {{- end }}
             - name: {{ $prefix }}ISSUER
-              value: {{ $provider.issuer | quote }}
+              value: {{ $provider.issuer | replace "$" "$$" | quote }}
             - name: {{ $prefix }}AUTHORIZATION_URL
-              value: {{ $provider.authorizationUrl | quote }}
+              value: {{ $provider.authorizationUrl | replace "$" "$$" | quote }}
             - name: {{ $prefix }}TOKEN_URL
-              value: {{ $provider.tokenUrl | quote }}
+              value: {{ $provider.tokenUrl | replace "$" "$$" | quote }}
             - name: {{ $prefix }}JWKS_URL
-              value: {{ $provider.jwksUrl | quote }}
+              value: {{ $provider.jwksUrl | replace "$" "$$" | quote }}
             {{- include "openclaw.secretEnv" (dict "name" (printf "%sCLIENT_ID" $prefix) "secretName" $provider.secretName "key" $provider.clientIdKey) | nindent 12 }}
             {{- include "openclaw.secretEnv" (dict "name" (printf "%sCLIENT_SECRET" $prefix) "secretName" $provider.secretName "key" $provider.clientSecretKey) | nindent 12 }}
             {{- if and $provider.tokenAuth (ne (toString $provider.tokenAuth) "client_secret_post") }}
@@ -444,7 +445,7 @@ spec:
             {{- end }}
             {{- if $provider.displayName }}
             - name: {{ $prefix }}DISPLAY_NAME
-              value: {{ $provider.displayName | quote }}
+              value: {{ $provider.displayName | toString | replace "$" "$$" | quote }}
             {{- end }}
             {{- if $provider.legacyCallback }}
             - name: {{ $prefix }}LEGACY_CALLBACK

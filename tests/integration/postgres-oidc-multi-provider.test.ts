@@ -506,6 +506,32 @@ test(
         );
         assert.equal(text(record(bobSession.user).id), bob.id);
 
+        // Even when subjects match, both outcomes must identify the exact issuer/client instance.
+        const deniedSubject = "shared-unattached-sub";
+        const corpDenied = await signInRoute("oidc", corpIdp, { subject: deniedSubject });
+        const partnerDenied = await signInRoute("oidc/partner", partnerIdp, {
+          subject: deniedSubject,
+        });
+        const audit = await state.transact((unit) => unit.audit.list());
+        for (const [attempt, outcome, subject, providerId] of [
+          [aliceSignIn, "success", "shared-sub-001", corpProviderId],
+          [bobSignIn, "success", "shared-sub-001", partnerProviderId],
+          [corpDenied, "denied", deniedSubject, corpProviderId],
+          [partnerDenied, "denied", deniedSubject, partnerProviderId],
+        ] as const) {
+          const matches = audit.filter(
+            (event) =>
+              event.action === "authentication.login" &&
+              event.details?.attemptId === attempt.attemptId,
+          );
+          assert.equal(matches.length, 1);
+          const [event] = matches;
+          assert.equal(event?.outcome, outcome);
+          assert.equal(event?.details?.provider, "oidc");
+          assert.equal(event?.details?.providerId, providerId);
+          assert.equal(event?.details?.subject, subject);
+        }
+
         const alicePrincipal = await accountPrincipalId(pool, alice.id);
         const bobPrincipal = await accountPrincipalId(pool, bob.id);
         assert.notEqual(alice.id, bob.id);

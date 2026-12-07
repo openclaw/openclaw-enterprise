@@ -1,7 +1,7 @@
 ---
 created: 2026-08-24
-updated: "2026-12-03 22:39"
-last_updated_session: "authoring-run/bb414793-18af-46f2-bb46-fbf10aa5361a"
+updated: "2026-12-07 01:01"
+last_updated_session: "authoring-run/f57f2123-d699-4d69-ab39-568f7ebdc202"
 ---
 
 # Bootstrap and human authentication flow
@@ -166,6 +166,8 @@ check account, method, version and Principal; sessions expire after eight hours
 without refresh. HTTPS uses the [shared session cookie](../reference/authentication.md#native-admin-shared-sessions);
 session reads and logout reject duplicates.
 
+The Helm chart escapes dollar signs in OIDC settings before Kubernetes builds
+the API environment (`deploy/helm/openclaw-enterprise/templates/deployments.yaml`).
 `auth/oidc.ts:oidcLoginConfigurations` resolves up to eight providers in
 `OCC_AUTH_OIDC_PROVIDERS` order. `createPostgresControllerAuth` resolves default
 Groups. The Console uses labels and routes from `GET /api/auth/providers`.
@@ -177,7 +179,9 @@ and result. Named providers use `oidc/<key>`. One can keep `oidc` instead with
 The five-minute attempt binds issuer, client ID, client-secret and policy
 digests, state and browser-secret digests, callback, and PKCE verifier. A
 host-only HttpOnly cookie binds the browser. Callback commits
-attempt consumption before exchange.
+attempt consumption before exchange. For named providers, the success or
+denial audit records the stable issuer and client ID hash as `providerId`.
+Unmatched callbacks produce no login audit.
 
 `auth/oidc.ts:exchangeOidcSubject` uses the pinned token and JWKS endpoints.
 `auth/provider-transport.ts:providerJSON` refuses redirects. The exchange checks
@@ -349,6 +353,7 @@ issuing its cookie.
 
 ## Changelog
 
+- 2026-12-07 01:01: Trace literal Helm inputs and named provider audit attribution. (authoring-run/f57f2123-d699-4d69-ab39-568f7ebdc202 - 513f5b07ec7051ff4fedc5f909d1695d3f461e43)
 - 2026-12-03 22:39: Trace named OIDC routing and callback limits. (authoring-run/bb414793-18af-46f2-bb46-fbf10aa5361a - 2c3c13eec6e1c03d6f58785d5baf062100cf990a)
 
 - 2026-11-18 20:21: Trace the PostgreSQL password session and audit commit. (authoring-run/b1e7eb2d-074c-4160-95df-a704f3d29ce9 - 86265b4ed8e8b22ae3882889d4febccdef1b5f65)

@@ -9,16 +9,16 @@ deployments, substitute the target provider's dedicated `secretName`.
 
 ## Rotate the client secret
 
-The API reads the client secret from the Secret only at startup, and OCE stores
-nothing derived from it, so a secret-only change needs one API restart. It needs no
-writer stop, no worker restart and no ingress closure. Attachments remain, because the
-provider instance comes from the issuer and client ID. Sign-ins started before the
-restart are invalidated and must be started again; existing sessions survive.
+Restart the API once to load the new client secret. Workers and ingress can keep
+running. Existing sessions and attachments survive because the issuer and client ID
+stay the same. PostgreSQL retains pending attempts across the restart. Each attempt
+is bound to the secret used at sign-in start, so users of the rotated provider must
+start again. Unexpired attempts for unchanged providers can finish as usual.
 
 1. Create the new secret in the IdP. If the IdP can keep the previous secret valid for a
    grace period, as Keycloak's client-secret rotation policy can, sign-in keeps working
-   until step 3. Otherwise the IdP refuses the running API from this moment: every OIDC
-   sign-in fails as `PROVIDER_UNAVAILABLE` with `cause: client_rejected` until the API
+   until step 3. Otherwise the IdP refuses the running API from this moment: each new token
+   exchange for that provider fails as `PROVIDER_UNAVAILABLE` with `cause: client_rejected` until the API
    restarts, so do steps 2 and 3 at once.
 2. Save the new secret to the protected file and replace the Secret in place. The plain
    `kubectl create secret` command fails once the Secret exists:
@@ -65,14 +65,8 @@ existing OCE sessions survive rotation.
 When `auth.oidc.providers.<key>` configures multiple IdPs, lifecycle changes remain
 isolated to the affected provider instance:
 
-- **Rotate one provider's client secret:** Update only that provider's dedicated
-  Secret and restart the API (`kubectl -n openclaw-system rollout restart
-deployment/openclaw-enterprise-api`). Active sessions across all providers
-  survive and attachments stay intact because the provider instance is derived
-  from `(issuer, clientId)`. If the IdP revokes the old secret immediately without
-  a grace period, only that provider's in-flight sign-in attempts fail until the
-  restart completes; restarting the single API replica clears pending attempts
-  for in-flight logins so users retry cleanly.
+- To [rotate one client secret](#rotate-the-client-secret), update that provider's
+  dedicated Secret and restart the API.
 - **Change one provider's issuer or client ID:** Changing either creates a new
   provider instance for that provider only. Sessions issued under the old
   `(issuer, clientId)` instance end lazily on their next request with
@@ -170,13 +164,17 @@ Use approved database access to read sign-in records in `occ.audit_events`.
 To find a specific attempt, see [Investigate an external sign-in](../topics/audit-log.md#investigate-an-external-sign-in).
 
 Sign-in rows have the action `authentication.login` and an `outcome` of `success`
-or `denied`. For external sign-ins, `details.provider` identifies the provider.
+or `denied`. For external sign-ins, `details.provider` identifies the family
+(`oidc` or `google`). Named OIDC sign-ins also record `details.providerId`,
+the issuer and client instance, even on the legacy callback. Older rows can
+lack this field. A subject alone can refer to different people across providers.
 A denial records its reason in `details.__occAuditMetadata.reasonCode`.
 
 ```sql
 SELECT occurred_at, outcome,
        details -> '__occAuditMetadata' ->> 'reasonCode' AS reason_code,
-       details ->> 'provider' AS provider
+       details ->> 'provider' AS provider,
+       details ->> 'providerId' AS provider_id
 FROM occ.audit_events
 WHERE action = 'authentication.login'
   AND occurred_at > now() - interval '1 hour'

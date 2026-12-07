@@ -58,7 +58,9 @@ export const OIDC_PROVIDER_KEY_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
 export const OIDC_DISPLAY_NAME_PATTERN = /^[^\p{C}\p{Zl}\p{Zp}]{1,40}$/u;
 
 export function oidcDisplayNamesMatch(left: string, right: string): boolean {
-  return new RegExp(`^${left.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "iu").test(right);
+  // Match the Console's whitespace handling without changing the configured label.
+  const escaped = left.replace(/ +/g, " ").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp("^" + escaped + "$", "iu").test(right.replace(/ +/g, " "));
 }
 
 const requiredSuffixes = [
