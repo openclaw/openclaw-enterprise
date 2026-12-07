@@ -729,8 +729,8 @@ function deniedAuthorization(authorization: AuthorizationRequest, decision: Auth
 
 interface RevisionDispatchResult extends DispatchResult {
   readonly candidateNotStarted?: true;
-  /** Terminal preparation requires durable retirement of this exact revision. */
-  readonly cleanupFailedPreparation?: true;
+  /** Register terminal retirement of this exact revision in the failure transaction. */
+  readonly retirement?: "preparation" | "credential";
   /** A transient dependency failure, retried until the convergence deadline. */
   readonly dependencyFailure?: TransientDependencyError;
   /**
@@ -4226,8 +4226,7 @@ export class ControllerWorker {
   /**
    * A published revision whose Credential Proxy requires runtime retirement can fail its
    * credential check on first activation, recovery, or maintenance. Stop its runtime to retire
-   * staged bindings. Repository revisions already transfer retirement automatically on permanent
-   * failure, so only revisions without repository access need explicit cleanup registration here.
+   * staged bindings even if concurrent Git removal would otherwise keep the runtime.
    */
   private failedCredentialResult(
     claim: ClaimedWork,
@@ -4237,26 +4236,24 @@ export class ControllerWorker {
     const retire =
       active !== undefined &&
       this.requiresRuntimeRetirementForWithdrawal(active) &&
-      active.repositoryCredentials === undefined &&
       (claim.idempotencyKey.startsWith(`agent_revision:${active.id}:maintenance:`) ||
         matchesRevisionDeployment(claim, active));
     return {
       outcome: "permanent",
       code: error.code,
-      ...(retire ? { cleanupFailedPreparation: true as const } : {}),
+      ...(retire ? { retirement: "credential" as const } : {}),
     };
   }
 
   /**
    * A Proxy that drops staged bindings only with the runtime cannot finish first activation once
    * a pending withdrawal exists for any of the revision's staged Sources. The failure names the
-   * withdrawal. Repository revisions transfer retirement on permanent failure, so only a
-   * revision without Repository access registers it here.
+   * withdrawal and retires the runtime even if Git removal is already queued.
    */
   private async withdrawnActivationFailure(
     unit: PlatformUnitOfWork,
     revision: Readonly<AgentRevision>,
-  ): Promise<Pick<RevisionDispatchResult, "code" | "cleanupFailedPreparation"> | undefined> {
+  ): Promise<Pick<RevisionDispatchResult, "code" | "retirement"> | undefined> {
     if (!this.requiresRuntimeRetirementForWithdrawal(revision)) {
       return undefined;
     }
@@ -4268,14 +4265,7 @@ export class ControllerWorker {
     ).some(
       ({ state, credentialSourceId }) => state === "pending" && staged.has(credentialSourceId),
     );
-    return withdrawn
-      ? {
-          code: "CREDENTIAL_WITHDRAWN",
-          ...(revision.repositoryCredentials === undefined
-            ? { cleanupFailedPreparation: true as const }
-            : {}),
-        }
-      : undefined;
+    return withdrawn ? { code: "CREDENTIAL_WITHDRAWN", retirement: "credential" } : undefined;
   }
 
   private retiredWithdrawalSettlement(revision: Readonly<AgentRevision>) {
@@ -5981,7 +5971,7 @@ export class ControllerWorker {
           result = {
             outcome: "permanent",
             code: error.code,
-            cleanupFailedPreparation: true,
+            retirement: "preparation",
             ...(error.evidence === undefined ? {} : { data: { preparation: error.evidence } }),
           };
         } else if (error instanceof SandboxGatewayUnauthorizedError) {
@@ -7835,9 +7825,7 @@ export class ControllerWorker {
         // This pass could not see the bootstrap, so the work's latest readiness evidence
         // stands in: a bootstrap last seen running is retired with the failure, as below
         // (finding 1165).
-        ...((await this.bootstrapLastPending(claim))
-          ? { cleanupFailedPreparation: true as const }
-          : {}),
+        ...((await this.bootstrapLastPending(claim)) ? { retirement: "preparation" as const } : {}),
       };
     } else if (expired) {
       resolved = {
@@ -7850,7 +7838,7 @@ export class ControllerWorker {
         // a candidate's own deployment work can observe a bootstrap; an active revision's
         // source is already consumed.
         ...(result.code === "HARNESS_CREDENTIAL_BOOTSTRAP_PENDING" && isCandidateDeployment(claim)
-          ? { cleanupFailedPreparation: true as const }
+          ? { retirement: "preparation" as const }
           : {}),
       };
     } else {
@@ -7932,7 +7920,7 @@ export class ControllerWorker {
         if (!unrecoverableRead(error)) {
           throw error;
         }
-        resolved = { ...resolved, cleanupFailedPreparation: true };
+        resolved = { ...resolved, retirement: "preparation" };
       }
     }
     // OCC refused this candidate (its authority, credentials or configuration), so its runtime
@@ -7943,7 +7931,7 @@ export class ControllerWorker {
     if (
       ((resolved.outcome === "permanent" && !expired) || abandonedStartupCredential) &&
       heldFailureCode === undefined &&
-      resolved.cleanupFailedPreparation !== true &&
+      resolved.retirement === undefined &&
       resolved.candidateNotStarted !== true &&
       resolved.refusedCandidateStopped !== true
     ) {
@@ -7968,7 +7956,7 @@ export class ControllerWorker {
       expired &&
         isCandidateDeployment(claim) &&
         this.credentialDeploymentProxy?.requiresRuntimeRetirementForWithdrawal === true &&
-        resolved.cleanupFailedPreparation !== true,
+        resolved.retirement === undefined,
     );
     await this.finishRevisionTransition(
       claim,
@@ -8159,13 +8147,35 @@ export class ControllerWorker {
       : this.queueOptions;
   }
 
+  // Register the terminal key under the live claim before failing it. Generic repository
+  // cleanup then sees retirement, keeps any finite removal and still closes sessions.
+  private enqueueFailedRevisionRetirement(
+    queue: Pick<PostgresWorkQueue, "enqueueRepositoryCleanup">,
+    claim: ClaimedWork,
+  ) {
+    return queue.enqueueRepositoryCleanup(
+      claim,
+      {
+        namespaceId: claim.namespaceId,
+        agentId: claim.agentId!,
+        revisionId: claim.revisionId!,
+      },
+      "failed-preparation",
+    );
+  }
+
   private commitRevisionTransition(
     claim: ClaimedWork,
     observed: RevisionDispatchResult,
     refusedStopRecheckMs: number | undefined,
     deadlineWithdrawal = false,
   ): Promise<RevisionTransition> {
-    const options = this.revisionQueueOptions(observed.revision, deadlineWithdrawal);
+    // A concurrent draft save can update the Agent while retirement waits for its lock.
+    // Keep the observed credential failure even on pools that default to Repeatable Read.
+    const options = this.revisionQueueOptions(
+      observed.revision,
+      deadlineWithdrawal || observed.retirement === "credential",
+    );
     return this.state.transactWithQueue(async (unit, queue) => {
       let resolved = observed;
       requireClaimRenewal(await queue.heartbeat(claim));
@@ -8270,18 +8280,8 @@ export class ControllerWorker {
             resolved = { outcome: "permanent", ...withdrawn };
           }
         }
-        if (resolved.cleanupFailedPreparation === true) {
-          // Register retirement while the source claim is still held. Both rows
-          // commit together, so cleanup survives a crash after deployment failure.
-          await queue.enqueueRepositoryCleanup(
-            claim,
-            {
-              namespaceId: claim.namespaceId,
-              agentId: claim.agentId!,
-              revisionId: claim.revisionId!,
-            },
-            "failed-preparation",
-          );
+        if (resolved.retirement !== undefined) {
+          await this.enqueueFailedRevisionRetirement(queue, claim);
         }
         await queue.fail(
           claim,
@@ -8918,17 +8918,7 @@ export class ControllerWorker {
         ? await this.withdrawnActivationFailure(unit, continuing.revision)
         : undefined;
       if (withdrawn !== undefined) {
-        if (withdrawn.cleanupFailedPreparation === true) {
-          await queue.enqueueRepositoryCleanup(
-            claim,
-            {
-              namespaceId: claim.namespaceId,
-              agentId: claim.agentId!,
-              revisionId,
-            },
-            "failed-preparation",
-          );
-        }
+        await this.enqueueFailedRevisionRetirement(queue, claim);
         await queue.fail(claim, { code: withdrawn.code });
         return { kind: "withdrawn", code: withdrawn.code };
       }

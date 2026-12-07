@@ -27,6 +27,7 @@ import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/san
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
+import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import { jsonLineDestination } from "../helpers/json-lines.ts";
 import {
   ConfigurationValidationError,
@@ -57,6 +58,7 @@ import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.
 import { attachStagedBoxKubernetesHarness } from "./strands-box-staged-fixture.ts";
 
 import {
+  assertCredentialFailureRetirement,
   assertNoStagedCredentialMaterial,
   observeGateway,
   stagedCredentialRequests,
@@ -1767,16 +1769,11 @@ test(
           box.app,
         );
         assert.equal(patchWhileActive.statusCode, 409, patchWhileActive.body);
-        await request(
-          "PATCH",
-          directAgentPath,
-          {
-            configurationId: codexConfiguration.id,
-            credentialSources: [{ sourceId: nativeSource.id }],
-          },
-          200,
-          box.app,
-        );
+        const modelOnlyDraft = {
+          configurationId: codexConfiguration.id,
+          credentialSources: [{ sourceId: nativeSource.id }],
+        };
+        await request("PATCH", directAgentPath, modelOnlyDraft, 200, box.app);
         const patchAfterDraftEdit = await inject(
           "PATCH",
           `${base}/credential-sources/${stripeSource.id}`,
@@ -2002,14 +1999,7 @@ test(
         // Numbered maintenance keys, as the Worker chains them, spaced so that a continued
         // bucket never collides with the next case.
         let maintenanceBucket = 1000;
-        const maintainBehindWithdrawal = async (
-          name: string,
-          observe: KubernetesComputeDriver["observeCredentialDeployment"] | undefined,
-          settledCode: string | undefined,
-          maintained: Readonly<AgentRevision> = revision,
-          reads = true,
-          runWorker = withWorker,
-        ) => {
+        const enqueueMaintenance = async (maintained: Readonly<AgentRevision>) => {
           maintenanceBucket += 10;
           const key = `agent_revision:${maintained.id}:maintenance:${maintenanceBucket}`;
           await maintenanceQueue.enqueue({
@@ -2019,13 +2009,23 @@ test(
             revisionId: maintained.id,
             actorId: principal.id,
           });
+          return key;
+        };
+        const maintainBehindWithdrawal = async (
+          name: string,
+          observe: KubernetesComputeDriver["observeCredentialDeployment"] | undefined,
+          settledCode: string | undefined,
+          maintained: Readonly<AgentRevision> = revision,
+          reads = true,
+        ) => {
+          const key = await enqueueMaintenance(maintained);
           // Without a stub the real status read runs and is only counted.
           const observed = observe
             ? subtest.mock.method(boxCompute, "observeCredentialDeployment", observe)
             : subtest.mock.method(boxCompute, "observeCredentialDeployment");
           const prepare = subtest.mock.method(boxCompute, "prepareRevision");
           try {
-            const attempt = await runWorker(box.drivers, () =>
+            const attempt = await withWorker(box.drivers, () =>
               waitFor(`maintenance ${name} behind the pending withdrawal`, async () =>
                 !reads || observed.mock.callCount() > 0
                   ? maintenanceQueue.findWorkAttempt(key, settledCode)
@@ -2144,19 +2144,118 @@ test(
             revision.id,
           );
         }
-        // Either the maintenance Worker or the next Worker can claim retirement. Give every
-        // connection in both pools the same non-default isolation and identify the actual waiter.
+        // Save the draft while maintenance reports an expired credential. Hold the Agent so
+        // the real PATCH owns the Namespace when failure publication reaches its locks.
+        // A Repeatable Read snapshot from the heartbeat would lose the failure on that update.
         const retirementWorkerName = `retirement-${randomUUID()}`;
+        const retirementPool = () =>
+          new pg.Pool({
+            connectionString: databaseUrl,
+            application_name: retirementWorkerName,
+            options: "-c default_transaction_isolation=repeatable\\ read",
+          });
+        const retirementKey = repositoryRetirementWorkKey(revision.id);
+        const failedKey = await enqueueMaintenance(revision);
+        const failurePool = retirementPool();
+        await assertCredentialFailureRetirement(subtest, {
+          pool,
+          compute: boxCompute,
+          key: failedKey,
+          revisionId: revision.id,
+          makeWorker: (emit) =>
+            createControllerWorker({
+              pool: failurePool,
+              drivers: withCustody(box.drivers),
+              maxAttempts: 1,
+              pollIntervalMs: 15,
+              emit,
+            }),
+          duringRead: async (reportFailure) => {
+            const isolation = await failurePool.query("SHOW default_transaction_isolation");
+            assert.equal(isolation.rows[0].default_transaction_isolation, "repeatable read");
+            const holder = await pool.connect();
+            let saving: Promise<Awaited<ReturnType<typeof inject>>> | undefined;
+            try {
+              await holder.query("BEGIN");
+              const held = await holder.query<{ pid: number }>(
+                "SELECT pg_backend_pid() AS pid FROM occ.agents WHERE namespace_id=$1 AND id=$2 FOR UPDATE",
+                [namespaceId, directBoxAgent.id],
+              );
+              saving = Promise.resolve(
+                inject(
+                  "PATCH",
+                  directAgentPath,
+                  {
+                    configurationId: codexConfiguration.id,
+                    credentialSources: [
+                      { sourceId: nativeSource.id },
+                      { sourceId: stripeSource.id, environment: "STRIPE_API_KEY" },
+                    ],
+                  },
+                  box.app,
+                ),
+              );
+              void saving.catch(() => {});
+              const draft = await waitForLockWaiter(
+                pool,
+                held.rows[0]!.pid,
+                "draft holding the Namespace",
+                {
+                  queryLike: "%FROM occ.agents%FOR UPDATE%",
+                },
+              );
+              reportFailure();
+              const waiter = await waitForLockWaiter(
+                pool,
+                draft,
+                "failure transaction behind the draft",
+                {
+                  queryLike: "%FROM occ.namespaces%FOR UPDATE%",
+                },
+              );
+              const heartbeat = await pool.query(
+                `SELECT 1 FROM pg_stat_activity a JOIN pg_locks l ON l.pid=a.pid
+               WHERE a.pid=$1 AND a.application_name=$2 AND l.granted
+                 AND l.relation='occ.controller_work'::regclass AND l.mode='RowExclusiveLock'`,
+                [waiter, retirementWorkerName],
+              );
+              assert.equal(heartbeat.rowCount, 1);
+            } finally {
+              await holder.query("ROLLBACK").finally(() => holder.release(true));
+              await Promise.allSettled([saving]);
+            }
+            const saved = await saving;
+            assert.ok(saved);
+            assert.equal(saved.statusCode, 200, saved.body);
+            const agent = await state.read((view) =>
+              view.agents.findAgent(namespaceId, directBoxAgent.id),
+            );
+            assert.equal(agent?.activeRevisionId, revision.id);
+            assert.ok(
+              agent.credentialSources?.some(({ sourceId }) => sourceId === stripeSource.id),
+            );
+          },
+        });
+        assert.equal(harness.hasPod(), true);
+
+        // Restore the model-only draft before cleanup. The final scan must settle the
+        // late Stripe withdrawal using the active revision even when the draft omits Stripe.
+        await request("PATCH", directAgentPath, modelOnlyDraft, 200, box.app);
+        const restored = await state.read((view) =>
+          view.agents.findAgent(namespaceId, directBoxAgent.id),
+        );
+        assert.equal(restored?.activeRevisionId, revision.id);
+        assert.deepEqual(
+          restored.credentialSources?.map(({ sourceId }) => sourceId),
+          [nativeSource.id],
+        );
+
         const withRepeatableReadWorker = async <T>(
           drivers: InstallationRuntimeDrivers,
           run: () => Promise<T>,
           maxAttempts = 1,
         ) => {
-          const workerPool = new pg.Pool({
-            connectionString: databaseUrl,
-            application_name: retirementWorkerName,
-            options: "-c default_transaction_isolation=repeatable\\ read",
-          });
+          const workerPool = retirementPool();
           return withWorker(
             drivers,
             async () => {
@@ -2170,17 +2269,6 @@ test(
           );
         };
         const retire = async () => {
-          const { work: expired } = await maintainBehindWithdrawal(
-            "expired-token",
-            async () => ({ state: "failed" as const, code: "CREDENTIAL_SOURCE_VERSION_CHANGED" }),
-            "CREDENTIAL_SOURCE_VERSION_CHANGED",
-            revision,
-            true,
-            withRepeatableReadWorker,
-          );
-          assert.equal(expired?.state, "failed_permanent");
-          // The unblocked pass maps the same error to the same permanent result (repairActiveRevision).
-          assert.equal(expired.reasonCode, "CREDENTIAL_SOURCE_VERSION_CHANGED");
           // 6. Without Repository access, too, the failed revision is retired without a Stop: its Pod
           // goes, the pending withdrawal closes as retired, the active pointer is cleared, and the
           // static Source can be edited again.
@@ -2209,7 +2297,6 @@ test(
         // Queue the real withdrawal behind the retirement scan, ahead of the pointer clear.
         // Hold its Source FK check until the settlement is waiting on admission. That puts
         // the pending row's commit after settlement takes its first snapshot.
-        const retirementKey = repositoryRetirementWorkKey(revision.id);
         let blockedAttemptId: string | undefined;
         const blocker = await pool.connect();
         try {
@@ -2344,15 +2431,7 @@ test(
           },
           5,
         );
-        maintenanceBucket += 10;
-        const unblockedKey = `agent_revision:${unblockedRevision.id}:maintenance:${maintenanceBucket}`;
-        await maintenanceQueue.enqueue({
-          idempotencyKey: unblockedKey,
-          namespaceId,
-          agentId: directBoxAgent.id,
-          revisionId: unblockedRevision.id,
-          actorId: principal.id,
-        });
+        const unblockedKey = await enqueueMaintenance(unblockedRevision);
         const failedPreparation = subtest.mock.method(boxCompute, "prepareRevision", async () => {
           throw new CredentialDeploymentFailedError("CREDENTIAL_SOURCE_VERSION_CHANGED");
         });

@@ -1,7 +1,7 @@
 ---
 created: "2026-11-18"
 updated: "2026-12-07"
-last_updated_session: "authoring-run/a4a1615f-ddd8-45f0-bfa9-65a8fefdbc49"
+last_updated_session: "authoring-run/886a784e-5ca1-412c-8940-70ecd55c319e"
 ---
 
 # Run the Strands Box companion
@@ -180,9 +180,7 @@ After release, an unexpired OAuth token awaiting delivery is `pending`; a matchi
 can report `ready` while `credsd` enforces expiry. The Proxy rereads `-refresh` once when the
 observed token expires and custody moved on: only a different, unexpired entry for that Source
 defers `CREDENTIAL_SOURCE_VERSION_CHANGED` and stays `pending` until verified against custody. An
-absent first Secret can be pending; an existing Secret without `tokens.json` fails. Behind a
-pending non-model withdrawal, the Worker reads retained status via `observeCredentialDeployment`
-(5-second limit, discarding late results).
+absent first Secret can be pending; an existing Secret without `tokens.json` fails.
 
 [`credsd`](../../deploy/runtime/strands-box/stock-credsd.mjs) closes the socket if
 buffered bytes plus the incoming chunk exceed 64 KiB. It checks before splitting
@@ -197,17 +195,24 @@ first. Box can pick up a projected replacement on its next lookup.
 
 ### Credential failure and retirement
 
-`StrandsBoxCredentialProxyDriver` sets `requiresRuntimeRetirementForWithdrawal: true`. On
-`CredentialDeploymentFailedError`, or when a pending staged withdrawal stops first activation (retry
-exhaustion, convergence deadline, stale-lease or exhausted-queued recovery), the
-[Worker](../../apps/controller/src/worker.ts) and
-[queue](../../packages/occ/src/state/postgres-work-queue.ts) fail (`CREDENTIAL_WITHDRAWN` for
-stopped activations) and queue retirement atomically in `READ COMMITTED` after locking Namespace
-and Agent.
+`StrandsBoxCredentialProxyDriver` sets `requiresRuntimeRetirementForWithdrawal: true`.
+During maintenance with a pending non-model withdrawal, the [Worker](../../apps/controller/src/worker.ts)
+can wait up to five seconds for `observeCredentialDeployment`. Only a timely `failed` result
+triggers a credential failure here. Claim loss and Compute ownership failures propagate.
 
-After Compute confirms shutdown and credential removal, retirement and Stop settle late
-withdrawals (`WITHDRAWAL_REVISION_RETIRED`) under those locks before clearing the active pointer.
-Newer deployments supersede Stop.
+For a published revision, the Worker records terminal credential failure and queues
+retirement in one `READ COMMITTED` transaction under the Namespace and Agent locks.
+It keeps the credential error code. Pending Git removal cannot replace retirement.
+
+When withdrawal blocks first activation, the Worker records `CREDENTIAL_WITHDRAWN`
+at the deadline or on retry exhaustion. [Queue recovery](../../packages/occ/src/state/postgres-work-queue.ts)
+also handles exhausted work. It checks withdrawals after acquiring the locks so it
+can see requests committed during the wait. See the
+[retirement contract](../../specs/rfcs/20261118-strands-box/strands-box-held-launch.md#driver-owned-retirement-and-retained-status).
+
+After Compute confirms Pod and credential removal, retirement and Stop settle late withdrawals
+(`WITHDRAWAL_REVISION_RETIRED`) under those locks at `READ COMMITTED` before clearing the
+matching active revision. A newer deployment can supersede Stop.
 
 ## Kubernetes startup convergence
 
@@ -292,6 +297,7 @@ Inspect revision and Pod status. Keep bearer headers and Secret values out of lo
 
 ## Changelog
 
+- 2026-12-07 18:05: Clarify retirement transactions. (authoring-run/886a784e-5ca1-412c-8940-70ecd55c319e - 42275c20ac56db2291b23aed5c6450686ceb633a)
 - 2026-12-07 08:22: Shorten the default transport explanation and preserve earlier changes in the linked history. (authoring-run/a4a1615f-ddd8-45f0-bfa9-65a8fefdbc49 - 7779ccb03dd46b8ec15e11a22c136ccad964b015)
 
 [Earlier entries](strands-box-companion/history.md).

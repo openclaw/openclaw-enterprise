@@ -71,6 +71,7 @@ import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { callbackGate, waitFor, within } from "../helpers/wait-for.ts";
 import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
+import { assertCredentialFailureRetirement } from "./staged-credential-binding-fixture.ts";
 import { attachStagedBoxKubernetesHarness } from "./strands-box-staged-fixture.ts";
 
 import {
@@ -194,6 +195,10 @@ const boxGitCases = [
   [
     "A GitHub withdrawal committed after Box publication prevents activation dispatch",
     { kind: "discovery", when: "dispatch" },
+  ],
+  [
+    "Strands Box queues retirement with credential failure during finite Git removal",
+    { kind: "discovery", when: "credential-failure" },
   ],
   [
     "Active staged revision rethrows bindAgent IAM denial and persists authorization_denial",
@@ -2101,6 +2106,69 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           }
           assert.equal(activation.mock.callCount(), 0);
           assert.equal(release(), undefined);
+          return;
+        }
+        if (scenario.when === "credential-failure") {
+          assert.ok(liveWorker);
+          resume.resolve();
+          assert.equal((await settled(reconcile)).state, "succeeded");
+          await liveWorker.stop();
+          stopLiveWorker = undefined;
+          assert.ok(release() && materialUid());
+          const withdrawal = await active.request(
+            "POST",
+            `${agentPath}/credential-sources/${sourceId}/withdraw`,
+          );
+          assert.equal(withdrawal.statusCode, 202, withdrawal.body);
+          assert.equal(withdrawal.json().data.state, "pending");
+
+          // The Worker must enter the retained status read before finite removal commits.
+          // Otherwise it correctly dispatches removal instead of checking the credential.
+          const compute = active.runtime.computeDriver;
+          assert.ok(compute instanceof KubernetesComputeDriver);
+          const queue = new PostgresWorkQueue(pool);
+          const retirement = repositoryRetirementWorkKey(revisionId);
+          const client = liveClient;
+          await assertCredentialFailureRetirement(t, {
+            pool,
+            compute,
+            key: await dueMaintenance(),
+            revisionId,
+            makeWorker,
+            duringRead: async (reportFailure) => {
+              assert.equal(await queue.findWork(removal), undefined);
+              await changeAccess(client, "read");
+              assert.equal((await queue.findWork(removal))?.state, "queued");
+              assert.equal(await queue.findWork(retirement), undefined);
+              reportFailure();
+            },
+          });
+          assert.equal((await queue.findWork(removal))?.state, "queued");
+          assert.equal(
+            await queue.repositoryExpiryState({ namespaceId, agentId, revisionId }),
+            "retiring",
+          );
+          assert.ok(release() && materialUid());
+
+          const cleanup = makeWorker();
+          try {
+            await cleanup.start();
+            assert.equal((await settled(removal)).state, "succeeded");
+            assert.equal((await settled(retirement)).state, "succeeded");
+            assert.equal(harness.hasPod(), false);
+            assert.equal(release(), undefined);
+            assert.equal(materialUid(), undefined);
+            const agent = await state.read((view) => view.agents.findAgent(namespaceId, agentId));
+            assert.ok(agent);
+            assert.equal(agent.activeRevisionId, undefined);
+            const retired = await state.read((view) =>
+              view.credentialSources.findCredentialWithdrawal(namespaceId, revisionId, sourceId),
+            );
+            assert.equal(retired?.state, "revoked");
+            assert.equal(retired.lastReason, "WITHDRAWAL_REVISION_RETIRED");
+          } finally {
+            await cleanup.stop();
+          }
           return;
         }
         if (scenario.when === "bind-agent") {
