@@ -150,6 +150,11 @@ These process environment variables are optional. First Agent Smoke has its own
 | `OPENCLAW_CI_BROWSER_FAILURE_DIR`           | Unset                                    | Retain browser failure evidence locally.                                           |
 | `OPENCLAW_CI_BROWSER_FAILURE_TRACE`         | Unset                                    | Set `1` to include Playwright traces.                                              |
 
+When a k3d lane declares `prepare.kubernetesMinor: "1.36"` and a fixed
+`OPENCLAW_CI_K3S_IMAGE` (as `k3d-fixture-plugins` does for the guarded stock
+tenant test), its fixed image takes precedence over an inherited
+`OPENCLAW_CI_K3S_IMAGE` and preparation requires a Kubernetes 1.36.x server.
+
 Cleanup timeout/grace overrides that are not positive numbers use defaults.
 Deadlines include pipe drain; a wait timeout does not prove deletion. Preparation
 verifies imported image references on every node and fails on import timeout.
