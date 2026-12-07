@@ -40,6 +40,12 @@
         "MCP verifies issuer metadata at consent and renews only at the original allowed endpoint",
         "OAuth callback persists issuer-granted initial scopes and refuses refresh escalation"
       ]
+    },
+    {
+      "path": "tests/integration/keycloak-realm-rotation.test.ts",
+      "expectedTests": [
+        "Keycloak rotates a client secret before cleanup removes the disposable realm"
+      ]
     }
   ]
 }
