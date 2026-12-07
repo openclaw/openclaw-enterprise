@@ -148,6 +148,7 @@ import type { SandboxPolicySnapshot } from "./sandbox-policy.ts";
 
 export type {
   SandboxNetworkGrant,
+  SandboxNetworkPolicyDefault,
   SandboxPolicy,
   SandboxPolicySnapshot,
   SandboxPolicyApplication,
@@ -159,6 +160,8 @@ export {
   SandboxNetworkGrantSchema,
   SandboxNetworkGrantsSchema,
   SandboxNetworkPolicyConfiguration,
+  parseSandboxNetworkPolicyDefaults,
+  requireNoSandboxNetworkPolicyDefaults,
   validateSandboxNetworkGrants,
 } from "./sandbox-policy.ts";
 export {

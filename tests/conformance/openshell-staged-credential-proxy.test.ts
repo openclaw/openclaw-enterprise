@@ -4641,11 +4641,33 @@ async function checkRepositoryAuthority(t: TestContext, retained: boolean, publi
   assert.equal(f.sandboxes.pop(), newRecipient.sandbox);
 
   if (publicReads) {
-    // Managed discovery is still correct, but renewal must verify the public rule too.
+    // Managed discovery stays exact, but the public rule changes during resolution.
     const widened = publicGitReadRule();
     Reflect.deleteProperty(widened.endpoints[0]!.rules[0]!.allow, "query");
-    effectiveRules[PUBLIC_GIT_READ_RULE_NAME] = widened;
+    const beforeDrift = refreshResolutions;
+    await assert.rejects(
+      refresh("github-public-drift", () => {
+        effectiveRules[PUBLIC_GIT_READ_RULE_NAME] = widened;
+      }),
+      DependencyUnavailableError,
+    );
+    assert.equal(refreshResolutions, beforeDrift + 1);
+    assert.equal(f.state.updates.length, updates, "public policy drift must prevent the write");
+    assert.equal(f.state.provider!.config.oce_source_version, "github-v2");
     await assert.rejects(refresh("github-v2"), DependencyUnavailableError);
+    const bound = publicGitReadRule();
+    Object.assign(bound.endpoints[0]!, {
+      credential_binding: { provider: f.state.provider!.metadata.name },
+      provider_credentialed: true,
+    });
+    effectiveRules[PUBLIC_GIT_READ_RULE_NAME] = bound;
+    await assert.rejects(refresh("github-bound-public"), DependencyUnavailableError);
+    assert.equal(
+      f.state.updates.length,
+      updates,
+      "a binding on public reads must prevent the write",
+    );
+    assert.equal(f.state.provider!.config.oce_source_version, "github-v2");
     Reflect.deleteProperty(effectiveRules, PUBLIC_GIT_READ_RULE_NAME);
     await assert.rejects(refresh("github-v2"), DependencyUnavailableError);
     effectiveRules[PUBLIC_GIT_READ_RULE_NAME] = publicGitReadRule();
@@ -4679,13 +4701,25 @@ async function checkRepositoryAuthority(t: TestContext, retained: boolean, publi
   for (const endpoint of [loadedDiscovery, effectiveDiscovery]) {
     Reflect.deleteProperty(record(record((endpoint.rules as Wire[])[0]!).allow), "query");
   }
-  // The write commits before the stale serving receipt refuses acknowledgment.
   f.sourceVersions.set(repository.sourceRef.id, "github-v3");
   await assert.rejects(refresh("github-v3"), DependencyUnavailableError);
-  assert.equal(f.state.provider!.config.oce_source_version, "github-v3");
+  assert.equal(f.state.updates.length, updates, "managed policy drift must prevent the write");
+  assert.equal(f.state.provider!.config.oce_source_version, "github-v2");
   for (const endpoint of [loadedDiscovery, effectiveDiscovery]) {
     record((endpoint.rules as Wire[])[0]!).allow = structuredClone(discoveryAllow);
   }
+
+  // Drift after the conditional write must still prevent acknowledgment.
+  f.state.onNextSandboxRead = () => {
+    assert.equal(f.state.provider!.config.oce_source_version, "github-v3");
+    effectiveDiscovery.provider_credentialed = false;
+  };
+  await assert.rejects(refresh("github-v3"), DependencyUnavailableError);
+  assert.equal(f.state.updates.length, updates + 1);
+  assert.equal(effectiveDiscovery.provider_credentialed, false);
+  effectiveDiscovery.provider_credentialed = true;
+  await refresh("github-v3");
+  assert.equal(f.state.updates.length, updates + 1);
 
   f.proxy.bindSourceRevisionResolver(async () => ({
     revision: { ...context.revision, id: "other-revision" },

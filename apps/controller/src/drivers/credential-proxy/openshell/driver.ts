@@ -347,24 +347,69 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       }
       return recipients;
     };
-    const listAuthorizedRecipients = async () => {
+    const authorizeSource = (sandbox: OpenShellSandboxResponse) =>
+      this.authorizedDeliveryTarget(input.namespace, input.sourceRef, input.name, sandbox, signal);
+    const authorizeDelivery = async (sandbox: OpenShellSandboxResponse) => {
+      if (!repositoryProvider) {
+        await authorizeSource(sandbox);
+        return;
+      }
+      if (!client.getSandboxConfig || !client.getSandboxPolicyStatus) {
+        throw new OpenShellCredentialDeliveryRefusedError();
+      }
+      const [config, policyStatus] = await Promise.all([
+        client.getSandboxConfig(workspace, sandbox.name, signal),
+        client.getSandboxPolicyStatus(workspace, sandbox.name, signal),
+      ]);
+      const { context, routes } = await authorizeSource(sandbox);
+      const revision = asRecord(policyStatus.revision);
+      const admission = sandbox.configurationAdmission;
+      if (
+        admission?.state !== 2 ||
+        admission.error ||
+        typeof admission.policy_hash !== "string" ||
+        !/^[0-9a-f]{64}$/.test(admission.policy_hash) ||
+        config.workspace !== workspace ||
+        config.policy_hash !== admission.policy_hash ||
+        !Number.isSafeInteger(config.version) ||
+        Number(config.version) < 1 ||
+        admission.policy_version !== config.version ||
+        config.configuration_admitted !== true ||
+        config.configuration_error ||
+        revision?.status !== "POLICY_STATUS_LOADED" ||
+        policyStatus.active_version !== revision.version ||
+        config.version !== revision.version ||
+        !sameOpenShellPolicy(
+          revision.policy,
+          this.repositoryPolicies(context, sandbox, revision.policy, routes).combined,
+        ) ||
+        !openShellPushedPolicyMatches(revision.policy, config.policy, routes) ||
+        !this.repositoryEffectivePolicyMatches(
+          revision.policy,
+          config.policy,
+          context,
+          sandbox,
+          routes,
+        )
+      ) {
+        throw new OpenShellCredentialDeliveryRefusedError();
+      }
+    };
+    const listAuthorizedRecipients = async (
+      authorize: (sandbox: OpenShellSandboxResponse) => Promise<unknown> = authorizeSource,
+    ) => {
       const recipients = await listRecipients();
       for (const { sandbox } of recipients) {
         if (sandbox.configurationActivated !== false) {
-          await this.authorizedDeliveryTarget(
-            input.namespace,
-            input.sourceRef,
-            input.name,
-            sandbox,
-            signal,
-          );
+          await authorize(sandbox);
         }
       }
       return recipients;
     };
     await listAuthorizedRecipients();
     const result = await updateOccTokenServiceProviderCopy(input, async () => {
-      await listAuthorizedRecipients();
+      // Resolution can race a policy change. Refuse known drift before writing a fresh copy.
+      await listAuthorizedRecipients(authorizeDelivery);
     });
     if (!result) {
       return;
@@ -489,53 +534,10 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       ) {
         throw new OpenShellCredentialDeliveryRefusedError();
       }
-      if (repositoryProvider) {
-        if (!client.getSandboxConfig || !client.getSandboxPolicyStatus) {
-          throw new OpenShellCredentialDeliveryRefusedError();
-        }
-        const { context, routes } = await this.authorizedDeliveryTarget(
-          input.namespace,
-          input.sourceRef,
-          input.name,
-          sandbox,
-          signal,
-        );
-        const [config, policyStatus] = await Promise.all([
-          client.getSandboxConfig(workspace, sandboxName, signal),
-          client.getSandboxPolicyStatus(workspace, sandboxName, signal),
-        ]);
-        const revision = asRecord(policyStatus.revision);
-        if (
-          revision?.status !== "POLICY_STATUS_LOADED" ||
-          policyStatus.active_version !== revision.version ||
-          config.version !== revision.version ||
-          config.policy_hash !== desired.policyHash ||
-          config.configuration_admitted !== true ||
-          config.configuration_error ||
-          !sameOpenShellPolicy(
-            revision.policy,
-            this.repositoryPolicies(context, sandbox, revision.policy, routes).combined,
-          ) ||
-          !openShellPushedPolicyMatches(revision.policy, config.policy, routes) ||
-          !this.repositoryEffectivePolicyMatches(
-            revision.policy,
-            config.policy,
-            context,
-            sandbox,
-            routes,
-          )
-        ) {
-          throw new OpenShellCredentialDeliveryRefusedError();
-        }
-      } else if (!update) {
-        // A recipient staged at the last inventory can be serving by the time we observe READY.
-        await this.authorizedDeliveryTarget(
-          input.namespace,
-          input.sourceRef,
-          input.name,
-          sandbox,
-          signal,
-        );
+      // A staged recipient can start serving after the last inventory. Keep the
+      // receipt and policy checks even when the pre-write checks passed.
+      if (repositoryProvider || !update) {
+        await authorizeDelivery(sandbox);
       }
     }
     if (!update) {

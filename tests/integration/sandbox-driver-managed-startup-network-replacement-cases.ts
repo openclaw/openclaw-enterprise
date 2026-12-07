@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { openShellProviderName } from "../../apps/controller/src/backends/openshell/backend.ts";
-import type { OpenShellSandboxDriverOptions } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import type {
   OpenShellGatewayClient,
   OpenShellSandboxCreateRequest,
@@ -56,12 +55,8 @@ export function registerManagedStartupNetworkReplacementCases(): void {
     options.integrationMode = "service";
     options.gateway = {};
     options.kubernetes.sandboxDataMount.mountPath = "/sandbox/oce/workspace";
-    const makeDriver = (configuration: OpenShellSandboxDriverOptions) =>
-      new ManagedOpenShellSandbox(configuration, {
-        id: "openshell-sandbox",
-        backend: backendFor(client),
-      });
-    const original = makeDriver(options);
+    const selection = { id: "openshell-sandbox", backend: backendFor(client) };
+    const original = new ManagedOpenShellSandbox(options, selection);
     const { context, revision: fixtureRevision, requirements } = runtimeSandboxFixture(original);
     const revision = completeWorkspaceRevision(fixtureRevision, requirements);
     requirements.workspaceMounts = [];
@@ -172,9 +167,9 @@ export function registerManagedStartupNetworkReplacementCases(): void {
       endpoints: [{ host: "example.org", ports: [443] }],
       binaries: [{ path: "/usr/bin/curl" }],
     });
-    const replacement = makeDriver({
-      ...changed,
-      policy: { ...changed.policy, allowPublicGitReads: false },
+    const replacement = new ManagedOpenShellSandbox(changed, {
+      ...selection,
+      sandboxNetworkPolicyDefaults: [],
     });
     const next = "rev_00000000-0000-4000-8000-000000000008";
     await assert.rejects(provision(replacement, revision.id), /Stop the previous managed workload/);

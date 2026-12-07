@@ -33,17 +33,17 @@ or Agent configuration.
 
 ## Installation startup configuration
 
-Set `OCC_CONFIG_PATH` to the absolute path of a trusted YAML file. Production
-requires this setting; development can omit it to retain its existing local
-defaults. When provided, both API and worker processes must read the same file.
-The [production Kubernetes deployment guide](../guides/deploy/production-installation.md#configure-the-installation)
-owns the complete bundled-Driver Installation example, including immutable
-images, workload isolation, and projected ServiceAccount credentials. The
-[Driver package installation guide](drivers/selection.md#select-the-installed-driver)
-owns the installed IAM, Compute, and Configuration selection contract. The
-[Backend reference](backends.md) defines the optional `backend` array and its
-required related Driver membership. Backend configuration never enters native
-Agent Configuration documents. The optional `presets.includeDefaults` boolean
+In production, set `OCC_CONFIG_PATH` to an absolute YAML path. API and worker
+must read the same trusted file. Development can omit it for local defaults.
+
+See the [production example](../guides/deploy/production-installation.md#configure-the-installation)
+for bundled Drivers, immutable images, isolation and projected ServiceAccount
+credentials. For installed IAM, Compute and Configuration Drivers, see
+[package selection](drivers/selection.md#select-the-installed-driver).
+[Backend membership](backends.md) belongs in the optional Installation
+`backend` array and stays outside Agent Configuration documents.
+
+The optional `presets.includeDefaults` boolean
 adds bundled Agent Presets to Namespaces; it defaults to `false`. A
 `presets.files` entry named like a bundled default replaces that default with a
 startup warning. See
@@ -55,12 +55,12 @@ Secret Driver operations do not include Installation management. Installed
 Drivers remain trusted, unsandboxed controller code. Invalid production YAML,
 unsupported settings, and unavailable Drivers stop startup before requests run.
 
-The optional `sandboxNetworkPolicyCeiling` array delegates bounded per-Agent
-network additions. It grants no default access; an absent or empty array delegates
-none. See
-[Sandbox policies](sandbox-policies.md#authority-and-admission) for
-its grant schema and authorization boundaries.
-See [repository delegation](sandbox-policies.md#repository-network-policy).
+[`sandboxNetworkPolicyDefaults`](sandbox-policies.md#authority-and-admission)
+selects optional rules for new revisions. A list replaces the recommendations,
+which can change on upgrade. Required traffic, operator rules and managed
+grants remain in force. The separate
+`sandboxNetworkPolicyCeiling` delegates per-Agent additions. Omit it or set
+`[]` to delegate none. See [repository delegation](sandbox-policies.md#repository-network-policy).
 
 The optional `iam` block declares the
 [Default users](authorization/default-users.md#installation-iam-configuration)

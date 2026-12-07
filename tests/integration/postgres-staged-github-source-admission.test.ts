@@ -2928,10 +2928,11 @@ function openShellGitCase(mode: "configured" | "live") {
 
     // Supervisor readiness still cannot clear pending delivery if Gateway policy omits injection.
     delete gitEndpoint.provider_credentialed;
+    const readsBeforeServing = target.policyReads;
     target.serving = true;
     await waitFor(
       "two maintenance sweeps to recheck the invalid Repository policy",
-      () => target.policyReads >= 2 || undefined,
+      () => target.policyReads >= readsBeforeServing + 2 || undefined,
       20_000,
     );
     assert.equal((await readReceipt()).deliveryPending, true);

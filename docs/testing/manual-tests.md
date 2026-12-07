@@ -39,7 +39,7 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
   `OCC_TEST_OPENSHELL_TOKEN_SERVICE_GIT_AGENT_PUBLIC_REPOSITORY` to a small
   `owner/name` outside the grants with at least two commits on its default
   branch. To test strict access, remove any overlapping GitHub passthrough
-  and set `policy.allowPublicGitReads: false` in the OpenShell Sandbox Driver
+  and set `sandboxNetworkPolicyDefaults: []` at the Installation root
   before deployment. Set the test variable to `off`. The test requires fresh
   OpenShell denials for public discovery on the first Agent and for the
   omitted private repository on the Reader.

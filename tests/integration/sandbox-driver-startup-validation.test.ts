@@ -3,8 +3,15 @@ import test from "node:test";
 import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { ConfigurationValidationError } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
+import {
+  createInstallationDriverConfiguration,
+  createStrandsCredentialProxyInstallationConfiguration,
+} from "../helpers/installation-driver-configuration.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
-import { makeStructuralRefusal as structuralRefusal } from "./sandbox-driver-installation-fixture.ts";
+import {
+  assertStartupRefusal,
+  makeStructuralRefusal as structuralRefusal,
+} from "./sandbox-driver-installation-fixture.ts";
 import {
   buildSandboxInstallation as sandboxInstallation,
   rejectsAtStartup,
@@ -366,13 +373,14 @@ test("startup refuses OpenShell endpoint protocols the gateway refuses", async (
 });
 
 test("OpenShell freezes default public Git reads and respects explicit Installation routes", async (t) => {
-  const load = async (configuration: SandboxInstallation) => {
+  const load = async (
+    configuration: SandboxInstallation & { sandboxNetworkPolicyDefaults?: string[] },
+  ) => {
     const driver = (await loadInstallationFile(t, configuration))?.sandboxDriver;
     assert.ok(driver instanceof OpenShellSandboxDriver);
     return driver;
   };
-  const optedOut = sandboxInstallation();
-  Object.assign(sandboxOf(optedOut).policy, { allowPublicGitReads: false });
+  const optedOut = { ...sandboxInstallation(), sandboxNetworkPolicyDefaults: [] };
   const original = (await load(optedOut)).admitNetworkPolicy([], 1).defaults;
   assert.deepEqual(Object.keys(original), ["model-egress"]);
   const legacy = sandboxInstallation();
@@ -420,10 +428,9 @@ test("OpenShell freezes default public Git reads and respects explicit Installat
   policy.networkPolicies = [];
   const publicOnly = (await load(configuration)).admitNetworkPolicy([], 1);
   assert.deepEqual(Object.keys(publicOnly.defaults), ["oce-public-git-reads"]);
-  Object.assign(policy, { allowPublicGitReads: true });
-  assert.deepEqual((await load(configuration)).admitNetworkPolicy([], 1), publicOnly);
-  Object.assign(policy, { allowPublicGitReads: false });
-  const disabled = await load(configuration);
+  const pinned = { ...configuration, sandboxNetworkPolicyDefaults: ["github-public-git"] };
+  assert.deepEqual((await load(pinned)).admitNetworkPolicy([], 1), publicOnly);
+  const disabled = await load({ ...configuration, sandboxNetworkPolicyDefaults: [] });
   assert.deepEqual(disabled.admitNetworkPolicy([], 1).defaults, {});
   assert.deepEqual(disabled.admitNetworkPolicy([], 2, admitted).defaults, admitted);
 
@@ -440,6 +447,74 @@ test("OpenShell freezes default public Git reads and respects explicit Installat
   );
 });
 
+test("Installation startup distinguishes omitted defaults, an empty list and unsupported requests", async (t) => {
+  const path = "/sandboxNetworkPolicyDefaults";
+  for (const configuration of [
+    createInstallationDriverConfiguration(),
+    createStrandsCredentialProxyInstallationConfiguration(),
+  ]) {
+    const omitted = await loadInstallationFile(t, configuration);
+    assert.ok(omitted);
+    assert.equal(omitted.installation.sandboxNetworkPolicyDefaults, undefined);
+    const disabled = await loadInstallationFile(t, {
+      ...configuration,
+      sandboxNetworkPolicyDefaults: [],
+    });
+    assert.deepEqual(disabled?.installation.sandboxNetworkPolicyDefaults, []);
+    await assertStartupRefusal(
+      t,
+      { ...configuration, sandboxNetworkPolicyDefaults: ["github-public-git"] },
+      invalidValue(
+        `${path}/0`,
+        "github-public-git is not supported by the selected Sandbox Driver.",
+      ),
+    );
+  }
+
+  await assert.rejects(
+    loadInstallationFile(
+      t,
+      { sandboxNetworkPolicyDefaults: ["github-public-git"] },
+      { mode: "development" },
+    ),
+    (error: unknown) =>
+      error instanceof ConfigurationValidationError && error.error.details[0].path === `${path}/0`,
+  );
+  for (const value of [null, "github-public-git", true, {}]) {
+    await assertStartupRefusal(
+      t,
+      { ...sandboxInstallation(), sandboxNetworkPolicyDefaults: value },
+      [
+        {
+          path,
+          code: "INVALID_TYPE",
+          message: "Expected a list of Sandbox network policy defaults.",
+        },
+      ],
+    );
+  }
+  for (const [value, expected] of [
+    [[false], [{ path: `${path}/0`, code: "INVALID_TYPE", message: "Expected a default name." }]],
+    [
+      ["unknown"],
+      invalidValue(
+        `${path}/0`,
+        "Unknown Sandbox network policy default. Supported name: github-public-git.",
+      ),
+    ],
+    [
+      ["github-public-git", "github-public-git"],
+      invalidValue(`${path}/1`, "Duplicate Sandbox network policy default github-public-git."),
+    ],
+  ] as const) {
+    await assertStartupRefusal(
+      t,
+      { ...sandboxInstallation(), sandboxNetworkPolicyDefaults: value },
+      expected,
+    );
+  }
+});
+
 test("OpenShell rejects missing policies, ambiguous public Git settings and conflicting routes", async (t) => {
   await rejectsAtStartup(t, (c) => Reflect.deleteProperty(sandboxOf(c).policy, "networkPolicies"), [
     {
@@ -450,17 +525,17 @@ test("OpenShell rejects missing policies, ambiguous public Git settings and conf
   ]);
   await rejectsAtStartup(
     t,
-    (c) => Object.assign(sandboxOf(c).policy, { allowPublicGitReads: "false" }),
-    structuralRefusal("/policy/allowPublicGitReads", "type", "INVALID_TYPE"),
+    (c) => Object.assign(sandboxOf(c).policy, { allowPublicGitReads: false }),
+    structuralRefusal("/policy", "additionalProperties", "UNKNOWN_FIELD"),
   );
   const conflict = invalidValue(
-    "/policy/networkPolicies",
-    "Remove conflicting policy names or routes to github.com:443 before enabling public Git reads.",
+    "/sandboxNetworkPolicyDefaults/0",
+    "github-public-git conflicts with policy.networkPolicies. Remove the conflicting name or github.com:443 route, or omit this default.",
   );
   await rejectsAtStartup(
     t,
     (c) => {
-      Object.assign(sandboxOf(c).policy, { allowPublicGitReads: true });
+      Object.assign(c, { sandboxNetworkPolicyDefaults: ["github-public-git"] });
       policiesOf(c)[0]!.name = "oce-public-git-reads";
     },
     conflict,
@@ -468,7 +543,7 @@ test("OpenShell rejects missing policies, ambiguous public Git settings and conf
   await rejectsAtStartup(
     t,
     (c) => {
-      Object.assign(sandboxOf(c).policy, { allowPublicGitReads: true });
+      Object.assign(c, { sandboxNetworkPolicyDefaults: ["github-public-git"] });
       Object.assign(endpointOf(c), { host: "GitHub.com.", tls: "skip" });
     },
     conflict,

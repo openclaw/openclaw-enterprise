@@ -23,11 +23,10 @@ For other setups, follow the
 [native Git walkthrough](repository-credentials/openshell-git-push.md).
 
 **Before upgrading**, follow the [upgrade checklist](deploy/upgrade-checklist.md#classify-the-release).
-To omit the public read rule, set `drivers.sandbox.configuration.policy.allowPublicGitReads`
-to `false` in the target Installation before deploying new revisions. Existing
-revisions keep their saved rules. An explicit overlapping rule, such as the
-local `source-control` rule, still applies even with `false`. Remove it to use the
-inspected default and managed grants together.
+To omit the public read rule, set `sandboxNetworkPolicyDefaults: []` at the
+Installation root before deploying new revisions. Existing revisions keep
+their saved rules. Explicit rules still apply. Remove the local `source-control`
+passthrough to use the inspected default and managed grants together.
 
 ### Register the App
 

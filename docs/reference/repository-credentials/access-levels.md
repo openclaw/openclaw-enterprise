@@ -19,16 +19,15 @@ routes. GitHub decides which reads succeed without authentication. The rule
 does not remove authentication supplied independently by the caller.
 
 Removing a managed grant leaves public reads available. If Agents must contact
-only selected repositories, set `drivers.sandbox.configuration.policy.allowPublicGitReads`
-to `false` before deployment, check other network grants and retire previous
-revisions. This setting applies to OpenShell on local and cluster installations.
+only selected repositories, set `sandboxNetworkPolicyDefaults: []` at the
+Installation root before deployment. Check other grants and retire previous
+revisions.
 
-When you omit the setting, an Installation rule takes precedence if it may
-overlap `github.com:443` or uses the name `oce-public-git-reads`. For example,
-a numeric destination on port 443 can overlap. Explicit `true` reports a conflict.
-If your local launcher generated a `source-control` TLS passthrough, remove it
-to combine inspected reads with managed grants. Setting `false` preserves
-that passthrough and any other operator rules.
+By default, operator rules take precedence if they use the name
+`oce-public-git-reads` or may overlap `github.com:443`, including numeric
+destinations. Pinning `[github-public-git]` rejects conflicts. Remove any
+local `source-control` TLS passthrough to combine inspected reads with
+managed grants. An empty list preserves operator rules.
 
 ## Console-managed access
 

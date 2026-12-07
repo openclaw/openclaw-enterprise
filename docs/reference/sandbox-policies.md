@@ -59,12 +59,18 @@ repository grants, GET returns the saved policy with `protectedExecution`,
 authorized editor can clear saved grants. Use a compatible controller and
 Worker to inspect or stop the workload and confirm retirement.
 
-The trusted startup field `sandboxNetworkPolicyCeiling` bounds additions in both
-the API and worker. Each entry has `id`, an absolute `binary` path or glob, a DNS
-`host`, and `ports` containing inclusive `{from,to}` ranges. Defaults grant
-access; the ceiling grants no access. An absent or empty ceiling delegates no
-additions. A changed ceiling governs future admission and pending application;
-it does not revoke already running access automatically.
+At the Installation root, configure defaults and delegation independently.
+
+- `sandboxNetworkPolicyDefaults` selects optional rules. Omission follows
+  Driver recommendations and skips conflicts with operator rules.
+  `[]` disables only optional defaults.
+  Only OpenShell supports `[github-public-git]`, which pins [public reads](repository-credentials/access-levels.md#public-git-reads).
+  Startup rejects unknown, duplicate or unsupported names and explicit
+  OpenShell conflicts with operator rules.
+- `sandboxNetworkPolicyCeiling` bounds API and worker additions. It grants
+  no access. Omission or `[]` delegates nothing. Changes affect admission and
+  pending application. Running access persists. Each entry has an `id`, an absolute
+  executable path or glob, a DNS host and inclusive port ranges.
 
 ```yaml
 sandboxNetworkPolicyCeiling:
@@ -76,9 +82,8 @@ sandboxNetworkPolicyCeiling:
         to: 443
 ```
 
-The complete requested scope must fit the ceiling. An addition's `binary` must
-equal the ceiling entry's text: a symlink or alternate interpreter path is a
-different executable, and a glob in the ceiling delegates only that same glob.
+The ceiling must cover each request. Match `binary` literally. A symlink or
+alternate interpreter differs. A ceiling glob delegates only that glob.
 OpenShell matches a glob such as `/usr/bin/*` or `/**` against the executable
 and its ancestors, so a `/**` rule covers every process in the Sandbox.
 `*.example.com` covers one DNS label, not the apex or deeper subdomains. A
@@ -111,10 +116,11 @@ Restrictions are removed with their policy.
 
 ## Desired and applied versions
 
-Saving additions requires `expectedVersion` and advances the desired policy
-version. It performs no provider mutation. Deploy explicitly to freeze selected
-Driver defaults and approved additions into a new AgentRevision;
-deployment retains its usual authorization and interruption behavior.
+Saving requires `expectedVersion` and advances desired state without changing
+the provider. Each deployment, including automatic deployment, freezes Driver
+defaults and approved additions on the new revision. Normal permissions and
+interruption rules apply.
+
 **Save and apply to current revision** sends the reviewed additions, expected
 policy version and running revision in one request to the existing apply URL.
 OCC saves the new version and queues its application in one transaction. An
