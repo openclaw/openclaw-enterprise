@@ -1278,6 +1278,13 @@ test("runtime transcript delivery removes credential values and private attachme
         type: "text",
         text: 'Cookie: id=private-first; session=private-second\r\npassword="private \\"quoted\\" private-tail" visible',
       },
+      {
+        type: "text",
+        text: JSON.stringify({
+          line: JSON.stringify("password='head\\' private-tail'"),
+          attachment: { filename: "sample.bin", file: [65, 66, 67, 68], size: 4 },
+        }),
+      },
       { type: "file", filename: "report.pdf", mimeType: "application/pdf" },
       {
         type: "file",
@@ -1292,6 +1299,9 @@ test("runtime transcript delivery removes credential values and private attachme
   assert.match(wire, /visible/u);
   assert.match(wire, /report\.pdf/u);
   assert.match(wire, /application\/pdf/u);
+  assert.match(wire, /"filename":"sample\.bin"/u);
+  assert.match(wire, /"size":4/u);
+  assert.match(wire, /"file":\[\]/u);
   assert.doesNotMatch(wire, /private|quoted/u);
   transcript.close();
   await sink.close();
@@ -2954,6 +2964,13 @@ test("protected text removes complete headers and quoted secrets even at the cap
     'Cookie: password="private first\nprivate-tail"',
     JSON.stringify(quoted),
     JSON.stringify(JSON.stringify(quoted)),
+    JSON.stringify("password='head\\' private-tail'"),
+    "password='head'' private-tail'",
+    "password='head'\\'' private-tail'",
+    "password=head' private-tail'",
+    "\"pass\\u0077ord=\\n'head private-tail'\"",
+    'log {"token":"head \\" private-tail"}',
+    "log " + JSON.stringify({ value: "password='head\\' private-tail'" }),
   ]) {
     const item = prepareRuntimeAuditContent("message_input", value, 4096);
     assert.ok(item?.redacted);
@@ -3014,7 +3031,8 @@ test("nested attachments expose details only across message, model, and tool con
             size: 14,
             downloadUrl: "https://example.test/download",
             bytes: "raw-file-bytes",
-            metadata: { mimeType: "application/pdf", signedUrl: "signed-link" },
+            file: [65, true, { filename: "page.pdf", sizeBytes: 0 }],
+            metadata: { mimeType: "application/pdf", count: 1, signedUrl: "signed-link" },
           },
           { filename: "/private-path/report.pdf", size: "private-size", count: -1 },
           { file_name: "C:\\private-path\\report.pdf", type: "https://example.test/private-type" },
@@ -3029,7 +3047,12 @@ test("nested attachments expose details only across message, model, and tool con
     assert.ok(result.payload);
     const opened = cipher.open(scope, result.payload);
     assert.deepEqual(JSON.parse(opened).messages[0].attachments, [
-      { filename: "report.pdf", size: 14, metadata: { mimeType: "application/pdf" } },
+      {
+        filename: "report.pdf",
+        size: 14,
+        file: [{ filename: "page.pdf", sizeBytes: 0 }],
+        metadata: { mimeType: "application/pdf", count: 1 },
+      },
       {},
       {},
       {},

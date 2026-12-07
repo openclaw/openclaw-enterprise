@@ -176,24 +176,34 @@ function safeAttachmentDetail(key: string, value: unknown): boolean {
 // Keeping the field name also avoids a leading [REDACTED] that the next pass
 // would interpret as malformed JSON.
 function redactQuotedAssignments(text: string): string {
-  const assignments = new RegExp(credentialField + String.raw`(?=["']|\\+["'])`, "giu");
+  const assignments = new RegExp(credentialField + String.raw`(?=[^\s,:;=]*["'\\])`, "giu");
   let from = 0;
   let result = "";
   while (assignments.exec(text)) {
     let end = assignments.lastIndex;
     result += text.slice(from, end) + REDACTED;
     const quote = text[end++];
-    if (quote === "\\") {
-      // The quoting depth of serialized text is unknown. Withhold the rest.
+    if (quote !== '"' && quote !== "'") {
+      // Escaped or mixed quoting gives us no reliable closing delimiter.
       return result;
     }
     // A missing closing quote can mean the byte limit cut through the secret.
     while (end < text.length) {
       const char = text[end++];
       if (char === quote) {
+        // SQL can double a quote and shells can join quoted fragments.
+        // Keep the suffix only after a clear separator.
+        if (end < text.length && !/\s/u.test(text.charAt(end))) {
+          return result;
+        }
         break;
       }
       if (char === "\\") {
+        // Only a single, unambiguous escaped quote is safe to skip.
+        // Embedded JSON can double the backslash without escaping apostrophes.
+        if (text[end] !== quote || text[end + 1] === quote) {
+          return result;
+        }
         end++;
       }
     }
@@ -203,7 +213,7 @@ function redactQuotedAssignments(text: string): string {
   return result + text.slice(from);
 }
 
-function sanitizedText(value: string, state: SanitizeState): string {
+function sanitizedText(value: string, decoded: string, state: SanitizeState): string {
   // Slice before encoding or running regular expressions. No operation below sees
   // an unbounded source string, even when a provider returns a huge result.
   const candidate = value.slice(0, state.remaining + 1);
@@ -212,7 +222,10 @@ function sanitizedText(value: string, state: SanitizeState): string {
     state.truncated = true;
   }
   state.remaining -= Buffer.byteLength(bounded.text);
-  const safe = redactQuotedAssignments(bounded.text)
+  // Fully decoded strings already passed the byte limit at every layer.
+  // Filter at that depth so escaped whitespace and quotes have their real meaning.
+  const text = decoded === value ? bounded.text : decoded;
+  const safe = redactQuotedAssignments(text)
     .split(/(\r?\n)/u)
     .map((part) => (part === "\n" || part === "\r\n" ? part : redactAuditText(part)))
     .join("")
@@ -223,7 +236,11 @@ function sanitizedText(value: string, state: SanitizeState): string {
     .replace(signedUrl, REDACTED)
     .replace(dataUrl, REDACTED)
     .replace(credentialAssignment, "$1" + REDACTED);
-  state.redacted ||= safe !== bounded.text;
+  if (safe === text) {
+    // Keep the original spelling of ordinary quoted messages.
+    return bounded.text;
+  }
+  state.redacted = true;
   return safe;
 }
 function sanitize(
@@ -236,11 +253,13 @@ function sanitize(
     state.truncated = true;
     return REDACTED;
   }
+  // Attachment containers carry records. Only validated detail fields (such
+  // as size and count) leave this restricted context before recursion.
+  if (attachment && (value === null || typeof value !== "object")) {
+    state.redacted = true;
+    return REDACTED;
+  }
   if (typeof value === "string") {
-    if (attachment) {
-      state.redacted = true;
-      return REDACTED;
-    }
     const limit = Math.min(state.remaining, 1024 * 1024);
     let candidate = value;
     for (let layer = 0; layer <= 16 - depth; layer++) {
@@ -281,9 +300,7 @@ function sanitize(
         return REDACTED;
       }
     }
-    // A valid quoted ordinary message is still the original user text. Decode
-    // only when the complete chain terminates in structured media/arguments.
-    return sanitizedText(value, state);
+    return sanitizedText(value, candidate, state);
   }
   if (value === null || typeof value === "boolean" || typeof value === "number") {
     return value;
@@ -309,7 +326,8 @@ function sanitize(
     if (result.length < value.length) {
       state.truncated = true;
     }
-    return result;
+    // Omit rejected elements instead of storing one marker per file byte.
+    return attachment ? result.filter((item) => item !== REDACTED) : result;
   }
   const restricted = attachment || isAttachment(value);
   const out: Record<string, unknown> = Object.create(null) as Record<string, unknown>;

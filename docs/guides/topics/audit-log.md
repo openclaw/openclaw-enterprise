@@ -275,9 +275,12 @@ with `projectionVersion=6`. Use the event ID and a descriptor’s `ref` to
 OCC decrypts it for the authorized response. A descriptor can remain after expiry.
 
 Treat the result as sensitive. Filters remove recognized credentials and limit
-attachment details, but arbitrary text can still contain secrets. A Gateway
-revision prepared before conversation capture keeps its original access.
-Deploy a new revision to pick up the new default.
+attachment details, but arbitrary text can still contain secrets.
+
+A Gateway revision keeps its original conversation access while its
+original ConfigMap remains in place. If Compute must recreate the ConfigMap,
+it applies the current default unless the submitted hooks disable access.
+Deploy a new revision to use the current default with a new ConfigMap.
 
 <a id="open-the-message-for-a-turn"></a>
 

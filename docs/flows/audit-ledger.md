@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-07"
-last_updated_session: "authoring-run/153ce16c-b9c6-48d3-8791-9cadbb0ac8c1"
+last_updated_session: "authoring-run/2eb07838-ea4c-4da6-a624-9b4b0534bff3"
 ---
 
 # Audit ledger flow
@@ -131,11 +131,13 @@ Deploy a new revision to pick up the default. See
 
 The runtime and OCC share the bounded filter in
 `packages/audit/src/protected-content.ts:sanitize`.
-It removes recognized credential values, including Cookie and Set-Cookie
-headers and quoted assignments cut off by the byte limit. For attachments it
-keeps selected display names, media types, counts and sizes, and drops paths,
-URLs and payloads. Unrecognized sensitive text can survive. Treat captured
-content as sensitive.
+It removes recognized credentials, including Cookie and Set-Cookie headers.
+It checks decoded JSON strings. If the byte limit or ambiguous quoting hides
+the end of a credential, the filter can discard the rest of that text.
+For recognized attachments it keeps selected display names, media types,
+counts and sizes. It drops paths, URLs and payloads, including arrays of
+file bytes. Unrecognized sensitive text can survive. Treat captured content
+as sensitive.
 
 `deploy/runtime/managed-runtime-audit/sink.mjs:createAuditDelivery` stores signed
 metadata observations in the bounded Gateway SQLite spool and retries private
@@ -199,6 +201,8 @@ the native Credential Proxy does not issue those receipts.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 01:13: Describe how the accompanying filter handles quoted credentials and attachment arrays. (authoring-run/2eb07838-ea4c-4da6-a624-9b4b0534bff3 - e2ad8f1f7edcb4d6dbb4bf42a24f412040f5bb30)
 
 - 2026-12-07 00:05: Explain conversation access on existing Gateway revisions. (authoring-run/153ce16c-b9c6-48d3-8791-9cadbb0ac8c1 - 021cd4548a5005758edb3e3e757cb3fb02d2b10d)
 

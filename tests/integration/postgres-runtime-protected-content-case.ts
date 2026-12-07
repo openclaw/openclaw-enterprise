@@ -92,12 +92,15 @@ export async function checkRuntimeProtectedContent(
         runId,
         result: {
           text: 'Cookie: session=private-cookie; other=private-other\npassword="private first private-tail" runtime marker',
+          line: JSON.stringify("password='head\\' private-tail'"),
           files: [
             { filename: "https://example.test/private-download" },
             { filename: "C:\\private-dir\\notes.txt" },
           ],
           attachment: {
             filename: "safe.txt",
+            size: 4,
+            file: [65, 66, 67, 68],
             bytes: "attachment-must-not-travel",
             url: "https://example.test/private",
           },
@@ -211,12 +214,10 @@ export async function checkRuntimeProtectedContent(
       `${base}/${result.id}/content/${result.content[0].ref}`,
     );
     assert.equal(output.statusCode, 200, output.body);
-    assert.match(output.json().data.content, /runtime marker/u);
-    assert.match(output.json().data.content, /safe\.txt/u);
-    assert.doesNotMatch(
-      output.json().data.content,
-      /attachment-must-not-travel|https:\/\/example|private-/u,
-    );
+    const content = output.json().data.content;
+    assert.match(content, /runtime marker/u);
+    assert.doesNotMatch(content, /attachment-must-not-travel|https:\/\/example|private-/u);
+    assert.deepEqual(JSON.parse(content).attachment, { filename: "safe.txt", size: 4, file: [] });
     await checkRuntimeHookContent(fixture, sink, agent.id, base, sessionId);
     // A lost HTTPS acknowledgement may deliver the same observation to another
     // controller. The protected sidecar must retain its identity and ciphertext.
