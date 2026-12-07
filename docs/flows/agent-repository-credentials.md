@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
-updated: "2026-12-06"
-last_updated_session: "authoring-run/913380e3-d6b1-4bd8-826f-73d2fad5b043"
+updated: "2026-12-07"
+last_updated_session: "authoring-run/f39811e4-45f0-4d6b-854b-57d901b8ecf6"
 ---
 
 # Agent repository credential flow
@@ -120,6 +120,8 @@ lists repositories and revokes its temporary token. Reopen to refresh.
 
 `apps/controller/src/composition/live-repository-policy.ts:composeLiveRepositoryPolicy`
 applies Namespace grants and [optional limits across Clients](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients).
+It reports `githubSelection.issueCreation` from the permissions in the review
+hash. The picker shows what Write allows on this runtime.
 The picker and OCC require matching token permissions. For an existing versioned
 GitHub assignment, the Console offers **Reload draft** if its preflight finds a
 change. Otherwise it sends the saved assignment version with a repository Save
@@ -389,6 +391,7 @@ See [repository credential tests](../testing/repository-credentials.md).
 
 ## Changelog
 
+- 2026-12-07 01:37: Show issue creation in GitHub choices. (authoring-run/f39811e4-45f0-4d6b-854b-57d901b8ecf6 - ff6135a9cb7a57753599d763a305df4b844fe512)
 - 2026-12-06 17:06: Clarify Git delivery and withdrawal. (authoring-run/913380e3-d6b1-4bd8-826f-73d2fad5b043 - e67c0f6ed89faa8e563e35dc6bcdaa5d94eeb5fb)
 - 2026-12-04 23:45: Explain when Compute loads the GitHub REST skill for Source grants. (authoring-run/a078fc36-c196-4fa5-898a-090572529bbd - 8e16945c9ed3cb0a857b7423ede9528dedf5aa96)
 - 2026-12-04 23:40: Trace conflict recovery for overlapping repository removals. (authoring-run/60ded7a9-af9d-4fc4-a84a-a2adcc37e7c7 - 0c9e14893f3d6c18c0c8dc9e3398b5d2d6619e33)

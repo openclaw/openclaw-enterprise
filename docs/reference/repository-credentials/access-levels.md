@@ -17,13 +17,18 @@ can include pull request creation if the administrator explicitly allows it.
 Changing a grant here leaves other Clients alone.
 
 <a id="issue-creation" class="anchor-alias"></a>
-On a Console-managed account using OCC TokenService, **Read/write Git** also
-allows filing issues (`POST /repos/{owner}/{repo}/issues`) when the App has
-Issues write, every repository on the token has Write, and the runtime supports
-the route. Box must allow `api.github.com:443`. GitHub handles the whole issue,
-including any parent link. There is no separate issue switch in this picker. If
-the available permissions change, review the selection again before deploying,
-even if you chose Read. Renewal cannot add issue access to a running revision.
+The Namespace editor shows the Client's saved approval. The Agent picker
+shows the permissions at the last check, including runtime support.
+With OCC TokenService on OpenShell or Box, any process in the Agent's Sandbox
+can request issue creation (`POST /repos/{owner}/{repo}/issues`) if the approval
+includes Issues write and every selection has **Read/write Git**.
+Box must allow `api.github.com:443`. GitHub handles the issue and any parent link.
+Turning off pull request creation leaves issue creation unchanged.
+
+In repository options, `githubSelection.issueCreation` reports this capability
+with Write. If absent, check the approval and runtime before deploying. Review
+changed permissions again, even for Read. Renewal cannot add issue access to
+a running revision.
 
 OCC reads the full GitHub list, including when it checks a selected repository
 at deployment. Each list can span at most 100 pages of 20 entries. If the App

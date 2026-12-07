@@ -361,6 +361,12 @@ function repositoryEditor(
     [...saved, ...available.values()].map((item) => [item.repositoryId, item]),
   );
   const namespace = (id: string) => namespaces.find((ns) => ns.id === id);
+  const { installation } = data;
+  const issuesApproved = installation.permissions.issues === "write";
+  const writeAvailable = (limit?: GitHubRepositoryLimit) =>
+    !installation.suspended &&
+    installation.permissions.contents === "write" &&
+    (limit?.installationLimit ?? "write") === "write";
   function summary(grants: readonly GitHubNamespaceAccess[]) {
     const grant = grants[0];
     if (!grant) {
@@ -398,7 +404,14 @@ function repositoryEditor(
     );
     list.replaceChildren(
       ...matches.slice(0, count).map((item) => {
-        const label = summary(limits.get(item.repositoryId)?.namespaces ?? []);
+        const limit = limits.get(item.repositoryId);
+        const grants = limit?.namespaces ?? [];
+        const mayCreateIssues =
+          issuesApproved &&
+          writeAvailable(limit) &&
+          grants.some((grant) => grant.access === "write");
+        const label =
+          summary(grants) + (mayCreateIssues ? " · Write may allow issue creation" : "");
         const missing = savedOnly ? " · Saved only" : " · No longer listed";
         const row = button(
           element(
@@ -449,6 +462,15 @@ function repositoryEditor(
       !offline &&
       cap !== "none" &&
       (permissions.contents === "read" || permissions.contents === "write");
+    const writeHelp = writeAvailable(previous)
+      ? element(
+          "p",
+          { className: "hint", id: "github-write-help" },
+          issuesApproved
+            ? "When this list loaded, the Client’s approval included Issues write. On supported runtimes, Write on every selected repository lets any process in the Agent’s Sandbox create issues even when pull request creation is off. Read never allows issue creation."
+            : "When this list loaded, the Client’s approval excluded Issues write. With that approval, Write cannot grant issue creation.",
+        )
+      : null;
     const assignments = element("div", { className: "github-list" });
     const prior = new Map(previous?.namespaces.map((entry) => [entry.namespaceId, entry]));
     const rows = new Map<string, { level: HTMLSelectElement; publish: HTMLInputElement }>();
@@ -523,7 +545,10 @@ function repositoryEditor(
       const canWrite = canRead && cap !== "read" && permissions.contents === "write";
       const level = element(
         "select",
-        { disabled: !canRead && !savedAccess },
+        {
+          disabled: !canRead && !savedAccess,
+          ...(writeHelp && { "aria-describedby": writeHelp.id }),
+        },
         option("none", "No access"),
         canRead || savedAccess ? option("read", "Read") : null,
         canWrite || savedAccess?.access === "write" ? option("write", "Write") : null,
@@ -612,6 +637,7 @@ function repositoryEditor(
         hint(
           "These grants apply only through this Client and GitHub account. Select repositories separately for each Agent.",
         ),
+        writeHelp,
         assignments,
         fixedNamespaceId ? null : addField,
         prior.size

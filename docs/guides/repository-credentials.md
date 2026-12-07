@@ -62,9 +62,10 @@ Client with the key file. **Rotate** replaces the key and keeps the approved URL
 2. Choose **Read** or **Write** for each Namespace. The GitHub App permissions
    and [optional Installation limits](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients)
    can restrict the available choices. With **Write**,
-   select pull request creation if the Agent needs to open pull requests. Select
-   **Save repository access**. This changes grants through this Client and
-   GitHub account only.
+   select pull request creation if the Agent needs to open pull requests.
+   Check the saved approval before you select **Save repository access**.
+   Write can allow issue creation even if you leave pull requests off.
+   This change applies only to this Client and GitHub account.
 3. As an Installation administrator, open **Repositories** on a new or existing
    Agent draft. Choose the account and Client. To let an editor pick repositories
    later, check **Assign this account to the Agent** and save the draft. This
@@ -73,8 +74,9 @@ Client with the key file. **Rotate** replaces the key and keeps the approved URL
    Use one account and the same access for every selection. Choose **Read-only Git**
    for read access. For **Read/write Git**, every repository must grant the
    Namespace **Write** and have the same pull request creation setting. With
-   OCC TokenService and App **Issues** write access, **Read/write Git** also
-   lets the Agent file issues.
+   **Read/write Git**, check whether the picker also lists
+   [issue creation](../reference/repository-credentials/access-levels.md#issue-creation).
+   Choose **Read-only Git** to prevent issue creation through this grant.
 5. Save the draft. If the Agent is running, select **Stop** and wait until it has
    no active revision. Select **Deploy new version**. If access changed, review
    the current choices. Remove obsolete selections and explicitly select any

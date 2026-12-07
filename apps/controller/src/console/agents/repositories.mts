@@ -101,9 +101,21 @@ function repositoryDescription(value: string | undefined) {
 }
 
 function optionDescription(entry: RepositoryOption) {
-  return entry.githubSelection?.apiLimits?.pull_requests === "write"
-    ? "Write also permits opening pull requests."
-    : entry.description;
+  const selection = entry.githubSelection;
+  if (selection?.access !== "write") {
+    return entry.description;
+  }
+  let issues = "Issue creation with Write is unknown. Check before deploying.";
+  if (selection.issueCreation === true) {
+    issues = "At the last check, Write allowed issue creation.";
+  } else if (selection.issueCreation === false) {
+    issues = "At the last check, Write excluded issue creation.";
+  }
+  const pulls =
+    selection.apiLimits?.pull_requests === "write"
+      ? "The Namespace approved pull request creation with Write where supported."
+      : "Pull request creation was off.";
+  return issues + " " + pulls;
 }
 
 function grantIdentity(name: string, description?: string) {
@@ -280,6 +292,11 @@ export function createRepositoryFields(
     role: "alert",
     hidden: true,
   });
+  const issueHelp = element(
+    "p",
+    { className: "hint", id: "repository-issue-help", hidden: true },
+    "Use matching permissions for every selection. Where Read/write Git allows issue creation, any process in the Agent’s Sandbox can request it. Read-only Git never allows this.",
+  );
   const choices = element("div", {
     className: "repository-options",
     "aria-busy": held ? "false" : "true",
@@ -569,6 +586,7 @@ export function createRepositoryFields(
     keepPairField,
     modeField,
     access,
+    issueHelp,
     choices,
     cards,
     clientField,
@@ -1226,9 +1244,24 @@ export function createRepositoryFields(
         const limit = githubLimit(entry);
         const available =
           limit && grant?.repository === limit.repository && grant?.review === limit.review;
+        const description =
+          available && entry && state.discovery === "ready" ? optionDescription(entry) : undefined;
+        const help =
+          entry?.githubSelection && description
+            ? element("p", { className: "hint", id: `repository-grant-help-${index}` }, description)
+            : null;
         const level = element(
           "select",
-          { "aria-label": `GitHub access for ${label}`, disabled: !editable() || !available },
+          {
+            "aria-label": `GitHub access for ${label}`,
+            ...(help && {
+              "aria-describedby":
+                entry?.githubSelection?.issueCreation === true
+                  ? help.id + " " + issueHelp.id
+                  : help.id,
+            }),
+            disabled: !editable() || !available,
+          },
           element("option", { value: "read" }, "Read-only Git"),
           limit?.access === "write"
             ? element("option", { value: "write" }, "Read/write Git")
@@ -1257,7 +1290,7 @@ export function createRepositoryFields(
           element(
             "div",
             { className: "repository-grant" },
-            grantIdentity(label, available && entry ? optionDescription(entry) : undefined),
+            grantIdentity(label, help ? undefined : description),
             !available
               ? element(
                   "p",
@@ -1268,6 +1301,7 @@ export function createRepositoryFields(
                 )
               : element("div", { className: "field" }, level),
             remove,
+            help,
             available && invalid(ref)
               ? element(
                   "p",
@@ -1438,6 +1472,9 @@ export function createRepositoryFields(
     if (state.discovery === "ready") {
       showReadyStatus();
     }
+    issueHelp.hidden =
+      state.discovery !== "ready" ||
+      !state.options.some((entry) => entry.githubSelection?.issueCreation === true);
     const needsSearch = state.options.length > 5;
     if (!results.isConnected || needsSearch !== search.isConnected) {
       discovery.replaceChildren(...(needsSearch ? [searchField] : []), results);
@@ -1798,7 +1835,7 @@ export function createRepositoryFields(
     if (permissions.size > 1) {
       return permissions.has("read")
         ? "Choose the same Git access for every repository. You can select Read-only Git for all."
-        : "Write allows opening pull requests on only some selected repositories. Choose Read-only Git for all, or keep only repositories with matching permissions.";
+        : "The Namespace approves opening pull requests on only some selected repositories. Choose Read-only Git for all, or keep only repositories with matching permissions.";
     }
   }
 

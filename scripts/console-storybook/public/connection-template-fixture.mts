@@ -21,7 +21,12 @@ export function createConnectionTemplateFixture(
     accountLogin,
     accountId: String(3200 + i),
     accountType: "Organization",
-    permissions: { contents: "write", metadata: "read", pull_requests: "write" },
+    permissions: {
+      contents: "write",
+      metadata: "read",
+      pull_requests: "write",
+      issues: i === 0 ? "write" : "read",
+    },
     suspended: i === 2,
     tokenUrl: `https://api.github.com/app/installations/${67890 + i}/access_tokens`,
   }));

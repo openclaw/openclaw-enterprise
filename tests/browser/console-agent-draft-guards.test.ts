@@ -1739,6 +1739,7 @@ test("Console approves a discovered GitHub account and saves only assigned repos
     async (route) => {
       const response = await route.fetch();
       const catalog: RepositoryOptionListResponse = await response.json();
+      assert.equal(catalog.data[0]!.githubSelection?.issueCreation, false);
       catalog.data[0]!.displayName = "Website";
       await route.fulfill({ response, json: catalog });
     },
@@ -1821,6 +1822,17 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   const siteAccess = memberPage.getByLabel("GitHub access for acme/site");
   const payrollAccess = memberPage.getByLabel("GitHub access for acme/payroll");
   const save = memberPage.getByRole("button", { name: "Save repository access" });
+  // The same App approval allows issues on both repositories. Only payroll
+  // has pull request approval. Show the distinction before the editor chooses.
+  assert.match(
+    await accessibleDescription(siteAccess),
+    /last check, Write allowed issue creation.*Pull request creation was off/,
+  );
+  assert.match(await accessibleDescription(siteAccess), /any process in the Agent’s Sandbox/);
+  assert.match(
+    await accessibleDescription(payrollAccess),
+    /Write allowed issue creation.*approved pull request creation/,
+  );
   await siteAccess.selectOption("write");
   assert.equal(await save.isDisabled(), true);
   await payrollAccess.selectOption("write");
@@ -2106,10 +2118,13 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
       },
     });
     assert.equal(result.status, 201);
-    return `/credential-clients/${result.data.id}/github-app/installations/${fixtureInstallationId}/repositories`;
+    return text(result.data.id);
   }
-  const scoped = await register("Scoped", namespaceId);
-  const shared = await register("Shared");
+  const repositories = (id: string) =>
+    `/credential-clients/${id}/github-app/installations/${fixtureInstallationId}/repositories`;
+  const scoped = repositories(await register("Scoped", namespaceId));
+  const sharedId = await register("Shared");
+  const shared = repositories(sharedId);
   const site = { repositoryId: "73", repository: "acme/site" };
   const payroll = { repositoryId: "74", repository: "acme/payroll" };
   // Open a searchable account so a save must preserve the administrator's filter.
@@ -2149,10 +2164,14 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   await assign.selectOption(namespaceId);
   await engineering.selectOption("read");
   await assign.selectOption(operations.id);
-  await access.getByLabel("Operations", { exact: true }).selectOption("write");
-  await access.getByLabel("Allow creating pull requests for Operations").check();
+  const operationsAccess = access.getByLabel("Operations", { exact: true });
+  await operationsAccess.selectOption("write");
+  const pulls = access.getByLabel("Allow creating pull requests for Operations");
+  assert.equal(await pulls.isChecked(), false);
+  assert.match(await accessibleDescription(operationsAccess), /create issues/);
   await save.click();
-  await access.getByRole("button", { name: /acme\/site.*2 Namespaces/ }).click();
+  await access.getByRole("button", { name: /acme\/site.*2 Namespaces.*issue creation/ }).click();
+  await pulls.check();
   await engineering.selectOption("none");
   await save.click();
   await access.getByRole("button", { name: /acme\/site.*Operations/ }).waitFor();
@@ -2165,6 +2184,7 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
   await save.click();
   await access.getByRole("button", { name: /acme\/payroll.*Read/ }).click();
   assert.deepEqual(await engineering.locator("option").allTextContents(), ["No access", "Read"]);
+  assert.doesNotMatch(await accessibleDescription(engineering), /create issues/);
   await engineering.selectOption("none");
   await save.click();
   await access.getByRole("button", { name: /acme\/payroll.*No access/ }).waitFor();
@@ -2189,6 +2209,42 @@ test("Shared GitHub Client edits preserve other grants and respect a separate In
     },
     restricted,
   ]);
+
+  // Discovery records the loss even though it refuses the new Namespace grant.
+  const savedSite = access.getByRole("button", { name: /acme\/site.*Operations/ });
+  await savedSite.click();
+  await assign.selectOption(namespaceId);
+  await engineering.selectOption("write");
+  github.installations[0]!.permissions.issues = "read";
+  const refused = responseTo(page, "PUT", fixture.origin + shared);
+  await save.click();
+  assert.equal((await refused).status(), 409);
+  await access.getByText(/Reopen the list/).waitFor();
+  assert.match(
+    await accessibleDescription(operationsAccess),
+    /When this list loaded.*included Issues write/,
+  );
+  await access.getByRole("button", { name: "Close" }).click();
+
+  // A broader GitHub permission does not restore this Client's narrower approval.
+  github.installations[0]!.permissions.issues = "write";
+  await page.getByRole("button", { name: "Manage repositories for Shared" }).click();
+  assert.doesNotMatch(await savedSite.innerText(), /may allow issue creation/);
+  await savedSite.click();
+  assert.match(await accessibleDescription(operationsAccess), /excluded Issues write/);
+  const pair = new URLSearchParams({
+    githubAppClientId: sharedId,
+    githubInstallationId: fixtureInstallationId,
+  });
+  const choices = await fixture.request(
+    "GET",
+    `/namespaces/${operations.id}/agents/repository-options?${pair}`,
+  );
+  assert.equal(choices.status, 200);
+  const { githubSelection } = choices.data[0];
+  assert.equal(githubSelection.access, "write");
+  assert.equal(githubSelection.apiLimits.pull_requests, "write");
+  assert.equal(githubSelection.issueCreation, false);
 });
 
 test("Create Agent saves a Source-backed draft when eligible GitHub repositories stay unchecked", async (t) => {
