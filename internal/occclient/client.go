@@ -438,12 +438,21 @@ func (err *UnconfirmedDeployError) Error() string {
 }
 
 // DeployAgent deploys an Agent and creates an immutable revision. Without
-// overrides it sends no body, which OCC treats as no overrides; servers that
-// predate Harness overrides refuse any body.
-func (client *Client) DeployAgent(namespaceID, agentID string, overrides map[string]any) (any, error) {
-	var body any
+// overrides or an expected Configuration it sends no body, which OCC treats as
+// no overrides; servers that predate Harness overrides refuse any body. A
+// non-empty expectedConfigurationID makes OCC refuse the deploy if the Agent
+// uses another Configuration.
+func (client *Client) DeployAgent(namespaceID, agentID string, overrides map[string]any, expectedConfigurationID string) (any, error) {
+	request := map[string]any{}
 	if len(overrides) > 0 {
-		body = map[string]any{"harnessOverrides": overrides}
+		request["harnessOverrides"] = overrides
+	}
+	if expectedConfigurationID != "" {
+		request["expectedConfigurationId"] = expectedConfigurationID
+	}
+	var body any
+	if len(request) > 0 {
+		body = request
 	}
 	status, header, responseBody, err := client.execute(
 		http.MethodPost,

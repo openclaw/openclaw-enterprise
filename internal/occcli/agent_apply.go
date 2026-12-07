@@ -166,7 +166,7 @@ func (app *application) updateAgent(client *occclient.Client, namespace string, 
 		update["secretBindings"] = bindings
 		configurationChanged = configurationChanged || !sameSetting(withDefaultDelivery(bindings), savedConfiguration["secretBindings"])
 	}
-	patch := map[string]any{"configurationId": configurationID}
+	patch := map[string]any{"configurationId": configurationID, "expectedConfigurationId": configurationID}
 	agentChanged := false
 	for _, field := range applyAgentFields {
 		same := sameSetting
@@ -187,7 +187,7 @@ func (app *application) updateAgent(client *occclient.Client, namespace string, 
 		return app.targetCommand(namespace, "agent "+subcommand+" "+agentID)
 	}
 
-	// The Agent could be rebound between lookup and each write; the saved values are guarded by generation only.
+	// OCC checks the Agent patch and deploy against this Configuration; the Configuration save is guarded by generation only.
 	stillBound := func() error {
 		current, err := client.GetAgent(namespace, agentID)
 		if err != nil {
@@ -211,9 +211,6 @@ func (app *application) updateAgent(client *occclient.Client, namespace string, 
 		}
 	}
 	if agentChanged {
-		if err := stillBound(); err != nil {
-			return nil, err
-		}
 		body, err := json.Marshal(patch)
 		if err != nil {
 			return nil, err
@@ -222,10 +219,7 @@ func (app *application) updateAgent(client *occclient.Client, namespace string, 
 			return nil, fmt.Errorf("saved the Configuration but not the Agent fields; fix the file and run apply again, and if it reports unchanged run \"%s\": %w", agentCommand("deploy"), err)
 		}
 	}
-	if err := stillBound(); err != nil {
-		return nil, err
-	}
-	revision, err := client.DeployAgent(namespace, agentID, nil)
+	revision, err := client.DeployAgent(namespace, agentID, nil, configurationID)
 	if isDefiniteRefusal(err) {
 		return nil, fmt.Errorf("saved the changes but could not deploy; run \"%s\": %w", agentCommand("deploy"), err)
 	}

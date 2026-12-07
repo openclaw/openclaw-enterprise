@@ -824,7 +824,7 @@ func (app *application) agentCommand() *cobra.Command {
 					return err
 				}
 			}
-			revision, err := client.DeployAgent(namespace, args[0], overrides)
+			revision, err := client.DeployAgent(namespace, args[0], overrides, "")
 			if err != nil {
 				return ordinaryDeployFailure(command.ErrOrStderr(), namespace, args[0], err)
 			}

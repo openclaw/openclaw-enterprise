@@ -229,6 +229,7 @@ export interface UpdateAgentInput {
   readonly namespaceId: string;
   readonly agentId: string;
   readonly configurationId?: string;
+  readonly expectedConfigurationId?: string;
   readonly backendId?: string | null;
   readonly harnessAuth?: HarnessAuthBinding | null;
   /** Replaces the Agent's non-model sources; an empty list removes them. */
@@ -876,6 +877,14 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
       }
       if (agent.status !== "active") {
         throw new AgentDeletingError();
+      }
+      if (
+        input.expectedConfigurationId !== undefined &&
+        input.expectedConfigurationId !== agent.configurationId
+      ) {
+        throw new ResourceStateConflictError(
+          "The Agent uses a different Configuration. Review the current binding before saving.",
+        );
       }
       const configurationId = input.configurationId ?? agent.configurationId;
       if (gatewayManagedMode !== undefined) {

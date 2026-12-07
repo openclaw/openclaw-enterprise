@@ -25344,6 +25344,11 @@
                       { "const": "dedicated", "type": "string" }
                     ]
                   },
+                  "expectedConfigurationId": {
+                    "description": "Send the Configuration the caller reviewed to require that the Agent still uses it. A different Configuration returns HTTP 409.",
+                    "pattern": "^cfg_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
                   "expectedRepositoryAssignmentVersion": {
                     "description": "Required when clearing a saved GitHub account. Copy `data.repositoryAssignmentVersion` from the Agent read. If it is missing or stale, the clear returns HTTP 409. Reread the Agent and review its current assignment before trying again.",
                     "pattern": "^[a-f0-9]{32}$",
@@ -30284,6 +30289,11 @@
               "schema": {
                 "additionalProperties": false,
                 "properties": {
+                  "expectedConfigurationId": {
+                    "description": "Send the Configuration the caller reviewed to require that the Agent still uses it. A different Configuration returns HTTP 409.",
+                    "pattern": "^cfg_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
                   "expectedRepositoryPolicyVersion": {
                     "anyOf": [
                       { "maximum": 2147483647, "minimum": 1, "type": "integer" },

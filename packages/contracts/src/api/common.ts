@@ -83,6 +83,11 @@ export const SandboxPolicyVersion = Type.Integer({ minimum: 1, maximum: 21474836
 export const AgentDeploymentBody = Type.Object(
   {
     harnessOverrides: Type.Optional(HarnessSettings),
+    expectedConfigurationId: Type.Optional({
+      ...ConfigurationId,
+      description:
+        "Send the Configuration the caller reviewed to require that the Agent still uses it. A different Configuration returns HTTP 409.",
+    }),
     expectedRepositoryPolicyVersion: Type.Optional(
       Type.Union([SandboxPolicyVersion, Type.Null()], {
         description:
@@ -964,6 +969,11 @@ export const UpdateAgentBody = Type.Object(
     ),
     modelProviderId: Type.Optional(Type.Union([ModelProviderId, Type.Null()])),
     configurationId: Type.Optional(ConfigurationId),
+    expectedConfigurationId: Type.Optional({
+      ...ConfigurationId,
+      description:
+        "Send the Configuration the caller reviewed to require that the Agent still uses it. A different Configuration returns HTTP 409.",
+    }),
     backendId: Type.Optional(Type.Union([BackendId, Type.Null()])),
     harnessAuth: Type.Optional(Type.Union([HarnessAuthBindingSchema, Type.Null()])),
     credentialSources: Type.Optional(AgentCredentialSourcesSchema),

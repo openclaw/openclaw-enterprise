@@ -63,12 +63,12 @@ pending, or after a lost response, replays the request.
 The CLI compares decoded JSON, and counts an empty object as an omitted value,
 except `pluginApprovers`: an explicit empty list differs from an omitted one.
 A secret binding without `delivery` compares as `env`, the value OCC saves.
-It compares only the fields in the file. Before each write it rereads the Agent
-and stops if another Configuration is bound. The server has no Configuration
-precondition on an Agent patch or deploy, so a rebind between that reread and the
-write is not caught. The saved Configuration is patched with
-its read `generation`, so a concurrent edit gets a conflict. The Agent patch
-carries only changed fields. Deployment runs once after the saves.
+It compares only the fields in the file. Before the first write it rereads the
+Agent and stops if another Configuration is bound. The Agent patch and the deploy
+send `expectedConfigurationId`, and OCC refuses them with a 409 if a rebind
+happened, so a rebind never restores or deploys another Configuration. The saved
+Configuration is patched with its read `generation`, so a concurrent edit gets a
+conflict. The Agent patch carries only changed fields. Deployment runs once after the saves.
 
 Each call is a separate request. If the Agent patch or deploy fails, the earlier
 saves stay. The error prints the next command with the selected Namespace and

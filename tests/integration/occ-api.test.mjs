@@ -2048,3 +2048,38 @@ test("occ agent apply deploys an existing Agent only when its file changes", asy
     await app.close();
   }
 });
+
+test("Agent patch and deploy refuse an expected Configuration the Agent no longer uses", async () => {
+  const { controller, fixture, namespace } = await readyNamespaceFixture("agent-rebind");
+  const agent = await createAgent(controller, namespace.id, "rebound-agent");
+  await bindHarnessKey(fixture, namespace.id, agent);
+  const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
+  const other = await createConfiguration(controller, namespace.id);
+
+  // An operator rebinds the Agent after a caller read Configuration A.
+  const rebound = await controller.request("PATCH", agentPath, {
+    body: { configurationId: other.id },
+  });
+  assert.equal(rebound.status, 200, JSON.stringify(rebound.body));
+
+  // A patch guarded by A must not restore A, and a deploy guarded by A must not deploy B.
+  const patch = await controller.request("PATCH", agentPath, {
+    body: {
+      configurationId: agent.configurationId,
+      expectedConfigurationId: agent.configurationId,
+    },
+  });
+  assertApiError(patch, 409, "RESOURCE_CONFLICT");
+  const deploy = await controller.request("POST", `${agentPath}/deploy`, {
+    body: { expectedConfigurationId: agent.configurationId },
+  });
+  assertApiError(deploy, 409, "RESOURCE_CONFLICT");
+  assert.equal((await controller.request("GET", agentPath)).data.configurationId, other.id);
+  assert.equal((await controller.request("GET", `${agentPath}/revisions`)).data.length, 0);
+
+  // A deploy guarded by the current Configuration succeeds.
+  const deployed = await controller.request("POST", `${agentPath}/deploy`, {
+    body: { expectedConfigurationId: other.id },
+  });
+  assert.equal(deployed.status, 202, JSON.stringify(deployed.body));
+});
