@@ -181,36 +181,39 @@ Create a private evidence directory and record these values before mutation.
 - [ ] Kubernetes Namespace labels, RoleBindings, Services, NetworkPolicies,
       Gateway resources, storage classes, seccomp profiles, and supporting
       controller or sidecar versions.
-- [ ] PVC names and UIDs, PV names, representative workspace file hashes,
-      required file permissions and link targets, saved OpenClaw chat
-      providers and models (including workers), session counts, and Gateway state.
-      Back up volumes if recovery might need Agent data. Even after
-      interruptions, reject streamed backups unless the producer succeeds
-      and archive byte counts and SHA-256 digests match at both ends.
+- [ ] PVC names and UIDs, PV names,
+      [workspace hashes, modes and link targets](upgrade-baseline.md#record-agent-data),
+      saved OpenClaw chat providers and models (including workers), session
+      counts, and Gateway state.
+      Back up volumes if recovery might need Agent data.
+      Accept streams only if the producer succeeds and both ends agree
+      on archive byte count and SHA-256.
       Retain partial output and diagnostics.
-- [ ] Capture required stores at one consistent point.
-      Include the Configuration Driver's store for current values.
-      For the Kubernetes Driver, capture the
+- [ ] Capture required stores together, including the Configuration Driver’s
+      current values and dedicated Codex
+      [Harness sessions](../../reference/drivers/kubernetes-compute/storage-and-credentials.md#harness-storage)
+      (`codex-sessions`). For Kubernetes, capture
       [Configuration ConfigMaps](../../reference/configuration/kubernetes.md)
-      in their tenant storage namespaces using existing authorized access.
-      Pause all relevant writers throughout capture or use tools that guarantee
-      consistency across stores. Two disk snapshots within one PostgreSQL
-      recovery window can still disagree.
-      Note one session's last completed turn at capture. If no turns
-      completed, select any existing session. Omit secrets and message bodies.
-- [ ] Before booking downtime, restore the database, Gateway state, workspaces,
-      and required Configuration values together on an isolated copy.
-      Before starting restored services, block production traffic and outbound
-      access to production repository, channel, and model providers. Use
-      isolated test endpoints and credentials. Otherwise the worker can
-      revoke active credentials or send live deliveries.
-- [ ] In the restored application, compare expected Agent revisions with
-      the baseline using a nonsecret setting.
-      PostgreSQL's immutable revision snapshots can differ from drafts.
-      Never print or record sensitive Configuration or Secret material.
-      Reopen the sampled session, if any. Verify any turn you noted.
-      Compare workspace hashes, permissions and link targets with the baseline.
-      Stop on mismatch. Record recovery time.
+      in tenant storage namespaces with existing authorized access.
+      Pause writers throughout or guarantee consistency across stores.
+      Snapshots within one PostgreSQL recovery window can disagree.
+- [ ] At capture, sample one session per execution mode, if present.
+      If any have completed turns, choose one and note its last completed turn.
+      Record the dedicated Codex native thread ID or confirm none exists yet.
+      Omit secrets and message bodies.
+- [ ] Before booking downtime, restore the database, Configuration, Gateway
+      state, workspaces and Harness sessions together in isolation.
+      Before startup, block production traffic, including outbound repository,
+      channel and model access. Use isolated test endpoints and credentials.
+      Otherwise the worker can revoke credentials or send live deliveries.
+- [ ] [Compare restored workspace data](upgrade-baseline.md#compare-workspace-metadata).
+      In the application, match expected Agent revisions by a nonsecret
+      setting. Drafts can differ. Never print or record sensitive values.
+      Reopen each sample. Match recorded turns. Verify the native thread
+      ID or absence on the restored Codex Harness.
+      [Test continuity](production-handoff.md#check-conversation-continuity)
+      only in isolated test chats with threads. Record untested cases.
+      Stop on uncertainty or mismatch. Record recovery time.
       For recovery after production writes,
       [take a fresh archive of the retained candidate database](upgrade-baseline.md).
 - [ ] If you restored a Configuration, keep production blocked. Read it through
