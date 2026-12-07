@@ -1,23 +1,28 @@
 # Deploy OCE with Argo CD
 
-Use this example on a fresh evaluation cluster. Argo CD installs Agent Sandbox and OpenShell from Git. The OpenClaw Control Plane (OCC) CLI installs the OCE chart and coordinates later upgrades. Each Kubernetes object has one owner.
+On a fresh evaluation cluster, use Argo CD for the two dependencies. The OpenClaw Control Plane (OCC) CLI manages the OCE Helm release.
 
-| Install in order                                                           | Owner          | Wait for                                       |
-| -------------------------------------------------------------------------- | -------------- | ---------------------------------------------- |
-| [Agent Sandbox 0.5.2](../../../deploy/examples/argocd/agent-sandbox.yaml)  | Argo CD        | Sandbox API, controller and conversion webhook |
-| [OpenShell 0.1.11](../../../deploy/examples/argocd/openshell-gateway.yaml) | Argo CD        | Gateway, storage and client certificates       |
-| [OCE chart](../../../deploy/helm/openclaw-enterprise/Chart.yaml)           | `occ` and Helm | Installation, API, private routing and worker  |
+1. Sync [Agent Sandbox 0.5.2](../../../deploy/examples/argocd/agent-sandbox.yaml). Wait for its API and conversion webhook.
+2. Sync [OpenShell 0.1.11](../../../deploy/examples/argocd/openshell-gateway.yaml). Check the Gateway, storage and client certificates.
+3. Install the [OCE chart](../../../deploy/helm/openclaw-enterprise/Chart.yaml) once with `occ`. Keep the release history for upgrades.
 
 **Why keep a Helm release?** [Argo CD renders Helm templates on every sync](https://argo-cd.readthedocs.io/en/stable/user-guide/helm/#helm-hooks). The default OCE chart renders a fresh database check and administrator bootstrap on install. Pointing Argo at that chart with the defaults can replace the original Job and repeat both checks. The OCC upgrade command needs Helm history to stop writers, check migrations and recover an interrupted release.
 
 ## Prepare the cluster
 
-Start with [Amazon EKS](eks-openshell-setup.md) or [Kubernetes](kubernetes-setup.md). Use the same protected Bash session, private kubeconfig, release checkout and network checks throughout. The example takes over the **Agent Sandbox and OpenShell installation steps** in those guides. Skip their manual installs. If either dependency already has an owner, keep that owner and verify readiness instead of applying its Application.
+Start with [Amazon EKS](eks-openshell-setup.md) or [Kubernetes](kubernetes-setup.md). Keep the protected Bash session, private kubeconfig and release checkout. Make two changes to the prerequisites.
+
+- Skip the manual installs of Agent Sandbox and OpenShell. If either already has an owner, keep that owner. Skip that Application and verify the existing service.
+- Leave `occ-bootstrap-credentials` absent for the CLI to create. If you supply [both bootstrap credentials](production-installation-preparation.md#optional-supply-bootstrap-credentials), pass `--bootstrap-credentials=existing` to `occ installation install` and use your matching owner files. After an interrupted attempt, [inspect the original receipt](production-handoff.md#resume-an-installation-in-progress) first.
+
+Check these cluster requirements before syncing.
 
 - Prepare PostgreSQL, storage, enforced network policy, cert-manager, Gateway API and Envoy Gateway with an accepted `eg` GatewayClass. On EKS, check [service port and egress restrictions](eks-openshell-installation.md#check-network-policy-coverage). For k3d use a disposable cluster and test storage. Local success cannot establish EKS isolation.
 - Use an Argo CD instance on the target cluster and a matching, authenticated `argocd` CLI. The example targets Argo CD 3.6.4, namespace `argocd`. Restrict changes and sync access to trusted platform operators. Both dependency charts grant cluster permissions.
-- Create or select a project named `oce` that permits the two source repositories and the two destination namespaces. Allow the charts' cluster roles, bindings and custom resource definitions (CRDs). Review other owners before installing. The Sandbox chart includes **four cluster-wide CRDs**, even with extensions off. If another team owns the CRDs, verify compatible versions and set `spec.source.helm.skipCrds: true`.
-- Have the infrastructure owner prepare `agent-sandbox-system` and `oce-system` once. Keep those names. The Sandbox conversion webhook and OpenShell certificates depend on them. Allow controller DNS and API access, API server access to the webhook on Pod port 9443, and the OpenShell certificate Job's DNS and API traffic before the first sync.
+- Use the example project or an equivalent policy. Review the cluster roles, bindings and custom resource definitions (CRDs). **If another team owns the Sandbox APIs or conversion webhook, skip the entire Agent Sandbox Application.** Its controller patches the conversion service and CA on all four webhook CRDs, even if you skip rendering CRDs. Leave extensions unused in this example.
+- Prepare `agent-sandbox-system` and `oce-system` once. Keep the names and the `cluster.local` DNS domain. The webhook, Gateway callback and certificates depend on them.
+- Allow DNS and Kubernetes API traffic for both controllers and the OpenShell certificate Job. In `oce-system`, select `app.kubernetes.io/instance=openshell-gateway` with `app.kubernetes.io/name=openshell` for the Gateway or `openshell-certgen` for the Job. Permit both sides of OCC API and worker traffic to the Gateway on TCP 8080. Neither Application installs these policies.
+- Allow API server access to the Sandbox webhook. On EKS, verify the Service port 443 to Pod port 9443 mapping with your policy engine. Check actual conversion and permitted and denied connectivity before relying on isolation.
 
 Copy the [project](../../../deploy/examples/argocd/project.yaml) and the two Applications into your deployment repository. Review changes there. Keep the Application names equal to the chart release names so tracking labels match selectors. Apply each file from the reviewed commit when its prerequisites are ready. Both Applications use manual full syncs. Leave automatic pruning off.
 
@@ -25,20 +30,23 @@ Copy the [project](../../../deploy/examples/argocd/project.yaml) and the two App
 
 Edit `spec.source.helm.valuesObject` in each file.
 
-| Setting          | What to check                                                                                                                                                                                                                                                                                                                                                                         |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Placement        | Both controllers select `oce-role: control`. Match your node labels. The certificate Job schedules separately. Keep Agent workloads on their own pool.                                                                                                                                                                                                                                |
-| Storage and DNS  | Set OpenShell `server.dataStorageClass` to your class, such as `encrypted-gp3` on EKS or `local-path` for a disposable k3d cluster. Update the full server DNS name and Sandbox `controller.clusterDomain` if the domain differs from `cluster.local`.                                                                                                                                |
-| Private registry | Mirror the Sandbox controller under an immutable `v0.5.2` tag and set `image.repository`. The chart also uses the tag as a label. For OpenShell set registry, repository and verified destination digest for `gateway`, `sandboxRuntime` and `supervisor`. Give every eligible node pull access, including nodes that run Jobs. See [private registries](private-registry-images.md). |
-| OCE version      | Use [matching controller and runtime digests](published-images.md), chart and CLI from one release. Keep the reviewed source commit and nonsecret values in Git. Store credentials, receipts and cluster-specific private files separately.                                                                                                                                           |
+- **Placement.** Match `oce-role: control` to your nodes. The certificate Job schedules separately. Keep Agent workloads on their own pool.
+- **Storage.** Set OpenShell `server.dataStorageClass`, for example `encrypted-gp3` on EKS or `local-path` for disposable k3d storage.
+- **Private registry.** Mirror the Sandbox controller with immutable tag `v0.5.2` and set `image.repository`. The chart also uses the tag as a label. Set the registry, repository and verified destination digest for each OpenShell image (`gateway`, `sandboxRuntime`, `supervisor`). Check [pull access](private-registry-images.md) on every eligible node.
+- **OCE version.** Use [matching controller and runtime digests](published-images.md), chart and CLI from one release. Keep reviewed pins and nonsecret values in Git. Store credentials, receipts and private cluster files separately.
 
 ## Sync Agent Sandbox
 
-Set `APPS` to the directory with your reviewed files. For a new project, create it once. If your platform team already manages the project, skip the create command. Verify that the Argo CLI points at the instance on the same cluster as `CONTEXT`.
+Define `k` even if you reuse a dependency. Set `APPS` to the directory with your reviewed files. Create the project once unless your platform team already manages it. Verify that the Argo CLI points at the instance on the same cluster as `CONTEXT`.
 
 ```bash
 k=(kubectl --kubeconfig "${KUBECONFIG:?}" --context "${CONTEXT:?}")
 "${k[@]}" create -f "${APPS:?}/project.yaml"
+```
+
+For a new Sandbox installation, run the full sync.
+
+```bash
 "${k[@]}" apply -f "$APPS/agent-sandbox.yaml"
 argocd app sync agent-sandbox
 argocd app wait agent-sandbox --operation --sync --health --timeout 600
@@ -82,6 +90,10 @@ Finish the routing and Namespace steps before [deploying an Agent](deploy-first-
 
 ## Repeat, upgrade or recover
 
-- **Repeat a sync.** Record both Application revisions, the Helm revision, Installation ID, initialization Job UID and an Agent workspace marker. Run both full dependency syncs again. Verify the same identities, readable Gateway state and marker, then send a fresh Agent request. The OpenShell certificate hook can run again. Investigate any unexpected key or certificate change before continuing.
-- **Upgrade.** Review each dependency separately in the same order. Back up storage and keys. Follow [OpenShell recovery precautions](eks-openshell-setup.md#openshell-gateway-upgrade-recovery). For OCC, follow [configuration changes](production-installation-changes.md) or the [coordinated release procedure](production-upgrade.md). Keep the original evidence directory through any migration pause and resume.
-- **Recover.** Stop concurrent syncs. Preserve failed Jobs and receipts before another attempt. For an interrupted install, [inspect the original receipt](production-handoff.md#resume-an-installation-in-progress). For a partial upgrade, follow [upgrade recovery](production-upgrade-recovery.md). A Git revert cannot restore a database or a volume. Keep shared CRDs, namespaces, claims and keys during cleanup.
+- **Repeat a sync.** After worker activation, record both Application revisions, the Helm revision, Installation ID, current initialization Job UID and an Agent workspace marker. Run both full dependency syncs again. Verify the same identities, readable Gateway state and marker, then send a fresh Agent request. The OpenShell certificate hook can run again. Investigate any unexpected key or certificate change before continuing.
+- **Upgrade.** Review each dependency separately in the same order. Back up storage and keys. Follow [OpenShell recovery precautions](eks-openshell-setup.md#openshell-gateway-upgrade-recovery). For OCC settings or interrupted worker activation, use [your saved session](quickstart-session.md#update-and-recover-the-installation). For a [coordinated release](production-upgrade.md), substitute `oce-system`, the private context and kubeconfig, and verified `$RUN_DIR/values.json` and `$RUN_DIR/installation.yaml` throughout baseline, upgrade and recovery. Retain the separate evidence directory through any pause and resume.
+- **Recover.** Stop concurrent syncs. Preserve failed Jobs and receipts before another attempt. For an interrupted install, [inspect the original receipt](production-handoff.md#resume-an-installation-in-progress). For a partial upgrade, follow [upgrade recovery](production-upgrade-recovery.md). A Git revert cannot restore a database or a volume.
+
+## Remove the example
+
+Delete the Agent first. In the platform cleanup, keep the OCC, listener and policy steps. Skip `helm uninstall openshell-gateway` and its Helm verification when Argo owns OpenShell. Retire OpenShell before Agent Sandbox, after checking all consumers. Remove the Application definitions from any parent first. Use non-cascading deletion to retain resources for individual review. Cascading deletion can remove shared CRDs and their instances. Preserve namespaces, claims, databases and matching keys until their owners approve disposal.
