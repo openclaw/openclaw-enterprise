@@ -431,9 +431,18 @@ export function registerPreflightCleanupTests(
       if (file === "preflight-cleanup.err") {
         assert.match(failure.stderr, /could not write preflight-cleanup\.err/);
       } else {
-        const log = join(f.evidence, "preflight-cleanup.err");
-        assert.equal(statSync(log).mode & 0o777, 0o600);
-        assert.ok((await readFile(log, "utf8")).includes(file), "identify the blocked output");
+        const log = await open(
+          join(f.evidence, "preflight-cleanup.err"),
+          constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+        );
+        try {
+          const stats = await log.stat();
+          assert.ok(stats.isFile());
+          assert.equal(stats.mode & 0o777, 0o600);
+          assert.ok((await log.readFile("utf8")).includes(file), "identify the blocked output");
+        } finally {
+          await log.close();
+        }
       }
       const before = requireRecoveryPreflight(await f.state());
       assert.deepEqual(before.jobs, {});
