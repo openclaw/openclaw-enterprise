@@ -260,88 +260,95 @@ Restricted. Record production upgrades and additional node images separately.
 
 ## Proposed extension for managed inference and Git
 
-**Decision for review.** Allow one saved Agent to use a managed OpenAI Source
-and approved GitHub repositories together in the guarded tenant. Keep the
-dedicated-key pilot above unchanged. It cannot run this Agent. The
-[managed grant](../../docs/reference/drivers/strands-box.md#use-a-managed-openai-source) and
-[repository access](../../docs/reference/drivers/strands-box.md#repository-access-and-direct-api-sources)
-already work separately from guarded admission. This proposal combines those
-contracts without a RuntimeClass exemption.
+Allow one saved Agent to use [managed inference](../../docs/reference/drivers/strands-box.md#use-a-managed-openai-source)
+and [Git](../../docs/reference/drivers/strands-box.md#repository-access-and-direct-api-sources)
+in the guarded tenant. Keep the dedicated-key pilot and unbound installations unchanged.
 
-### Select the Agent
+### Verify the intended mode at startup
 
-Keep the same Namespace binding and all its checks. On both API and Worker,
-select the matching Box Credential Proxy and Sandbox with OCC TokenService.
-Use one existing `stockLauncher.agentGrants` entry. Set `agentId` to the saved
-Agent, `sourceId` to its static OpenAI Source, `profile` to `openai-responses`
-and `allowRepositoryAccess` to true. An absent grant keeps dedicated-key mode.
-Leave installations without a Namespace binding unchanged.
+Replace only the blanket refusal of bound `stockLauncher.agentGrants`. For
+installations entering this extension, the installer pins the approved mode,
+identities and exact configuration independently of mounted inputs. On every
+start, both API and Worker reject a missing, stale or mismatched target,
+including pilot replay. Retain every Namespace and workload check.
 
-Require matching inference and approved `repositoryAccess` on the saved Agent.
-Check both principals' Source permissions, GitHub App Backend, Namespace
-approvals and revision grants. Allow HTTPS only to `api.openai.com` for Responses
-and `github.com` for Git. Optional `api.github.com` also permits public repository
-metadata reads. Apply the existing publication checks for pull requests,
-including App and Namespace authority and coverage of every token repository.
-Any Agent process can use these routes. Reject other Agents, direct API Sources,
-grants that permit issue creation, plugins and mixed credentials. Never retry
-with a dedicated key.
+- **Pilot.** Reject `agentGrants`. Removing a managed grant cannot select this
+  mode. Return only through verified retirement and reversal.
+- **Managed.** Require the paired Box Sandbox and Credential Proxy, OCC
+  TokenService and exactly one approved grant. Match `agentId` and `sourceId`
+  to the saved Agent and static OpenAI Source. Require `profile:
+  openai-responses` and `allowRepositoryAccess: true`. Never fall back to a
+  dedicated key.
 
-### Keep the same guard
+At deployment verify the Agent's inference selection, `repositoryAccess`,
+deployer and Agent Source permissions, GitHub App and Namespace approvals, and
+revision grants. Allow only HTTPS on port 443 to `api.openai.com` and
+`github.com`. Optional `api.github.com` permits public metadata reads and
+approved pull requests. Retain all publication checks across token
+repositories. Any Agent process can use approved routes. Reject other Agents,
+direct API Sources, plugins, mixed credentials and grants that permit issue
+creation.
 
-Admission checks the Pod shape. It cannot authorize a saved revision.
-Keep the independent writer restrictions, node profiles and all-Pod checks.
-Only the trusted launcher container may mount the read-only material Secret,
-release ConfigMap and rotating refresh Secret. Keep the Pod UID binding.
-Reject extra mounts and projected identities. Preserve the
-[held launch requirements](20261118-strands-box/strands-box-held-launch.md)
-through delivery, release, launch and withdrawal. A check before sending
-alone cannot establish that ordering.
+Keep both independent guards, writer restrictions and node profiles. Only the
+launcher may mount read-only material, release and rotating refresh
+projections. Bind them to the Pod UID. Reject extra mounts and projected
+identities. Pod admission cannot authorize a revision.
 
 ### Change modes and recover
 
-1. Keep existing installations pinned until the target passes qualification.
-   Fence new deployments. Withdraw managed access and Stop old revisions with
-   their original API, Worker, grants and guard. Confirm retirement and removal
-   of mounted material, including refresh copies. Keep the original setup for
-   recovery if any result is uncertain.
-2. For first commissioning, bind the empty tenant in pilot mode. Keep new
-   deployments, queued starts and delivery blocked. Enable OCC TokenService
-   and allow operator setup. Save the stopped Agent and static Source to get
-   their IDs. No temporary key or running Agent is required. An occupied
-   unbound tenant cannot skip empty commissioning. Use a fresh tenant and
-   register its new identities if necessary. That creates a different Agent.
-   For an already bound tenant, retain the saved IDs only after verifying
-   the original commissioning evidence and the complete installed state.
-   If the installer cannot verify that predecessor, keep the current pin.
-3. Add a reversible installer step between bound pilot and managed mode.
-   Stop writers. Compare the complete installed configuration with the
-   expected predecessor. Preserve the Namespace UID, pins and independent
-   guards. Verify each serving API server. Verify the successor API before
-   starting its matching Worker. Complete repository selections and check
-   permissions before allowing a new revision. Never convert running revisions.
-4. To reverse, repeat retirement before removing the grant. Preserve access
-   to administer retained Sources and Clients. Return to bound pilot mode
-   with the Agent stopped. Restore and verify Restricted before unbinding.
-   On partial changes retain both guards, recovery inputs and the deployment
-   fence until the operator verifies one complete configuration.
+Keep current pins until qualification. Fence before commissioning an empty
+pilot tenant with an Agent Configuration. Fresh tenants need new identities.
+Reuse IDs only after verifying prior commissioning and installed state.
+
+Follow these steps in **both directions** and during recovery.
+
+1. Maintain an independent fence across restarts. Block submissions,
+   enrollment, delivery, queued and recoverable work, competing writers and
+   automatic restoration. Permit retirement under original registrations.
+   Withdraw managed access, Stop and verify retirement and removal of all
+   mounted copies, including refresh material, before changing registrations.
+   Preserve administration of retained Sources and Clients.
+2. For managed setup, stage OCC TokenService under these same controls. In
+   verified pilot mode allow only operator saves of the stopped Agent and
+   Source for their IDs. No temporary key is required.
+3. Stop writers. Verify the complete predecessor. Preserve Namespace UID and
+   pins. Verify both guards on every serving Kubernetes API server. Start the
+   successor API alone. Verify mounts and Installation identity. In managed
+   mode let the administrator configure the GitHub App Client, approvals and
+   stopped Agent selection. Check permissions. Recheck guards, fence, queues,
+   leases and producers immediately before starting the Worker. It can claim
+   work at once.
+4. Verify the running Worker and its mounts. Exclude stale work before lifting
+   the fence. On uncertainty retain guards, fence and recovery inputs until one
+   complete configuration verifies. Reverse to pilot with the Agent stopped.
+   Restore and verify Restricted before unbinding.
 
 ### Additional acceptance criteria
 
-Require held launch before qualification. Delay material, release and spawn
-across Stop and withdrawal. If retirement wins, prevent later delivery,
-renewal or launch for that execution. Keep uncertain retirement pending and
-block replacement. Previously issued credentials can remain valid until
-expiry or provider revocation.
-
-Repeat AC-1 through AC-4 for managed routes. Test offline inference only
-after release. Apply the [Git checks](20261118-strands-box/index.md#ac-5).
-Deploy the saved Agent through the API and Worker. Check both guards with
-its actual Pod and a denied mount change.
-Complete inference and Git on the same revision, including token refresh.
-Test permitted and denied repositories and optional pull requests. Verify
-withdrawal, Stop and recovery across restart. Reject mismatched grants and
-Namespace drift before writes, including a missing Namespace on a second read.
-Verify retirement and reversal. Record simulated transport, server admission
-and installed execution separately. Keep the pilot and ordinary managed cases
-passing.
+- Retest pilot and unbound managed installations. Start both processes with the
+  approved managed successor. Both must refuse missing, extra or mismatched
+  grants, wrong modes and implicit reversal. Verify explicit reversal. In each
+  direction seed queued and recoverable work and interrupt cutover. Verify it
+  stays blocked through successor startup and recovery.
+- Repeat AC-1 through AC-4 for managed routes. Deploy through API and Worker.
+  Check both guards with the rendered Pod and a denied mount change. Reject
+  Namespace drift before writes, including disappearance on reread.
+- Apply [AC-5](20261118-strands-box/index.md#ac-5) with reduced replacement
+  rights. With and without `api.github.com`, verify inference and native push
+  on one revision, remote refs, denied repositories, renewal without restart,
+  withdrawal and Stop. Test offline inference after release. Without that
+  endpoint verify publication remains unavailable. Require draft publication
+  and PR readback only when enabled and authorized. Deny unauthorized
+  publication.
+- With that endpoint, publish on a writable Console-managed selection without
+  issue rights. Retire it. Enable [issue
+  creation](../../docs/reference/repository-credentials/access-levels.md#issue-creation)
+  with Issues write on the App and Source. Reapprove Write on every token
+  repository. Refuse this otherwise valid deployment for issue authority before
+  workload credential delivery or release.
+- Require [held launch](20261118-strands-box/strands-box-held-launch.md). Delay
+  material, release and spawn across Stop and withdrawal. If retirement wins,
+  prevent later delivery, renewal and launch. Block replacement during
+  uncertainty. Issued credentials can survive until expiry or provider
+  revocation. Record simulated transport, server admission and installed
+  execution separately.
