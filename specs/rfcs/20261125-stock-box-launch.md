@@ -8,7 +8,7 @@ author: freeqaz-openai
 
 - **ID:** RFC-20261125-stock-box-launch
 - **Created:** 2026-11-25
-- **Last updated:** 2026-12-06
+- **Last updated:** 2026-12-07
 - **RFC PRs:** [Stock launch #7370](https://github.com/openclaw/openclaw-enterprise/pull/7370), [EKS admission #8106](https://github.com/openclaw/openclaw-enterprise/pull/8106)
 - **Implementation:** [Dedicated key #7373](https://github.com/openclaw/openclaw-enterprise/pull/7373), [AMD64 stock launch #7721](https://github.com/openclaw/openclaw-enterprise/pull/7721)
 - **Proposed EKS implementation:** [Namespace binding #8223](https://github.com/openclaw/openclaw-enterprise/pull/8223), [Installer and guard #8228](https://github.com/openclaw/openclaw-enterprise/pull/8228)
@@ -27,6 +27,9 @@ with one exception. Only the trusted Box launcher may start with an unmasked
 
 Users get chat access. Every Agent process may use the approved inference
 route. None may read the dedicated OpenAI key.
+
+The [managed inference and Git extension](#proposed-extension-for-managed-inference-and-git)
+needs a separate decision. The pilot below keeps its dedicated key.
 
 ## Motivation
 
@@ -254,3 +257,91 @@ in-memory transport. Repeat AC-1–4 on **0.3.3** for each target architecture
 path. For the guarded EKS path, verify admission on every serving API server,
 run a saved Agent against the intended provider and confirm rollback to
 Restricted. Record production upgrades and additional node images separately.
+
+## Proposed extension for managed inference and Git
+
+**Decision for review.** Allow one saved Agent to use a managed OpenAI Source
+and approved GitHub repositories together in the guarded tenant. Keep the
+dedicated-key pilot above unchanged. It cannot run this Agent. The
+[managed grant](../../docs/reference/drivers/strands-box.md#use-a-managed-openai-source) and
+[repository access](../../docs/reference/drivers/strands-box.md#repository-access-and-direct-api-sources)
+already work separately from guarded admission. This proposal combines those
+contracts without a RuntimeClass exemption.
+
+### Select the Agent
+
+Keep the same Namespace binding and all its checks. On both API and Worker,
+select the matching Box Credential Proxy and Sandbox with OCC TokenService.
+Use one existing `stockLauncher.agentGrants` entry. Set `agentId` to the saved
+Agent, `sourceId` to its static OpenAI Source, `profile` to `openai-responses`
+and `allowRepositoryAccess` to true. An absent grant keeps dedicated-key mode.
+Leave installations without a Namespace binding unchanged.
+
+Require matching inference and approved `repositoryAccess` on the saved Agent.
+Check both principals' Source permissions, GitHub App Backend, Namespace
+approvals and revision grants. Allow HTTPS only to `api.openai.com` for Responses
+and `github.com` for Git. Optional `api.github.com` also permits public repository
+metadata reads. Apply the existing publication checks for pull requests,
+including App and Namespace authority and coverage of every token repository.
+Any Agent process can use these routes. Reject other Agents, direct API Sources,
+grants that permit issue creation, plugins and mixed credentials. Never retry
+with a dedicated key.
+
+### Keep the same guard
+
+Admission checks the Pod shape. It cannot authorize a saved revision.
+Keep the independent writer restrictions, node profiles and all-Pod checks.
+Only the trusted launcher container may mount the read-only material Secret,
+release ConfigMap and rotating refresh Secret. Keep the Pod UID binding.
+Reject extra mounts and projected identities. Preserve the
+[held launch requirements](20261118-strands-box/strands-box-held-launch.md)
+through delivery, release, launch and withdrawal. A check before sending
+alone cannot establish that ordering.
+
+### Change modes and recover
+
+1. Keep existing installations pinned until the target passes qualification.
+   Fence new deployments. Withdraw managed access and Stop old revisions with
+   their original API, Worker, grants and guard. Confirm retirement and removal
+   of mounted material, including refresh copies. Keep the original setup for
+   recovery if any result is uncertain.
+2. For first commissioning, bind the empty tenant in pilot mode. Keep new
+   deployments, queued starts and delivery blocked. Enable OCC TokenService
+   and allow operator setup. Save the stopped Agent and static Source to get
+   their IDs. No temporary key or running Agent is required. An occupied
+   unbound tenant cannot skip empty commissioning. Use a fresh tenant and
+   register its new identities if necessary. That creates a different Agent.
+   For an already bound tenant, retain the saved IDs only after verifying
+   the original commissioning evidence and the complete installed state.
+   If the installer cannot verify that predecessor, keep the current pin.
+3. Add a reversible installer step between bound pilot and managed mode.
+   Stop writers. Compare the complete installed configuration with the
+   expected predecessor. Preserve the Namespace UID, pins and independent
+   guards. Verify each serving API server. Verify the successor API before
+   starting its matching Worker. Complete repository selections and check
+   permissions before allowing a new revision. Never convert running revisions.
+4. To reverse, repeat retirement before removing the grant. Preserve access
+   to administer retained Sources and Clients. Return to bound pilot mode
+   with the Agent stopped. Restore and verify Restricted before unbinding.
+   On partial changes retain both guards, recovery inputs and the deployment
+   fence until the operator verifies one complete configuration.
+
+### Additional acceptance criteria
+
+Require held launch before qualification. Delay material, release and spawn
+across Stop and withdrawal. If retirement wins, prevent later delivery,
+renewal or launch for that execution. Keep uncertain retirement pending and
+block replacement. Previously issued credentials can remain valid until
+expiry or provider revocation.
+
+Repeat AC-1 through AC-4 for managed routes. Test offline inference only
+after release. Apply the [Git checks](20261118-strands-box/index.md#ac-5).
+Deploy the saved Agent through the API and Worker. Check both guards with
+its actual Pod and a denied mount change.
+Complete inference and Git on the same revision, including token refresh.
+Test permitted and denied repositories and optional pull requests. Verify
+withdrawal, Stop and recovery across restart. Reject mismatched grants and
+Namespace drift before writes, including a missing Namespace on a second read.
+Verify retirement and reversal. Record simulated transport, server admission
+and installed execution separately. Keep the pilot and ordinary managed cases
+passing.
