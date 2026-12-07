@@ -5,6 +5,18 @@ import { EXITED_OPENCLAW_STATE_STOP_WAIT_MS } from "./embedded-gateway-owner.ts"
 
 const STARTUP_PHASE_EVENT = "runtime.startup_phase";
 
+// Seed native files and Git metadata before the first turn. Call this with
+// disposable OpenClaw configuration and state so the temporary Agent is never
+// registered in the serving Gateway or Harness.
+export const OPENCLAW_WORKSPACE_SEED_ARGUMENTS = [
+  "agents",
+  "add",
+  "workspace-seed",
+  "--non-interactive",
+  "--json",
+  "--workspace",
+] as const;
+
 /**
  * The exit status of a Kubernetes Gateway wrapper that stops its container on purpose so the
  * kubelet starts it again: EX_TEMPFAIL from sysexits.h ("temporary failure, retry"). A

@@ -18,6 +18,7 @@ import {
 import {
   DELIBERATE_RESTART_EXIT_STATUS,
   DELIBERATE_RESTART_MESSAGE,
+  OPENCLAW_WORKSPACE_SEED_ARGUMENTS,
   UNEXPLAINED_EXITS_MESSAGE,
   gatewayManagedModeEnvironment,
   gatewayNodeOptionsEnvironment,
@@ -5452,6 +5453,7 @@ function agentWithNodeEntrypoint(
   childArguments: readonly string[],
   mountedHookDirectory = false,
   role: "combined" | "file-node" | "codex" = "combined",
+  seedWorkspace = false,
 ): string {
   const hookStorageImport = mountedHookDirectory
     ? '\nconst hookStorageFs = require("node:fs");'
@@ -5654,8 +5656,43 @@ try {
   closeSync(baselineOutput);
 }
 // A setup that started and did not exit 0, such as one killed, may leave its records.
-if (!baseline.error && baseline.status !== 0) releaseExitedOpenClawState(nodeEnv);
-if (baseline.terminating) process.exit(0);
+if (!baseline.error && baseline.status !== 0) releaseExitedOpenClawState(nodeEnv);${
+        seedWorkspace
+          ? String.raw`
+let workspaceSetupCommand = "openclaw setup --baseline";
+const workspaceBootstrap = JSON.parse(process.env.OPENCLAW_WORKSPACE_BOOTSTRAP || "{}");
+if (!baseline.error && baseline.status === 0 && !baseline.terminating && workspaceBootstrap.skipBootstrap !== true) {
+  workspaceSetupCommand = "openclaw agents add";
+  const scratch = require("node:fs").mkdtempSync(join(require("node:os").tmpdir(), "oce-workspace-seed-"));
+  const seedConfig = join(scratch, "openclaw.json");
+  try {
+    writeFileSync(seedConfig, JSON.stringify({ agents: { defaults: workspaceBootstrap } }), { mode: 0o600 });
+    const seedResult = openSync(baselineResultPath, "w", 0o600);
+    try {
+      const seedOutput = openSync(baselineOutputPath, "a", 0o600);
+      try {
+        baseline = await runOpenClawStateOwner(
+          [...${JSON.stringify(OPENCLAW_WORKSPACE_SEED_ARGUMENTS)}, workspaceDirectory],
+          {
+            env: { ...nodeEnv, OPENCLAW_STATE_DIR: scratch, OPENCLAW_CONFIG_PATH: seedConfig },
+            stdio: ["inherit", seedResult, seedOutput],
+          },
+          { forwardStop: false },
+        );
+      } finally {
+        closeSync(seedOutput);
+      }
+    } finally {
+      closeSync(seedResult);
+    }
+  } finally {
+    try { rmSync(scratch, { recursive: true, force: true }); }
+    catch (error) { if (!baseline.error && baseline.status === 0) throw error; }
+  }
+}
+`
+          : "\n"
+      }if (baseline.terminating) process.exit(0);
 try {
   for (const line of workspaceBaselineOutput(baselineOutputPath, true).split("\n")) {
     const kept = withoutOpenClawCommandHints(line);
@@ -5665,7 +5702,7 @@ try {
 if (baseline.error || baseline.status !== 0) {
   logStartupPhase("workspace-baseline", baselineStartedAt, "failed");
   console.error(
-    "Workspace initialization failed: openclaw setup --baseline (" +
+    "Workspace initialization failed: ${seedWorkspace ? '" + workspaceSetupCommand + "' : "openclaw setup --baseline"} (" +
       (baseline.error
         ? "error-" + (/^E[A-Z0-9]{1,15}$/.test(baseline.error.code) ? baseline.error.code : "spawn")
         : baseline.signal ?? "exit-" + baseline.status) +
@@ -6012,11 +6049,17 @@ export const COMPUTE_AGENT_WITH_NODE_ENTRYPOINT = agentWithNodeEntrypoint(
   nodeProgramArguments(
     agentRuntimeEntrypoint({ withNode: true, computeOwned: true, holdProbeDirectoryFailure: true }),
   ),
+  false,
+  "combined",
+  true,
 );
 export const COMPUTE_PROTECTED_CODEX_WITH_NODE_ENTRYPOINT = agentWithNodeEntrypoint(
   nodeProgramArguments(
     agentRuntimeEntrypoint({ withNode: true, computeOwned: true, protected: true }),
   ),
+  false,
+  "combined",
+  true,
 );
 export const LEGACY_COMPUTE_CODEX_ENTRYPOINTS = Object.freeze({
   harnessEntrypoint: agentRuntimeEntrypoint({ computeOwned: true }),

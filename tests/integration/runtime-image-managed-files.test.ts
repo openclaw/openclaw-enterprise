@@ -13,7 +13,7 @@ import {
 } from "../../packages/occ/src/configuration-settings.ts";
 import { imageSmokeTimeoutMultiplier } from "../helpers/image-smoke-timeout.ts";
 import {
-  AGENT_WITH_NODE_ENTRYPOINT,
+  COMPUTE_AGENT_WITH_NODE_ENTRYPOINT,
   gatewayRuntimeEntrypoint,
 } from "../../apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts";
 import { runDocker, waitForDockerLog } from "../helpers/runtime-image-docker.ts";
@@ -64,7 +64,7 @@ const substitute = [
   'const cp = require("node:child_process");',
   'const realSpawn = cp.spawn;',
   'cp.spawn = (command, args, options) => {',
-  'if (args[1] === "setup") return realSpawn(command, args, options);',
+  'if (args[1] === "setup" || args[1] === "agents") return realSpawn(command, args, options);',
   'if (!JSON.parse(process.env.OPENCLAW_WORKSPACE_BOOTSTRAP).skipBootstrap) require("node:assert/strict").ok(require("node:fs").readFileSync("/home/node/workspace/AGENTS.md", "utf8").length > 0);',
   'console.log("WORKSPACE_CHILD_STARTED");',
   'return new (require("node:events").EventEmitter)();',
@@ -170,7 +170,7 @@ for (let attempt = 0; attempt < 3; attempt++) {
         "node",
         "-e",
         launch,
-        AGENT_WITH_NODE_ENTRYPOINT,
+        COMPUTE_AGENT_WITH_NODE_ENTRYPOINT,
       ],
       { timeout: 120_000 * imageSmokeTimeoutMultiplier },
     );
