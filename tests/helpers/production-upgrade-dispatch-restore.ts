@@ -249,6 +249,27 @@ export function registerDispatchRestoreTests(
     assert.deepEqual([stale.dev, stale.ino], [original.dev, original.ino]);
 
     const calls = f.commands.length;
+    // An older backup can lack the marker even though OCC accepted the deploy.
+    const prepared = join(f.evidence, "prepared");
+    const saved = join(f.directory, "saved-prepared");
+    const journal = f.evidence + ".dispatch-state";
+    const pending = await readFile(journal);
+    await rename(prepared, saved);
+    await assert.rejects(f.run("--resume"), (failure: unknown) => {
+      assert.ok(failure instanceof Error && "code" in failure && "stderr" in failure);
+      assert.equal(failure.code, 1);
+      assert.ok(typeof failure.stderr === "string");
+      assert.match(failure.stderr, /evidence is not a prepared deployment/);
+      assert.match(failure.stderr, /Preserve the evidence and sibling journals/);
+      assert.match(failure.stderr, /Do not retry while any outcome is unknown/);
+      assert.doesNotMatch(failure.stderr, /start with a new evidence directory/);
+      return true;
+    });
+    assert.deepEqual(await readFile(journal), pending);
+    assert.equal(f.commands.length, calls);
+    assert.equal((await f.state()).dispatches, 1);
+
+    await rename(saved, prepared);
     const error: unknown = await f.run("--resume").then(
       () => undefined,
       (e: unknown) => e,

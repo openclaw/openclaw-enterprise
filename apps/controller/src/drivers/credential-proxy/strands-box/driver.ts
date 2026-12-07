@@ -30,6 +30,7 @@ import {
 } from "@openclaw-enterprise/occ";
 import { asRecord, numericErrorStatus } from "@openclaw-enterprise/utils";
 import { Check } from "typebox/value";
+import { requireGuardedCreate } from "../../kubernetes/client.ts";
 import { withComputeAbortSignal } from "../../compute/operation-context.ts";
 import type { StrandsBoxSandboxDriver } from "../../sandbox/strands-box/driver.ts";
 
@@ -381,12 +382,49 @@ async function createMaterial(
   requireOwner: () => undefined,
 ) {
   let reply: V1Secret;
-  // Keep local refusals outside the lost-reply path. Nothing has been sent yet.
-  requireOwner();
-  context.signal.throwIfAborted();
+  const dispatch = context.dispatchStagedWrite;
+  if (!dispatch) {
+    throw new DependencyUnavailableError("The Box material requires current Worker authority.");
+  }
+  const create = requireGuardedCreate(target.client);
+  // Keep Worker failures separate from an SDK rejection, even if the transaction
+  // fails after starting the write. The SDK may wrap a refusal at POST dispatch.
+  let refused: { error: unknown } | undefined;
+  let posted = false;
   try {
-    reply = await target.client.create(secret);
+    reply = await create(secret, async (send, stage) => {
+      const guarded = async () => {
+        context.signal.throwIfAborted();
+        requireOwner();
+        try {
+          const pending = send();
+          if (stage === "post") {
+            posted = true;
+          }
+          return { ok: true, value: await pending } as const;
+        } catch {
+          return { ok: false } as const;
+        }
+      };
+      let outcome: Awaited<ReturnType<typeof guarded>>;
+      try {
+        outcome = await dispatch(guarded);
+      } catch (error) {
+        refused = { error };
+        throw error;
+      }
+      if (!outcome.ok) {
+        throw new DependencyUnavailableError("Cannot create the Box credential projection.");
+      }
+      return outcome.value;
+    });
   } catch {
+    if (refused) {
+      throw refused.error;
+    }
+    if (!posted) {
+      throw new DependencyUnavailableError("Cannot create the Box credential projection.");
+    }
     return "lost" as const;
   }
   const acknowledged = reply && inspectMaterial(context, expected, target, reply, secret.data);
@@ -832,11 +870,23 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
         if (!status.current) {
           refuse();
         }
+        if (status.expiresAt !== delivery.expiresAt) {
+          throw seedReleaseError("mismatch");
+        }
         ownerChecks.push(status.requireOwner);
       }
+      const expiresAt = Math.min(
+        ...deliveries.map(({ expiresAt }) =>
+          expiresAt === undefined ? Infinity : Date.parse(expiresAt),
+        ),
+      );
       const acknowledged = await createMaterial(context, input, target, secret, () => {
         for (const check of ownerChecks) {
           check();
+        }
+        const error = seedReleaseError(expiresAt);
+        if (error) {
+          throw error;
         }
         return undefined;
       });

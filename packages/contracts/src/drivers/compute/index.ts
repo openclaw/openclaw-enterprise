@@ -3,6 +3,7 @@ import type {
   NamespaceDeleteResult,
   NamespaceDeletionEligibility,
 } from "../namespace-lifecycle.ts";
+import type { CredentialDeploymentContext } from "../credential-proxy/index.ts";
 import type { ConfigurationValidationOptions } from "../configuration/index.ts";
 import type {
   CredentialDeploymentConfiguration,
@@ -61,6 +62,7 @@ interface StartupCredential {
 export interface ComputeRevisionContext {
   /** One authorized static model value for the Dedicated Harness reader only. */
   readonly harnessStartupCredential?: StartupCredential;
+  readonly dispatchStagedWrite?: CredentialDeploymentContext["dispatchStagedWrite"];
   readonly loadImportedPluginReleases?: () => Promise<
     Readonly<Record<string, InspectedPluginPackage>> | undefined
   >;

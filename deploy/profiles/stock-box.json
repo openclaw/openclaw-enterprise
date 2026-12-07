@@ -1,0 +1,19 @@
+{
+  "name": "stock-box",
+  "description": "Dedicated Codex with stock Box, a separate companion image and an operator-bound managed tenant.",
+  "recommendedPreset": "default-codex",
+  "agentHarness": "dedicated-codex",
+  "pluginSelection": "openai-curated",
+  "installation": {
+    "drivers": {
+      "plugin": [
+        {
+          "id": "codex-plugin",
+          "configuration": {
+            "catalogSource": "openai-curated"
+          }
+        }
+      ]
+    }
+  }
+}

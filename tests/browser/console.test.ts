@@ -11,6 +11,7 @@ import type { Namespace, Restriction } from "../../packages/contracts/src/index.
 import { UNTRUSTED_ORIGIN_MESSAGE } from "../../apps/controller/src/admission/admission-verifier.ts";
 import { loadConsoleTheme } from "../../apps/controller/src/composition/console-theme.ts";
 
+import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import {
   describePendingBrowserRequests,
@@ -21,6 +22,7 @@ import {
   fileConsoleApp,
 } from "../helpers/console-app.mjs";
 import {
+  AGENT_READ,
   accessibleDescription,
   apiRequests,
   expectNoText,
@@ -73,6 +75,13 @@ function namedResource(value: unknown): Pick<Namespace, "id" | "name"> {
 }
 
 const defaultCodexPreset = await shippedPreset("default-codex");
+async function signInNamespace(t: TestContext, name: string) {
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, name, {
+    defaultPresets: [defaultCodexPreset],
+  });
+  return { fixture, namespace: namedResource(namespace) };
+}
+
 const createConsoleAppFixture = (
   t: TestContext,
   options: {
@@ -1798,6 +1807,10 @@ test("a session replaced by another tab signs this tab out instead of being adop
   assert.equal(await page.getByLabel("Agent name", { exact: true }).inputValue(), "");
 });
 
+function signInReply(data: unknown) {
+  return { json: { data, meta: { requestId: "req_00000000-0000-4000-8000-000000000001" } } };
+}
+
 test("an abandoned Google attempt does not turn password sign-in into a Google failure", async (t) => {
   const fixture = await signInApp(t);
   const { page } = await newPage(t, fixture);
@@ -1806,8 +1819,14 @@ test("an abandoned Google attempt does not turn password sign-in into a Google f
   page.on("request", (request) => requests.push(new URL(request.url()).pathname));
   await page.goto(`${fixture.origin}/console/login`);
   await page.getByLabel("Email", { exact: true }).waitFor();
-  // Models returning from accounts.google.com without completing the callback.
-  await page.evaluate(() => sessionStorage.setItem("occ.console.googleAttempt", "a".repeat(43)));
+  // A password can supersede a pending provider attempt without exchanging it.
+  await page.evaluate(() => {
+    sessionStorage.setItem("occ.console.signedIn", "provider");
+    sessionStorage.setItem(
+      "occ.console.providerAttempt",
+      JSON.stringify({ route: "google", label: "Google", attemptId: "a".repeat(43) }),
+    );
+  });
   await page.getByLabel("Email", { exact: true }).fill(fixture.credentials.email);
   await page.getByLabel("Password").fill(fixture.credentials.password);
   await page.getByRole("button", { name: "Sign in" }).click();
@@ -1824,27 +1843,20 @@ test("Google sign-in accepts only a Google authorization URL and confirms throug
   const { page } = await newPage(t, fixture);
   const requests: string[] = [];
   page.on("request", (request) => requests.push(new URL(request.url()).pathname));
-  const envelope = (data: unknown) => ({
-    status: 200,
-    contentType: "application/json",
-    body: JSON.stringify({ data, meta: { requestId: "browser-google" } }),
-  });
-  // This controller has no Google configuration; discovery and start are modelled here.
-  await page.route("**/api/auth/providers", (route) =>
-    route.fulfill(envelope({ google: true, sessionBinding: true })),
-  );
   const attemptId = "b".repeat(43);
-  const starts = [
-    "https://accounts.google.com.example.test/o/oauth2/v2/auth",
-    "https://accounts.google.com/o/oauth2/v2/auth?client_id=fixture",
-  ];
-  await page.route("**/api/auth/providers/google/start", (route) =>
-    route.fulfill(envelope({ url: starts.shift(), attemptId })),
+  await offerGoogle(page, attemptId);
+  await page.route(
+    "**/api/auth/providers/google/start",
+    (route) =>
+      route.fulfill(
+        signInReply({
+          url: "https://accounts.google.com.example.test/o/oauth2/v2/auth",
+          attemptId,
+        }),
+      ),
+    { times: 1 },
   );
-  // Models Google redirecting back to Console after the callback set its cookies.
-  await page.route("https://accounts.google.com/**", (route) =>
-    route.fulfill({ status: 302, headers: { location: `${fixture.origin}/console/` } }),
-  );
+  await redirectGoogle(page, fixture);
   await page.goto(`${fixture.origin}/console/login`);
   const google = page.getByRole("button", { name: "Continue with Google" });
   await google.click();
@@ -1865,10 +1877,24 @@ test("Google sign-in accepts only a Google authorization URL and confirms throug
   assert.equal(refused.status(), 403);
   await page.getByText(GOOGLE_PROVIDER_GONE, { exact: true }).waitFor();
   assert.equal(requests.includes("/api/auth/providers/oidc/result"), false);
-
-  await page.goto(`${fixture.origin}/console/?authError=google`);
-  await page.getByText("Could not sign in with Google. Try again or use your password.").waitFor();
 });
+
+const googleAuthorizationUrl = "https://accounts.google.com/o/oauth2/v2/auth?client_id=fixture";
+
+async function offerGoogle(page: Page, attemptId: string) {
+  await page.route("**/api/auth/providers", (route) =>
+    route.fulfill(signInReply({ google: true, sessionBinding: true })),
+  );
+  await page.route("**/api/auth/providers/google/start", (route) =>
+    route.fulfill(signInReply({ url: googleAuthorizationUrl, attemptId })),
+  );
+}
+
+function redirectGoogle(page: Page, fixture: BrowserFixture) {
+  return page.route("https://accounts.google.com/**", (route) =>
+    route.fulfill({ status: 302, headers: { location: `${fixture.origin}/console/` } }),
+  );
+}
 
 const GOOGLE_EXCHANGE_REFUSED =
   "Could not finish signing in with Google. The sign-in in this tab did not complete in time, or another sign-in replaced it. Select Continue with Google to start again.";
@@ -1880,11 +1906,13 @@ const UNTRUSTED_ORIGIN_SIGN_IN =
 const UNCONFIRMED_PASSWORD_SIGN_IN =
   "Could not confirm whether sign-in completed. Reload the page to check your session before trying your password again.";
 
-for (const [lossPoint, afterHeaders] of [
-  ["before response headers", false],
-  ["after response headers", true],
-] satisfies [string, boolean][]) {
-  test(`an accepted password sign-in interrupted ${lossPoint} asks to check the session`, async (t) => {
+for (const [lossPoint, afterHeaders, restart] of [
+  ["before response headers", false, false],
+  ["after response headers", true, false],
+  ["after response headers during provider recovery", true, true],
+] satisfies [string, boolean, boolean][]) {
+  const advice = restart ? "asks to start again" : "asks to check the session";
+  test(`an accepted password sign-in interrupted ${lossPoint} ${advice}`, async (t) => {
     const signInPath = "/api/auth/sign-in/email";
     let observing = false;
     let submissions = 0;
@@ -1936,7 +1964,7 @@ for (const [lossPoint, afterHeaders] of [
         browserSubmissions += 1;
       }
     });
-    await page.goto(`${fixture.origin}/console/login`);
+    await page.goto(fixture.origin + (restart ? "/console/?authError=google" : "/console/login"));
     await page.getByLabel("Email", { exact: true }).fill(fixture.credentials.email);
     await page.getByLabel("Password").fill(fixture.credentials.password);
     const sessionsBefore = fixture.memoryDatabase.session.length;
@@ -1968,9 +1996,29 @@ for (const [lossPoint, afterHeaders] of [
     }
     const feedback = page.locator('form [role="alert"]');
     await feedback.filter({ hasText: /\S/ }).waitFor();
-    assert.equal(await feedback.textContent(), UNCONFIRMED_PASSWORD_SIGN_IN);
     assert.equal(browserSubmissions, 1);
     assert.equal(submissions, 1);
+    if (restart) {
+      assert.equal(
+        await feedback.textContent(),
+        "Could not confirm whether sign-in completed. Start sign-in again in this tab.",
+      );
+      // The real cookie arrived, but this tab still cannot inspect it on reload.
+      await sessionFor(
+        await page.request.get(fixture.origin + "/api/auth/session"),
+        fixture.credentials.email,
+      );
+      const calls = browserCalls(page);
+      await page.reload();
+      await page.getByText(restartSignIn, { exact: true }).waitFor();
+      await page.getByLabel("Email", { exact: true }).waitFor();
+      assert.deepEqual(calls, ["GET /api/auth/providers"]);
+      assert.equal(submissions, 1);
+      await confirmPassword(page, fixture);
+      assert.equal(submissions, 2);
+      return;
+    }
+    assert.equal(await feedback.textContent(), UNCONFIRMED_PASSWORD_SIGN_IN);
 
     const checkingSession = page.waitForResponse(
       (response) => new URL(response.url()).pathname === "/api/auth/session",
@@ -2072,29 +2120,18 @@ test("sign-in failures name a rate limit, an outage and the origin check", async
   }
 
   // Provider start: a limit waits, and the origin check is not a provider outage.
-  const envelope = (data: unknown) => ({
-    status: 200,
-    contentType: "application/json",
-    body: JSON.stringify({ data, meta: { requestId: "browser-sign-in" } }),
-  });
-  await page.route("**/api/auth/providers", (route) =>
-    route.fulfill(envelope({ google: true, sessionBinding: true })),
-  );
+  await offerGoogle(page, "c".repeat(43));
   const starts = [limited(1), failure(403, "FORBIDDEN", UNTRUSTED_ORIGIN_MESSAGE)];
-  await page.route("**/api/auth/providers/google/start", (route) => {
-    const next = starts.shift();
-    return next === undefined
-      ? route.fulfill(
-          envelope({
-            url: "https://accounts.google.com/o/oauth2/v2/auth?client_id=fixture",
-            attemptId: "c".repeat(43),
-          }),
-        )
-      : route.fulfill(next);
-  });
-  await page.route("https://accounts.google.com/**", (route) =>
-    route.fulfill({ status: 302, headers: { location: `${fixture.origin}/console/` } }),
+  await page.route(
+    "**/api/auth/providers/google/start",
+    (route) => {
+      const next = starts.shift();
+      assert.ok(next);
+      return route.fulfill(next);
+    },
+    { times: starts.length },
   );
+  await redirectGoogle(page, fixture);
   await page.goto(`${fixture.origin}/console/login`);
   const google = page.getByRole("button", { name: "Continue with Google" });
   await google.click();
@@ -2110,10 +2147,6 @@ test("sign-in failures name a rate limit, an outage and the origin check", async
       "Could not finish signing in with Google. Sign-in is unavailable right now; try again later.",
     ],
     [failure(403, "FORBIDDEN", UNTRUSTED_ORIGIN_MESSAGE), UNTRUSTED_ORIGIN_SIGN_IN],
-    [
-      failure(401, "UNAUTHENTICATED", "Google sign-in could not be confirmed."),
-      GOOGLE_EXCHANGE_REFUSED,
-    ],
   ] satisfies [ReturnType<typeof failure> | null, string][]) {
     await page.route("**/api/auth/providers/google/result", (route) => route.fulfill(response));
     await google.click();
@@ -2128,27 +2161,23 @@ test("OIDC sign-in uses the discovered label and accepts only the discovered end
   await trackSettledFetches(page);
   const requests: string[] = [];
   page.on("request", (request) => requests.push(new URL(request.url()).pathname));
-  const envelope = (data: unknown) => ({
-    status: 200,
-    contentType: "application/json",
-    body: JSON.stringify({ data, meta: { requestId: "browser-oidc" } }),
-  });
   const endpoint = "https://sso.example.test/realms/acme/protocol/openid-connect/auth";
   let discovery = {
+    password: true,
     google: false,
     oidc: true,
     oidcSignIn: { label: "Acme SSO", authorizationUrl: endpoint },
     sessionBinding: true,
   };
   // This controller has no OIDC configuration; discovery and start are modelled here.
-  await page.route("**/api/auth/providers", (route) => route.fulfill(envelope(discovery)));
+  await page.route("**/api/auth/providers", (route) => route.fulfill(signInReply(discovery)));
   const attemptId = "c".repeat(43);
   const starts = [
     "https://sso.example.test/realms/other/protocol/openid-connect/auth",
     `${endpoint}?client_id=fixture&state=s`,
   ];
   await page.route("**/api/auth/providers/oidc/start", (route) =>
-    route.fulfill(envelope({ url: starts.shift(), attemptId })),
+    route.fulfill(signInReply({ url: starts.shift(), attemptId })),
   );
   // Models the IdP redirecting back to Console after the callback set its cookies.
   await page.route("https://sso.example.test/**", (route) =>
@@ -2178,14 +2207,856 @@ test("OIDC sign-in uses the discovered label and accepts only the discovered end
     .waitFor();
   assert.equal(requests.includes("/api/auth/providers/google/result"), false);
 
-  // A non-HTTPS discovered endpoint offers no OIDC button at all.
+  // Discard an insecure endpoint without overriding the server's password policy.
   discovery = {
     ...discovery,
+    password: false,
     oidcSignIn: { label: "Acme SSO", authorizationUrl: "http://sso.example.test/auth" },
   };
+  const discovered = responseTo(page, "GET", `${fixture.origin}/api/auth/providers`);
   await page.goto(`${fixture.origin}/console/login`);
+  assert.equal((await discovered).status(), 200);
+  await waitForIdleFetches(page);
+  assert.equal(await page.getByRole("button", { name: "Continue with Acme SSO" }).count(), 0);
+  assert.equal(await page.getByLabel("Password").isVisible(), false);
+  await page
+    .getByText("External sign-in is unavailable. Ask an Installation administrator for help.")
+    .waitFor();
+  await page.getByRole("button", { name: "Recovery sign-in" }).click();
+  await page.getByText("Use the recovery account's email.", { exact: true }).waitFor();
+  await confirmPassword(page, fixture);
+});
+
+type BrowserFixture = Pick<
+  Awaited<ReturnType<typeof createConsoleAppFixture>>,
+  "origin" | "credentials"
+>;
+
+function browserCalls(page: Page) {
+  const calls: string[] = [];
+  page.on("request", (request) => {
+    if (request.resourceType() === "fetch") {
+      calls.push(request.method() + " " + new URL(request.url()).pathname);
+    }
+  });
+  return calls;
+}
+
+function nextAdmission(page: Page) {
+  return page.waitForResponse((response) =>
+    ["/api/auth/providers", "/api/auth/session"].includes(new URL(response.url()).pathname),
+  );
+}
+
+async function expectDiscovery(page: Page, response: Response, siblingEmail: string) {
+  if (new URL(response.url()).pathname === "/api/auth/session") {
+    await sessionFor(response, siblingEmail);
+    await page.locator(".account-toggle").filter({ hasText: siblingEmail }).waitFor();
+    assert.fail("The refused tab opened the sibling account.");
+  }
+  assert.equal(new URL(response.url()).pathname, "/api/auth/providers");
+  assert.equal(response.status(), 200);
+  assert.equal(await page.locator(".account-toggle").count(), 0);
+}
+
+function denyTabReads(query: string | null) {
+  if (query && !location.search.includes(query)) {
+    return;
+  }
+  const read = Storage.prototype.getItem;
+  Storage.prototype.getItem = function (this: Storage, key: string) {
+    if (this === sessionStorage) {
+      throw new DOMException("Storage blocked", "SecurityError");
+    }
+    return read.call(this, key);
+  };
+}
+
+function blockTabReads(page: Page) {
+  return page.addInitScript(denyTabReads, null);
+}
+
+// Only the callback document loses writes. Removal still works and Back can
+// still read the tab state. Reloading first would let a repaired store hide a bug.
+function blockCallbackWrites(page: Page) {
+  return page.addInitScript(() => {
+    if (!location.search.includes("block-writes")) {
+      return;
+    }
+    const save = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (this: Storage, key: string, value: string) {
+      if (this === sessionStorage) {
+        throw new DOMException("Storage full", "QuotaExceededError");
+      }
+      save.call(this, key, value);
+    };
+  });
+}
+
+async function sessionFor(response: Response | APIResponse, email: string) {
+  assert.equal(response.status(), 200);
+  const body: unknown = await response.json();
+  const session = jsonObject(jsonObject(body).data);
+  assert.equal(session.authenticated, true);
+  assert.equal(jsonObject(session.user).email, email);
+  const key = session.sessionKey;
+  assert.ok(typeof key === "string" && key.length > 0);
+  return key;
+}
+
+async function submitPassword(page: Page, fixture: BrowserFixture) {
+  await page.getByLabel("Email", { exact: true }).fill(fixture.credentials.email.toUpperCase());
+  await page.getByLabel("Password").fill(fixture.credentials.password);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+}
+
+async function confirmPassword(page: Page, fixture: BrowserFixture) {
+  const session = responseTo(page, "GET", fixture.origin + "/api/auth/session");
+  await submitPassword(page, fixture);
+  const key = await sessionFor(await session, fixture.credentials.email);
+  await page.locator(settledView).waitFor();
+  await page.locator(".account-toggle").filter({ hasText: fixture.credentials.email }).waitFor();
+  return key;
+}
+
+const partnerProvider = {
+  key: "partner",
+  route: "oidc/partner",
+  label: "Partner SSO",
+  authorizationUrl: "https://partner.example.test/oauth2/authorize",
+};
+
+// The provider redirect and result are simulated. Let the real Controller issue
+// the cookie and key so session and destination reads check the actual binding.
+async function issueBrowserSession(
+  page: Page,
+  fixture: BrowserFixture,
+  credentials = fixture.credentials,
+) {
+  const signedIn = await page.request.post(fixture.origin + "/api/auth/sign-in/email", {
+    headers: { origin: fixture.origin },
+    data: { email: credentials.email, password: credentials.password },
+  });
+  assert.equal(signedIn.status(), 200);
+  return sessionFor(
+    await page.request.get(fixture.origin + "/api/auth/session"),
+    credentials.email,
+  );
+}
+
+async function modelProviderReturn(
+  page: Page,
+  fixture: BrowserFixture,
+  authorizationUrl: string,
+  resultPath: string,
+  attemptId: string,
+) {
+  let sessionKey: string | undefined;
+  await page.route(`${new URL(authorizationUrl).origin}/**`, async (route) => {
+    assert.equal(route.request().url(), authorizationUrl);
+    sessionKey = await issueBrowserSession(page, fixture);
+    await route.fulfill({ status: 302, headers: { location: `${fixture.origin}/console/` } });
+  });
+  await page.route(
+    `${fixture.origin}${resultPath}`,
+    async (route) => {
+      assert.equal(route.request().method(), "POST");
+      assert.deepEqual(route.request().postDataJSON(), { attemptId });
+      assert.ok(sessionKey);
+      await route.fulfill(signInReply({ sessionKey }));
+    },
+    { times: 1 },
+  );
+}
+
+test("multi-provider OIDC preserves discovery order, checks the redirect and confirms the named destination", async (t) => {
+  const { fixture, namespace } = await signInNamespace(t, "Partner workflow");
+  const agent = namedResource(await fixture.createAgent(namespace.id, "Partner Agent"));
+  const { page } = await newPage(t, fixture, {
+    context: { viewport: { width: 390, height: 844 } },
+  });
+  const requests = apiRequests(page, fixture.origin);
+  const corp = {
+    key: "corp",
+    route: "oidc",
+    label: "W".repeat(40),
+    authorizationUrl: "https://corp.example.test/oauth2/authorize",
+  };
+  await page.route("**/api/auth/providers", (route) =>
+    route.fulfill(
+      signInReply({
+        google: false,
+        oidc: true,
+        oidcSignIn: { label: corp.label, authorizationUrl: corp.authorizationUrl },
+        oidcProviders: [
+          { ...partnerProvider, authorizationUrl: "http://insecure.example.test/authorize" },
+          { ...partnerProvider, label: " " },
+          { ...partnerProvider, label: "Invalid\nlabel" },
+          partnerProvider,
+          { ...partnerProvider, label: "Duplicate" },
+          { ...corp, key: "wrong", route: "oidc/other" },
+          corp,
+        ],
+        password: true,
+        sessionBinding: true,
+      }),
+    ),
+  );
+  const attemptId = "p".repeat(43);
+  const authorizationUrl = `${partnerProvider.authorizationUrl}?client_id=partner&state=s`;
+  const starts = [
+    `${corp.authorizationUrl}?client_id=wrong-provider`,
+    authorizationUrl,
+    authorizationUrl,
+  ];
+  await page.route("**/api/auth/providers/oidc/partner/start", (route) =>
+    route.fulfill(signInReply({ url: starts.shift(), attemptId })),
+  );
+  const wrongProvider: string[] = [];
+  await page.route("https://corp.example.test/**", (route) => {
+    wrongProvider.push(route.request().url());
+    return route.abort();
+  });
+  await modelProviderReturn(
+    page,
+    fixture,
+    authorizationUrl,
+    "/api/auth/providers/oidc/partner/result",
+    attemptId,
+  );
+
+  const destination = `${fixture.origin}/console/agents/${agent.id}?namespace=${namespace.id}&tab=credentials`;
+  await page.goto(destination);
+  const partner = page.getByRole("button", { name: "Continue with Partner SSO", exact: true });
+  await partner.waitFor();
+  assert.deepEqual(await page.locator(".auth-providers button").allTextContents(), [
+    "Continue with Partner SSO",
+    `Continue with ${corp.label}`,
+  ]);
+  const longest = page.getByRole("button", { name: `Continue with ${corp.label}`, exact: true });
+  assert.ok(
+    await longest.evaluate((button) => button.scrollWidth <= button.clientWidth),
+    "the full provider label fits on a phone",
+  );
+  await partner.click();
+  await page
+    .getByText("Partner SSO sign-in is unavailable. Try again or use your password.", {
+      exact: true,
+    })
+    .waitFor();
+  assert.deepEqual(wrongProvider, []);
+
+  // If tab storage fills up, leaving would lose the only proof of which attempt to confirm.
+  await page.evaluate(() => {
+    const save = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (this: Storage, key: string, value: string) {
+      if (this === sessionStorage && key === "occ.console.providerAttempt") {
+        Storage.prototype.setItem = save;
+        throw new DOMException("Storage full", "QuotaExceededError");
+      }
+      save.call(this, key, value);
+    };
+  });
+  await partner.click();
+  await page
+    .getByText(
+      "This tab could not save the sign-in attempt. Check your browser's site storage and try again.",
+    )
+    .waitFor();
+
+  const confirmedSession = responseTo(page, "GET", `${fixture.origin}/api/auth/session`);
+  await partner.click();
+  const session = await confirmedSession;
+  const key = await sessionFor(session, fixture.credentials.email);
+  assert.ok(
+    session.request().headers()["x-occ-session-key"] === key,
+    "pin the result before reading the shared session",
+  );
+  await page.waitForURL(destination);
+  await page.getByRole("heading", { name: "Partner Agent", exact: true }).waitFor();
+  assert.equal(
+    await page.getByRole("tab", { name: "Credentials", exact: true }).getAttribute("aria-selected"),
+    "true",
+  );
+  assert.deepEqual(
+    writeRequests(requests)
+      .filter(({ path }) => path.startsWith("/api/auth/providers/"))
+      .map(({ path }) => path),
+    [
+      "/api/auth/providers/oidc/partner/start",
+      "/api/auth/providers/oidc/partner/start",
+      "/api/auth/providers/oidc/partner/start",
+      "/api/auth/providers/oidc/partner/result",
+    ],
+  );
+});
+
+async function sharedBrowser(t: TestContext) {
+  const { fixture, namespace } = await signInNamespace(t, "Shared browser");
+  const agent = namedResource(await fixture.createAgent(namespace.id, "Sibling Agent"));
+  const member = await fixture.createNamespaceMember("sibling", namespace.id, AGENT_READ);
+  const { page } = await newPage(t, fixture);
+  const sibling = await page.context().newPage();
+  return { fixture, namespace, agent, member, page, sibling };
+}
+
+function offerPartner(page: Page, password = true, label = () => partnerProvider.label) {
+  return page.route("**/api/auth/providers", (route) =>
+    route.fulfill(
+      signInReply({
+        google: false,
+        oidc: false,
+        oidcProviders: [{ ...partnerProvider, label: label() }],
+        password,
+        sessionBinding: true,
+      }),
+    ),
+  );
+}
+
+test("a recognized callback without a record refuses the shared session before any private read", async (t) => {
+  const { fixture, namespace, agent, member, page, sibling } = await sharedBrowser(t);
+  await offerPartner(page);
+  // An invalid route is an ordinary visit. Prime only the display label.
+  await page.goto(fixture.origin + "/console/?authError=oidc/../bad&authReason=account-disabled");
+  await page.getByRole("button", { name: "Continue with Partner SSO" }).waitFor();
+  assert.equal(await page.getByText(/Could not sign in|disabled|single sign-on/).count(), 0);
+  await loginThroughForm(sibling, fixture, "/console/agents", member.credentials);
+  const privateAgent = sibling.getByRole("link", { name: agent.name, exact: true });
+  await privateAgent.waitFor();
+  const calls = browserCalls(page);
+  const first = nextAdmission(page);
+  await page.goto(
+    fixture.origin + "/console/?authError=oidc/partner#native-agent=" + "a".repeat(32),
+  );
+  await expectDiscovery(page, await first, member.credentials.email);
+  await page
+    .getByText("Could not sign in with Partner SSO. Try again or use your password.", {
+      exact: true,
+    })
+    .waitFor();
+  assert.equal(page.url(), fixture.origin + "/console/login");
+  await page.reload();
+  await page.getByText(restartSignIn, { exact: true }).waitFor();
   await page.getByLabel("Email", { exact: true }).waitFor();
-  await expectNoText(page, /Continue with Acme SSO/, () => waitForIdleFetches(page));
+  assert.deepEqual(calls, ["GET /api/auth/providers", "GET /api/auth/providers"]);
+
+  await offerPartner(page, false);
+  await page.goto(
+    fixture.origin + "/console/?authError=oidc/partner#native-agent=" + "a".repeat(32),
+  );
+  await page
+    .getByText(
+      "Could not sign in with Partner SSO. Try again, or ask an Installation administrator to attach your Partner SSO identity to your account.",
+      { exact: true },
+    )
+    .waitFor();
+  assert.equal(await page.getByLabel("Password").isVisible(), false);
+  await offerPartner(page);
+
+  // An unrelated invalid query in a different tab still allows ordinary admission.
+  const ordinary = responseTo(sibling, "GET", fixture.origin + "/api/auth/session");
+  await sibling.goto(
+    fixture.origin + "/console/?authError=oidc/../bad&authReason=account-disabled",
+  );
+  await sessionFor(await ordinary, member.credentials.email);
+  await privateAgent.waitFor();
+
+  // Recover immediately. A reload would hide a fragment kept in the form closure.
+  await page.getByRole("button", { name: "Recovery sign-in" }).click();
+  await confirmPassword(page, fixture);
+  assert.equal(
+    calls.some((call) => call.includes("/native-admin/return/")),
+    false,
+  );
+
+  // Retry must remember a fresh link even after the Console scrubs the key.
+  const key = "b".repeat(32);
+  const lookup = fixture.origin + "/native-admin/return/" + key;
+  let lookupKey: string | undefined;
+  await page.route(lookup, (route) => {
+    lookupKey = route.request().headers()["x-occ-session-key"];
+    return route.fulfill(signInReply({ namespaceId: namespace.id, agentId: agent.id }));
+  });
+  const sessionUrl = fixture.origin + "/api/auth/session";
+  await page.route(sessionUrl, (route) => route.fulfill({ status: 503 }), { times: 1 });
+  const failed = responseTo(page, "GET", sessionUrl);
+  await page.goto(fixture.origin + "/console/#native-agent=" + key);
+  assert.equal((await failed).status(), 503);
+  await page.getByText("Session unavailable", { exact: true }).waitFor();
+  assert.equal(new URL(page.url()).hash, "");
+  calls.length = 0;
+  await page.evaluate(denyTabReads, null);
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await page.getByLabel("Email", { exact: true }).waitFor();
+  assert.equal(page.url(), fixture.origin + "/console/login");
+  assert.deepEqual(calls, ["GET /api/auth/providers"]);
+  const sessionKey = await confirmPassword(page, fixture);
+  assert.deepEqual(
+    calls.filter((call) => call.includes("/native-admin/return/")),
+    ["GET /native-admin/return/" + key],
+  );
+  assert.ok(lookupKey === sessionKey, "resolve the new link with the confirmed session");
+  assert.equal(
+    page.url(),
+    `${fixture.origin}/console/agents/${agent.id}?namespace=${namespace.id}`,
+  );
+  await page.getByRole("heading", { name: agent.name, exact: true }).waitFor();
+});
+
+const restartSignIn = "Could not confirm sign-in in this tab. Start sign-in again.";
+
+for (const outcome of [
+  "matching refusal",
+  "unrelated refusal",
+  "replaced session",
+  "reload during exchange",
+  "reload after session failure",
+] as const) {
+  test(`a named sign-in never adopts another tab's cookie (${outcome})`, async (t) => {
+    const { fixture, namespace, agent, member, page, sibling } = await sharedBrowser(t);
+    const calls = browserCalls(page);
+    const attemptId = "p".repeat(43);
+    let label = partnerProvider.label;
+    await offerPartner(page, false, () => label);
+    await page.route("**/api/auth/providers/oidc/partner/start", (route) =>
+      route.fulfill(signInReply({ url: partnerProvider.authorizationUrl, attemptId })),
+    );
+    // Model the provider and callback redirect. The error carries a route but no
+    // attempt identifier. Another provider's reason must not describe this account.
+    const callback = new URL("/console/", fixture.origin);
+    const exchanging = outcome !== "matching refusal" && outcome !== "unrelated refusal";
+    if (!exchanging) {
+      const route = outcome === "matching refusal" ? "oidc/partner" : "oidc/other";
+      callback.search = `?authError=${route}&authReason=account-disabled`;
+      if (outcome === "unrelated refusal") {
+        callback.searchParams.set("block-writes", "1");
+        await blockCallbackWrites(page);
+      }
+    }
+    await page.route(partnerProvider.authorizationUrl, (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: `<a href="${callback.href}">Return to Console</a>`,
+      }),
+    );
+    // Losing the optional label cache must not change the selected attempt's label.
+    await page.addInitScript(() => {
+      if (location.search.includes("authError=")) {
+        sessionStorage.removeItem("occ.console.oidcLabels");
+      }
+    });
+    await page.goto(`${fixture.origin}/console/#native-agent=${"a".repeat(32)}`);
+    const recovery = page.getByRole("button", { name: "Recovery sign-in", exact: true });
+    const start = page.getByRole("button", { name: "Continue with Partner SSO" });
+    await start.waitFor();
+    assert.equal(await recovery.isVisible(), true);
+    assert.equal(await page.locator("#username-hint").isVisible(), false);
+    assert.equal(await page.getByLabel("Password").isVisible(), false);
+    await start.click();
+    const back = page.getByRole("link", { name: "Return to Console" });
+    await back.waitFor();
+
+    // Keep the sibling's form open. In the success race, replace the cookie
+    // after the result request starts but before the tab gets its original key.
+    await sibling.goto(`${fixture.origin}/console/agents?namespace=${namespace.id}`);
+    await sibling.getByLabel("Email", { exact: true }).fill(member.credentials.email);
+    await sibling.getByLabel("Password").fill(member.credentials.password);
+    const replacedKey = exchanging ? await issueBrowserSession(page, fixture) : null;
+    const result = replacedKey
+      ? await holdRequests(t, page, "**/api/auth/providers/oidc/partner/result", {
+          method: "POST",
+          once: true,
+          fulfill: signInReply({ sessionKey: replacedKey }),
+        })
+      : null;
+    label = "Renamed SSO";
+    calls.length = 0;
+    const admission = nextAdmission(page);
+    if (result) {
+      const exchange = page.waitForRequest(
+        fixture.origin + "/api/auth/providers/oidc/partner/result",
+      );
+      await back.click();
+      await result.requested;
+      assert.deepEqual((await exchange).postDataJSON(), { attemptId });
+    }
+    await sibling.getByRole("button", { name: "Sign in", exact: true }).click();
+    const siblingAgent = sibling.getByRole("link", { name: agent.name, exact: true });
+    await siblingAgent.waitFor();
+    if (result) {
+      // Reload before a result can reach the tab. A guard set only on refusal is too late.
+      if (outcome === "reload during exchange") {
+        await page.reload();
+      } else if (outcome === "reload after session failure") {
+        await page.route("**/api/auth/session", (route) => route.fulfill({ status: 503 }), {
+          times: 1,
+        });
+      }
+      result.release();
+    } else {
+      await back.click();
+    }
+    const first = await admission;
+    const checkedSession =
+      outcome === "replaced session" || outcome === "reload after session failure";
+    if (checkedSession) {
+      assert.equal(new URL(first.url()).pathname, "/api/auth/session");
+      assert.ok(
+        first.request().headers()["x-occ-session-key"] === replacedKey,
+        "use the original session key",
+      );
+      if (outcome === "reload after session failure") {
+        assert.equal(first.status(), 503);
+        await page.getByText("Session unavailable", { exact: true }).waitFor();
+        await page.reload();
+      } else {
+        assert.equal(first.status(), 401);
+      }
+    } else {
+      await expectDiscovery(page, first, member.credentials.email);
+    }
+    await page.getByRole("button", { name: "Continue with Renamed SSO" }).waitFor();
+    const expected =
+      outcome === "matching refusal"
+        ? "Your account is disabled, so you cannot sign in with Partner SSO. Ask an Installation administrator to enable it."
+        : restartSignIn;
+    await page.getByText(expected, { exact: true }).waitFor();
+    assert.equal(new URL(page.url()).pathname, "/console/login");
+    assert.equal(new URL(page.url()).search, "");
+    if (outcome === "unrelated refusal") {
+      // The callback entry alone can remember a refusal in its fragment. Go
+      // through the provider to the originating login before reloading either.
+      assert.equal(new URL(page.url()).hash, "#restart-sign-in");
+      await page.goBack();
+      await back.waitFor();
+      const original = nextAdmission(page);
+      await page.goBack();
+      await expectDiscovery(page, await original, member.credentials.email);
+      await page.getByText(restartSignIn, { exact: true }).waitFor();
+    }
+    await page.reload();
+    await page.getByText(restartSignIn, { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Continue with Renamed SSO" }).waitFor();
+    assert.deepEqual(calls, [
+      ...(exchanging ? ["POST /api/auth/providers/oidc/partner/result"] : []),
+      ...(checkedSession ? ["GET /api/auth/session"] : []),
+      "GET /api/auth/providers",
+      ...(outcome === "unrelated refusal" ? ["GET /api/auth/providers"] : []),
+      "GET /api/auth/providers",
+    ]);
+    // A refusal must leave the sibling's real session usable.
+    await sessionFor(
+      await sibling.request.get(fixture.origin + "/api/auth/session"),
+      member.credentials.email,
+    );
+    if (outcome === "unrelated refusal") {
+      await sibling.reload();
+      await siblingAgent.waitFor();
+      await recovery.click();
+      await confirmPassword(page, fixture);
+      await page.getByRole("link", { name: agent.name, exact: true }).waitFor();
+      assert.equal(
+        calls.some((call) => call.includes("/native-admin/return/")),
+        false,
+      );
+    }
+  });
+}
+
+test("obsolete, conflicting or malformed returns cannot open the shared session", async (t) => {
+  const fixture = await signInApp(t);
+  const { page } = await newPage(t, fixture);
+  await page.goto(fixture.origin + "/api/auth/providers");
+  await issueBrowserSession(page, fixture);
+  const attemptId = "a".repeat(43);
+  const attempt = { route: "google", label: "Google", attemptId };
+  const pending = { signedIn: "provider", providerAttempt: JSON.stringify(attempt) };
+  const cases: [Record<string, string>, string][] = [
+    [{ googleAttempt: attemptId }, ""],
+    [{ oidcAttempt: attemptId }, ""],
+    [{ ...pending, googleAttempt: attemptId }, "?authError=google"],
+    [{ ...pending, providerAttempt: "{broken" }, ""],
+    [
+      {
+        ...pending,
+        providerAttempt: JSON.stringify({ ...attempt, route: "oidc/partner", label: " " }),
+      },
+      "",
+    ],
+    [{ ...pending, providerAttempt: JSON.stringify({ provider: "google", attemptId }) }, ""],
+    [{ providerAttempt: pending.providerAttempt }, ""],
+    [{ loginIntent: JSON.stringify({ attemptId }) }, ""],
+    [{ ...pending, loginIntent: JSON.stringify({ attemptId: "b".repeat(43) }) }, ""],
+    [pending, "?unexpected=discard-me"],
+    [pending, "?authError=google&authError=oidc"],
+    [{}, "?authError=invalid&authError=google"],
+    [{}, "?authError=google&authReason=account-disabled&authReason=unavailable"],
+  ];
+  const calls = browserCalls(page);
+  for (const [records, query] of cases) {
+    await page.evaluate((entries) => {
+      sessionStorage.removeItem("occ.console.signedIn");
+      for (const [key, value] of entries) {
+        sessionStorage.setItem("occ.console." + key, value);
+      }
+    }, Object.entries(records));
+    calls.length = 0;
+    await page.goto(fixture.origin + "/console/" + query);
+    await page.getByText(restartSignIn, { exact: true }).waitFor();
+    await page.getByLabel("Email", { exact: true }).waitFor();
+    assert.equal(page.url(), fixture.origin + "/console/login");
+    assert.deepEqual(calls, ["GET /api/auth/providers"]);
+    assert.equal(
+      await page.evaluate(() =>
+        ["providerAttempt", "externalAttempt", "googleAttempt", "oidcAttempt", "loginIntent"].every(
+          (key) => sessionStorage.getItem("occ.console." + key) === null,
+        ),
+      ),
+      true,
+    );
+  }
+
+  // An old tab has no separate guard. Even when removal works, losing the
+  // only record during the callback would let Back accept the shared cookie.
+  await page.evaluate(() => {
+    sessionStorage.removeItem("occ.console.signedIn");
+    sessionStorage.setItem("occ.console.externalAttempt", "old-attempt");
+  });
+  await blockCallbackWrites(page);
+  await page.addInitScript(denyTabReads, "block-reads");
+  await offerPartner(page);
+  await page.route("**/api/auth/providers/oidc/partner/start", (route) =>
+    route.fulfill(signInReply({ url: partnerProvider.authorizationUrl, attemptId })),
+  );
+  calls.length = 0;
+  await page.goto(fixture.origin + "/console/?authError=google&block-writes=1&block-reads=1");
+  await page.getByLabel("Email", { exact: true }).waitFor();
+  // A second failed start must not erase the old record either.
+  await page.getByRole("button", { name: "Continue with Partner SSO" }).click();
+  await page.getByText(/This tab could not save the sign-in attempt/).waitFor();
+  const back = nextAdmission(page);
+  await page.goBack();
+  await expectDiscovery(page, await back, fixture.credentials.email);
+  await page.getByText(restartSignIn, { exact: true }).waitFor();
+  assert.deepEqual(calls, [
+    "GET /api/auth/providers",
+    "POST /api/auth/providers/oidc/partner/start",
+    "GET /api/auth/providers",
+  ]);
+
+  // The current proof is one-use even if the callback cannot read the tab.
+  // Visiting the bare root after storage recovers must not exchange it.
+  await page.evaluate((record) => {
+    sessionStorage.setItem("occ.console.signedIn", "provider");
+    sessionStorage.setItem("occ.console.providerAttempt", record);
+  }, JSON.stringify(attempt));
+  calls.length = 0;
+  await page.goto(fixture.origin + "/console/?authError=google&block-writes=1&block-reads=1");
+  await page.getByLabel("Email", { exact: true }).waitFor();
+  await page.goto(fixture.origin + "/console/");
+  await page.getByLabel("Email", { exact: true }).waitFor();
+  assert.deepEqual(calls, ["GET /api/auth/providers", "GET /api/auth/providers"]);
+
+  // No pre-existing proof protects an unsolicited callback when writes fail.
+  // Its scrubbed login entry must still refuse the shared cookie on reload.
+  await page.evaluate(() => sessionStorage.removeItem("occ.console.signedIn"));
+  calls.length = 0;
+  await page.goto(fixture.origin + "/console/?authError=google&block-writes=1");
+  await page.getByLabel("Email", { exact: true }).waitFor();
+  assert.equal(new URL(page.url()).search, "");
+  await page.reload();
+  await page.getByText(restartSignIn, { exact: true }).waitFor();
+  await page.getByLabel("Email", { exact: true }).waitFor();
+  assert.deepEqual(calls, ["GET /api/auth/providers", "GET /api/auth/providers"]);
+  await confirmPassword(page, fixture);
+});
+
+test("blocked tab reads keep a new Agent through password Retry and discard a callback fragment", async (t) => {
+  const { fixture, namespace } = await signInNamespace(t, "Storage recovery");
+  const agent = namedResource(await fixture.createAgent(namespace.id, "Requested Agent"));
+  const other = namedResource(await fixture.createNamespace("Zulu workspace", { ready: true }));
+  const next = namedResource(await fixture.createAgent(other.id, "Other Agent"));
+  const { page } = await newPage(t, fixture);
+  await offerPartner(page);
+  await page.route("**/api/auth/providers/oidc/partner/start", (route) =>
+    route.fulfill(
+      signInReply({ url: partnerProvider.authorizationUrl, attemptId: "p".repeat(43) }),
+    ),
+  );
+  await page.route(partnerProvider.authorizationUrl, (route) => route.abort());
+  await blockTabReads(page);
+  const calls = browserCalls(page);
+  const destination = `${fixture.origin}/console/agents/${agent.id}?namespace=${namespace.id}&tab=credentials`;
+  await page.goto(destination + "&discard=unused");
+  await page.getByLabel("Email", { exact: true }).waitFor();
+  assert.deepEqual(calls, ["GET /api/auth/providers"]);
+  const sessionUrl = fixture.origin + "/api/auth/session";
+  await page.route(sessionUrl, (route) => route.fulfill({ status: 503 }), { times: 1 });
+  const failed = responseTo(page, "GET", sessionUrl);
+  await submitPassword(page, fixture);
+  assert.equal((await failed).status(), 503);
+  await page.getByText("Session unavailable", { exact: true }).waitFor();
+  const retry = responseTo(page, "GET", sessionUrl);
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await sessionFor(await retry, fixture.credentials.email);
+  await page.locator(settledView).waitFor();
+  assert.equal(page.url(), destination);
+  await page.getByRole("heading", { name: agent.name, exact: true }).waitFor();
+  assert.equal(calls.filter((call) => call === "POST /api/auth/sign-in/email").length, 1);
+
+  calls.length = 0;
+  await page.goto(fixture.origin + "/console/?authError=google#native-agent=" + "a".repeat(32));
+  await page.getByLabel("Email", { exact: true }).waitFor();
+  assert.deepEqual(calls, ["GET /api/auth/providers"]);
+  // A write can succeed while reads remain blocked. Do not leave for a
+  // provider when this tab cannot consume the record on its return.
+  await page.getByRole("button", { name: "Continue with Partner SSO" }).click();
+  await page.getByText(/could not save the sign-in attempt/).waitFor();
+  await confirmPassword(page, fixture);
+  await page.getByRole("link", { name: agent.name, exact: true }).waitFor();
+  assert.equal(new URL(page.url()).pathname, "/console/agents");
+  assert.equal(
+    calls.some((call) => call.includes("/native-admin/return/")),
+    false,
+  );
+
+  // A new root link can select a different Namespace even while tab reads fail.
+  await page.goto(fixture.origin + "/console/?namespace=" + other.id);
+  await confirmPassword(page, fixture);
+  assert.equal(
+    page.url(),
+    fixture.origin + "/console/agents?namespace=" + other.id,
+    "keep the Namespace from the new root link",
+  );
+  await page.getByRole("link", { name: next.name, exact: true }).waitFor();
+});
+
+test("keyless password recovery refuses a different account and rejects malformed supplied keys", async (t) => {
+  const { fixture, namespace } = await signInNamespace(t, "Password recovery");
+  const member = await fixture.createNamespaceMember("other", namespace.id, AGENT_READ);
+  const { page } = await newPage(t, fixture);
+  await page.goto(fixture.origin + "/console/?authError=google");
+  await page.getByLabel("Email", { exact: true }).waitFor();
+  const calls = browserCalls(page);
+  const passwordPath = fixture.origin + "/api/auth/sign-in/email";
+  const sessionUrl = fixture.origin + "/api/auth/session";
+  await page.route(
+    passwordPath,
+    async (route) => {
+      const actual = await route.fetch();
+      assert.equal(actual.status(), 200);
+      const body: unknown = await actual.json();
+      assert.deepEqual(jsonObject(body).data, { authenticated: true });
+      // Model a replacement after the real cookie arrived but before the body
+      // reaches the Console. Do not replay Set-Cookie with the delayed body.
+      await issueBrowserSession(page, fixture, member.credentials);
+      await route.fulfill({ json: body });
+    },
+    { times: 1 },
+  );
+  const replaced = responseTo(page, "GET", sessionUrl);
+  await submitPassword(page, fixture);
+  await sessionFor(await replaced, member.credentials.email);
+  await page.getByText(restartSignIn, { exact: true }).waitFor();
+  await page.getByLabel("Email", { exact: true }).waitFor();
+  assert.deepEqual(calls, [
+    "POST /api/auth/sign-in/email",
+    "GET /api/auth/session",
+    "GET /api/auth/providers",
+  ]);
+
+  for (const sessionKey of [null, " ", "malformed"]) {
+    calls.length = 0;
+    await page.route(
+      passwordPath,
+      (route) => route.fulfill(signInReply({ authenticated: true, sessionKey })),
+      { times: 1 },
+    );
+    const login = responseTo(page, "GET", fixture.origin + "/api/auth/providers");
+    await submitPassword(page, fixture);
+    assert.equal((await login).status(), 200);
+    await page.getByText(restartSignIn, { exact: true }).waitFor();
+    await page.getByLabel("Email", { exact: true }).waitFor();
+    assert.deepEqual(calls, ["POST /api/auth/sign-in/email", "GET /api/auth/providers"]);
+  }
+  // Model the guarded reply using the key from the real password session.
+  await page.route(
+    passwordPath,
+    async (route) => {
+      const actual = await route.fetch();
+      assert.equal(actual.status(), 200);
+      const sessionKey = await sessionFor(
+        await page.request.get(sessionUrl),
+        fixture.credentials.email,
+      );
+      await route.fulfill(signInReply({ authenticated: true, sessionKey }));
+    },
+    { times: 1 },
+  );
+  const pinned = responseTo(page, "GET", sessionUrl);
+  const confirmed = await confirmPassword(page, fixture);
+  assert.ok((await pinned).request().headers()["x-occ-session-key"] === confirmed);
+});
+
+test("a fresh provider sign-in restores a new link only after a pinned Retry", async (t) => {
+  const { fixture, namespace } = await signInNamespace(t, "New destination");
+  const agent = namedResource(await fixture.createAgent(namespace.id, "New destination Agent"));
+  const { page } = await newPage(t, fixture);
+  const attemptId = "n".repeat(43);
+  const resultPath = "/api/auth/providers/oidc/partner/result";
+  await offerPartner(page);
+  const attempts = ["a".repeat(43), attemptId];
+  await page.route("**/api/auth/providers/oidc/partner/start", (route) =>
+    route.fulfill(
+      signInReply({ url: partnerProvider.authorizationUrl, attemptId: attempts.shift() }),
+    ),
+  );
+  const destination = fixture.origin + "/console/agents/" + agent.id + "?namespace=" + namespace.id;
+  const button = page.getByRole("button", { name: "Continue with Partner SSO" });
+  // Leave an unfinished attempt behind, then open an independent protected link.
+  await page.route(
+    partnerProvider.authorizationUrl,
+    (route) => route.fulfill({ contentType: "text/html", body: "Waiting for sign-in" }),
+    { times: 1 },
+  );
+  await page.goto(fixture.origin + "/console/?authError=google");
+  await button.click();
+  await page.getByText("Waiting for sign-in").waitFor();
+  await modelProviderReturn(page, fixture, partnerProvider.authorizationUrl, resultPath, attemptId);
+  const calls = browserCalls(page);
+  await page.goto(destination);
+  await button.waitFor();
+  assert.deepEqual(calls, ["GET /api/auth/providers"]);
+  const sessionUrl = fixture.origin + "/api/auth/session";
+  await page.route(sessionUrl, (route) => route.fulfill({ status: 503 }), { times: 1 });
+  const result = responseTo(page, "POST", fixture.origin + resultPath);
+  const first = responseTo(page, "GET", sessionUrl);
+  await button.click();
+  const exchanged = await result;
+  assert.equal(exchanged.status(), 200);
+  const body: unknown = await exchanged.json();
+  const key = jsonObject(jsonObject(body).data).sessionKey;
+  assert.ok(typeof key === "string" && key.length > 0);
+  const failed = await first;
+  assert.equal(failed.status(), 503);
+  assert.ok(failed.request().headers()["x-occ-session-key"] === key);
+  await page.getByText("Session unavailable", { exact: true }).waitFor();
+  const retry = responseTo(page, "GET", sessionUrl);
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  const confirmed = await retry;
+  assert.ok(confirmed.request().headers()["x-occ-session-key"] === key);
+  assert.ok((await sessionFor(confirmed, fixture.credentials.email)) === key);
+  const heading = page.getByRole("heading", { name: agent.name, exact: true });
+  await page.locator(settledView).waitFor();
+  assert.equal(page.url(), destination);
+  await heading.waitFor();
+  assert.equal(calls.filter((call) => call === "POST " + resultPath).length, 1);
+  // Only a confirmed fresh sign-in releases the tab for ordinary visits.
+  const reopened = responseTo(page, "GET", sessionUrl);
+  await page.reload();
+  await sessionFor(await reopened, fixture.credentials.email);
+  await heading.waitFor();
 });
 
 test("unknown provider callback reasons keep the generic refusal", async (t) => {
@@ -3140,52 +4011,19 @@ test("keyboard page navigation focuses the destination before its controls", asy
 });
 
 test("login restores a scrubbed Agent destination only after the tab confirms its provider session", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = namedResource(
-    await fixture.createNamespace("Login destination", { ready: true }),
-  );
+  const { fixture, namespace } = await signInNamespace(t, "Login destination");
   const agent = namedResource(await fixture.createAgent(namespace.id, "Destination Agent"));
   const { page } = await newPage(t, fixture);
   const attemptId = "d".repeat(43);
-  const envelope = (data: unknown) => ({
-    status: 200,
-    contentType: "application/json",
-    body: JSON.stringify({ data, meta: { requestId: "browser-login" } }),
-  });
-  let sessionKey: string | undefined;
-  await page.route("**/api/auth/providers", (route) =>
-    route.fulfill(envelope({ google: true, sessionBinding: true })),
+  const authorizationUrl = googleAuthorizationUrl;
+  await offerGoogle(page, attemptId);
+  await modelProviderReturn(
+    page,
+    fixture,
+    authorizationUrl,
+    "/api/auth/providers/google/result",
+    attemptId,
   );
-  await page.route("**/api/auth/providers/google/start", (route) =>
-    route.fulfill(
-      envelope({
-        url: "https://accounts.google.com/o/oauth2/v2/auth?client_id=fixture",
-        attemptId,
-      }),
-    ),
-  );
-  // Model the external provider and result exchange; the cookie and session are issued by
-  // the real controller. Provider callback and receipt enforcement are covered separately.
-  await page.route("https://accounts.google.com/**", async (route) => {
-    assert.equal(new URL(route.request().url()).searchParams.has("return"), false);
-    const signedIn = await page.context().request.post(`${fixture.origin}/api/auth/sign-in/email`, {
-      headers: { origin: fixture.origin },
-      data: { email: fixture.credentials.email, password: fixture.credentials.password },
-    });
-    assert.equal(signedIn.status(), 200);
-    const session = await page.context().request.get(`${fixture.origin}/api/auth/session`);
-    const body: unknown = await session.json();
-    const key = jsonObject(jsonObject(body).data).sessionKey;
-    assert.ok(typeof key === "string");
-    sessionKey = key;
-    await route.fulfill({ status: 302, headers: { location: `${fixture.origin}/console/` } });
-  });
-  await page.route("**/api/auth/providers/google/result", async (route) => {
-    const submitted: unknown = route.request().postDataJSON();
-    assert.equal(jsonObject(submitted).attemptId, attemptId);
-    await route.fulfill(envelope({ sessionKey }));
-  });
   await page.goto(
     `${fixture.origin}/console/agents/${agent.id}?namespace=${namespace.id}&revision=draft&tab=credentials&token=discard-me`,
   );
@@ -3198,55 +4036,50 @@ test("login restores a scrubbed Agent destination only after the tab confirms it
     await page.getByRole("tab", { name: "Credentials", exact: true }).getAttribute("aria-selected"),
     "true",
   );
-  assert.equal(await page.evaluate(() => sessionStorage.getItem("occ.console.loginIntent")), null);
   assert.equal(new URL(page.url()).searchParams.has("token"), false);
-  for (const stored of [
-    {
-      attemptId,
-      time: Date.now() - 11 * 60_000,
-      intent: {
-        kind: "console",
-        feature: `agents/${agent.id}`,
-        namespaceId: namespace.id,
-        revision: null,
-        tab: null,
-      },
-    },
-    {
-      attemptId: "f".repeat(43),
-      time: Date.now(),
-      intent: {
-        kind: "console",
-        feature: `agents/${agent.id}`,
-        namespaceId: namespace.id,
-        revision: null,
-        tab: null,
-      },
-    },
-    {
-      attemptId,
-      time: Date.now(),
-      intent: {
-        kind: "console",
-        feature: "//evil.example",
-        namespaceId: null,
-        revision: null,
-        tab: null,
-      },
-    },
-  ]) {
+  const intent = {
+    kind: "console",
+    feature: "agents/" + agent.id,
+    namespaceId: namespace.id,
+    revision: null,
+    tab: null,
+  };
+  for (const [index, invalid] of [
+    { time: Date.now() - 11 * 60_000 },
+    { time: Date.now() + 60 * 60_000 },
+    { time: String(Date.now()) },
+    { time: [Date.now()] },
+    { time: { toString: null } },
+    { intent: { ...intent, feature: "//evil.example" } },
+  ].entries()) {
+    // Each callback has a fresh one-use result and a real session. An unpinned
+    // visit could reach the same list without ever checking the bad destination.
+    const nextId = String(index).repeat(43);
+    const sessionKey = await issueBrowserSession(page, fixture);
+    const resultUrl = fixture.origin + "/api/auth/providers/google/result";
+    await page.route(resultUrl, (route) => route.fulfill(signInReply({ sessionKey })), {
+      times: 1,
+    });
     await page.evaluate(
-      ({ attemptId, stored }) => {
-        sessionStorage.setItem("occ.console.googleAttempt", attemptId);
-        sessionStorage.setItem("occ.console.loginIntent", JSON.stringify(stored));
+      (stored) => {
+        sessionStorage.setItem("occ.console.signedIn", "provider");
+        sessionStorage.setItem("occ.console.providerAttempt", JSON.stringify(stored));
       },
-      { attemptId, stored },
+      { route: "google", label: "Google", attemptId: nextId, time: Date.now(), intent, ...invalid },
     );
-    await page.goto(`${fixture.origin}/console/`);
-    await page.waitForURL(/\/console\/agents(?:\?|$)/);
+    const result = responseTo(page, "POST", resultUrl);
+    const session = responseTo(page, "GET", fixture.origin + "/api/auth/session");
+    await page.goto(fixture.origin + "/console/");
+    const exchanged = await result;
+    assert.equal(exchanged.status(), 200);
+    assert.deepEqual(exchanged.request().postDataJSON(), { attemptId: nextId });
+    const admitted = await session;
+    assert.ok(admitted.request().headers()["x-occ-session-key"] === sessionKey);
+    assert.ok((await sessionFor(admitted, fixture.credentials.email)) === sessionKey);
+    await page.getByRole("link", { name: agent.name, exact: true }).waitFor();
     assert.equal(new URL(page.url()).pathname, "/console/agents");
     assert.equal(
-      await page.evaluate(() => sessionStorage.getItem("occ.console.loginIntent")),
+      await page.evaluate(() => sessionStorage.getItem("occ.console.providerAttempt")),
       null,
     );
   }
@@ -3543,50 +4376,27 @@ test("login ignores untrusted returns and resolves an opaque Agent key only afte
 });
 
 test("a refused provider exchange discards its pending login destination", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = namedResource(await fixture.createNamespace("Refused login", { ready: true }));
+  const { fixture, namespace } = await signInNamespace(t, "Refused login");
   const agent = namedResource(await fixture.createAgent(namespace.id, "Old destination"));
   const { page } = await newPage(t, fixture);
-  const envelope = (data: unknown) => ({
-    status: 200,
-    contentType: "application/json",
-    body: JSON.stringify({ data, meta: { requestId: "browser-refusal" } }),
-  });
-  await page.route("**/api/auth/providers", (route) =>
-    route.fulfill(envelope({ google: true, sessionBinding: true })),
-  );
-  await page.route("**/api/auth/providers/google/start", (route) =>
+  await offerGoogle(page, "e".repeat(43));
+  await redirectGoogle(page, fixture);
+  await page.route("**/api/auth/providers/google/result", (route) =>
     route.fulfill(
-      envelope({
-        url: "https://accounts.google.com/o/oauth2/v2/auth?client_id=fixture",
-        attemptId: "e".repeat(43),
-      }),
+      apiErrorResponse(401, "UNAUTHENTICATED", "Google sign-in could not be confirmed."),
     ),
   );
-  await page.route("https://accounts.google.com/**", (route) =>
-    route.fulfill({ status: 302, headers: { location: `${fixture.origin}/console/` } }),
-  );
-  // The answer for an attempt that expired or that another sign-in replaced.
-  await page.route("**/api/auth/providers/google/result", (route) =>
-    route.fulfill({
-      status: 401,
-      contentType: "application/json",
-      body: JSON.stringify({ error: { code: "UNAUTHENTICATED" } }),
-    }),
-  );
   await page.goto(`${fixture.origin}/console/agents/${agent.id}?namespace=${namespace.id}`);
+  const refused = responseTo(page, "POST", fixture.origin + "/api/auth/providers/google/result");
   await page.getByRole("button", { name: "Continue with Google" }).click();
-  await page
-    .getByText(
-      "Could not finish signing in with Google. The sign-in in this tab did not complete in time, or another sign-in replaced it. Select Continue with Google to start again.",
-    )
-    .waitFor();
-  assert.equal(await page.evaluate(() => sessionStorage.getItem("occ.console.loginIntent")), null);
-  await page.getByLabel("Email", { exact: true }).fill(fixture.credentials.email);
-  await page.getByLabel("Password").fill(fixture.credentials.password);
-  await page.getByRole("button", { name: "Sign in" }).click();
-  await page.waitForURL(/\/console\/agents(?:\?|$)/);
+  assert.equal((await refused).status(), 401);
+  await page.getByText(GOOGLE_EXCHANGE_REFUSED, { exact: true }).waitFor();
+  assert.equal(
+    await page.evaluate(() => sessionStorage.getItem("occ.console.providerAttempt")),
+    null,
+  );
+  await confirmPassword(page, fixture);
+  await page.getByRole("link", { name: agent.name, exact: true }).waitFor();
   assert.equal(new URL(page.url()).pathname, "/console/agents");
 });
 
