@@ -82,19 +82,27 @@ Each alias identifies the last publication to that channel. The two channels can
 
 ## Check publication and source
 
-Find the successful publication for the printed source commit in
+Sign in to GitHub. For the printed source commit, find the approved attempt in
 [Publish OCE images](https://github.com/openclaw/openclaw-enterprise/actions/workflows/publish-oce-images.yml),
 [Release OCE](https://github.com/openclaw/openclaw-enterprise/actions/workflows/release-oce.yml),
-or [Enterprise Containers](https://github.com/openclaw/openclaw-enterprise/actions/workflows/container-publish.yml). Compare
-both resolved image references with its publication summary or receipt. Matching
-labels establish consistency; the publication record establishes which bytes
-passed the image checks. If the record is missing or either reference differs,
-stop and ask the publisher to identify the approved pair.
+or [Enterprise Containers](https://github.com/openclaw/openclaw-enterprise/actions/workflows/container-publish.yml).
+Check that the image publication job succeeded. A successful run can skip
+publication. Rebuilding the same commit can also produce different digests.
 
-A rebuild of the same commit can produce different digests. To check both
-references in Bash, download the `container-publication-<run-id>-<attempt>`
-artifact from the approved run. Extract it outside the checkout and set
-`receipt_dir` to that directory in the shell where you selected the images.
+Verify the selected channel, full image source commit and both image references.
+Save the evidence and the attempt URL. **Stop before installation** if you
+cannot verify the pair or any value differs. Ask the publisher for the approved pair.
+
+- **With a receipt**, download `container-publication-<run-id>-<attempt>`
+  and extract it outside the checkout. Check `aliasTag` for both images in
+  `publication.json`. In the shell where you selected the images, set
+  `receipt_dir` to that directory. Run the Bash check below for the source and digests.
+- **If the artifact expired**, compare the publication summary and log manually.
+  For example, open the publishing step in the
+  [October 30 image job](https://github.com/openclaw/openclaw-enterprise/actions/runs/40986763739/job/123858574664).
+  Check `SOURCE_SHA` and both `Verified` digests for the selected channel.
+  The workflow commit can differ from the image source. After a match,
+  skip the receipt check and verify your checkout.
 
 ```bash
 if [[ -n "${receipt_dir:-}" ]] && jq -es '
@@ -146,16 +154,22 @@ git fetch origin "$OCE_IMAGE_REVISION" &&
   cd "$OCE_RELEASE_CHECKOUT"
 ```
 
-For each route, confirm the checkout matches before installing:
+For each route, check that `git status --porcelain=v1 --untracked-files=all`
+succeeds and prints nothing. Then confirm the checkout matches the image source:
 
 ```bash
 test "$(git rev-parse HEAD)" = "${OCE_IMAGE_REVISION:?}"
 ```
 
-Continue in this shell so the image selections remain exported. Use the chart,
-CLI, configuration renderer, and installation instructions from this matching
-checkout. If you read the installation instructions on GitHub, open them at the
-verified full image source commit in `OCE_IMAGE_REVISION`.
+Continue in this shell with the verified `CONTROLLER_IMAGE` and `RUNTIME_IMAGE`.
+Use the chart, CLI, renderer and installation instructions from the matching
+checkout. On GitHub, open the instructions at the full `OCE_IMAGE_REVISION`.
+
+**Skip repeated image selection in older guides.** That step can clear your
+verified references and pull a different channel. Complete the prerequisites.
+Before generating configuration, check the checkout and both exports against
+your saved record. If any value is missing or differs, stop and verify the pair again.
+
 If you need a feature introduced after the published commit,
 [build images from that newer checkout](production-installation.md#build-and-publish-production-images)
 instead of combining its configuration with images from a different revision.
