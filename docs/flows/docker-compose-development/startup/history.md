@@ -8,6 +8,8 @@ This record preserves the dated changes to the Compose development startup page.
 
 ## Changelog
 
+- 2026-12-04 09:05: Sync preflights, endpoint/state validation, CRD retries, Docker 29 registry checks, build CA forwarding, and Compose/Podman browser-proxy mounts with `main`.
+
 - 2026-12-04 01:56: Reconcile plugin catalogs and TokenService custody during main integration. (authoring-run/51513e81-f845-439f-94a1-b24357e173eb - a17a4d781d33d4945069603288e87f20e921f905)
 
 - 2026-12-04 00:50: Document native rootful Podman Compose resolution, provider draining, direct cleanup and image retention.

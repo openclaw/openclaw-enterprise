@@ -57,6 +57,9 @@ func Up(ctx context.Context, opts Options) (result error) {
 	if err := r.checkChannelEgressProfile(profile); err != nil {
 		return err
 	}
+	if _, err := developmentBrowserDomain(r.env); err != nil {
+		return err
+	}
 	networkPolicies, err := r.loadSandboxNetworkPolicies(ctx, sandboxDriver)
 	if err != nil {
 		return err
@@ -113,7 +116,7 @@ func Up(ctx context.Context, opts Options) (result error) {
 		if browserPort == port {
 			return fmt.Errorf("browser and Kubernetes API ports must differ")
 		}
-		consoleHost, agentDomain, _ := developmentBrowserHosts(state.Cluster)
+		consoleHost, agentDomain, _ := developmentBrowserHosts(state.Cluster, state.BrowserDomain)
 		state.BrowserPort = browserPort
 		state.BrowserOrigin = developmentBrowserOrigin(consoleHost, browserPort)
 		state.NativeAdminDomain = agentDomain
@@ -513,7 +516,7 @@ func Up(ctx context.Context, opts Options) (result error) {
 		}
 	}
 	{
-		consoleHost, agentDomain, _ := developmentBrowserHosts(state.Cluster)
+		consoleHost, agentDomain, _ := developmentBrowserHosts(state.Cluster, state.BrowserDomain)
 		if err := writeDevelopmentTLS(state.directory, "browser", "OCC development browser CA", []string{consoleHost, "*." + agentDomain}); err != nil {
 			return err
 		}

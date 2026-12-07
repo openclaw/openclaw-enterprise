@@ -497,7 +497,7 @@ func composeDevelopmentRoutingValues(
 	routing *composeDevelopmentRouting,
 	remoteNodeCIDRs []string,
 ) map[string]any {
-	_, agentDomain, _ := developmentBrowserHosts(state.Cluster)
+	_, agentDomain, _ := developmentBrowserHosts(state.Cluster, state.BrowserDomain)
 	return map[string]any{
 		"images":        map[string]string{"controller": routing.reference},
 		"channelEgress": map[string]any{"enabled": false},

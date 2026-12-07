@@ -455,18 +455,34 @@ test("first-Agent validates launcher-owned HTTPS endpoints before external calls
     ["mismatched port", { browserPort: 8444 }],
     ["missing port", { browserPort: undefined }],
     ["invalid port", { browserPort: 65536 }],
+    ["invalid browser domain", { browserDomain: "Oce.Localtest.me" }],
+    // A recorded domain must also be the one in the recorded origin and Agent domain.
+    ["unowned browser domain", { browserDomain: "oce.localtest.me" }],
   ] as const;
   for (const [label, change] of invalidSettings) {
     await writeFile(join(directory, "state.json"), JSON.stringify({ ...state, ...change }));
     assert.match(runFirstAgent(env), /recorded Local Setup .* is invalid/, label);
     await assert.rejects(readFile(engineLog), { code: "ENOENT" });
   }
-  await writeFile(join(directory, "state.json"), JSON.stringify(state));
-  assert.match(
-    runFirstAgent(env, "--control-ui"),
-    /Control UI requires the OpenShell Sandbox Driver/,
-  );
-  await assert.rejects(readFile(engineLog), { code: "ENOENT" });
+  // OCC_DEVELOPMENT_BROWSER_DOMAIN replaces oce.localhost in every recorded browser host.
+  // Reaching the next check shows that the endpoint validation accepted it.
+  const custom = {
+    ...state,
+    browserDomain: "oce.localtest.me",
+    browserOrigin: state.browserOrigin.replace(".oce.localhost", ".oce.localtest.me"),
+    nativeAdminDomain: String(state.nativeAdminDomain).replace(
+      ".oce.localhost",
+      ".oce.localtest.me",
+    ),
+  };
+  for (const recorded of [custom, state]) {
+    await writeFile(join(directory, "state.json"), JSON.stringify(recorded));
+    assert.match(
+      runFirstAgent(env, "--control-ui"),
+      /Control UI requires the OpenShell Sandbox Driver/,
+    );
+    await assert.rejects(readFile(engineLog), { code: "ENOENT" });
+  }
 });
 
 test("first-Agent admits a native admin origin on the default HTTPS port", async (t) => {

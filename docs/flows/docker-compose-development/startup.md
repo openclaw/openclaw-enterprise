@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: 2026-12-04
-last_updated_session: authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82
+updated: 2026-12-07
+last_updated_session: authoring-run/ecae50a4-a2a8-41ea-925c-8b8a0348c928
 ---
 
 # Compose development startup
@@ -277,6 +277,11 @@ despite `OCC_DEVELOPMENT_KEEP_ON_FAILURE`; retention requires a snapshot and
 resource startup.
 
 Kubernetes-only mode enters `internal/occdev/openshell_k3d.go:upK3d` before Compose rendering.
+`internal/occdev/browser_k3d.go:developmentBrowserDomain` reads `OCC_DEVELOPMENT_BROWSER_DOMAIN`;
+`checkDevelopmentBrowserDomain` requires the Console host and a sample Agent host
+to resolve only to loopback. State records the domain, and every Console, Agent
+and cookie host derives from it and the cluster name. `Up` refuses the setting in
+other profiles and with Keycloak sign-in.
 
 `internal/occdev/repository_k3d.go` validates inputs. After authenticated bootstrap
 and Namespace readiness, it binds the server-assigned Namespace ID, generates CA
@@ -432,7 +437,7 @@ Ambiguity, success and cleanup yield none; stdout is unauthenticated.
 
 ## Changelog
 
+- 2026-12-07 12:00: Select the local browser domain with `OCC_DEVELOPMENT_BROWSER_DOMAIN` in the Kubernetes-only profile. (authoring-run/ecae50a4-a2a8-41ea-925c-8b8a0348c928 - e6ee5cfa7d)
 - 2026-12-04 16:47: Create the TokenService storage Namespace before starting the API in either mode. (authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82 - 30f02fe5be7b2bd8c4220b0b4a4ea361c926c695)
-- 2026-12-04 09:05: Sync preflights, endpoint/state validation, CRD retries, Docker 29 registry checks, build CA forwarding, and Compose/Podman browser-proxy mounts with `main`.
 
 [Compose development startup documentation history](startup/history.md) preserves the older dated entries.

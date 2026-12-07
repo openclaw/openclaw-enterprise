@@ -404,7 +404,8 @@ func developmentKeycloakTLSMirror(source []byte) (map[string]any, []byte, error)
 }
 
 func developmentKeycloakRedirectURI(cluster string, browserPort int) string {
-	console, _, _ := developmentBrowserHosts(cluster)
+	// Keycloak sign-in refuses OCC_DEVELOPMENT_BROWSER_DOMAIN.
+	console, _, _ := developmentBrowserHosts(cluster, "")
 	return developmentBrowserOrigin(console, browserPort) + "/api/auth/providers/oidc/callback"
 }
 
@@ -761,7 +762,7 @@ func (r *runner) signInDevelopmentKeycloak(ctx context.Context, state *developme
 	if err != nil {
 		return err
 	}
-	consoleHost, _, _ := developmentBrowserHosts(state.Cluster)
+	consoleHost, _, _ := developmentBrowserHosts(state.Cluster, state.BrowserDomain)
 	origin := developmentBrowserOrigin(consoleHost, state.BrowserPort)
 	address := fmt.Sprintf("127.0.0.1:%d", state.BrowserPort)
 
@@ -970,7 +971,7 @@ func (c *developmentConsole) attachOIDC(ctx context.Context, userID, subject str
 // developmentKeycloakInstructions tells the developer how to sign in as alice:
 // the two CAs a browser must trust and the host name it must resolve.
 func developmentKeycloakInstructions(state *developmentState) string {
-	consoleHost, _, _ := developmentBrowserHosts(state.Cluster)
+	consoleHost, _, _ := developmentBrowserHosts(state.Cluster, state.BrowserDomain)
 	return fmt.Sprintf(`Keycloak sign-in: open %s/console/ and choose Continue with %s.
   Keycloak user: %s
   Keycloak password file: %s

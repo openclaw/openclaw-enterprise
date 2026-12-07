@@ -301,7 +301,17 @@ async function loadLocalInstallation(harness: Harness, controlUi: boolean) {
   } catch {
     throw new Error("The recorded Local Setup browser origin is invalid.");
   }
-  const cookieDomain = `${state.cluster}.oce.localhost`;
+  // Local Setup records OCC_DEVELOPMENT_BROWSER_DOMAIN only when it replaces oce.localhost.
+  const browserDomain = state.browserDomain ?? "oce.localhost";
+  if (
+    typeof browserDomain !== "string" ||
+    !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(
+      browserDomain,
+    )
+  ) {
+    throw new Error("The recorded Local Setup browser domain is invalid.");
+  }
+  const cookieDomain = `${state.cluster}.${browserDomain}`;
   const expectedBrowserHost = `console.${cookieDomain}`;
   const expectedNativeAdminDomain = `agents.${cookieDomain}`;
   if (

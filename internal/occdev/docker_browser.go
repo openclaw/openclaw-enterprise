@@ -13,6 +13,9 @@ import (
 // DockerBrowserEnvironment prepares the existing loopback TLS proxy for a checkout.
 // Its private certificates survive stop/start so browser trust remains stable.
 func DockerBrowserEnvironment(repository string, create bool) (map[string]string, error) {
+	if os.Getenv("OCC_DEVELOPMENT_BROWSER_DOMAIN") != "" {
+		return nil, fmt.Errorf("OCC_DEVELOPMENT_BROWSER_DOMAIN requires OCC_DEVELOPMENT_COMPUTE_DRIVER=kubernetes and OCC_DEVELOPMENT_CONTROL_PLANE=kubernetes")
+	}
 	port := os.Getenv("OCC_DEVELOPMENT_BROWSER_PORT")
 	if port == "" {
 		port = "8443"
@@ -32,7 +35,7 @@ func DockerBrowserEnvironment(repository string, create bool) (map[string]string
 		return nil, err
 	}
 	directory := filepath.Join(temporary, name)
-	console, agents, _ := developmentBrowserHosts(name)
+	console, agents, _ := developmentBrowserHosts(name, "")
 	if create {
 		if err := ensureDockerBrowserTLS(directory, console, agents, writeDevelopmentTLS); err != nil {
 			return nil, err

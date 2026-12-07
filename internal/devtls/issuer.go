@@ -13,9 +13,16 @@ import (
 	"time"
 )
 
+// DefaultBrowserDomain is the parent domain of each cluster's browser hosts.
+const DefaultBrowserDomain = "oce.localhost"
+
 // BrowserHosts returns the Console host, Agent domain, and shared cookie domain.
-func BrowserHosts(cluster string) (console, agentDomain, cookieDomain string) {
-	cookieDomain = cluster + ".oce.localhost"
+// An empty domain selects DefaultBrowserDomain.
+func BrowserHosts(cluster, domain string) (console, agentDomain, cookieDomain string) {
+	if domain == "" {
+		domain = DefaultBrowserDomain
+	}
+	cookieDomain = cluster + "." + domain
 	return "console." + cookieDomain, "agents." + cookieDomain, cookieDomain
 }
 

@@ -133,7 +133,7 @@ func validateComposeNativeAdmin(rendered any, state *developmentState) error {
 		return fmt.Errorf("Compose native admin requires controller and browser-proxy services")
 	}
 	environment, _ := controller["environment"].(map[string]any)
-	_, agentDomain, _ := developmentBrowserHosts(state.Cluster)
+	_, agentDomain, _ := developmentBrowserHosts(state.Cluster, state.BrowserDomain)
 	expected := map[string]string{
 		"OCC_AUTH_BASE_URL":              state.BrowserOrigin,
 		"OCC_AGENT_NATIVE_ADMIN_ENABLED": "true",
