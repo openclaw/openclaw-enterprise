@@ -71,8 +71,10 @@ For a custom Helm installation, follow these pages in order:
 1. [Select images and install the control plane](deploy/production-installation.md).
    Generate configuration from an
    [installation profile](deploy/installation-profiles.md) (recommended) or copy
-   the manual YAML examples, then create system Secrets, prepare the fresh
-   bootstrap credential Secret, and [install the chart once](deploy/production-installation.md#install-the-control-plane)
+   the manual YAML examples.
+   [Choose how to supply bootstrap credentials](deploy/production-installation.md#choose-bootstrap-credential-preparation)
+   before creating the system Secrets.
+   [Install the chart once](deploy/production-installation.md#install-the-control-plane)
    with `occ installation install`. Keep the bootstrap key in the installation shell.
    Use it there to authenticate to the production API.
 2. [Prepare Namespaces and deploy Agents](deploy/production-agents.md).
