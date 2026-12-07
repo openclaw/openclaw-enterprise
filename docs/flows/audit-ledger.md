@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: 2026-12-07
-last_updated_session: authoring-run/42bd9bcb-762e-411f-b064-345b30a84c53
+last_updated_session: authoring-run/55871333-f519-40bb-863c-3be5fa894e52
 ---
 
 # Audit ledger flow
@@ -237,8 +237,11 @@ Stop revokes the grant. Retirement deletes the Secret.
 (`/home/node/.openclaw/state/pending-runtime-audit/observations.sqlite`) so a
 replacement Gateway relays them over a keep-alive HTTPS agent. It honors HTTP
 `429` `Retry-After` (`1s`–`15s`) and retries other transient failures after 15 s.
-OCC verifies scope and signature before committing (HTTP 204; past 90 %,
-`gateway_runtime_audit_headroom` returns `503`). See
+OCC checks scope, replay signatures and the producing revision.
+`packages/occ/src/state/postgres-state.ts:appendGatewayRuntimeAuditReplay`
+joins the original verifier to that revision. Compute decodes its admission.
+The listener rejects ineligible events with HTTP 403. Commit returns 204.
+Past 90 %, `gateway_runtime_audit_headroom` returns 503. See
 [runtime event recovery](../guides/topics/audit-log.md#recover-delayed-runtime-events).
 
 <a id="8-an-analyst-opens-the-user-message-for-a-turn"></a>
@@ -380,6 +383,7 @@ do not issue those receipts.
 
 ## Changelog
 
+- 2026-12-07 01:01: Check observations against the producing revision. (authoring-run/55871333-f519-40bb-863c-3be5fa894e52 - 0659012cf623ce6e12f79c509bb432c2b230215d)
 - 2026-12-07 00:50: Check retained Gateway collection before enrollment. (authoring-run/42bd9bcb-762e-411f-b064-345b30a84c53 - ef2966ddb11c03f1c75105e097a6cfe09aeefa68)
 - 2026-12-04 04:42: Distinguish Repository broker receipts from retired Proxy records. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb7aac940e796b84c6c0ed609d96cb7834)
 - 2026-12-04 00:00: Trace how Compute saves the tool delivery mode and how the Gateway applies it. (authoring-run/d7206df1-e117-40a9-9e0e-a912eef46184 - c101f83e19a9090acb3a157198d588c2918aaef3)

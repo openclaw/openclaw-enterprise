@@ -1549,11 +1549,28 @@ const HTTP_CHAT_ADMISSION = "http-chat:v1:";
 
 // Keep HTTP chat outermost. An unmarked legacy revision follows the available
 // target because its admission did not record whether collection was enabled.
-function runtimeAuditAdmission(revision: Readonly<AgentRevision>): {
+function runtimeAuditAdmission(revision: Readonly<AgentRevision>) {
+  return parseRuntimeAuditAdmission(revision.compute.admission);
+}
+
+// A registered revision without a saved choice predates tool delivery modes and is strict.
+// Never authorize observations under a malformed or unsupported saved mode.
+export function gatewayRuntimeAuditCollection(saved: string | undefined): "off" | ToolDelivery {
+  try {
+    const { mode } = parseRuntimeAuditAdmission(saved);
+    return mode === undefined || mode === "default" ? "require_ack" : mode;
+  } catch (error) {
+    if (error instanceof ConfigurationFailure) {
+      return "off";
+    }
+    throw error;
+  }
+}
+
+function parseRuntimeAuditAdmission(saved: string | undefined): {
   mode: GatewayAuditMode | undefined;
   runtime: string | undefined;
 } {
-  const saved = revision.compute.admission;
   if (saved?.startsWith("http-chat:") && !saved.startsWith(HTTP_CHAT_ADMISSION)) {
     throw new ConfigurationFailure("AgentRevision HTTP chat admission is unsupported.");
   }

@@ -5,6 +5,8 @@ import type {
   PlatformUnitOfWork,
   PostgresPlatformState,
 } from "@openclaw-enterprise/occ";
+import { gatewayRuntimeAuditCollection } from "../drivers/compute/kubernetes/index.ts";
+import type { GatewayRuntimeAuditWriter } from "../http/runtime-audit.ts";
 
 interface ChartRuntimeAudit {
   readonly namespace: string;
@@ -62,6 +64,12 @@ export function chartRuntimeAudit(value: string | undefined): ChartRuntimeAudit 
     // Report neither parser details nor the chart's environment value.
   }
   throw new Error("OCC_CHART_RUNTIME_AUDIT must identify the chart's private audit endpoint.");
+}
+
+export function postgresGatewayRuntimeAuditWriter(
+  state: PostgresPlatformState,
+): GatewayRuntimeAuditWriter {
+  return { state, collection: gatewayRuntimeAuditCollection };
 }
 
 export function postgresAgentAuditState(

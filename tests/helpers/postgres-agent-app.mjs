@@ -6,7 +6,10 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 
 import { createPostgresControllerAuth } from "./password-hasher.ts";
-import { postgresAgentAuditState } from "../../apps/controller/src/composition/control-plane-audit.ts";
+import {
+  postgresAgentAuditState,
+  postgresGatewayRuntimeAuditWriter,
+} from "../../apps/controller/src/composition/control-plane-audit.ts";
 import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import { createFastifyApp } from "../../apps/controller/src/index.ts";
 import { AgentResponse, SecretResponse } from "../../packages/contracts/src/index.ts";
@@ -150,7 +153,10 @@ export async function createPostgresAgentApp(
       resolveHarness: resolveApprovedHarness,
       auditSink,
       ...(requestAudit
-        ? { durableRequestAuditSink: state.auditSink, gatewayRuntimeAuditWriter: state }
+        ? {
+            durableRequestAuditSink: state.auditSink,
+            gatewayRuntimeAuditWriter: postgresGatewayRuntimeAuditWriter(state),
+          }
         : {}),
       auth,
       ...(openShellAuditHeaders && {

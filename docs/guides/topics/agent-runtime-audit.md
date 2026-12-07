@@ -36,6 +36,13 @@ at preparation. If the retained Gateway ConfigMap has a different audit
 setting, preparation fails with `invalid immutable Kubernetes ConfigMap`.
 Restore the previous receiver setting or deploy a new revision.
 
+OCC checks live and replayed records against the **original** revision. A
+successor can deliver an older revision's queued tool records even if the
+successor uses `none`. OCC returns HTTP `403` for tool records from a `none`
+revision and admission records from an `async` revision. The Gateway holds
+refused queue entries for inspection. Check the producer version before
+[retrying delivery](audit-log.md#recover-delayed-runtime-events).
+
 Check the Gateway log for missing records. A later successful delivery or an
 empty queue cannot prove that all earlier events arrived. Policy, human review,
 cancellation, and native duplicate checks still apply. The setting leaves HTTP

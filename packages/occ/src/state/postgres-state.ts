@@ -1885,6 +1885,12 @@ export interface GatewayRuntimeAuditGrant {
   readonly runtimeSource: "openclaw" | "codex";
 }
 
+type BuildGatewayRuntimeEvidence = (
+  installationId: string,
+  grant: GatewayRuntimeAuditGrant,
+  computeAdmission: string | undefined,
+) => AuditEvent;
+
 type StoredGatewayRuntimeGrant = GatewayRuntimeAuditGrant & { readonly tokenDigest: string };
 
 interface GatewayRuntimeReplayRegistration {
@@ -2557,7 +2563,7 @@ export class PostgresPlatformState implements PlatformStateStore {
   private async appendRuntimeAuditEvidence(
     unit: PlatformUnitOfWork,
     row: PostgresRow,
-    build: (installationId: string, grant: GatewayRuntimeAuditGrant) => AuditEvent,
+    build: BuildGatewayRuntimeEvidence,
   ): Promise<void> {
     const installation = await unit.installations.getInstallation();
     if (installation === undefined) {
@@ -2565,18 +2571,22 @@ export class PostgresPlatformState implements PlatformStateStore {
     }
     await this.appendRuntimeAuditRowInTransaction(
       unit,
-      build(installation.id, {
-        namespaceId: text(row, "namespace_id"),
-        agentId: text(row, "agent_id"),
-        agentRevisionId: text(row, "revision_id"),
-        runtimeSource: text(row, "runtime_source") as GatewayRuntimeAuditGrant["runtimeSource"],
-      }),
+      build(
+        installation.id,
+        {
+          namespaceId: text(row, "namespace_id"),
+          agentId: text(row, "agent_id"),
+          agentRevisionId: text(row, "revision_id"),
+          runtimeSource: text(row, "runtime_source") as GatewayRuntimeAuditGrant["runtimeSource"],
+        },
+        optionalText(row, "compute_admission"),
+      ),
     );
   }
 
   async appendGatewayRuntimeAudit(
     tokenDigest: string,
-    build: (installationId: string, grant: GatewayRuntimeAuditGrant) => AuditEvent,
+    build: BuildGatewayRuntimeEvidence,
   ): Promise<boolean> {
     return this.transactReadCommitted(async (unit) => {
       await this.boundAgentAuditTransaction(unit);
@@ -2586,7 +2596,8 @@ export class PostgresPlatformState implements PlatformStateStore {
       // Hold the credential through COMMIT. A revoked credential must not authorize a later append.
       const result = await this.queryInTransaction(
         unit,
-        `SELECT credential.namespace_id, credential.agent_id, credential.revision_id, credential.runtime_source
+        `SELECT credential.namespace_id, credential.agent_id, credential.revision_id, credential.runtime_source,
+                revision.admitted_spec #>> '{compute,admission}' AS compute_admission
          FROM occ.gateway_runtime_audit_grants AS credential
          JOIN occ.agent_revisions AS revision
            ON (revision.namespace_id, revision.agent_id, revision.id) =
@@ -2611,7 +2622,7 @@ export class PostgresPlatformState implements PlatformStateStore {
     senderSource: string | undefined,
     replay: GatewayRuntimeReplayScope,
     verify: () => boolean,
-    build: (installationId: string, original: GatewayRuntimeAuditGrant) => AuditEvent,
+    build: BuildGatewayRuntimeEvidence,
   ): Promise<"saved" | "unauthenticated" | "forbidden"> {
     return this.transactReadCommitted(async (unit) => {
       await this.boundAgentAuditTransaction(unit);
@@ -2643,13 +2654,19 @@ export class PostgresPlatformState implements PlatformStateStore {
       ) {
         return "forbidden";
       }
+      // The verifier belongs to the immutable producing revision. A successor
+      // can relay its observations even when the successor collects different events.
       const originalResult = await this.queryInTransaction(
         unit,
-        `SELECT namespace_id, agent_id, revision_id, runtime_source
-         FROM occ.gateway_runtime_audit_replay_verifiers
-         WHERE (replay_verifier, namespace_id, agent_id, revision_id, runtime_source, endpoint)
+        `SELECT original.namespace_id, original.agent_id, original.revision_id, original.runtime_source,
+                revision.admitted_spec #>> '{compute,admission}' AS compute_admission
+         FROM occ.gateway_runtime_audit_replay_verifiers AS original
+         JOIN occ.agent_revisions AS revision ON (revision.namespace_id, revision.agent_id, revision.id) =
+           (original.namespace_id, original.agent_id, original.revision_id)
+         WHERE (original.replay_verifier, original.namespace_id, original.agent_id,
+                original.revision_id, original.runtime_source, original.endpoint)
            = ($1, $2, $3, $4, $5, $6)
-         FOR KEY SHARE`,
+         FOR KEY SHARE OF original`,
         [
           replay.verifier,
           text(sender, "namespace_id"),

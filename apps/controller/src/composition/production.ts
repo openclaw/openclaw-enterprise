@@ -4,6 +4,7 @@ import {
   CONTROL_PLANE_AUDIT_WRITE_TIMEOUT_MS,
   controlPlaneAuditDatabaseOptions,
   postgresAgentAuditState,
+  postgresGatewayRuntimeAuditWriter,
   validateOpenShellAuditPool,
 } from "./control-plane-audit.ts";
 import { closeResources } from "./close-resources.ts";
@@ -383,7 +384,9 @@ export async function composeProduction(
         ? {
             durableRequestAuditSink: state.auditSink,
             agentAuditCursorSecret: config.authSecret,
-            ...(config.privateGatewayRuntimeAudit ? { gatewayRuntimeAuditWriter: state } : {}),
+            ...(config.privateGatewayRuntimeAudit
+              ? { gatewayRuntimeAuditWriter: postgresGatewayRuntimeAuditWriter(state) }
+              : {}),
             ...(openShellAuditHeaders === undefined
               ? {}
               : { openShellRuntimeAudit: { writer: state, headers: openShellAuditHeaders } }),

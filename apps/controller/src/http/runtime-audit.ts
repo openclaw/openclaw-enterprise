@@ -18,10 +18,38 @@ import { RequestRateLimiter } from "./request-rate-limiter.ts";
 type RuntimeGrant = Omit<GatewayRuntimeAuditGrant, "runtimeSource"> & {
   runtimeSource: RuntimeAuditSource;
 };
-export type GatewayRuntimeAuditWriter = Pick<
-  PostgresPlatformState,
-  "appendGatewayRuntimeAudit" | "appendGatewayRuntimeAuditReplay"
->;
+type Collection = "off" | "none" | "async" | "require_ack";
+type GatewayObservation = Static<typeof RuntimeAuditObservationSchema>;
+
+export interface GatewayRuntimeAuditWriter {
+  readonly state: Pick<
+    PostgresPlatformState,
+    "appendGatewayRuntimeAudit" | "appendGatewayRuntimeAuditReplay"
+  >;
+  readonly collection: (admission: string | undefined) => Collection;
+}
+
+// Only Gateway observations pass this schema. Network and Repository policy
+// records have their own producers and do not go through this listener.
+const observationKind = {
+  "openclaw.runtime.session.started": "runtime",
+  "openclaw.runtime.session.ended": "runtime",
+  "openclaw.runtime.turn.started": "runtime",
+  "openclaw.runtime.turn.completed": "runtime",
+  "openclaw.runtime.model_call.started": "runtime",
+  "openclaw.runtime.model_call.completed": "runtime",
+  "openclaw.runtime.model_attempt.observed": "runtime",
+  "openclaw.runtime.model_response.observed": "runtime",
+  "openclaw.runtime.model_error.observed": "runtime",
+  "openclaw.runtime.tool_call.requested": "tool",
+  "openclaw.runtime.policy.decided": "tool",
+  "openclaw.runtime.approval.requested": "tool",
+  "openclaw.runtime.approval.resolved": "tool",
+  "openclaw.runtime.tool_attempt.started": "tool",
+  "openclaw.runtime.tool_attempt.completed": "tool",
+  "openclaw.runtime.tool_content.linked": "tool",
+  "openclaw.runtime.tool_attempt.admitted": "admission",
+} satisfies Record<GatewayObservation["action"], "runtime" | "tool" | "admission">;
 
 const MIN_OCCURRED_AT_MS = Date.UTC(2020, 0, 1);
 const MAX_ACTIVE_INGEST = 16;
@@ -62,7 +90,7 @@ function credentialDigest(authorization: string | undefined): string {
   return createHash("sha256").update(token).digest("hex");
 }
 
-function parseObservation(body: unknown): RuntimeAuditObservation {
+function parseObservation(body: unknown): GatewayObservation {
   if (
     unstorableTextFailure("body", body) !== undefined ||
     !Check(RuntimeAuditObservationSchema, body)
@@ -194,10 +222,19 @@ export function auditEvidence(
 function gatewayAuditEvidence(
   installationId: string,
   grant: GatewayRuntimeAuditGrant,
+  collection: Collection,
   body: unknown,
 ) {
   const event = parseObservation(body);
   checkSourceRole(grant, event);
+  const kind = observationKind[event.action];
+  if (
+    collection === "off" ||
+    (collection === "none" && kind !== "runtime") ||
+    (collection === "async" && kind === "admission")
+  ) {
+    throw failure(403, "FORBIDDEN", "The revision cannot report this runtime audit event.");
+  }
   return auditEvidence(installationId, grant, event);
 }
 
@@ -342,7 +379,7 @@ export function registerGatewayRuntimeAudit(
   privateApp.post("/internal/runtime-audit", { bodyLimit: 4096 }, async (request, reply) => {
     const digest = credentialDigest(request.headers.authorization);
     const saved = await withIngestGuard(digest, reply, () =>
-      writer.appendGatewayRuntimeAudit(digest, (installationId, grant) => {
+      writer.state.appendGatewayRuntimeAudit(digest, (installationId, grant, admission) => {
         if (request.headers["x-openclaw-runtime-audit-source"] !== grant.runtimeSource) {
           throw failure(
             403,
@@ -350,7 +387,12 @@ export function registerGatewayRuntimeAudit(
             "The runtime audit credential does not match the source.",
           );
         }
-        return gatewayAuditEvidence(installationId, grant, request.body);
+        return gatewayAuditEvidence(
+          installationId,
+          grant,
+          writer.collection(admission),
+          request.body,
+        );
       }),
     );
     if (!saved) {
@@ -366,19 +408,24 @@ export function registerGatewayRuntimeAudit(
       const saved = await withIngestGuard(digest, reply, () => {
         const replay = parseReplayEnvelope(request.body);
         const sourceHeader = request.headers["x-openclaw-runtime-audit-source"];
-        return writer.appendGatewayRuntimeAuditReplay(
+        return writer.state.appendGatewayRuntimeAuditReplay(
           digest,
           typeof sourceHeader === "string" ? sourceHeader : undefined,
           replay,
           () => verifyRuntimeAuditReplay(replay, replay.verifier, replay.signature),
-          (installationId, original) => {
+          (installationId, original, admission) => {
             let decoded: unknown;
             try {
               decoded = JSON.parse(replay.body);
             } catch {
               throw failure(400, "INVALID_REQUEST", "The runtime audit event is invalid.");
             }
-            return gatewayAuditEvidence(installationId, original, decoded);
+            return gatewayAuditEvidence(
+              installationId,
+              original,
+              writer.collection(admission),
+              decoded,
+            );
           },
         );
       });
