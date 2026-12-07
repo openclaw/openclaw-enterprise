@@ -189,12 +189,9 @@ Use the same check across providers and clients.
 
 ## Future policy limits
 
-[Guardrails, #2968](https://github.com/openclaw/openclaw-enterprise/pull/2968)
-proposes reusable Installation and Namespace limits. This change can ship
-independently. If Guardrails later govern development mode, either scope can
-forbid an explicit request, even for an administrator or an otherwise isolated
-workload. Check applicable limits again before queued work runs. A limit can
-never opt an Agent in.
+Future [Guardrails](https://github.com/openclaw/openclaw-enterprise/pull/2968)
+could let an Installation or Namespace refuse a development request. They
+could never opt a deployment in. This proposal can ship independently.
 
 ## Delivery and verification
 
