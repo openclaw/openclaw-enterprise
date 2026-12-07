@@ -24,6 +24,5 @@ spec:
           oce-role: control
   syncPolicy:
     syncOptions:
-      # The CRDs exceed the client-side apply annotation limit.
       - ServerSideApply=true
       - FailOnSharedResource=true
