@@ -692,7 +692,12 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
         continue;
       }
       const rotating = isRotatingSourceType(bindingSourceType(context, delivery.sourceId));
-      const seedExpiry = Date.parse(delivery.expiresAt ?? "");
+      // Custody that still holds this token gives its own deadline, which a shortened
+      // or closed token has moved earlier.
+      const seedExpiry = Math.min(
+        Date.parse(delivery.expiresAt ?? ""),
+        status.expiresAt === undefined ? Infinity : Date.parse(status.expiresAt),
+      );
       if (rotating && target.status?.released === true) {
         rotations.push({ sourceRef, delivery, before: status.gitDelivery });
       } else if (rotating && seedExpiry > Date.now()) {
