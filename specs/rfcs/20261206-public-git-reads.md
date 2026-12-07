@@ -15,64 +15,63 @@ author: freeqaz-openai
 
 ## Summary
 
-Let an Agent clone a public GitHub dependency while it works on a private
-repository. Enable public clone and fetch by default for new OpenShell Agent
-revisions unless the Installation operator opts out or has a conflicting rule. Keep
-managed credentials and push access specific to selected repositories.
+An Agent that pushes to a private application also needs to clone public
+dependencies. Enable GitHub HTTPS reads by default on supported Sandboxes.
+Keep managed credentials and push access specific to selected repositories.
 
 ## Motivation
 
 The [local launcher](../../internal/occdev/kubernetes.go) gives Git a TLS
-passthrough to GitHub. The managed quickstart removes it so OpenShell can inspect
-requests before supplying credentials. That also removes the route to public
-dependencies outside the GitHub App installation.
+passthrough to GitHub. The managed quickstart removes it so OpenShell can
+inspect requests. That cuts off public dependencies outside the GitHub App
+installation. Box needs the same access with different network rules.
 
 ## Proposal
 
-Apply this default to the
-[OpenShell Sandbox Driver](../../docs/reference/drivers/openshell-sandbox.md) on
-Kubernetes Compute, including local clusters, for dedicated Codex and native
-OpenClaw. Other Sandbox Drivers and deployments without OpenShell keep their current
-behavior.
+Most operators can omit the setting. To select exactly which built-ins apply,
+set this top-level field in the Installation YAML.
 
-### Public reads
+```yaml
+sandboxNetworkPolicyDefaults:
+  - github-public-git
+```
 
-Any process in the Sandbox can use the generated `oce-public-git-reads` rule.
-Inspect TLS on `github.com:443` and enforce the REST rules with
-`enforcement: enforce`. Match one segment each for owner and repository. Accept URLs
-with or without the `.git` suffix.
+| Setting               | Behavior for new Agent revisions                                                          |
+| --------------------- | ----------------------------------------------------------------------------------------- |
+| Omitted               | Use recommended policies the Driver supports. Skip any that conflict with operator rules. |
+| `[github-public-git]` | Use exactly this built-in, even if OCE adds other defaults later.                         |
+| `[]`                  | Add no optional built-ins.                                                                |
 
-- Discovery permits `GET` and `HEAD` on `/{owner}/{repo}/info/refs` with
-  `service=git-upload-pack`. OpenShell includes `HEAD` in the `GET` match.
-- Fetch permits `POST /{owner}/{repo}/git-upload-pack`.
+Reject unknown or duplicate names. Reject an explicit selection if the Driver
+cannot honor it and explain why. Preserve custom rules, required runtime traffic and
+managed grants. The
+[delegation ceiling](../../docs/reference/sandbox-policies.md#authority-and-admission)
+still limits what editors can add.
 
-This rule has no credential Provider. GitHub decides which requests succeed. A
-caller can supply its own credentials, including for an unselected private
-repository. Even a managed repository limit of `none` leaves this route available.
-An [anonymous-only policy](0023-egress-proxy-credential-lifecycle/github-installation-access.md)
-would need stronger controls.
+### What an Agent can do
 
-### Managed access
+Any process in the revision can use the public rule on `github.com:443`.
+Public clone and fetch work with or without the `.git` suffix and require no
+GitHub App. [Managed grants](../../docs/guides/repository-credentials.md#register-the-app)
+use exact `.git` routes. The built-in adds no push, GitHub API, SSH, Git LFS
+or redirect permissions.
 
-[Managed Git](../../docs/reference/repository-credentials/access-levels.md#native-git-delivery)
-requires the paired OpenShell Credential Proxy and a supported TokenService model
-Source. Dedicated OpenClaw also requires service mode.
+| Example repository             | OCE credential | Git operations     |
+| ------------------------------ | -------------- | ------------------ |
+| Private application with Write | Yes            | Clone, fetch, push |
+| Private library with Read      | Yes            | Clone, fetch       |
+| Unselected public dependency   | No             | Clone, fetch       |
 
-For [Console setup](../../docs/guides/repository-credentials.md#register-the-app),
-install a GitHub App on the required repositories. An Installation administrator
-registers the App as a Client, approves the GitHub installation, grants the
-Namespace Read or Write and assigns the account and Client to the Agent. An
-authorized editor selects repositories and deploys the Agent.
-
-Keep the Provider on the exact managed `.git` routes. Read and Write allow fetch.
-Only Write allows push. The public rule adds no push, API, SSH, Git LFS or redirect
-permissions.
+GitHub decides what it serves. A caller can supply its own credentials, even
+for an unselected private repository. A managed limit of `none` leaves the
+public route available. To restrict Git to selected repositories, disable the
+built-in, check other rules and retire earlier revisions that retain access.
 
 ## Interface changes
 
 ### APIs
 
-No changes.
+Add the optional name list to Installation startup YAML. No HTTP API changes.
 
 ### IAM
 
@@ -80,88 +79,94 @@ No changes.
 
 ### Database entities
 
-No changes. Save the rule with the Agent revision's network defaults.
+No changes. Save the effective rules with each revision. Resolve defaults on
+new deployments, including automatic ones. Never add current defaults when
+restarting an older revision.
 
 ### Driver contracts
 
-The OpenShell Driver reads
-`drivers.sandbox.configuration.policy.allowPublicGitReads` when admitting a new
-revision, including automatic deployments. A conflict means an Installation rule
-uses the generated name or could overlap `github.com:443`.
+Each Driver renders the named policy in its own format. At admission, staging,
+activation, renewal and withdrawal, allow overlap with managed Git only when
+the public rule exactly matches the revision's saved rule and has no credential
+binding. Read back effective rules and bindings after changes. Reject other
+overlaps, including Agent additions.
 
-| Setting | No conflict   | Conflict                 |
-| ------- | ------------- | ------------------------ |
-| Omitted | Add the rule  | Omit the rule            |
-| `true`  | Add the rule  | Reject the configuration |
-| `false` | Omit the rule | Omit the rule            |
+**[OpenShell](../../docs/reference/drivers/openshell-sandbox.md).** On Kubernetes
+Compute, support dedicated Codex and native OpenClaw. Inspect TLS and set
+`enforcement: enforce`. Match one segment each for owner and repository.
 
-Always preserve operator rules. To restrict Git to selected repositories, opt out,
-check other grants and retire earlier revisions that retain access. Remove an older
-`source-control` passthrough before combining public and managed Git.
+- Allow `GET /{owner}/{repo}/info/refs` with `service=git-upload-pack`.
+  OpenShell also matches `HEAD`.
+- Allow `POST /{owner}/{repo}/git-upload-pack` for fetch.
 
-On fresh local OpenShell installations, `occ dev up` drops the generated
-passthrough. Both the Kubernetes-only and Compose control plane profiles use the
-public read default. Only the Kubernetes-only profile configures the Console-managed
-GitHub Backend and Repository Driver by default. Its Gateway requires authentication.
-The Compose profile permits unauthenticated Gateway users. Neither profile supplies
-an App or grants. Reusing an Installation preserves its configuration.
+An operator rule conflicts if it uses the generated name `oce-public-git-reads`
+or could overlap `github.com:443`. Remove the old `source-control` passthrough
+before combining public and managed Git.
 
-Both the Driver and the local `--sandbox-network-policy-file` accept
-`networkPolicies: []` with an optional `allowPublicGitReads` beside the list. The
-plugin quickstart uses the Kubernetes-only profile and requires exactly one
-`codex-plugin-artifacts` rule. It preserves repository settings and refuses to edit an
-Installation unless one GitHub Backend selects the configured Repository Driver.
+[Managed Git](../../docs/reference/repository-credentials/access-levels.md#native-git-delivery)
+requires the paired Credential Proxy and a supported TokenService model Source.
+Dedicated OpenClaw also requires service mode. On
+[withdrawal](../../docs/guides/credential-proxy.md#withdraw-repository-access),
+detach the Git Provider and remove managed routes. Keep withdrawal pending
+until readback confirms removal or the runtime retires. Access can continue
+in the meantime. Deploy a new revision to restore managed access.
 
-At admission, staging, activation, renewal and withdrawal, the Sandbox and
-Credential Proxy may combine managed Git with the public rule only if it exactly
-matches the revision’s saved rule and has no Provider binding. Reject other
-overlaps, including conflicting Agent additions. Read back the effective policy and
-Provider bindings after changes. A matching rule name alone is insufficient.
+**[Strands Box](../../docs/reference/drivers/strands-box.md#stock-launcher-preview).**
+Use the stock launcher where the Installation permits `github.com:443`.
+Permit Git without an App binding. Scope the Git authorization placeholder and Box
+credential destinations to selected repositories. Box can allow discovery for
+both Git services on the shared path. Only a Write grant permits the
+`git-receive-pack` POST. If withdrawal retires the Pod, verify public reads on
+the replacement revision.
 
-On [withdrawal](../../docs/guides/credential-proxy.md#withdraw-repository-access),
-the Worker removes the managed routes and detaches the Git Provider. Until it
-confirms removal or runtime retirement, withdrawal stays pending and access can
-continue. Preserve the saved public rule if the revision keeps running. Deploy a new
-revision to restore managed access.
+### Local setup
+
+On fresh OpenShell installations, `occ dev up` stops generating the passthrough.
+Both local profiles support the public default. Only the Kubernetes-only profile
+selects the managed GitHub Backend and Repository Driver by default. Its Gateway
+requires authentication. Compose permits unauthenticated Gateway users. Neither
+profile supplies an App or grants. Preserve existing Installation settings.
+
+Accept `sandboxNetworkPolicyDefaults` on its own in `--sandbox-network-policy-file`
+or alongside custom rules. An empty `networkPolicies: []` leaves built-ins unchanged.
+The Kubernetes-only plugin quickstart preserves repository settings. Before
+editing, require exactly one `codex-plugin-artifacts` rule and one GitHub
+Backend that selects the configured Repository Driver.
 
 ## Simplifications
 
-Reusing OpenShell avoids a separate public Git relay. Keeping the simpler
-passthrough would prevent request inspection on the shared destination.
+TLS passthrough prevents inspection on the shared host. One built-in lets each
+Driver reuse its existing enforcement without a relay or a new rule language.
 
 ## Acceptance Criteria
 
-- **AC-1. Defaults.** Inspect generated and effective policy on fresh local and
-  cluster installations with the option omitted and disabled. Check that the
-  launcher accepts an empty list and adds no passthrough in either local profile.
-  Verify that only the Kubernetes-only profile selects managed GitHub by default.
-  Check that the quickstart preserves explicit rules. With the default and no App, clone and
-  fetch a later commit with both URL spellings. With the option off and no other
-  grant, verify OpenShell blocks both. Exercise the conflict table. Changing the
-  default must leave existing revisions unchanged.
-- **AC-2. Enforcement.** At a controlled HTTPS origin, observe discovery (including
-  `HEAD`) and fetch without an OCE credential. For push discovery, push transfer and
-  unrelated paths without a grant, require an OpenShell denial and zero origin
-  requests. Deploy with Read, then Write, on a private repository. Fetch it and an
-  unselected public dependency each time. Verify managed credentials reach only the
-  selected routes. An unselected private fetch must fail without another credential.
-  Require the same push denial with Read and a successful push to the selected
-  repository with Write.
-- **AC-3. Withdrawal.** Select a public and a private repository. Use the same
-  public `.git` URL on the running revision throughout. At the controlled origin,
-  challenge Git for authentication and confirm managed delivery before and after
-  renewal. Withdraw the binding. Read back the effective policy and Provider
-  bindings at each step. Confirm removal of the managed routes and Provider. Repeat
-  the challenge and verify no OCE credential arrives. Then allow anonymous reads
-  and verify a successful fetch without credentials. Private fetch must fail
-  without another credential. OpenShell must block push before it reaches the
-  origin. Reject a changed or additional overlapping rule.
+Run the same Git workflow for each supported Driver. Record what reaches a
+controlled HTTPS origin. A failed Git command alone cannot prove enforcement.
+
+- **AC-1. Defaults.** With no App, clone and fetch a later commit using both URL
+  forms. Check omission, explicit selection, conflicts and invalid names.
+  With `[]` and no other grant, both forms must fail. Verify custom rules,
+  unrelated Git settings and older revisions retain their behavior.
+- **AC-2. Mixed access.** Fetch a private repository and an unselected public
+  dependency under Read, then Write. Verify credential delivery only on selected
+  routes. Only Write permits push. For denied pushes and unrelated paths, observe
+  a Sandbox denial and zero origin requests. Include push discovery on OpenShell.
+  On Box, check the push POST separately from discovery.
+- **AC-3. Withdrawal.** Challenge the same selected public `.git` URL before
+  and after renewal. Confirm managed delivery and read back rules and bindings
+  both times. Withdraw access and verify removal. Repeat the challenge without
+  caller credentials. No managed credential arrives. Allow anonymous reads at
+  the origin and verify public fetch. Private fetch and push fail.
+  On OpenShell keep the same revision running.
+  Reject an altered or extra overlapping rule.
+- **AC-4. Local setup.** Inspect generated and effective policy on both fresh
+  profiles with an empty custom list, with and without built-ins. Verify absence
+  of passthrough, Backend selection and preservation of explicit plugin settings.
 
 ## Delivery and verification
 
-Review the [Driver and matching runtime](https://github.com/openclaw/openclaw-enterprise/pull/8259)
-before the [local launcher](https://github.com/openclaw/openclaw-enterprise/pull/8260). Verify
-Git over HTTPS on stock OpenShell with both supported Harnesses. Use the managed
-setup above for AC-2 and AC-3. For local managed checks, use the Kubernetes-only
-profile. Record installed GitHub results separately from controlled origin
-observations. Installed verification remains pending.
+Review the [OpenShell Driver](https://github.com/openclaw/openclaw-enterprise/pull/8259)
+and [local launcher](https://github.com/openclaw/openclaw-enterprise/pull/8260)
+in order. Verify both Harnesses on stock OpenShell. Qualify stock Box separately
+before advertising support. Installed verification remains pending. Record live
+GitHub results separately from controlled tests.
