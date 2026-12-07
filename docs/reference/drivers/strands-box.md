@@ -187,7 +187,7 @@ For managed Sources, select the `occ` TokenService now and follow the
    - Existing Kubernetes namespace: [prepare it for Compute](kubernetes-compute/networking-and-isolation.md#namespaces-and-isolation) with the external ownership annotation, Restricted labels and tenant RoleBindings, then register via [`existingNamespace`](../namespaces.md#ownership-and-supported-operations).
      Never pass the OCE display name (for example, `team-test`) or `controlPlanePeer.namespace`.
 
-2. Install the rendered [admission policy and deny binding](../../flows/strands-box-companion.md#stock-launcher) for that Kubernetes namespace before enabling the RuntimeClass exemption; verify tenant RBAC and exclude alternate writers first.
+2. For a Restricted Namespace, install the rendered [admission policy and deny binding](../../flows/strands-box-companion.md#stock-launcher) before enabling the RuntimeClass exemption. Verify tenant RBAC and exclude alternate writers first. For Kubernetes 1.36 with Baseline enforcement, follow the [guarded tenant procedure](kubernetes-compute/configuration.md#guarded-stock-box-tenant) and verify its independently supplied all-Pod guard before switching enforcement.
 3. Configure `drivers.compute.configuration` and `strands-box-sandbox` with the Compute settings, `network.providerHarness` supervisor route, matching `kubernetes.io/arch` (`arm64` or `amd64`) and node seccomp profile, and control-plane peer. Replace `oce-0123456789abcde` with your Kubernetes namespace name:
 
 ```yaml
@@ -245,6 +245,7 @@ Only the named Agent uses this Source under `v8` `standalone` admission. Leave `
 
 - **Git.** Set `allowRepositoryAccess: true`, add `github.com:443` to `policy.network.endpoints`, [configure the GitHub Backend](../backends.md#github-repository-credentials) and approve repositories, then configure the stopped Agent's `repositoryAccess` (never attach installation Sources directly). See [Remove Git write access](../credential-sources/withdrawal.md#remove-git-write-access-from-one-strands-box-agent).
 - **GitHub API.** Omit `api.github.com:443` for Git alone. With it, Agents can read metadata without credentials (`GET /repos/{owner}/{repo}`) and open pull requests (`POST /repos/{owner}/{repo}/pulls`) when the Source and Namespace authorize `write`.
+- **Read issues and pull requests.** With that endpoint and [both read permissions](../repository-credentials/access-levels.md#reading-private-issues-and-pull-requests), any process in the Agent revision can read by repository name or ID. Box rejects paths containing `%`, `;`, or `//`. After `/issues/` or `/pulls/`, it also rejects `..` or `.+` followed by another dot. These checks ignore the query string.
 - **Issue creation.** With that endpoint, [Console-managed access](../repository-credentials/access-levels.md#console-managed-access) through OCC TokenService can also let any process in the Agent revision file issues (`POST /repos/{owner}/{repo}/issues`). The reviewed selection must permit issue creation. The App and Source must allow Issues write, and every repository on the token must have Write access.
 - **No repository access.** Omit `allowRepositoryAccess` and leave `repositoryNetworkPolicyCeiling` empty.
 - **Direct API Sources.** Attach `static` or configured `manual` OAuth Sources in `agent.credentialSources` with safe placeholder names, list each DNS host on port `443` in `policy.network.endpoints` (no IPv4 literals or wildcards), and make sure no path covers another binding's path or a public route on the same host, including `github.com`/`api.github.com` (prefer Repository Access for repository workflows); sibling paths such as `/v1/reports/**` and `/v1/reports-archive/**` do not overlap. Box admits `/usr/bin/curl` only with direct API or repository bindings and serves each over `credsd://api_<N>` (`secret-sources = true`), never the launcher environment. Static keys omit `expires_at` and `-refresh` (verified via `materialProof`); OAuth hot-reloads via `-refresh`. Adding endpoints stops refresh on running revisions until redeploy.
@@ -258,3 +259,11 @@ Only the named Agent uses this Source under `v8` `standalone` admission. Leave `
 - **Material limits.** Each JSON file (`material.json` / `tokens.json`) has a 64 KiB cap. Each secret must be 16–4096 printable ASCII bytes (`0x21`–`0x7E`) not starting with `strands_box_`. Static model/API Source updates return `409` while referenced by any active or retained revision (retire before rotating).
 - **Withdrawal.** Model Source withdrawal blocks new OCC HTTP chats; withdrawing only a GitHub or direct Source keeps chat working. After any Source withdrawal, refresh checks reject all Sources on that revision offline too (also verifying running state, grants, repository access and `credential_source:operate`). Already-authorized writes or provider mints (returning `503`) cannot be undone.
 - **Stop.** Running Pods keep static model/API keys and cached Git/OAuth tokens until expiry or provider revocation, but Stop blocks new OCC chats. Withdrawal completes as `revoked` only once the Pod and copies disappear. Retain the matching controller registration until cleanup completes; deployment, refresh and observation require an unchanged configuration while Stop and cleanup tolerate changes.
+
+### Check a denied shell command
+
+The stock launcher uses Node.js to start the Harness. Box checks separately
+whether the shell may start each program. If `node --version` exits with code
+126 and reports `[default-deny]` for `/usr/local/bin/node`, the shell lacks
+permission to run Node.js. Run your Node.js tests in CI or on your development
+machine.

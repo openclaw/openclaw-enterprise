@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { readFile, rm, writeFile } from "node:fs/promises";
-import { connect, createServer, isIP, type Socket } from "node:net";
+import { connect, createServer, isIPv4, type Socket } from "node:net";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { createServer as createTlsServer, type Server as TlsServer } from "node:tls";
@@ -11,6 +11,7 @@ import { selfSigned, signedLeaf } from "../../../tests/helpers/certificates.ts";
 import {
   agentPods,
   chatTurn,
+  checkCodexWorkspaceFile,
   deployAgentRevision,
   idHash,
   readyGateway,
@@ -51,11 +52,31 @@ interface ControlledProxy {
   unref: () => void;
 }
 
-async function bridgeAddress(stack: SmokeStack): Promise<string> {
-  const { stdout } = await run("docker", ["network", "inspect", `k3d-${stack.state.cluster}`]);
-  const value = JSON.parse(stdout)[0]?.IPAM?.Config?.[0]?.Gateway;
-  assert.equal(isIP(value), 4, "the owned k3d bridge needs an IPv4 gateway");
-  return value as string;
+function assertLocalGateway(address: unknown): asserts address is string {
+  assert.ok(
+    typeof address === "string" &&
+      isIPv4(address) &&
+      address !== "0.0.0.0" &&
+      Object.values(networkInterfaces()).some((entries) =>
+        entries?.some((entry) => entry.family === "IPv4" && entry.address === address),
+      ),
+    "the owned k3d bridge needs a local IPv4 gateway for channel proxies. " +
+      "Run First Agent Smoke on the Linux Docker host that owns the bridge.",
+  );
+}
+
+export async function readChannelProxyAddress(cluster: string): Promise<string> {
+  let address: unknown;
+  try {
+    const { stdout } = await run("docker", ["network", "inspect", `k3d-${cluster}`]);
+    address = JSON.parse(stdout)?.[0]?.IPAM?.Config?.[0]?.Gateway;
+  } catch {
+    throw new Error(
+      "Cannot inspect the k3d bridge for channel proxies. Check the Docker context and cluster network on the Linux Docker host.",
+    );
+  }
+  assertLocalGateway(address);
+  return address;
 }
 
 async function proxyServer(address: string, tls?: ProxyCertificate): Promise<ControlledProxy> {
@@ -172,13 +193,7 @@ export async function startChannelProxies(
   material: ProxyCertificate,
   wrong: ProxyCertificate,
 ): Promise<[ControlledProxy, ControlledProxy, ControlledProxy]> {
-  assert.ok(
-    address !== "0.0.0.0" &&
-      Object.values(networkInterfaces()).some((entries) =>
-        entries?.some((entry) => entry.family === "IPv4" && entry.address === address),
-      ),
-    "the owned k3d bridge needs a local IPv4 gateway",
-  );
+  assertLocalGateway(address);
   const started: ControlledProxy[] = [];
   const open = async (tls?: ProxyCertificate) => {
     const proxy = await proxyServer(address, tls);
@@ -826,6 +841,35 @@ async function containment(
   return gateway;
 }
 
+export function deployInitialChannelPair<Admission, Revision>(
+  smokeStep: SmokeStep,
+  [a, b]: readonly [Admission, Admission],
+  deploy: (
+    admission: Admission,
+    context: ChannelProxyDeployment,
+    stopPolling: AbortSignal,
+  ) => Promise<Revision>,
+) {
+  return smokeStep("channel-proxy-initial-deploy", async () => {
+    const stopPolling = new AbortController();
+    const start = async (admission: Admission, context: ChannelProxyDeployment) =>
+      deploy(admission, context, stopPolling.signal);
+    const pair = [
+      start(a, "channel-proxy-initial-deploy-a"),
+      start(b, "channel-proxy-initial-deploy-b"),
+    ] as const;
+    try {
+      return await Promise.all(pair);
+    } catch (firstFailure) {
+      // Cleanup stops both Agents. Let the other deployment finish its current
+      // operation before handing control back, even if it also fails.
+      stopPolling.abort();
+      await Promise.allSettled(pair);
+      throw firstFailure;
+    }
+  });
+}
+
 export async function proveControlledChannelProxy(
   stack: SmokeStack,
   admissions: [CodexAdmission, CodexAdmission],
@@ -833,7 +877,7 @@ export async function proveControlledChannelProxy(
   { step: smokeStep, move }: ReturnType<typeof observeChannelProxyWorkspaceReads>,
 ) {
   const [address, ca] = await Promise.all([
-    bridgeAddress(stack),
+    readChannelProxyAddress(stack.state.cluster),
     readFile(join(modelDirectory, "ca.pem"), "utf8"),
   ]);
   // Keep CA-signed leaf issuance serial so OpenSSL does not race on ca.srl.
@@ -878,21 +922,22 @@ export async function proveControlledChannelProxy(
     async function deploy(
       admission: CodexAdmission,
       context: ChannelProxyDeployment,
+      stopPolling?: AbortSignal,
     ): Promise<ProxyDeployment> {
       const agentId = admission.agent.id;
-      const revision = await deployAgentRevision(stack, admission.agent, { smokeStep, context });
+      const revision = await deployAgentRevision(
+        stack,
+        admission.agent,
+        { smokeStep, context },
+        { stopPolling },
+      );
       return {
         admission,
         revisionId: revision.id,
         readGateway: () => readyGateway(stack, agentId, revision, context),
       };
     }
-    const [initialA, initialB] = await smokeStep("channel-proxy-initial-deploy", () =>
-      Promise.all([
-        deploy(a, "channel-proxy-initial-deploy-a"),
-        deploy(b, "channel-proxy-initial-deploy-b"),
-      ]),
-    );
+    const [initialA, initialB] = await deployInitialChannelPair(smokeStep, admissions, deploy);
     const aRevision = initialA.revisionId;
     await Promise.all([waitSocket("A"), waitSocket("B")]);
     const admissionEvents = await modelEvents();
@@ -1065,11 +1110,20 @@ export async function proveControlledChannelProxy(
     const movedGateway = await movedDeployment.readGateway();
     await assertForwardedConnect(stack, movedGateway, https);
 
+    const workspaceEdit = `<!-- First Agent Smoke before clearing proxy ${randomUUID()} -->\n`;
+    log("Saving and checking Agent A's USER.md before clearing its proxy");
+    await checkCodexWorkspaceFile(stack, a.agent, workspaceEdit, { write: true });
+
     await stack.api("PATCH", base, { networkProxy: null });
     const aSocketsBeforeClear = await socketCount("A");
     const proxiesBeforeClear = proxyCounts(proxies);
     const directDeployment = await smokeStep("channel-proxy-clear-deploy", () =>
       deploy(a, "channel-proxy-clear-deploy-a"),
+    );
+    assert.notEqual(
+      directDeployment.revisionId,
+      movedDeployment.revisionId,
+      "clearing Agent A's proxy did not create a new revision",
     );
     await waitSocket("A", aSocketsBeforeClear);
     assert.deepEqual(
@@ -1088,6 +1142,8 @@ export async function proveControlledChannelProxy(
       proxiesBeforeClear,
       "cleared selection contacted an upstream proxy during the direct CONNECT check",
     );
+    log("Checking Agent A's saved USER.md after clearing its proxy");
+    await checkCodexWorkspaceFile(stack, a.agent, workspaceEdit);
 
     const badCredential = await grantSource(stack, a, bad.authorization, "a-bad-cert");
     await stack.api("PATCH", base, {
