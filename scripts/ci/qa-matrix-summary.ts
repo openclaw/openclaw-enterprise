@@ -156,6 +156,7 @@ const stages = new Map([
   ],
   ["real model nonce, unauthenticated denial and exact identity", "model turn"],
   ["embedded configured-provider Source and real model turn", "configured provider"],
+  ["dedicated text-only model catalog and real model turn", "dedicated model catalog"],
   ["trusted native UI and live WebSocket model response", "native UI"],
   ["Source authorization, native Gateway delivery and revision cleanup", "Gateway delivery"],
   ["ordinary Agent cleanup", "Agent cleanup"],

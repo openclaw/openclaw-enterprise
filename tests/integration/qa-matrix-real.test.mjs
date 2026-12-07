@@ -218,8 +218,13 @@ test(
   async (context) => {
     const selection = selectQaMatrix();
     validateQaInputs(selection);
-    const { createQaInstallation, prepareQaPluginCatalogs, createQaAgent, cleanupQaScenario } =
-      await import("../helpers/qa-installation.mjs");
+    const {
+      createQaInstallation,
+      prepareQaPluginCatalogs,
+      createQaAgent,
+      cleanupQaScenario,
+      redeployQaModel,
+    } = await import("../helpers/qa-installation.mjs");
     const { protectedText } = await import("../helpers/qa-secrets.ts");
     const { createQaReport } = await import("../helpers/qa-report.mjs");
     const { createQaBrowser } = await import("../helpers/qa-browser.mjs");
@@ -427,8 +432,9 @@ test(
     for (const installation of selection.installations.filter((value) =>
       selection.cells.some((cell) => cell.installation === value && cell.scenarios.length > 0),
     )) {
+      const sandboxDriver = process.env.OCC_TEST_QA_SANDBOX_DRIVER ?? "none";
       await context.test(
-        `${installation} OCC + Kubernetes compute / Sandbox ${process.env.OCC_TEST_QA_SANDBOX_DRIVER ?? "none"}`,
+        `${installation} OCC + Kubernetes compute / Sandbox ${sandboxDriver}`,
         { timeout: 7_000_000 },
         async (installationContext) => {
           const f = await stage(
@@ -441,6 +447,7 @@ test(
                 installation,
                 artifacts,
                 {
+                  sandboxDriver,
                   repositoryInputs: selection.repository,
                   disableNativeAdmin: selection.cells
                     .filter((cell) => cell.installation === installation)
@@ -532,6 +539,7 @@ test(
                             owner,
                             apiKeyAuth: name === "codex-search-config" || name === "http-chat",
                             httpChat: name === "http-chat",
+                            modelUi: name === "model-ui",
                           });
                         },
                       );
@@ -582,121 +590,83 @@ test(
                   scenarios.push([
                     "model-ui",
                     async (agent, step) => {
-                      // Retain the exact revision's redacted cause before ordinary Agent cleanup.
-                      const modelStep = (title, action) =>
-                        step(title, () => agent.native.withRuntimeFailureLogs(agent, action));
-                      await modelStep(
+                      const dedicated = sandboxDriver === "openshell";
+                      async function modelTurn(nonce) {
+                        const gateway = await f.gatewayUrl(agent);
+                        try {
+                          await assertGatewayModelTurn({
+                            gatewayUrl: gateway.url,
+                            gatewayPassword: gateway.gatewayPassword,
+                            nonce,
+                            secrets: [
+                              await protectedText(
+                                process.env.OCC_TEST_QA_OPENAI_KEY_FILE,
+                                "model credential",
+                              ),
+                            ],
+                          });
+                          assert.equal(
+                            (await f.pod(agent, "gateway")).metadata.uid,
+                            gateway.pod.metadata.uid,
+                          );
+                          assert.equal(agent.revision.gatewayManagedMode, true);
+                          const current = await f.api(
+                            "GET",
+                            `/namespaces/${agent.namespaceId}/agents/${agent.id}`,
+                          );
+                          assert.equal(current.activeRevisionId, agent.revision.id);
+                          return {
+                            agentId: agent.id,
+                            revisionId: agent.revision.id,
+                            gatewayManagedMode: agent.revision.gatewayManagedMode,
+                            podUid: gateway.pod.metadata.uid,
+                            // Only Embedded runs the Harness in the Gateway Pod.
+                            ...(dedicated ? {} : { nativePodUid: gateway.pod.metadata.uid }),
+                            images: gateway.pod.status.containerStatuses.map(
+                              ({ name, imageID }) => ({ name, imageID }),
+                            ),
+                            nonce,
+                            unauthenticatedRejected: true,
+                          };
+                        } finally {
+                          await gateway.close();
+                        }
+                      }
+                      await step(
                         "real model nonce, unauthenticated denial and exact identity",
                         async () => {
-                          const gateway = await f.gatewayUrl(agent);
-                          try {
-                            const nonce = `QA_MODEL_${randomUUID()}`;
-                            await assertGatewayModelTurn({
-                              gatewayUrl: gateway.url,
-                              gatewayPassword: gateway.gatewayPassword,
-                              nonce,
-                              secrets: [
-                                await protectedText(
-                                  process.env.OCC_TEST_QA_OPENAI_KEY_FILE,
-                                  "model credential",
-                                ),
-                              ],
-                            });
-                            assert.equal(
-                              (await f.pod(agent, "gateway")).metadata.uid,
-                              gateway.pod.metadata.uid,
-                            );
-                            assert.equal(agent.revision.gatewayManagedMode, true);
-                            assert.equal(
-                              (
-                                await f.api(
-                                  "GET",
-                                  `/namespaces/${agent.namespaceId}/agents/${agent.id}`,
-                                )
-                              ).activeRevisionId,
-                              agent.revision.id,
-                            );
-                            await f.record(`${preset}-model`, {
-                              agentId: agent.id,
-                              revisionId: agent.revision.id,
-                              gatewayManagedMode: agent.revision.gatewayManagedMode,
-                              podUid: gateway.pod.metadata.uid,
-                              nativePodUid: gateway.pod.metadata.uid,
-                              images: gateway.pod.status.containerStatuses.map(
-                                ({ name, imageID }) => ({
-                                  name,
-                                  imageID,
-                                }),
-                              ),
-                              nonce,
-                              unauthenticatedRejected: true,
-                            });
-                          } finally {
-                            await gateway.close();
-                          }
+                          const turn = await agent.native.withRuntimeFailureLogs(agent, () =>
+                            modelTurn(`QA_MODEL_${randomUUID()}`),
+                          );
+                          await f.record(`${preset}-model`, turn);
+                        },
+                      );
+                      let replacement;
+                      await step(
+                        dedicated
+                          ? "dedicated text-only model catalog and real model turn"
+                          : "embedded configured-provider Source and real model turn",
+                        async () => {
+                          const model = await redeployQaModel(f, agent);
+                          replacement = agent.revision.id;
+                          const turn = await agent.native.withRuntimeFailureLogs(agent, () =>
+                            modelTurn(`QA_CUSTOM_${randomUUID()}`),
+                          );
+                          await f.record(
+                            dedicated ? "dedicated-model-catalog" : "embedded-configured-provider",
+                            { ...turn, model },
+                          );
                         },
                       );
                       await step(
-                        "embedded configured-provider Source and real model turn",
-                        async () => {
-                          // Keep the admitted model and Source, changing only the logical provider.
-                          const values = structuredClone(agent.configuration.values);
-                          const selected = values.agents.defaults.model;
-                          const primary =
-                            typeof selected === "string" ? selected : selected.primary;
-                          const id = primary.slice(primary.indexOf("/") + 1);
-                          const custom = `configured/${id}`;
-                          values.models.providers = {
-                            configured: {
-                              ...values.models.providers.openai,
-                              apiKey: {
-                                source: "env",
-                                provider: "default",
-                                id: "OCE_MODEL_API_KEY",
-                              },
-                            },
-                          };
-                          values.agents.defaults.model = custom;
-                          values.agents.defaults.models = {
-                            [custom]: {
-                              ...values.agents.defaults.models[primary],
-                              agentRuntime: { id: "openclaw" },
-                            },
-                          };
-                          await f.api(
-                            "PATCH",
-                            `/namespaces/${agent.namespaceId}/configurations/${agent.configuration.id}`,
-                            { values },
-                          );
-                          await f.deployAndWait(agent);
-                          const gateway = await f.gatewayUrl(agent);
-                          try {
-                            await assertGatewayModelTurn({
-                              gatewayUrl: gateway.url,
-                              gatewayPassword: gateway.gatewayPassword,
-                              nonce: `QA_CUSTOM_${randomUUID()}`,
-                              secrets: [
-                                await protectedText(
-                                  process.env.OCC_TEST_QA_OPENAI_KEY_FILE,
-                                  "model credential",
-                                ),
-                              ],
-                            });
-                          } finally {
-                            await gateway.close();
-                          }
-                          await f.record("embedded-configured-provider", {
-                            agentId: agent.id,
-                            revisionId: agent.revision.id,
-                            model: custom,
-                          });
-                        },
-                      );
-                      await modelStep(
                         "trusted native UI and live WebSocket model response",
                         async () => {
                           assert.ok(browser, "blocked by browser setup failure");
-                          await browser.verify(agent);
+                          assert.ok(replacement, "blocked by model redeployment failure");
+                          assert.equal(agent.revision.id, replacement);
+                          await agent.native.withRuntimeFailureLogs(agent, () =>
+                            browser.verify(agent),
+                          );
                         },
                       );
                     },

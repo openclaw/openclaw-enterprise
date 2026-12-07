@@ -334,7 +334,12 @@ export async function deployQaAgentAndWait(
       assert.ok(typeof value.status === "string", "expected deployment status");
       const error = asRecord(value.error);
       observeStatus(value);
-      if (error?.code === "RUNTIME_AUTHENTICATION_FAILED" && agent.preset === "OpenClaw") {
+      // Only Embedded delivers model credentials to the Gateway.
+      if (
+        error?.code === "RUNTIME_AUTHENTICATION_FAILED" &&
+        agent.preset === "OpenClaw" &&
+        asRecord(asRecord(revision)?.harness)?.mode === "embedded"
+      ) {
         await recordAuthenticationDiagnostic(f, agent.id, revision.id);
       }
       // Keep the detailed diagnosis separate from the fixed public observation.
