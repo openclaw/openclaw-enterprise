@@ -344,18 +344,16 @@ async function kubernetesOnlyFixture(t, scenario) {
 }
 
 test("Kubernetes-only dev-up names a Docker stack holding its API port before creating anything", async (t) => {
-  // A Docker-compatible stack left running holds the loopback API port; k3d would fail
-  // later with only "port is already allocated". The preflight names the port, the
-  // container, and the command that stops that stack.
+  // The project label identifies the port holder. This shell could select a
+  // different stack for shutdown.
   const fixture = await kubernetesOnlyFixture(t, "docker-stack-holds-api-port");
   const result = await runDevUp([], fixture.env);
   assert.notEqual(result.status, 0);
-  assert.ok(
-    result.stderr.includes(
-      `host port 127.0.0.1:${fixture.env.OPENCLAW_DEV_PORT} (OPENCLAW_DEV_PORT) is already published by container openclaw-enterprise-development-controller-1: a Docker-compatible development stack (Compose project openclaw-enterprise-development) may be running; stop it with OCC_DEVELOPMENT_COMPUTE_DRIVER=docker occ dev down`,
-    ),
-    result.stderr,
-  );
+  assert.ok(result.stderr.includes(`127.0.0.1:${fixture.env.OPENCLAW_DEV_PORT}`), result.stderr);
+  assert.match(result.stderr, /container openclaw-enterprise-development-controller-1/);
+  assert.match(result.stderr, /Compose project openclaw-enterprise-development/);
+  assert.match(result.stderr, /Set OPENCLAW_DEV_PORT to a free port/);
+  assert.doesNotMatch(result.stderr, /occ dev down/);
   await assert.rejects(stat(fixture.env.OCC_DEVELOPMENT_STATE_DIRECTORY), { code: "ENOENT" });
   const commands = await readJsonLines(fixture.env.SAFETY_LOG);
   assert.equal(

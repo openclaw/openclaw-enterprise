@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: 2026-12-04
-last_updated_session: authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82
+updated: 2026-12-06
+last_updated_session: authoring-run/beb47749-7e5b-470a-9a62-e3d67d93b997
 ---
 
 # Compose development startup
@@ -199,10 +199,16 @@ does not call `scripts/setup-channel-egress` and requires neither `python3` nor 
 Both k3d profiles use legacy iptables. On Linux sharing the host kernel,
 `internal/occdev/iptables_k3d.go:checkLegacyNATTable` checks legacy iptables and
 `br_netfilter`, failing fast when module metadata confirms unloaded or absent.
-`internal/occdev/host_ports_k3d.go:checkDevelopmentHostPorts` matches TCP
-bindings overlapping exact `127.0.0.1` (and wildcards), falls back to
-`io.podman.compose.project`, and restricts the Docker stack hint to
-`dockerDevelopmentComposeProject`. Both profiles honor an IPv4 node resolver
+
+`internal/occdev/host_ports_k3d.go:checkDevelopmentHostPorts` checks TCP
+bindings on `127.0.0.1`, including wildcard bindings. On a conflict, startup
+names the container and suggests a free port. It reports any k3d cluster or
+Compose project, with `io.podman.compose.project` as the fallback label.
+If startup needs the same name, the error identifies the setting to change.
+For the Compose controller, it points to the published host port because the
+mapping can override `OPENCLAW_DEV_PORT`.
+
+Both profiles honor an IPv4 node resolver
 (Linux Docker selects the first glibc nameserver) without changing host DNS;
 `internal/occdev/node_dns_k3d.go:checkDevelopmentNodeDNS` fails on refused DNS.
 For local registries, `internal/occdev/registry_k3d.go` treats Docker 29's
@@ -432,6 +438,7 @@ Ambiguity, success and cleanup yield none; stdout is unauthenticated.
 
 ## Changelog
 
+- 2026-12-06 10:14: Describe how startup identifies occupied ports and conflicting names. (authoring-run/beb47749-7e5b-470a-9a62-e3d67d93b997 - 1b6f830fb0e01b8f6532068b281aef589e689464)
 - 2026-12-04 16:47: Create the TokenService storage Namespace before starting the API in either mode. (authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82 - 30f02fe5be7b2bd8c4220b0b4a4ea361c926c695)
 - 2026-12-04 09:05: Sync preflights, endpoint/state validation, CRD retries, Docker 29 registry checks, build CA forwarding, and Compose/Podman browser-proxy mounts with `main`.
 
