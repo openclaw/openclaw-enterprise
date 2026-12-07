@@ -418,9 +418,13 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
       validateFullIntegrationPreflight({
         env,
         github: async (request) => {
-          if (request.path.startsWith("/environments/")) return approvalApi()(request);
+          if (request.path.startsWith("/environments/")) {
+            return approvalApi()(request);
+          }
           const reply = await history(request);
-          if (!("jobs" in reply)) return reply;
+          if (!("jobs" in reply)) {
+            return reply;
+          }
           const jobs = reply.jobs.map((row) =>
             row.name === "OpenShell (openshell-policy)" ? { ...row, ...change } : row,
           );
