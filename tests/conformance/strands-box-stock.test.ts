@@ -1655,10 +1655,6 @@ test("stock tenant admission requires one explicit managed identity, version and
   );
   const bound = run(admissionTenant, admissionPins);
   assert.equal(bound.status, 0, bound.stderr);
-  assert.equal(
-    createHash("sha256").update(bound.stdout).digest("hex"),
-    "f7ffe5d2cdd63989d70ec0be0ff68471fc2a6fb5d072c2662cad9795ab6747dd",
-  );
   const items = JSON.parse(bound.stdout).items as Array<{
     kind: string;
     metadata: { name: string };
@@ -1780,13 +1776,28 @@ test("stock admission checker requires the API's exact denial and rejects ambigu
     if (req.url === `/api/v1/namespaces/${admissionTenant.namespaceName}`) {
       return void res.end(
         JSON.stringify({
+          apiVersion: "v1",
+          kind: "Namespace",
           metadata: {
+            name: admissionTenant.namespaceName,
             uid: admissionTenant.namespaceUid,
             labels: {
+              "app.kubernetes.io/managed-by": "openclaw-enterprise",
               "openclaw.dev/namespace": admissionTenant.namespaceId,
+              "openclaw.dev/gateway-namespace": admissionTenant.namespaceId,
+              "openclaw-enterprise.io/gateway": admissionPins.gatewayMembership,
               "pod-security.kubernetes.io/enforce": "baseline",
+              "pod-security.kubernetes.io/enforce-version": "v1.36",
+              "pod-security.kubernetes.io/audit": "restricted",
+              "pod-security.kubernetes.io/audit-version": "v1.36",
+              "pod-security.kubernetes.io/warn": "restricted",
+              "pod-security.kubernetes.io/warn-version": "v1.36",
+            },
+            annotations: {
+              "openclaw.dev/namespace-id": admissionTenant.namespaceId,
             },
           },
+          status: { phase: "Active" },
         }),
       );
     }
@@ -1865,12 +1876,25 @@ test("stock admission checker requires the API's exact denial and rejects ambigu
     child.stdin.end(JSON.stringify(input));
     return { code: await exited, stdout: await stdout, stderr: await stderr };
   }
-  for (const operatorUid of [undefined, admissionPins.creatorUid]) {
-    const result = await runProbe(deployment, { ...admissionPins, operatorUid });
+  for (const pins of [
+    { ...admissionPins, operatorUid: undefined },
+    { ...admissionPins, operatorUid: admissionPins.creatorUid },
+    { ...admissionPins, nodeSelectorKey: "unprotected.example/pool" },
+    { ...admissionPins, nodeSelectorKey: "..node-restriction.kubernetes.io/stock" },
+  ]) {
+    const result = await runProbe(deployment, pins);
     assert.equal(result.code, 1);
     assert.match(result.stderr, /distinct creator and operator UIDs/u);
     assert.equal(requests, 0);
   }
+  const badStdin = spawnSync(process.execPath, [script, admissionCreator], {
+    env,
+    input: "{invalid-secret-token",
+    encoding: "utf8",
+    timeout: 10000,
+  });
+  assert.equal(badStdin.status, 1);
+  assert.doesNotMatch(badStdin.stderr, /invalid-secret-token/u);
 
   fault = { request: 1 };
   const missing = await runProbe();

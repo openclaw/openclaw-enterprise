@@ -132,7 +132,7 @@ async function run(args: string[]) {
     return;
   }
   process.umask(0o077);
-  const { values } = parseArgs({
+  const { values, positionals } = parseArgs({
     args,
     options: {
       site: { type: "string" },
@@ -140,13 +140,15 @@ async function run(args: string[]) {
       routing: { type: "string" },
       "out-dir": { type: "string" },
     },
+    allowPositionals: false,
   });
   assert.ok(
-    args.length === 8 && values.site && values.tenant && values.routing && values["out-dir"],
+    positionals.length === 0 && values.site && values.tenant && values.routing && values["out-dir"],
   );
   const output = resolve(values["out-dir"]);
   await checkParent(output);
   const scratch = await mkdtemp(join(dirname(output), ".stock-admission-"));
+  let createdOutput = false;
   try {
     const result = await deployment(
       scratch,
@@ -157,7 +159,13 @@ async function run(args: string[]) {
     const staged = join(scratch, "approved-deployment.json");
     await writeFile(staged, JSON.stringify(result) + "\n", { flag: "wx", mode: 0o600 });
     await mkdir(output, { mode: 0o700 });
+    createdOutput = true;
     await link(staged, join(output, "approved-deployment.json"));
+  } catch (error) {
+    if (createdOutput) {
+      await rm(output, { recursive: true, force: true });
+    }
+    throw error;
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }

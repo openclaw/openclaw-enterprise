@@ -193,12 +193,13 @@ for both dry-runs on every serving path.
 Restart the private proxy. Verify its owner, private socket directory and original caller.
 Impersonate only the Pod creator. Leave temporary Namespace update and
 operator impersonation rights revoked. Use the pinned tenant, image, creator
-and `CREATOR_UID`. Choose a fresh private directory and `POD_NAME` per pair.
-Disable shell tracing.
+and `CREATOR_UID`. Change to a fresh private (`0700`) directory (`PROBE_DIR`) and
+choose a fresh `POD_NAME` per pair. Disable shell tracing.
 
 ```bash
 set -euo pipefail
 umask 077
+cd "${PROBE_DIR:?}"
 jq -n --arg name "${POD_NAME:?}" --arg ns "${TENANT_NAMESPACE:?}" --arg image "${COMPANION_IMAGE:?}" '
   {apiVersion:"v1",kind:"Pod",metadata:{name:$name,namespace:$ns},
    spec:{hostUsers:false,automountServiceAccountToken:false,

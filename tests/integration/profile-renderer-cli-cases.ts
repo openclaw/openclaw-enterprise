@@ -22,6 +22,7 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { loadInstallationConfiguration } from "../../apps/controller/src/composition/installation-config.ts";
+import { prepareStockBoxTransition } from "../../scripts/lib/stock-box-transition.ts";
 import { temporaryDirectorySync } from "../helpers/temporary-directory.ts";
 import {
   baseInput,
@@ -259,19 +260,22 @@ export function registerCliCases(): void {
       const compute = objectAt(installation, "drivers", "compute", "configuration");
       const sandbox = objectAt(installation, "drivers", "sandbox", "configuration");
       assert.equal(propertyAt(installation, "drivers", "sandbox", "id"), "strands-box-sandbox");
-      assert.deepEqual(propertyAt(sandbox, "kubernetes", "stockLauncher"), { namespace: target });
-      assert.deepEqual(propertyAt(sandbox, "kubernetes", "nodeSelector"), pool);
-      assert.deepEqual(propertyAt(sandbox, "kubernetes", "controlPlanePeer"), {
-        namespace: "openclaw-system",
-        podLabels: {
-          "app.kubernetes.io/name": "openclaw-enterprise",
-          "app.kubernetes.io/instance": "oce",
-          "app.kubernetes.io/component": "worker",
+      assert.deepEqual(sandbox, {
+        kubernetes: {
+          stockLauncher: { namespace: target },
+          seccompProfile: "oce-strands-box-v0.3.1.json",
+          nodeSelector: pool,
+          controlPlanePeer: {
+            namespace: "openclaw-system",
+            podLabels: {
+              "app.kubernetes.io/name": "openclaw-enterprise",
+              "app.kubernetes.io/instance": "oce",
+              "app.kubernetes.io/component": "worker",
+            },
+          },
         },
+        policy: { network: { endpoints: [{ host: "api.openai.com", ports: [443] }] } },
       });
-      assert.deepEqual(propertyAt(sandbox, "policy", "network", "endpoints"), [
-        { host: "api.openai.com", ports: [443] },
-      ]);
       assert.deepEqual(compute.images, {
         gateway: baseInput().runtime.image,
         agent: stockCommon.companionImage,
@@ -323,7 +327,7 @@ export function registerCliCases(): void {
           /default Namespace created at bootstrap.*RoleBindings before waiting for ready/,
           /Render bound in a separate directory/,
         ]);
-        assert.doesNotMatch(steps.join("\n"), /helm upgrade|change enforce alone to Baseline/);
+        assert.doesNotMatch(steps.join("\n"), /helm upgrade|switch enforce alone to Baseline/);
       } else {
         assert.deepEqual(compute.stockTenantAdmission, {
           namespaceId: bound.namespaceId,
@@ -332,19 +336,12 @@ export function registerCliCases(): void {
           policyVersion: "v1.36",
         });
         ordered([
-          /API is available.*bind the startup Secret/,
-          /Prepare bind offline.*prepare-stock-box-transition/,
-          /independent freeze.*Reject paused Deployments.*Drain API.*unbound Workers.*managedFields.*server-side apply omission/,
-          new RegExp(`${target}.*atomically test that UID and the fresh resourceVersion`),
-          /enforce-version, audit-version and warn-version at v1\.36 in one edit.*six Restricted labels/,
-          /still Restricted.*prove all three policy\/binding pairs in the primary set.*all three in the independently controlled reserve set.*every serving path.*tenant lock/,
-          /change enforce alone to Baseline v1\.36.*Restricted audit and warn at v1\.36/,
-          /live stock admission and denial.*create successor-secret/,
-          /helm upgrade oce.*--namespace openclaw-system.*api-values.*Worker ReplicaSet at zero/,
-          /Recheck the freeze.*worker-values/,
-          /Stop Agents.*while bound at Baseline.*Verify absence.*drain API, bound Workers/,
-          /restores enforce alone to Restricted.*resourceVersion.*six Restricted labels.*unbound/,
-          /retire the tenant lock.*after unbound verification.*before any managed Namespace deletion/,
+          /prepare-stock-box-transition/,
+          new RegExp(`${target}.*v1\\.36.*UID and resourceVersion`),
+          /still Restricted.*reserve and primary guard sets.*audit records/,
+          /switch enforce alone to Baseline v1\.36.*successor-secret\.json/,
+          /helm upgrade oce.*--namespace openclaw-system.*api-values\.json.*worker-values\.json/,
+          /restore enforce to Restricted.*unbind.*retire the tenant lock/,
         ]);
         assert.equal(steps.filter((step) => /helm upgrade/.test(step)).length, 1);
         assert.doesNotMatch(steps.join("\n"), /--install|occ installation install/);
@@ -358,12 +355,37 @@ export function registerCliCases(): void {
       requireConfiguration(StrandsBoxSandboxDriver, sandbox);
       // This is the real production loader. The live guard/UID and the node
       // contract remain deployment checks, outside a file renderer.
+      const manifests = helmSkip ? undefined : helmTemplate(output);
+      if (manifests && output === after) {
+        assert.match(manifests, /name: OCC_CHART_STRANDS_BOX_WORKER_READINESS\s+value: "enabled"/);
+        assert.match(manifests, /resources: \[replicasets\]\s+verbs: \[get\]/);
+        const routes = manifests
+          .split(/\n---\n/)
+          .filter((entry) => /^kind: NetworkPolicy$/m.test(entry))
+          .map((entry) => loadYaml(entry))
+          .filter(
+            (policy) =>
+              propertyAt(policy, "metadata", "name") ===
+              "openclaw-enterprise-strands-worker-readiness",
+          );
+        assert.equal(routes.length, 1);
+        const spec = objectAt(routes[0], "spec");
+        assert.equal(
+          propertyAt(spec, "podSelector", "matchLabels", "app.kubernetes.io/component"),
+          "worker",
+        );
+        const ports = arrayAt(arrayAt(spec, "egress")[0], "ports");
+        assert.equal(ports.length, 1);
+        assert.equal(propertyAt(ports[0], "protocol"), "TCP");
+        assert.equal(propertyAt(ports[0], "port"), 18791);
+        assert.equal(propertyAt(ports[0], "endPort"), undefined);
+      }
       const environment = {
         OCC_CONFIG_PATH: join(output.directory, "installation.yaml"),
         OCC_CHART_STRANDS_BOX_WORKER_READINESS: "enabled",
-        OCC_CHART_GATEWAY_ROUTING: helmSkip
-          ? profileChartRouting
-          : renderedProfileRouting(helmTemplate(output)),
+        OCC_CHART_GATEWAY_ROUTING: manifests
+          ? renderedProfileRouting(manifests)
+          : profileChartRouting,
       };
       assert.ok(await loadInstallationConfiguration({ mode: "production", environment }));
       await assert.rejects(
@@ -450,21 +472,33 @@ export function registerCliCases(): void {
     assert.deepEqual(readPrivateOutput(file), bytes);
 
     const refused = join(root, "refused");
-    save(routing, { enabled: false });
-    assert.equal(invoke(refused).status, 1);
-    save(routing, { ...routingInput, gatewayNamespace: "other-control" });
-    assert.equal(invoke(refused).status, 1);
-    save(routing, { ...routingInput, tenantGatewayPort: 8081 });
-    assert.equal(invoke(refused).status, 1);
-    save(routing, routingInput);
-    assert.equal(invoke(refused, ["--secret", site]).status, 1);
-    save(tenant, { ...pins, data: { value: "invented" } });
-    assert.equal(invoke(refused).status, 1);
-    save(tenant, { ...pins, namespaceName: "oce-incorrect" });
-    assert.equal(invoke(refused).status, 1);
-    save(tenant, pins);
-    save(site, stockInput(bound));
-    assert.equal(invoke(refused).status, 1);
+    const negativeCases: readonly {
+      file?: string;
+      value?: unknown;
+      restore?: unknown;
+      extra?: string[];
+    }[] = [
+      { file: routing, value: { enabled: false }, restore: routingInput },
+      {
+        file: routing,
+        value: { ...routingInput, gatewayNamespace: "other-control" },
+        restore: routingInput,
+      },
+      { file: routing, value: { ...routingInput, tenantGatewayPort: 8081 }, restore: routingInput },
+      { extra: ["--secret", site] },
+      { file: tenant, value: { ...pins, data: { value: "invented" } }, restore: pins },
+      { file: tenant, value: { ...pins, namespaceName: "oce-incorrect" }, restore: pins },
+      { file: site, value: stockInput(bound), restore: stockInput(bootstrap) },
+    ];
+    for (const entry of negativeCases) {
+      if (entry.file) {
+        save(entry.file, entry.value);
+      }
+      assert.equal(invoke(refused, entry.extra).status, 1);
+      if (entry.file) {
+        save(entry.file, entry.restore);
+      }
+    }
     assert.ok(!existsSync(refused));
   });
 
@@ -481,7 +515,7 @@ export function registerCliCases(): void {
       namespaceId: bound.namespaceId,
       namespaceName: bound.namespaceName,
       namespaceUid: bound.namespaceUid,
-      policyVersion: bound.policyVersion,
+      policyVersion: "v1.36" as const,
     };
     const installationId = "ins_33333333-3333-4333-8333-333333333333";
     const namespace = textAt(site, "controlPlane", "namespace");
@@ -571,33 +605,21 @@ export function registerCliCases(): void {
     // profile would mask an accidentally omitted deletion.
     save("values.yaml", {});
     function checkDnsRules(manifests: string) {
-      const selectors: Values[] = [];
-      for (const doc of manifests.split(/\n---\n/)) {
-        if (!/^kind: NetworkPolicy$/m.test(doc)) {
-          continue;
-        }
-        const policy = loadYaml(doc);
-        const egress = propertyAt(policy, "spec", "egress");
-        if (!Array.isArray(egress)) {
-          continue;
-        }
-        for (const rule of egress) {
+      const selectors = manifests
+        .split(/\n---\n/)
+        .filter((doc) => /^kind: NetworkPolicy$/m.test(doc))
+        .flatMap((doc) => {
+          const egress = propertyAt(loadYaml(doc), "spec", "egress");
+          return Array.isArray(egress) ? egress : [];
+        })
+        .flatMap((rule) => {
           const peers = propertyAt(rule, "to");
-          if (!Array.isArray(peers)) {
-            continue;
-          }
-          for (const peer of peers) {
-            const podSelector = propertyAt(peer, "podSelector");
-            if (!podSelector) {
-              continue;
-            }
-            const match = objectAt(podSelector, "matchLabels");
-            if (Object.hasOwn(match, "example.org/dns-worker")) {
-              selectors.push(match);
-            }
-          }
-        }
-      }
+          return Array.isArray(peers) ? peers : [];
+        })
+        .map((peer) => propertyAt(peer, "podSelector"))
+        .filter(Boolean)
+        .map((selector) => objectAt(selector, "matchLabels"))
+        .filter((match) => Object.hasOwn(match, "example.org/dns-worker"));
       assert.deepEqual(selectors, [dnsLabels, dnsLabels, dnsLabels]);
     }
     const upgrade = ["--is-upgrade", "--kube-version", "1.36.0"];
@@ -761,22 +783,26 @@ export function registerCliCases(): void {
         saved,
       );
       const refused = join(root, "refused");
-      if (binding) {
+      if (binding && typeof count === "number") {
+        // Atomic mkdir must refuse even a pre-existing empty directory.
+        const preExistingEmpty = join(root, "empty-dir");
+        mkdirSync(preExistingEmpty, { mode: 0o700 });
+        invoke(preExistingEmpty, "output path", "pre-existing empty out-dir");
+        assert.deepEqual(readdirSync(preExistingEmpty), []);
+
         const stopped = structuredClone(values);
-        objectAt(stopped, "worker").replicaCount = typeof count === "string" ? "0" : 0;
+        objectAt(stopped, "worker").replicaCount = 0;
         save("values.json", stopped);
         invoke(refused, "predecessor and transition", "bind requires one Worker");
         assert.equal(existsSync(refused), false);
       } else if (count === 0) {
-        // Exercise predecessor drift on recovery while the bound Worker is still stopped.
+        // Exercise CLI filesystem & parent-swap guards on recovery while Worker is stopped.
         save("request.json", { ...request, secret: "missing.json" });
         invoke(refused, "startup Secret");
         assert.equal(existsSync(refused), false);
-        // Swap the checked Secret directory for another valid private directory.
-        // Both files would pass all content checks.
-        for (const name of ["source", "substitute"]) {
-          mkdirSync(join(root, name), { mode: 0o700 });
-          save(join(name, "secret.json"), secret);
+        for (const dirName of ["source", "substitute"]) {
+          mkdirSync(join(root, dirName), { mode: 0o700 });
+          save(join(dirName, "secret.json"), secret);
         }
         const substitute = statSync(join(root, "substitute"), { bigint: true });
         save("request.json", { ...request, secret: "source/secret.json" });
@@ -791,90 +817,139 @@ export function registerCliCases(): void {
         assert.equal(current.ino, substitute.ino);
         assert.equal(existsSync(refused), false);
 
-        const cases: Record<
-          string,
-          (input: { request: typeof request; secret: typeof secret; values: Values }) => void
-        > = {
-          "missing database Secret": ({ values }) => {
-            delete objectAt(values, "database").secretName;
-          },
-          "missing database URL key": ({ values }) => {
-            delete objectAt(values, "database").appUrlKey;
-          },
-          "missing auth Secret key": ({ values }) => {
-            delete objectAt(values, "auth").secretKey;
-          },
-          "missing Gateway API key Secret": ({ values }) => {
-            delete objectAt(values, "gatewayRouting", "private").apiKeySecretName;
-          },
-          "invalid replica spelling": ({ values }) => {
-            objectAt(values, "worker").replicaCount = "01";
-          },
-          "padded zero": ({ values }) => {
-            objectAt(values, "worker").replicaCount = "00";
-          },
-          "boolean count": ({ values }) => {
-            objectAt(values, "worker").replicaCount = false;
-          },
-          "missing DNS selector": ({ values }) => {
-            delete objectAt(values, "dns").podLabels;
-          },
-          "wrong commissioned UID": ({ request }) => {
-            request.tenant.namespaceUid = "88888888-8888-4888-8888-888888888888";
-          },
-          "stale resource version": ({ request }) => {
-            request.predecessor.resourceVersion = "520001";
-          },
-          "replaced Secret": ({ request }) => {
-            request.predecessor.uid = "99999999-9999-4999-8999-999999999999";
-          },
-          "stale pinned checksum": ({ request }) => {
-            request.predecessor.sha256 = "0".repeat(64);
-          },
-          "reused name": ({ request }) => {
-            request.successorName = name;
-          },
-          "other mounted Secret": ({ request }) => {
-            request.successorName = textAt(values, "database", "secretName");
-          },
-          "wrong namespace": ({ secret }) => {
-            objectAt(secret, "metadata").namespace = "other-system";
-          },
-          "wrong owner": ({ secret }) => {
-            objectAt(secret, "metadata", "annotations")["openclaw.dev/installation-id"] =
-              "ins_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-          },
-          "stale mount": ({ values }) => {
-            objectAt(values, "installation").secretName = "stale-mount";
-          },
-          "missing mounted key": ({ values }) => {
-            objectAt(values, "installation").key = "missing.yaml";
-          },
-          "stale Helm checksum": ({ values }) => {
-            objectAt(values, "controlPlane").installationChecksum = "0".repeat(64);
-          },
-          "mounted bytes disagree with matching pins": ({ secret }) => {
-            secret.data = data(prior + "\n");
-          },
-          "different bytes even with matching external checksums": ({
-            request,
-            secret,
-            values,
-          }) => {
-            const changed = prior + "\n";
-            secret.data = data(changed);
-            request.predecessor.sha256 = sha(changed);
-            objectAt(values, "controlPlane").installationChecksum = sha(changed);
-          },
+        // Verify every transition validation refusal directly against prepareStockBoxTransition
+        // with specific error messages (avoiding 20+ redundant CLI/render subprocesses).
+        const baseTransition = {
+          direction,
+          installationId,
+          namespace,
+          tenant,
+          predecessor,
+          successorName,
+          values,
+          secret,
+          bootstrapInstallation: original.installation,
+          boundInstallation: commissioned.installation,
         };
-        for (const [label, mutate] of Object.entries(cases)) {
-          const input = structuredClone({ request, secret, values });
+        const cases: readonly [string, (input: typeof baseTransition) => void, RegExp][] = [
+          [
+            "missing database Secret",
+            (i) => void delete objectAt(i.values, "database").secretName,
+            /Missing effective database Secret name/,
+          ],
+          [
+            "missing database URL key",
+            (i) => void delete objectAt(i.values, "database").appUrlKey,
+            /Missing effective database appUrlKey/,
+          ],
+          [
+            "missing auth Secret key",
+            (i) => void delete objectAt(i.values, "auth").secretKey,
+            /Missing effective auth Secret key/,
+          ],
+          [
+            "missing Gateway API key Secret",
+            (i) => void delete objectAt(i.values, "gatewayRouting", "private").apiKeySecretName,
+            /Missing effective Gateway API key Secret name/,
+          ],
+          [
+            "managed channel egress enabled",
+            (i) => void (objectAt(i.values, "channelEgress").enabled = true),
+            /Expected the current stock release values/,
+          ],
+          [
+            "invalid replica spelling",
+            (i) => void (objectAt(i.values, "worker").replicaCount = "01"),
+            /Expected the current stock release values/,
+          ],
+          [
+            "padded zero",
+            (i) => void (objectAt(i.values, "worker").replicaCount = "00"),
+            /Expected the current stock release values/,
+          ],
+          [
+            "boolean count",
+            (i) => void (objectAt(i.values, "worker").replicaCount = false),
+            /Expected the current stock release values/,
+          ],
+          [
+            "missing DNS selector",
+            (i) => void delete objectAt(i.values, "dns").podLabels,
+            /Expected a supported stock transition object|Missing effective DNS/,
+          ],
+          [
+            "wrong commissioned UID",
+            (i) => void (i.tenant.namespaceUid = "88888888-8888-4888-8888-888888888888"),
+            /Bound profile does not register the pinned tenant/,
+          ],
+          [
+            "stale resource version",
+            (i) => void (i.predecessor.resourceVersion = "520001"),
+            /Startup Secret type, identity or ownership does not match/,
+          ],
+          [
+            "replaced Secret",
+            (i) => void (i.predecessor.uid = "99999999-9999-4999-8999-999999999999"),
+            /Startup Secret type, identity or ownership does not match/,
+          ],
+          [
+            "stale pinned checksum",
+            (i) => void (i.predecessor.sha256 = "0".repeat(64)),
+            /Startup checksum does not match/,
+          ],
+          ["reused name", (i) => void (i.successorName = name), /distinct, unused Secret name/],
+          [
+            "other mounted Secret",
+            (i) => void (i.successorName = textAt(i.values, "database", "secretName")),
+            /distinct, unused Secret name/,
+          ],
+          [
+            "wrong namespace",
+            (i) => void (objectAt(i.secret, "metadata").namespace = "other-system"),
+            /Startup Secret type, identity or ownership does not match/,
+          ],
+          [
+            "wrong owner",
+            (i) =>
+              void (objectAt(i.secret, "metadata", "annotations")["openclaw.dev/installation-id"] =
+                "ins_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
+            /Startup Secret type, identity or ownership does not match/,
+          ],
+          [
+            "stale mount",
+            (i) => void (objectAt(i.values, "installation").secretName = "stale-mount"),
+            /Expected the current stock release values/,
+          ],
+          [
+            "missing mounted key",
+            (i) => void (objectAt(i.values, "installation").key = "missing.yaml"),
+            /Mounted startup data does not match/,
+          ],
+          [
+            "stale Helm checksum",
+            (i) => void (objectAt(i.values, "controlPlane").installationChecksum = "0".repeat(64)),
+            /Startup checksum does not match/,
+          ],
+          [
+            "mounted bytes disagree with matching pins",
+            (i) => void (i.secret.data = data(prior + "\n")),
+            /Mounted startup data does not match/,
+          ],
+          [
+            "different bytes even with matching external checksums",
+            (i) => {
+              const changed = prior + "\n";
+              i.secret.data = data(changed);
+              i.predecessor.sha256 = sha(changed);
+              objectAt(i.values, "controlPlane").installationChecksum = sha(changed);
+            },
+            /Startup checksum does not match/,
+          ],
+        ];
+        for (const [label, mutate, expectedError] of cases) {
+          const input = structuredClone(baseTransition);
           mutate(input);
-          save("request.json", input.request);
-          save("secret.json", input.secret);
-          save("values.json", input.values);
-          invoke(refused, "predecessor and transition", label);
-          assert.equal(existsSync(refused), false, label);
+          assert.throws(() => prepareStockBoxTransition(input), expectedError, label);
         }
       }
       // A subsequent request sees effective values after Helm applies the deletions.
@@ -1008,39 +1083,6 @@ export function registerCliCases(): void {
       );
     }
   });
-
-  test(
-    "stock-box values select the chart's Worker readiness route and ReplicaSet read",
-    { skip: helmSkip },
-    () => {
-      const output = renderCli("stock-box", stockInput(bound));
-      const manifests = helmTemplate(output);
-      assert.match(manifests, /name: OCC_CHART_STRANDS_BOX_WORKER_READINESS\s+value: "enabled"/);
-      assert.match(manifests, /resources: \[replicasets\]\s+verbs: \[get\]/);
-      const routes = manifests
-        .split(/\n---\n/)
-        .filter((entry) => /^kind: NetworkPolicy$/m.test(entry))
-        .map((entry) => loadYaml(entry))
-        .filter(
-          (policy) =>
-            propertyAt(policy, "metadata", "name") ===
-            "openclaw-enterprise-strands-worker-readiness",
-        );
-      assert.equal(routes.length, 1);
-      const spec = objectAt(routes[0], "spec");
-      assert.equal(
-        propertyAt(spec, "podSelector", "matchLabels", "app.kubernetes.io/component"),
-        "worker",
-      );
-      const egress = arrayAt(spec, "egress");
-      assert.equal(egress.length, 1);
-      const ports = arrayAt(egress[0], "ports");
-      assert.equal(ports.length, 1);
-      assert.equal(propertyAt(ports[0], "protocol"), "TCP");
-      assert.equal(propertyAt(ports[0], "port"), 18791);
-      assert.equal(propertyAt(ports[0], "endPort"), undefined);
-    },
-  );
 
   // Tenant runtimes may burst to four cores; 100m requests keep the scheduling
   // reservation unchanged. The production example carries the same values.

@@ -5,15 +5,23 @@
 // Tenant workload writers, Pod exec users and node operators must be trusted.
 // Pin the tenant's rendered image and use the actual ReplicaSet controller SA.
 // Render operator-owned Kubernetes admission objects for one approved tenant.
-import { createHash } from "node:crypto";
 import { sha256ImageReferenceProblem } from "../../../../packages/occ/src/image-reference.ts";
+import {
+  DNS_LABEL_RE,
+  PSA_PREFIX,
+  RUNTIME_CLASS_NAME,
+  SERVICE_ACCOUNT_RE,
+  STOCK_RULE_MESSAGES,
+  parseJsonObject,
+  validateStockTenantAndPins,
+} from "./common.mjs";
 
 const [namespace, image, creator] = process.argv.slice(2);
 if (
   process.argv.length !== 5 ||
-  !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(namespace) ||
+  !DNS_LABEL_RE.test(namespace) ||
   sha256ImageReferenceProblem(image) !== undefined ||
-  !/^system:serviceaccount:[a-z0-9-]+:[a-z0-9.-]+$/.test(creator)
+  !SERVICE_ACCOUNT_RE.test(creator)
 ) {
   throw new Error("Expected tenant namespace, digest-pinned image and Pod creator ServiceAccount");
 }
@@ -22,83 +30,48 @@ if (
 // Never infer this mode from cluster labels, the class, or a missing PSA exemption.
 const tenantInput = process.env.OCE_STOCK_TENANT_ADMISSION;
 const guardInput = process.env.OCE_STOCK_ADMISSION_PINS;
-const tenant = tenantInput === undefined ? undefined : JSON.parse(tenantInput);
-const pins = guardInput === undefined ? undefined : JSON.parse(guardInput);
+const pinError = "Expected exact managed tenant registration and independent operator pins";
+const tenant = tenantInput === undefined ? undefined : parseJsonObject(tenantInput, pinError);
+const pins = guardInput === undefined ? undefined : parseJsonObject(guardInput, pinError);
 const admissionSet = process.env.OCE_STOCK_ADMISSION_SET;
 if (admissionSet !== undefined && (admissionSet !== "reserve" || !tenant || !pins)) {
   throw new Error(
     "OCE_STOCK_ADMISSION_SET must be unset or reserve with tenant and admission pins",
   );
 }
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-function exact(value, keys) {
-  return (
-    value !== null &&
-    typeof value === "object" &&
-    !Array.isArray(value) &&
-    Object.keys(value).length === keys.length &&
-    keys.every((k) => typeof value[k] === "string")
-  );
-}
 if (tenant !== undefined || pins !== undefined) {
-  if (
-    !exact(tenant, ["namespaceId", "namespaceName", "namespaceUid", "policyVersion"]) ||
-    !tenant.namespaceId.startsWith("ns_") ||
-    !uuid.test(tenant.namespaceId.slice(3)) ||
-    tenant.namespaceName !== namespace ||
-    namespace !==
-      `oce-${createHash("sha256").update(tenant.namespaceId).digest("hex").slice(0, 15)}` ||
-    !uuid.test(tenant.namespaceUid) ||
-    tenant.policyVersion !== "v1.36" ||
-    !exact(pins, [
-      "creatorUid",
-      "operator",
-      "operatorUid",
-      "gatewayMembership",
-      "nodeSelectorKey",
-      "nodeSelectorValue",
-    ]) ||
-    !uuid.test(pins.creatorUid) ||
-    !uuid.test(pins.operatorUid) ||
-    !/^system:serviceaccount:[a-z0-9-]+:[a-z0-9.-]+$/.test(pins.operator) ||
-    pins.operator === creator ||
-    pins.operatorUid === pins.creatorUid ||
-    !/^[a-f0-9]{12}$/.test(pins.gatewayMembership) ||
-    !/^(?:[a-z0-9.-]+\.)?node-restriction\.kubernetes\.io\/[a-zA-Z0-9](?:[a-zA-Z0-9_.-]{0,61}[a-zA-Z0-9])?$/.test(
-      pins.nodeSelectorKey,
-    ) ||
-    !/^[a-zA-Z0-9](?:[a-zA-Z0-9_.-]{0,61}[a-zA-Z0-9])?$/.test(pins.nodeSelectorValue)
-  ) {
-    throw new Error("Expected exact managed tenant registration and independent operator pins");
-  }
+  validateStockTenantAndPins({ tenant, pins, namespace, creator, errorMessage: pinError });
 }
-const psa = "pod-security.kubernetes.io/";
-const enforce = `metadata.?labels.orValue({})[?"${psa}enforce"].orValue('')`;
+
+const enforce = `metadata.?labels.orValue({})[?"${PSA_PREFIX}enforce"].orValue('')`;
 function tenantIdentity(object) {
   const metadata = `${object}.metadata`;
+  const label = (key) => `${metadata}.?labels.orValue({})[?"${key}"].orValue('')`;
   return [
     `${metadata}.name == '${namespace}'`,
     `dyn(${metadata})["uid"] == '${tenant.namespaceUid}'`,
     `${object}.status.phase == "Active"`,
     `!has(dyn(${metadata}).deletionTimestamp)`,
-    `${metadata}.?labels.orValue({})[?"app.kubernetes.io/managed-by"].orValue('') == "openclaw-enterprise"`,
-    `${metadata}.?labels.orValue({})[?"openclaw.dev/namespace"].orValue('') == '${tenant.namespaceId}'`,
-    `${metadata}.?labels.orValue({})[?"openclaw.dev/gateway-namespace"].orValue('') == '${tenant.namespaceId}'`,
-    `${metadata}.?labels.orValue({})[?"openclaw-enterprise.io/gateway"].orValue('') == '${pins.gatewayMembership}'`,
+    `${label("app.kubernetes.io/managed-by")} == "openclaw-enterprise"`,
+    `${label("openclaw.dev/namespace")} == '${tenant.namespaceId}'`,
+    `${label("openclaw.dev/gateway-namespace")} == '${tenant.namespaceId}'`,
+    `${label("openclaw-enterprise.io/gateway")} == '${pins.gatewayMembership}'`,
     `${metadata}.?annotations.orValue({})[?"openclaw.dev/namespace-id"].orValue('') == '${tenant.namespaceId}'`,
     `!("openclaw.dev/namespace-lifecycle" in ${metadata}.?annotations.orValue({}))`,
     `${object}.${enforce} in ["restricted","baseline"]`,
-    ...["audit", "warn"].map((k) => `${metadata}.?labels.orValue({})[?"${psa}${k}"].orValue('') == "restricted"`),
-    ...["enforce", "audit", "warn"].map(
-      (k) => `${metadata}.?labels.orValue({})[?"${psa}${k}-version"].orValue('') == "v1.36"`,
-    ),
+    ...["audit", "warn"].map((k) => `${label(`${PSA_PREFIX}${k}`)} == "restricted"`),
+    ...["enforce", "audit", "warn"].map((k) => `${label(`${PSA_PREFIX}${k}-version`)} == "v1.36"`),
   ].join(" && ");
 }
 
 const apiVersion = "admissionregistration.k8s.io/v1";
-const runtimeClassName = "oce-strands-box";
 const setSuffix = admissionSet === "reserve" ? "-reserve" : "";
-const name = runtimeClassName + setSuffix;
+const name = RUNTIME_CLASS_NAME + setSuffix;
+const safeAnnotations = `object.metadata.?annotations.orValue({}).all(k,
+    !k.startsWith('container.apparmor.security.beta.kubernetes.io/') &&
+    !k.startsWith('seccomp.security.alpha.kubernetes.io/') &&
+    !k.startsWith('container.seccomp.security.alpha.kubernetes.io/'))`;
+
 const policy = {
   apiVersion,
   kind: "ValidatingAdmissionPolicy",
@@ -118,7 +91,7 @@ const policy = {
     matchConditions: [
       {
         name: "uses-approved-class",
-        expression: `object.spec.?runtimeClassName.orValue('') == '${runtimeClassName}'`,
+        expression: `object.spec.?runtimeClassName.orValue('') == '${RUNTIME_CLASS_NAME}'`,
       },
     ],
     variables: [
@@ -146,7 +119,7 @@ function requireRule(message, expression) {
 }
 
 stockRule(
-  "Box requires private namespaces and no ephemeral containers",
+  STOCK_RULE_MESSAGES.privateNamespaces,
   `
   variables.pod.hostUsers == false &&
   !variables.pod.?hostPID.orValue(false) &&
@@ -160,15 +133,12 @@ stockRule(
   !has(variables.security.windowsOptions) &&
   !has(variables.security.seLinuxOptions) &&
   !has(variables.security.appArmorProfile) &&
-  object.metadata.?annotations.orValue({}).all(k,
-    !k.startsWith('container.apparmor.security.beta.kubernetes.io/') &&
-    !k.startsWith('seccomp.security.alpha.kubernetes.io/') &&
-    !k.startsWith('container.seccomp.security.alpha.kubernetes.io/'))
+  ${safeAnnotations}
 `,
 );
 
 stockRule(
-  "Box requires unprivileged containers",
+  STOCK_RULE_MESSAGES.unprivileged,
   `
   variables.allContainers.all(c,
     !c.securityContext.?privileged.orValue(false) &&
@@ -184,7 +154,7 @@ stockRule(
 );
 
 stockRule(
-  "Only the approved Box workload may unmask procfs",
+  STOCK_RULE_MESSAGES.profiles,
   `
   variables.box.securityContext.procMount == 'Unmasked' &&
   ${tenant ? "has(variables.box.securityContext.appArmorProfile) && has(variables.box.securityContext.seccompProfile) &&" : ""}variables.box.securityContext.appArmorProfile.type == 'Localhost' &&
@@ -198,7 +168,7 @@ stockRule(
 );
 
 stockRule(
-  "Box requires the approved tenant, Pod creator and image",
+  STOCK_RULE_MESSAGES.creator,
   `
   request.namespace == '${namespace}' &&
   ${tenant ? `namespaceObject.${enforce} in ["restricted","baseline"]` : 'namespaceObject.metadata.labels["pod-security.kubernetes.io/enforce"] == "restricted"'} &&
@@ -212,7 +182,7 @@ stockRule(
 );
 
 stockRule(
-  "Box siblings must retain Restricted defaults",
+  STOCK_RULE_MESSAGES.siblings,
   `
   variables.security.runAsNonRoot &&
   variables.security.runAsUser == 1000 &&
@@ -232,7 +202,7 @@ stockRule(
 );
 
 stockRule(
-  "Box requires the stock launcher and exactly one delivery mode",
+  STOCK_RULE_MESSAGES.launcher,
   `
   !variables.pod.enableServiceLinks &&
   variables.box.command == ['/usr/local/bin/node', '--jitless', '/opt/oce/strands-box/stock-launch.mjs'] &&
@@ -249,7 +219,7 @@ stockRule(
 );
 
 stockRule(
-  "Volumes must leave the Box executable and system files intact",
+  STOCK_RULE_MESSAGES.volumes,
   `
   variables.pod.volumes.all(v, !(v.name in ['private-home','temporary','box-state','stock-control']) || has(v.emptyDir)) &&
   variables.box.volumeMounts.all(m,
@@ -269,7 +239,7 @@ stockRule(
 );
 
 stockRule(
-  "Staged Box requires private revision material and release projections",
+  STOCK_RULE_MESSAGES.staged,
   `
   !variables.staged || (
     variables.pod.volumes.exists(v, v.name == 'stock-material' &&
@@ -315,17 +285,17 @@ if (tenant) {
   policy.spec.matchConstraints.resourceRules[0].resources.push("pods/status");
   policy.spec.variables.unshift({ name: "stock", expression: stock });
   policy.spec.validations.unshift({
-    message: "Exact active managed tenant and pinned v1.36 PSA labels required",
+    message: STOCK_RULE_MESSAGES.target,
     expression: `${inTenant} && namespaceObject != null && ${tenantIdentity("namespaceObject")}`,
   });
   requireRule(
-    "No alternate class, ephemeral containers or resize in the stock tenant",
+    STOCK_RULE_MESSAGES.alternateClass,
     `(variables.stock || !has(variables.pod.runtimeClassName)) &&
       !(request.?subResource.orValue("") in ["ephemeralcontainers","resize"]) &&
       !has(variables.pod.ephemeralContainers)`,
   );
   requireRule(
-    "Stock creation requires live Baseline, the pinned creator and the protected node pool",
+    STOCK_RULE_MESSAGES.placement,
     `!variables.stock || (
       (request.operation != "CREATE" || (namespaceObject.${enforce} == "baseline" &&
        request.userInfo.uid == '${pins.creatorUid}' && !has(variables.pod.nodeName))) &&
@@ -344,13 +314,9 @@ if (tenant) {
       ),
     )
     .join(" && ");
-  const safeAnnotations = `object.metadata.?annotations.orValue({}).all(k,
-    !k.startsWith('container.apparmor.security.beta.kubernetes.io/') &&
-    !k.startsWith('seccomp.security.alpha.kubernetes.io/') &&
-    !k.startsWith('container.seccomp.security.alpha.kubernetes.io/'))`;
-  requireRule("No legacy security profile annotations", safeAnnotations);
+  requireRule(STOCK_RULE_MESSAGES.legacyAnnotations, safeAnnotations);
   requireRule(
-    "Ordinary Pods must use approved Linux isolation and RuntimeDefault profiles",
+    STOCK_RULE_MESSAGES.ordinaryIsolation,
     `variables.stock ? true : (
       (!has(variables.pod.os) || variables.pod.os.name == "linux") &&
       !variables.pod.?hostPID.orValue(false) && !variables.pod.?hostIPC.orValue(false) &&
@@ -369,13 +335,13 @@ if (tenant) {
         c.?ports.orValue([]).all(p,p.?hostPort.orValue(0) == 0) && ${probeHosts}))`,
   );
   requireRule(
-    "Ordinary Pods require restricted volumes",
+    STOCK_RULE_MESSAGES.ordinaryVolumes,
     `variables.stock || variables.pod.?volumes.orValue([]).all(v, has(v.configMap) || has(v.csi) ||
       has(v.downwardAPI) || has(v.emptyDir) || has(v.ephemeral) || has(v.image) ||
       has(v.persistentVolumeClaim) || has(v.projected) || has(v.secret))`,
   );
   requireRule(
-    "Ordinary Pods must run as non-root",
+    STOCK_RULE_MESSAGES.ordinaryNonRoot,
     `variables.stock ? true : (variables.security.?runAsNonRoot.orValue(true) &&
       variables.security.?runAsUser.orValue(1) != 0 &&
       variables.allContainers.all(c,
@@ -383,7 +349,7 @@ if (tenant) {
         c.securityContext.?runAsUser.orValue(1) != 0))`,
   );
   requireRule(
-    "Ordinary Pods must drop capabilities, deny escalation and keep proc masks",
+    STOCK_RULE_MESSAGES.ordinaryPrivilege,
     `variables.stock || variables.allContainers.all(c,
       c.securityContext.allowPrivilegeEscalation == false &&
       "ALL" in c.securityContext.capabilities.?drop.orValue([]) &&
@@ -392,7 +358,7 @@ if (tenant) {
   );
 
   function protect(suffix, resources, operations, match, message, expression) {
-    const id = runtimeClassName + "-" + suffix + setSuffix;
+    const id = `${RUNTIME_CLASS_NAME}-${suffix}${setSuffix}`;
     items.push(
       {
         apiVersion,
@@ -417,7 +383,7 @@ if (tenant) {
     ["bindings", "pods/binding"],
     ["CREATE"],
     inTenant,
-    "Only the trusted scheduler may bind, without legacy security annotations",
+    STOCK_RULE_MESSAGES.scheduling,
     `request.userInfo.username == "system:kube-scheduler" && ${safeAnnotations}`,
   );
   // Keep this lock until the operator has restored and verified Restricted. Compute
@@ -428,7 +394,7 @@ if (tenant) {
     ["CREATE", "UPDATE", "DELETE"],
     `request.name == '${namespace}' || (object != null && object.metadata.name == '${namespace}') ||
       (oldObject != null && oldObject.metadata.name == '${namespace}')`,
-    "Keep the managed tenant pinned and reserve PSA transitions for its operator",
+    STOCK_RULE_MESSAGES.tenant,
     `request.operation == "UPDATE" && ${tenantIdentity("oldObject")} && ${tenantIdentity("object")} &&
       (object.${enforce} == oldObject.${enforce} ||
         (request.userInfo.username == '${pins.operator}' && request.userInfo.uid == '${pins.operatorUid}'))`,

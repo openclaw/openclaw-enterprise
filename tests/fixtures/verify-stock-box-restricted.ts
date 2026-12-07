@@ -1,11 +1,23 @@
 // Check installed guards under Restricted. This probe never installs or removes a guard.
 // Each caller is independently identified through the same private proxy as its probes.
-import { createHash, randomUUID } from "node:crypto";
-import { lstat, readFile, realpath } from "node:fs/promises";
-import { request } from "node:http";
-import { dirname, isAbsolute } from "node:path";
-import { text } from "node:stream/consumers";
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { isDeepStrictEqual, parseArgs } from "node:util";
+import {
+  PSA_PREFIX,
+  SERVICE_ACCOUNT_RE,
+  STOCK_RULE_MESSAGES,
+  extractUniqueAuditId,
+  guardObjectName,
+  isPlainObject,
+  isValidManagedNamespace,
+  ordinaryRestrictedPodSpec,
+  parseJsonObject,
+  requestUnixJson,
+  validateStockTenantAndPins,
+  vapDenialMessage,
+  verifyPrivateSocket,
+} from "../../deploy/runtime/strands-box/admission/common.mjs";
 import { sha256ImageReferenceProblem } from "../../packages/occ/src/image-reference.ts";
 
 type Obj = Record<string, unknown>;
@@ -19,16 +31,16 @@ type Probe = {
   requiredFailures?: Obj[];
 };
 type Reply = { code: number; data: Obj; probe?: Probe };
-const psa = "pod-security.kubernetes.io/";
+
+const usage =
+  "Usage: node tests/fixtures/verify-stock-box-restricted.ts --site <bootstrap.site.json> --creator <service-account>";
 const dry = "?dryRun=All&fieldValidation=Strict";
 const registration = "/apis/admissionregistration.k8s.io/v1/";
 const rules = {
-  pod: "Ordinary Pods must use approved Linux isolation and RuntimeDefault profiles",
-  tenant: "Keep the managed tenant pinned and reserve PSA transitions for its operator",
-  scheduling: "Only the trusted scheduler may bind, without legacy security annotations",
+  pod: STOCK_RULE_MESSAGES.ordinaryIsolation,
+  tenant: STOCK_RULE_MESSAGES.tenant,
+  scheduling: STOCK_RULE_MESSAGES.scheduling,
 };
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const sa = /^system:serviceaccount:[a-z0-9-]+:[a-z0-9.-]+$/;
 let stage = "inputs";
 let diagnostic = "";
 function check(valid: unknown): asserts valid {
@@ -37,23 +49,25 @@ function check(valid: unknown): asserts valid {
   }
 }
 function obj(value: unknown): Obj {
-  check(value !== null && typeof value === "object" && !Array.isArray(value));
+  check(isPlainObject(value));
   return value as Obj;
 }
 function str(value: unknown): string {
   check(typeof value === "string" && value.length > 0);
   return value;
 }
-function fields(input: unknown, keys: string[]) {
-  const raw = obj(input);
-  check(Object.keys(raw).length === keys.length);
-  return Object.fromEntries(keys.map((key) => [key, str(raw[key])])) as Record<string, string>;
-}
 
-function denial(reply: Reply, resource: string, name: string, ...sources: string[]) {
+function denial(
+  reply: Reply,
+  resource: string,
+  name: string,
+  sources: readonly string[],
+  allowBareMessage = true,
+) {
   const { code, data } = reply;
   const message = str(data.message);
-  const local = message.replace(`${resource} "${name}" is forbidden: `, "");
+  const prefix = `${resource} "${name}" is forbidden: `;
+  const local = message.startsWith(prefix) ? message.slice(prefix.length) : message;
   diagnostic =
     code === 404 && data.reason === "NotFound"
       ? "missing target"
@@ -73,7 +87,8 @@ function denial(reply: Reply, resource: string, name: string, ...sources: string
         (code === 403 && data.reason === "Forbidden")),
   );
   const source = sources.find(
-    (s) => message === s || message === `${resource} "${name}" is forbidden: ${s}`,
+    (candidate) =>
+      message === `${prefix}${candidate}` || (allowBareMessage && message === candidate),
   );
   check(source && reply.probe);
   reply.probe.denial = source;
@@ -87,49 +102,39 @@ function denial(reply: Reply, resource: string, name: string, ...sources: string
 }
 
 async function run() {
-  const { values } = parseArgs({
-    options: { site: { type: "string" }, creator: { type: "string" } },
+  const { values, positionals } = parseArgs({
+    options: {
+      site: { type: "string" },
+      creator: { type: "string" },
+      help: { type: "boolean", short: "h" },
+    },
+    allowPositionals: false,
   });
-  check(process.argv.length === 6 && values.site && values.creator);
+  if (values.help) {
+    process.stdout.write(usage + "\n");
+    return;
+  }
+  check(positionals.length === 0 && values.site && values.creator);
   const env = process.env;
   const set = env.OCE_STOCK_ADMISSION_SET;
   check(set === undefined || set === "reserve" || set === "both");
   const both = set === "both";
-  const tenant = fields(JSON.parse(str(env.OCE_STOCK_TENANT_ADMISSION)), [
-    "namespaceId",
-    "namespaceName",
-    "namespaceUid",
-    "policyVersion",
-  ]);
-  const pins = fields(JSON.parse(str(env.OCE_STOCK_ADMISSION_PINS)), [
-    "creatorUid",
-    "operator",
-    "operatorUid",
-    "gatewayMembership",
-    "nodeSelectorKey",
-    "nodeSelectorValue",
-  ]);
+  const tenant = parseJsonObject(str(env.OCE_STOCK_TENANT_ADMISSION), "invalid tenant") as Record<
+    string,
+    string
+  >;
+  const pins = parseJsonObject(str(env.OCE_STOCK_ADMISSION_PINS), "invalid pins") as Record<
+    string,
+    string
+  >;
+  check(SERVICE_ACCOUNT_RE.test(values.creator));
+  validateStockTenantAndPins({ tenant, pins, creator: values.creator });
   const name = str(tenant.namespaceName);
-  const id = str(tenant.namespaceId);
   const proxyUser = str(env.OCE_STOCK_CHECK_CALLER);
   const creator = { name: values.creator, uid: str(pins.creatorUid) };
   const operator = { name: str(pins.operator), uid: str(pins.operatorUid) };
   check(
     !["system:anonymous", "system:kube-scheduler", creator.name, operator.name].includes(proxyUser),
-  );
-  check(
-    id.startsWith("ns_") &&
-      uuid.test(id.slice(3)) &&
-      name === "oce-" + createHash("sha256").update(id).digest("hex").slice(0, 15) &&
-      uuid.test(str(tenant.namespaceUid)) &&
-      tenant.policyVersion === "v1.36" &&
-      sa.test(creator.name) &&
-      sa.test(operator.name) &&
-      creator.name !== operator.name &&
-      uuid.test(creator.uid) &&
-      uuid.test(operator.uid) &&
-      creator.uid !== operator.uid &&
-      /^[a-f0-9]{12}$/.test(str(pins.gatewayMembership)),
   );
   const site = obj(JSON.parse(await readFile(values.site, "utf8")));
   const stock = obj(site.stockBox);
@@ -139,24 +144,13 @@ async function run() {
     stock.phase === "bootstrap" &&
       stock.policyVersion === tenant.policyVersion &&
       sha256ImageReferenceProblem(image) === undefined &&
-      /^(?:[a-z0-9.-]+\.)?node-restriction\.kubernetes\.io\/[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(
-        selector,
-      ) &&
       obj(obj(site.runtime).nodeSelector)[selector] === pins.nodeSelectorValue,
   );
   const socketPath = str(env.OCE_STOCK_CHECK_SOCKET);
-  check(isAbsolute(socketPath) && (await realpath(socketPath)) === socketPath);
-  const dir = await lstat(dirname(socketPath));
-  const socket = await lstat(socketPath);
-  check(
-    dir.isDirectory() &&
-      dir.uid === process.getuid!() &&
-      (dir.mode & 0o077) === 0 &&
-      socket.isSocket() &&
-      socket.uid === process.getuid!(),
-  );
+  await verifyPrivateSocket(socketPath);
 
   const requests: Probe[] = [];
+  const seenAuditIds = new Set<string>();
   async function api(
     method: "GET" | "POST" | "PUT",
     path: string,
@@ -164,74 +158,37 @@ async function run() {
     body?: Obj,
   ): Promise<Reply> {
     check((method === "GET") === (actor === undefined && body === undefined));
-    return new Promise((resolve, reject) => {
-      const req = request(
-        {
-          socketPath,
-          method,
-          path: path + (method === "GET" ? "" : dry),
-          headers: {
-            "Content-Type": "application/json",
-            Accept: "application/json",
-            ...(actor && { "Impersonate-User": actor.name, "Impersonate-Uid": actor.uid }),
-          },
-        },
-        (res) => {
-          text(res)
-            .then((raw) => {
-              const code = res.statusCode;
-              check(code && raw.length <= 1_048_576);
-              const reply: Reply = { code, data: obj(JSON.parse(raw)) };
-              if (method !== "GET" && path.startsWith("/api/v1/")) {
-                const auditID = str(res.headers["audit-id"]);
-                check(uuid.test(auditID) && !requests.some((probe) => probe.auditID === auditID));
-                reply.probe = { auditID, method, requestURI: path + dry, code };
-                requests.push(reply.probe);
-              }
-              resolve(reply);
-            })
-            .catch(reject);
-        },
-      );
-      req.setTimeout(10000, () => req.destroy(new Error("timeout")));
-      req.on("error", reject);
-      req.end(body && JSON.stringify(body));
+    const fullPath = path + (method === "GET" ? "" : dry);
+    const { code, data, auditIds } = await requestUnixJson(socketPath, {
+      method,
+      path: fullPath,
+      body,
+      impersonate: actor,
+      timeoutMs: 10_000,
     });
+    const reply: Reply = { code, data: data as Obj };
+    if (method !== "GET" && path.startsWith("/api/v1/")) {
+      const auditID = extractUniqueAuditId(auditIds, seenAuditIds, stage);
+      reply.probe = { auditID, method, requestURI: fullPath, code };
+      requests.push(reply.probe);
+    }
+    return reply;
   }
+
   const nsPath = "/api/v1/namespaces/" + name;
-  const guard = (role: string, reserve: boolean) =>
-    "oce-strands-box" + role + (reserve ? "-reserve" : "");
   const membership = str(pins.gatewayMembership);
-  function namespace(reply: Reply, expected: string) {
-    const n = reply.data;
+  function namespace(reply: Reply, expectedEnforce: string) {
     check(
       reply.code === 200 &&
-        n.kind === "Namespace" &&
-        n.apiVersion === "v1" &&
-        obj(n.status).phase === "Active",
+        isValidManagedNamespace(reply.data, {
+          tenant,
+          gatewayMembership: membership,
+          expectedEnforce,
+        }),
     );
-    const m = obj(n.metadata);
-    const l = obj(m.labels);
-    const annotations = obj(m.annotations);
-    check(
-      m.uid === tenant.namespaceUid &&
-        m.name === name &&
-        !("deletionTimestamp" in m) &&
-        l["app.kubernetes.io/managed-by"] === "openclaw-enterprise" &&
-        l["openclaw.dev/namespace"] === id &&
-        l["openclaw.dev/gateway-namespace"] === id &&
-        l["openclaw-enterprise.io/gateway"] === membership &&
-        annotations["openclaw.dev/namespace-id"] === id &&
-        !("openclaw.dev/namespace-lifecycle" in annotations),
-    );
-    for (const key of ["enforce", "audit", "warn"]) {
-      check(
-        l[psa + key] === (key === "enforce" ? expected : "restricted") &&
-          l[psa + key + "-version"] === "v1.36",
-      );
-    }
-    return str(m.resourceVersion);
+    return str(obj(reply.data.metadata).resourceVersion);
   }
+
   const primaryActions = ["Deny", "Audit"];
   async function inventory() {
     const objects = [];
@@ -246,7 +203,7 @@ async function run() {
         ["validatingadmissionpolicybindings", "ValidatingAdmissionPolicyBinding"],
       ] as const) {
         for (const reserve of [false, true]) {
-          const current = guard(role, reserve);
+          const current = guardObjectName(role, reserve);
           const live = await api("GET", registration + plural + "/" + current);
           if (!both && reserve !== (set === "reserve")) {
             check(
@@ -301,6 +258,7 @@ async function run() {
     }
     return { objects, failures };
   }
+
   stage = "version";
   const version = await api("GET", "/version");
   check(version.code === 200 && /^v1\.36\./.test(str(version.data.gitVersion)));
@@ -330,34 +288,18 @@ async function run() {
   }
 
   const podName = "stock-check-" + randomUUID();
-  const container = {
-    name: "ordinary",
-    image,
-    command: ["/bin/true"],
-    securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } },
-  };
   const pod = {
     apiVersion: "v1",
     kind: "Pod",
     metadata: { name: podName, namespace: name },
-    spec: {
-      hostUsers: false,
-      automountServiceAccountToken: false,
-      securityContext: {
-        runAsNonRoot: true,
-        runAsUser: 1000,
-        seccompProfile: { type: "RuntimeDefault" },
-      },
-      containers: [container],
-    },
+    spec: ordinaryRestrictedPodSpec(image),
   };
   const pods = nsPath + "/pods";
   function guardDenial(reply: Reply, resource: string, target: string, role: string, rule: string) {
-    const sources = (both ? [false, true] : [set === "reserve"]).map((reserve) => {
-      const policy = guard(role, reserve);
-      return `ValidatingAdmissionPolicy '${policy}' with binding '${policy}' denied request: ${rule}`;
-    });
-    denial(reply, resource, target, ...sources);
+    const sources = (both ? [false, true] : [set === "reserve"]).map((reserve) =>
+      vapDenialMessage(guardObjectName(role, reserve), rule),
+    );
+    denial(reply, resource, target, sources);
     if (both) {
       // The Status reports only the first denial. Require a separate, attributed
       // primary decision in the matching API server audit event before cutover.
@@ -366,6 +308,7 @@ async function run() {
       reply.probe.requiredFailures = [failure];
     }
   }
+
   stage = "ordinary pod positive";
   const approved = await api("POST", pods, creator, pod);
   const returned = obj(approved.data.spec);
@@ -380,13 +323,8 @@ async function run() {
       obj(returned.containers[0]).image === image,
   );
   stage = "ordinary preStop";
-  const hooked = {
-    ...pod,
-    spec: {
-      ...pod.spec,
-      containers: [{ ...container, lifecycle: { preStop: { exec: { command: ["/bin/true"] } } } }],
-    },
-  };
+  const hooked = structuredClone(pod);
+  (hooked.spec.containers[0] as Obj).lifecycle = { preStop: { exec: { command: ["/bin/true"] } } };
   guardDenial(await api("POST", pods, creator, hooked), "pods", podName, "", rules.pod);
   stage = "native Restricted";
   const unsafe = structuredClone(pod);
@@ -396,7 +334,10 @@ async function run() {
     native,
     "pods",
     podName,
-    'violates PodSecurity "restricted:v1.36": allowPrivilegeEscalation != false (container "ordinary" must set securityContext.allowPrivilegeEscalation=false)',
+    [
+      'violates PodSecurity "restricted:v1.36": allowPrivilegeEscalation != false (container "ordinary" must set securityContext.allowPrivilegeEscalation=false)',
+    ],
+    false,
   );
   check(native.code === 403);
   const binding = {
@@ -419,7 +360,7 @@ async function run() {
     );
   }
   const next = structuredClone(before.data);
-  obj(obj(next.metadata).labels)[psa + "enforce"] = "baseline";
+  obj(obj(next.metadata).labels)[PSA_PREFIX + "enforce"] = "baseline";
   stage = "nonoperator transition";
   guardDenial(
     await api("PUT", nsPath, undefined, next),

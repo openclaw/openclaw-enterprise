@@ -185,7 +185,14 @@ async function exercise(fault: string, set: SetName = "reserve") {
       }
       const auditId = fault === "duplicate-id" && auditIds.length ? auditIds[0]! : randomUUID();
       auditIds.push(auditId);
-      if (fault !== "missing-id") {
+      if (fault === "multi-id") {
+        res.setHeader("Audit-Id", [auditId, auditId]);
+      } else if (fault === "trailer-id") {
+        res.setHeader("Audit-Id", auditId);
+        res.setHeader("Transfer-Encoding", "chunked");
+        res.setHeader("Trailer", "X, Audit-ID");
+        res.addTrailers({ X: Array<string>(2100).fill("a"), "Audit-ID": auditId });
+      } else if (fault !== "missing-id") {
         res.setHeader("Audit-Id", auditId);
       }
       function reject(resource: string, rule: keyof typeof rules) {
@@ -421,6 +428,8 @@ for (const [fault, stage] of Object.entries({
   "competing-audit": "guard inventory",
   "reserve-drift": "final guard inventory",
   "missing-id": "ordinary pod positive",
+  "multi-id": "ordinary pod positive",
+  "trailer-id": "ordinary pod positive",
   "duplicate-id": "ordinary preStop",
   mixed: "ordinary preStop",
   evaluation: "ordinary preStop",

@@ -1316,10 +1316,11 @@ function wellFormedText(value: unknown, path: string, diagnostics: Errors) {
 function buildInput(rawInput: unknown, diagnostics: Errors, profile: string) {
   wellFormedText(rawInput, "", diagnostics);
   const input = record(rawInput, "input", diagnostics);
+  const isStockBox = profile === "stock-box";
   closed(
     input,
     "input",
-    profile === "stock-box"
+    isStockBox
       ? ["controlPlane", "runtime", "channels", "stockBox", "presets"]
       : [
           "controlPlane",
@@ -1332,7 +1333,7 @@ function buildInput(rawInput: unknown, diagnostics: Errors, profile: string) {
         ],
     diagnostics,
   );
-  const stockBox = profile === "stock-box" ? section(input, "stockBox", diagnostics) : undefined;
+  const stockBox = isStockBox ? section(input, "stockBox", diagnostics) : undefined;
   const controlPlane = section(input, "controlPlane", diagnostics);
   const runtime = section(input, "runtime", diagnostics);
   const channels = section(input, "channels", diagnostics, false);
@@ -1349,7 +1350,7 @@ function buildInput(rawInput: unknown, diagnostics: Errors, profile: string) {
   closed(
     presets,
     "presets",
-    profile === "stock-box" ? ["includeDefaults"] : ["includeDefaults", "files"],
+    isStockBox ? ["includeDefaults"] : ["includeDefaults", "files"],
     diagnostics,
   );
   closed(
@@ -1397,14 +1398,14 @@ function buildInput(rawInput: unknown, diagnostics: Errors, profile: string) {
       "nodeSelector",
       "gatewayNodeSelector",
       "transportSecretPrefix",
-      ...(profile === "stock-box" ? [] : ["codexSeccompProfile", "modelProvider"]),
+      ...(isStockBox ? [] : ["codexSeccompProfile", "modelProvider"]),
     ],
     diagnostics,
   );
   closed(
     channels,
     "channels",
-    profile === "stock-box"
+    isStockBox
       ? ["managedEgress"]
       : ["managedEgress", "excludedCidrs", "upstreamProxies", "proxyTrust"],
     diagnostics,
@@ -1672,9 +1673,10 @@ function collectorExporter(loggingCollector: InputRecord, enabled: boolean, diag
 }
 
 // The renderer must run before workspace packages are installed. Keep the
-// managed name calculation in step with Kubernetes Compute's managedNamespaceName
-// and the lowercase UUIDv4 used by the NamespaceId contract.
-const stockUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+// managed name calculation in step with Kubernetes Compute's managedNamespaceName,
+// UUIDv4 for NamespaceId, and lowercase 8-4-4-4-12 hex UUID for Kubernetes UIDs.
+const stockNamespaceUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const stockKubeUid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 interface StockTenantAdmission {
   namespaceId: string;
   namespaceName: string;
@@ -1695,18 +1697,19 @@ function configureStockBox(
   const common = ["phase", "companionImage", "policyVersion"];
   if (phase !== "bootstrap" && phase !== "bound") {
     diagnostics.errors.push("stockBox.phase must be bootstrap or bound.");
+  } else {
+    closed(
+      stock,
+      "stockBox",
+      [
+        ...common,
+        ...(phase === "bound"
+          ? ["namespaceId", "namespaceName", "namespaceUid"]
+          : ["bootstrapNamespace"]),
+      ],
+      diagnostics,
+    );
   }
-  closed(
-    stock,
-    "stockBox",
-    [
-      ...common,
-      ...(phase === "bound"
-        ? ["namespaceId", "namespaceName", "namespaceUid"]
-        : ["bootstrapNamespace"]),
-    ],
-    diagnostics,
-  );
   if (stock.policyVersion !== "v1.36") {
     diagnostics.errors.push("stockBox.policyVersion must be v1.36.");
   }
@@ -1714,7 +1717,11 @@ function configureStockBox(
     validate: pullableImageReference,
     description: "an immutable image reference with a SHA-256 digest",
   });
-  if (companionImage.split("@").at(-1) === compute.images.gateway.split("@").at(-1)) {
+  if (
+    companionImage.includes("@") &&
+    compute.images.gateway.includes("@") &&
+    companionImage.split("@").at(-1) === compute.images.gateway.split("@").at(-1)
+  ) {
     diagnostics.errors.push(
       "stockBox.companionImage must have a different digest from runtime.image.",
     );
@@ -1745,10 +1752,10 @@ function configureStockBox(
     );
   }
 
-  let target: string;
+  let target = "";
   if (phase === "bound") {
     const namespaceId = asString(stock, ["stockBox", "namespaceId"], diagnostics, {
-      validate: (id) => id.startsWith("ns_") && stockUuid.test(id.slice(3)),
+      validate: (id) => id.startsWith("ns_") && stockNamespaceUuid.test(id.slice(3)),
       description: "an OCE Namespace ID (ns_ plus a lowercase UUIDv4)",
     });
     target = asString(stock, ["stockBox", "namespaceName"], diagnostics, namespaceRule);
@@ -1758,8 +1765,8 @@ function configureStockBox(
       );
     }
     const namespaceUid = asString(stock, ["stockBox", "namespaceUid"], diagnostics, {
-      pattern: stockUuid,
-      description: "the live Kubernetes namespace UID (lowercase UUIDv4)",
+      pattern: stockKubeUid,
+      description: "the live Kubernetes namespace UID (lowercase UUID)",
     });
     compute.stockTenantAdmission = {
       namespaceId,
@@ -1767,7 +1774,7 @@ function configureStockBox(
       namespaceUid,
       policyVersion: "v1.36",
     };
-  } else {
+  } else if (phase === "bootstrap") {
     target = asString(stock, ["stockBox", "bootstrapNamespace"], diagnostics, namespaceRule);
     if (!target.startsWith("stock-box-unused-")) {
       diagnostics.errors.push(
@@ -1775,7 +1782,10 @@ function configureStockBox(
       );
     }
   }
-  if ([namespace, values.gatewayRouting.envoyNamespace, values.dns.namespace].includes(target)) {
+  if (
+    target &&
+    [namespace, values.gatewayRouting.envoyNamespace, values.dns.namespace].includes(target)
+  ) {
     diagnostics.errors.push("stockBox must not target the control-plane, Envoy or DNS namespace.");
   }
 
@@ -1825,24 +1835,17 @@ function configureStockBox(
       "Verify the Installation and images. Use occ namespace list to select the empty default Namespace created at bootstrap. Once its Restricted backing Namespace exists, grant the tenant API and Worker RoleBindings before waiting for ready.",
       "Record the OCE ID, backing name, live UID and Gateway membership. Render bound in a separate directory for the same release and images. Keep the tenant Restricted through guard installation.",
     );
-  } else {
+  } else if (phase === "bound") {
     diagnostics.prerequisites.push(
       `Verify ${target} is the original empty managed tenant. Check the Installation, release, image digests and reviewed startup Secret transition, including any immutable Secret successor and chart reference.`,
     );
     diagnostics.nextSteps.push(
-      "While the API is available and the tenant is Restricted, verify the authenticated Installation ID and bind the startup Secret. Follow docs/guides/deploy/strands-box-installation.md for the exact checks and rollback.",
-      "Prepare bind offline with node scripts/prepare-stock-box-transition.ts --input /private/request.json --out-dir /private/NEW using current effective values, mounted Secret and independent pins. Review both renders, all three mounts, checksums and distinct hook attempt IDs. Stop before changing enforcement if this review fails.",
-      "Establish an independent freeze on tenant, policy and label writers. Reject paused Deployments. Drain API, all unbound Workers and other old writers, including in-flight reconciles. Verify no old writer can restart or apply the Namespace, and recheck the prepared inputs after draining. Inspect managedFields and settle ownership of all six PSA labels before editing. Never force ownership or rely on server-side apply omission.",
-      `On ${target}, verify the pinned OCE ID, name, UID, ownership, Gateway membership, Active phase, no deletion or lifecycle marker and all three Restricted modes. For each edit, atomically test that UID and the fresh resourceVersion from the same verified read (JSON Patch tests). Stop on drift.`,
-      "Before installing the tenant lock, the pinned operator sets only enforce-version, audit-version and warn-version at v1.36 in one edit. Stop on any conflicting pin. Read back the same identity and all six Restricted labels.",
-      "While still Restricted, prove all three policy/binding pairs in the primary set and all three in the independently controlled reserve set on every serving path (all Pods including ordinary Pods, scheduling and tenant lock). Verify separate custody, the pinned operator and policy-specific denials. Stock Pods must still be denied.",
-      "Only then may the pinned operator change enforce alone to Baseline v1.36. Read back the pinned identity, guard health and all six labels, including Restricted audit and warn at v1.36. Bound Compute requires Baseline.",
-      "Keep the freeze. Verify live stock admission and denial. Recheck the pins, create successor-secret.json once and verify it.",
-      `Use helm upgrade ${releaseName} deploy/helm/openclaw-enterprise --namespace ${namespace} --values /private/NEW/api-values.json --wait with the pinned kubeconfig and context. Verify the new hook and API Pod, the mounted bytes and the successor Worker ReplicaSet at zero.`,
-      "Recheck the freeze, guards and absence of work before upgrading with worker-values.json. Verify the new hook, the running Worker and admission before any Agent or credential delivery.",
-      "To retire, block new launches. Stop Agents and remove workloads and material while bound at Baseline. Verify absence, freeze writers again and drain API, bound Workers and other writers.",
-      "With all guards active, the pinned operator restores enforce alone to Restricted using fresh UID and resourceVersion tests. Read back the same identity and all six Restricted labels. Prepare unbound startup with direction unbind, fresh effective values, mounted Secret, pins, successor name and output directory. Repeat create-only review and staged 1/0 then 1/1 upgrades with the same receipt and guard checks. Verify Restricted reconciliation preserves the pins.",
-      "Under the independent freeze, retire the tenant lock only after unbound verification and before any managed Namespace deletion. Keep other protections until safe. Never rebind a replacement UID.",
+      "Follow docs/guides/deploy/strands-box-installation.md: verify the authenticated Installation ID, bind the startup Secret, and prepare offline with node scripts/prepare-stock-box-transition.ts --input /private/request.json --out-dir /private/NEW.",
+      `Freeze competing writers, drain API and unbound Workers, settle managedFields ownership of all six PSA labels on ${target}, and pin enforce/audit/warn versions to v1.36 using atomic UID and resourceVersion JSON Patch tests.`,
+      "While still Restricted, install and verify both the independently controlled reserve and primary guard sets on every serving API server (Pods, scheduling, and tenant lock) via trusted audit records.",
+      "Have the pinned operator switch enforce alone to Baseline v1.36 (keeping audit and warn Restricted at v1.36), verify live stock admission and denials, and create successor-secret.json once.",
+      `Run helm upgrade ${releaseName} deploy/helm/openclaw-enterprise --namespace ${namespace} --values /private/NEW/api-values.json --wait, verify the hook, mounted Secret bytes, and zero bound Workers, then run the second upgrade with worker-values.json.`,
+      "To retire or recover, stop Agents, drain writers, restore enforce to Restricted with atomic UID/resourceVersion tests, prepare an unbind transition, and retire the tenant lock only after unbound verification.",
     );
   }
 }

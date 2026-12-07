@@ -1,9 +1,10 @@
 /// <reference lib="es2024.string" />
-import { type BigIntStats, constants, lstatSync } from "node:fs";
-import { lstat, mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
+import { type BigIntStats, constants } from "node:fs";
+import { link, lstat, mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, parse, resolve, sep } from "node:path";
-import { prepareStockBoxTransition } from "./lib/stock-box-transition.ts";
+import { parseArgs } from "node:util";
+import { parse as parseYaml } from "../apps/controller/node_modules/yaml/dist/index.js";
+import { isRecord, prepareStockBoxTransition } from "./lib/stock-box-transition.ts";
 import { renderInstallationProfile } from "./render-installation-profile.ts";
 
 const usage =
@@ -16,15 +17,14 @@ function requireCondition(ok: unknown): asserts ok {
   }
 }
 
-function record(value: unknown, keys?: string[]): Record<string, unknown> {
-  requireCondition(value !== null && typeof value === "object" && !Array.isArray(value));
-  const result = value as Record<string, unknown>;
+function record(value: unknown, keys?: readonly string[]): Record<string, unknown> {
+  requireCondition(isRecord(value));
   if (keys) {
     requireCondition(
-      Object.keys(result).length === keys.length && keys.every((key) => Object.hasOwn(result, key)),
+      Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key)),
     );
   }
-  return result;
+  return value;
 }
 
 function text(value: unknown): string {
@@ -43,7 +43,7 @@ function parseJson(bytes: Buffer): unknown {
         requireCondition(
           Number.isFinite(item) &&
             (!Number.isInteger(item) || Number.isSafeInteger(item)) &&
-            context?.source?.replace(/\.0+$/, "") === JSON.stringify(item),
+            (context?.source === undefined || Object.is(Number(context.source), item)),
         );
       }
       if (typeof item === "string") {
@@ -80,7 +80,7 @@ function checkDirectory(info: BigIntStats, last: boolean) {
 }
 
 export async function checkParent(path: string) {
-  const parent = dirname(path);
+  const parent = dirname(resolve(path));
   const root = parse(parent).root;
   let current = root;
   let parentIdentity: string | undefined;
@@ -102,18 +102,19 @@ const readFlags = constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOCTTY
 async function readLinuxInput(file: string, parent: string, used: Set<string>) {
   const pathOnly = 0o10000000;
   const directoryFlags = pathOnly | constants.O_DIRECTORY | constants.O_NOFOLLOW;
-  const parts = dirname(resolve(file)).split(sep).filter(Boolean);
+  const parts = dirname(file).split(sep).filter(Boolean);
   requireCondition(parts.length > 0);
   let directory = await open("/", directoryFlags);
   try {
+    let lastInfo: BigIntStats | undefined;
     for (const [index, part] of parts.entries()) {
       const previous = directory;
       directory = await open(`/proc/self/fd/${previous.fd}/${part}`, directoryFlags);
       await previous.close();
-      checkDirectory(await directory.stat({ bigint: true }), index === parts.length - 1);
+      lastInfo = await directory.stat({ bigint: true });
+      checkDirectory(lastInfo, index === parts.length - 1);
     }
-    const info = await directory.stat({ bigint: true });
-    requireCondition(`${info.dev}:${info.ino}` === parent);
+    requireCondition(lastInfo !== undefined && `${lastInfo.dev}:${lastInfo.ino}` === parent);
     const entry = await open(
       `/proc/self/fd/${directory.fd}/${basename(file)}`,
       pathOnly | constants.O_NOFOLLOW,
@@ -138,15 +139,23 @@ async function readLinuxInput(file: string, parent: string, used: Set<string>) {
 }
 
 export async function readInput(file: string, used: Set<string>) {
-  const parent = await checkParent(file);
+  const resolved = resolve(file);
+  const parent = await checkParent(resolved);
   if (process.platform === "linux") {
-    return readLinuxInput(file, parent, used);
+    return readLinuxInput(resolved, parent, used);
   }
   // Avoid opening a device or FIFO for I/O. Only the descriptor checks below
   // authorize reading. The operator must still serialize directory writers.
-  const expected = await lstat(file, { bigint: true });
+  const expected = await lstat(resolved, { bigint: true });
   requireCondition(expected.isFile());
-  return readCheckedInput(file, parent, used, file, readFlags | constants.O_NOFOLLOW, expected);
+  return readCheckedInput(
+    resolved,
+    parent,
+    used,
+    resolved,
+    readFlags | constants.O_NOFOLLOW,
+    expected,
+  );
 }
 
 async function readCheckedInput(
@@ -207,23 +216,16 @@ function helmOverrides(
     const value = effective[key];
     // A null for an existing default would already have been deleted by Helm.
     requireCondition(value !== null);
-    if (typeof fallback === "object" && fallback !== null && !Array.isArray(fallback)) {
-      result[key] = helmOverrides(record(fallback), record(value));
+    if (isRecord(fallback)) {
+      result[key] = helmOverrides(fallback, record(value));
     }
   }
   return result;
 }
 
 async function chartDefaults() {
-  const require = createRequire(new URL("../apps/controller/package.json", import.meta.url));
-  const yaml = require("yaml") as { parse(source: string): unknown };
   const path = new URL("../deploy/helm/openclaw-enterprise/values.yaml", import.meta.url);
-  return record(yaml.parse(await readFile(path, "utf8")));
-}
-
-function requireUnused(path: string) {
-  const existing = lstatSync(path, { throwIfNoEntry: false });
-  requireCondition(!existing);
+  return record(parseYaml(await readFile(path, "utf8")));
 }
 
 async function writeJson(path: string, value: unknown) {
@@ -274,22 +276,25 @@ async function run(argv: string[]) {
   }
   let stage = "arguments";
   let scratch: string | undefined;
+  let createdOutDir: string | undefined;
   try {
-    requireCondition(argv.length === 4);
-    const options = new Map<string, string>();
-    for (let i = 0; i < argv.length; i += 2) {
-      const flag = argv[i]!;
-      const value = text(argv[i + 1]);
-      requireCondition((flag === "--input" || flag === "--out-dir") && !value.startsWith("--"));
-      requireCondition(!options.has(flag));
-      options.set(flag, value);
-    }
-    const requestPath = resolve(text(options.get("--input")));
-    const outDir = resolve(text(options.get("--out-dir")));
+    const { values: cli, positionals } = parseArgs({
+      args: argv,
+      options: {
+        input: { type: "string" },
+        "out-dir": { type: "string" },
+      },
+      allowPositionals: false,
+    });
+    requireCondition(positionals.length === 0 && cli.input && cli["out-dir"]);
+    const requestPath = resolve(text(cli.input));
+    const outDir = resolve(text(cli["out-dir"]));
     process.umask(0o077);
     stage = "output path";
     await checkParent(outDir);
-    requireUnused(outDir);
+    // Atomically fail if outDir already exists (even as an empty directory).
+    await mkdir(outDir, { mode: 0o700 });
+    createdOutDir = outDir;
 
     stage = "request";
     const used = new Set<string>();
@@ -344,35 +349,23 @@ async function run(argv: string[]) {
       boundInstallation,
     });
 
-    // A partial snapshot must never select a default image, auth or database
-    // credential. Validate against the effective release before adding nulls.
-    const effective = record(values);
-    text(record(effective.images).controller);
-    const database = record(effective.database);
-    text(database.secretName);
-    text(database.appUrlKey);
-    text(database.migrationUrlKey);
-    const auth = record(effective.auth);
-    text(auth.secretName);
-    text(auth.secretKey);
-    text(record(record(effective.gatewayRouting).private).apiKeySecretName);
-    const dns = record(effective.dns);
-    text(dns.namespace);
-    requireCondition(Object.keys(record(dns.podLabels)).length > 0);
-
     stage = "chart defaults";
     const defaults = await chartDefaults();
     const apiValues = helmOverrides(defaults, result.apiValues);
     const workerValues = helmOverrides(defaults, result.workerValues);
     stage = "private output";
-    await rm(temp, { recursive: true });
-    await writeJson(join(scratch, "successor-secret.json"), result.secret);
-    await writeJson(join(scratch, "api-values.json"), apiValues);
-    await writeJson(join(scratch, "worker-values.json"), workerValues);
-    // Publish the complete directory in one rename on the same filesystem.
-    requireUnused(outDir);
-    await rename(scratch, outDir);
-    scratch = undefined;
+    const outputs: readonly [string, unknown][] = [
+      ["successor-secret.json", result.secret],
+      ["api-values.json", apiValues],
+      ["worker-values.json", workerValues],
+    ];
+    for (const [name, content] of outputs) {
+      await writeJson(join(scratch, name), content);
+    }
+    for (const [name] of outputs) {
+      await link(join(scratch, name), join(outDir, name));
+    }
+    createdOutDir = undefined;
   } catch {
     // Diagnostics from the renderer, JSON decoder and OS can contain input
     // material. Only report a fixed stage, even on a filesystem failure.
@@ -382,6 +375,14 @@ async function run(argv: string[]) {
     }
     process.exitCode = 1;
   } finally {
+    if (createdOutDir !== undefined) {
+      try {
+        await rm(createdOutDir, { recursive: true, force: true });
+      } catch {
+        process.stderr.write("prepare-stock-box-transition: private output cleanup failed.\n");
+        process.exitCode = 1;
+      }
+    }
     if (scratch !== undefined) {
       try {
         await rm(scratch, { recursive: true, force: true });

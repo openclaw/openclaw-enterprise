@@ -1,16 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import {
-  isMap,
-  isScalar,
-  parseDocument,
-} from "../../apps/controller/node_modules/yaml/dist/index.js";
+import { parseDocument } from "../../apps/controller/node_modules/yaml/dist/index.js";
 import {
   isKubernetesNamespaceName,
   isKubernetesResourceName,
 } from "../../apps/controller/src/drivers/compute/kubernetes/resource-name.ts";
 
-interface Transition {
+export interface StockBoxTransitionInput {
   direction: "bind" | "unbind";
   installationId: string;
   namespace: string;
@@ -29,8 +25,9 @@ interface Transition {
 }
 
 const owner = "openclaw.dev/installation-id";
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const digest = (text: string) => createHash("sha256").update(text).digest("hex");
+const uuidv4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const kubeUid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 
 function check(valid: unknown, message: string): asserts valid {
   if (!valid) {
@@ -38,72 +35,74 @@ function check(valid: unknown, message: string): asserts valid {
   }
 }
 
-function record(value: unknown, allowed?: string[]): Record<string, unknown> {
-  check(
-    typeof value === "object" &&
-      value !== null &&
-      !Array.isArray(value) &&
-      (!allowed || Object.keys(value).every((key) => allowed.includes(key))),
-    "Expected a supported stock transition object.",
-  );
-  return value as Record<string, unknown>;
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-// The renderer owns both documents. Compare their original bytes after removing
-// only the checked launcher value and (when bound) tenant registration.
-function withoutBinding(source: string, namespace: string, tenant?: Transition["tenant"]) {
-  const doc = parseDocument(source);
-  const kubernetes = ["drivers", "sandbox", "configuration", "kubernetes"];
+function record(value: unknown, allowed?: readonly string[]): Record<string, unknown> {
   check(
-    doc.errors.length === 0 &&
-      doc.warnings.length === 0 &&
-      doc.getIn(["drivers", "compute", "id"]) === "compute-kubernetes" &&
-      doc.getIn(["drivers", "sandbox", "id"]) === "strands-box-sandbox" &&
-      doc.getIn([...kubernetes, "controlPlanePeer", "namespace"]) === namespace,
+    isRecord(value) && (!allowed || Object.keys(value).every((key) => allowed.includes(key))),
+    "Expected a supported stock transition object.",
+  );
+  return value;
+}
+
+function nonEmptyText(value: unknown, message: string): string {
+  check(typeof value === "string" && value.length > 0 && !value.includes("\0"), message);
+  return value;
+}
+
+// Both documents are emitted by renderInstallationProfile. Parse strictly and
+// compare full JSON structures after normalizing only the launcher target and
+// (when bound) the pinned tenant registration.
+function normalizeInstallation(
+  source: string,
+  namespace: string,
+  tenant?: StockBoxTransitionInput["tenant"],
+) {
+  const doc = parseDocument(source);
+  check(
+    doc.errors.length === 0 && doc.warnings.length === 0,
+    "Invalid stock installation YAML document.",
+  );
+  const root = record(doc.toJSON());
+  const drivers = record(root.drivers);
+  const compute = record(drivers.compute);
+  const computeConfig = record(compute.configuration);
+  const sandbox = record(drivers.sandbox);
+  const sandboxConfig = record(sandbox.configuration);
+  const kubernetes = record(sandboxConfig.kubernetes);
+  const peer = record(kubernetes.controlPlanePeer);
+  check(
+    compute.id === "compute-kubernetes" &&
+      sandbox.id === "strands-box-sandbox" &&
+      peer.namespace === namespace,
     "Expected the stock Kubernetes profile for the control namespace.",
   );
-  const launcher = doc.getIn([...kubernetes, "stockLauncher", "namespace"], true);
+  const launcher = record(kubernetes.stockLauncher);
+  const launcherNamespace = launcher.namespace;
   check(
-    isScalar(launcher) &&
-      launcher.range &&
-      typeof launcher.value === "string" &&
+    typeof launcherNamespace === "string" &&
       (tenant
-        ? launcher.value === tenant.namespaceName
-        : /^stock-box-unused-[a-z0-9-]+$/.test(launcher.value)),
+        ? launcherNamespace === tenant.namespaceName
+        : /^stock-box-unused-[a-z0-9-]+$/.test(launcherNamespace)),
     "Stock launcher targets do not match.",
-  );
-  const ranges = [[launcher.range[0], launcher.range[1]] as const];
-  const config = doc.getIn(["drivers", "compute", "configuration"], true);
-  check(isMap(config), "Missing or ambiguous stock profile field.");
-  const registration = config.items.find(
-    ({ key }) => isScalar(key) && key.value === "stockTenantAdmission",
   );
   if (tenant) {
     check(
-      registration &&
-        isScalar(registration.key) &&
-        registration.key.range &&
-        isMap(registration.value) &&
-        registration.value.range,
-      "Missing or ambiguous stock profile field.",
-    );
-    check(
-      isDeepStrictEqual(registration.value.toJSON(), tenant),
+      Object.hasOwn(computeConfig, "stockTenantAdmission") &&
+        isDeepStrictEqual(computeConfig.stockTenantAdmission, tenant),
       "Bound profile does not register the pinned tenant.",
     );
-    const start = source.lastIndexOf("\n", registration.key.range[0]) + 1;
-    check(
-      !source.slice(start, registration.key.range[0]).trim(),
-      "Expected a standalone registration field.",
-    );
-    ranges.push([start, registration.value.range[1]]);
+    delete computeConfig.stockTenantAdmission;
   } else {
-    check(!registration, "Unexpected bootstrap tenant registration.");
+    check(
+      !Object.hasOwn(computeConfig, "stockTenantAdmission"),
+      "Unexpected bootstrap tenant registration.",
+    );
   }
-  for (const [start, end] of ranges.sort(([a], [b]) => b - a)) {
-    source = source.slice(0, start) + source.slice(end);
-  }
-  return source;
+  launcher.namespace = "<stock-launcher>";
+  return root;
 }
 
 function secretKey(key: unknown): key is string {
@@ -126,21 +125,23 @@ function usesSecret(value: unknown, name: string): boolean {
   );
 }
 
-export function prepareStockBoxTransition(input: Transition) {
+export function prepareStockBoxTransition(input: StockBoxTransitionInput) {
   const { direction, installationId, namespace, predecessor, successorName } = input;
   check(direction === "bind" || direction === "unbind", "Invalid stock transition direction.");
   const { namespaceId, namespaceName, namespaceUid, policyVersion } = input.tenant;
   check(
     namespaceId.startsWith("ns_") &&
-      uuid.test(namespaceId.slice(3)) &&
-      namespaceName === "oce-" + digest(namespaceId).slice(0, 15) &&
-      uuid.test(namespaceUid) &&
+      uuidv4.test(namespaceId.slice(3)) &&
+      namespaceName === `oce-${digest(namespaceId).slice(0, 15)}` &&
+      kubeUid.test(namespaceUid) &&
       policyVersion === "v1.36",
     "Invalid stock tenant identity or policy version.",
   );
   check(
-    withoutBinding(input.bootstrapInstallation, namespace) ===
-      withoutBinding(input.boundInstallation, namespace, input.tenant),
+    isDeepStrictEqual(
+      normalizeInstallation(input.bootstrapInstallation, namespace),
+      normalizeInstallation(input.boundInstallation, namespace, input.tenant),
+    ),
     "Unexpected change outside the stock tenant binding.",
   );
   const [before, after] =
@@ -159,16 +160,18 @@ export function prepareStockBoxTransition(input: Transition) {
     isKubernetesNamespaceName(namespace) &&
       namespace !== input.tenant.namespaceName &&
       installationId.startsWith("ins_") &&
-      uuid.test(installationId.slice(4)),
+      uuidv4.test(installationId.slice(4)),
     "Invalid control namespace or Installation ID.",
   );
+  const gatewayRouting = record(values.gatewayRouting);
   check(
     isKubernetesResourceName(predecessor.name) &&
       installation.secretName === predecessor.name &&
       secretKey(key) &&
       (count === 1 || count === "1" || recovering) &&
       record(values.strandsBox).workerReadiness === true &&
-      record(values.gatewayRouting).enabled === true,
+      gatewayRouting.enabled === true &&
+      record(values.channelEgress).enabled === false,
     "Expected the current stock release values.",
   );
   check(
@@ -176,8 +179,31 @@ export function prepareStockBoxTransition(input: Transition) {
       record(values.executionCluster).enabled === false,
     "Expected one cluster and the ordinary initialization hook.",
   );
+  // A partial snapshot must never select a default image, auth, database or DNS setting.
+  nonEmptyText(record(values.images).controller, "Missing effective controller image.");
+  const database = record(values.database);
+  nonEmptyText(database.secretName, "Missing effective database Secret name.");
+  nonEmptyText(database.appUrlKey, "Missing effective database appUrlKey.");
+  nonEmptyText(database.migrationUrlKey, "Missing effective database migrationUrlKey.");
+  const auth = record(values.auth);
+  nonEmptyText(auth.secretName, "Missing effective auth Secret name.");
+  nonEmptyText(auth.secretKey, "Missing effective auth Secret key.");
+  nonEmptyText(
+    record(gatewayRouting.private).apiKeySecretName,
+    "Missing effective Gateway API key Secret name.",
+  );
+  const dns = record(values.dns);
+  nonEmptyText(dns.namespace, "Missing effective DNS namespace.");
+  check(Object.keys(record(dns.podLabels)).length > 0, "Missing effective DNS podLabels.");
+
+  const auditGenerated =
+    isRecord(values.controlPlaneAudit) && values.controlPlaneAudit.enabled === true
+      ? ["openclaw-enterprise-runtime-audit-root", "openclaw-enterprise-runtime-audit-tls"]
+      : [];
   check(
-    isKubernetesResourceName(successorName) && !usesSecret(values, successorName),
+    isKubernetesResourceName(successorName) &&
+      !usesSecret(values, successorName) &&
+      !auditGenerated.includes(successorName),
     "Successor must be a distinct, unused Secret name.",
   );
   check(

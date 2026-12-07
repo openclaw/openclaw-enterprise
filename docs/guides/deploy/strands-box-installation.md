@@ -30,19 +30,19 @@ from each. Missing events block cutover.
   webhook and a Ready certificate if using cert-manager. Set `controlPlane.clusterCidrs`
   to `apiCidrs`.
 - Have the EKS administrator [qualify each eligible Linux node](../../../deploy/runtime/strands-box/profiles/README.md).
-  Verify NodeRestriction, the protected placement label, actual runc RuntimeClass,
+  Verify NodeRestriction, the protected placement label, actual `runc`
+  [`oce-strands-box` RuntimeClass](../../../deploy/runtime/strands-box/admission/runtime-class.yaml),
   enforced AppArmor and seccomp bytes, private user namespaces, UID mapping, dropped capabilities,
   no privilege escalation and restored inner proc masks. Restrict placement and
   profile administration to trusted identities. Generate seccomp from that
-  node's Restricted control.
-  On refusal, stop and qualify the new defaults. Never copy another node's
-  profile or exempt the RuntimeClass.
-- Enforce an independent, continuous transition fence across restarts and guard loss.
-  Block enrollment, material delivery, queued and recoverable work, tenant writers, old ReplicaSets,
-  release restoration, autoscalers, GitOps, alternate binders and guard removal.
-  Initially allow only intended hook, database and API startup effects. Permit
-  the verified successor Worker only at its stage. Blocking ingress or stopping
-  a Worker alone is insufficient. Without this fence, stay at bootstrap.
+  node's Restricted control; on refusal, stop and qualify the new defaults. Never
+  copy another node's profile or exempt the RuntimeClass.
+- Enforce an independent, continuous transition fence across restarts and guard loss:
+  block enrollment, material delivery, queued work, competing writers (tenant,
+  old ReplicaSets, autoscalers, GitOps, release restores, alternate binders) and
+  guard removal. Permit only planned hook/API stages, then the verified successor
+  Worker at its stage. Blocking ingress or stopping a Worker alone is insufficient.
+  Without this fence, stay at bootstrap.
 
 Match controller, chart, OCC, Gateway and [companion](../integrations/build-strands-box-companion.md).
 Build from the pinned Gateway. Use image digests.
@@ -61,10 +61,13 @@ Set `OCC_INPUT_DIRECTORY` to a fresh private directory under an operator-owned
 0700 parent. Use `umask 077` and the pinned kubeconfig and context throughout.
 Never print protected files or enable tracing.
 
-In [site JSON](installation-profiles.md), add `stockBox` and replace `channels`.
-Set `runtime.nodeSelector` to Linux, the companion architecture and a protected
-pool label outside the RuntimeClass selector. Reusing a selector key can block
-the wrong-pool probe before policy evaluation. Keep Gateway placement separate.
+In [site JSON](installation-profiles.md), add `stockBox`, replace `channels`,
+and omit unsupported `codex`, `repository`, `publicGithubRead`,
+`runtime.codexSeccompProfile` and `runtime.modelProvider` fields. Set
+`runtime.nodeSelector` to `kubernetes.io/os: "linux"`, `kubernetes.io/arch`
+(`arm64` or `amd64`) and a `node-restriction.kubernetes.io/` pool key outside
+the RuntimeClass selector (reusing a selector key can block the wrong-pool probe
+before policy evaluation). Keep Gateway placement separate.
 
 ```json
 {
@@ -92,12 +95,11 @@ jq -e '.ok == true and (.errors | length) == 0' "$OCC_INPUT_DIRECTORY/bootstrap/
 
 Follow [production installation](production-installation.md) for startup,
 database, authentication and routing. Run prerequisite checks and prepare
-the startup Secret with `bootstrap/` as the input root for `installation.yaml`
-and `values.yaml`. Keep absolute kubeconfig and manifest paths.
-
-Restore the original input root and verify checksums. Leave the bootstrap
-credentials Secret absent so OCC generates the key. Install once and protect
-the receipt.
+the startup Secret with `OCC_INPUT_DIRECTORY` temporarily pointed at
+`$OCC_INPUT_DIRECTORY/bootstrap` for `installation.yaml` and `values.yaml`.
+Keep absolute kubeconfig and manifest paths, then restore `OCC_INPUT_DIRECTORY`
+and verify checksums. Leave the bootstrap credentials Secret absent so OCC
+generates the key. Install once and protect the receipt.
 
 ```bash
 unset OCC_BOOTSTRAP_KEY_FILE
@@ -139,7 +141,9 @@ export SECRET_RV
 
 Bind the startup Secret [once](production-upgrade.md#bind-the-installation-once)
 while the API is reachable and the tenant is Restricted. Set `INSTALLATION_ID`
-from the authenticated API. Reject conflicting ownership and skip a matching
+from the authenticated API. The startup Secret must carry no labels and no
+annotations besides `openclaw.dev/installation-id` (rejecting e.g.
+`kubectl apply` annotations). Reject conflicting ownership and skip a matching
 annotation.
 
 ```bash
@@ -198,18 +202,19 @@ node scripts/prepare-stock-box-transition.ts \
   --out-dir "$OCC_INPUT_DIRECTORY/bind-prepared"
 ```
 
-Review immutable, create-only `successor-secret.json`. Render both complete
-`api-values.json` and `worker-values.json` with the matching chart and
-`helm template --is-upgrade --kube-version 1.36.0`. Check every resource,
-all three startup Secret references, exact bytes, checksum, unchanged images,
-distinct hook attempt IDs and API/Worker replicas 1/0 then 1/1. Bound profile
-values alone cannot switch Secrets. Never normalize YAML to pass the predecessor check.
+Review immutable, create-only `successor-secret.json`. Render `api-values.json`
+and `worker-values.json` with the matching chart and
+`helm template --is-upgrade --kube-version 1.36.0`, checking all three startup
+Secret references, exact bytes, checksum, unchanged images, distinct hook
+attempt IDs and API/Worker replicas 1/0 then 1/1. Bound profile values alone
+cannot switch Secrets. Never normalize YAML to pass the predecessor check.
 
 Save exactly the four tenant fields as `tenant.json`. In `admission-pins.json`, set only
 `creatorUid` (ReplicaSet creator), `operator` and `operatorUid` (distinct
-transition ServiceAccount), `gatewayMembership`, `nodeSelectorKey` and
-`nodeSelectorValue` from verified identities and labels. Use full ServiceAccount
-usernames (`system:serviceaccount:<namespace>:<name>`). Set `CREATOR_SA` to the creator.
+transition ServiceAccount), `gatewayMembership` (`openclaw-enterprise.io/gateway`
+label, 12 lowercase hex chars), `nodeSelectorKey` and `nodeSelectorValue` from
+verified identities and labels. Use full ServiceAccount usernames
+(`system:serviceaccount:<namespace>:<name>`). Set `CREATOR_SA` to the creator.
 
 Add `Audit` alongside `Deny` on primary bindings only. Kubernetes reports one
 denial in the response. Reserve the shared failure annotation for the primary.
@@ -290,11 +295,10 @@ UID/resourceVersion-tested JSON Patch. Stop on conflicts, unexpected ownership
 or Compute Apply fields that could prune the pins. Do not force SSA or omit
 Apply-owned fields. Restored enforce may have shared same-value ownership.
 
-**Rehearsal only.** Test the primary alone under Restricted without
-reserve objects. Verify all seven cases per server. Run the first probe below without
-the `OCE_STOCK_ADMISSION_SET` assignment and unset that variable. Rehearse loss separately
-under Baseline with independent protection.
-Never inject faults on the target.
+**Rehearsal only.** Test the primary alone under Restricted without reserve
+objects, verifying all seven cases per server. Run the first probe below with
+`OCE_STOCK_ADMISSION_SET` unset. Rehearse loss separately under Baseline with
+independent protection. Never inject faults on the target.
 
 **Target cluster.** Stay fenced and Restricted through both rounds.
 The independent security administrator installs the reserve alone.
@@ -306,10 +310,13 @@ kubectl --kubeconfig "$SECURITY_KUBECONFIG_FILE" --context "$SECURITY_CONTEXT" \
   create -f "$SECURITY_INPUT_DIRECTORY/reserve-guard.json" -o name
 ```
 
-Use a separate trusted caller authorized for both Binding routes, Namespace
-updates and narrow creator/operator impersonation. Set `OCE_STOCK_CHECK_CALLER`
-to its username. Never extend controller rights. Protect this private proxy
-as operator access. Run it separately.
+Use a separate trusted caller (distinct from creator, operator and
+`system:kube-scheduler`) authorized for `/version`, `selfsubjectreviews` create,
+reading the tenant Namespace and admission objects, tenant `pods` create, both
+Binding routes, Namespace updates, and narrow user+UID impersonation of the
+creator and operator. Set `OCE_STOCK_CHECK_CALLER` to its username. Never extend
+controller rights. Protect this private proxy as operator access and run it
+separately.
 
 ```bash
 kubectl --kubeconfig "$CHECK_KUBECONFIG_FILE" --context "$CHECK_CONTEXT" proxy \
@@ -322,7 +329,8 @@ In the OCE shell, save results privately. Verify the reserve round before adding
 export OCE_STOCK_CHECK_SOCKET="$OCC_INPUT_DIRECTORY/admission.sock"
 export OCE_STOCK_CHECK_CALLER
 OCE_STOCK_ADMISSION_SET=reserve node tests/fixtures/verify-stock-box-restricted.ts \
-  --site "$OCC_INPUT_DIRECTORY/stock-bootstrap.json" --creator "$CREATOR_SA"
+  --site "$OCC_INPUT_DIRECTORY/stock-bootstrap.json" --creator "$CREATOR_SA" \
+  > "$OCC_INPUT_DIRECTORY/restricted-reserve.json"
 ```
 
 Leave the reserve intact. The OCE operator installs the primary separately.
@@ -341,42 +349,41 @@ Repeat with both sets enforcing.
 
 ```bash
 OCE_STOCK_ADMISSION_SET=both node tests/fixtures/verify-stock-box-restricted.ts \
-  --site "$OCC_INPUT_DIRECTORY/stock-bootstrap.json" --creator "$CREATOR_SA"
+  --site "$OCC_INPUT_DIRECTORY/stock-bootstrap.json" --creator "$CREATOR_SA" \
+  > "$OCC_INPUT_DIRECTORY/restricted-both.json"
 ```
 
 `requires-audit-review` leaves cutover blocked. For **each server in both rounds**:
 
-1. Match each `auditID` to one trusted `ResponseComplete` event. Verify cluster,
-   time, caller, impersonation, dry-run URI, operation and status. Map events to
-   the current server roster using authenticated routing or control plane logs.
-   Retain evidence for all seven cases per server, including any replacement.
-   A load balancer address alone is insufficient.
-2. Require Pod and operator approvals, native Restricted denial and four guard denials
-   (preStop, both Binding routes, unauthorized transition). Round one names
-   only the reserve. Round two can name either. For **each** round-two guard
-   denial, decode the event annotation
-   `validation.policy.admission.k8s.io/validation_failure`. Require exact JSON
-   equality with that request's `requiredFailures`, including primary policy,
-   binding, rule index, message and both actions.
-3. Compare live specs against reviewed manifests, accounting for API defaults.
-   Verify generations, type checks, `Fail`, `Deny`, custody and the fence.
+1. Match each `auditID` to one trusted `ResponseComplete` event (cluster, time,
+   caller, impersonation, dry-run URI, operation and status). Map events to the
+   current server roster via authenticated routing or control-plane logs; retain
+   all seven cases per server, including replacements. A load balancer address
+   alone is insufficient.
+2. Require Pod and operator approvals, native Restricted denial and four guard
+   denials (preStop, both Binding routes, unauthorized transition). Round one
+   names only the reserve; round two can name either. For **each** round-two
+   guard denial, decode `validation.policy.admission.k8s.io/validation_failure`
+   and require exact JSON equality with that request's `requiredFailures`
+   (primary policy, binding, rule index, message and both actions).
+3. Compare live specs against reviewed manifests (accounting for API defaults),
+   verifying generations, type checks, `Fail`, `Deny`, custody and the fence.
    Match Namespace and guard UIDs/resourceVersions across receipts and fresh
-   inventory. After round two, confirm that all six reserve objects stayed
-   unchanged and verify both complete sets before cutover.
+   inventory; after round two, confirm all six reserve objects stayed unchanged.
 
-On drift, failure or uncertainty, stay Restricted. Keep the fence and guards.
-Reconcile partial creates by UID before recovery. Never disable admission to
-force attribution.
+On drift or failure, stay Restricted under step 6's failure rule; reconcile
+partial creates by UID and never disable admission to force attribution.
 
-Confirm the [tenant is empty](../../reference/drivers/kubernetes-compute/configuration.md#guarded-stock-box-tenant).
-Check for workload Pods and any controllers that could recreate them.
+Confirm the [tenant is empty](../../reference/drivers/kubernetes-compute/configuration.md#guarded-stock-box-tenant)
+with no workload Pods or controllers that could recreate them.
 
-Only after all gates pass may the pinned operator change enforce alone to
-`baseline` with fresh UID and resourceVersion tests. Read back the same UID and
-ownership. Audit and warn stay `restricted`. All three versions stay `v1.36`.
+Only after all gates pass may the pinned operator switch `enforce` alone to
+`baseline` with fresh UID/resourceVersion tests, then read back the same UID,
+ownership, `restricted` audit/warn and `v1.36` versions.
 
 Run the [admission checker](../../../deploy/runtime/strands-box/admission/check.mjs)
-through the same proxy. Save each run privately.
+through the same proxy with `FOREIGN_TEST_NAMESPACE` set to an existing,
+separate controlled namespace, saving each run privately.
 
 ```bash
 results="$(mktemp "$OCC_INPUT_DIRECTORY/baseline.XXXXXXXX")"
@@ -385,25 +392,22 @@ OCE_STOCK_ADMISSION_SET=both node deploy/runtime/strands-box/admission/check.mjs
   < "$OCC_INPUT_DIRECTORY/admission-input/approved-deployment.json" > "$results"
 ```
 
-Require exit zero and final approval. Missing, malformed or repeated
-`Audit-ID` values stop the checker. Keep partial results for diagnosis only.
-
-Match each case’s ID and HTTP status to one trusted `ResponseComplete` event
-as above. Verify every case on each server. Count only the named denial and
-any primary failure independently confirmed by its audit annotation.
+Require exit zero and final approval (missing, malformed or repeated `Audit-ID`
+values fail the run; keep partial output for diagnosis only). Match each case's
+ID and HTTP status to one trusted `ResponseComplete` event per server as above,
+counting only the named denial and audit-confirmed primary failures.
 
 Compare inventories before and after. Qualify template writers, UPDATE, status,
 ephemeral containers, resize and bindings under actual identities. After each
-session and before delivery, stop the proxy, retire temporary impersonation
-and verify denial. Keep permanent access under documented operator control.
-On failure stay fenced. Reconcile before restoring Restricted on the same UID
-under both guards.
+session and before delivery, stop the proxy, retire temporary impersonation and
+verify denial. On failure, follow step 6's failure rule before restoring
+Restricted on the same UID under both guards.
 
 ## 5. Create the successor and upgrade twice
 
-Recheck release, fence, guards, tenant UID and labels, predecessor UID/resourceVersion
-and bytes, unused name and database identity/schema. Protect both Secret names
-against replacement. Create once. Record and verify UID, immutability, type, full data
+Recheck step 4's release, fence, guards, tenant pins, predecessor bytes/UID/RV,
+unused successor name and database identity/schema. Protect both Secret names
+against replacement, create once, and verify UID, immutability, type, full data
 and Installation ID.
 
 ```bash
@@ -445,7 +449,7 @@ Do not use `--atomic`, `--force`, `--install`, `--no-hooks` or automatic rollbac
 
 After binding, [save the upgrade baseline](../integrations/build-strands-box-companion.md#plan-eks-maintenance).
 
-Keep enrollment and credential delivery closed. For [qualification](https://github.com/openclaw/openclaw-enterprise/blob/8a41083d003ff43527b6a993d838f9be394e8bdb/specs/rfcs/20261125-stock-box-launch.md#acceptance-criteria),
+Keep enrollment and credential delivery closed. For [qualification](https://github.com/openclaw/openclaw-enterprise/blob/183cd43234ba3d8a3ed97447c9be97800f21a4a1/specs/rfcs/20261125-stock-box-launch.md#acceptance-criteria),
 obtain separate approval for one isolated synthetic Agent, invented
 credential and controlled TLS Responses origin. Verify readiness, both chat
 histories, nested masks, UID mapping, arbitrary-child isolation, route refusals,
@@ -454,29 +458,26 @@ provider credentials and production need separate acceptance.
 
 ## 6. Retire or recover
 
-Block new work. Keep both guards and the independent fence.
+Block new work, keep both guards and the fence, and reconcile all submissions
+(scaling leaves Helm's saved `worker.replicaCount` unchanged):
 
-Reconcile all submissions. Scaling leaves Helm's saved `worker.replicaCount` unchanged.
-
-- **Completed bind** (`1` or `"1"`). At Baseline, Stop Agents and remove material.
-- **API-only bind** (`0` or `"0"`). Match Helm history, deployed revision,
-  effective values, hook attempt, mounts and replicas to the completed first upgrade.
-  Require zero Workers, no previous bound Worker start and no outstanding
+- **Completed bind** (`1` or `"1"`): at Baseline, Stop Agents and remove material.
+- **API-only bind** (`0` or `"0"`): match Helm history, deployed revision,
+  effective values, hook attempt, mounts and replicas to the completed first
+  upgrade; require zero Workers, no prior bound Worker start and no outstanding
   second upgrade. Never edit saved counts or start that Worker to recover.
 
-Verify emptiness. Drain and recheck inputs and release as in step 4.
-
-The pinned operator restores enforce alone to `restricted` with fresh UID and
-resourceVersion tests. Verify the same UID and all three Restricted modes
-at `v1.36`. Block a return to Baseline. **Before unbinding**, verify
+Verify emptiness, drain and recheck as in step 4. The pinned operator restores
+`enforce` alone to `restricted` with fresh UID/resourceVersion tests, verifies
+all three Restricted modes at `v1.36`, blocks return to Baseline, and verifies
 [native Restricted enforcement](../integrations/build-strands-box-companion.md#verify-restored-enforcement)
-on every server.
+on every server **before unbinding**.
 
-In a fresh private `OCC_INPUT_DIRECTORY`, set `OLD` to the bound Secret name.
-Capture effective values and Secret as in step 3.
-Match its UID and bytes to step 5. Copy the original site.
-Use step 3's request format in `unbind-request.json`. Keep the tenant pins,
-refresh predecessor details, choose an unused name and set `direction` to `unbind`.
+In a fresh private `OCC_INPUT_DIRECTORY`, set `OLD` to the bound Secret name,
+capture effective values and Secret as in step 3 (matching step 5's UID/bytes),
+copy the original `phase: "bootstrap"` site JSON (`stock-bootstrap.json`), and
+write `unbind-request.json` with `direction: "unbind"`, the same tenant pins,
+refreshed predecessor details and an unused successor name.
 
 ```bash
 node scripts/prepare-stock-box-transition.ts \
@@ -484,17 +485,17 @@ node scripts/prepare-stock-box-transition.ts \
   --out-dir "$OCC_INPUT_DIRECTORY/unbind-prepared"
 ```
 
-Repeat step 3's offline review. Run step 5's creation and upgrades with
-`unbind-prepared` in place of `bind-prepared` and fresh attempt IDs.
-Complete the API-only checks before enabling the unbound Worker. Verify both
-hooks, the final release and all six labels after ordinary Compute Apply.
-[Save the unbound baseline](../integrations/build-strands-box-companion.md#plan-eks-maintenance).
+Repeat step 3's offline review and step 5's Secret creation and two upgrades
+using `unbind-prepared` (verifying its fresh attempt IDs and API-only checks
+before enabling the unbound Worker). Verify both hooks, the final release and
+all six labels after ordinary Compute Apply, then
+[save the unbound baseline](../integrations/build-strands-box-companion.md#plan-eks-maintenance).
 Reverify Restricted independently and block reentry before either administrator
 retires a tenant lock for deletion. Never adopt a replacement UID.
 
-Stop on failure or uncertainty. Retain both Secrets, both admission sets,
-the fence, hook receipts and release history. Reconcile before recovery. Never
-replay an unknown submission, restore a bound release under Restricted or
-restore an unbound writer under Baseline. Retire Secrets with UID and
-resourceVersion preconditions only when no Pod, Job, ReplicaSet, release
-history or automation can restore their references.
+**Failure rule:** stop on drift, failure or uncertainty; retain both Secrets,
+both admission sets, the fence, hook receipts and release history; reconcile
+before recovery. Never replay an unknown submission, restore a bound release
+under Restricted or restore an unbound writer under Baseline. Retire Secrets
+with UID/resourceVersion preconditions only when nothing can restore their
+references.
