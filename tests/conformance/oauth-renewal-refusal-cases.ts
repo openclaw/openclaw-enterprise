@@ -16,7 +16,7 @@ export function registerOAuthRenewalRefusalCases(): void {
       readSecret: async () => assert.fail("public clients have no secret"),
     });
     const accepted = (await service.observe(custody, t.signal, 0)).token;
-    assert.ok(accepted);
+    assert.ok(accepted?.nextRefreshAt);
     t.mock.timers.setTime(Date.parse(accepted.nextRefreshAt));
 
     const beforeClaim = new AbortController();

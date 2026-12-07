@@ -457,12 +457,18 @@ export class OpenShellTokenServiceDriver implements TokenServiceDriver {
     const source = buildOAuthSource(input, ref, this.options.tokenServiceInstanceId, "registering");
     const registration = await this.registration(source);
     const { grant } = input;
+    const refreshToken = grant.refreshToken;
+    if (!isNonEmptyString(refreshToken)) {
+      throw new TokenServiceSourceInputError(
+        "The OpenShell TokenService requires a refresh token for OAuth accounts.",
+      );
+    }
     const refreshFor = async (tx: PlatformUnitOfWork, workspace: string) => {
       const secret = await this.lockRenewalClient(tx.credentialClients, source, registration);
       const secretName = secret
         ? await this.clients.reference(secret, workspace, registration.tokenUrl, signal)
         : undefined;
-      return oauthRefresh(registration, grant.refreshToken, secretName);
+      return oauthRefresh(registration, refreshToken, secretName);
     };
 
     // Commit the identity before the Gateway can renew independently. If enrollment

@@ -1,6 +1,6 @@
 ---
 created: "2026-11-04"
-updated: 2026-12-04
+updated: 2026-12-08
 last_updated_session: authoring-run/83ecb358-e9fb-4d87-b74e-8aec66c87579
 ---
 
@@ -159,7 +159,8 @@ Before reading the current secret or sending a code, OCC checks the selected
 Client against that version again. For MCP it also rechecks issuer metadata,
 including issuer reporting. It sends the code, verifier and saved redirect URI
 only to the allowed token URL and includes the MCP resource when applicable.
-If exchange times out, the person starts a new attempt.
+If exchange times out, the person starts a new attempt. Grants without a
+refresh token skip renewal scheduling and guide reconnect after expiry.
 
 After exchange, OCC sends the grant and consent details to the selected
 TokenService. A Driver may create a ready Source or return one in `registering`.
@@ -183,7 +184,10 @@ to reconnect.
 
 With OCC custody, the API checks for due Sources every five seconds and can
 renew during authorized reads. The Worker uses a current token or retries
-deployment after renewal. For Template grants, OCC checks that the original
+deployment after renewal. Non-renewable grants omit schedules, stop short-lifetime
+resolution, clear due schedules, reject rotation (`409`), and report
+`access_token_expired` (`reauthorize`) on expiry. For Template grants,
+OCC checks that the original
 Client still allows the token URL pinned at consent. Later Template edits or
 metadata changes cannot redirect renewal. OCC requires HTTPS, pins addresses
 and rejects redirects. MCP requires every resolved address to be public.
@@ -241,6 +245,7 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 
 ## Changelog
 
+- 2026-12-08 02:20: Documented access-token-only grants, lifetime bounds, schedule clearing, and rotation refusal. (#4822)
 - 2026-12-04 20:20: Trace public registration scopes and native MCP renewal. (authoring-run/83ecb358-e9fb-4d87-b74e-8aec66c87579 - c9faf773b2bb8e5e0cf24782d68a3a600fc34725)
 - 2026-12-03 23:10: Explain how an OAuth template can supply client settings before its callback is available. (authoring-run/d415ceae-cc0d-4b2f-b61d-4264b8983719 - ebbe548d4d22620251cc2ed45d4e88c20ab607df)
 
@@ -278,30 +283,13 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 
 - 2026-11-24 19:38: Record credential client cleanup and retry outcomes. (authoring-run/12bc1c8a-eaac-4de8-a731-f7638d71ab6b - 0865cc4ce1d9308ad66fbb5877dfb57186457e2e)
 
-- 2026-11-24 11:56: Record the OAuth maintenance interval and on-demand renewal. (authoring-run/12723449-2a3d-4726-9b6e-1901a7a00090 - b49a9c6cface9c77134d4e83674c003138169c68)
+- 2026-11-24 11:56: Record OAuth maintenance, scopes, and Codex device login lifecycle. (authoring-run/12723449-2a3d-4726-9b6e-1901a7a00090 - b49a9c6cface9c77134d4e83674c003138169c68)
 
-- 2026-11-24 05:38: Explain initial issuer-granted scopes and the refresh ceiling. (authoring-run/7f8ae4d2-1a92-4690-b4a9-d6e3f0ceb3d8 - 1b597e9758cee83e2a084d5a54d81c6a5be088d3)
+- 2026-11-23 13:30: Move OAuth custody to TokenService-owned Source registration. (authoring-run/447bea0a-5c7e-477e-9924-ad4cdb7ab35a - d00c725c9c752dee95ffb33bd0395fa5d49e6929)
 
-- 2026-11-24 10:41: Link built-in Codex device login to its Source lifecycle owner. (authoring-run/327102e0-6dec-42cc-b735-3c5cfe2874d3 - 219356409a900924f407bb247b6bc064710a218a)
+- 2026-11-20 16:39: Update connection, template, and client source pointers after the OCC split. (authoring-run/92b9e71c-fcf2-4b55-a170-1245c26d4e28 - 23055316abb1c680cb1f72ca8a09109db373519e)
 
-- 2026-11-24 08:50: Check the Namespace and IAM grant support, and write the initial OAuth grant directly. (authoring-run/92d52f30-0721-45fb-aa04-3c474de214cf - 0829d4c18d640e890dd3b17e6cf9a3156a1c217b)
-
-- 2026-11-23 13:30: Replace provisional and saved connections with consent state followed by TokenService-owned OAuth Source registration. (authoring-run/447bea0a-5c7e-477e-9924-ad4cdb7ab35a - d00c725c9c752dee95ffb33bd0395fa5d49e6929)
-
-- 2026-11-22 22:35: Trace static Bearer template management through the generic Console and distinguish OAuth-only client registration. (authoring-run/f81c2ba5-1907-4d22-af81-7eafc3d4e151 - 307773df82de054c2ef7a72be3ede9aaab4080d9)
-
-- 2026-11-21 11:44: Preserve static template validation and OAuth execution pointers after the OCC source split. (authoring-run/34c4b97f-1b59-4420-b3ea-c99b21a248e6 - 39556366f21c4825cdf38ad5b53c03d2ad03eb3a)
-
-- 2026-11-20 16:39: Update saved OAuth connection source pointers. (authoring-run/92b9e71c-fcf2-4b55-a170-1245c26d4e28 - 23055316abb1c680cb1f72ca8a09109db373519e)
-
-- 2026-11-20 16:11: Update source pointers for template and OAuth client administration. (authoring-run/135d41a4-0e5d-46a5-afef-5acb8bab4332 - 492a10a2cd415407677f9abca62da3d415f41fae)
-
-- 2026-11-20 07:01: Trace static Bearer template validation and shared version persistence in the accompanying change. (authoring-run/ff867cfa-69cc-468f-b5a3-e306c1377db2 - 0ac6f863218c79c2c4143d552a0207a24d20f604)
-
-- 2026-11-18 16:20: Trace browser consent and expiry through shared OCC authentication state in the accompanying change. (authoring-run/0e501248-a309-4913-b4df-122e4c3783c2 - 5dfbd6c1db67024917c79790ee7b6155e6f753e1)
+- 2026-11-18 16:20: Trace browser consent and expiry through shared OCC authentication state. (authoring-run/0e501248-a309-4913-b4df-122e4c3783c2 - 5dfbd6c1db67024917c79790ee7b6155e6f753e1)
 
 - 2026-11-12 05:05: Record the callback audit authorization from the consumed Namespace. (authoring-run/4ce62d56-3932-48c4-8c2e-df863a7979cd - 31a99b1bc02340887cc875094b85ce5fa369cdf5)
-
-- 2026-11-05 23:59: Document independent client mutations and structure the existing flow. (authoring-run/12b5a135-b3b1-4d2e-bd32-259e373e9abe - e9cce241a2776521b745c22cd336cdb112444afb)
-
-- 2026-11-05 21:47: Traced administrator setup, OCC browser consent and Token Service custody with the accompanying ownership change. (codex/01a1aad6-adec-7fa0-802a-50b5e0486319 - d32f76579)
+- 2026-11-05 23:59: Traced administrator setup, OCC browser consent, and Token Service custody. (authoring-run/12b5a135-b3b1-4d2e-bd32-259e373e9abe - e9cce241a2776521b745c22cd336cdb112444afb)

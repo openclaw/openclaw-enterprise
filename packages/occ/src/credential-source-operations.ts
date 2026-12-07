@@ -130,6 +130,15 @@ export function createCredentialSourceOperations(dependencies: CredentialSourceD
     });
     try {
       const refresh = await dependencies.refreshTokenServiceSource(source.namespaceId, source.id);
+      if (
+        source.type === "oauth2-refresh-token" &&
+        ((refresh.state === "ready" && refresh.nextRefreshAt === undefined) ||
+          (refresh.state === "failed" && refresh.failureCode === "access_token_expired"))
+      ) {
+        throw new ResourceStateConflictError(
+          "This saved account has no refresh grant and cannot rotate; reconnect it to replace its access token.",
+        );
+      }
       assertRefreshMinted(refresh);
       if (audit) {
         await dependencies.transactions.transact((state) => state.audit.append(audit));

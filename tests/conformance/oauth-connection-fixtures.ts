@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
 import { OAuthGrantStore } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
@@ -63,8 +64,11 @@ export async function rotatingGrant(t: TestContext) {
     clientId: "test-client",
     tokenEndpointAuthMethod: "none",
   };
+  const custody = await oauthCustody(t, issuer, registration, grant);
+  assert.ok(custody.schedule);
   return {
-    ...(await oauthCustody(t, issuer, registration, grant)),
+    ...custody,
+    schedule: custody.schedule,
     issuer,
     grant,
     received: () => issuer.requests.map(({ parameters }) => parameters.get("refresh_token")),

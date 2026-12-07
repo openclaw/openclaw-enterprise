@@ -29,13 +29,13 @@ type OAuthConnectionCustody = Pick<OAuthTokenCustody, "sourceId" | "secret">;
 type OAuthCustodyRef = OAuthAccountRef & { readonly secret: PrivateSecretRef };
 
 type CodexGrantRefresh = (request: {
-  readonly grant: Pick<OAuthConnectionGrant, "refreshToken" | "grantedScopes">;
+  readonly grant: { readonly refreshToken: string; readonly grantedScopes: readonly string[] };
   readonly signal: AbortSignal;
   readonly attempt: OAuthRefreshAttempt;
 }) => Promise<
   | Awaited<ReturnType<typeof refreshPinnedOAuthGrant>>
   | {
-      readonly refreshToken: string;
+      readonly refreshToken?: string | undefined;
       readonly grantedScopes: readonly string[];
       readonly accessToken?: never;
       readonly expiresAt?: never;
@@ -57,7 +57,7 @@ type ApprovedGrant = Pick<
 
 type StoredGrant = ApprovedGrant & {
   readonly version: string;
-  readonly renewAt: string;
+  readonly renewAt?: string;
 };
 
 type ReadyGrant = StoredGrant & { readonly phase: "ready" };
@@ -109,14 +109,14 @@ function material(value: string): StoredConnection {
       "client_refused",
       "client_unavailable",
     ].includes(String(data.phase)) ||
-    !["version", "accessToken", "refreshToken", "expiresAt", "renewAt"].every((key) =>
-      isNonEmptyString(data[key]),
-    ) ||
+    !["version", "accessToken", "expiresAt"].every((key) => isNonEmptyString(data[key])) ||
+    (data.refreshToken !== undefined && !isNonEmptyString(data.refreshToken)) ||
+    (data.renewAt !== undefined &&
+      (!isNonEmptyString(data.renewAt) || !Number.isFinite(Date.parse(data.renewAt as string)))) ||
     !Array.isArray(data.grantedScopes) ||
     !data.grantedScopes.every(isOAuthScopeToken) ||
     Object.hasOwn(data, "clientSecret") ||
     !Number.isFinite(Date.parse(data.expiresAt as string)) ||
-    !Number.isFinite(Date.parse(data.renewAt as string)) ||
     ((data.phase === "renewing" || data.phase === "renewing_unavailable") &&
       (!isNonEmptyString(data.renewalDeadline) ||
         !Number.isFinite(Date.parse(data.renewalDeadline))))
@@ -135,17 +135,21 @@ function ready(
   if (!Number.isFinite(expires) || expires <= now) {
     throw new BrowserAuthorizationError("access_token_expired", "retry");
   }
+  const isRenewable = isNonEmptyString(grant.refreshToken);
   // Begin renewal ten minutes before expiry, or halfway through a shorter token's lifetime.
   // A projected file (Strands Box) reaches the Pod only after the kubelet's volume sync.
-  const renewAt = expires - Math.min(600_000, Math.ceil((expires - now) / 2));
+  const renewAt = isRenewable
+    ? expires - Math.min(600_000, Math.ceil((expires - now) / 2))
+    : undefined;
   return {
     grantedScopes: grant.grantedScopes,
     accessToken: grant.accessToken,
-    refreshToken: grant.refreshToken,
+    ...(isRenewable
+      ? { refreshToken: grant.refreshToken, renewAt: new Date(renewAt!).toISOString() }
+      : {}),
     expiresAt: grant.expiresAt,
     phase: "ready",
     version,
-    renewAt: new Date(renewAt).toISOString(),
   };
 }
 
@@ -158,15 +162,21 @@ function status(current: StoredConnection): OAuthConnectionStatus {
     // Only a persisted terminal CAS can retire downstream delivery and its renewal schedule.
     return { state: "pending", expiresAt: current.expiresAt };
   }
-  const schedule = {
-    nextRefreshAt: current.renewAt,
-    schedule: {
-      version: current.version,
-      nextRefreshAt: current.renewAt,
-      grantedScopes: current.grantedScopes,
-    },
-    expiresAt: current.expiresAt,
-  };
+  const isRenewable = isNonEmptyString(current.refreshToken) && isNonEmptyString(current.renewAt);
+  const isExpired = Date.now() >= Date.parse(current.expiresAt);
+  const schedule = isRenewable
+    ? {
+        nextRefreshAt: current.renewAt,
+        schedule: {
+          version: current.version,
+          nextRefreshAt: current.renewAt!,
+          grantedScopes: current.grantedScopes,
+        },
+        expiresAt: current.expiresAt,
+      }
+    : {
+        expiresAt: current.expiresAt,
+      };
   if (current.phase === "access_pending") {
     return { ...schedule, state: "pending" };
   }
@@ -178,7 +188,17 @@ function status(current: StoredConnection): OAuthConnectionStatus {
       recoveryAction: current.phase === "client_unavailable" ? "retry" : "fix_configuration",
     };
   }
-  return { ...schedule, state: Date.now() < Date.parse(current.expiresAt) ? "ready" : "pending" };
+  if (isExpired) {
+    return isRenewable
+      ? { ...schedule, state: "pending" }
+      : {
+          state: "failed",
+          failureCode: "access_token_expired",
+          recoveryAction: "reauthorize",
+          expiresAt: current.expiresAt,
+        };
+  }
+  return { ...schedule, state: "ready" };
 }
 
 function retryClient(current: OAuthMaterial, phase: ClientRetry): OAuthMaterial {
@@ -201,6 +221,9 @@ async function exchangeGrant(
   signal: AbortSignal,
   attempt: OAuthRefreshAttempt,
 ) {
+  if (!isNonEmptyString(current.refreshToken)) {
+    throw new BrowserAuthorizationError("access_token_expired", "retry");
+  }
   const grant = { refreshToken: current.refreshToken, grantedScopes: current.grantedScopes };
   if ("refreshGrant" in client) {
     return client.refreshGrant({ grant, signal, attempt });
@@ -221,11 +244,12 @@ function renewedGrant(
   current: OAuthMaterial,
   issued: Awaited<ReturnType<typeof exchangeGrant>>,
 ): OAuthMaterial {
+  const refreshToken = issued.refreshToken ?? current.refreshToken;
   const grant = {
     accessToken: issued.accessToken ?? current.accessToken,
     expiresAt: issued.expiresAt ?? current.expiresAt,
     grantedScopes: issued.grantedScopes,
-    refreshToken: issued.refreshToken ?? current.refreshToken,
+    ...(refreshToken === undefined ? {} : { refreshToken }),
   };
   const partial = issued.accessToken === undefined;
   const now = Date.now();
@@ -289,11 +313,15 @@ export class OAuthGrantStore {
     await this.secrets.create(custody.secret, JSON.stringify(initial));
     return {
       custody,
-      schedule: {
-        version: initial.version,
-        nextRefreshAt: initial.renewAt,
-        grantedScopes: initial.grantedScopes,
-      },
+      ...(isNonEmptyString(initial.refreshToken) && isNonEmptyString(initial.renewAt)
+        ? {
+            schedule: {
+              version: initial.version,
+              nextRefreshAt: initial.renewAt,
+              grantedScopes: initial.grantedScopes,
+            },
+          }
+        : {}),
     };
   }
 
@@ -307,8 +335,16 @@ export class OAuthGrantStore {
         token:
           minimumValidityMs === undefined ? undefined : eligibleToken(stored, minimumValidityMs),
         phase: stored.phase,
+        renewable:
+          stored.phase !== "failed" &&
+          (stored.phase === "renewing" || stored.phase === "renewing_unavailable"
+            ? isNonEmptyString(stored.refreshToken)
+            : isNonEmptyString(stored.refreshToken) && isNonEmptyString(stored.renewAt)),
         version: stored.phase !== "failed" ? stored.version : undefined,
-        renewAt: stored.phase !== "failed" ? Date.parse(stored.renewAt) : undefined,
+        renewAt:
+          stored.phase !== "failed" && stored.renewAt !== undefined
+            ? Date.parse(stored.renewAt)
+            : undefined,
         renewalDeadline:
           stored.phase === "renewing" || stored.phase === "renewing_unavailable"
             ? Date.parse(stored.renewalDeadline)
@@ -330,6 +366,18 @@ export class OAuthGrantStore {
     if (current.phase === "failed") {
       return observed;
     }
+    if (!current.refreshToken) {
+      if (Date.now() >= Date.parse(current.expiresAt)) {
+        const expired = failure("access_token_expired");
+        const fenced = await this.secrets.compareAndSwap(
+          custody.secret,
+          previous,
+          JSON.stringify(expired),
+        );
+        return fenced ? status(expired) : (await this.observe(custody, signal)).status;
+      }
+      return observed;
+    }
     if (current.phase === "renewing" || current.phase === "renewing_unavailable") {
       if (Date.now() < Date.parse(current.renewalDeadline)) {
         return observed;
@@ -347,7 +395,7 @@ export class OAuthGrantStore {
     // Recover an already renewed grant before consuming its refresh token again.
     const renewAfter =
       scheduledVersion === undefined || current.phase !== "ready"
-        ? current.renewAt
+        ? (current.renewAt ?? current.expiresAt)
         : current.expiresAt;
     if (current.version !== scheduledVersion && Date.parse(renewAfter) > Date.now()) {
       return observed;
@@ -455,7 +503,7 @@ function eligibleToken(
     grantedScopes: stored.grantedScopes,
     expiresAt: stored.expiresAt,
     version: stored.version,
-    nextRefreshAt: stored.renewAt,
+    ...(stored.renewAt === undefined ? {} : { nextRefreshAt: stored.renewAt }),
   };
 }
 
@@ -570,11 +618,13 @@ export class OAuthAccountTokens {
           ...custody,
           namespaceId: source.namespaceId,
         });
-        await unit.oauthCredentials.recordTokenSchedule(source.namespaceId, source.id, {
-          scheduledVersion: schedule.version,
-          nextRefreshAt: schedule.nextRefreshAt,
-          grantedScopes: schedule.grantedScopes,
-        });
+        if (schedule) {
+          await unit.oauthCredentials.recordTokenSchedule(source.namespaceId, source.id, {
+            scheduledVersion: schedule.version,
+            nextRefreshAt: schedule.nextRefreshAt,
+            grantedScopes: schedule.grantedScopes,
+          });
+        }
         signal.throwIfAborted();
         return created;
       });
@@ -773,7 +823,7 @@ export class OAuthAccountTokens {
           if (source?.state !== "ready") {
             return;
           }
-          const { phase, status: actual } = await this.grants.observe(custody, signal);
+          const { phase, renewable, status: actual } = await this.grants.observe(custody, signal);
           if (phase === "ready" && actual.schedule) {
             const { version, nextRefreshAt } = actual.schedule;
             let unacknowledged = version !== outcome.schedule?.version;
@@ -799,7 +849,7 @@ export class OAuthAccountTokens {
               return;
             }
           }
-          if (actual.schedule || actual.state === "failed") {
+          if (actual.schedule || actual.state === "failed" || !renewable) {
             await unit.oauthCredentials.recordTokenSchedule(
               ref.namespaceId,
               ref.sourceId,
@@ -865,9 +915,17 @@ export class OAuthAccountTokens {
           return undefined;
         }
         if (Date.parse(current.token.expiresAt) <= Date.now() + options.minimumValidityMs) {
+          if (!current.renewable) {
+            return undefined;
+          }
           continue;
         }
-        if (this.role === "api" && current.phase === "ready" && current.renewAt! <= Date.now()) {
+        if (
+          this.role === "api" &&
+          current.phase === "ready" &&
+          current.renewAt !== undefined &&
+          current.renewAt <= Date.now()
+        ) {
           // A failed wake leaves the durable schedule available to API maintenance.
           void this.renew(ref, custody, current.version).catch(() => undefined);
         }
@@ -875,8 +933,12 @@ export class OAuthAccountTokens {
       }
       if (
         this.role === "worker" ||
+        !current.renewable ||
         (firstVersion !== undefined && current.version !== firstVersion) ||
-        (current.phase !== "ready" && current.phase !== "renewing" && current.renewAt! > Date.now())
+        (current.phase !== "ready" &&
+          current.phase !== "renewing" &&
+          current.renewAt !== undefined &&
+          current.renewAt > Date.now())
       ) {
         return undefined;
       }
