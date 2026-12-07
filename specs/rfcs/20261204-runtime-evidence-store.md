@@ -36,7 +36,7 @@ For linked chat, the [HTTP route](../../apps/controller/src/http/agent-audit.ts)
 
 The final State transaction must serialize each read with publication, retirement and policy changes. This includes retained history after Agent deletion. Withhold the result if OCC cannot establish that order.
 
-In the proposed [Milestone 4](https://github.com/openclaw/openclaw-enterprise/pull/8104) of [RFC-0039](0039-event-contract-ownership/index.md), the operator sets one disclosure policy for the Installation. Both stores use it. For each audit page (even an empty one), linked message or saved protected payload, OCC tries to record the requester and the scope of the authorized read. Omit the content.
+For integration with [Milestone 4](https://github.com/openclaw/openclaw-enterprise/pull/8104) of [RFC-0039](0039-event-contract-ownership/index.md), this proposal requires one disclosure policy for both stores. The operator selects the mode for the Installation. For each audit page (even an empty one), linked message or saved protected payload, OCC tries to record the requester and the scope of the authorized read. Omit the content.
 
 - **Best effort (default).** If only recording fails, OCC can return the result. The audit history may have a gap.
 - **Strict.** Before release, OCC must commit exactly one small access record in the final State transaction that authorizes the read.
@@ -105,6 +105,6 @@ Run the [PostgreSQL integration cases](../../tests/integration/postgres-agent-au
 
 [The shared PostgreSQL reader](https://github.com/openclaw/openclaw-enterprise/pull/8163) is on `main`. OCC still [commits a disclosure record](../../docs/guides/topics/audit-log.md#read-an-agents-audit-events) before returning a page or linked message. [Local Parquet](https://github.com/openclaw/openclaw-enterprise/pull/8167) is under review. Keep it disabled by default.
 
-[First Agent Smoke](https://github.com/openclaw/openclaw-enterprise/actions/runs/47329497347/job/145029687196) verified restart, file loss and recovery on single-node k3d at `80410740`. The [PostgreSQL cases](https://github.com/openclaw/openclaw-enterprise/blob/8041074030dbbd7d2e54a7c7edff1fe457f7bf36/tests/integration/postgres-agent-audit-parquet-case.ts) exercise disabled reads and changes during disclosure. Verification with both Milestone 4 policies remains open.
+[First Agent Smoke](https://github.com/openclaw/openclaw-enterprise/actions/runs/47329497347/job/145029687196) verified restart, file loss and recovery on single-node k3d at `80410740`. The [PostgreSQL cases](https://github.com/openclaw/openclaw-enterprise/blob/8041074030dbbd7d2e54a7c7edff1fe457f7bf36/tests/integration/postgres-agent-audit-parquet-case.ts) exercise disabled reads and changes during disclosure. Both proposed modes still need verification with Milestone 4.
 
 Publication keeps the SQL copies and does not reduce writes to the audit ledger. Batching writes, reclaiming SQL space, retaining transcripts, and adding S3 or a warehouse are separate decisions.
