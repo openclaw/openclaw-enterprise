@@ -5,7 +5,8 @@ rfc: ../rfcs/20261201-openshell-managed-only.md
 # Implementation plan: Remove the legacy OpenShell integration
 
 - **ID:** TASK-0056
-- **Delivery status:** Planned
+- **Delivery status:** In progress
+- **Implementation:** [PR #7824](https://github.com/openclaw/openclaw-enterprise/pull/7824) (open)
 - **Authority:** [RFC-20261201-openshell-managed-only](../rfcs/20261201-openshell-managed-only.md)
 - **Source baseline:** `31fc7480fd7f7a6d378938f41959ef417135a58e`
 
@@ -40,7 +41,7 @@ OpenShell execution.
 ## Implementation
 
 1. **Close the bundled configuration contract.** In
-   [`openshell.ts`](../../apps/controller/src/drivers/sandbox/openshell.ts) and
+   [the bundled OpenShell Driver](../../apps/controller/src/drivers/sandbox/openshell/driver.ts) and
    [`managed.ts`](../../apps/controller/src/drivers/sandbox/openshell/managed.ts),
    remove `integrationMode` and `sandboxNamePrefix` from the options and schema.
    Keep the existing stable `oc-` Sandbox names. Reject settings that have no
@@ -65,7 +66,7 @@ OpenShell execution.
    check. Old operator revisions must fail before the worker can adopt, start,
    or clean up a Sandbox under a different storage owner. Do not skip an
    incompatible historical revision to complete Agent deletion. In
-   [`repository-workspace.ts`](../../apps/controller/src/drivers/sandbox/repository-workspace.ts)
+   [`repository-workspace.ts`](../../apps/controller/src/drivers/sandbox/openshell/repository-workspace.ts)
    and Kubernetes Compute's
    [replacement runtime](../../apps/controller/src/drivers/compute/kubernetes/replacement-runtime.ts),
    remove the legacy mode as an admitted OpenShell workspace route. Preserve
@@ -80,8 +81,10 @@ OpenShell execution.
    and the affected Helm and test inputs. Remove `integrationMode` and
    `sandboxNamePrefix` from both generated Installation configurations. Select
    managed storage on the OpenShell server. Verify scoped supervisor access to
-   the OpenShell Gateway and Envoy without giving the OpenClaw Control Plane
-   (OCC) worker workload access in the managed Harness namespace. Replace
+   the OpenShell Gateway and Envoy. Keep the Compose development launcher's
+   administrator kubeconfig for its own disposable k3d cluster. Do not grant
+   the OpenClaw Control Plane (OCC) worker workload access in managed Harness
+   namespaces in the Kubernetes-only launcher or quickstart. Replace
    operator workspace manifests and make sure preprovisioned Namespaces retain
    the required OCE network policies. Convert shared test and Storybook fixtures to the accepted
    shape; keep rejection coverage for old inputs and replace legacy-only runtime
@@ -121,12 +124,13 @@ Separately, follow the [Kubernetes quickstart](../../docs/guides/deploy/kubernet
 on disposable Kubernetes using its rendered Helm values and Installation. Check
 the same outcomes without substituting launcher-generated configuration.
 
-In both checks, verify that the installed OCC worker cannot read or manage
-workloads in the OpenShell-managed Harness namespace. Check effective
-permissions using the worker's actual Kubernetes identity, whether from a
-ServiceAccount or kubeconfig. Check that supervisors can reach the OpenShell
-Gateway and Envoy and that unrelated peers cannot. Check the Console's
-schema-driven view against rebuilt Storybook fixtures.
+For the Kubernetes-only launcher and quickstart, use the worker's installed
+identity to verify that it cannot read or manage workloads in OpenShell-managed
+Harness namespaces. For the Compose launcher, verify that the mounted
+administrator kubeconfig uses only the disposable cluster it created. In all
+profiles, check that supervisors can reach the OpenShell Gateway and Envoy and
+that unrelated peers cannot. Check the Console's schema-driven view against
+rebuilt Storybook fixtures.
 
 ### AC-3: Agent lifecycle and session recovery
 
@@ -149,7 +153,20 @@ run type, lint, format, workspace, and documentation checks for the implementati
 
 ## Delivery record
 
-Planning only. No code changes or runtime verification.
+[PR #7824 at `3cb2233486`](https://github.com/openclaw/openclaw-enterprise/pull/7824/commits/3cb22334862dc5d799700a27a334b22863b569c4)
+removes the legacy path and selector. The bundled Driver uses managed Workspace
+storage and rejects the old configuration. See the implementation PR's
+[Driver reference](https://github.com/openclaw/openclaw-enterprise/blob/3cb22334862dc5d799700a27a334b22863b569c4/docs/reference/drivers/openshell-sandbox.md)
+and [managed workload flow](https://github.com/openclaw/openclaw-enterprise/blob/3cb22334862dc5d799700a27a334b22863b569c4/docs/flows/openshell-managed-workload.md).
+
+The [implementation plan in PR #7824](https://github.com/openclaw/openclaw-enterprise/blob/3cb22334862dc5d799700a27a334b22863b569c4/specs/plans/0056-remove-openshell-legacy-integration.md#delivery-record)
+records the test results. The Compose installation check verified Workspace
+reconciliation, not a model turn. A separate installed Kubernetes quickstart,
+worker-level deletion with incompatible history, and full replacement and
+isolation checks for both dedicated Harnesses remain open. A follow-on must
+verify exact staged HTTP and proxy-credential rules in the baseline for
+revisions with repository credentials and check how the worker reports refusal.
+Delivery stays in progress until qualification is complete.
 
 ## Manual Notes
 

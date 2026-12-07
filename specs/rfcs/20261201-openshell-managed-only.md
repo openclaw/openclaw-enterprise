@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Not implemented
+implementation_status: Partially implemented
 author: sjenning
 ---
 
@@ -56,8 +56,14 @@ scoped network rules.
 
 ### Kubernetes permission boundary
 
-OCC must not acquire Kubernetes workload access in OpenShell-managed Harness
-namespaces. The OpenShell Gateway has a separate Kubernetes identity. With the
+The Kubernetes-only launcher and Kubernetes quickstart must not grant OCC
+workload access in OpenShell-managed Harness namespaces. The local Compose
+launcher can keep mounting the administrator kubeconfig for the disposable k3d
+cluster it creates. This development exception does not apply to other
+installation paths. In every profile, OCC manages the Harness through the
+OpenShell API, not directly through Kubernetes.
+
+The OpenShell Gateway has a separate Kubernetes identity. With the
 [stock OpenShell 0.1.9 chart](https://github.com/ai-openshell/openshell/blob/ce58cf8e9b953281352d98a637e41616295b1318/deploy/helm/openshell/templates/clusterrole.yaml),
 managed mode lets that identity create and delete Namespaces and Secrets, and
 create and get ServiceAccounts, across the cluster. If managed SSH ingress is
@@ -144,7 +150,7 @@ No changes. Keep saved storage ownership and reject incompatible admissions.
 
 ### Driver contracts
 
-- Remove `drivers.sandbox.configuration.integrationMode` from the [bundled OpenShell configuration](../../apps/controller/src/drivers/sandbox/openshell.ts).
+- Remove `drivers.sandbox.configuration.integrationMode` from the [bundled OpenShell configuration](../../apps/controller/src/drivers/sandbox/openshell/driver.ts).
   Both `legacy` and `service` values fail as unknown fields. Do not alias or
   ignore the field.
 - Remove `sandboxNamePrefix` from the bundled Sandbox Driver configuration.
@@ -179,10 +185,12 @@ new infrastructure to replace the removed paths.
 - **AC-2 — Installation:** The OpenShell launcher cases and a separate install
   from the rendered Kubernetes quickstart reach Namespace readiness with managed
   storage and enforce the scoped network rules on disposable Kubernetes. Verify
-  that the OpenShell Gateway runs in managed mode and that the installed OCC
-  worker identity has no Kubernetes workload access in OpenShell-managed
-  Harness namespaces. Check the worker's effective permissions and allowed and
-  denied connectivity, not just the rendered manifests.
+  that the OpenShell Gateway runs in managed mode, and check allowed and denied
+  connectivity in every profile. For the Kubernetes-only launcher and quickstart,
+  verify that the installed OCC worker identity has no Kubernetes workload access
+  in OpenShell-managed Harness namespaces. For Compose, verify that its mounted
+  administrator kubeconfig targets only the disposable cluster that the launcher
+  created. Check installed behavior, not just rendered manifests.
 - **AC-3 — Agent lifecycle:** An authorized operator deploys both dedicated
   Harnesses through the API and worker with approved images and model credentials.
   Each completes a real turn, preserves Sandbox and PVC identity and a workspace
@@ -193,6 +201,13 @@ new infrastructure to replace the removed paths.
   removes the Sandbox and workspace.
 
 ## Delivery and verification
+
+[PR #7824](https://github.com/openclaw/openclaw-enterprise/pull/7824) implements
+the managed-only cutover. For staged revisions with repository credentials,
+the baseline digest still excludes generated HTTP and proxy-credential rules
+by name. Exact validation of those rules and proof of worker handling through
+the Agent workflow are deferred. The implementation PR has not merged; this
+status does not record RFC acceptance or release qualification.
 
 [TASK-0056](../plans/0056-remove-openshell-legacy-integration.md) owns the file
 changes and proof. This proposal does not establish any of the three criteria.
