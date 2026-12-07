@@ -11,7 +11,6 @@
     "OPENCLAW_CI_K3S_IMAGE": "docker.io/rancher/k3s:v1.36.7-k3s1@sha256:554a006738a9a290295ac4bcd3c14ec850e75da3bec7b112da4131d5f9ab202f"
   },
   "prepare": {
-    "postgres": true,
     "k3d": true,
     "requiresPreparedStateForFile": true
   },
