@@ -8,6 +8,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -21,6 +22,18 @@ import (
 	"github.com/openclaw/openclaw-enterprise/internal/occclient"
 	"go.yaml.in/yaml/v3"
 )
+
+func canceledComposeOutput(w io.Writer, sink *os.File) io.Writer {
+	file, ok := w.(*os.File)
+	if !ok || (file != os.Stdout && file != os.Stderr) {
+		return w
+	}
+	info, err := file.Stat()
+	if err == nil && info.Mode()&(os.ModeNamedPipe|os.ModeSocket) != 0 {
+		return sink
+	}
+	return w
+}
 
 // Up provisions the disposable Kubernetes development stack.
 func Up(ctx context.Context, opts Options) (result error) {
@@ -52,6 +65,9 @@ func Up(ctx context.Context, opts Options) (result error) {
 		return err
 	}
 	if _, err := r.selectedDevelopmentDatabase(controlPlane); err != nil {
+		return err
+	}
+	if err := r.checkChannelEgressProfile(profile); err != nil {
 		return err
 	}
 	networkPolicies, err := r.loadSandboxNetworkPolicies(ctx, sandboxDriver)
@@ -138,7 +154,9 @@ func Up(ctx context.Context, opts Options) (result error) {
 	}
 	required := []string{"k3d", "kubectl"}
 	if sandboxDriver == "none" {
-		required = append(required, "node")
+		if r.env["OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE"] != "danger-full-access" {
+			required = append(required, "node")
+		}
 	} else {
 		required = append(required, "helm")
 	}
@@ -147,9 +165,19 @@ func Up(ctx context.Context, opts Options) (result error) {
 			return fmt.Errorf("%s is required on PATH", name)
 		}
 	}
-	if err := r.selectEngine(ctx, r.setting("OCC_DEVELOPMENT_CONTAINER_ENGINE", "auto")); err != nil {
+	engine := r.setting("OCC_DEVELOPMENT_CONTAINER_ENGINE", "auto")
+	r.podmanProgress = engine == "podman"
+	defer func() {
+		if result != nil {
+			r.progress("clear")
+		}
+	}()
+	r.progress("engine-selection")
+	if err := r.selectEngine(ctx, engine); err != nil {
 		return err
 	}
+	r.podmanProgress = r.engine == "podman"
+	r.progress("setup")
 	if err := r.pinEndpoint(ctx); err != nil {
 		return err
 	}
@@ -258,10 +286,21 @@ func Up(ctx context.Context, opts Options) (result error) {
 			result = errors.Join(result, fmt.Errorf("Compose provider termination is unconfirmed; preserving %s without rollback", directory))
 			return
 		}
+		r.progress("rollback")
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		var cleanupErr error
 		if started {
+			// QA can close both pipes before canceling a DNS probe. Let
+			// Compose stop and down write progress without inheriting those
+			// pipes or waiting for output from provider descendants.
+			if ctx.Err() != nil && r.engine == "docker" && !clusterAttempted {
+				if sink, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0); err == nil {
+					defer sink.Close()
+					r.opts.Out = canceledComposeOutput(r.opts.Out, sink)
+					r.opts.Err = canceledComposeOutput(r.opts.Err, sink)
+				}
+			}
 			cleanupErr = r.cleanup(cleanupCtx, state, clusterAttempted)
 		}
 		if clusterCreationFailed {
@@ -312,15 +351,19 @@ func Up(ctx context.Context, opts Options) (result error) {
 	var openShellAssets *openShellDevelopmentAssets
 	var routing *composeDevelopmentRouting
 	defer func() {
+		if result != nil {
+			r.progress("clear")
+		}
 		if err := r.detachDevelopmentImageRegistry(ctx); err != nil {
 			result = errors.Join(result, err)
 		}
 	}()
 	startDatabase := func(ctx context.Context, r *runner) error {
+		r.progress("database")
 		if err := r.prepareBootstrapMounts(ctx, state); err != nil {
 			return err
 		}
-		fmt.Fprintln(r.opts.Out, "Starting the Compose database, migration, and bootstrap services...")
+		startupMessage(r.opts.Out, "Starting the Compose database, migration, and bootstrap services...\n")
 		if err := r.compose(ctx, state, "build", "postgres", "migrate", "bootstrap"); err != nil {
 			return err
 		}
@@ -349,13 +392,16 @@ func Up(ctx context.Context, opts Options) (result error) {
 			clusterCreationFailed = failed
 			return err
 		}
+		r.progress("kubeconfig")
 		if err := r.writeKubeconfigs(ctx, state); err != nil {
 			return err
 		}
+		r.progress("secrets-namespace")
 		// OCC TokenService needs its Kubernetes private store before the Compose API starts.
 		if err := r.ensureKubernetesNamespace(ctx, "oce-installation-secrets"); err != nil {
 			return err
 		}
+		r.progress("clear")
 		if err := r.attachDevelopmentImageRegistry(ctx, state); err != nil {
 			return errors.Join(err, r.detachDevelopmentImageRegistry(ctx))
 		}
@@ -365,10 +411,12 @@ func Up(ctx context.Context, opts Options) (result error) {
 			if err != nil {
 				return err
 			}
+			r.progress("clear")
 			if err := r.detachDevelopmentImageRegistry(ctx); err != nil {
 				return err
 			}
 			if sandboxDriver == "openshell" {
+				r.progress("openshell-assets")
 				// Import the large runtime first so image garbage collection cannot evict
 				// idle OpenShell images before their workloads are installed.
 				fmt.Fprintln(r.opts.Out, "Preparing pinned OpenShell development assets...")
@@ -378,11 +426,13 @@ func Up(ctx context.Context, opts Options) (result error) {
 				}
 			}
 			if sandboxDriver == "openshell" {
+				r.progress("openshell-gateway")
 				fmt.Fprintf(r.opts.Out, "Installing the deployment OpenShell gateway in Namespace %s...\n", openShellGatewayNamespace)
 				if err := r.installOpenShellGateway(ctx, state, openShellAssets, openShellGatewayNamespace, time.Duration(timeout)*time.Second); err != nil {
 					return err
 				}
 			}
+			r.progress("clear")
 			if sandboxDriver == "none" {
 				codexSeccompProfile, err = r.prepareDevelopmentCodexSandbox(ctx, state, reference, timeout)
 				if err != nil {

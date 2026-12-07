@@ -108,41 +108,6 @@ func jsonValue(t *testing.T, value any) any {
 	return normalized
 }
 
-func TestKubernetesOnlyClusterPinsItsNodeAndKeepsVerifiedImages(t *testing.T) {
-	state := kubernetesOnlyOpenShellState(t)
-	args := kubernetesOnlyClusterArgs(state, 41, 6443, 5)
-
-	value := func(flag string) string {
-		index := slices.Index(args, flag)
-		if index < 0 || index+1 >= len(args) {
-			t.Fatalf("missing %s in %v", flag, args)
-		}
-		return args[index+1]
-	}
-	if value("--image") != pinnedDevelopmentK3sImage || !strings.Contains(pinnedDevelopmentK3sImage, "@sha256:") {
-		t.Fatalf("the k3d node must use the digest-pinned development k3s image: %v", args)
-	}
-	// A failed node must not leave cluster creation waiting without a deadline.
-	if value("--timeout") != "41s" {
-		t.Fatalf("unexpected cluster timeout: %v", args)
-	}
-	// Imported images use pull policy Never, so image GC must not drop them.
-	for _, required := range []string{
-		"--kubelet-arg=image-gc-high-threshold=100@server:*",
-		"--kubelet-arg=image-gc-low-threshold=99@server:*",
-		"127.0.0.1:3000:30080@loadbalancer",
-		"127.0.0.1:8443:30081@loadbalancer",
-	} {
-		if !slices.Contains(args, required) {
-			t.Fatalf("missing %q in %v", required, args)
-		}
-	}
-	// The Kubernetes-only profile owns its k3d network; it never joins a Compose one.
-	if slices.Contains(args, "--network") {
-		t.Fatalf("the Kubernetes-only cluster must not join another network: %v", args)
-	}
-}
-
 func TestKubernetesOnlyOpenShellInstallationUsesInClusterServices(t *testing.T) {
 	state := kubernetesOnlyOpenShellState(t)
 	assets := &openShellDevelopmentAssets{workspaceResources: []any{map[string]any{
@@ -1110,6 +1075,7 @@ func TestKubernetesOnlyControlPlaneUsesItsPublishedConsoleOrigin(t *testing.T) {
 		{"HTTPS without native routing", "none", 8444, false, "https://console.occ-dev-owned.oce.localhost:8444"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("OCC_DEVELOPMENT_CHANNEL_EGRESS", "")
 			state := kubernetesOnlyOpenShellState(t)
 			state.SandboxDriver = test.sandboxDriver
 			state.APIPort = 3100
@@ -1118,17 +1084,15 @@ func TestKubernetesOnlyControlPlaneUsesItsPublishedConsoleOrigin(t *testing.T) {
 				t.Fatal(err)
 			}
 			commands := fakeProfileCommands(t, map[string]string{
-				"kubectl": `"get nodes -o json") echo '{"items":[{"spec":{"podCIDRs":["10.42.0.0/24"]},"status":{"addresses":[{"address":"172.30.42.3"}]}}]}' ;;
-"get servicecidrs -o json") echo '{"items":[{"spec":{"cidrs":["10.43.0.0/16"]}}]}' ;;
+				"kubectl": `
 "apply -f "*) ;;
 "-n oce-system rollout status statefulset/postgres "*) ;;
 "-n oce-system get pod postgres-0 -o jsonpath={.status.podIP}") echo 10.42.0.20 ;;
 "-n default get endpoints kubernetes -o jsonpath={.subsets[0].addresses[0].ip}") echo 172.30.42.3 ;;
 "-n default get endpoints kubernetes -o jsonpath={.subsets[0].ports[0].port}") echo 6443 ;;
 "-n oce-system rollout status deployment/occ-development-api-proxy "*) ;;`,
-				"docker":  `"network inspect k3d-occ-dev-owned") echo '[{"IPAM":{"Config":[{"Subnet":"172.30.42.0/24"}]}}]' ;;`,
-				"python3": `"scripts/setup-channel-egress check "*) ;;`,
-				"helm":    `"upgrade --install openclaw-enterprise deploy/helm/openclaw-enterprise "*) ;;`,
+				"docker": `"network inspect k3d-occ-dev-owned") echo '[{"IPAM":{"Config":[{"Subnet":"172.30.42.0/24"}]}}]' ;;`,
+				"helm":   `"upgrade --install openclaw-enterprise deploy/helm/openclaw-enterprise "*) ;;`,
 			})
 			r := newRunner(Options{Repository: repositoryRoot(t)})
 			r.engine = "docker"
@@ -1138,6 +1102,9 @@ func TestKubernetesOnlyControlPlaneUsesItsPublishedConsoleOrigin(t *testing.T) {
 			values := readJSONFile(t, filepath.Join(state.directory, "helm-values.json"))
 			if !reflect.DeepEqual(values["auth"], jsonValue(t, map[string]string{"baseUrl": test.origin})) {
 				t.Fatalf("authentication must use the published Console origin: %#v", values["auth"])
+			}
+			if !reflect.DeepEqual(values["channelEgress"], map[string]any{"enabled": false}) {
+				t.Fatalf("default local control plane must disable channelEgress unless opted in: %#v", values["channelEgress"])
 			}
 			if _, enabled := values["egressAuthority"]; enabled {
 				t.Fatal("default control plane must not enable the static-inference authority")
@@ -1357,5 +1324,131 @@ func TestAgentSandboxRejectsUnknownOrMixedNodePlatforms(t *testing.T) {
 		if _, _, err := agentSandboxControllerForNodes([]byte(nodes)); err == nil {
 			t.Fatalf("unsupported node platforms accepted: %s", nodes)
 		}
+	}
+}
+
+func TestDevelopmentChannelEgressOptInAndValidation(t *testing.T) {
+	for _, tc := range []struct {
+		value   string
+		want    bool
+		wantErr bool
+	}{
+		{"", false, false},
+		{"0", false, false},
+		{"1", true, false},
+		{"true", false, true},
+		{"2", false, true},
+	} {
+		r := &runner{env: map[string]string{"OCC_DEVELOPMENT_CHANNEL_EGRESS": tc.value}}
+		got, err := r.channelEgressEnabled()
+		if (err != nil) != tc.wantErr {
+			t.Fatalf("value=%q err=%v wantErr=%v", tc.value, err, tc.wantErr)
+		}
+		if got != tc.want {
+			t.Fatalf("value=%q got=%v want=%v", tc.value, got, tc.want)
+		}
+	}
+
+	t.Setenv("OCC_DEVELOPMENT_CHANNEL_EGRESS", "invalid")
+	stateDir := filepath.Join(t.TempDir(), "should-not-create")
+	t.Setenv("OCC_DEVELOPMENT_STATE_DIRECTORY", stateDir)
+	for _, tc := range []struct {
+		name         string
+		compute      string
+		controlPlane string
+		value        string
+		wantSubstr   string
+	}{
+		{"invalid on default", "", "", "invalid", "OCC_DEVELOPMENT_CHANNEL_EGRESS"},
+		{"invalid on docker", "docker", "", "true", "OCC_DEVELOPMENT_CHANNEL_EGRESS"},
+		{"opt-in on docker", "docker", "", "1", "Kubernetes-only profile"},
+		{"opt-in on compose", "kubernetes", "compose", "1", "Kubernetes-only profile"},
+		{"opt-in on kubernetes-only", "kubernetes", "kubernetes", "1", ""},
+	} {
+		t.Run("CheckDevelopmentProfile/"+tc.name, func(t *testing.T) {
+			for _, key := range []string{"OCC_DEVELOPMENT_PROTECTED_EGRESS", "OCC_DEVELOPMENT_OPENSHELL_HOST_GATEWAY_IP", "OCC_DEVELOPMENT_SIGN_IN", "OCC_DEVELOPMENT_DATABASE_NAME"} {
+				t.Setenv(key, "")
+				os.Unsetenv(key)
+			}
+			t.Setenv("OCC_DEVELOPMENT_COMPUTE_DRIVER", tc.compute)
+			t.Setenv("OCC_DEVELOPMENT_CONTROL_PLANE", tc.controlPlane)
+			t.Setenv("OCC_DEVELOPMENT_CHANNEL_EGRESS", tc.value)
+			err := CheckDevelopmentProfile()
+			if tc.wantSubstr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantSubstr) {
+				t.Fatalf("expected error containing %q, got %v", tc.wantSubstr, err)
+			}
+		})
+	}
+	t.Run("Up rejects opt-in on compose before policy load", func(t *testing.T) {
+		t.Setenv("OCC_DEVELOPMENT_COMPUTE_DRIVER", "kubernetes")
+		t.Setenv("OCC_DEVELOPMENT_CONTROL_PLANE", "compose")
+		t.Setenv("OCC_DEVELOPMENT_SANDBOX_DRIVER", "none")
+		t.Setenv("OCC_DEVELOPMENT_CHANNEL_EGRESS", "1")
+		err := Up(context.Background(), Options{Repository: repositoryRoot(t), SandboxNetworkPolicyFile: "/nonexistent/policy.yaml", Out: &bytes.Buffer{}, Err: &bytes.Buffer{}})
+		if err == nil || !strings.Contains(err.Error(), "Kubernetes-only profile") {
+			t.Fatalf("expected channel egress profile error, got %v", err)
+		}
+	})
+	err := upK3d(context.Background(), Options{Repository: repositoryRoot(t), Out: &bytes.Buffer{}, Err: &bytes.Buffer{}}, "none", nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "OCC_DEVELOPMENT_CHANNEL_EGRESS") {
+		t.Fatalf("expected OCC_DEVELOPMENT_CHANNEL_EGRESS validation error, got %v", err)
+	}
+	if _, statErr := os.Lstat(stateDir); !os.IsNotExist(statErr) {
+		t.Fatalf("invalid OCC_DEVELOPMENT_CHANNEL_EGRESS must fail before creating state: %v", statErr)
+	}
+
+	t.Setenv("OCC_DEVELOPMENT_CHANNEL_EGRESS", "1")
+	state := kubernetesOnlyOpenShellState(t)
+	state.SandboxDriver = "none"
+	state.APIPort = 3100
+	state.BrowserPort = 8444
+	if err := os.WriteFile(filepath.Join(state.directory, "installation.yaml"), []byte("occ: {}\ndrivers:\n  compute:\n    id: compute-kubernetes\n    configuration:\n      runtime: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	commands := fakeProfileCommands(t, map[string]string{
+		"kubectl": `
+"get nodes -o json") echo '{"items":[{"spec":{"podCIDRs":["10.42.0.0/24"]},"status":{"addresses":[{"address":"172.30.42.3"}]}}]}' ;;
+"get servicecidrs -o json") echo '{"items":[{"spec":{"cidrs":["10.43.0.0/16"]}}]}' ;;
+"apply -f "*) ;;
+"-n oce-system rollout status statefulset/postgres "*) ;;
+"-n oce-system get pod postgres-0 -o jsonpath={.status.podIP}") echo 10.42.0.20 ;;
+"-n default get endpoints kubernetes -o jsonpath={.subsets[0].addresses[0].ip}") echo 172.30.42.3 ;;
+"-n default get endpoints kubernetes -o jsonpath={.subsets[0].ports[0].port}") echo 6443 ;;
+"-n oce-system rollout status deployment/occ-development-api-proxy "*) ;;`,
+		"docker": `"network inspect k3d-occ-dev-owned") echo '[{"IPAM":{"Config":[{"Subnet":"172.30.42.0/24"}]}}]' ;;`,
+		"helm":   `"upgrade --install openclaw-enterprise deploy/helm/openclaw-enterprise "*) ;;`,
+	})
+	r := newRunner(Options{Repository: repositoryRoot(t)})
+	r.engine = "docker"
+	if err := r.installKubernetesControlPlane(context.Background(), state, "controller@"+profileTestDigest, "postgres@"+profileTestDigest, true, time.Minute); err != nil {
+		t.Fatalf("%v\n%s", err, strings.Join(commands(), "\n"))
+	}
+	values := readJSONFile(t, filepath.Join(state.directory, "helm-values.json"))
+	egress, ok := values["channelEgress"].(map[string]any)
+	if !ok || egress["enabled"] != true {
+		t.Fatalf("expected channelEgress.enabled=true when opted in: %#v", values["channelEgress"])
+	}
+	wantCIDRs := []any{"10.42.0.0/24", "10.43.0.0/16", "172.30.42.3/32"}
+	if !reflect.DeepEqual(egress["excludedCidrs"], wantCIDRs) {
+		t.Fatalf("excludedCidrs = %#v, want %#v", egress["excludedCidrs"], wantCIDRs)
+	}
+	rawInstallation, err := os.ReadFile(filepath.Join(state.directory, "installation.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var installation map[string]any
+	if err := yaml.Unmarshal(rawInstallation, &installation); err != nil {
+		t.Fatal(err)
+	}
+	runtimeCfg := installation["drivers"].(map[string]any)["compute"].(map[string]any)["configuration"].(map[string]any)["runtime"].(map[string]any)
+	instEgress, ok := runtimeCfg["channelEgress"].(map[string]any)
+	if !ok || instEgress["gatewayName"] != "openclaw-channel-egress" || !reflect.DeepEqual(instEgress["excludedCidrs"], wantCIDRs) {
+		t.Fatalf("expected installation.yaml runtime.channelEgress with gatewayName and excludedCidrs=%#v, got %#v", wantCIDRs, runtimeCfg["channelEgress"])
 	}
 }

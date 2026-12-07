@@ -152,10 +152,13 @@ func (r *runner) createDevelopmentCluster(ctx context.Context, state *developmen
 	if onAttempt != nil {
 		onAttempt()
 	}
+	r.progress("cluster-create")
 	if err := r.createK3dCluster(ctx, clusterArgs...); err != nil {
+		r.progress("clear")
 		// A create that k3d fully rolled back leaves nothing to clean up.
 		return !r.k3dRolledBackCleanly(ctx, err, state.Cluster), err
 	}
+	r.progress("node-dns")
 	return false, r.checkDevelopmentNodeDNS(ctx, state)
 }
 

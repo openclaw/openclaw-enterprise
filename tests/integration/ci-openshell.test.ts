@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
 
+import pg from "pg";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { createOccLogger, resemblesCredential } from "../../apps/controller/src/logging.ts";
 import {
@@ -36,12 +37,15 @@ import {
   createOpenShellInstallationConfiguration,
   createOpenShellKubernetesFixture,
   createOpenShellServiceLoopbackLookup,
+  OpenShellDeploymentFailedError,
   openShellChartImageValues,
   openShellGatewayNetworkPolicies,
   outageAttemptRead,
   waitForOpenShellRevisionActivation,
+  waitForOpenShellWorkerCompletion,
 } from "../helpers/openshell-kubernetes-real.mjs";
-import { waitFor } from "../helpers/wait-for.ts";
+import { observeOptionalActivation } from "../helpers/openshell-optional-activation.ts";
+import { waitFor, waitForResult } from "../helpers/wait-for.ts";
 import { openShellTestDirectory } from "./ci-openshell-fixtures.ts";
 
 function jsonObject(text: string) {
@@ -698,6 +702,243 @@ test("the OpenShell installation wait surfaces terminal deployment refusals on t
     { activeRevisionId: revisionId },
     "initial activation keeps its existing pointer-first behavior",
   );
+});
+
+test("OpenShell worker completion requires the original activation event", async (t) => {
+  const pool = new pg.Pool();
+  t.after(() => pool.end());
+  const identity = { namespaceId: "ns", agentId: "agent", revisionId: "rev" };
+  const activation = {
+    ...identity,
+    event: "worker.completed",
+    workId: "agent_revision:rev:reconcile",
+    outcome: "success",
+    code: "REVISION_ALREADY_ACTIVE",
+  };
+  const events = [{ ...activation, workId: "maintenance" }];
+  const options = { ...identity, description: "scratch sibling worker completion", events, pool };
+  const query = t.mock.method(pool, "query", async () => ({
+    rows: [{ state: "succeeded", reason_code: activation.code }],
+  }));
+  const once: PollOnce = (label, read) => waitForResult(label, read, { timeoutMs: 0 });
+  await assert.rejects(waitForOpenShellWorkerCompletion(once, options), /Timed out waiting/);
+  events.push(activation);
+  await waitForOpenShellWorkerCompletion(once, options);
+  events[1] = { ...activation, code: "REVISION_ACTIVATED" };
+  await waitForOpenShellWorkerCompletion(once, options);
+  assert.equal(query.mock.callCount(), 1);
+});
+
+test("OpenShell worker completion reports committed failure after an unavailable read", async (t) => {
+  const pool = new pg.Pool();
+  t.after(() => pool.end());
+  const code = "DEPENDENCY_UNAVAILABLE";
+  const workId = "agent_revision:rev:reconcile";
+  const identity = { namespaceId: "ns", agentId: "agent", revisionId: "rev" };
+  let reads = 0;
+  t.mock.method(pool, "query", async ({ values }: { values: string[] }) => {
+    assert.deepEqual(values, ["ns", "agent", "rev", workId]);
+    if (++reads === 1) {
+      throw new Error("observer unavailable");
+    }
+    return { rows: [{ state: "failed_permanent", reason_code: code }] };
+  });
+  const poll: PollOnce = async (label, read) => {
+    assert.equal(await read(), undefined);
+    return waitForResult(label, read, { timeoutMs: 0 });
+  };
+  await assert.rejects(
+    waitForOpenShellWorkerCompletion(poll, {
+      ...identity,
+      description: "worker completion for rev",
+      pool,
+      events: [{ ...identity, event: "worker.completed", workId, outcome: "retry", code }],
+    }),
+    { code, message: `OpenShell revision rev deployment failed (${code}).` },
+  );
+  assert.equal(reads, 2);
+});
+
+test("OpenShell worker completion reports only a matching model probe cause", async (t) => {
+  const canary = "private probe output";
+  const failure = {
+    state: "failed_permanent",
+    reason_code: "RUNTIME_MODEL_PROBE_FAILED",
+    runtime_code: "MODEL_PROBE_FAILED",
+    runtime_cause: { kind: "PROBE_STATUS", detail: "rate_limit-attempt2" },
+  };
+  const cases = [
+    [failure, ": PROBE_STATUS rate_limit-attempt2"],
+    [{ ...failure, runtime_cause: { kind: "WRAPPER_ERROR" } }, ": WRAPPER_ERROR"],
+    [
+      { ...failure, runtime_cause: { kind: "PROCESS_EXIT", detail: "UNRECOGNIZED" } },
+      ": PROCESS_EXIT",
+    ],
+    [{ ...failure, runtime_cause: null }, ""],
+    [{ ...failure, runtime_cause: { kind: "PROBE_STATUS", detail: canary } }, ""],
+    [{ ...failure, runtime_cause: { ...failure.runtime_cause, extra: canary } }, ""],
+    [{ ...failure, runtime_code: canary }, ""],
+    [{ ...failure, reason_code: "DEPENDENCY_UNAVAILABLE" }, ""],
+    [{ ...failure, state: "succeeded" }, ""],
+  ] as const;
+  const pool = new pg.Pool();
+  t.after(() => pool.end());
+  const options = {
+    namespaceId: "ns",
+    agentId: "agent",
+    revisionId: "rev",
+    description: "worker completion for rev",
+    events: [],
+    pool,
+  };
+  for (const [row, suffix] of cases) {
+    t.mock.method(pool, "query", async () => ({ rows: [row] }), { times: 1 });
+    await assert.rejects(
+      waitForOpenShellWorkerCompletion((_, read) => read(), options),
+      (error: unknown) => {
+        assert.ok(error instanceof OpenShellDeploymentFailedError);
+        assert.equal(error.code, row.reason_code);
+        assert.equal(
+          error.message,
+          `OpenShell revision rev deployment failed (${row.reason_code}${suffix}).`,
+        );
+        return true;
+      },
+    );
+  }
+});
+
+test("optional activation binds the Gateway observation to the failed deployment", async () => {
+  const identity = { namespaceId: "ns", agentId: "a", revisionId: "r" };
+  const code = "DEPENDENCY_UNAVAILABLE";
+  const deployment = {
+    namespaceId: "ns",
+    agentId: "a",
+    deploymentId: "r",
+    status: "failed",
+    error: { code },
+  };
+  const final = {
+    ...identity,
+    event: "worker.completed",
+    operation: "agent_revision.reconcile",
+    workId: "agent_revision:r:reconcile",
+    attempt: 2,
+    result: "retry",
+    outcome: "retry",
+    code,
+    method: "CreateSandbox",
+    grpcStatus: 9,
+    validationCategory: "PrivateCategory",
+    cause: "PrivateName",
+  };
+  const original = `OpenShell revision r deployment failed (${code}).`;
+  async function check(
+    events: Record<string, unknown>[],
+    expected = original,
+    status = deployment,
+    duringCleanup?: Record<string, unknown>[],
+  ) {
+    const activation = observeOptionalActivation({ ...identity, maxAttempts: 2 });
+    for (const event of events) {
+      activation.emit(event);
+    }
+    let thrown: unknown;
+    let finish: (() => void) | undefined;
+    await assert.rejects(
+      activation.wait(
+        (_, read) =>
+          read().catch((error: unknown) => {
+            thrown = error;
+            if (!events.length && !duringCleanup) {
+              // Too late for the QA stage's snapshot.
+              activation.emit(final);
+            }
+            throw error;
+          }),
+        {
+          agentPath: "/namespaces/ns/agents/a",
+          revisionId: "r",
+          request: async (_, path) => ({
+            status: 200,
+            data: path.endsWith("/deployments/r") ? status : {},
+          }),
+        },
+        duringCleanup
+          ? (report) => {
+              finish = report;
+            }
+          : undefined,
+      ),
+      (error) => {
+        assert.ok(error instanceof OpenShellDeploymentFailedError);
+        assert.equal(error, thrown);
+        assert.equal(error.code, code);
+        assert.equal(error.message, duringCleanup ? original : expected);
+        return true;
+      },
+    );
+    if (duringCleanup) {
+      assert.ok(thrown instanceof OpenShellDeploymentFailedError);
+      for (const event of duringCleanup) {
+        activation.emit(event);
+      }
+      finish?.();
+      assert.equal(thrown.message, expected);
+    }
+  }
+  const earlier = { ...final, attempt: 1, method: "AttachSandboxProvider" };
+  const reported = original + " Worker observed CreateSandbox (gRPC 9).";
+  await check([earlier, final], reported);
+  await check([], reported, deployment, [final]);
+  // Only the standalone failure can describe what was observed through cleanup.
+  await check(
+    [earlier],
+    original + " At cleanup, the test had seen no matching Worker completion at the attempt limit.",
+    deployment,
+    [],
+  );
+  await check(
+    [final],
+    original +
+      " At cleanup, the test had seen multiple matching Worker completions at the attempt limit.",
+    deployment,
+    [final],
+  );
+  const single = original + " At cleanup, one Worker completion matched the attempt limit, but ";
+  const mismatch = single + "its result, outcome or code did not match a dependency retry.";
+  const incomplete = single + "its Gateway method or gRPC status was missing or invalid.";
+  const unsupported = single + "the test does not report that Gateway method.";
+  for (const [fields, expected] of [
+    [{ result: "pending" }, mismatch],
+    [{ outcome: "private" }, mismatch],
+    [{ code: "private" }, mismatch],
+    [{ method: undefined, grpcStatus: undefined }, incomplete],
+    [{ method: " " }, incomplete],
+    [{ grpcStatus: 0 }, incomplete],
+    [{ grpcStatus: 17 }, incomplete],
+    [{ grpcStatus: 1.5 }, incomplete],
+    [{ method: "UpdateConfig", outcome: "permanent" }, unsupported],
+    [{ method: "CreateSandbox\nprivate" }, unsupported],
+  ] as const) {
+    const event = { ...final, ...fields };
+    await check([event]);
+    await check([], expected, deployment, [event]);
+  }
+  await check([final], original, { ...deployment, agentId: "other" }, []);
+  await check(
+    [{ ...final, outcome: "permanent", method: "AttachSandboxProvider" }],
+    original + " Worker observed AttachSandboxProvider (gRPC 9).",
+  );
+  await check([]);
+  await check([earlier]);
+  await check([final], original, { ...deployment, agentId: "other" });
+  await check([{ ...final, workId: "agent_revision:r:maintenance:1" }]);
+  await check([final, final]);
+  await check([final, { ...final, method: "Health" }]);
+  // Deferral can refund the attempt number. Do not pick a winner.
+  await check([{ ...final, result: "pending", outcome: "pending" }, final]);
+  await check([{ ...final, result: "permanent", outcome: "permanent" }]);
 });
 
 test("the OpenShell policy replacement timeout reports only the last recognized deployment status", async (t) => {

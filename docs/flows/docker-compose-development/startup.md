@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: "2026-12-06 01:31"
-last_updated_session: "authoring-run/6732d423-a165-4c2a-8258-2b7081ed84da"
+updated: "2026-12-07 00:23"
+last_updated_session: "authoring-run/54bdbd7d-0e73-411a-9e92-77dc58df7bd2"
 ---
 
 # Compose development startup
@@ -64,10 +64,10 @@ graph TD
 
 Build `bin/occ` with `pnpm cli:build`; arguments after `--` go to Compose.
 [Step 12](#12-select-kubernetes-development-and-preserve-cleanup-ownership) covers Kubernetes Compute.
-Compose Kubernetes requires Node without a Sandbox Driver.
+Compose Kubernetes requires Node without a Sandbox Driver unless `OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE=danger-full-access`.
 
 Engine and Compose probes select Docker or Podman despite `docker` aliases.
-Docker Compute on Podman pins `podman-compose` and requires `yq` v4; Compose
+Docker Compute on Podman pins `podman-compose` and converts rendered YAML via hidden `occ dev yaml-to-json` (`go.yaml.in/yaml/v3`, no external `yq`); Compose
 Kubernetes honors `PODMAN_COMPOSE_PROVIDER` (`docker-compose` then
 `podman-compose`), uses absolute paths, omits `--project-directory`, and cleans
 up directly via Podman. On Linux without `CONTAINER_HOST` or
@@ -123,9 +123,9 @@ created browser TLS directory on write or ownership failure. With
 `compose.native-admin.yaml`, `dev-up` calls `prepare-bootstrap-mounts --browser-tls`
 (`internal/occdev/bootstrap_mounts.go:PrepareBrowserTLSMounts`).
 `prepareServiceMounts` assigns disposable bootstrap and TLS copies to each
-reader's UID/GID; `internal/occdev/command.go:invokeComposeCommand` runs
-`build` per reader before `up --no-start --no-build --no-deps` (omitting
-redundant `--build`). `composeServiceContainerID` requires one match: Docker
+reader's UID/GID, sequencing `build` per reader before
+`up --no-start --no-build --no-deps` through
+`internal/occdev/command.go:invokeComposeCommand` (omitting redundant `--build`). `composeServiceContainerID` requires one match: Docker
 queries the service; standalone `podman-compose` filters `ps --format json` by
 `Service` or service label. From mount preparation onward, failures retain the
 directory; originals stay host-owned (`0600`). Compose mounts bootstrap-only
@@ -190,8 +190,11 @@ PostgreSQL, and reauthorizes the actor before Compute. Only it has engine access
 
 Before tools or state creation, `upK3d` requires a Namespace DNS label (`<= 63`
 chars); cleanup accepts longer historical names after checking ownership.
-`upK3d` preflights `k3d`, `kubectl`, `helm`, `python3`, `yq` v4 (`-o=json`),
-`git`, and (Sandbox `none`) `node`.
+`upK3d` preflights `k3d`, `kubectl`, `helm`, `git`, and (Sandbox `none`, unless
+`OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE=danger-full-access`) `node`. Local
+managed channel egress is disabled by default (`OCC_DEVELOPMENT_CHANNEL_EGRESS=1`
+opts in using the pinned Envoy Gateway `gateway_k3d.go` installs), so `occ dev up`
+does not call `scripts/setup-channel-egress` and requires neither `python3` nor `yq`.
 
 Both k3d profiles use legacy iptables. On Linux sharing the host kernel,
 `internal/occdev/iptables_k3d.go:checkLegacyNATTable` checks legacy iptables and
@@ -201,15 +204,20 @@ bindings overlapping exact `127.0.0.1` (and wildcards), falls back to
 `io.podman.compose.project`, and restricts the Docker stack hint to
 `dockerDevelopmentComposeProject`.
 
-Both profiles honor `OCC_DEVELOPMENT_K3D_DNS_RESOLVER` without changing host DNS.
-Set it to a non-loopback IPv4 address or use `k3d` to skip discovery and keep the default.
-With no override, `internal/occdev/node_dns_k3d.go:automaticDevelopmentResolver`
-tries the host upstream on Linux Docker or the Docker Desktop bridge on macOS.
-Failed discovery keeps the default. Cancellation aborts startup. If the Docker Desktop
-container probe fails or is canceled, cleanup has two seconds to find the labeled
-container and remove it by ID. If cleanup is uncertain, the launcher prints the lookup command.
-`internal/occdev/node_dns_k3d.go:checkDevelopmentNodeDNS` stops startup on refusal
-before runtime import. An inconclusive lookup only warns.
+Both k3d profiles accept `OCC_DEVELOPMENT_K3D_DNS_RESOLVER`. A non-loopback
+IPv4 address overrides node DNS. Set `k3d` to keep the default. Neither changes
+host DNS.
+
+Without an override, `internal/occdev/node_dns_k3d.go:automaticDevelopmentResolver`
+tries the upstream resolver on Linux Docker or the Docker Desktop bridge on macOS.
+Discovery failure keeps the default. Cancellation stops startup. After a failed
+or canceled probe, the launcher has two seconds to find the labeled container
+and remove it by ID. If cleanup is uncertain, it writes the lookup command to
+stderr. If the caller closes its pipes before canceling, rollback can still
+remove the stack. For cancellation before cluster creation, Docker Compose
+rollback sends piped progress to the null device.
+Before image import, `checkDevelopmentNodeDNS` stops on refusal and warns on
+an inconclusive lookup.
 
 For local registries, `internal/occdev/registry_k3d.go` treats Docker 29's
 `"invalid IP"` as unset and uses map membership (`registryNetworkAttached`) when
@@ -438,11 +446,7 @@ Ambiguity, success and cleanup yield none; stdout is unauthenticated.
 
 ## Changelog
 
-- 2026-12-06 01:31: Clarify the resolver override and cancellation during Docker Desktop discovery. (authoring-run/6732d423-a165-4c2a-8258-2b7081ed84da - 1a1103dfe3e1c72d3c060d211e669145f4a5394e)
-
-- 2026-12-04 23:24: Keep Docker Desktop resolver discovery and bounded cleanup alongside the current startup checks. (authoring-run/7627110d-ebed-4602-b216-a762e1f03e56 - 31adf0a7f5dea144c03b449e10a1447ce345c8fd)
-
-- 2026-12-04 16:47: Create the TokenService storage Namespace before starting the API in either mode. (authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82 - 30f02fe5be7b2bd8c4220b0b4a4ea361c926c695)
-- 2026-12-04 09:05: Sync preflights, endpoint/state validation, CRD retries, Docker 29 registry checks, build CA forwarding, and Compose/Podman browser-proxy mounts with `main`.
+- 2026-12-07 00:23: Keep rollback running when the caller closes both streams during a Docker Desktop probe. (authoring-run/54bdbd7d-0e73-411a-9e92-77dc58df7bd2 - 9420002730ed5749de0cabed7092868780b47a3f)
+- 2026-12-07 00:11: Keep Podman startup progress when both profiles share cluster creation and DNS checks. (authoring-run/e6733fef-c5b2-4931-8f8b-d56378124e9c - 9420002730ed5749de0cabed7092868780b47a3f)
 
 [Compose development startup documentation history](startup/history.md) preserves the older dated entries.

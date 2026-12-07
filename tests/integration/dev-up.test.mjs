@@ -409,7 +409,7 @@ async function dockerDesktopStartup(fixture) {
   const importAt = commands.findIndex(
     ({ command, args }) => command === "k3d" && args[0] === "image" && args[1] === "import",
   );
-  return { dnsAt, importAt, nodeImage };
+  return { dnsAt, importAt, nodeImage, clusterArgs };
 }
 
 test("Compose Kubernetes dev-up uses the selected image to probe Docker Desktop DNS before runtime import", async (t) => {
@@ -454,6 +454,7 @@ test("Kubernetes dev-up on macOS Docker Desktop warns when the bridge probe has 
 for (const controlPlane of ["compose", "kubernetes"]) {
   test(`${controlPlane} dev-up rolls back before runtime import when automatic Docker Desktop DNS refuses`, async (t) => {
     const fixture = await dockerDesktopProfileFixture(t, controlPlane, "node-dns-refused");
+    fixture.env.OCC_DEVELOPMENT_STARTUP_TIMEOUT_SECONDS = "41";
     fixture.env.OCC_DEVELOPMENT_K3S_IMAGE = desktopK3sImage;
     const result =
       controlPlane === "compose" ? await fixture.start() : await runDevUp([], fixture.env);
@@ -462,11 +463,21 @@ for (const controlPlane of ["compose", "kubernetes"]) {
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /Docker Desktop's default-bridge resolver 192\.168\.65\.7/);
     assert.match(result.stderr, /OCC_DEVELOPMENT_K3D_DNS_RESOLVER is unset/);
-    const { importAt, nodeImage } = await dockerDesktopStartup(fixture);
+    const { importAt, nodeImage, clusterArgs } = await dockerDesktopStartup(fixture);
+    assert.equal(clusterArgs[clusterArgs.indexOf("--timeout") + 1], "41s");
     if (controlPlane === "compose") {
       assert.equal(nodeImage, desktopK3sImage);
     } else {
-      assert.match(nodeImage, /^docker\.io\/rancher\/k3s:/);
+      assert.match(nodeImage, /^docker\.io\/rancher\/k3s:[^@]+@sha256:[0-9a-f]{64}$/);
+      assert.ok(!clusterArgs.includes("--network"), "Kubernetes-only startup owns its network");
+      const ports = clusterArgs.filter((_, index) => clusterArgs[index - 1] === "--port");
+      assert.deepEqual(
+        ports.sort(),
+        [
+          `127.0.0.1:${fixture.env.OPENCLAW_DEV_PORT}:30080@loadbalancer`,
+          `127.0.0.1:${fixture.env.OCC_DEVELOPMENT_BROWSER_PORT}:30081@loadbalancer`,
+        ].sort(),
+      );
     }
     assert.equal(importAt, -1);
     await assert.rejects(stat(fixture.env.OCC_DEVELOPMENT_STATE_DIRECTORY), { code: "ENOENT" });

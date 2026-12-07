@@ -8,6 +8,13 @@ This record preserves the dated changes to the Compose development startup page.
 
 ## Changelog
 
+- 2026-12-06 01:31: Clarify the resolver override and cancellation during Docker Desktop discovery. (authoring-run/6732d423-a165-4c2a-8258-2b7081ed84da - 1a1103dfe3e1c72d3c060d211e669145f4a5394e)
+
+- 2026-12-04 23:24: Keep Docker Desktop resolver discovery and bounded cleanup alongside the current startup checks. (authoring-run/7627110d-ebed-4602-b216-a762e1f03e56 - 31adf0a7f5dea144c03b449e10a1447ce345c8fd)
+
+- 2026-12-04 16:47: Create the TokenService storage Namespace before starting the API in either mode. (authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82 - 30f02fe5be7b2bd8c4220b0b4a4ea361c926c695)
+- 2026-12-04 09:05: Sync preflights, endpoint/state validation, CRD retries, Docker 29 registry checks, build CA forwarding, and Compose/Podman browser-proxy mounts with `main`.
+
 - 2026-12-04 03:09: Bound Docker DNS probe cleanup. (authoring-run/ede6d1df-bc40-46e9-993e-a9035b9228e1 - ab46d53ff7060f3580c45b67a2062912967e7cf9)
 
 - 2026-12-04 02:52: Keep Docker Desktop DNS discovery and rollback in both profiles. (authoring-run/dda9a307-1097-42af-a109-1787437efe6e - c5c0fa2278e73b3e5346512b64cea0503fcc61d6)

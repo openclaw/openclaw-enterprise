@@ -3,12 +3,37 @@ package occdev
 import (
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"syscall"
 	"time"
 )
+
+// QA closes both pipes before cancellation. os.File.Write on a broken
+// standard stream can terminate the launcher with SIGPIPE before rollback.
+func startupMessage(w io.Writer, format string, args ...any) {
+	line := fmt.Sprintf(format, args...)
+	switch w {
+	case os.Stdout:
+		_, _ = syscall.Write(syscall.Stdout, []byte(line))
+	case os.Stderr:
+		_, _ = syscall.Write(syscall.Stderr, []byte(line))
+	default:
+		fmt.Fprint(w, line)
+	}
+}
+
+// Podman Compose keeps these stages serial. Each marker replaces
+// the previous one. Use fixed names, and clear before leaving tracked work.
+func (r *runner) progress(stage string) {
+	if !r.podmanProgress {
+		return
+	}
+	startupMessage(r.opts.Out, "\n[occ-dev-progress] stage=%s\n", stage)
+}
 
 // Report expensive development commands without their arguments, environment or
 // output. Commands still run directly under their original cancellation context.
@@ -25,7 +50,7 @@ func (r *runner) commandTiming(name string, args []string, started time.Time, er
 			outcome = "\n[occ-dev-outcome] stage=runtime-build outcome=" + result
 		}
 	}
-	fmt.Fprintf(r.opts.Out, "\n[occ-dev-timing] stage=%s elapsed_ms=%d failed=%t%s\n", stage, time.Since(started).Milliseconds(), err != nil, outcome)
+	startupMessage(r.opts.Out, "\n[occ-dev-timing] stage=%s elapsed_ms=%d failed=%t%s\n", stage, time.Since(started).Milliseconds(), err != nil, outcome)
 }
 
 func runtimeBuildFailureOutcome(err error) string {

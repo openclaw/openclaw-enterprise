@@ -34,6 +34,7 @@ type runner struct {
 	env              map[string]string
 	engine           string
 	composeUnsettled *atomic.Bool
+	podmanProgress   bool
 	// Keep the automatically selected resolver and its source for DNS diagnostics.
 	automaticResolver automaticNodeResolver
 	// legacyNATUnconfirmed records that the preflight could not confirm the

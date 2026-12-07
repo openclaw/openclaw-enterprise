@@ -69,7 +69,7 @@ func (r *runner) prepareDevelopmentResolver(ctx context.Context, state *developm
 		}
 		value = selected.address
 		r.automaticResolver = selected
-		fmt.Fprintf(r.opts.Out, "Using %s DNS resolver %s for the k3d node (set OCC_DEVELOPMENT_K3D_DNS_RESOLVER to choose another, or to %s to keep k3d's default).\n", selected.origin, selected.address, developmentResolverK3dDefault)
+		startupMessage(r.opts.Out, "Using %s DNS resolver %s for the k3d node (set OCC_DEVELOPMENT_K3D_DNS_RESOLVER to choose another, or to %s to keep k3d's default).\n", selected.origin, selected.address, developmentResolverK3dDefault)
 	}
 	address, ok := parseUsableIPv4Resolver(value)
 	if !ok {
@@ -235,7 +235,7 @@ func (r *runner) dockerDesktopBridgeResolver(ctx context.Context, nodeImage stri
 		if errors.Is(err, context.DeadlineExceeded) {
 			err = fmt.Errorf("timed out after %s", dockerDesktopProbeTimeout)
 		}
-		fmt.Fprintf(r.opts.Err, "Warning: could not read Docker's default-bridge DNS resolver for the k3d node (%v); keeping k3d's default. If image pulls stall, set OCC_DEVELOPMENT_K3D_DNS_RESOLVER to an IPv4 DNS server the node can reach.\n", err)
+		startupMessage(r.opts.Err, "Warning: could not read Docker's default-bridge DNS resolver for the k3d node (%v); keeping k3d's default. If image pulls stall, set OCC_DEVELOPMENT_K3D_DNS_RESOLVER to an IPv4 DNS server the node can reach.\n", err)
 	}
 	return address
 }
@@ -249,7 +249,7 @@ func (r *runner) probeDockerDesktopBridgeResolver(ctx context.Context, nodeImage
 		return "", err
 	}
 	image := developmentProbeK3sImage(nodeImage)
-	fmt.Fprintf(r.opts.Out, "Reading Docker Desktop's default-bridge DNS resolver from a throwaway %s container...\n", image)
+	startupMessage(r.opts.Out, "Reading Docker Desktop's default-bridge DNS resolver from a throwaway %s container...\n", image)
 	label := "org.openclaw.dev.dns-probe=" + rand.Text()
 	data, err := r.outputWithWaitDelay(ctx, engineCommandPipeWaitDelay, r.engine, "run", "--rm", "--label", label, "--network", "bridge", "--entrypoint", "cat", image, "/etc/resolv.conf")
 	if err == nil {
@@ -257,7 +257,7 @@ func (r *runner) probeDockerDesktopBridgeResolver(ctx context.Context, nodeImage
 	}
 	if err != nil {
 		if cleanupErr := r.removeDockerDesktopProbe(label); cleanupErr != nil {
-			fmt.Fprintf(r.opts.Err, "Warning: Docker DNS probe cleanup is unconfirmed (%v). Check this engine again with `docker ps -a --no-trunc --filter label=%s`.\n", cleanupErr, label)
+			startupMessage(r.opts.Err, "Warning: Docker DNS probe cleanup is unconfirmed (%v). Check this engine again with `docker ps -a --no-trunc --filter label=%s`.\n", cleanupErr, label)
 		}
 		return "", err
 	}
