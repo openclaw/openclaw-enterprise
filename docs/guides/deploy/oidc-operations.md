@@ -78,14 +78,40 @@ isolated to the affected provider instance:
   `(issuer, clientId)` instance end lazily on their next request with
   `PROVIDER_NOT_CONFIGURED`, while sessions for unchanged providers keep working.
   Attach identities under the updated provider before detaching old methods.
-- **Remove a provider:** Delete its entry from `auth.oidc.providers` and run
-  `helm upgrade` while keeping at least one external provider configured (removing
-  every external provider fails startup and requires
-  [stopped deactivation](auth-maintenance.md#deactivate-external-sign-in)).
-  Sessions created through the removed provider end lazily on their next request,
-  audited as `authentication.session.end` with `PROVIDER_NOT_CONFIGURED`, while
-  sessions from remaining providers and the local recovery password stay active.
-  Detach obsolete methods afterward if desired.
+
+### Remove an OIDC provider
+
+If no external provider will remain, follow
+[stopped deactivation](auth-maintenance.md#deactivate-external-sign-in).
+The API requires an external provider while the recovery designation exists.
+
+Otherwise, verify that users can sign in another way. Prepare a complete
+protected values file. Keep `auth.recoveryUserId`, the password policy and
+unrelated settings.
+
+- **Another OIDC provider remains.** Delete only the retiring entry from
+  `auth.oidc.providers`. Keep OIDC enabled. Preserve the remaining provider
+  keys, callbacks, enrollment and required CA trust.
+- **Only Google remains.** Keep Google enabled with its Secret and domain
+  restrictions. Replace `auth.oidc` with `{enabled: false}`. Remove all
+  provider entries, single-provider settings, enrollment, `caSecretName`
+  and `caSecretKey` from that section. With OIDC enabled, an empty provider
+  map selects single-provider sign-in.
+
+Helm merges maps. Earlier files or reused release values can restore deleted
+entries even with `providers: {}`. Run `helm template --is-upgrade` offline
+with the installed chart version, release name, namespace and this file alone.
+Keep the output private. Check the API Deployment for the intended providers
+and recovery ID. If only Google remains, expect no `OCC_AUTH_OIDC_*` variables.
+
+Run `helm upgrade --reset-values` with the same chart and complete file.
+Wait for the API rollout. Verify fresh sign-in through each remaining provider
+and with the recovery password.
+
+Sessions from the removed provider end on their next request. OCE records
+`authentication.session.end` with `PROVIDER_NOT_CONFIGURED`. Sessions from
+other providers and password sessions stay active. If you detach an obsolete
+method, that action ends all sessions for its account.
 
 ## Read an outage
 
