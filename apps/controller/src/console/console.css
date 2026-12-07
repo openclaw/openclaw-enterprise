@@ -508,6 +508,7 @@ p {
 }
 .auth-providers button {
   width: 100%;
+  overflow-wrap: anywhere;
   margin-top: var(--space-4);
 }
 .auth-provider-icon {

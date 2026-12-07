@@ -16,7 +16,7 @@ import type {
   SecretReference,
 } from "@openclaw-enterprise/contracts";
 import type { Static } from "typebox";
-import type { NamedOidcProvider } from "./scenario-groups/sign-in.mts";
+import type { NamedOidcProvider, PendingSignIn } from "./scenario-groups/sign-in.mts";
 import type { StoredConfiguration } from "./configuration-store.mts";
 import { createConfigurationStore } from "./configuration-store.mts";
 import { candidateDeploymentError } from "./deployment-fixture.mts";
@@ -97,9 +97,8 @@ type FixtureScenario = Parameters<typeof createConfigurationStore>[0] &
     };
     rules?: Parameters<typeof createFixtureFetch>[0];
     signedOut?: boolean;
-    pendingOidcAttempt?: boolean;
+    pendingSignIn?: PendingSignIn;
     expiredSession?: boolean;
-    pendingGoogleAttempt?: boolean;
     emptyNamespaces?: boolean;
     additionalNamespaceNames?: readonly string[];
     emptyBackends?: boolean;
@@ -207,27 +206,33 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
   let harnessStatusReads = 0;
   let signedIn = !scenario.signedOut;
   let repositoryDescriptionRequests = 0;
-  // Preview frames share tab storage, so every scenario sets pending-attempt and signed-in
-  // marks itself rather than inheriting them from an earlier preview.
-  if (scenario.pendingOidcAttempt) {
-    // Simulates returning from an OIDC callback started in this tab.
-    sessionStorage.setItem(
-      "occ.console.externalAttempt",
-      JSON.stringify({ route: "oidc", label: "single sign-on", attemptId: "a".repeat(43) }),
-    );
-  } else if (scenario.pendingGoogleAttempt) {
-    // Simulates returning from a Google callback started in this tab.
-    sessionStorage.setItem(
-      "occ.console.externalAttempt",
-      JSON.stringify({ route: "google", label: "Google", attemptId: "a".repeat(43) }),
-    );
-  } else {
-    sessionStorage.removeItem("occ.console.externalAttempt");
+  // Preview frames share tab storage. Reset only sign-in state, including
+  // records from older previews, before seeding this scenario.
+  for (const key of [
+    "externalAttempt",
+    "providerAttempt",
+    "loginIntent",
+    "googleAttempt",
+    "oidcAttempt",
+    "oidcLabel",
+    "oidcLabels",
+    "signedIn",
+  ]) {
+    sessionStorage.removeItem("occ.console." + key);
   }
-  if (scenario.expiredSession) {
+  if (scenario.pendingSignIn) {
+    sessionStorage.setItem("occ.console.signedIn", "provider");
+    sessionStorage.setItem(
+      "occ.console.providerAttempt",
+      JSON.stringify({
+        ...scenario.pendingSignIn,
+        attemptId: "a".repeat(43),
+        time: Date.now(),
+        intent: null,
+      }),
+    );
+  } else if (scenario.expiredSession) {
     sessionStorage.setItem("occ.console.signedIn", "1");
-  } else {
-    sessionStorage.removeItem("occ.console.signedIn");
   }
   let serial = 100;
   const nextId = (prefix: string) =>
@@ -265,7 +270,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
   const bindings: StoredIdentity[] = [];
   const session = {
     authenticated: true,
-    sessionKey: "storybook-session",
+    sessionKey: "s".repeat(43),
     user: scenario.sessionUser ?? {
       id: "storybook-operator",
       name: "Demo Operator",
