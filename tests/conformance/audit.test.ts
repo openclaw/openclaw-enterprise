@@ -1258,6 +1258,8 @@ test("runtime delivery removes credential values and private attachment location
   const maxItemBytes = 4096;
   const credentialUrl = (password: string) =>
     syntheticCredentialUrl({ username: "alice", password, host: "example.test" });
+  const report = new URL("https://example.test/report");
+  report.searchParams.set("access_token", "private-oauth");
   const deliveries: Record<string, unknown>[] = [];
   const { openRevisionSink } = await runtimeAuditSinkFixture(
     t,
@@ -1288,7 +1290,13 @@ test("runtime delivery removes credential values and private attachment location
           line: JSON.stringify("password='head\\' private-tail'"),
           // Filtering the embedded assignment first used to erase @ and expose the prefix.
           link: "before " + credentialUrl("private-prefix-token='tail'") + " after",
-          byUrl: { "https://example.test/report?token=private-key": 1, public: 2 },
+          "API Key": "private-api",
+          report: `see ${report} for details`,
+          byUrl: {
+            "https://example.test/report?token=private-key": 1,
+            [report.href]: 3,
+            public: 2,
+          },
           attachment: { filename: "sample.bin", file: [65, 66, 67, 68], size: 4 },
         }),
       },
@@ -1323,6 +1331,8 @@ test("runtime delivery removes credential values and private attachment location
   await waitUntil("bounded tool deliveries", () => deliveries.length === 4);
   assert.doesNotMatch(JSON.stringify(deliveries), /private|quoted/u);
   assert.match(wire, /before \[REDACTED\] after/u);
+  assert.match(wire, /"API Key":"\[REDACTED\]"/u);
+  assert.match(wire, /see \[REDACTED\] for details/u);
   assert.match(wire, /"byUrl":\{"public":2\}/u);
   for (const delivery of deliveries.slice(1)) {
     const item = JSON.stringify(delivery.items);
@@ -3013,6 +3023,8 @@ test("protected text removes complete headers and quoted secrets even at the cap
     "Authorization: Custom private-auth",
     "authorization=Bearer private-bearer",
     "https://example.test/private-url?token=private-query",
+    "ReFrEsH_ToKeN=private-refresh ID-Token: private-id clientSecret='private value'",
+    "Access Key=private-access Private_Key=private-signing",
     "password='private first; private last' keep this suffix",
     'token="private first\nprivate continuation that crosses the budget"',
   ].join("\n");
@@ -3020,6 +3032,7 @@ test("protected text removes complete headers and quoted secrets even at the cap
   const prepared = prepareRuntimeAuditContent("message_input", input, budget);
   assert.ok(prepared?.partial && prepared.redacted);
   assert.match(String(prepared.value), /keep this line/u);
+  assert.match(String(prepared.value), /Access Key=\[REDACTED\] Private_Key=\[REDACTED\]/u);
   assert.match(String(prepared.value), /keep this suffix/u);
   assert.doesNotMatch(String(prepared.value), /private/u);
 });

@@ -88,6 +88,9 @@ export async function checkRuntimeProtectedContent(
     });
     const credentialUrl = (password: string) =>
       syntheticCredentialUrl({ username: "alice", password, host: "example.test" });
+    const publicReport = "https://public.test/report?format=csv";
+    const report = new URL(publicReport);
+    report.searchParams.set("access_token", "private-oauth");
     tracker.afterToolCall(
       {
         toolName: "read",
@@ -97,7 +100,11 @@ export async function checkRuntimeProtectedContent(
           text: 'Cookie: session=private-cookie; other=private-other\npassword="private first private-tail" runtime marker',
           line: JSON.stringify("password='head\\' private-tail'"),
           link: "before " + credentialUrl("private-prefix-token='tail'") + " after",
+          "API Key": "private-api",
+          report: `see ${report} for details`,
           byUrl: {
+            [report.href]: 3,
+            [publicReport]: 4,
             "https://example.test/report?sig=private-key": 1,
             public: 2,
             token: "private-value",
@@ -237,7 +244,9 @@ export async function checkRuntimeProtectedContent(
     const saved = JSON.parse(content);
     assert.match(saved.link, /before \[REDACTED\] after/u);
     assert.match(saved.clipped, /visible/u);
-    assert.deepEqual(saved.byUrl, { public: 2, token: "[REDACTED]" });
+    assert.equal(saved["API Key"], "[REDACTED]");
+    assert.equal(saved.report, "see [REDACTED] for details");
+    assert.deepEqual(saved.byUrl, { [publicReport]: 4, public: 2, token: "[REDACTED]" });
     assert.deepEqual(saved.attachment, { filename: "safe.txt", size: 4, file: [] });
     await checkRuntimeHookContent(fixture, sink, agent.id, base, sessionId);
     // A lost HTTPS acknowledgement may deliver the same observation to another

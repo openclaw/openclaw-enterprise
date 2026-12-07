@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-07"
-last_updated_session: "authoring-run/087cc9f0-96c4-4e98-aa4b-4366d1b5b549"
+last_updated_session: "authoring-run/acd0bb2a-c66f-410e-a2c3-0b867b34cf80"
 ---
 
 # Audit ledger flow
@@ -133,13 +133,21 @@ The runtime and OCC share the bounded filter in
 `packages/audit/src/protected-content.ts:sanitize`.
 The filter checks decoded text for credentials, including Cookie and
 Set-Cookie headers and signed links. It finds overlapping matches before
-it replaces any text. It omits entries if the key contains a recognized
-credential or encodes a JSON string, object or array. If the byte limit or
-ambiguous quoting hides a boundary, the filter can discard extra text.
+it replaces any text. It uses the same credential names for fields, text
+assignments and URL queries. For example, it keeps the field name `API Key`
+and replaces its value. It hides a URL with an `access_token` parameter.
+If a map key contains a recognized credential or encodes a JSON string,
+object or array, the filter omits the entry.
+
+The filter can discard extra text when the byte limit or ambiguous quoting
+hides a boundary. OCC checks the runtime output again. If a string starts
+with `[REDACTED]`, OCC can treat it as an invalid JSON array and discard
+the rest of the string even when it fits.
+
 For recognized attachments it keeps selected display names, media types,
 counts and sizes. It drops paths, URLs and payloads, including arrays of
-file bytes. Unrecognized sensitive text can survive. Treat captured content
-as sensitive.
+file bytes. Secrets in ordinary prose or unrecognized encodings can survive.
+Treat captured content as sensitive.
 
 `deploy/runtime/managed-runtime-audit/sink.mjs:createAuditDelivery` stores signed
 metadata observations in the bounded Gateway SQLite spool and retries private
@@ -203,6 +211,8 @@ the native Credential Proxy does not issue those receipts.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 02:26: Explain credential names and when OCC can omit text after a redaction marker. (authoring-run/acd0bb2a-c66f-410e-a2c3-0b867b34cf80 - 700ad54a8f31db3756d4bf54cbbdbc7b301a9a40)
 
 - 2026-12-07 01:57: Explain how the filter handles overlapping credentials, byte limits and sensitive keys. (authoring-run/087cc9f0-96c4-4e98-aa4b-4366d1b5b549 - 187920d33cf76892fbe683f5e63c4ab1d0806fb6)
 

@@ -102,17 +102,28 @@ export interface ProtectedAuditContent {
   readonly payload?: SealedAuditContent;
 }
 
-const credentialKey =
-  /(?:authorization|cookie|credential|password|passwd|secret|token|api[_-]?key|private[_-]?key|access[_-]?key)/iu;
+// Use the same names in object keys, text assignments and URL queries.
+// A space in a query name can also appear as + or %20.
+const separator = "(?:[ _+-]|%20)?";
+const credentialKey = new RegExp(
+  `(?:authorization|cookie|credential|password|passwd|secret|token|client${separator}secret` +
+    `|(?:access|refresh|id)${separator}token|(?:api|access|private)${separator}key)`,
+  "iu",
+);
 const attachmentDetailKey =
   /^(?:name|filename|file_name|mimeType|mime_type|type|size|sizeBytes|size_bytes|count)$/u;
 const credentialHeader =
   /(\b(?:cookie|set-cookie|authorization|proxy-authorization)[ \t]*:[ \t]*)[^\r\n]*(?:\r?\n[ \t][^\r\n]*)*/giu;
-const credentialField =
-  /\b(?:password|passwd|secret|token|api[_ -]?key|access[_ -]?key|authorization|cookie)(?:\\*["'])?\s*[:=]\s*/giu;
+const credentialField = new RegExp(
+  String.raw`\b${credentialKey.source}(?:\\*["'])?\s*[:=]\s*`,
+  "giu",
+);
 const privateKey =
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/gu;
-const signedParameter = /[?&](?:x-amz-|(?:signature|sig|token|key|credential|se|sp)=)/iu;
+const signedParameter = new RegExp(
+  `[?&](?:x-amz-|(?:signature|sig|key|se|sp|${credentialKey.source})=)`,
+  "iu",
+);
 const attachmentContainer = /^(?:attachments?|files?|media|images?|audio|video|documents?)$/iu;
 const attachmentWrapper = /^(?:metadata|details)$/iu;
 const attachmentType =
