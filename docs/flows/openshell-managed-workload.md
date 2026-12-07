@@ -1,7 +1,7 @@
 ---
 created: "2026-10-22"
-updated: "2026-12-04"
-last_updated_session: authoring-run/8f708615-944f-49a1-b7d7-26d762f2e9c4
+updated: "2026-12-07"
+last_updated_session: authoring-run/3837c984-c115-4ac0-89a1-457d5094462c
 ---
 
 # Managed OpenShell workload flow
@@ -212,7 +212,14 @@ TokenService retains the Sources. See the
 `KubernetesComputeDriver.deleteAgentRuntimeCredentials` resolves the tenant's
 Kubernetes namespace name and calls `ManagedOpenShellHarnessRuntime.deleteAgent`.
 It deletes the owned Sandbox and runtime Provider through OpenShell before shared
-Gateway cleanup. Failure leaves final Agent deletion incomplete. Namespace cleanup removes unused runtime profiles and the Workspace. OCE makes no Harness PVC calls.
+Gateway cleanup. Failure leaves final Agent deletion incomplete. OCE makes no
+Harness PVC calls.
+
+`ManagedOpenShellSandbox.cleanupWorkspace` removes unused runtime profiles and
+the Workspace before Compute deletes the Kubernetes namespace. If OpenShell
+returns `PERMISSION_DENIED` or `UNAUTHENTICATED`, the Namespace lifecycle stops
+without an automatic retry. Transient gateway errors still retry. This failure
+classification does not apply to Agent revision cleanup.
 
 #### Stop and replacement ordering
 
@@ -239,6 +246,8 @@ do not establish cluster isolation or durable replacement after failures.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-07 09:38: Trace permanent gateway identity refusals during Namespace cleanup. (authoring-run/3837c984-c115-4ac0-89a1-457d5094462c - b67034a69232e73972f0b3f6ce2b8edad1a0767e)
 
 - 2026-12-04 01:21: Explain how managed activation verifies model routes after attachment. (authoring-run/8f708615-944f-49a1-b7d7-26d762f2e9c4 - 1bc403436d3c8155f7cd784aafe227a8a68b61bf)
 - 2026-12-02 11:22: Trace managed baseline verification for a model binding without an Agent network grant. (authoring-run/24f688dd-0a52-44cd-9921-abac011aa7ac - 12eac439789451e079a085f5d78d262643f6aebf)

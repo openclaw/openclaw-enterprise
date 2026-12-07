@@ -19,11 +19,11 @@ import {
 import { asRecord, sha256Hex } from "@openclaw-enterprise/utils";
 import {
   OpenShellSandboxDriver,
+  namespaceRefusal,
   canonicalSandboxSpec,
   sandboxCommand,
   runtimeProviderSetupUpdate,
   verifyRuntimeProvider,
-  namespaceRefusal,
   type WorkspaceNodeBinding,
 } from "./driver.ts";
 import {
@@ -757,23 +757,32 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     await super.withdrawHarnessExposure(context);
   }
 
+  private async cleanupWorkspace(context: SandboxNamespaceContext): Promise<void> {
+    const client = this.gatewayClientForNamespace(context.namespace.name);
+    const removed = await removeOpenShellWorkspace(client, context.namespace, context.signal, {
+      beforeDelete: async (name) => {
+        for (const profile of ["oce-codex-runtime", "oce-openclaw-runtime"]) {
+          await this.deleteRuntimeProfileIfUnused(client, name, profile, context.signal);
+        }
+      },
+    });
+    if (!removed) {
+      throw new SandboxNamespacePendingError();
+    }
+  }
+
   override async cleanup(
     context: SandboxNamespaceContext & { readonly revision?: Readonly<AgentRevision> },
   ): Promise<void> {
-    const client = this.gatewayClientForNamespace(context.namespace.name);
     if (context.revision === undefined) {
-      const removed = await removeOpenShellWorkspace(client, context.namespace, context.signal, {
-        beforeDelete: async (name) => {
-          for (const profile of ["oce-codex-runtime", "oce-openclaw-runtime"]) {
-            await this.deleteRuntimeProfileIfUnused(client, name, profile, context.signal);
-          }
-        },
-      });
-      if (!removed) {
-        throw new SandboxNamespacePendingError();
+      try {
+        await this.cleanupWorkspace(context);
+      } catch (error) {
+        throw namespaceRefusal(error);
       }
       return;
     }
+    const client = this.gatewayClientForNamespace(context.namespace.name);
     const workspace = workspaceName(context.namespace);
     const revision = context.revision;
     if (revision.namespaceId !== context.namespace.id || revision.sandboxDriverId !== this.id) {
