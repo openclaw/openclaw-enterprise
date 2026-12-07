@@ -114,13 +114,16 @@ occ installation install --release "$RELEASE" \
 In this shell verify `OCC_URL`, [authenticate](production-installation.md#authenticate-to-the-production-api)
 and set `INSTALLATION_ID` from the API. Verify release, images and mounted Secret identity.
 
-Export `NAMESPACE_ID` for `default` from `occ namespace list`. Once the Worker creates
-the Restricted Kubernetes namespace, verify ownership and
-[grant the three tenant RoleBindings](production-agents.md#prepare-each-namespace).
+For `default`, [export `NAMESPACE_ID` and look up `TENANT_NAMESPACE`](production-agents.md#use-a-driver-managed-kubernetes-namespace).
+Verify ownership and Restricted before [granting the three tenant RoleBindings](production-agents.md#grant-tenant-rolebindings).
 Then require `ready` from `occ namespace get "$NAMESPACE_ID"`.
 Record both identities, including Kubernetes name, UID, resourceVersion, ownership
 and Gateway membership. Require Active, Restricted enforce/audit/warn and
 no Agents or material.
+
+In the isolated rehearsal, verify unbound Compute Apply during provisioning.
+Find the Worker ServiceAccount’s `patch` of that namespace in EKS audit logs.
+Require `fieldManager=openclaw-enterprise-compute` and a 2xx `ResponseComplete` event.
 
 ## 3. Capture inputs and prepare offline
 
@@ -489,8 +492,10 @@ node scripts/prepare-stock-box-transition.ts \
 With `unbind-prepared`, repeat step 3’s offline review and step 5’s Secret
 creation and upgrades. Check fresh attempt IDs and API-only results before
 enabling the Worker. After restart, verify both hooks, release, original UID
-and six labels. Recheck labels after any later Compute Apply. Exercise Apply
-in rehearsal. Then [save the unbound baseline](../integrations/build-strands-box-companion.md#plan-eks-maintenance).
+and all six labels. [Save the unbound baseline](../integrations/build-strands-box-companion.md#plan-eks-maintenance).
+The Worker skips setup for a `ready` Namespace. Recheck the UID and all six
+labels after each later Compute Apply.
+
 Reverify Restricted independently and block reentry before either administrator
 retires a tenant lock for deletion. Never adopt a replacement UID.
 
