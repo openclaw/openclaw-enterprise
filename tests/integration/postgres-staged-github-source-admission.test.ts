@@ -72,6 +72,7 @@ import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { databaseUrl } from "../helpers/postgres-database.mjs";
+import { prepareCaseDatabase } from "../helpers/postgres-platform-state.ts";
 import { WITHDRAWAL_SOURCE_NOT_USED } from "../helpers/refusal-credential-admission.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { waitFor } from "../helpers/wait-for.ts";
@@ -105,12 +106,19 @@ test(
 
 function openShellGitCase(mode: "configured" | "live") {
   return async (t: TestContext) => {
+    // Each Worker must see only this case's revisions. A preceding case leaves queued
+    // work whose Gateway and Compute fixtures have already been torn down.
+    const databaseUrl = await prepareCaseDatabase(t, {
+      lane: "postgres",
+      testFile: import.meta.url,
+    });
     assert.ok(databaseUrl);
     const commitProxy = await commitAckProxy(databaseUrl);
     const { controller, createApp, inject, principal, state, pool } = await createPostgresAgentApp(
       t,
       {
         label: "staged-repository-source-admission",
+        bootstrapDatabaseUrl: databaseUrl,
         transportDatabaseUrl: commitProxy.url,
         authSecret: "staged-repository-source-admission-secret",
         requestAudit: true,

@@ -139,6 +139,7 @@ type RecoverySeed = {
   realChart: boolean;
   startupCheck: boolean;
   kubeconfig: string | null;
+  openShellTestToken: string | null;
   initActive: boolean;
 } & Pick<
   RecoveryFixtureOptions,
@@ -642,6 +643,7 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
     });
     let installationKey = "installation.yaml";
     let api: Awaited<ReturnType<typeof kubernetesApi>> | null = null;
+    let openShellTestToken: string | null = null;
     if (chart) {
       // The release's example values and Installation, rendered by the real chart.
       const example = async (name: string): Promise<unknown> =>
@@ -711,9 +713,11 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
         // Automatic deployments need a Sandbox. Exercise the candidate image's
         // actual OpenShell placement check without contacting an upstream provider.
         const { backend, drivers } = createCredentialProxyInstallationConfiguration();
-        const token = join(directory, "openshell-test-token");
-        await writeFile(token, "fixture-only", { mode: 0o600 });
-        backend[0].configuration.auth.path = token;
+        openShellTestToken = join(directory, "openshell-test-token");
+        await writeFile(openShellTestToken, "fixture-only");
+        // The image runs as a different user. Only this synthetic file is mounted.
+        await chmod(openShellTestToken, 0o644);
+        backend[0].configuration.auth.path = openShellTestToken;
         exampleInstallation.backend = backend;
         exampleInstallation.drivers.sandbox = drivers.sandbox;
         exampleInstallation.drivers.credential_proxy = drivers.credential_proxy;
@@ -766,6 +770,7 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
       startupCheck: Boolean(chart),
       themeConfigMaps: chart?.configMaps ?? {},
       kubeconfig: api?.kubeconfig ?? null,
+      openShellTestToken,
       preflightResults,
       recoveryHooks,
       initializationResources,
