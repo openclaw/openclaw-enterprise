@@ -814,7 +814,8 @@ export function registerInstallationRecoveryCases({
       ["fail-rollout-worker", "rollout-status", "worker"],
     ] as const) {
       await t.test(fault, async (subtest) => {
-        const f = await fixture(subtest);
+        const lostHelmReply = fault === "lost-helm-response";
+        const f = await fixture(subtest, { agent: lostHelmReply });
         await f.failNext(fault);
         await assert.rejects(f.run(), (error) => {
           assert.ok(error instanceof Error && "code" in error);
@@ -833,8 +834,25 @@ export function registerInstallationRecoveryCases({
         assert.equal(state.api, 1);
         assert.equal(state.worker, 1);
         await assertHelmIntent(f, 1, 2);
+        if (lostHelmReply) {
+          // Rollout can succeed at zero desired replicas. Resume must wait for
+          // the Worker before sending the Agent deployment, even if Helm committed.
+          const statePath = join(f.directory, "state.json");
+          state.worker = 0;
+          await writeFile(statePath, JSON.stringify(state));
+          await assert.rejects(f.run("--resume"), {
+            stderr: /openclaw-enterprise-worker.*replica/,
+          });
+          const stopped = await f.state();
+          assert.equal(stopped.dispatches, 0);
+          stopped.worker = 1;
+          await writeFile(statePath, JSON.stringify(stopped));
+        }
         await f.run("--resume");
         const resumed = await f.state();
+        assert.equal(resumed.helmSubmissions, 1);
+        assert.equal(resumed.dispatches, lostHelmReply ? 1 : 0);
+        assert.ok(existsSync(join(f.evidence, "completed")));
         const created = list(requireRecoveryPreflight(state).created, "preflight creations");
         assert.equal(
           optionalField(optionalField(resumed.preflight, "created"), "length"),

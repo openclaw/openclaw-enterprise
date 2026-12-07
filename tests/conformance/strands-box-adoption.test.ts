@@ -16,7 +16,7 @@ import { gatewayRouting, routedRevision, tenant } from "../helpers/kubernetes-ro
 
 type Resource = KubernetesObject & {
   metadata: NonNullable<KubernetesObject["metadata"]>;
-  spec?: { ingress?: unknown[]; egress?: unknown[] };
+  spec?: { ingress?: unknown[]; egress?: unknown[]; publishNotReadyAddresses?: boolean };
   data?: Record<string, string>;
   binaryData?: Record<string, string>;
   immutable?: boolean;
@@ -182,6 +182,7 @@ function harness(prepared?: Context, routing: Routing = gatewayRouting) {
     deployment: `Deployment/${ref.resourceName}`,
     policy: `NetworkPolicy/${ref.resourceName}`,
     provision: () => driver.provisionHarness(context),
+    endpoint: () => driver.harnessEndpoint(context),
   };
 }
 
@@ -462,6 +463,51 @@ test("Strands Box refuses a created Service when admission removes its revision 
   };
   await assert.rejects(f.provision(), /ownership/);
   assert.ok(!f.resources.has(f.deployment));
+});
+
+test("Strands Box checks the Harness Service before deployment and again during discovery", async () => {
+  const f = harness();
+  f.effects.afterCreate = (resource) => {
+    if (resource.kind === "Service" && resource.metadata.name === f.ref.resourceName) {
+      Object.assign(resource.spec!, {
+        type: "ClusterIP",
+        clusterIP: "10.0.0.1",
+        publishNotReadyAddresses: true,
+      });
+    }
+  };
+
+  await assert.rejects(f.provision(), /Harness Service differs/);
+  const service = f.resources.get(`Service/${f.ref.resourceName}`);
+  assert.ok(service?.spec);
+  await assert.rejects(f.provision(), /Harness Service differs/);
+  assert.ok(!f.creates.includes(f.deployment));
+
+  // Recovery accepts Kubernetes defaults and an assigned address.
+  service.spec.publishNotReadyAddresses = false;
+  assert.deepEqual(await f.provision(), f.ref);
+
+  // Discovery must still check the live route after successful preparation.
+  service.spec.publishNotReadyAddresses = true;
+  await assert.rejects(f.endpoint(), /Harness Service differs/);
+});
+
+test("Strands Box refuses a repaired diagnostic Service that excludes unready Pods", async () => {
+  const f = harness();
+  await f.provision();
+  const deployment = structuredClone(f.resources.get(f.deployment));
+  assert.ok(deployment);
+  const diagnostic = `Service/${f.ref.resourceName}-status`;
+  assert.ok(f.resources.delete(diagnostic));
+  f.effects.afterCreate = (resource) => {
+    if (resource.kind === "Service") {
+      resource.spec!.publishNotReadyAddresses = false;
+    }
+  };
+
+  await assert.rejects(f.provision(), /Harness Service differs/);
+  assert.ok(f.resources.has(diagnostic));
+  assert.deepEqual(f.resources.get(f.deployment), deployment);
 });
 
 test("Strands Box creates both requested Services before the Deployment", async () => {

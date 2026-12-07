@@ -2030,10 +2030,112 @@ test("Console approves a discovered GitHub account and saves only assigned repos
   await access.getByRole("button", { name: /acme\/renamed/ }).click();
   const level = access.getByLabel("Repository grants", { exact: true });
   assert.equal(await level.inputValue(), "none");
-  await level.selectOption("read");
+  await level.selectOption("write");
   await access.getByRole("button", { name: "Save repository access" }).click();
   await access.getByText("Saved access for acme/renamed.").waitFor();
   await access.getByRole("button", { name: "Close" }).click();
+
+  await t.test(
+    "a changed GitHub approval offers current choices without resubmitting",
+    async () => {
+      const agentPath = agents + "/" + agent.id;
+      const agentUrl = fixture.origin + agentPath;
+      const before = await fixture.request("GET", agentPath);
+      assert.equal(before.status, 200);
+      const version = before.data.repositoryAssignmentVersion;
+      assert.match(version, /^[a-f0-9]{32}$/);
+      const requests = apiRequests(memberPage, fixture.origin);
+      const account = new URLSearchParams({
+        githubAppClientId: clients[0].id,
+        githubInstallationId: fixtureInstallationId,
+      });
+      async function nextReview() {
+        const response = await responseTo(
+          memberPage,
+          "GET",
+          agentUrl + "/repository-options?" + account,
+        );
+        assert.equal(response.status(), 200, await response.text());
+        const catalog: RepositoryOptionListResponse = await response.json();
+        const option = catalog.data.find((item) => item.repositoryRef === "73")?.githubSelection;
+        assert.ok(option);
+        assert.equal(option.repository, "acme/renamed");
+        assert.equal(option.access, "write");
+        assert.match(option.review, /^[a-f0-9]{64}$/);
+        return option.review;
+      }
+      const loaded = nextReview();
+      await memberPage.goto(draft);
+      const original = await loaded;
+      const choice = repositoryCheckbox(memberPage, "acme/renamed");
+      const git = memberPage.getByLabel("GitHub access for acme/renamed");
+      await choice.check();
+      await git.selectOption("write");
+
+      // The administrator refreshes the Client while the member is editing. Only Issues
+      // narrows. Git still permits writes, but the member's review no longer covers the grant.
+      const installation = github.installations[0]!;
+      assert.equal(installation.permissions.issues, "write");
+      installation.permissions = { ...installation.permissions, issues: "read" };
+      const approvals = await fixture.request(
+        "GET",
+        `/credential-clients/${clients[0].id}/github-app/installations`,
+      );
+      assert.equal(approvals.status, 200);
+      assert.deepEqual(approvals.data.approved[0].permissions, installation.permissions);
+      const refused = responseTo(memberPage, "PATCH", agentUrl);
+      await save.click();
+      const stale = await refused;
+      assert.equal(stale.status(), 409, await stale.text());
+      const conflict = (await stale.json()).error;
+      assert.equal(conflict.code, "RESOURCE_CONFLICT");
+      assert.equal(conflict.details, undefined);
+      const sent = stale.request().postDataJSON();
+      assert.equal(sent.expectedRepositoryAssignmentVersion, version);
+      assert.equal(sent.repositoryAccess.repositories[0].review, original);
+      const unchanged = await fixture.request("GET", agentPath);
+      assert.equal(unchanged.status, 200);
+      assert.equal(unchanged.data.repositoryAssignmentVersion, version);
+      assert.deepEqual(unchanged.data.repositoryAccess, before.data.repositoryAccess);
+
+      const editor = memberPage.locator(".agent-card:has(> .repository-selection)");
+      assert.equal(
+        await editor.getByRole("alert").innerText(),
+        "Repository access was not saved. Your edits are still here. Cancel discards them and reloads the GitHub account and repository choices.",
+      );
+      assert.equal(await choice.isChecked(), true);
+      assert.equal(await choice.isEnabled(), true);
+      assert.equal(await git.inputValue(), "write");
+      const options = nextReview();
+      await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+      const current = await options;
+      assert.notEqual(current, original);
+      await choice.and(memberPage.locator("input:enabled")).waitFor();
+      assert.equal(await choice.isChecked(), false);
+      await choice.check();
+      await git.selectOption("write");
+      await settlePageRequests(memberPage);
+      assert.equal(pathRequests(requests, "PATCH", agentPath).length, 1);
+      const retry = responseTo(memberPage, "PATCH", agentUrl);
+      await save.click();
+      const saved = await retry;
+      assert.equal(saved.status(), 200, await saved.text());
+      assert.equal(saved.request().postDataJSON().repositoryAccess.repositories[0].review, current);
+      await memberPage.getByText("Repository access saved.", { exact: true }).waitFor();
+      assert.equal(await git.inputValue(), "write");
+      assert.equal(pathRequests(requests, "PATCH", agentPath).length, 2);
+      const stored = await fixture.request("GET", agentPath);
+      assert.equal(stored.status, 200);
+      assert.deepEqual(stored.data.repositoryAccess.repositories, [
+        {
+          repositoryRef: "73",
+          repository: "acme/renamed",
+          access: "write",
+          review: current,
+        },
+      ]);
+    },
+  );
 
   // Stop GitHub. Remove the Namespace grant and account approval independently.
   githubServer.close();

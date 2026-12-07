@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-07"
-last_updated_session: "authoring-run/206cc5bf-d260-4a96-91fd-6a9a6e4e77aa"
+last_updated_session: "authoring-run/d7f2918e-bc0a-4eb5-b5ef-e67a8dddd0a5"
 ---
 
 # Audit ledger flow
@@ -141,6 +141,13 @@ the response. In both modes OCC checks the session again and waits for confirmed
 commit before returning data. Cursors remain encrypted and scoped to session,
 Agent and window.
 
+For both the timeline and a linked message, PostgreSQL selects eligible events
+in the authorized transaction. `packages/occ/src/state/postgres-agent-audit.ts:postgresRuntimeEvidenceStore`
+reads the selected runtime details from those same rows by Agent scope and event ID.
+`projectAgentAuditRows` checks that each result matches the selected ID and action
+in order, including the extra row used for pagination, then projects the public fields.
+A failed check withholds the result. If the initial link check fails, OCC does not contact the Gateway.
+
 ### 6. Runtime producers deliver observations in the background
 
 Kubernetes Compute enables conversation access for the audit plugin on new
@@ -233,6 +240,8 @@ the native Credential Proxy does not issue those receipts.
 
 ## Changelog
 
+- 2026-12-07 07:36: Trace the shared runtime evidence check before projection and disclosure. (authoring-run/d7f2918e-bc0a-4eb5-b5ef-e67a8dddd0a5 - 34c34bf04c86f15510eeb5079e286eda12d5d01a)
+
 - 2026-12-07 07:19: Trace optional committed disclosure receipts and the final session check. (authoring-run/206cc5bf-d260-4a96-91fd-6a9a6e4e77aa - c67c79197c5626faacff8b3406c2d3ea7bc16636)
 
 - 2026-12-07 07:03: Distinguish the installation Job receipt from queued observations. (authoring-run/9cbb228a-acab-4a28-ad08-a8ddd2ad56bc - d735ffa5f945dc2ce6e5c049e30437c483746ee5)
@@ -276,6 +285,10 @@ the native Credential Proxy does not issue those receipts.
 - 2026-12-04 13:34: Trace bounded policy snapshots and committed descriptor replay. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - 2c6107fa)
 
 - 2026-12-04: Preserve the distinction between Repository broker receipts and retired Proxy records. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb)
+
+- 2026-12-04 10:30: Trace the PostgreSQL runtime evidence read for pages and linked messages. (authoring-run/19a661a6-7191-4460-9b04-08ac601c7ee0 - 00cd8bbeae5478bd83f457bfc6479e2ea328af3f)
+
+- 2026-12-04 04:42: Distinguish Repository broker receipts from retired Proxy records. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb7aac940e796b84c6c0ed609d96cb7834)
 
 - 2026-12-03 16:26: Trace independent asynchronous delivery, worker recovery State, exact disclosure authorization, tool policy, and receipt observations. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - ed4ef832)
 
