@@ -233,6 +233,8 @@ retirement completes. Use a fresh Agent and key for the new launcher. Rotate
 the old key after retirement or revoke it immediately at OpenAI. Omit
 `stockLauncher` to use the receiver.
 
+Before changing controller versions, [retire managed stock Box revisions with the original API and Worker](../../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair). For dedicated keys, follow the image-pair steps.
+
 <a id="use-a-managed-openai-source"></a>
 
 ### Use a managed model Source

@@ -5,6 +5,10 @@ each bundled [Credential Proxy](../../../../../packages/contracts/src/drivers/cr
 with its [Sandbox Driver](../sandbox/README.md). The Sandbox prepares the
 execution. The Proxy delivers credentials to it and checks delivery.
 
+Start with [policy ownership](../../../../../docs/design/credential-proxy-architecture.md)
+and the [admission flow](../../../../../docs/flows/credential-source-lifecycle.md#2-bind-and-admit-an-agent-revision)
+to see which decisions OCC has already made.
+
 ## OpenShell
 
 The [OpenShell Proxy](openshell/driver.ts) attaches Providers to the Sandbox.
@@ -26,6 +30,12 @@ The [OpenShell Backend](../../backends/openshell/README.md) supplies the Gateway
 
 The [Strands Box Proxy](strands-box/driver.ts) writes and verifies Kubernetes
 Secrets for the execution. The [Sandbox](../sandbox/strands-box/driver.ts)
-uses the Proxy's `stockCredentialProjection` when it checks the bindings before
-release. See the [launcher checks](../sandbox/strands-box/release.ts) for how
-the Sandbox verifies which configuration the launcher read.
+checks the bindings against the Proxy's `stockCredentialProjection` before
+[release](../sandbox/strands-box/release.ts).
+
+Check deployments with only a model Source as well as those with other
+bindings. In both cases, [revision validation](../sandbox/strands-box/model.ts)
+uses admitted requests. The [renderer](../sandbox/strands-box/resources.ts)
+passes the Source descriptions to the
+[launcher](../../../../../deploy/runtime/strands-box/stock-stage.mjs).
+A renewable model can be the only binding. Startup cannot assume a static key.
