@@ -11,6 +11,7 @@ import { formatBaselineRuntimeBuildNotice } from "../../scripts/ci/image-build-c
 import {
   assertStderrMatch,
   fixtureImageCommands,
+  fixturePreparationMetrics,
   nodeBaseImage,
 } from "../helpers/ci-prepare-fixture.ts";
 
@@ -67,6 +68,54 @@ type DockerfileStage = {
   needs: string[];
 };
 
+type ImageCommands = Awaited<ReturnType<typeof fixtureImageCommands>>;
+
+function assertNoBuild(calls: { args: string[] }[], label: string) {
+  const builds = calls.flatMap(({ args }) =>
+    args.filter((arg) => arg === "build" || arg === "buildx"),
+  );
+  assert.deepEqual(builds, [], label);
+}
+
+function allowMissingFile(error: unknown): undefined {
+  if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+    return undefined;
+  }
+  throw error;
+}
+
+async function assertReadyTags(commands: ImageCommands, tags: (string | undefined)[]) {
+  const { resources } = await commands.readState();
+  for (const tag of tags) {
+    assert.ok(tag, "missing image tag");
+    const owned = resources.find(({ kind, name }) => kind === "image-tag" && name === tag);
+    assert.equal(owned?.status, "ready", tag);
+  }
+}
+
+async function removedTags(commands: ImageCommands) {
+  return (await commands.commands())
+    .filter(({ args }) => args[0] === "image" && args[1] === "rm")
+    .map(({ args }) => args.at(-1))
+    .sort();
+}
+
+function stageMetric(metrics: ReturnType<typeof fixturePreparationMetrics>, stage: string) {
+  const [metric, ...others] = metrics.filter((record) => record.stage === stage);
+  assert.ok(metric && others.length === 0, `expected one ${stage} record`);
+  return metric;
+}
+
+function assertCacheExports(stderr: string, expected: { controller?: string; runtime: string }) {
+  const exports = fixturePreparationMetrics(stderr, "image-cache-warm").filter(({ stage }) =>
+    stage.endsWith("-cache-export"),
+  );
+  assert.equal(exports.length, Object.keys(expected).length, "cache export count");
+  for (const [role, outcome] of Object.entries(expected)) {
+    assert.equal(stageMetric(exports, `${role}-cache-export`).outcome, outcome, role);
+  }
+}
+
 const concurrency = Math.min(4, 2 * availableParallelism());
 
 describe("CI preparation", { concurrency }, () => {
@@ -95,17 +144,12 @@ describe("CI preparation", { concurrency }, () => {
     ] as const) {
       const commands = await fixtureImageCommands(t, "success", lane, env);
       const prepared = await commands.prepare();
-      assert.notEqual(prepared.status, 0, lane);
+      assert.equal(prepared.status, 1, lane);
       assert.match(prepared.stderr, /Image caching requires the hosted image lane/, lane);
-      const calls = await commands.commands();
-      assert.equal(
-        calls.some(({ args }) => args[0] === "buildx" || args[0] === "build"),
-        false,
-        lane,
-      );
       assert.doesNotMatch(prepared.stdout + prepared.stderr, /synthetic-cache-credential/, lane);
-      // Cleanup is not run: the refused build's planned tag stays owned, and this
-      // shim cannot remove images. The fixture directory is removed with the test.
+      assertNoBuild(await commands.commands(), lane);
+      assert.deepEqual((await commands.readState()).resources, [], lane);
+      await commands.cleanupSuccessfully();
     }
   });
 
@@ -150,28 +194,22 @@ describe("CI preparation", { concurrency }, () => {
       );
       const calls = (await commands.commands()).filter(({ args }) => args[0] === "buildx");
       const builds = calls.filter(({ args }) => args.includes("--load"));
+      const metrics = fixturePreparationMetrics(prepared.stderr, lane);
       if (lane === "k3d-otel") {
-        // Parse synthetic BuildKit output through the real preparation entrypoint;
-        // this proves sanitized counters, not live cache hits.
+        // The real preparation CLI summarizes synthetic BuildKit output without exposing it.
         assert.ok(calls.every(({ args }) => args.includes("--progress=plain")));
-        const prefix = `[prepare:${lane}] `;
-        const records = prepared.stderr.split("\n").flatMap((line) => {
-          if (!line.startsWith(prefix + "{")) {
-            return [];
-          }
-          const record = object(json(line.slice(prefix.length)), "preparation log record");
-          return record.stage === "image-cache" ? [record] : [];
-        });
-        const phases = records.map(
-          ({ role, phase }) =>
-            `${string(role, "image-cache role")}:${string(phase, "image-cache phase")}`,
-        );
-        assert.deepEqual(phases.sort(), [
-          "controller:load",
-          "controller:probe",
-          "runtime:load",
-          "runtime:probe",
-        ]);
+        // Repeated vertices count once. The cached sibling contributes only to cachedSteps.
+        const records = metrics.filter(({ stage }) => stage === "image-cache");
+        assert.equal(records.length, 4);
+        for (const role of ["controller", "runtime"]) {
+          const [probe, load] = records.filter((record) => record.role === role);
+          assert.ok(probe && load, role);
+          assert.deepEqual([probe.phase, load.phase], ["probe", "load"], role);
+          assert.deepEqual([probe.cacheImports, load.cacheImports], [1, 0], role);
+          assert.deepEqual([probe.cachedSteps, load.cachedSteps], [2, 3], role);
+          assert.deepEqual([probe.openclawBuildSteps, load.openclawBuildSteps], [2, 2], role);
+          assert.deepEqual([probe.openclawBuildCached, load.openclawBuildCached], [1, 2], role);
+        }
         assert.doesNotMatch(
           prepared.stdout + prepared.stderr,
           /private-step|synthetic-build-command|synthetic-sibling-command|synthetic-build-output/,
@@ -199,8 +237,8 @@ describe("CI preparation", { concurrency }, () => {
           event,
         );
       }
-      assert.match(prepared.stderr, /"stage":"controller-image-reuse","outcome":"absent"/, event);
-      assert.match(prepared.stderr, /"stage":"runtime-image-reuse","outcome":"absent"/, event);
+      assert.equal(stageMetric(metrics, "controller-image-reuse").outcome, "absent", event);
+      assert.equal(stageMetric(metrics, "runtime-image-reuse").outcome, "absent", event);
       for (const { args } of builds) {
         const role = args.includes("--target") ? "controller" : "runtime";
         const cache = `type=gha,version=2,scope=oce-ci-${role}-${process.platform}-${process.arch}-v1`;
@@ -313,7 +351,7 @@ process.exit(73);
     );
     // A separate installer warm-up would perform two Buildx builds here before
     // the shared stack builds the same images again.
-    assert.equal(calls.filter(({ args }) => args[0] === "buildx").length, 0);
+    assertNoBuild(calls, "OpenShell");
     assert.deepEqual((await commands.readState()).resources, []);
     await commands.cleanupSuccessfully();
   });
@@ -331,29 +369,21 @@ process.exit(73);
     assert.equal(builds.length, 2);
     assert.ok(builds.every(({ args }) => args.includes("--output") && !args.includes("--load")));
     const tags = calls.filter(({ args }) => args[0] === "tag");
-    assert.deepEqual(tags.map(({ args }) => args[1]).sort(), [
-      "sha256:" + "d".repeat(64),
-      "sha256:" + "e".repeat(64),
-    ]);
-    const state = await commands.readState();
-    for (const { args } of tags) {
-      const tag = string(args[2], "reused image tag");
-      const tagged = state.resources.find(({ kind, name }) => kind === "image-tag" && name === tag);
-      assert.equal(tagged?.status, "ready", tag);
+    const images = {
+      controller: "sha256:" + "d".repeat(64),
+      runtime: "sha256:" + "e".repeat(64),
+    };
+    assert.deepEqual(tags.map(({ args }) => args[1]).sort(), Object.values(images).sort());
+    await assertReadyTags(
+      commands,
+      tags.map(({ args }) => args[2]),
+    );
+    const metrics = fixturePreparationMetrics(prepared.stderr, "images-packaging");
+    for (const [role, image] of Object.entries(images)) {
+      const reuse = stageMetric(metrics, `${role}-image-reuse`);
+      assert.equal(reuse.outcome, "reused", role);
+      assert.equal(reuse.image, image, role);
     }
-    // The log names each resolved image ID.
-    assert.match(
-      prepared.stderr,
-      new RegExp(
-        `"stage":"controller-image-reuse","outcome":"reused","image":"sha256:${"d".repeat(64)}"`,
-      ),
-    );
-    assert.match(
-      prepared.stderr,
-      new RegExp(
-        `"stage":"runtime-image-reuse","outcome":"reused","image":"sha256:${"e".repeat(64)}"`,
-      ),
-    );
     assert.doesNotMatch(
       JSON.stringify(calls) + prepared.stdout + prepared.stderr,
       /synthetic-cache-credential/,
@@ -361,6 +391,7 @@ process.exit(73);
     await commands.cleanupSuccessfully();
   });
 
+  const failedProbes = { controller: "probe-failed", runtime: "probe-failed" };
   for (const { scenario, outcome, env = {} } of [
     {
       scenario: "engine-holds-different",
@@ -370,23 +401,17 @@ process.exit(73);
       scenario: "engine-bad-metadata",
       outcome: { controller: "probe-failed", runtime: "unresolved" },
     },
-    {
-      scenario: "engine-inspect-failed",
-      outcome: { controller: "probe-failed", runtime: "probe-failed" },
-    },
+    { scenario: "engine-inspect-failed", outcome: failedProbes },
     {
       scenario: "engine-inspect-hung",
-      outcome: { controller: "probe-failed", runtime: "probe-failed" },
+      outcome: failedProbes,
       env: { OPENCLAW_CI_K3D_IMAGE_CHECK_TIMEOUT_MS: "3000" },
     },
-    {
-      scenario: "engine-tag-failed",
-      outcome: { controller: "probe-failed", runtime: "probe-failed" },
-    },
+    { scenario: "engine-tag-failed", outcome: failedProbes },
     // The probe's temporary directory cannot be created.
     {
       scenario: "engine-holds-images",
-      outcome: { controller: "probe-failed", runtime: "probe-failed" },
+      outcome: failedProbes,
       env: { RUNNER_TEMP: "/nonexistent/oce-ci-prepare-runner-temp" },
     },
   ] satisfies {
@@ -406,20 +431,13 @@ process.exit(73);
       // Both images build and load as if no probe had run.
       const builds = calls.filter(({ args }) => args[0] === "buildx" && args.includes("--load"));
       assert.equal(builds.length, 2);
-      const state = await commands.readState();
-      for (const { args } of builds) {
-        const tag = string(args[args.indexOf("-t") + 1], "built image tag");
-        const tagged = state.resources.find(
-          ({ kind, name }) => kind === "image-tag" && name === tag,
-        );
-        assert.equal(tagged?.status, "ready", tag);
-      }
+      await assertReadyTags(
+        commands,
+        builds.map(({ args }) => args[args.indexOf("-t") + 1]),
+      );
+      const metrics = fixturePreparationMetrics(prepared.stderr, "images-packaging");
       for (const [role, expected] of Object.entries(outcome)) {
-        assert.match(
-          prepared.stderr,
-          new RegExp(`"stage":"${role}-image-reuse","outcome":"${expected}"`),
-          role,
-        );
+        assert.equal(stageMetric(metrics, `${role}-image-reuse`).outcome, expected, role);
       }
       // Only a probe that failed at the tag itself tried to tag.
       assert.equal(
@@ -454,12 +472,14 @@ process.exit(73);
   // Finding 2103: a cold image build probe ran to a fixed 20 min, the build after it took 4 more
   // and the tests got 40 s. In a lane with a deadline the build keeps the reserve for the tests
   // and otherwise stops preparation with a message saying why.
-  for (const { scenario, aheadMs, probes, outcome, title } of [
+  for (const { scenario, aheadMs, probes, loads, progress, outcome, title } of [
     // The probe (a full build on a cache miss) outlasts the budget: no second build starts.
     {
       scenario: "image-probe-hung",
       aheadMs: 6_000,
       probes: 1,
+      loads: 0,
+      progress: "#12 [openclaw-build 5/9] RUN pnpm build",
       outcome: "out-of-time",
       title: "Current runtime image cache probe timed out",
     },
@@ -468,6 +488,8 @@ process.exit(73);
       scenario: "image-build-hung",
       aheadMs: 10_000,
       probes: 1,
+      loads: 1,
+      progress: "#14 exporting to image",
       outcome: "absent",
       title: "Current runtime image build timed out",
     },
@@ -476,13 +498,16 @@ process.exit(73);
       scenario: "image-out-of-time",
       aheadMs: 0,
       probes: 0,
+      loads: 0,
+      progress: undefined,
       outcome: "out-of-time",
       title: "Insufficient lane time to start the current runtime image cache probe",
     },
   ] as const) {
     test(`image lanes stop when the image build runs out of the lane's time: ${scenario}`, async (t) => {
       const reserveMs = 2_000;
-      const commands = await fixtureImageCommands(t, scenario, "images-runtime-startup-3", {
+      const lane = "images-runtime-startup-3";
+      const commands = await fixtureImageCommands(t, scenario, lane, {
         ...imageCacheEnv,
         GITHUB_EVENT_NAME: "pull_request",
         OPENCLAW_CI_IMAGE_BUILD_TEST_RESERVE_MS: String(reserveMs),
@@ -499,16 +524,9 @@ process.exit(73);
         /The runtime image did not finish building within this lane's time.*keeps 2 s before its deadline for the rest of preparation and its tests/,
       );
       assert.match(prepared.stdout, new RegExp(`^::error title=${title}::The runtime image `, "m"));
-      assertStderrMatch(
-        prepared.stderr,
-        new RegExp(`"stage":"runtime-image-reuse","outcome":"${outcome}"`),
-      );
+      const metrics = fixturePreparationMetrics(prepared.stderr, lane);
+      assert.equal(stageMetric(metrics, "runtime-image-reuse").outcome, outcome);
       // Finding 2710: the stopped build's last progress names the step it was on.
-      const progress = {
-        "image-probe-hung": "#12 [openclaw-build 5/9] RUN pnpm build",
-        "image-build-hung": "#14 exporting to image",
-        "image-out-of-time": undefined,
-      }[scenario];
       if (progress) {
         assertStderrMatch(
           prepared.stderr,
@@ -525,10 +543,7 @@ process.exit(73);
         builds.filter(({ args }) => args.includes("type=image,push=false,store=false")).length,
         probes,
       );
-      assert.equal(
-        builds.filter(({ args }) => args.includes("--load")).length,
-        scenario === "image-build-hung" ? 1 : 0,
-      );
+      assert.equal(builds.filter(({ args }) => args.includes("--load")).length, loads);
       await commands.cleanupSuccessfully();
     });
   }
@@ -573,7 +588,8 @@ process.exit(73);
     assert.match(warmed.stderr, /^\[image-cache-warm\] runtime build$/m);
     assert.match(warmed.stderr, /^\[image-cache-warm\] controller cache export$/m);
     assert.match(warmed.stderr, /^\[image-cache-warm\] runtime cache export$/m);
-    const all = (await commands.commands()).filter(({ args }) => args[0] === "buildx");
+    const calls = await commands.commands();
+    const all = calls.filter(({ args }) => args[0] === "buildx");
     // The runtime image's OpenClaw build runs alone before that image's build, which
     // reuses it: on the warm runner it cannot fit beside the bridge tests.
     const stage = all.filter(({ args }) => args.includes("openclaw-build"));
@@ -632,27 +648,21 @@ process.exit(73);
         ...args.slice(tag + 2),
       ]);
       assert.ok(buildx.indexOf(exported) > buildx.indexOf(build), role);
-      assert.match(
-        warmed.stderr,
-        new RegExp(`"stage":"${role}-cache-export","outcome":"exported"`),
-      );
     }
+    assertCacheExports(warmed.stderr, { controller: "exported", runtime: "exported" });
     assert.doesNotMatch(warmed.stdout, /::warning/);
     const state = await readFile(commands.statePath, "utf8");
     assert.equal(object(json(state), "warm preparation state").lane, "images-packaging");
     assert.doesNotMatch(
-      JSON.stringify(buildx) + state + warmed.stdout + warmed.stderr,
+      JSON.stringify(calls) + state + warmed.stdout + warmed.stderr,
       /synthetic-cache-credential/,
     );
     // The runtime image stays tagged under a local name that cleanup does not own and that
     // names its ID, so the runners' shared image cache keeps main's image for the image lanes.
     const kept = `localhost/openclaw-ci-main/runtime:${"b".repeat(12)}`;
-    const calls = await commands.commands();
-    const runtimeBuild = calls.findIndex(
-      ({ args }) => args[0] === "buildx" && !args.includes("--target"),
-    );
     const tagged = calls.findIndex(({ args }) => args[0] === "tag" && args[2] === kept);
-    assert.ok(runtimeBuild >= 0 && tagged > runtimeBuild);
+    const loaded = calls.indexOf(runtimeLoad);
+    assert.ok(loaded >= 0 && tagged > loaded);
     const runtimeTag = string(calls[tagged]?.args[1], "runtime tag");
     assert.match(runtimeTag, /^localhost\/openclaw-ci-image-[a-z0-9-]+\/runtime:local$/);
     assert.match(
@@ -661,15 +671,9 @@ process.exit(73);
     );
     assert.doesNotMatch(state, /openclaw-ci-main/);
     await commands.cleanupSuccessfully();
-    const removed = (await commands.commands()).filter(
-      ({ args }) => args[0] === "image" && args[1] === "rm",
-    );
     const controllerBuild = builds.find(({ args }) => args.includes("--target"));
     const controllerTag = string(controllerBuild?.args.at(-2), "controller tag");
-    assert.deepEqual(
-      removed.map(({ args }) => args.at(-1)).sort(),
-      [controllerTag, runtimeTag].sort(),
-    );
+    assert.deepEqual(await removedTags(commands), [controllerTag, runtimeTag].sort());
   });
 
   test("the image cache warm job prints a failed build's output and fails", async (t) => {
@@ -680,30 +684,28 @@ process.exit(73);
       /^\[image-cache-warm\] controller build\n#7 \[runtime 3\/9\] synthetic controller step$/m,
     );
     // Cleanup can start only after the runtime build and export have finished.
-    assert.match(warmed.stderr, /"stage":"runtime-cache-export","outcome":"exported"/);
+    assertCacheExports(warmed.stderr, { runtime: "exported" });
     assert.doesNotMatch(warmed.stderr, /"stage":"runtime-image-kept"/);
     assert.equal((await commands.commands()).filter(({ args }) => args[0] === "tag").length, 0);
     assert.doesNotMatch(warmed.stdout + warmed.stderr, /synthetic-cache-credential/);
     await commands.cleanupSuccessfully();
   });
 
+  const exportTimeout = {
+    OPENCLAW_CI_IMAGE_CACHE_EXPORT_TIMEOUT_MS: "5000",
+    OPENCLAW_CI_COMMAND_KILL_GRACE_MS: "500",
+  };
+
+  const hungExport = ["controller-cache-export-hung", "timed-out"] as const;
+  const failedExport = ["controller-cache-export-failed", "failed"] as const;
+
   // A stalled upload once outlived BuildKit's own timeout=10m by 7 minutes, until
   // the build's 20-minute limit failed the job after the image had built (finding 1219).
-  for (const scenario of ["controller-cache-export-hung", "controller-cache-export-failed"]) {
+  for (const [scenario, outcome] of [hungExport, failedExport]) {
     test(`a warm cache export that cannot finish only warns: ${scenario}`, async (t) => {
-      const { commands, warmed } = await runWarmImageCache(t, scenario, {
-        env: {
-          OPENCLAW_CI_IMAGE_CACHE_EXPORT_TIMEOUT_MS: "5000",
-          OPENCLAW_CI_COMMAND_KILL_GRACE_MS: "500",
-        },
-      });
+      const { commands, warmed } = await runWarmImageCache(t, scenario, { env: exportTimeout });
       assert.equal(warmed.status, 0, warmed.stderr);
-      const outcome = scenario.endsWith("-hung") ? "timed-out" : "failed";
-      assert.match(
-        warmed.stderr,
-        new RegExp(`"stage":"controller-cache-export","outcome":"${outcome}"`),
-      );
-      assert.match(warmed.stderr, /"stage":"runtime-cache-export","outcome":"exported"/);
+      assertCacheExports(warmed.stderr, { controller: outcome, runtime: "exported" });
       assert.match(
         warmed.stdout,
         new RegExp(
@@ -732,38 +734,22 @@ process.exit(73);
     });
   }
 
-  for (const scenario of [
-    "success",
-    "controller-cache-export-failed",
-    "controller-cache-export-hung",
-  ]) {
+  for (const [scenario, outcome] of [["success", "exported"], failedExport, hungExport] as const) {
     test(`required warm exports settle before admission and cleanup: ${scenario}`, async (t) => {
-      const commands = await fixtureImageCommands(t, scenario, "images-packaging", {
-        ...warmCacheEnv,
-        OPENCLAW_CI_IMAGE_CACHE_EXPORT_TIMEOUT_MS: "5000",
-        OPENCLAW_CI_COMMAND_KILL_GRACE_MS: "500",
+      const { commands, warmed } = await runWarmImageCache(t, scenario, {
+        env: exportTimeout,
+        args: ["--require-cache-export", "--node-base-image", nodeBaseImage],
       });
-      const selectedBase = `docker.io/library/node:24-bookworm@sha256:${"a".repeat(64)}`;
-      const warmed = await commands.warmImageCache([
-        "--require-cache-export",
-        "--node-base-image",
-        selectedBase,
-      ]);
-      assert.equal(warmed.status === 0, scenario === "success", warmed.stderr);
+      assert.equal(warmed.status === 0, outcome === "exported", warmed.stderr);
       // Even a failed controller export settles its sibling before the owner returns.
-      assert.match(warmed.stderr, /"stage":"runtime-cache-export","outcome":"exported"/);
+      assertCacheExports(warmed.stderr, { controller: outcome, runtime: "exported" });
       const calls = await commands.commands();
       const controller = calls.find(
         ({ args }) => args.includes("--load") && args.includes("runtime"),
       );
       assert.ok(controller, "missing controller load");
-      assert.ok(controller.args.includes(`NODE_BASE_IMAGE=${selectedBase}`));
-      if (scenario !== "success") {
-        const outcome = scenario.endsWith("hung") ? "timed-out" : "failed";
-        assert.match(
-          warmed.stderr,
-          new RegExp(`"stage":"controller-cache-export","outcome":"${outcome}"`),
-        );
+      assert.ok(controller.args.includes(`NODE_BASE_IMAGE=${nodeBaseImage}`));
+      if (outcome !== "exported") {
         assert.doesNotMatch(warmed.stderr, /"stage":"runtime-image-kept"/);
       }
       assert.doesNotMatch(warmed.stdout + warmed.stderr, /synthetic-cache-credential/);
@@ -807,15 +793,14 @@ process.exit(73);
     const commands = await fixtureImageCommands(t, "success", "images-packaging", warmCacheEnv);
     const root = dirname(commands.statePath);
     const output = join(root, "output");
-    const selectedBase = `docker.io/library/node:24-bookworm@sha256:${"a".repeat(64)}`;
     const env = {
       REQUIRE_CACHE_EXPORT: "true",
-      CACHE_NODE_BASE_IMAGE: selectedBase,
+      CACHE_NODE_BASE_IMAGE: nodeBaseImage,
       GITHUB_SHA: "b".repeat(40),
       GITHUB_OUTPUT: output,
     };
     // Run the checked-in validation and export shell, not a reconstructed invocation.
-    for (const invalid of ["", "node:24-bookworm", selectedBase.replace("node:24-", "node:22-")]) {
+    for (const invalid of ["", "node:24-bookworm", nodeBaseImage.replace("node:24-", "node:22-")]) {
       const result = await commands.runShell(validationShell, {
         ...env,
         CACHE_NODE_BASE_IMAGE: invalid,
@@ -831,16 +816,13 @@ process.exit(73);
       const runEnv = { ...env, GITHUB_OUTPUT: runOutput };
       const warmed = await run.runShell(exportShell, runEnv);
       assert.equal(warmed.status === 0, scenario === "success", warmed.stderr);
-      assert.match(warmed.stderr, /"stage":"controller-cache-export","outcome":"exported"/);
-
+      const runtimeFailed = scenario === "runtime-cache-export-failed";
+      assertCacheExports(warmed.stderr, {
+        controller: "exported",
+        runtime: runtimeFailed ? "failed" : "exported",
+      });
       const tagged = (await run.commands()).some(({ args }) => args[0] === "tag");
-      if (scenario === "runtime-cache-export-failed") {
-        assert.match(warmed.stderr, /"stage":"runtime-cache-export","outcome":"failed"/);
-        assert.equal(tagged, false);
-      } else {
-        assert.match(warmed.stderr, /"stage":"runtime-cache-export","outcome":"exported"/);
-        assert.equal(tagged, true);
-      }
+      assert.equal(tagged, !runtimeFailed);
       // A successful pair of exports is insufficient if the engine rejects the
       // retained tag. Neither failure may admit the OpenShell consumer.
       if (scenario === "success") {
@@ -861,11 +843,7 @@ process.exit(73);
       assert.equal(ownedTags.length, 2);
       const cleaned = await run.runShell(cleanupShell, runEnv);
       assert.equal(cleaned.status, 0, cleaned.stderr);
-      const removed = (await run.commands())
-        .filter(({ args }) => args[0] === "image" && args[1] === "rm")
-        .map(({ args }) => args.at(-1))
-        .sort();
-      assert.deepEqual(removed, ownedTags);
+      assert.deepEqual(await removedTags(run), ownedTags);
       await assert.rejects(stat(workflowState), { code: "ENOENT" });
       assert.doesNotMatch(
         warmed.stdout + warmed.stderr + cleaned.stdout + cleaned.stderr,
@@ -885,37 +863,30 @@ process.exit(73);
   });
 
   test("the image cache warm job refuses refs other than main and lane arguments before building", async (t) => {
+    const mainOnly = /Only a push, schedule or dispatch on main may warm the image cache/;
+    const immutableBase = /NODE_BASE_IMAGE must be an immutable/;
+    const invalidRun = /Image CI state requires a valid run ID and attempt/;
     for (const [label, env, args, error] of [
       [
         "pull request",
         { GITHUB_REF: "refs/pull/1/merge", GITHUB_EVENT_NAME: "pull_request" },
         [],
-        /Only a push, schedule or dispatch on main may warm the image cache/,
+        mainOnly,
       ],
       [
         "branch dispatch",
         { GITHUB_REF: "refs/heads/feature", GITHUB_EVENT_NAME: "workflow_dispatch" },
         [],
-        /Only a push, schedule or dispatch on main may warm the image cache/,
+        mainOnly,
       ],
       [
         "branch schedule",
         { GITHUB_REF: "refs/heads/feature", GITHUB_EVENT_NAME: "schedule" },
         [],
-        /Only a push, schedule or dispatch on main may warm the image cache/,
+        mainOnly,
       ],
-      [
-        "merge queue on main",
-        { GITHUB_EVENT_NAME: "merge_group" },
-        [],
-        /Only a push, schedule or dispatch on main may warm the image cache/,
-      ],
-      [
-        "required export without protected base",
-        {},
-        ["--require-cache-export"],
-        /NODE_BASE_IMAGE must be an immutable/,
-      ],
+      ["merge queue on main", { GITHUB_EVENT_NAME: "merge_group" }, [], mainOnly],
+      ["required export without protected base", {}, ["--require-cache-export"], immutableBase],
       [
         "required export outside canonical repository",
         { GITHUB_REPOSITORY: "other/repository" },
@@ -926,7 +897,7 @@ process.exit(73);
         "required export with mutable base",
         {},
         ["--require-cache-export", "--node-base-image", "node:24-bookworm"],
-        /NODE_BASE_IMAGE must be an immutable/,
+        immutableBase,
       ],
       ["Boolean value", {}, ["--require-cache-export", "true"], /Unexpected argument 'true'/],
       ["false value", {}, ["--require-cache-export", "false"], /Unexpected argument 'false'/],
@@ -940,28 +911,20 @@ process.exit(73);
         [],
         /Image caching requires the hosted image lane/,
       ],
-      [
-        "malformed run ID",
-        { GITHUB_RUN_ID: "0" },
-        [],
-        /Image CI state requires a valid run ID and attempt/,
-      ],
-      [
-        "malformed run attempt",
-        { GITHUB_RUN_ATTEMPT: "01" },
-        [],
-        /Image CI state requires a valid run ID and attempt/,
-      ],
+      ["malformed run ID", { GITHUB_RUN_ID: "0" }, [], invalidRun],
+      ["malformed run attempt", { GITHUB_RUN_ATTEMPT: "01" }, [], invalidRun],
     ] satisfies [string, NodeJS.ProcessEnv, string[], RegExp][]) {
       const { commands, warmed } = await runWarmImageCache(t, "success", { env, args });
-      assert.notEqual(warmed.status, 0, label);
+      assert.equal(warmed.status, 1, label);
       assert.match(warmed.stderr, error, label);
-      const calls = await readFile(
-        join(dirname(commands.statePath), "commands.jsonl"),
-        "utf8",
-      ).catch(() => "");
-      assert.doesNotMatch(calls, /"buildx"/, label);
       assert.doesNotMatch(warmed.stdout + warmed.stderr, /synthetic-cache-credential/, label);
+      // Early refusals can precede both the first command and the preparation journal.
+      assertNoBuild((await commands.commands().catch(allowMissingFile)) ?? [], label);
+      const state = await commands.readState().catch(allowMissingFile);
+      if (state) {
+        assert.deepEqual(state.resources, [], label);
+        await commands.cleanupSuccessfully();
+      }
     }
   });
 

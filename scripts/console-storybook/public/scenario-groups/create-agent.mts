@@ -65,7 +65,7 @@ type CreateAgentScenario = {
   presetAgent?:
     | { executionMode: "turbo" }
     | {
-        executionMode: "embedded";
+        executionMode?: "embedded";
         harnessAuth: { method: "credential_source"; sourceId: string };
       };
   presetAuth?: "codex_pat";
@@ -1130,6 +1130,34 @@ export const createAgentFormScenarios = {
   },
 } satisfies Record<string, CreateAgentScenario>;
 
+const repositoryPreset = {
+  modelCredentialSourcePresets: ["openai"],
+  initialCredentialSources: [previewModelSources[0]],
+  presetAgent: {
+    harnessAuth: { method: "credential_source", sourceId: previewModelSources[0].id },
+  },
+} satisfies Partial<CreateAgentScenario>;
+
+const useRepositoryPreset: StoryAction[] = [
+  { selector: "#agent-preset", value: "pre_00000000-0000-4000-8000-000000000001" },
+  { selector: "#preset-variable-name", value: "Research assistant" },
+  { selector: "#preset-variable-model", value: "codex/gpt-5.6-sol" },
+  click("Use Preset"),
+];
+
+const selectAssignedSite: StoryAction[] = [
+  { selector: "#github-installation", value: "0" },
+  { selector: 'input[data-repository-ref="7101"]', click: true },
+];
+
+const rejectFirstAgentSave = {
+  path: "/namespaces/ns_00000000-0000-4000-8000-000000000001/agents",
+  method: "POST",
+  status: 409,
+  code: "RESOURCE_CONFLICT",
+  once: true,
+};
+
 const gitClientPreview = {
   group: "Pages/Create Agent",
   path: create,
@@ -2009,11 +2037,7 @@ export const createAgentProvisioningScenarios = {
     path: create,
     modelCredentialSourcePresets: ["openai"],
     oauthCatalog: "discovery-agent",
-    actions: [
-      ...managedStaticForm.slice(0, -1),
-      { selector: "#github-installation", value: "0" },
-      { selector: 'input[data-repository-ref="7101"]', click: true },
-    ],
+    actions: [...managedStaticForm.slice(0, -1), ...selectAssignedSite],
     description:
       "The assigned account offers two repositories. Only Write on acme/docs permits opening pull requests. Select Write on both to see why they cannot share one token. Read-only Git works for both.",
   },
@@ -2021,7 +2045,7 @@ export const createAgentProvisioningScenarios = {
     group: "Pages/Create Agent",
     name: "GitHub repository access",
     path: create,
-    modelCredentialSourcePresets: ["openai"],
+    ...repositoryPreset,
     oauthCatalog: "ready",
     repositoryDescriptionsPending: false,
     repositoryOptions: ["application", "tooling"].map((name) => ({
@@ -2035,18 +2059,17 @@ export const createAgentProvisioningScenarios = {
       allowedProfiles: ["github-repository"],
     })),
     actions: [
-      ...managedStaticForm.slice(0, -1),
+      ...useRepositoryPreset,
       { selector: 'input[data-repository-ref="application"]', click: true },
       { selector: 'input[data-repository-ref="tooling"]', click: true },
-      { selector: "#provider-credential-secret", value: "sec_demo_model" },
     ],
     description:
-      "Selecting a GitHub repository shows the registered App Client picker and changes the action to Save Agent draft. Application allows only Read-only Git; tooling starts at Read/write Git. Change tooling to Read-only Git, remove it and undo removal to confirm the narrower choice is retained. Saving and deployment require a supporting Installation.",
+      "The Research assistant Preset supplies the model credential. With repositories selected, save a draft. Clear both to see the warning before deployment.",
     steps: [
-      "With application and tooling selected, check that the action says Save Agent draft and the deployment warning is absent.",
-      "Switch tooling to Read-only Git and back. Check the hint for public metadata reads and the additional pull request requirements.",
-      "Uncheck both repositories. Before Create Agent, read the warning about deployment without a repository policy and the need for a new Agent to add Per-repository access later.",
-      "Switch to Access profiles and check its existing warning. Return to Per-repository access and select application again; Save Agent draft returns and the deployment warning disappears.",
+      "Check that application allows only Read-only Git and tooling starts at Read/write Git. Read the hint about public metadata and pull requests.",
+      "Choose Repository automation as the GitHub App Client. Check that Save Agent draft becomes available, but leave the form open.",
+      "Change tooling to Read-only Git. Remove it and select Undo. Check that it returns with Read-only Git.",
+      "Uncheck both repositories. Read the warning beside Create Agent. Switch to Access profiles and back, then reselect application. Save Agent draft returns and the warning disappears.",
     ],
   },
   createGitHubClient: {
@@ -2304,6 +2327,30 @@ export const createAgentProvisioningScenarios = {
     description:
       "A generic dependency failure cannot establish authorization. The form blocks creation and offers retry.",
   },
+  createAssignedGitHubRecovery: {
+    group: "Pages/Create Agent",
+    name: "Retry after removing the last GitHub repository",
+    path: create,
+    ...repositoryPreset,
+    oauthCatalog: "discovery-agent",
+    rules: [rejectFirstAgentSave],
+    actions: [
+      ...useRepositoryPreset,
+      ...selectAssignedSite,
+      { selector: 'select[aria-label="GitHub access for acme/site"]', value: "read" },
+      click("Save Agent draft"),
+      click("Reload repository choices"),
+      { selector: 'button[aria-label="Remove acme/site"]', click: true },
+    ],
+    description:
+      "The simulated API saved the Configuration and refused the first Agent save. The preview reloaded the choices and removed acme/site, the only selected repository.",
+    steps: [
+      "Tab to Save Agent draft. Check that it explains why you need a repository to retry.",
+      "Select Undo. Check that acme/site returns with Read-only Git.",
+      "Scroll to the bottom. Check that both recovery buttons appear together above the Save bar. Save the draft using the same Configuration.",
+      "Reset the story and select Start a new draft to assign just the account. The original Configuration remains saved.",
+    ],
+  },
   createRepositoriesRecovery: {
     group: "Pages/Create Agent",
     name: "Reselect repositories after rejection",
@@ -2311,13 +2358,9 @@ export const createAgentProvisioningScenarios = {
     unsupportedProvisioning: true,
     rules: [
       {
-        path: "/namespaces/ns_00000000-0000-4000-8000-000000000001/agents",
-        method: "POST",
-        status: 409,
-        code: "RESOURCE_CONFLICT",
+        ...rejectFirstAgentSave,
         message:
           "The selected Compute Driver cannot deliver repository credentials to this Harness topology.",
-        once: true,
       },
     ],
     actions: [
@@ -2772,6 +2815,22 @@ export const createAgentProvisioningScenarios = {
     description:
       "The form is usable while the authorized Namespace Preset list loads. Preset is disabled and the status under it says the Presets are loading.",
   },
+  createDefaultPresetFocus: {
+    group: "Pages/Create Agent",
+    name: "Focus while the default Preset loads",
+    path: create,
+    rules: [{ suffix: "/presets/pre_default_codex", delayMs: 8000 }],
+    description: "The simulated default Preset takes eight seconds to load.",
+    steps: [
+      "Select Start with default Preset. While Loading Preset… shows, select Agent name and wait.",
+      "When From Preset · default-codex appears, type Reports without moving focus. Agent name should contain Reports.",
+      "Reset the story. Select Start with default Preset and wait without moving focus. The Create Agent heading should receive focus.",
+      "Reset and start the default Preset again. Select Basics and press End before the response arrives.",
+      "When the Preset name appears, Workspace files should still have focus. Press Left without clicking. Repositories should open.",
+      'Reset and start the default Preset again. Open Configuration, press Tab and select the spaces before the first "enabled" in Configuration JSON. Wait without typing.',
+      'This Preset leaves the JSON unchanged. When its name appears, check that the spaces stay selected. Press Enter without clicking. A blank line should appear and "enabled" should move to the left edge.',
+    ],
+  },
   createDefaultPresetDenied: {
     group: "Pages/Create Agent",
     name: "Default Preset access denied",
@@ -3021,6 +3080,12 @@ export const createAgentProvisioningScenarios = {
     ],
     description:
       "Service Accounts authentication is available with the Codex harness and uses the same fixed OpenAI model list. Switching to OpenClaw selects API-key authentication and clears the credential and model selection.",
+    steps: [
+      "Select Start over and confirm if asked. Name the Agent. Choose Service Accounts, select Add new credential… and enter a dummy token.",
+      "In the Preset list, choose default-codex. Select Save service account token without selecting Use Preset.",
+      "Check that focus returns to Preset. The message offers Use Preset and No Preset. The request log should show no Credential Source save.",
+      "Choose No Preset. Check that the message clears and the name and masked token remain. Select Save service account token. Check for one simulated Credential Source save and a locked Preset list.",
+    ],
   },
   createOAuth: {
     group: "Pages/Create Agent",
