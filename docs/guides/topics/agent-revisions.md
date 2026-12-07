@@ -70,8 +70,9 @@ The commands below also use `jq`.
    Save the returned Agent revision `id`, version number, and
    `configurationGeneration`. An accepted request means the control plane stored
    the version and queued deployment; it does not mean the Agent is running.
-   If the reply is lost or does not identify a revision for the requested
-   Agent and Namespace, the command can fail after OCC accepts the deployment.
+   OCC may have accepted the deployment even if the reply is lost, names
+   no matching revision, or reports HTTP 408 or a server error (5xx).
+   A `Retry-After` delay alone cannot tell you whether another deploy is safe.
    Keep the same connection options and run `occ agent revisions "$AGENT_ID"`.
    If you identify your revision, check its deployment status in step 4.
    Older versions can remain visible even if you lack `read` on the new Agent

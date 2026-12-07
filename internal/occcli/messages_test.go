@@ -242,6 +242,59 @@ func assertOrdinaryDeployRecovery(t *testing.T, notices string) {
 	}
 }
 
+func TestOrdinaryDeployHTTPFailure(t *testing.T) {
+	const path = "/namespaces/" + testNamespaceID + "/agents/" + testAgentID + "/deploy"
+	const unknown = "The operation outcome is unknown. Do not retry automatically; inspect current state before a deliberate new action."
+	for _, test := range []struct {
+		status int
+		body   string
+		delay  time.Duration
+		want   string
+	}{
+		{408, "", 0, "HTTP 408"},
+		{502, "Bad Gateway", 67 * time.Second, "HTTP 502"},
+		{503, `{"error":{"code":"DEPENDENCY_UNAVAILABLE","message":"` + unknown + `"}}`, 67 * time.Second, "HTTP 503): DEPENDENCY_UNAVAILABLE: " + unknown},
+		{429, `{"error":{"code":"RATE_LIMITED","message":"Too many requests."}}`, 67 * time.Second, "HTTP 429): RATE_LIMITED: Too many requests."},
+	} {
+		t.Run(http.StatusText(test.status), func(t *testing.T) {
+			var calls atomic.Int32
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.Method != http.MethodPost || r.URL.RequestURI() != path {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.RequestURI())
+				}
+				if test.delay > 0 {
+					w.Header().Set("Retry-After", "67")
+				}
+				w.WriteHeader(test.status)
+				_, _ = io.WriteString(w, test.body)
+			})
+			out, notices, err := runOCCAgainst(t, handler, "--ca-bundle=", "--namespace", testNamespaceID, "agent", "deploy", testAgentID, "-o", "json")
+			var apiErr *occclient.APIError
+			if !errors.As(err, &apiErr) || apiErr.Status != test.status || apiErr.RetryAfter != test.delay || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("error = %v, want %q with delay %v", err, test.want, test.delay)
+			}
+			if out != "" || calls.Load() != 1 {
+				t.Fatalf("stdout = %q, requests = %d, want no output and one POST", out, calls.Load())
+			}
+			if test.status == http.StatusTooManyRequests {
+				if notices != "" || err.Error() != apiErr.Error() || !strings.Contains(err.Error(), "Retry after 67s.") {
+					t.Errorf("rate limit lost its usual guidance: %q, %v", notices, err)
+				}
+				return
+			}
+			assertOrdinaryDeployRecovery(t, notices)
+			diagnostic := notices + err.Error()
+			if !strings.Contains(notices, "Do not retry") || strings.Contains(diagnostic, "Retry after ") {
+				t.Errorf("want guidance against retrying the deploy: %q", diagnostic)
+			}
+			if strings.Contains(diagnostic, "Retry-After delay of 67s") != (test.delay > 0) {
+				t.Errorf("want only the reported delay, without a retry instruction: %q", diagnostic)
+			}
+		})
+	}
+}
+
 func TestOrdinaryDeployRejectsUnconfirmedRevision(t *testing.T) {
 	post := "POST /namespaces/" + testNamespaceID + "/agents/" + testAgentID + "/deploy"
 	const id = `"id":"` + testRevision1ID + `"`
