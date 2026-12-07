@@ -1325,7 +1325,7 @@ if ((resume)); then
   [[ "$parameters" == "$original_parameters" ]] || die "resume evidence directory, inputs, kubeconfig, CA, scripts, image rule, chart, or flow changed; use the original evidence directory and investigate before continuing."
   [[ ! -e "$evidence_dir/completed" && ! -L "$evidence_dir/completed" ]] ||
     die "a completion marker exists; this upgrade cannot be resumed. Preserve its evidence and investigate if completion was unexpected."
-  [[ -f "$evidence_dir/prepared" ]] || die "evidence is not a prepared deployment. Inspect it and any remaining temporary preflight resources, then start with a new evidence directory."
+  [[ -f "$evidence_dir/prepared" ]] || die "evidence is not a prepared deployment. The prepared marker is unavailable. Earlier operations may have taken effect. Preserve the evidence and sibling journals. Reconcile preflight resources and prior operations, including Agent deployments. Do not retry while any outcome is unknown."
   migration_status_args=()
   if ((migration_apply_only)); then
     migration_status_args=(--require-protected-parent)

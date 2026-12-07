@@ -1,28 +1,30 @@
 # Recover a partial production upgrade
 
-Keep one operator and the maintenance freeze. Resume from the original checkout
-and private [evidence directory](production-upgrade.md). Aliases share its lock.
-Directory identity changes block live access.
+Keep one operator and the maintenance freeze. Resume from the original checkout and private
+[evidence directory](production-upgrade.md). Aliases share its lock.
+Changed directory identity blocks live access.
 
-For runtime upgrades, preserve `<evidence-directory>.dispatch-state` separately
-from evidence backups. Missing or
-invalid journals block live access. After possible restoration, reconcile OCC
-history and audit records. For [separate migration](separate-database-upgrade.md#apply-and-verify-the-prepared-migration),
-keep its sibling journal and writers stopped through verification and cleanup.
+Back up `<evidence-directory>.dispatch-state` separately for runtime upgrades. Missing or
+invalid journals block live access. For [separate migrations](separate-database-upgrade.md#apply-and-verify-the-prepared-migration),
+retain the journal and keep writers stopped through verification and cleanup.
 
-`--preflight-only` leaves writers serving and cannot resume. Before `prepared`, reconcile resources and use
-fresh evidence. For immutable Secret refusal, [stage a successor before preparation](immutable-installation-upgrade.md)
+Restored evidence can hide deployments. Check OCC history and audit records
+after possible restoration. Without `prepared`, preserve evidence and reconcile
+prior actions. Confirm preparation never finished before using fresh evidence.
+
+`--preflight-only` keeps writers serving and cannot resume.
+For immutable Secret refusal, [stage a successor before preparation](immutable-installation-upgrade.md)
 or [preserve the prepared attempt](production-upgrade-command.md#stop-when-the-recorded-installation-secret-is-immutable).
 
-Reconcile processes, Helm, migration, rollout and dispatch. Add `--resume` to the
-original command with the same paths, kubeconfig, OCC URL, scripts, flow, chart
-and equivalent candidates. Resume checks images, nodes, live state, both Secret
-UIDs and data on a [reference switch](immutable-installation-upgrade.md), and
-`controller-compatibility-results.json` when selected.
+Reconcile processes, Helm, migration, rollout and dispatch. Add `--resume`
+with unchanged paths, kubeconfig, OCC URL, scripts, flow, chart and equivalent
+candidates. Resume checks images, nodes, live state, any selected
+`controller-compatibility-results.json` and both Secrets' UIDs and data on a
+[reference switch](immutable-installation-upgrade.md).
 
-Verify completion against live state if output or markers are missing. Keep
-`completed` markers, which block resume before live access. Clean up without
-repeating rollout or Doctor. Use fresh evidence for a new upgrade.
+Verify uncertain completion against live state. Preserve `completed` markers,
+which block resume before live access. Clean up without repeating rollout or
+Doctor. New upgrades need fresh evidence.
 
 ## Correct unusable comparison inputs
 
