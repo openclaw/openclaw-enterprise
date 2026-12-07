@@ -34,7 +34,6 @@ import {
   namespaceContext,
   ownedWorkspace,
   runtimeSandboxFixture,
-  sandboxRecord,
   structuralRefusal,
 } from "./sandbox-driver-startup-orchestration.ts";
 import { workspaceGatewayClient } from "./sandbox-workspace-gateway-fixture.ts";
@@ -79,7 +78,6 @@ export function sandboxStartupGuardChecks() {
     rejectsAtStartup,
     runtimeSandboxFixture,
     sandboxOf,
-    sandboxRecord,
   });
 }
 

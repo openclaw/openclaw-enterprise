@@ -12,13 +12,13 @@ import type {
   SandboxResourceRef,
 } from "@openclaw-enterprise/contracts";
 import {
-  SandboxNamespaceRefusedError,
   SandboxNetworkPolicyConflictError,
   SandboxRevisionUnsupportedError,
 } from "@openclaw-enterprise/occ";
 import { asRecord, sha256Hex } from "@openclaw-enterprise/utils";
 import {
   OpenShellSandboxDriver,
+  namespaceRefusal,
   canonicalSandboxSpec,
   sandboxCommand,
   runtimeProviderSetupUpdate,
@@ -78,17 +78,7 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     try {
       await this.ensureWorkspace(context);
     } catch (error) {
-      const response = asRecord(error);
-      // A gateway identity refusal is permanent; transient transport errors still retry.
-      const grpcCode = typeof response?.details === "string" ? response.code : undefined;
-      if (grpcCode === 7 || grpcCode === 16) {
-        const reason = grpcCode === 7 ? "PERMISSION_DENIED" : "UNAUTHENTICATED";
-        throw new SandboxNamespaceRefusedError(
-          `OpenShell refused the controller gateway identity with gRPC ${reason}.`,
-          { cause: error },
-        );
-      }
-      throw error;
+      throw namespaceRefusal(error);
     }
   }
 
@@ -785,23 +775,33 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
     await super.withdrawHarnessExposure(context);
   }
 
+  private async cleanupWorkspace(context: SandboxNamespaceContext): Promise<void> {
+    const client = this.gatewayClientForNamespace(context.namespace.name);
+    const workspace = workspaceName(context.namespace);
+    const current = await client.getWorkspace(workspace, context.signal);
+    if (current === undefined) {
+      return;
+    }
+    verifyWorkspaceOwnership(current, context.namespace);
+    for (const profile of ["oce-codex-runtime", "oce-openclaw-runtime"]) {
+      await this.deleteRuntimeProfileIfUnused(client, workspace, profile, context.signal);
+    }
+    await client.deleteWorkspace(workspace, context.signal);
+  }
+
   override async cleanup(
     context: SandboxNamespaceContext & { readonly revision?: Readonly<AgentRevision> },
   ): Promise<void> {
-    const client = this.gatewayClientForNamespace(context.namespace.name);
-    const workspace = workspaceName(context.namespace);
     if (context.revision === undefined) {
-      const current = await client.getWorkspace(workspace, context.signal);
-      if (current === undefined) {
-        return;
+      try {
+        await this.cleanupWorkspace(context);
+      } catch (error) {
+        throw namespaceRefusal(error);
       }
-      verifyWorkspaceOwnership(current, context.namespace);
-      for (const profile of ["oce-codex-runtime", "oce-openclaw-runtime"]) {
-        await this.deleteRuntimeProfileIfUnused(client, workspace, profile, context.signal);
-      }
-      await client.deleteWorkspace(workspace, context.signal);
       return;
     }
+    const client = this.gatewayClientForNamespace(context.namespace.name);
+    const workspace = workspaceName(context.namespace);
     const revision = context.revision;
     if (revision.namespaceId !== context.namespace.id || revision.sandboxDriverId !== this.id) {
       throw new Error("Refusing managed cleanup outside its Namespace and Sandbox Driver.");

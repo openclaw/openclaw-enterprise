@@ -222,6 +222,20 @@ const GRPC_NOT_FOUND = 5;
 const GRPC_PERMISSION_DENIED = 7;
 const GRPC_UNAUTHENTICATED = 16;
 
+export function namespaceRefusal(error: unknown): unknown {
+  const response = asRecord(error);
+  // A gateway identity refusal needs an operator fix; transport errors still retry.
+  const code = typeof response?.details === "string" ? response.code : undefined;
+  if (code !== GRPC_PERMISSION_DENIED && code !== GRPC_UNAUTHENTICATED) {
+    return error;
+  }
+  const reason = code === GRPC_PERMISSION_DENIED ? "PERMISSION_DENIED" : "UNAUTHENTICATED";
+  return new SandboxNamespaceRefusedError(
+    `OpenShell refused the controller gateway identity with gRPC ${reason}.`,
+    { cause: error },
+  );
+}
+
 const NETWORK_TLS_MODES: Readonly<
   Record<NonNullable<OpenShellNetworkEndpoint["tls"]>, string | undefined>
 > = Object.freeze({

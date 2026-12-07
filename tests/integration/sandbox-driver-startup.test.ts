@@ -144,6 +144,10 @@ test("OpenShell rejects unsupported or foreign Codex runtime providers before Sa
   await sandboxStartupGuardChecks().rejectsUnsupportedOrForeignRuntimeProviders(t);
 });
 
+test("managed OpenShell Namespace lifecycle distinguishes identity refusals from retryable failures", async () => {
+  await sandboxStartupGuardChecks().refusesControllerIdentity();
+});
+
 registerSandboxDriverHookProbeCases();
 
 registerManagedOpenShellStartupCases();
