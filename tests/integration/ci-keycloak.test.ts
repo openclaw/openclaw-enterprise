@@ -183,69 +183,252 @@ test("Keycloak realm requests validate before sending credentials", async (t) =>
 });
 
 test("Keycloak realm lifecycle and rotation reject redirects at every credential request", async (t) => {
-  const { createKeycloakTestRealm, rotateKeycloakClientSecret } =
+  const { createKeycloakTestRealm, keycloakRealmAdmin, rotateKeycloakClientSecret } =
     await import("../helpers/ci-keycloak-realm.ts");
+  const clientId = "console&search=other";
+  const initialSecret = "synthetic-old-secret";
+  const partnerTokenUrl =
+    "https://keycloak.oce.test/realms/oce-partner/protocol/openid-connect/token";
   const requests: {
     url: string;
     method: string | undefined;
     redirect: RequestRedirect | undefined;
   }[] = [];
+  const realms = new Map<string, Map<string, { id: string; secret: string }>>();
+  let nextClientId = 1;
+  let nextSecretVersion = 1;
+  let recordRequests = true;
   t.mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
-    requests.push({ url, method: init?.method, redirect: init?.redirect });
+    const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+    if (recordRequests) {
+      requests.push({ url, method: init?.method, redirect: init?.redirect });
+    }
     const target = new URL(url);
-    if (target.pathname === "/realms/master/protocol/openid-connect/token") {
+    if (target.pathname === "/realms/master/protocol/openid-connect/token" && method === "POST") {
+      assert.equal(target.origin, "https://keycloak.oce.localhost");
       return Response.json({ access_token: "synthetic-admin-token" });
     }
-    if (target.pathname === "/admin/realms" && init?.method === "POST") {
+    if (target.pathname.startsWith("/admin/")) {
+      assert.equal(target.origin, "https://keycloak.oce.localhost");
+      assert.equal(new Headers(init?.headers).get("authorization"), "Bearer synthetic-admin-token");
+    }
+    if (target.pathname === "/admin/realms" && method === "POST") {
+      const body = init?.body;
+      assert.ok(typeof body === "string");
+      const payload: unknown = JSON.parse(body);
+      assert.ok(
+        typeof payload === "object" &&
+          payload !== null &&
+          "realm" in payload &&
+          typeof payload.realm === "string",
+      );
+      if (realms.has(payload.realm)) {
+        return Response.json({ errorMessage: "Realm already exists" }, { status: 409 });
+      }
+      realms.set(payload.realm, new Map());
       return new Response(null, { status: 201 });
     }
-    if (target.pathname === "/admin/realms/oce-partner" && init?.method === "DELETE") {
-      return new Response(null, { status: 204 });
+    const realmDeleteMatch = /^\/admin\/realms\/([^/]+)$/.exec(target.pathname);
+    if (realmDeleteMatch && method === "DELETE") {
+      const [, rawRealm] = realmDeleteMatch;
+      assert.ok(rawRealm);
+      return realms.delete(decodeURIComponent(rawRealm))
+        ? new Response(null, { status: 204 })
+        : Response.json({ error: "Realm not found" }, { status: 404 });
     }
-    if (target.pathname === "/admin/realms/oce-partner/clients") {
-      assert.deepEqual([...target.searchParams], [["clientId", "console&search=other"]]);
-      return Response.json([{ id: "client-1" }]);
+    const clientsMatch = /^\/admin\/realms\/([^/]+)\/clients$/.exec(target.pathname);
+    if (clientsMatch) {
+      const [, rawRealm] = clientsMatch;
+      assert.ok(rawRealm);
+      const realmClients = realms.get(decodeURIComponent(rawRealm));
+      if (!realmClients) {
+        return Response.json({ error: "Realm not found" }, { status: 404 });
+      }
+      if (method === "POST") {
+        const body = init?.body;
+        assert.ok(typeof body === "string");
+        const payload: unknown = JSON.parse(body);
+        assert.ok(
+          typeof payload === "object" &&
+            payload !== null &&
+            "clientId" in payload &&
+            typeof payload.clientId === "string" &&
+            "secret" in payload &&
+            typeof payload.secret === "string",
+        );
+        if (realmClients.has(payload.clientId)) {
+          return Response.json({ errorMessage: "Client already exists" }, { status: 409 });
+        }
+        realmClients.set(payload.clientId, {
+          id: `client-${nextClientId++}`,
+          secret: payload.secret,
+        });
+        return new Response(null, { status: 201 });
+      }
+      if (method === "GET") {
+        const params = [...target.searchParams];
+        assert.equal(params.length, 1);
+        const [param] = params;
+        assert.ok(param && param[0] === "clientId");
+        const client = realmClients.get(param[1]);
+        return Response.json(client ? [{ id: client.id, clientId: param[1] }] : []);
+      }
     }
-    if (target.pathname === "/admin/realms/oce-partner/clients/client-1/client-secret") {
-      return Response.json({ value: "synthetic-next-secret" });
-    }
-    assert.equal(
-      target.href,
-      "https://keycloak.oce.test/realms/oce-partner/protocol/openid-connect/token",
+    const rotateMatch = /^\/admin\/realms\/([^/]+)\/clients\/([^/]+)\/client-secret$/.exec(
+      target.pathname,
     );
-    return Response.json({ error: "invalid_client" }, { status: 401 });
+    if (rotateMatch && method === "POST") {
+      const [, rawRealm, rawClientId] = rotateMatch;
+      assert.ok(rawRealm && rawClientId);
+      const realmClients = realms.get(decodeURIComponent(rawRealm));
+      if (!realmClients) {
+        return Response.json({ error: "Realm not found" }, { status: 404 });
+      }
+      const internalId = decodeURIComponent(rawClientId);
+      const client = [...realmClients.values()].find((entry) => entry.id === internalId);
+      if (!client) {
+        return Response.json({ error: "Client not found" }, { status: 404 });
+      }
+      client.secret = `synthetic-next-secret-${nextSecretVersion++}`;
+      return Response.json({ value: client.secret });
+    }
+    const tokenMatch = /^\/realms\/([^/]+)\/protocol\/openid-connect\/token$/.exec(target.pathname);
+    if (tokenMatch && method === "POST") {
+      assert.equal(target.origin, "https://keycloak.oce.test");
+      const [, rawRealm] = tokenMatch;
+      assert.ok(rawRealm);
+      const realmClients = realms.get(decodeURIComponent(rawRealm));
+      if (!realmClients) {
+        return Response.json({ error: "Realm does not exist" }, { status: 404 });
+      }
+      const authorization = new Headers(init?.headers).get("authorization") ?? "";
+      if (!authorization.startsWith("Basic ")) {
+        return Response.json({ error: "invalid_client" }, { status: 401 });
+      }
+      const decoded = Buffer.from(authorization.slice("Basic ".length), "base64").toString("utf8");
+      const separator = decoded.indexOf(":");
+      if (separator < 0) {
+        return Response.json({ error: "invalid_client" }, { status: 401 });
+      }
+      const submittedClientId = decoded.slice(0, separator);
+      const submittedSecret = decoded.slice(separator + 1);
+      const client = realmClients.get(submittedClientId);
+      if (!client || client.secret !== submittedSecret) {
+        return Response.json({ error: "invalid_client" }, { status: 401 });
+      }
+      return Response.json({ access_token: "synthetic-client-token" }, { status: 200 });
+    }
+    assert.fail(`unexpected Keycloak request: ${method} ${target.href}`);
   });
+  const authenticateClient = async (secret: string) => {
+    recordRequests = false;
+    try {
+      return await fetch(partnerTokenUrl, {
+        method: "POST",
+        headers: {
+          authorization: "Basic " + Buffer.from(`${clientId}:${secret}`).toString("base64"),
+        },
+        redirect: "error",
+      });
+    } finally {
+      recordRequests = true;
+    }
+  };
   const admin = { username: "fixture-admin", password: "synthetic-admin-password" };
   await assert.rejects(
     rotateKeycloakClientSecret(
       keycloakIssuer,
       admin,
       "console",
-      "synthetic-old-secret",
+      initialSecret,
       "https://other.example.test/realms/oce/protocol/openid-connect/token",
     ),
     /Keycloak fixture/,
   );
   assert.equal(requests.length, 0);
-  await t.test("the registered cleanup stays on the prepared server", async (child) => {
+  let rotatedSecret = "";
+  await t.test("rotation runs while the disposable realm exists before cleanup", async (child) => {
     const realm = await createKeycloakTestRealm(child, keycloakIssuer, admin, "oce-partner");
     assert.equal(realm.issuer, "https://keycloak.oce.localhost/realms/oce-partner");
-  });
-  assert.equal(
-    await rotateKeycloakClientSecret(
+    assert.equal(realms.has("oce-partner"), true);
+    await assert.rejects(
+      rotateKeycloakClientSecret(
+        keycloakIssuer,
+        admin,
+        clientId,
+        initialSecret,
+        partnerTokenUrl,
+        "oce-partner",
+      ),
+      /expected the Keycloak client to rotate/,
+    );
+    await keycloakRealmAdmin(
       keycloakIssuer,
       admin,
-      "console&search=other",
-      "synthetic-old-secret",
-      "https://keycloak.oce.test/realms/oce-partner/protocol/openid-connect/token",
+      "POST",
+      "/clients",
+      { clientId, secret: initialSecret },
+      "oce-partner",
+    );
+    const initialToken = await authenticateClient(initialSecret);
+    assert.equal(initialToken.status, 200);
+    rotatedSecret = await rotateKeycloakClientSecret(
+      keycloakIssuer,
+      admin,
+      clientId,
+      initialSecret,
+      partnerTokenUrl,
+      "oce-partner",
+    );
+    assert.equal(rotatedSecret, "synthetic-next-secret-1");
+    const staleToken = await authenticateClient(initialSecret);
+    assert.equal(staleToken.status, 401);
+    assert.deepEqual(await staleToken.json(), { error: "invalid_client" });
+    const rotatedToken = await authenticateClient(rotatedSecret);
+    assert.equal(rotatedToken.status, 200);
+    assert.deepEqual(await rotatedToken.json(), { access_token: "synthetic-client-token" });
+    assert.equal(realms.has("oce-partner"), true);
+    assert.equal(
+      requests.some((request) => request.method === "DELETE"),
+      false,
+    );
+  });
+  assert.equal(realms.has("oce-partner"), false);
+  await assert.rejects(
+    keycloakRealmAdmin(
+      keycloakIssuer,
+      admin,
+      "GET",
+      `/clients?clientId=${encodeURIComponent(clientId)}`,
+      undefined,
       "oce-partner",
     ),
-    "synthetic-next-secret",
+    /HTTP 404/,
   );
-  assert.equal(requests.length, 9);
+  await assert.rejects(
+    rotateKeycloakClientSecret(
+      keycloakIssuer,
+      admin,
+      clientId,
+      rotatedSecret,
+      partnerTokenUrl,
+      "oce-partner",
+    ),
+    /HTTP 404/,
+  );
+  const deletedRealmToken = await authenticateClient(rotatedSecret);
+  assert.equal(deletedRealmToken.status, 404);
+  assert.equal(requests.length, 17);
   assert.ok(requests.every((request) => request.redirect === "error"));
-  assert.ok(requests.some((request) => request.method === "DELETE"));
+  const rotateIndex = requests.findIndex(
+    (request) =>
+      request.method === "POST" && request.url.endsWith("/clients/client-1/client-secret"),
+  );
+  const deleteIndex = requests.findIndex(
+    (request) => request.method === "DELETE" && request.url.endsWith("/admin/realms/oce-partner"),
+  );
+  assert.ok(rotateIndex >= 0 && deleteIndex > rotateIndex);
 });
 
 test("the Keycloak realm fixture holds no secret", async () => {
