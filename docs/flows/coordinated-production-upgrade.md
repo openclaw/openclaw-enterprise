@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: 2026-12-06
-last_updated_session: authoring-run/b6c32ce6-af7a-47be-b915-6ae3731ebe45
+updated: 2026-12-07
+last_updated_session: authoring-run/3963be59-491c-4204-bf2b-8720a4370eb2
 ---
 
 # Production image upgrade flow
@@ -167,8 +167,7 @@ Pod's last Warning.
 
 `migrationMode` rejects invalid and new-install Jobs. `migrationJob` keeps
 policy labels. Separate mode (`--require-current`) requires
-`migration.checked-for-installation`. After cleanup, record rechecked migrator
-and CA Secret identities.
+`migration.checked-for-installation`.
 
 `--check` and `--check-for-installation` call
 `scripts/migration-history.mjs:migrateWithHistory`.
@@ -206,7 +205,10 @@ records create intent and acknowledged UIDs. [Cleanup](coordinated-production-up
 confirms that Jobs and children are gone before deleting dependencies. Unknown
 consumers retain them.
 
-After cleanup, recheck switch Secrets and record `startup-preflight-passed`.
+After cleanup, recheck recorded migrator and CA Secret identities before writing
+`startup-preflight-passed`. For immutable switches, preparation then rechecks both
+Installation Secrets. Failure leaves the marker.
+
 Standalone preflight prepares no deployment. Original-worker requirements
 produce `preflight-blocked-original-worker` and exit 1. Apply refreshes inventory
 and binds candidates, inventory and target parameters. On interruption, retain
@@ -385,6 +387,8 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 01:56: Clarify Secret check order. (authoring-run/3963be59-491c-4204-bf2b-8720a4370eb2 - 3e9045957c5f115d55d0824a71ff481f04807ea8)
 
 - 2026-12-06 16:29: Check managed Box retirement during application preflight. (authoring-run/b6c32ce6-af7a-47be-b915-6ae3731ebe45 - 4feba4ab96a2cf302af55fb99ad2bf0bc25f56cd)
 

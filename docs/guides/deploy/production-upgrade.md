@@ -33,10 +33,12 @@ For the experimental two-cluster profile, first
 
 ## Prepare the release
 
-For managed stock Box, [verify retirement](../integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair)
-with the original API and Worker before switching controllers. Even failed starts
-can leave Pods and credentials. Check removal through Stop and deletion.
-Some releases require the companion first.
+Before switching controllers, [retire managed stock Box workloads](../integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair)
+with the original API and Worker. Some releases need the companion first.
+
+Stop preserves Agents and workspaces. Confirm Stop succeeded, `activeRevisionId`
+cleared, and Pods and managed credential copies disappeared, even after failed
+starts. Resolve pending deletions separately.
 
 For retained conversations, send a unique nonsecret marker as authorized.
 Privately record its Agent and location.
@@ -215,13 +217,13 @@ recognized pending history. The separate hook requires completed history.
 Pods retain chart security and NetworkPolicy labels. Cleanup confirms Jobs and
 Pods disappear before Secrets and NetworkPolicies.
 
-Controller-only rehearsal lists ten repository blockers at most. Missing or unknown
-assessments block startup and migration checks.
-For `original-worker-required`, schedule downtime for Stop and cleanup or plan [replacement](#upgrade-agent-runtimes).
+Controller-only rehearsal lists up to ten repository blockers. Missing or unknown
+assessments prevent startup and migration checks. For `original-worker-required`,
+plan downtime for Stop and cleanup or [replacement](#upgrade-agent-runtimes).
 
-Controller digest changes require retiring `managedBox` selections in `inventory/`.
-Either blocker yields exit 1 after cleanup. Worker preflight checks saved managed
-revisions even without a pointer. Inventory can show “stopped” throughout cleanup.
+For controller digest changes, check `inventory/` for [`managedBox`](#prepare-the-release).
+Worker preflight includes unselected revisions. “Stopped” can hide cleanup.
+Either blocker returns 1 after cleanup.
 
 Keep the live immutable Installation Secret or
 [stage a successor](immutable-installation-upgrade.md) before preflight.
