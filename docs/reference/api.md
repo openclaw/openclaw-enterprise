@@ -1216,6 +1216,7 @@ Example request
 | `403` | Forbidden |
 | `413` | Payload Too Large |
 | `415` | Unsupported Media Type |
+| `429` | Too Many Requests |
 | `503` | Service Unavailable |
 
 **`200` response body:** `application/json`
@@ -1263,6 +1264,7 @@ Start named OIDC sign-in for an enrolled account
 | `400` | Bad Request |
 | `401` | Unauthorized |
 | `403` | Forbidden |
+| `429` | Too Many Requests |
 | `503` | Service Unavailable |
 
 **`200` response body:** `application/json`
