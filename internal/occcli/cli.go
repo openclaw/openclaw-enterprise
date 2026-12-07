@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"math"
 	"net"
 	"net/http"
 	"os"
@@ -1208,28 +1207,9 @@ func lostMutationReply(err error) bool {
 		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
 }
 
-// Keep the original delay available to callers, but suppress the generic retry
-// instruction when another deploy could create a second revision.
-type unconfirmedDeployError struct{ cause *occclient.APIError }
-
-func (err *unconfirmedDeployError) Error() string {
-	display := *err.cause
-	display.RetryAfter = 0
-	return fmt.Sprintf("%s\nThe server reported a Retry-After delay of %.0fs.", display.Error(), math.Ceil(err.cause.RetryAfter.Seconds()))
-}
-
-func (err *unconfirmedDeployError) Unwrap() error { return err.cause }
-
 func ordinaryDeployFailure(notices io.Writer, namespace, agentID string, err error) error {
-	var apiErr *occclient.APIError
-	if errors.As(err, &apiErr) {
-		if apiErr.Status != http.StatusRequestTimeout && apiErr.Status/100 != 5 {
-			return err
-		}
-		if apiErr.RetryAfter > 0 {
-			err = &unconfirmedDeployError{cause: apiErr}
-		}
-	} else if !lostMutationReply(err) && !errors.Is(err, occclient.ErrInvalidDeploymentResponse) {
+	var unconfirmed *occclient.UnconfirmedDeployError
+	if !errors.As(err, &unconfirmed) && !lostMutationReply(err) && !errors.Is(err, occclient.ErrInvalidDeploymentResponse) {
 		return err
 	}
 	fmt.Fprintln(notices, "Deployment outcome is unconfirmed. Do not retry yet. Another deploy can create a second revision.")

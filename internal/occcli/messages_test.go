@@ -1,6 +1,8 @@
 package occcli
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -245,18 +247,42 @@ func assertOrdinaryDeployRecovery(t *testing.T, notices string) {
 func TestOrdinaryDeployHTTPFailure(t *testing.T) {
 	const path = "/namespaces/" + testNamespaceID + "/agents/" + testAgentID + "/deploy"
 	const unknown = "The operation outcome is unknown. Do not retry automatically; inspect current state before a deliberate new action."
+	const revision = `{"data":{"id":"` + testRevision1ID + `","namespaceId":"` + testNamespaceID + `","agentId":"` + testAgentID + `"},"meta":{"requestId":"untrusted-value"}}`
+	const failure = `{"error":{"code":"FORBIDDEN","message":"untrusted-value"}}`
 	for _, test := range []struct {
-		status int
-		body   string
-		delay  time.Duration
-		want   string
+		status      int
+		body        string
+		delay       time.Duration
+		want        string
+		badChecksum bool
 	}{
-		{408, "", 0, "HTTP 408"},
-		{502, "Bad Gateway", 67 * time.Second, "HTTP 502"},
-		{503, `{"error":{"code":"DEPENDENCY_UNAVAILABLE","message":"` + unknown + `"}}`, 67 * time.Second, "HTTP 503): DEPENDENCY_UNAVAILABLE: " + unknown},
-		{429, `{"error":{"code":"RATE_LIMITED","message":"Too many requests."}}`, 67 * time.Second, "HTTP 429): RATE_LIMITED: Too many requests."},
+		{408, "", 0, "HTTP 408", false},
+		{502, "Bad Gateway", 67 * time.Second, "HTTP 502", false},
+		{503, `{"error":{"code":"DEPENDENCY_UNAVAILABLE","message":"` + unknown + `"}}`, 67 * time.Second, "HTTP 503): DEPENDENCY_UNAVAILABLE: " + unknown, false},
+		{429, `{"error":{"code":"RATE_LIMITED","message":"Too many requests."}}`, 67 * time.Second, "HTTP 429): RATE_LIMITED: Too many requests.", false},
+		{502, failure, 67 * time.Second, "HTTP 502", true},
+		{408, failure, 0, "HTTP 408", true},
+		{202, revision, 67 * time.Second, "HTTP 202", true},
 	} {
-		t.Run(http.StatusText(test.status), func(t *testing.T) {
+		name := http.StatusText(test.status)
+		if test.badChecksum {
+			name += " with invalid gzip checksum"
+		}
+		t.Run(name, func(t *testing.T) {
+			body := []byte(test.body)
+			if test.badChecksum {
+				var buf bytes.Buffer
+				compressed := gzip.NewWriter(&buf)
+				if _, err := compressed.Write(body); err != nil {
+					t.Fatal(err)
+				}
+				if err := compressed.Close(); err != nil {
+					t.Fatal(err)
+				}
+				// The reader can return the entire JSON document before rejecting the checksum.
+				body = buf.Bytes()
+				body[len(body)-8] ^= 1
+			}
 			var calls atomic.Int32
 			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
@@ -266,13 +292,19 @@ func TestOrdinaryDeployHTTPFailure(t *testing.T) {
 				if test.delay > 0 {
 					w.Header().Set("Retry-After", "67")
 				}
+				if test.badChecksum {
+					w.Header().Set("Content-Encoding", "gzip")
+				}
 				w.WriteHeader(test.status)
-				_, _ = io.WriteString(w, test.body)
+				_, _ = w.Write(body)
 			})
 			out, notices, err := runOCCAgainst(t, handler, "--ca-bundle=", "--namespace", testNamespaceID, "agent", "deploy", testAgentID, "-o", "json")
 			var apiErr *occclient.APIError
 			if !errors.As(err, &apiErr) || apiErr.Status != test.status || apiErr.RetryAfter != test.delay || !strings.Contains(err.Error(), test.want) {
 				t.Fatalf("error = %v, want %q with delay %v", err, test.want, test.delay)
+			}
+			if test.badChecksum && (!errors.Is(err, gzip.ErrChecksum) || apiErr.Code != "" || strings.Contains(notices+err.Error(), "untrusted-value")) {
+				t.Errorf("want checksum failure without response data: %q, %v", notices, err)
 			}
 			if out != "" || calls.Load() != 1 {
 				t.Fatalf("stdout = %q, requests = %d, want no output and one POST", out, calls.Load())
