@@ -46,6 +46,7 @@ import {
 import { startStockCredsd } from "../../deploy/runtime/strands-box/stock-credsd.mjs";
 import type { OpenClawConfigurationDocument } from "../../packages/contracts/src/index.ts";
 import {
+  boxWorkspaceProgram,
   credsdClient,
   credsdLease,
   credsdSocketPath,
@@ -1052,7 +1053,13 @@ test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfi
   assert.ok(policy.includes('context.input.program_path == "/usr/local/bin/gh"'));
   assert.ok(policy.includes('context.input.program_path == "/usr/bin/curl"'));
   assert.ok(policy.includes('@id("oce_skills")'));
-  assert.ok(policy.includes('context.input.path like "/usr/local/lib/oce/skills/*"'));
+  assert.doesNotMatch(policy, /\/usr\/local\/lib\/oce\/skills/u);
+  const plain = render(staged, stagedOptions);
+  const init = plain.pod.initContainers!.find(
+    (c) => c.name === "initialize-workspace-directories",
+  )!;
+  assert.doesNotMatch(boxWorkspaceProgram(init.command!), /oce\/skills/u);
+  assert.doesNotMatch(plain.data["box.toml"]! + plain.data["policy.dw"]!, /oce\/skills/u);
 
   // inner.mjs writes /home/node/tmp/gitconfig with phantom Basic extraHeader (no /bin/sh).
   assert.equal(workload.environment.GIT_CONFIG_GLOBAL, "/home/node/tmp/gitconfig");
@@ -1131,11 +1138,12 @@ test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfi
     ).data;
   }
 
-  // Restart compares the saved policy byte for byte. This digest predates repository reads.
+  // Restart compares the saved policy byte for byte. Repository reads left this rendering
+  // unchanged; the digest moved once, when the skills rule moved to the home path.
   const beforeReads = renderRepositories(5, false);
   assert.equal(
     createHash("sha256").update(beforeReads["policy.dw"]!).digest("hex"),
-    "9b447cc92c8500e47ce078916f1c422f38622f0bad45f07a79c5723c73c6024d",
+    "18377652f322a3bcfe928fba9ddd4cd86aab51f4f88c9a3f2ced249f16bf5f8c",
   );
   // All 16 repositories must keep their named and numeric families in the rendered policy.
   const full = renderRepositories(16, true);
