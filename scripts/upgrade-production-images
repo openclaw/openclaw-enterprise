@@ -1556,6 +1556,11 @@ run_preflight_jobs() {
       builder=("${preflight_action:-job}" "$evidence_dir/preflight-rendered.jsonl"
         "$component" "$job" "$namespace" "$release" "$installation_secret" "$secret"
         "$selected_controller" "$timeout_seconds" "$evidence_dir/installation.json" "$preflight_input")
+      # The conversion marker is bound to the prepared evidence. Check
+      # retained owners again on resume, even when both writers are down.
+      if [[ "$component" != migration && -f "$upgrade_evidence_dir/box-proxy-conversion" ]]; then
+        builder[0]="box-${builder[0]}"
+      fi
     fi
     node scripts/upgrade-startup-preflight.ts "${builder[@]}" >"$evidence_dir/preflight-$component-job.json" ||
       die "cannot build the $component startup preflight Job from the rendered chart; no ${writer_qualifier}OCC writer was stopped."
@@ -2835,10 +2840,11 @@ if jq -e --slurpfile candidate "$evidence_dir/candidate-values-guard.json" '
 fi
 project_yaml "$evidence_dir/before-installation.yaml" '.' "$evidence_dir/installation-guard.json"
 project_yaml "${candidate_installation}.requested" '.' "$evidence_dir/candidate-installation-guard.json"
-# TODO RFC-20261203-gateway-routing-domains. Remove this conversion and its
-# callers when no supported upgrade or recovery starts from flat Gateway settings.
 python3 scripts/upgrade-gateway-routing.py "$evidence_dir" "$namespace" "$release" ||
-  die "Gateway conversion refused before stopping any writer."
+  die "Settings conversion refused before stopping any writer."
+if [[ -f "$evidence_dir/box-proxy-conversion" && -z "$controller_image" ]]; then
+  die "Select a controller image that supports the explicit Strands Box Credential Proxy."
+fi
 cmp -s "$evidence_dir/values-guard.json" "$evidence_dir/candidate-values-guard.json" ||
   die "candidate values change a protected setting; only an equivalent Gateway conversion, database.upgradeMigration or a validated immutable Installation Secret reference may change; the retired agentNativeAdmin.sharedCookieDomain may be removed."
 jq -e '.agentNativeAdmin | type == "object" and has("sharedCookieDomain") | not' \
@@ -2867,7 +2873,7 @@ if ! cmp -s "$evidence_dir/installation-guard.json" "$evidence_dir/candidate-ins
       (.drivers.plugin |= sort_by(.id)) == ($candidate[0] | .drivers.plugin |= sort_by(.id))
     end
   ' "$evidence_dir/installation-guard.json" >/dev/null ||
-    die "candidate Installation changes a protected setting; only an equivalent Gateway conversion, an unchanged Plugin Driver registration wrapped in an array or the curated Plugin Driver selection may change."
+    die "candidate Installation changes a protected setting; check Gateway conversion, the existing managed Strands Box Credential Proxy or the supported Plugin Driver changes."
 fi
 fi
 mv "${candidate_values}.requested" "$candidate_values"
@@ -2954,6 +2960,11 @@ if [[ -n "$runtime_image" ]]; then
     "$candidate_installation"
 fi
 candidate_secret=$(yq -er '.installation.secretName // "occ-installation-startup"' "$candidate_values")
+installation_inputs=("$evidence_dir/before-installation.yaml" "$evidence_dir/before-live-installation.yaml"
+  "$candidate_installation")
+if [[ -n "$requested_installation" ]]; then
+  installation_inputs+=("$evidence_dir/requested-installation.yaml")
+fi
 if [[ "$candidate_secret" != "$installation_secret" ]]; then
   # The key and namespace stay fixed; all unrelated Secret data must survive.
   jq -e --arg namespace "$namespace" '.immutable == true and
@@ -2978,16 +2989,18 @@ if [[ "$candidate_secret" != "$installation_secret" ]]; then
       >"$evidence_dir/staged-installation.yaml"
   # YAML-to-JSON comparison must not equate keys that startup interprets
   # differently (for example, an unquoted hexadecimal key and a string key).
-  installation_inputs=("$evidence_dir/before-installation.yaml" "$evidence_dir/before-live-installation.yaml"
-    "$candidate_installation" "$evidence_dir/staged-installation.yaml")
-  if [[ -n "$requested_installation" ]]; then
-    installation_inputs+=("$evidence_dir/requested-installation.yaml")
-  fi
+  installation_inputs+=("$evidence_dir/staged-installation.yaml")
   for installation_input in "${installation_inputs[@]}"; do
     yq -e '[.. | select(tag == "!!map") | keys | .[] | select(tag != "!!str")] | length == 0' \
       "$installation_input" >/dev/null 2>&1 ||
       die "immutable Installation reference switches require string mapping keys in all Installation inputs."
   done
+fi
+if [[ -f "$evidence_dir/box-proxy-conversion" ]]; then
+  python3 scripts/upgrade-gateway-routing.py --box-projection "${installation_inputs[@]}" ||
+    die "Cannot verify the managed Box Installation inputs."
+fi
+if [[ "$candidate_secret" != "$installation_secret" ]]; then
   matches_yaml "$evidence_dir/staged-installation.yaml" "$candidate_installation" ||
     die "the staged immutable Installation Secret must contain the candidate Installation configuration."
   # Bind the checksum to the mounted bytes after validating their configuration.
@@ -3201,6 +3214,11 @@ fi
 jq -er --arg key "$installation_key" '.data[$key]' "$live_secret" |
   python3 -c 'import base64,sys; sys.stdout.buffer.write(base64.b64decode(sys.stdin.buffer.read().strip(), validate=True))' \
     >"$evidence_dir/current-live-installation.yaml"
+if [[ -f "$evidence_dir/box-proxy-conversion" ]]; then
+  python3 scripts/upgrade-gateway-routing.py --box-projection \
+    "$installation" "$requested_installation" "$evidence_dir/current-live-installation.yaml" ||
+    die "Cannot verify the current Box settings."
+fi
 matches_yaml "$evidence_dir/current-live-installation.yaml" "$evidence_dir/before-live-installation.yaml" ||
   matches_yaml "$evidence_dir/current-live-installation.yaml" "$candidate_installation" ||
   die "the live Installation Secret changed outside this upgrade."

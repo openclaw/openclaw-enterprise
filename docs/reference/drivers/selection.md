@@ -94,7 +94,7 @@ Keep the Proxy ID and implementation for as long as any affected revision exists
 including stopped history. Follow the [Installation change procedure](../../guides/deploy/production-installation-changes.md)
 before replacing or removing the selector.
 For an existing Installation that used implicit delivery, see the
-[upgrade restriction](../../guides/deploy/production-upgrade-credentials.md#installations-with-implicit-credential-proxy-delivery).
+[upgrade procedure](../../guides/deploy/production-upgrade-credentials.md#installations-with-implicit-credential-proxy-delivery).
 
 Installed packages run unsandboxed with control-plane authority and
 access to controller credentials, database state, and Kubernetes identity.

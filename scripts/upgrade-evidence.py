@@ -22,7 +22,7 @@ REQUIRED = (
 OPTIONAL = (
     "before-candidate-installation-secret.json", "installation-changed",
     "installation-checksum", "agent-continuity.json", "controller-compatibility-results.json",
-    "migration-secret-identities.json",
+    "migration-secret-identities.json", "box-proxy-conversion",
 )
 
 

@@ -21,6 +21,7 @@ import {
   kubernetesNamespaceName,
 } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { asRecord } from "../../packages/utils/src/objects.ts";
+import { managedBoxDrivers } from "../helpers/production-upgrade-box.ts";
 import { continuityNamespace } from "../helpers/production-upgrade-continuity-fixture.ts";
 import {
   assertStoppedBeforeWriters,
@@ -376,6 +377,78 @@ export function registerStartupPreflightCases({
   realHelm,
   repository,
 }: StartupPreflightCases): void {
+  test("Box conversion rechecks retained revision ownership on prepared resume", async (t) => {
+    if (skipWithoutHelm(t, realHelm)) {
+      return;
+    }
+    let conflict = false;
+    const historyReaders = new Set<object>();
+    const incumbent = { id: "ins_test", name: "Production", created_at: "2026-01-01T00:00:00Z" };
+    const f = await fixture(t, {
+      controllerOnly: true,
+      databaseAnswer: (query, session) => {
+        if (query.includes("occ.agent_revisions")) {
+          historyReaders.add(session);
+          return { rows: [{ present: conflict }] };
+        }
+        return { rows: [incumbent] };
+      },
+      chart: {
+        values: (values) => ({ ...values, strandsBox: { workerReadiness: true } }),
+        installation: (installation) => {
+          const compute = installation.drivers.compute.configuration;
+          compute.servicePrincipalCredentials = { mode: "disabled" };
+          compute.network.providerHarness = { mode: "namespace", port: 18790 };
+          compute.runtime.modelProvider = {
+            protocol: "openai-responses",
+            baseUrl: "https://api.openai.com/v1",
+            supportsStandaloneWebSearch: false,
+          };
+          Object.assign(installation.drivers, managedBoxDrivers());
+          return installation;
+        },
+      },
+    });
+    const before = await f.state();
+    const installation = evidenceObject(
+      await yamlFile(join(f.directory, "installation.json")),
+      "Installation",
+    );
+    evidenceObject(installation.drivers, "Drivers").credential_proxy = {
+      id: "strands-box-sandbox",
+      implementation: "strands-box",
+    };
+    const path = join(f.directory, "explicit.json");
+    await writeFile(path, JSON.stringify(installation), { mode: 0o600 });
+    // Both candidate Jobs must reach the retained history before the first writer patch.
+    const args = ["--candidate-installation", path];
+    await runWithInjectedFault(f, "fail-scale-api", ...args);
+    assert.equal(historyReaders.size, 2);
+    assert.deepEqual((await assertStoppedBeforeWriters(f)).secret, before.secret);
+
+    // Even after a slow Driver load, both connections must reach history again.
+    // A different retained owner blocks shutdown despite the unchanged Installation ID.
+    await writeFile(
+      join(f.directory, "state.json"),
+      JSON.stringify({ ...(await f.state()), slowInstallationLoad: true }),
+    );
+    conflict = true;
+    const failure = await runForFailure(f.run, ...args, "--resume");
+    assert.match(failure.stderr, /no additional OCC writer was stopped/i);
+    const attempt = (await readdir(f.evidence)).find((name) =>
+      name.startsWith("upgrade-preflight-resume."),
+    );
+    assert.ok(attempt);
+    for (const component of ["api", "worker"]) {
+      const log = await f.readEvidence(attempt, `preflight-${component}.log`);
+      assert.match(log, /simulating slow Installation load/);
+      assert.match(log, /Cannot verify the existing Strands Box Credential Proxy/);
+    }
+    assert.equal(historyReaders.size, 4);
+    const after = await assertStoppedBeforeWriters(f);
+    assert.deepEqual(after.secret, before.secret);
+  });
+
   test("migration check uses the reviewed candidate without changing the deployed release", async (t) => {
     if (skipWithoutHelm(t, realHelm)) {
       return;

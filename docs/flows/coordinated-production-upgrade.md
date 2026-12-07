@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
 updated: 2026-12-07
-last_updated_session: authoring-run/4cbd28c6-10f3-468e-9d03-f7e3f7ee4253
+last_updated_session: authoring-run/3ef5462e-2c47-4d79-9621-0c274132ebab
 ---
 
 # Production image upgrade flow
@@ -107,18 +107,19 @@ the read-only Job and requires recognized history and UID-bound cleanup.
 Uncertain creation retains evidence and lock.
 
 `matches_yaml` compares candidate, [baseline](../guides/deploy/upgrade-baseline.md#record-the-release-and-its-configuration)
-and live mappings. Invalid inputs or evidence yield `Cannot compare upgrade YAML`.
-`validate_candidate_inputs` rejects `slackProxy` and `api.channelDirectoryProxyUrl`
-before plan, apply or preflight. `scripts/upgrade-gateway-routing.py:validated_baseline`
-checks both files for equivalent routing. The helper compares the resulting
-copies and preserves the original files for recovery.
-Other exceptions cover curated Codex plugins, registration wrapping and
-retired `agentNativeAdmin.sharedCookieDomain`. Immutable switches require string keys.
+and live mappings. Both commands reject retired Slack settings.
+`scripts/upgrade-gateway-routing.py:upgrade_baseline` compares copies for equivalent
+Gateway routing and [explicit managed Box selection](../guides/deploy/production-upgrade-credentials.md#installations-with-implicit-credential-proxy-delivery).
+`require_box_projection` checks startup decoding against yq. Immutable switches
+require string keys. Prepared evidence binds `box-proxy-conversion`. Before
+shutdown, including resume, both Jobs call `requireCredentialProxySelection`
+during read-only identity verification. Operators verify retirement.
+Other exceptions cover curated plugins, registration wrapping and retired
+`agentNativeAdmin.sharedCookieDomain`.
 
-For distinct stock Strands Box images, `preview_inputs` refuses fresh runtime selection
-(explicit or published) on the local baseline. `check_stock_box_images` checks before
-allocating evidence and again after matching the live Secret. Controller-only upgrades
-and prepared recovery continue.
+For separate stock Box images, `preview_inputs` and `check_stock_box_images`
+refuse runtime replacement. The native helper rechecks the live Secret.
+Controller-only upgrades and prepared recovery continue.
 
 Preparation rejects extra active Deployments or StatefulSets matching the drain selector.
 
@@ -176,10 +177,12 @@ requires a failed Job whose sole migration event confirms refusal.
 The API Job tests themes. Both Jobs check candidate startup with Helm routing
 and token readability without database access.
 
-`connectionPlan` retains private OIDC CA mounts and database preload. A read-only
-`OCC_DATABASE_URL` query compares Installation IDs with OCC and the Secret
-(five seconds per statement or lock, 15 overall). Logs omit connection errors
-and rows.
+`connectionPlan` retains private OIDC CA mounts and database preload. Read-only
+checks compare Installation IDs with OCC and the Secret via `OCC_DATABASE_URL`.
+Database verification has 15 seconds overall and five per statement. Ordinary
+identity checks also set a five-second lock timeout.
+For Box conversion, both startup and resume load Drivers under the Job deadline
+before the database timer starts. Logs omit connection errors and rows.
 
 `preflight_resume` checks history and writer identities before shutdown or Helm,
 even when stopped. Completed Helm releases skip these Jobs. Preflight verifies
@@ -388,9 +391,13 @@ requires no Agents or Secrets.
 
 ## Changelog
 
+- 2026-12-07 07:44: Start the database deadline after loading Drivers on Box resume. (authoring-run/3ef5462e-2c47-4d79-9621-0c274132ebab - 51671ea1c480a97d6ab3376527fe345899feeff2)
+
 - 2026-12-07 04:16: Recheck pending Secret writes on resume. (authoring-run/4cbd28c6-10f3-468e-9d03-f7e3f7ee4253 - d20a42a4e5be5d9158037d42b58a820111a29b7c)
 
 - 2026-12-07 02:42: Verify both writers before completion. (authoring-run/0c893570-4707-4a65-b452-4b0c753de9bf - ff6135a9cb7a57753599d763a305df4b844fe512)
+
+- 2026-12-06 03:16: Verify the retained managed Box Proxy before shutdown. (authoring-run/2048317b-c286-4aea-8b17-818402eb7f4c - d6c8ea17f3f58f45b3fec2752c21c1d26d125245)
 
 - 2026-12-06 03:04: Verify the deployment identity before saving a poll result. (authoring-run/53138a6b-663a-4686-8320-df5a0836f13e - 410ca7c18e41cc4a0ae7b9bfb615bbc27355f053)
 
