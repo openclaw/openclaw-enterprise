@@ -197,6 +197,10 @@ gatewayRouting:
   gatewayClassName: ""
   gatewayName: ""
   envoyNamespace: envoy-gateway-system
+  # Optional immutable @sha256: Envoy data-plane image pinned on the rendered
+  # EnvoyProxy (spec.provider.kubernetes.envoyDeployment.container.image),
+  # replacing post-install kubectl patch envoyproxy.
+  envoyImage: ""
   serviceType: ClusterIP
   tenantGatewayPort: 8080
   private:

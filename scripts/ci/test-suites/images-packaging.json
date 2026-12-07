@@ -42,6 +42,7 @@
     "tests/integration/container-publication-workflow.test.ts",
     "tests/integration/oidc-ca-trust.test.ts",
     "tests/integration/ci-runtime-artifact.test.ts",
+    "tests/integration/production-kubernetes-envoy-image.test.ts",
     "tests/integration/production-kubernetes-numeric-values.test.ts"
   ],
   "files": [
@@ -216,6 +217,14 @@
       "path": "tests/integration/ci-runtime-artifact.test.ts",
       "expectedTests": [
         "same-run runtime artifact prepares an owned image and supplies a real OCI build context"
+      ]
+    },
+    {
+      "path": "tests/integration/production-kubernetes-envoy-image.test.ts",
+      "expectedTests": [
+        "gatewayRouting.envoyImage renders all nodeSelector and image combinations on EnvoyProxy",
+        "gatewayRouting.envoyImage enforces immutable SHA-256 digests and string types",
+        "channelEgress.image pins the qualified Envoy digest on its EnvoyProxy"
       ]
     },
     {

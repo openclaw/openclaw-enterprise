@@ -208,6 +208,7 @@ With routing enabled, omit Compute `network.gatewayClients`.
 | `gatewayClassName`                            | Required existing Envoy GatewayClass.                                                             |
 | `gatewayName`                                 | `<release>-agent-gateways`. Use a DNS-safe Kubernetes name up to 63 characters.                   |
 | `envoyNamespace`                              | `envoy-gateway-system`. One DNS label.                                                            |
+| `envoyImage`                                  | Optional immutable `@sha256:` Envoy data-plane image pinned on the `EnvoyProxy` container.        |
 | `envoyGatewayPodLabels`                       | Select the Envoy Gateway controller for egress.                                                   |
 | `serviceType`                                 | `ClusterIP` by default. With `NodePort` or `LoadBalancer`, isolate the private listener.          |
 | `tenantGatewayPort`                           | `8080`. Must match Compute `network.gatewayPort`.                                                 |

@@ -145,7 +145,7 @@
 {{- fail "Remove obsolete gatewayRouting.envoyHttpsTargetPort. Helm derives the Envoy Pod port from gatewayRouting.private.listenerPort" -}}
 {{- else if eq $key "sandbox" -}}
 {{- fail "gatewayRouting.sandbox is obsolete. Use gatewayRouting.public.domains, listenerPort, tlsSecretName and ingressPeers" -}}
-{{- else if not (has $key (list "enabled" "gatewayClassName" "gatewayName" "envoyNamespace" "serviceType" "tenantGatewayPort" "envoyGatewayPodLabels" "private" "public")) -}}
+{{- else if not (has $key (list "enabled" "gatewayClassName" "gatewayName" "envoyNamespace" "envoyImage" "serviceType" "tenantGatewayPort" "envoyGatewayPodLabels" "private" "public")) -}}
 {{- fail (printf "unknown gatewayRouting.%s" $key) -}}
 {{- end -}}
 {{- end -}}
@@ -182,6 +182,12 @@
 {{- include "openclaw.requireString" (dict "label" "gatewayRouting.envoyNamespace" "value" $routing.envoyNamespace) -}}
 {{- if or (gt (len (toString $routing.envoyNamespace)) 63) (not (regexMatch "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$" (toString $routing.envoyNamespace))) -}}
 {{- fail "gatewayRouting.envoyNamespace must be a Kubernetes namespace name (a DNS label of at most 63 characters)" -}}
+{{- end -}}
+{{- if hasKey $routing "envoyImage" -}}
+{{- include "openclaw.requireString" (dict "label" "gatewayRouting.envoyImage" "value" $routing.envoyImage) -}}
+{{- if $routing.envoyImage -}}
+{{- include "openclaw.validateImageReference" (dict "label" "gatewayRouting.envoyImage" "image" $routing.envoyImage) -}}
+{{- end -}}
 {{- end -}}
 {{- if not (kindIs "map" $routing.private.issuerRef) -}}{{- fail "gatewayRouting.private.issuerRef must be configured" -}}{{- end -}}
 {{- range $key, $value := $routing.private.issuerRef -}}
