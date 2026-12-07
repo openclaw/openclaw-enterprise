@@ -220,8 +220,13 @@ function main() {
     try {
       const nativeSetup = () => {
         const state = fs.mkdtempSync(path.join(temporary, "workspace-seed-"));
+        const config = path.join(state, "openclaw.json");
+        fs.writeFileSync(config, JSON.stringify({
+          agents: { defaults: { workspace }, entries: { main: { workspace } } },
+          gateway: { mode: "local" },
+        }), { mode: 0o600 });
         const result = spawnSync(process.execPath, [executable, ...${JSON.stringify(OPENCLAW_WORKSPACE_SEED_ARGUMENTS)}, workspace], {
-          env: { ...process.env, OPENCLAW_STATE_DIR: state, OPENCLAW_CONFIG_PATH: path.join(state, "openclaw.json") },
+          env: { ...process.env, OPENCLAW_STATE_DIR: state, OPENCLAW_CONFIG_PATH: config },
           stdio: ["ignore", "pipe", "pipe"], timeout: 120000, maxBuffer: 1048576,
         });
         if (result.error || result.status !== 0) {

@@ -5662,11 +5662,14 @@ if (!baseline.error && baseline.status !== 0) releaseExitedOpenClawState(nodeEnv
 let workspaceSetupCommand = "openclaw setup --baseline";
 const workspaceBootstrap = JSON.parse(process.env.OPENCLAW_WORKSPACE_BOOTSTRAP || "{}");
 if (!baseline.error && baseline.status === 0 && !baseline.terminating && workspaceBootstrap.skipBootstrap !== true) {
-  workspaceSetupCommand = "openclaw agents add";
+  workspaceSetupCommand = "openclaw setup --non-interactive";
   const scratch = require("node:fs").mkdtempSync(join(require("node:os").tmpdir(), "oce-workspace-seed-"));
   const seedConfig = join(scratch, "openclaw.json");
   try {
-    writeFileSync(seedConfig, JSON.stringify({ agents: { defaults: workspaceBootstrap } }), { mode: 0o600 });
+    writeFileSync(seedConfig, JSON.stringify({
+      agents: { defaults: workspaceBootstrap, entries: { main: { workspace: workspaceDirectory } } },
+      gateway: { mode: "local" },
+    }), { mode: 0o600 });
     const seedResult = openSync(baselineResultPath, "w", 0o600);
     try {
       const seedOutput = openSync(baselineOutputPath, "a", 0o600);

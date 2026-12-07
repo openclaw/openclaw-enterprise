@@ -5,14 +5,23 @@ import { EXITED_OPENCLAW_STATE_STOP_WAIT_MS } from "./embedded-gateway-owner.ts"
 
 const STARTUP_PHASE_EVENT = "runtime.startup_phase";
 
-// Seed native files and Git metadata before the first turn. Call this with
-// disposable OpenClaw configuration and state so the temporary Agent is never
-// registered in the serving Gateway or Harness.
+// A preconfigured temporary roster lets setup seed native files without publishing
+// a new Agent identity. Disable onboarding actions unrelated to the workspace.
 export const OPENCLAW_WORKSPACE_SEED_ARGUMENTS = [
-  "agents",
-  "add",
-  "workspace-seed",
+  "setup",
   "--non-interactive",
+  "--accept-risk",
+  "--mode",
+  "local",
+  "--auth-choice",
+  "skip",
+  "--skip-daemon",
+  "--skip-channels",
+  "--skip-skills",
+  "--skip-search",
+  "--skip-health",
+  "--skip-ui",
+  "--skip-hooks",
   "--json",
   "--workspace",
 ] as const;

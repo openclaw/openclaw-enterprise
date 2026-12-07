@@ -64,7 +64,7 @@ const substitute = [
   'const cp = require("node:child_process");',
   'const realSpawn = cp.spawn;',
   'cp.spawn = (command, args, options) => {',
-  'if (args[1] === "setup" || args[1] === "agents") return realSpawn(command, args, options);',
+  'if (args[1] === "setup") return realSpawn(command, args, options);',
   'if (!JSON.parse(process.env.OPENCLAW_WORKSPACE_BOOTSTRAP).skipBootstrap) require("node:assert/strict").ok(require("node:fs").readFileSync("/home/node/workspace/AGENTS.md", "utf8").length > 0);',
   'console.log("WORKSPACE_CHILD_STARTED");',
   'return new (require("node:events").EventEmitter)();',
@@ -102,11 +102,20 @@ for (let attempt = 0; attempt < 3; attempt++) {
     assert.equal(existsSync("/home/node/workspace/AGENTS.md"), false);
     continue;
   }
-  for (const name of ["AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md", "BOOTSTRAP.md"]) {
+  for (const name of ["AGENTS.md", "SOUL.md", "USER.md"]) {
     assert.ok(readFileSync("/home/node/workspace/" + name, "utf8").length > 0);
   }
-  if (attempt === 2) assert.equal(readFileSync("/home/node/workspace/AGENTS.md", "utf8"), sentinel);
+  if (attempt === 1) {
+    assert.ok(readFileSync("/home/node/workspace/IDENTITY.md", "utf8").length > 0);
+    assert.ok(readFileSync("/home/node/workspace/BOOTSTRAP.md", "utf8").length > 0);
+  } else {
+    assert.equal(readFileSync("/home/node/workspace/AGENTS.md", "utf8"), sentinel);
+    assert.equal(readFileSync("/home/node/workspace/IDENTITY.md", "utf8"), "");
+    // Native setup treats the explicit identity as an already configured profile.
+    assert.equal(existsSync("/home/node/workspace/BOOTSTRAP.md"), false);
+  }
   writeFileSync("/home/node/workspace/AGENTS.md", sentinel);
+  writeFileSync("/home/node/workspace/IDENTITY.md", "");
 }
 // An invalid bootstrap setting fails native setup. The Harness holds instead of
 // exiting and serves the held check on its Compute status port (finding 2686).

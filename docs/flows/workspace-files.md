@@ -109,8 +109,8 @@ acknowledgments. The verifier uses `OPENCLAW_WORKSPACE_DIR` after relocation.
 
 The runner validates setup identity and paths, rejects symlinks and conflicts, and
 checks the pinned OpenClaw version and template digest in
-`packages/contracts/src/workspace-defaults.ts`. Native `agents add` seeds files and
-Git with temporary configuration and state. Supplied files, including empty
+`packages/contracts/src/workspace-defaults.ts`. Native setup seeds files and Git
+with a temporary roster and state. Supplied files, including empty
 strings, replace absent, stock, or matching content atomically. The runner repeats
 seeding, verifies the files, and writes `.oce-workspace-setup.json` atomically.
 
@@ -201,7 +201,7 @@ owns recovery. Native provisioning requires Sandbox; expired unpaired setup awai
   Agent identity in the Harness PVC's `/home/node/.openclaw-node` until Agent
   deletion (mode `0700`, nonroot initializer).
 - The Kubernetes Harness runs `setup --baseline` with admitted options. When
-  bootstrap is enabled, `agents add` seeds missing files with temporary state
+  bootstrap is enabled, non-interactive setup seeds missing files with temporary state
   before either child starts. Failure holds startup. Stop waits for setup.
   Under `tini`, Codex uses the managed PATH and node waits for pairing input.
   Neither receives OCC's key.
