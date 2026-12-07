@@ -1,7 +1,17 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  chmod,
+  link,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { createServer } from "node:http";
 import { text } from "node:stream/consumers";
 import { tmpdir } from "node:os";
@@ -62,6 +72,7 @@ import {
   gatewayRouting,
   routedGatewayConfiguration,
 } from "../helpers/kubernetes-routed-scenarios.mjs";
+import { fileProgram, openReceipt, workspaceClaim } from "../helpers/strands-stock-workspaces.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 type Context = Parameters<typeof strandsBoxResources>[0];
@@ -175,6 +186,113 @@ test("only the stock supervisor receives the API key and unmasked procfs", async
   assert.ok(receiver.pod.containers.every((c) => !c.securityContext?.procMount));
   assert.match(receiver.data["box.toml"]!, /container-agent = true/u);
   assert.match(receiver.workload.secretEnvironment.OPENAI_API_KEY, /^\/run\/strands-secrets\//u);
+});
+
+test("stock Box keeps one workspace claim per Agent across revisions", async () => {
+  // Prepare each revision through Compute. Match the stock Pod's two mounts to the
+  // actual claim object, independently of the implementation's naming convention.
+  async function claim(agentId: string, revision: number) {
+    const id = "rev_" + randomUUID();
+    const { context, objects } = await preparedHarnessFixture(undefined, undefined, {
+      agentId,
+      revision,
+      id,
+      servicePrincipalId: `service-agent-${agentId}`,
+    });
+    assert.equal(context.revision.id, id);
+    const name = workspaceClaim(render(context).pod);
+    const pvc = [...objects.values()].find(
+      (object) =>
+        object.kind === "PersistentVolumeClaim" &&
+        object.metadata.namespace === context.namespace.name &&
+        object.metadata.name === name,
+    );
+    assert.ok(pvc, "The stock Pod must use a claim prepared in its tenant.");
+    assert.equal(pvc.metadata.annotations["openclaw.dev/namespace-id"], context.namespace.id);
+    assert.equal(pvc.metadata.annotations["openclaw.dev/agent-id"], agentId);
+    return { tenant: context.namespace.name, name };
+  }
+  const a = "agt_" + randomUUID();
+  const b = "agt_" + randomUUID();
+  const first = await claim(a, 1);
+  const peer = await claim(b, 1);
+  assert.equal(peer.tenant, first.tenant);
+  assert.notEqual(peer.name, first.name);
+  assert.deepEqual(await claim(a, 2), first);
+});
+
+const linuxFiles = {
+  skip: process.platform !== "linux" && "The file checks use Linux /proc/self/fd.",
+};
+
+test("stock workspace checks reject a visible peer", linuxFiles, async (t) => {
+  const root = await temporaryDirectory(t, "stock-workspace-");
+  await chmod(root, 0o700);
+  const content = "local edit";
+  await writeFile(join(root, "USER.md"), content);
+  function check(phase: "seed" | "check", workspace = root) {
+    // Run the same serialized file check as the ordinary file node. Use the local
+    // test UID. This control needs no cluster or assumption about the host UID.
+    const input = fileProgram(workspace, process.getuid!(), {
+      phase,
+      content,
+      own: "own",
+      peer: "peer",
+      marker: "own bytes",
+    });
+    const result = spawnSync(process.execPath, ["--input-type=module", "-"], {
+      input,
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  }
+  assert.equal(check("seed"), "verified");
+  assert.equal(check("check"), "verified");
+  await writeFile(join(root, "USER.md"), "stale");
+  assert.equal(check("check"), "USER.md");
+  await writeFile(join(root, "USER.md"), content);
+  // Even the right bytes must fail if another name aliases the same file.
+  const alias = join(root, "alias");
+  await link(join(root, "USER.md"), alias);
+  assert.equal(check("check"), "USER.md");
+  await rm(alias);
+  await symlink(root, alias);
+  assert.equal(check("check", alias), "workspace owner");
+  await rm(alias);
+  assert.equal(check("check"), "verified");
+  await mkdir(join(root, "peer"));
+  const peer = join(root, "peer", "marker");
+  await writeFile(peer, "peer bytes");
+  assert.equal(check("check"), "peer path");
+  assert.equal(await readFile(peer, "utf8"), "peer bytes");
+});
+
+test("stock workspace receipt refuses a replaced audit path", linuxFiles, async (t) => {
+  const root = await temporaryDirectory(t, "stock-receipt-");
+  const dir = join(root, "private");
+  await mkdir(dir, { mode: 0o700 });
+  const path = join(dir, "audit");
+  const { save, read } = openReceipt(t, path);
+  save({ event: "intent" });
+  const original = await readFile(path, "utf8");
+  assert.equal(JSON.parse(original).event, "intent");
+  assert.equal(read(), original);
+
+  // An identical copy cannot stand in for the original audit trail.
+  const saved = join(root, "saved");
+  await rename(path, saved);
+  await writeFile(path, original, { mode: 0o600 });
+  assert.throws(read, /Cannot verify the workspace receipt/u);
+
+  // Even the original file under a replacement parent must stop dispatch.
+  await rename(dir, join(root, "moved"));
+  await mkdir(dir, { mode: 0o700 });
+  await rename(saved, path);
+  assert.throws(() => save({ event: "intent" }), /Cannot verify the workspace receipt/u);
+  assert.equal(await readFile(path, "utf8"), original);
+  assert.equal(await readFile(join(root, "moved", "audit"), "utf8"), original);
 });
 
 function standaloneGitPolicy() {
