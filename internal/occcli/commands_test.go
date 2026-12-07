@@ -1678,7 +1678,6 @@ func TestFirstDeploymentCommandsUseExplicitRoutes(t *testing.T) {
 					if r.URL.RawQuery != "development=true" {
 						t.Errorf("unexpected query: %s", r.URL.RawQuery)
 					}
-
 				}
 				w.Header().Set("Content-Type", "application/json")
 				if command == "deploy-first" {

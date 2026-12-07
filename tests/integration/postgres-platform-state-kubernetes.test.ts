@@ -922,6 +922,7 @@ stateCase(
       "configurationKind",
       "createdAt",
       "credentialSources",
+      "development",
       "gatewayManagedMode",
       "harness",
       "harnessAuth",
@@ -929,6 +930,7 @@ stateCase(
       "namespaceId",
       "revision",
     ]);
+    assert.equal(firstRevision.development, true);
     assert.equal(firstRevision.namespaceId, namespaceA);
     assert.equal(firstRevision.agentId, primary.id);
     assert.equal(firstRevision.revision, 1);

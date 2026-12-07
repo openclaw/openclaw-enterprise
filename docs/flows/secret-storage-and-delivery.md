@@ -137,8 +137,10 @@ Reruns check the grant and keep the same model, Harness, and Sandbox Driver.
 - Codex with OpenShell uses Credential Proxy for an OpenAI key or Codex PAT.
 
 The first two paths require `--development` each time First Agent deploys.
-Tools can copy the key. The helper checks the choice before asking for or
-replacing the key. It can inspect an existing deployment without that flag.
+Tools can copy the key. First Agent checks the choice before asking for or
+replacing the key. On retry it first looks for an accepted deployment. It can
+resume that deployment without the flag. If it needs a new deployment, it
+checks the flag before restoring a grant or transport credential.
 
 Only a missing record file starts a new record. First Agent leaves unrecognized
 records intact. Without a saved Source ID, it looks up the recorded name.

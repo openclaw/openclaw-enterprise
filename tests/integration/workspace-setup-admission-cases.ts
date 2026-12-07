@@ -628,6 +628,7 @@ export function registerHarnessPlacementAdmissionCases({
         const provisioned = await f.request("POST", `${f.path}/provision`, {
           body: {
             requestId,
+            development: true,
             name: "Provisioned Codex",
             executionMode: "dedicated",
             configuration: { kind: "agent", values: codex.data.values },
