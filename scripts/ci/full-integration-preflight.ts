@@ -261,6 +261,14 @@ function matchesDispatcher(user: unknown, actorId: number, actor: string) {
   return typeof login === "string" && login.toLowerCase() === actor.toLowerCase();
 }
 
+function canRetry(response: Response) {
+  return (
+    [502, 503, 504].includes(response.status) &&
+    !response.headers.has("retry-after") &&
+    response.headers.get("x-ratelimit-remaining") !== "0"
+  );
+}
+
 async function fetchGithubJson(
   { repository, token, path }: GithubRequest,
   progress: Progress,
@@ -273,6 +281,7 @@ async function fetchGithubJson(
     "X-GitHub-Api-Version": "2022-11-28",
     "User-Agent": "openclaw-enterprise-full-integration",
   };
+  const isJobList = path.startsWith("/actions/runs/") && path.includes("/jobs?");
   let retried = false;
   function recordFailure(reason: "transport" | "body" | `http-${number | "other"}`) {
     // Several reads share one admission stage. Only fixed labels can enter the public step name.
@@ -280,7 +289,7 @@ async function fetchGithubJson(
     if (path.startsWith("/actions/artifacts?")) {
       resource = "artifacts-";
     } else if (path.startsWith("/actions/runs/")) {
-      resource = path.includes("/jobs?") ? "jobs-" : "attempt-";
+      resource = isJobList ? "jobs-" : "attempt-";
     }
     progress.readFailure = resource + (retried ? "retry-" : "") + reason;
   }
@@ -289,22 +298,26 @@ async function fetchGithubJson(
     recordFailure("transport");
     throw error;
   });
-  // Spend the retry on at most one GET across all reads in this preflight.
-  if (
-    retry.available &&
-    [502, 503, 504].includes(response.status) &&
-    !response.headers.has("retry-after") &&
-    response.headers.get("x-ratelimit-remaining") !== "0"
-  ) {
+  // Only one scheduled GET can retry. A slow jobs endpoint can outlast the
+  // first retry timeout. Give that same read one last chance before failing closed.
+  if (retry.available && canRetry(response)) {
     retry.available = false;
     retried = true;
-    // A broken or stalled error body must not delay the replacement GET.
-    void response.body?.cancel().catch(() => undefined);
-    await new Promise((resolve) => setTimeout(resolve, 250));
-    response = await fetch(url, { headers, signal: AbortSignal.timeout(10_000) }).catch(() => {
+    const retryRead = async (previous: Response | undefined, delayMs: number) => {
+      // A broken or stalled error body must not delay the replacement GET.
+      void previous?.body?.cancel().catch(() => undefined);
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      return fetch(url, { headers, signal: AbortSignal.timeout(10_000) }).catch(() => undefined);
+    };
+    let replacement = await retryRead(response, 250);
+    if (isJobList && (!replacement || canRetry(replacement))) {
+      replacement = await retryRead(replacement, 1_000);
+    }
+    if (!replacement) {
       recordFailure("transport");
       throw new Error("GitHub API retry failed.");
-    });
+    }
+    response = replacement;
   }
   if (!response.ok) {
     const status = [401, 403, 404, 429, 500, 502, 503, 504].includes(response.status)

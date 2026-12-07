@@ -1,7 +1,7 @@
 ---
 created: 2026-09-04
-updated: "2026-12-03 16:35"
-last_updated_session: "authoring-run/46f309af-fac9-44c6-b669-1bbf087f08f4"
+updated: "2026-12-07 12:22"
+last_updated_session: "authoring-run/9080a636-d363-433a-8eb2-5a474c35cf8c"
 ---
 
 # GitHub Actions testing flow
@@ -105,7 +105,7 @@ Focused jobs verify SHA and ordered PR parents. QA materializes only the
 before excluding another workflow. Missing, invalid or repeated job IDs within
 an attempt page stop admission even when the count matches.
 
-Scheduled GETs share one 502/503/504 retry. `Retry-After` or zero quota suppresses it. Admission and coverage share one short-list recheck (limit 100).
+Each scheduled preflight can retry one GET after HTTP 502, 503, or 504. If a job list retry loses the connection or returns one of those codes, preflight tries once more. `Retry-After` or zero quota stops retries. Admission and coverage share one short-list recheck (limit 100).
 Starting or claiming coverage requires complete lists, nondecreasing totals
 and preserved eligible artifact IDs, runs, SHAs and timestamps.
 Matching short admission pages permit only a skip after rechecking the newest
@@ -299,6 +299,8 @@ awaits an approved resource ledger.
 
 ## Changelog
 
+- 2026-12-07 12:22: Explain job list retries. (authoring-run/9080a636-d363-433a-8eb2-5a474c35cf8c - 9e3dac4d9bd1649d8a890300bb0f91f10ed1b3ab)
+
 - 2026-12-03 16:35: Trace registry handoff. (authoring-run/46f309af-fac9-44c6-b669-1bbf087f08f4 - f582e3f8509673237c7267dedd08c4c5b153ae2d)
 
 - 2026-12-03 12:42: Locate direct causes. (authoring-run/d217e062-37c3-4816-870d-ee8a6573376b - 0f7b19331790b5e487fb1b1917283b555a5603f1)
@@ -410,11 +412,5 @@ awaits an approved resource ledger.
 - 2026-11-10 16:05: Preserve cleanup failures across missing-state retries. (authoring-run/9259c9bd-8e96-4172-ba73-d945dedd0c0e - ef14f2ab13e47d703fd4bddac3c1862de65b0092)
 
 - 2026-11-10 16:02: Document installation receipt retention. (authoring-run/a06db5de-e6ec-40b7-811e-7f04ff14b7e2 - 242eed4481d16c13227383acd8b58c4d8757ae1f)
-
-- 2026-11-10 15:47: Require final lane cleanup evidence for execution coverage. (authoring-run/8af45432-2706-4ed9-aafd-7750cfea1905 - 60dba17cf36b796aee257e61499803b5dacc5a8c)
-
-- 2026-11-10 13:06: Admit navigation in docs-only CI. (authoring-run/3fcf2723-e440-4ce4-8994-00066241bc2b - 554857e441d9348adfac651bd382c17ffef67c8d)
-
-- 2026-11-10 12:53: Trace cache observations. (authoring-run/9ff30b3c-1145-4acb-9fa3-8a4eb3a5e594 - dd7a47c0e1d7428068bdc79d311ceb07fbea767f)
 
 [GitHub Actions testing documentation history](github-actions-testing/history.md) preserves the older dated entries.
