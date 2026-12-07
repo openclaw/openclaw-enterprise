@@ -6,8 +6,6 @@ const main = "refs/heads/main";
 const shaPattern = /^[a-f0-9]{40}$/;
 const pageSize = 100;
 const maximumHistoryRuns = 1000;
-const maximumAttemptJobs = 100;
-const completedJobPageSize = 15;
 type UnmarkedEvent = "push" | "workflow_dispatch";
 const maximumRecentJobReads = 64;
 const legacyClockWindow = 60 * 60 * 1000;
@@ -102,6 +100,14 @@ function timestamp(value: unknown): number {
   const result = Date.parse(value);
   requireValid(Number.isSafeInteger(result));
   return result;
+}
+
+function rows(response: unknown, key: string): Json[] {
+  const page = record(response);
+  const values = page[key];
+  requireValid(Array.isArray(values) && page.total_count === values.length);
+  requireValid(values.length <= pageSize);
+  return values.map(record);
 }
 
 function markerPage(response: unknown, name: string) {
@@ -213,32 +219,29 @@ async function officialAttempt(read: ReadGithub, marker: Marker): Promise<Json |
   return run;
 }
 
-function attemptJobs(read: ReadGithub, marker: Marker, run: Json): Promise<Json[]> {
-  // Large job lists can time out. Page completed attempts only, so a live
-  // attempt cannot combine job states from different reads.
-  const completed = run.status === "completed";
-  return readPages(read, `/actions/runs/${marker.runId}/attempts/1/jobs`, {
-    key: "jobs",
-    perPage: completed ? completedJobPageSize : maximumAttemptJobs,
-    limit: maximumAttemptJobs,
-    validate(job) {
+async function attemptJobs(read: ReadGithub, marker: Marker, run: Json): Promise<Json[]> {
+  const jobs = rows(
+    await read(`/actions/runs/${marker.runId}/attempts/1/jobs?per_page=${pageSize}`),
+    "jobs",
+  );
+  requireValid(new Set(jobs.map((job) => id(job.id))).size === jobs.length);
+  for (const job of jobs) {
+    requireValid(
+      job.run_id === marker.runId && job.run_attempt === 1 && job.head_sha === marker.sha,
+    );
+    if (run.status === "completed") {
+      // A stale queued job can hide the suite start that sets the cooldown.
       requireValid(
-        job.run_id === marker.runId && job.run_attempt === 1 && job.head_sha === marker.sha,
+        job.status === "completed" &&
+          typeof job.conclusion === "string" &&
+          job.conclusion.trim().length > 0,
       );
-      if (completed) {
-        // A stale page can hide a lane start that still counts toward cooldown.
-        requireValid(
-          job.status === "completed" &&
-            typeof job.conclusion === "string" &&
-            job.conclusion.trim().length > 0,
-        );
-        if (job.conclusion !== "skipped") {
-          timestamp(job.started_at);
-          timestamp(job.completed_at);
-        }
+      if (job.conclusion !== "skipped") {
+        requireValid(timestamp(job.started_at) <= timestamp(job.completed_at));
       }
-    },
-  });
+    }
+  }
+  return jobs;
 }
 
 function executionJobName(job: Json): string {
@@ -287,63 +290,36 @@ function requireMarkerStep(jobs: Json[], jobName: string, stepName: string) {
   return { job, completedAt: timestamp(step.completed_at) };
 }
 
-async function readPages(
-  read: ReadGithub,
-  path: string,
-  options: {
-    key: "jobs" | "workflow_runs";
-    filters?: Record<string, string>;
-    perPage: number;
-    limit: number;
-    validate?: (row: Json) => void;
-  },
-): Promise<Json[]> {
-  const rows: Json[] = [];
-  const ids = new Set<number>();
-  let total: number | undefined;
+async function workflowRuns(read: ReadGithub, event: UnmarkedEvent): Promise<Json[]> {
+  const runs: Json[] = [];
+  let total = 0;
   for (let page = 1; ; page += 1) {
     const query = new URLSearchParams({
-      ...options.filters,
-      per_page: String(options.perPage),
+      branch: "main",
+      event,
+      per_page: String(pageSize),
+      page: String(page),
     });
-    if (options.perPage < options.limit) {
-      query.set("page", String(page));
-    }
-    const response = record(await read(`${path}?${query}`));
+    const response = record(await read(`/actions/workflows/${workflowId}/runs?${query}`));
     const count = response.total_count;
-    const values = response[options.key];
+    const records = response.workflow_runs;
     requireValid(
       typeof count === "number" &&
         Number.isSafeInteger(count) &&
         count >= 0 &&
-        count <= options.limit &&
-        (total === undefined || count === total) &&
-        Array.isArray(values) &&
-        values.length === Math.min(options.perPage, count - rows.length),
+        count < maximumHistoryRuns &&
+        Array.isArray(records) &&
+        (page === 1 || count === total) &&
+        records.length === Math.min(pageSize, count - runs.length),
     );
     total = count;
-    for (const value of values) {
-      const row = record(value);
-      const rowId = id(row.id);
-      requireValid(!ids.has(rowId));
-      ids.add(rowId);
-      options.validate?.(row);
-      rows.push(row);
-    }
-    if (rows.length === total) {
-      return rows;
+    runs.push(...records.map(record));
+    if (runs.length === total) {
+      break;
     }
   }
-}
-
-function workflowRuns(read: ReadGithub, event: UnmarkedEvent): Promise<Json[]> {
-  return readPages(read, `/actions/workflows/${workflowId}/runs`, {
-    key: "workflow_runs",
-    filters: { branch: "main", event },
-    perPage: pageSize,
-    // The API can truncate filtered history at this count.
-    limit: maximumHistoryRuns - 1,
-  });
+  requireValid(new Set(runs.map((run) => id(run.id))).size === runs.length);
+  return runs;
 }
 
 async function readUnmarkedClock(

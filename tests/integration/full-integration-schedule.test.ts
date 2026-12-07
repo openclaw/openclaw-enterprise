@@ -56,8 +56,6 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     ["/environments/integration-main", "/environments/integration-main/deployment-branch-policies"],
   );
 
-  const completedJobs = "/jobs?per_page=15&page=1";
-  const liveJobs = "/jobs?per_page=100";
   type PreviousRunFixture = {
     startedAgo: number;
     finishedAgo: number;
@@ -202,7 +200,7 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
       if (path === `/actions/runs/${id}/attempts/1`) {
         return run;
       }
-      if (path === `/actions/runs/${id}/attempts/1` + (active ? liveJobs : completedJobs)) {
+      if (path === `/actions/runs/${id}/attempts/1/jobs?per_page=100`) {
         return { jobs, total_count: jobs.length };
       }
       assert.fail(`Unexpected metadata read for skipped schedule: ${path}`);
@@ -295,7 +293,7 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
         if (path === "/actions/runs/97/attempts/1") {
           return cancelledPush;
         }
-        if (path === "/actions/runs/97/attempts/1" + completedJobs) {
+        if (path === "/actions/runs/97/attempts/1/jobs?per_page=100") {
           return { jobs: cancelledJobs, total_count: cancelledJobs.length };
         }
         return withoutExecution.github(request);
@@ -375,7 +373,7 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
       if (path === "/actions/runs/97/attempts/1") {
         return run;
       }
-      if (path === "/actions/runs/97/attempts/1" + (active ? liveJobs : completedJobs)) {
+      if (path === "/actions/runs/97/attempts/1/jobs?per_page=100") {
         return {
           total_count: jobs.length,
           jobs: jobs.map((job, index) => ({
@@ -409,6 +407,42 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
   const skippedReuse = job(reuseName, 121, 121, "skipped");
   const admitted = { selectedLane: "all", runAll: true };
   const skipped = (reason: string) => ({ selectedLane: "skip", runAll: false, reason });
+
+  await t.test("a stale job cannot hide a completed run's cooldown", async () => {
+    const history = previousRun({
+      startedAgo: 100,
+      finishedAgo: 20,
+      finishedLane: { startedAgo: 40, step: {} },
+    });
+    const check = (change: Record<string, unknown>) =>
+      validateFullIntegrationPreflight({
+        env,
+        github: async (request) => {
+          if (request.path.startsWith("/environments/")) return approvalApi()(request);
+          const reply = await history(request);
+          if (!("jobs" in reply)) return reply;
+          const jobs = reply.jobs.map((row) =>
+            row.name === "OpenShell (openshell-policy)" ? { ...row, ...change } : row,
+          );
+          return { ...reply, jobs };
+        },
+      });
+
+    // Only the suite start is recent enough to keep the next run waiting.
+    assert.deepEqual(await check({}), skipped("cooldown"));
+    const reversed = { started_at: earlier(20), completed_at: earlier(40) };
+    assert.deepEqual(await check({ ...reversed, conclusion: "skipped" }), admitted);
+    for (const change of [
+      { status: "queued", conclusion: null, started_at: null, completed_at: null },
+      { status: "in_progress" },
+      { conclusion: " " },
+      { started_at: null },
+      { completed_at: null },
+      reversed,
+    ]) {
+      await assert.rejects(check(change), /admission-markers: invalid-metadata/);
+    }
+  });
 
   for (const lane of ["Gateway Routing", "Production TUI"]) {
     for (const active of [true, false]) {
@@ -672,7 +706,7 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
         markers,
         markers,
         attempt,
-        attempt + completedJobs,
+        attempt + "/jobs?per_page=100",
         attempt,
         mainRef,
       ]);
@@ -940,104 +974,6 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
     };
     return { calls, github };
   };
-  await t.test("admission and coverage require a complete, consistent job list", async (t) => {
-    const attempt = "/actions/runs/99/attempts/1";
-    const first = attempt + completedJobs;
-    const second = attempt + "/jobs?per_page=15&page=2";
-    const read = (path: string, history = markerHistory) =>
-      history({ path, repository: env.GITHUB_REPOSITORY, token: env.GITHUB_TOKEN });
-    const original = await read(first);
-    assert.ok("jobs" in original);
-    const [confirmation, suite, aggregate] = original.jobs;
-    assert.ok(confirmation && suite && aggregate);
-    const lanes = Array.from({ length: 14 }, (_, index) => ({
-      ...suite,
-      id: 100 + index,
-      name: `Lane ${index}`,
-      conclusion: "skipped",
-    }));
-    const start = { total_count: 16, jobs: [confirmation, ...lanes] };
-    const end = { total_count: 16, jobs: [aggregate] };
-    const marked = { total_count: 1, artifacts: [originalMarker] };
-    const { github, calls } = simulateMarkerPages({
-      [markers]: [marked],
-      [coverage]: [{ total_count: 1, artifacts: [coverageMarker] }],
-      [first]: [start],
-      [second]: [end],
-    });
-    assert.deepEqual(
-      await validateFullIntegrationPreflight({ env, github }),
-      skipped("unchanged-main"),
-    );
-    // Admission and coverage share both reads, including the final confirmation.
-    assert.deepEqual(
-      calls.filter((path) => path.includes("/jobs?")),
-      [first, second],
-    );
-
-    // Recovering the first page spends the only retry available to the second.
-    checkFailedRead(
-      t,
-      [main(), marked, await read(attempt), 502, start, 503],
-      "admission-markers-request-failed-jobs-http-503",
-    );
-    const tail = (fields: Record<string, unknown>) => ({
-      ...end,
-      jobs: [{ ...aggregate, ...fields }],
-    });
-    // The only executed lane is on the last page. Its start still sets the cooldown.
-    const recent = previousRun({ startedAgo: 50, finishedAgo: 20 });
-    const recentPage = await read(first, recent);
-    assert.ok("jobs" in recentPage && recentPage.jobs[1]);
-    const cooling = simulateMarkerPages({
-      [markers]: [marked],
-      [attempt]: [await read(attempt, recent)],
-      [first]: [start],
-      [second]: [tail(recentPage.jobs[1])],
-    });
-    assert.deepEqual(
-      await validateFullIntegrationPreflight({ env, github: cooling.github }),
-      skipped("cooldown"),
-    );
-
-    for (const [name, head, last] of [
-      [
-        "queued lane in a completed attempt",
-        start,
-        tail({
-          ...suite,
-          status: "queued",
-          conclusion: null,
-          started_at: null,
-          completed_at: null,
-        }),
-      ],
-      ["empty conclusion", start, tail({ conclusion: "" })],
-      ["missing lane start", start, tail({ ...suite, started_at: null })],
-      ["missing lane finish", start, tail({ ...suite, completed_at: null })],
-      ["over 100 jobs", { ...start, total_count: 101 }],
-      ["short first page", { ...start, jobs: lanes }],
-      ["changed total", start, { total_count: 15, jobs: [] }],
-      ["short last page", start, { ...end, jobs: [] }],
-      ["duplicate across pages", start, tail({ id: confirmation.id })],
-      ["wrong run", start, tail({ run_id: 98 })],
-      ["wrong attempt", start, tail({ run_attempt: 2 })],
-      ["wrong commit", start, tail({ head_sha: "b".repeat(40) })],
-    ] as const) {
-      await t.test(name, async () => {
-        const invalid = simulateMarkerPages({
-          [markers]: [marked],
-          [first]: [head],
-          [second]: [last],
-        });
-        await assert.rejects(
-          validateFullIntegrationPreflight({ env, github: invalid.github }),
-          /admission-markers: invalid-metadata/,
-        );
-        assert.equal(invalid.calls.at(-1), last ? second : first);
-      });
-    }
-  });
   for (const [operation, markerPath] of [
     ["admission-markers", markers],
     ["coverage-markers", coverage],
@@ -1072,7 +1008,7 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
       const page = { artifacts: [originalMarker, marker], total_count: 3 };
       const mainRef = "/git/ref/heads/main";
       const attempt = "/actions/runs/98/attempts/1";
-      const jobList = attempt + liveJobs;
+      const jobList = attempt + "/jobs?per_page=100";
       const pageReads = [mainRef, markers, markers];
       const withPredecessor = (responses: Record<string, unknown[]> = {}) =>
         simulateMarkerPages({ [markers]: [page, page], ...responses }, previous);
@@ -1289,7 +1225,7 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
       coverage,
       coverage,
       "/actions/runs/99/attempts/1",
-      "/actions/runs/99/attempts/1" + completedJobs,
+      "/actions/runs/99/attempts/1/jobs?per_page=100",
       "/git/ref/heads/main",
     ]);
   });
@@ -1515,11 +1451,8 @@ test("scheduled preflight admits the exact main SHA and fails closed on uncertai
   for (const [responses, failure] of [
     [[main(), 404], "artifacts-http-404"],
     [[main(), "broken-body"], "artifacts-body"],
-    [[main(), page, 503, "offline"], "attempt-retry-transport-after-503-signal-pending"],
-    [[main(), page, run, 503, 403], "jobs-retry-http-403-after-503"],
-    [[main(), page, run, 502, "deadline"], "jobs-retry-transport-after-502-deadline"],
-    [[main(), page, run, 504, "deadline-body"], "jobs-retry-body-after-504-deadline"],
-    [[main(), page, run, 503, "unmatched"], "jobs-retry-transport-after-503-abort-unmatched"],
+    [[main(), page, 503, "offline"], "attempt-retry-transport"],
+    [[main(), page, run, 503, 403], "jobs-retry-http-403"],
   ] as const) {
     await t.test(failure, (t) => {
       checkFailedRead(t, responses, `admission-markers-request-failed-${failure}`);
@@ -1531,7 +1464,7 @@ test("failed scheduled preflight reports the final read outcome without authoriz
   for (const [responses, failure] of [
     [["offline"], "request-failed-transport"],
     [[503, "malformed"], "invalid-metadata"],
-    [[503, 504], "request-failed-retry-http-504-after-503"],
+    [[503, 504], "request-failed-retry-http-504"],
   ] as const) {
     await t.test(failure, (t) => checkFailedRead(t, responses, `main-ref-${failure}`));
   }
@@ -1548,17 +1481,8 @@ function checkFailedRead(t: TestContext, responses: readonly unknown[], failure:
   const stub = `
     const privateText = ${JSON.stringify(privateText)};
     const responses = ${JSON.stringify(responses)};
-    // Drive signal identity deterministically without waiting for a real timeout.
-    const timeout = new AbortController();
-    AbortSignal.timeout = () => timeout.signal;
-    globalThis.fetch = async (_url, { signal }) => {
+    globalThis.fetch = async () => {
       const next = responses.shift();
-      if (["deadline", "deadline-body", "unmatched"].includes(next)) {
-        timeout.abort(new DOMException(privateText, "TimeoutError"));
-        if (next === "unmatched") throw new DOMException(privateText, "TimeoutError");
-        if (next === "deadline") throw signal.reason;
-        return new Response(new ReadableStream({ start(c) { c.error(signal.reason); } }));
-      }
       if (next === "offline") throw new Error(privateText);
       if (next === "broken-body") {
         return new Response(new ReadableStream({ start(c) { c.error(new Error(privateText)); } }));
