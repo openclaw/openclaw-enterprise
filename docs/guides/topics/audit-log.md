@@ -64,6 +64,9 @@ was already audited). Explicit retries can reuse the work ID. If a result
 commit loses confirmation, `worker.error` reports `COMMIT_OUTCOME_UNKNOWN`;
 check the job before retrying.
 
+Provisioning begins in the Namespace. After the checkpoint identifies an Agent,
+subsequent work observations appear on that Agent’s timeline.
+
 ### Agent runtime activity
 
 Enable [Control Plane audit](../../reference/settings/production.md#control-plane-audit)
@@ -160,9 +163,10 @@ the specific event, delivery is unconfirmed.
 
 ### Agent runtime logs
 
-Before returning [container logs](agent-logs.md), OCC commits
+For [container logs](agent-logs.md), OCC attempts to record
 `openclaw.agents.runtime_logs.view` or `openclaw.agents.runtime_logs.download`
-(failure withholds output). Follow polls reuse the view until the Pod changes.
+before the read. Delivery can fail without blocking an authorized read.
+Follow polls reuse the view until the Pod changes.
 Both `access` events name the permission (`read_logs` or `administer`), version,
 source, Pod, container, previous-instance flag, line count, and view ID, without
 log text.
@@ -212,8 +216,8 @@ If an Agent draft save loses its response, read the Agent to compare edited
 fields. A match confirms current state, not which writer saved it. Give your
 platform operator the time, caller, Namespace and Agent IDs, and original
 request ID (each request gets its own ID). Using approved database access, the
-operator can check `openclaw.agents.update` for that actor and Agent, which OCC
-commits in the same transaction as the edit.
+operator can check `openclaw.agents.update` for that actor and Agent. A missing
+observation cannot rule out a committed edit.
 
 ## Investigate an external sign-in
 
@@ -255,10 +259,25 @@ runtime turn is saved.
 
 Set `limit` from 1 to 100 (default 50). Pass `nextCursor` as `cursor` within
 15 minutes using the same session and Agent; OCC keeps the original time window.
-OCC commits a disclosure record before returning every page (including empty
-pages) and returns `503` without data if that write fails. While Control Plane
+OCC checks authority before returning evidence. Disclosure records for pages
+(including empty pages), linked messages and captured content can arrive later
+or be lost even when the read succeeds. While Control Plane
 audit is off, the list returns `501`; stored history is readable again when
 audit is on.
+
+### Read captured content
+
+Capture defaults off. Check the [Installation policy](../../reference/api.md#get-installationauditcapturepolicy)
+and the [effective Namespace policy](../../reference/api.md#get-namespacesnamespaceidauditcapturepolicy).
+With direct `read_audit` and `read_audit_content` grants, request the event page
+with `projectionVersion=6`. Use the event ID and a descriptor’s `ref` to
+[read the encrypted record](../../reference/api.md#get-namespacesnamespaceidagentsagentidauditeventsauditeventidcontentref).
+OCC decrypts it for the authorized response. A descriptor can remain after expiry.
+
+Treat the result as sensitive. Filters remove recognized credentials and limit
+attachment details, but arbitrary text can still contain secrets. A Gateway
+revision prepared before conversation capture keeps its original access.
+Deploy a new revision to pick up the new default.
 
 <a id="open-the-message-for-a-turn"></a>
 
@@ -281,8 +300,7 @@ GET /namespaces/{namespaceId}/agents/{agentId}/audit-events/{auditEventId}/messa
 The [response](../../reference/api.md#get-namespacesnamespaceidagentsagentidauditeventsauditeventidmessage)
 returns the audit event in `data.event` and, for a turn event, linked user text
 in `data.message.text` (untruncated, up to 64 KiB). OCC fetches the record from
-the Gateway on demand and stores only the message ID and disclosure record in
-PostgreSQL.
+the Gateway on demand. Separately enabled capture can retain encrypted content.
 
 For a `tool_content.linked` event, the same request returns
 `data.message.arguments` or `data.message.classifierReason`. The event list
@@ -312,12 +330,16 @@ the completion. `messageLink` is `linked`, `input_hidden`, `input_blocked`,
 | `403`  | Check both direct grants on this Agent.                                                                                                                                                         |
 | `404`  | `revision_unavailable`: event's revision cannot serve the lookup. `message_unavailable`: history cannot return eligible turn text (≤ 64 KiB) or permitted tool fields. Neither proves deletion. |
 | `501`  | Installation must use Native IAM, PostgreSQL, and Control Plane audit with managed Gateway routing.                                                                                             |
-| `503`  | Gateway lookup or disclosure commit failed. Retry later.                                                                                                                                        |
+| `503`  | Gateway lookup or the authorized read transaction failed. Retry later.                                                                                                                          |
 
 ## Access and limitations
 
-Console audit browsing, automatic retention, expiry, purge, archive, and export
-are outside the current workflow. For events outside the Agent audit API, use
+When Installation policy allows it, a human with a direct `delete_audit` grant can
+[request deletion](../../reference/api.md#post-namespacesnamespaceidagentsagentidauditdeletion)
+for a deleted Agent. Check the [job status](../../reference/api.md#get-namespacesnamespaceidagentsagentidauditdeletion)
+before treating deletion as complete. Backups have their own lifecycle.
+
+For events outside the Agent audit API, use
 your organization's approved PostgreSQL access with the approximate time,
 Namespace, resource ID, and request ID.
 
