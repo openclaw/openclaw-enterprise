@@ -734,6 +734,29 @@ verify_installation_switch() {
     "$evidence_dir/before-candidate-installation-secret.json"
 }
 
+read_live_installation() {
+  if [[ -f "$evidence_dir/before-candidate-installation-secret.json" ]]; then
+    verify_installation_switch
+  else
+    "${kube[@]}" --namespace "$namespace" get secret "$installation_secret" --output json >"$live_secret"
+    jq -e --arg id "$installation_id" --slurpfile before "$evidence_dir/before-live-installation-secret.json" '
+      .metadata.uid == $before[0].metadata.uid and
+      .metadata.annotations["openclaw.dev/installation-id"] == $id and
+      (.data | del(.[$key])) == ($before[0].data | del(.[$key]))
+    ' --arg key "$installation_key" "$live_secret" >/dev/null || die "the Installation Secret identity or unrelated data changed."
+  fi
+  jq -er --arg key "$installation_key" '.data[$key] | strings' "$live_secret" |
+    python3 -c 'import base64,sys; sys.stdout.buffer.write(base64.b64decode(sys.stdin.buffer.read().strip(), validate=True))' \
+      >"$live_installation" ||
+    die "cannot read the selected Installation Secret key. Keep the maintenance freeze and original evidence. Reconcile the Secret before resuming."
+}
+
+verify_changed_installation() {
+  [[ -f "$evidence_dir/installation-changed" ]] || return 0
+  read_live_installation
+  cmp -s "$live_installation" "$candidate_installation" || die "$installation_drift"
+}
+
 # Prints the quoted name of the resource that the OCC read ARGS returns, or
 # nothing when the read fails. tojson escapes C0 controls and DEL; C1 controls
 # are replaced too, so a name cannot forge lines or terminal sequences.
@@ -3188,22 +3211,21 @@ matches_yaml "$evidence_dir/current-live-values.yaml" "$evidence_dir/before-live
   die "live Helm values changed outside this upgrade."
 
 live_secret="$evidence_dir/current-live-installation-secret.json"
-if [[ -f "$evidence_dir/before-candidate-installation-secret.json" ]]; then
-  verify_installation_switch
+live_installation="$evidence_dir/current-live-installation.yaml"
+installation_drift="the live Installation Secret does not match the prepared bytes. Keep the maintenance freeze and original evidence. Reconcile the Secret and Helm state before resuming."
+read_live_installation
+replace_installation_secret=0
+if [[ ! -f "$evidence_dir/installation-changed" ]]; then
+  matches_yaml "$live_installation" "$candidate_installation" ||
+    die "the live Installation Secret changed outside this upgrade."
+elif [[ ! -f "$evidence_dir/before-candidate-installation-secret.json" && ! -f "$evidence_dir/helm-started" ]] &&
+  cmp -s "$live_installation" "$evidence_dir/before-live-installation.yaml"; then
+  # Only the original live bytes can still need replacement. Helm intent follows
+  # the write, so seeing those bytes again after intent also requires reconciliation.
+  replace_installation_secret=1
 else
-  "${kube[@]}" --namespace "$namespace" get secret "$installation_secret" --output json >"$live_secret"
-  jq -e --arg id "$installation_id" --slurpfile before "$evidence_dir/before-live-installation-secret.json" '
-    .metadata.uid == $before[0].metadata.uid and
-    .metadata.annotations["openclaw.dev/installation-id"] == $id and
-    (.data | del(.[$key])) == ($before[0].data | del(.[$key]))
-  ' --arg key "$installation_key" "$live_secret" >/dev/null || die "the Installation Secret identity or unrelated data changed."
+  cmp -s "$live_installation" "$candidate_installation" || die "$installation_drift"
 fi
-jq -er --arg key "$installation_key" '.data[$key]' "$live_secret" |
-  python3 -c 'import base64,sys; sys.stdout.buffer.write(base64.b64decode(sys.stdin.buffer.read().strip(), validate=True))' \
-    >"$evidence_dir/current-live-installation.yaml"
-matches_yaml "$evidence_dir/current-live-installation.yaml" "$evidence_dir/before-live-installation.yaml" ||
-  matches_yaml "$evidence_dir/current-live-installation.yaml" "$candidate_installation" ||
-  die "the live Installation Secret changed outside this upgrade."
 
 if [[ ! -f "$evidence_dir/helm-started" ]]; then
   jq -e --slurpfile before "$evidence_dir/before-helm-status.json" \
@@ -3230,8 +3252,6 @@ if [[ -e "$evidence_dir/helm-recovery" || -L "$evidence_dir/helm-recovery" ]]; t
     die "Helm recovery is unresolved; preserve its evidence and reconcile manually. Do not replay recovery."
   helm_complete=1
 elif ((recover_helm)); then
-  matches_yaml "$evidence_dir/current-live-installation.yaml" "$candidate_installation" ||
-    die "Helm recovery requires the exact candidate Installation."
   recovery_attempt=$(python3 scripts/upgrade-helm-state.py check-recovery "$evidence_dir" "$release" "$execution_kubeconfig" "$context" "$namespace") ||
     die "Helm recovery preconditions failed; no recovery preflight or rollback was started."
   rendered="$evidence_dir/helm-attempts/$recovery_attempt/rendered.yaml"
@@ -3263,9 +3283,6 @@ if [[ -f "$evidence_dir/helm-started" ]] && ((helm_complete == 0)); then
     helm_complete=1
   fi
 fi
-if ((helm_complete)) && ! matches_yaml "$evidence_dir/current-live-installation.yaml" "$candidate_installation"; then
-  die "Helm selected the candidate but the live Installation Secret does not; investigate before continuing."
-fi
 retry_separate_handoff=0
 retry_migration=''
 if [[ -f "$evidence_dir/helm-started" ]] && ((helm_complete == 0)); then
@@ -3289,15 +3306,12 @@ if [[ -f "$evidence_dir/helm-started" ]] && ((helm_complete == 0)); then
 fi
 
 if ((helm_complete == 0)); then
-  replace_installation_secret=0
-  if [[ -f "$evidence_dir/installation-changed" ]] &&
-    ! matches_yaml "$evidence_dir/current-live-installation.yaml" "$candidate_installation"; then
+  if ((replace_installation_secret)); then
     require_mutable_installation_secret "$live_secret" \
       "The prepared upgrade is bound to the recorded Installation Secret. Keep the maintenance freeze and preserve the original inputs and evidence. See docs/guides/deploy/production-upgrade-command.md#stop-when-the-recorded-installation-secret-is-immutable."
     if ((resume)); then
       check_installation_update_access "Keep the maintenance freeze. Restore update access and resume with the original inputs and evidence."
     fi
-    replace_installation_secret=1
   fi
   if [[ -f "$evidence_dir/helm-started" ]]; then
     # Every submitted retry has a fresh hook identity; retain earlier attempts.
@@ -3601,9 +3615,7 @@ PYTHON
           >"$evidence_dir/installation-secret-apply.txt"
     fi
   fi
-  if [[ -f "$evidence_dir/before-candidate-installation-secret.json" ]]; then
-    verify_installation_switch
-  fi
+  verify_changed_installation
   recheck_prepared_migration_secrets
   # The marker precedes the request, so a crash cannot turn an unknown Helm
   # outcome into an automatic retry or an unsafe return to the old image.
@@ -3662,8 +3674,8 @@ done
 if [[ -f "$evidence_dir/before-candidate-installation-secret.json" ]]; then
   python3 scripts/upgrade-helm-state.py verify-installation "$evidence_dir" "$release" "$execution_kubeconfig" "$context" "$namespace" ||
     die "the deployed Installation consumers do not match the staged reference."
-  verify_installation_switch
 fi
+verify_changed_installation
 
 if [[ "$repository_enabled" == true ]]; then
   # Check the exact ready Pods, their controlling ReplicaSets, and the selected
@@ -4368,6 +4380,7 @@ if [[ "$repository_enabled" == true ]]; then
   done
 fi
 
+verify_changed_installation
 final_helm_refusal="the final Helm release is not this submission's deployed revision; completion was not recorded."
 record_deployed_helm_status after "$final_helm_refusal"
 jq -e --arg recovered "$recovered_revision" --slurpfile submission "$evidence_dir/helm-started" '

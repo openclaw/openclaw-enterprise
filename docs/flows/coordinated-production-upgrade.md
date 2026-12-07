@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
 updated: 2026-12-07
-last_updated_session: authoring-run/4cbd28c6-10f3-468e-9d03-f7e3f7ee4253
+last_updated_session: authoring-run/cf626f33-37da-4cc2-bd5e-11a3fa91bcd1
 ---
 
 # Production image upgrade flow
@@ -217,9 +217,10 @@ or recorded predecessor and revision. Switches recheck both Secret UIDs and data
 Failed identity or history checks leave stopped writers down.
 A verified candidate or recovery successor skips Helm submission.
 
-For pending mutable Installation Secret writes, preparation and resume call
-`check_installation_update_access` before stopping Agents or writers.
-Denials block. Inconclusive reviews warn.
+Unchanged Installations permit equivalent YAML. A new checksum binds the
+candidate bytes. Only the recorded live bytes permit a pending replacement
+before Helm intent. Only pending writes need update access. Preparation and
+resume check it before stopping Agents or writers. Denials block. Inconclusive reviews warn.
 
 Before retry preparation or preflight, verify the submitted migration mode.
 At the original separate revision, check both handoff identities, ownership
@@ -278,7 +279,8 @@ Destructive recovery requires human risk review.
 After drain, run `verify_pair_nodes`. Helm status drift blocks writes
 except live Helm v4 `.info.resources`. Replace settings atomically. Resource-version
 checks preserve unrelated Secret data. Switches retain both Secrets and select
-the successor and checksum in both writer templates.
+the successor in both writer templates. `verify_changed_installation` rereads
+the selected bytes before Helm, after rollout and before completion.
 
 `upgrade-helm-state.py:new_attempt` renders and dry-runs immutable values.
 Hooks and initializer Pods receive `installation.upgradeAttemptId`.
@@ -387,6 +389,8 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 11:08: Verify changed Installation bytes. (authoring-run/cf626f33-37da-4cc2-bd5e-11a3fa91bcd1 - d9d60aae1ecc605cc4bb458f97345f0f89b15ca6)
 
 - 2026-12-07 04:16: Recheck pending Secret writes on resume. (authoring-run/4cbd28c6-10f3-468e-9d03-f7e3f7ee4253 - d20a42a4e5be5d9158037d42b58a820111a29b7c)
 

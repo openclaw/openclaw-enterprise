@@ -16,6 +16,7 @@ import {
   runWithInjectedFault,
 } from "../helpers/production-upgrade-recovery-evidence.ts";
 import type {
+  RecoveryFixture,
   RecoveryFixtureFactory,
   RecoveryFixtureOptions,
 } from "../helpers/production-upgrade-recovery-fixture.ts";
@@ -782,6 +783,52 @@ export function registerInstallationRecoveryCases({
   });
 
   registerDispatchRestoreTests(fixture, injectedFault);
+
+  for (const lostReply of [false, true]) {
+    test(`refuse reformatted Installation bytes ${lostReply ? "on resume after a lost reply" : "after an acknowledged replacement"}`, async (t) => {
+      const f = await fixture(t);
+      await f.failNext("reformat-installation");
+      if (lostReply) {
+        await runWithInjectedFault(f, "lost-secret-response");
+      }
+      await assert.rejects(lostReply ? f.run("--resume") : f.run(), {
+        stderr: /live Installation Secret does not match the prepared bytes/,
+      });
+      const state = await f.state();
+      const candidate = await readFile(join(f.evidence, "candidate-installation.yaml"), "utf8");
+      assert.equal(
+        decodedInstallation(mappingAt(state.secret, "data")["installation.yaml"]),
+        candidate + "\n",
+      );
+      assert.deepEqual(await f.events(), ["scale-api", "scale-worker", "secret-replaced"]);
+      assert.equal(state.helmSubmissions ?? 0, 0);
+      assert.equal(existsSync(join(f.evidence, "completed")), false);
+    });
+  }
+
+  test("a changed Installation after rollout blocks completion of the Agent upgrade", async (t) => {
+    const f: RecoveryFixture = await fixture(t, {
+      agent: true,
+      afterDeploy: async () => {
+        // The rollout already passed. A later edit must invalidate completion even
+        // when the Agent deployment and its health checks succeed.
+        const state = await f.state();
+        const data = mappingAt(state.secret, "data");
+        const metadata = mappingAt(state.secret, "metadata");
+        const edited = decodedInstallation(data["installation.yaml"]) + "\n";
+        data["installation.yaml"] = Buffer.from(edited).toString("base64");
+        metadata.resourceVersion = String(Number(metadata.resourceVersion) + 1);
+        await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
+      },
+    });
+    await assert.rejects(f.run(), {
+      stderr: /live Installation Secret does not match the prepared bytes/,
+    });
+    const state = await f.state();
+    assert.equal(state.helmSubmissions, 1);
+    assert.equal(state.dispatches, 1);
+    assert.equal(existsSync(join(f.evidence, "completed")), false);
+  });
 
   test("resume requires update access only while the Installation Secret write is pending", async (t) => {
     const f = await fixture(t);

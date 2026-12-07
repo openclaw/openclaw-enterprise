@@ -280,6 +280,17 @@ mutable Installation Secret, or switch the Helm release to the recorded
 immutable Installation Secret. Treat those effects as possible even when the
 local files already match the candidate.
 
+If the upgrade changes the Installation, the rollout checksum covers the exact
+candidate bytes. Before Helm submission, resume can replace the original live
+bytes recorded in `before-live-installation.yaml`. After the command records
+Helm intent, the Secret must contain the exact `candidate-installation.yaml`
+bytes. Even a newline changes the checksum.
+
+On a mismatch, keep the maintenance freeze. Writers may already be stopped.
+Preserve the evidence and compare the selected Secret key privately with both
+files. Check admission changes and [reconcile the release](production-upgrade-recovery.md)
+before retrying. Do not edit the evidence to match the Secret.
+
 Resume asks for `yes` at a terminal. In automation, pass `--auto-approve`.
 Append the original expert options and required attestations after `--`.
 If the native diagnostic suggests `--resume`, use the `resume` subcommand.
