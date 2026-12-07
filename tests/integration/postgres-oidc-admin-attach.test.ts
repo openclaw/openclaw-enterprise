@@ -526,6 +526,23 @@ test(
           expectedIssuer: flat.OCC_AUTH_OIDC_ISSUER,
           expectedClientId: flatClientId,
         };
+        async function assertUnkeyedRefused(controller: SignInApp) {
+          const refused = await injectLocalhost(
+            controller,
+            "POST",
+            `/api/auth/accounts/${namedUser.id}/providers/oidc`,
+            { headers: multiAdminHeaders, body: identity },
+          );
+          assertApiError(refused, 409, "RESOURCE_CONFLICT");
+          assert.match(
+            text(record(record(refused.json()).error).message),
+            /providerKey.*expectedIssuer.*expectedClientId/,
+          );
+        }
+        // One named provider still needs a checked request, even on the original callback.
+        await assertUnkeyedRefused(previousApp);
+        assert.deepEqual(await readAccount(previousApp, multiAdminHeaders, namedUser.id), initial);
+        assert.ok(await currentSession(previousApp, readerHeaders.cookie));
         await previousApp.close();
         apps.pop();
 
@@ -610,12 +627,7 @@ test(
         // Check permission before reporting a mismatch. For an administrator
         // the old unkeyed request must fail even though the browser URL still works.
         assertApiError(await submit("oidc", identity, readerHeaders), 403, "FORBIDDEN");
-        const refused = await submit("oidc", identity);
-        assertApiError(refused, 409, "RESOURCE_CONFLICT");
-        assert.match(
-          text(record(record(refused.json()).error).message),
-          /providerKey.*expectedIssuer.*expectedClientId/,
-        );
+        await assertUnkeyedRefused(multiApp);
 
         const current = { ...identity, ...partner.expected };
         assertApiError(await submit("oidc/partner", stale, readerHeaders), 403, "FORBIDDEN");

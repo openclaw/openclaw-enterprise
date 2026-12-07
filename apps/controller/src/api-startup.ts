@@ -324,7 +324,6 @@ function configuration(env: ApiEnvironment): ApiSettings {
 
   deriveSharedCookieDomain(authBaseURL, nativeAdminDomain);
 
-  // { google?, oidc? }: each configured provider carries the recovery user ID.
   const humanLogin = humanLoginConfiguration(env);
   const clientAddress = clientAddressConfiguration(env);
   const authSecret =

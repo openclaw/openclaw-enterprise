@@ -260,6 +260,7 @@ const invalid: readonly RefusedSignInCase[] = [
     chart: /auth\.oidc\.tokenUrl must be an https URL on port 443 with a DNS host name/,
     base: "oidc",
     env: { OCC_AUTH_OIDC_TOKEN_URL: "" },
+    code: "OIDC_PROVIDER_SETTINGS_INVALID",
     parser: /OIDC sign-in requires issuer, authorization URL, token URL/,
   },
   ...(
@@ -279,6 +280,7 @@ const invalid: readonly RefusedSignInCase[] = [
     chart: /auth\.oidc\.issuer must be an https URL on port 443 with a DNS host name/,
     base: "oidc",
     env: { OCC_AUTH_OIDC_ISSUER: value },
+    code: "OIDC_PROVIDER_SETTINGS_INVALID",
     parser: /OCC_AUTH_OIDC_ISSUER must be an https URL/,
   })),
   ...(
@@ -307,6 +309,7 @@ const invalid: readonly RefusedSignInCase[] = [
     chart: new RegExp(`auth\\.oidc\\.${key} must be an https URL on port 443 with a DNS host name`),
     base: "oidc",
     env: { [`OCC_AUTH_OIDC_${suffix}`]: value },
+    code: "OIDC_PROVIDER_SETTINGS_INVALID",
     parser: new RegExp(
       `OCC_AUTH_OIDC_${suffix} must be an https URL on port 443 with a DNS host name`,
     ),
@@ -330,6 +333,7 @@ const invalid: readonly RefusedSignInCase[] = [
     chart: /auth\.oidc\.displayName must be 1 to 40 printable characters/,
     base: "oidc",
     env: { OCC_AUTH_OIDC_DISPLAY_NAME: displayName },
+    code: "OIDC_PROVIDER_SETTINGS_INVALID",
     parser: /OCC_AUTH_OIDC_DISPLAY_NAME must be 1 to 40 printable characters/,
   })),
 ];
