@@ -11,7 +11,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { asRecord } from "../../packages/utils/src/objects.ts";
 import { runDeployedCapability } from "./deployed-repository-capability.ts";
@@ -743,16 +743,20 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
           );
         }
         save();
-        if (fault === "migration-apply-ack-staging") {
+        if (fault === "migration-ack-staging" || fault === "migration-pod-ack-staging") {
           // The API has accepted the Job and its child before local receipt publication fails.
-          const attempt = join(root, "evidence", "migration-deploy-apply");
-          assert.equal(
-            realpathSync(source),
-            realpathSync(join(attempt, "preflight-migration-job.json")),
+          const jobFile = realpathSync(source);
+          const attempt = dirname(jobFile);
+          assert.equal(dirname(attempt), realpathSync(join(root, "evidence")));
+          assert.equal(basename(jobFile), "preflight-migration-job.json");
+          assert.match(
+            basename(attempt),
+            /^(migration-deploy-apply|upgrade-preflight-resume\.[A-Za-z0-9]+)$/,
           );
           assert.equal(kind, "job.batch");
           assert.equal(fileArg("-o"), "jsonpath={.metadata.uid}");
-          writeFileSync(join(attempt, ".preflight-migration-identity.json.tmp"), uid + "\n", {
+          const slot = fault === "migration-pod-ack-staging" ? "migration-pod" : "migration";
+          writeFileSync(join(attempt, `.preflight-${slot}-identity.json.tmp`), uid + "\n", {
             flag: "wx",
             mode: 0o600,
           });
@@ -1066,6 +1070,20 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
         } else {
           out(kind === "pod" ? preflightPodStatus(object) : object);
         }
+      } else if (args.includes("get") && args.includes("events")) {
+        // A scripted Pod's `events` are Warning events the kubelet recorded against it.
+        const selector = requiredArg("--field-selector");
+        const uid = selector.slice("involvedObject.uid=".length);
+        const pod = Object.values(record(field(preflight, "pods"), "preflight Pods")).find(
+          (item) => optionalResourceField(item, "uid") === uid,
+        );
+        out({
+          items: list(optionalField(pod, "events") ?? [], "preflight Pod events").map((event) => ({
+            ...properties(event),
+            type: "Warning",
+            involvedObject: { uid },
+          })),
+        });
       } else if (
         args.includes("get") &&
         args.includes("pods") &&
@@ -1082,17 +1100,33 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
               "batch.kubernetes.io/controller-uid",
             ) === ownerUid,
         );
+        const changeMode = optionalField(state.preflightFault, "mode");
         const changing = pods.find(
           (pod) =>
-            optionalField(state.preflightFault, "mode") === "replace-after-observation" &&
+            (changeMode === "replace-after-observation" ||
+              changeMode === "deadline-after-observation") &&
             field(state.preflightFault, "target") === requiredContainerName(field(pod, "spec")),
         );
         if (changing) {
           const observations = record(preflight, "preflight observations");
           if (observations.childObserved && !observations.childReplaced) {
-            // The previously observed running Pod disappeared; its name now selects a new UID.
-            record(field(changing, "metadata"), "changing Pod metadata").uid = randomUUID();
-            record(changing, "changing Pod").phase = "Succeeded";
+            if (changeMode === "replace-after-observation") {
+              // The previously observed running Pod disappeared; its name now selects a new UID.
+              record(field(changing, "metadata"), "changing Pod metadata").uid = randomUUID();
+              record(changing, "changing Pod").phase = "Succeeded";
+            } else {
+              // The Job deadline passes while its original Pod is still visible.
+              const jobUid = field(
+                field(field(changing, "metadata"), "labels"),
+                "batch.kubernetes.io/controller-uid",
+              );
+              const job = Object.values(record(field(preflight, "jobs"), "preflight Jobs")).find(
+                (item) => optionalResourceField(item, "uid") === jobUid,
+              );
+              record(job, "preflight Job").status = {
+                conditions: [{ type: "Failed", status: "True", reason: "DeadlineExceeded" }],
+              };
+            }
             observations.childReplaced = true;
           }
           observations.childObserved = true;
@@ -1196,7 +1230,8 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
             return io.exit(0);
           }
           Object.assign(identity, document.metadata);
-          state[component] = replicas;
+          state[component] =
+            component === "api" && take("retain-live-api-replica") ? priorReplicas : replicas;
         } else {
           state[component] = 0;
         }
@@ -1207,6 +1242,15 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
         }
         save();
         log("scale-" + component);
+        if (component === "api" && take("replace-api-after-scale")) {
+          // The PATCH succeeded. The next GET sees a different Deployment with the same name.
+          identities.api = {
+            uid: "replacement-api-uid",
+            resourceVersion: String(Number(identity.resourceVersion) + 1),
+            generation: 1,
+          };
+          save();
+        }
         if (component === "worker" && args.includes("--output")) {
           assert.equal(
             fileArg("--output"),
@@ -1926,6 +1970,7 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
         const id = args[args.length - 1];
         out({
           id,
+          namespaceId: fileArg("--namespace"),
           kind: "agent",
           values: optionalField(state.configurationValues, String(id)) ?? {},
         });

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { TestContext } from "node:test";
-import type { OpenShellSandboxExecRequest } from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+import type { OpenShellSandboxExecRequest } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import type { WorkspaceSetup } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { runDocker } from "../helpers/runtime-image-docker.ts";

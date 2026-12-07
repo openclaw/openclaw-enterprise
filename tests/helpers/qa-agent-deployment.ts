@@ -1,15 +1,27 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import {
+  CODEX_FAILURE_OUTPUT_CLASSES,
+  PROCESS_EXIT_MAX_STATUS,
+} from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/objects.ts";
 import { protectedText } from "./qa-secrets.ts";
 import { waitFor } from "./qa-wait.ts";
 
 type Revision = { id: string };
-type DeploymentAgent = {
+// Leave uncertain requests pending. A stop acknowledgement permits observation
+// without another POST, or a deliberate redeployment during the HTTP chat test.
+export type QaAgentLifecycle = {
+  qaPending?: "deploy" | "stop" | { stopRequestedAt: number };
+  stopped?: boolean;
+  qaOwner?: { closed: boolean };
+};
+
+type DeploymentAgent = QaAgentLifecycle & {
   id: string;
   namespaceId: string;
   preset: string;
-  stopped?: boolean;
   revision?: Revision;
   deployRequestId?: string | undefined;
 };
@@ -20,7 +32,7 @@ interface DeploymentFixture {
     method: "GET" | "POST",
     path: string,
     body?: object,
-    options?: { onMeta(meta: unknown): void },
+    options?: { onMeta(meta: unknown): void; onNamespaceNotReady?(): void },
   ): Promise<unknown>;
   record(name: string, value: unknown): Promise<unknown>;
   kubectl?(...args: string[]): Promise<string>;
@@ -116,19 +128,116 @@ async function recordAuthenticationDiagnostic(
   }
 }
 
+// Recognize only the original assertion, without changing its message, type,
+// or enumerable fields. Any stage can throw identical text.
+const probeExits = new WeakSet<object>();
+export function isCodexModelProbeExit(error: unknown) {
+  return typeof error === "object" && error !== null && probeExits.has(error);
+}
+
+// Only the terminal hold establishes that the process exited. The wrapper
+// can classify a recovered error from the same attempt, so never publish its class.
+function probeExit(entry: Record<string, unknown>, stream: unknown) {
+  const fields = asRecord(entry.fields);
+  if (
+    entry.type === "line" &&
+    entry.kind === "wrapper" &&
+    entry.contentClass === "operational" &&
+    entry.level === "error" &&
+    entry.truncated === undefined &&
+    isDeepStrictEqual(entry.stream, stream) &&
+    entry.message === "codex.model_probe" &&
+    fields?.code === "MODEL_PROBE_FAILED" &&
+    Object.keys(fields).length === 7 &&
+    fields.causeKind === "PROCESS_EXIT" &&
+    (fields.attempt === 1 || fields.attempt === 2) &&
+    typeof fields.exitCode === "number" &&
+    Number.isInteger(fields.exitCode) &&
+    fields.exitCode >= 1 &&
+    fields.exitCode <= PROCESS_EXIT_MAX_STATUS &&
+    fields.causeDetail === `exit-${fields.exitCode}` &&
+    typeof fields.elapsedMs === "number" &&
+    Number.isSafeInteger(fields.elapsedMs) &&
+    fields.elapsedMs >= 0 &&
+    typeof fields.failureClass === "string" &&
+    CODEX_FAILURE_OUTPUT_CLASSES.includes(fields.failureClass) &&
+    fields.failureClass !== "timeout"
+  ) {
+    return { attempt: fields.attempt, detail: fields.causeDetail };
+  }
+  return undefined;
+}
+
+function matchesProbeExit(
+  error: Record<string, unknown>,
+  page: Record<string, unknown>,
+  entries: unknown[],
+) {
+  const data = asRecord(error.data);
+  const held = asRecord(data?.runtimeFailure);
+  const cause = asRecord(held?.cause);
+  const stream = asRecord(page.stream);
+  if (
+    typeof error.message !== "string" ||
+    Object.keys(error).length !== 3 ||
+    !data ||
+    Object.keys(data).length !== 1 ||
+    held?.component !== "agent" ||
+    Object.keys(held).length !== 5 ||
+    held.check !== "model-probe" ||
+    held.code !== "MODEL_PROBE_FAILED" ||
+    typeof held.checkedAt !== "string" ||
+    held.checkedAt.length !== 24 ||
+    !Number.isFinite(Date.parse(held.checkedAt)) ||
+    new Date(held.checkedAt).toISOString() !== held.checkedAt ||
+    cause?.kind !== "PROCESS_EXIT" ||
+    Object.keys(cause).length !== 2 ||
+    stream?.source !== "agent" ||
+    stream.restartCount !== 0
+  ) {
+    return false;
+  }
+
+  // At most one earlier attempt may precede the matching exit. Do not pick
+  // between repeated or conflicting events, even if the last exit matches.
+  let last;
+  for (const item of entries) {
+    const row = asRecord(item);
+    if (!row || row.type !== "line") {
+      return false;
+    }
+    if (typeof row.message !== "string") {
+      return false;
+    }
+    if (!row.message.endsWith(".model_probe")) {
+      continue;
+    }
+    const next = probeExit(row, stream);
+    if (!next || (last && next.attempt <= last.attempt)) {
+      return false;
+    }
+    last = next;
+  }
+  return (
+    last !== undefined && cause.detail === last.detail + (last.attempt === 2 ? "-attempt2" : "")
+  );
+}
+
 // Log lookup is best effort: never replace the deployment refusal with a log-read failure.
 async function modelProbeDetail(
   f: DeploymentFixture,
   base: string,
   revisionId: string,
   component: string,
+  error: Record<string, unknown>,
 ) {
   try {
     const logs = await f.api(
       "GET",
       base + `/deployments/${revisionId}/runtime/logs?source=${component}&minLevel=error`,
     );
-    const entries = list(record(logs, "log page").records, "log records");
+    const page = record(logs, "log page");
+    const entries = list(page.records, "log records");
     const entry = asRecord(
       entries.findLast((item) => {
         const { message } = record(item, "runtime log record");
@@ -139,9 +248,17 @@ async function modelProbeDetail(
         return message.endsWith(".model_probe");
       }),
     );
-    return entry ? ` probe log: ${JSON.stringify(entry.fields ?? {})}` : "";
+    return {
+      text: entry ? ` probe log: ${JSON.stringify(entry.fields ?? {})}` : "",
+      matched:
+        page.revisionId === revisionId &&
+        page.source === "agent" &&
+        page.truncated === false &&
+        entry !== undefined &&
+        matchesProbeExit(error, page, entries),
+    };
   } catch {
-    return " probe log: unavailable";
+    return { text: " probe log: unavailable", matched: false };
   }
 }
 
@@ -157,12 +274,29 @@ export async function deployQaAgentAndWait(
   }: DeploymentOptions = {},
 ) {
   const base = `/namespaces/${agent.namespaceId}/agents/${agent.id}`;
+  assert.ok(!agent.qaOwner?.closed, "QA worker already closed");
+  assert.ok(typeof agent.qaPending !== "string", "unresolved QA Agent request");
+  const priorStop = agent.qaPending;
+  const wasStopped = agent.stopped;
+  if (agent.qaOwner) {
+    agent.qaPending = "deploy";
+  }
   agent.stopped = false;
   const revision = await f.api(
     "POST",
     base + "/deploy",
     harnessOverrides === undefined ? undefined : { harnessOverrides },
     {
+      // The Controller rejects a non-ready Namespace before admitting a
+      // revision. Only that explicit reply leaves the previous stop in force.
+      onNamespaceNotReady() {
+        if (priorStop) {
+          agent.qaPending = priorStop;
+        } else {
+          delete agent.qaPending;
+        }
+        agent.stopped = wasStopped === true;
+      },
       onMeta(meta) {
         const { requestId } = record(meta, "deployment metadata");
         assert.ok(
@@ -174,6 +308,10 @@ export async function deployQaAgentAndWait(
     },
   );
   assertRevision(revision);
+  if (agent.qaOwner) {
+    assert.ok(revision.id.trim(), "expected a deployment revision");
+    delete agent.qaPending;
+  }
   agent.revision = revision;
   // A timeout names the deployment's last status and attempt, and how long it had that status
   // (finding 2106: six cells timed out at 600 s with no status).
@@ -185,6 +323,7 @@ export async function deployQaAgentAndWait(
     }
     last = value;
   };
+  let confirmedProbeExit = false;
   const status = await waitFor(
     "Agent deployment",
     async () => {
@@ -198,21 +337,20 @@ export async function deployQaAgentAndWait(
       if (error?.code === "RUNTIME_AUTHENTICATION_FAILED" && agent.preset === "OpenClaw") {
         await recordAuthenticationDiagnostic(f, agent.id, revision.id);
       }
-      // A failed startup model check names the provider's HTTP status and known
-      // error code in its sanitized probe log record; CI shows them with the error.
-      let probe = "";
+      // Keep the detailed diagnosis separate from the fixed public observation.
+      let probe;
       const component = asRecord(asRecord(error?.data)?.runtimeFailure)?.component;
       if (
         error?.code === "RUNTIME_MODEL_PROBE_FAILED" &&
         typeof component === "string" &&
         component
       ) {
-        probe = await modelProbeDetail(f, base, revision.id, component);
+        probe = await modelProbeDetail(f, base, revision.id, component, error);
       }
-      assert.ok(
-        !["failed", "cancelled"].includes(value.status),
-        `Agent deployment ${value.status}: ${JSON.stringify(value.error)}${probe}`,
-      );
+      const message = `Agent deployment ${value.status}: ${JSON.stringify(value.error)}${probe?.text ?? ""}`;
+      confirmedProbeExit =
+        value.status === "failed" && agent.preset === "Codex" && probe?.matched === true;
+      assert.ok(!["failed", "cancelled"].includes(value.status), message);
       return value.status === "succeeded" && value;
     },
     timeout,
@@ -222,6 +360,9 @@ export async function deployQaAgentAndWait(
       now,
     },
   ).catch(async (error: unknown) => {
+    if (confirmedProbeExit && error instanceof assert.AssertionError) {
+      probeExits.add(error);
+    }
     // The deployment's Pods, when it has any, show whether it waited on scheduling, an image
     // or a container that does not start.
     if (error instanceof Error && /^Timed out: /.test(error.message)) {

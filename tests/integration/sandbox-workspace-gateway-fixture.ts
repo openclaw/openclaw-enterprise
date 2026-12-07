@@ -7,7 +7,7 @@ import {
   type OpenShellSandboxResponse,
   type OpenShellStoredProviderProfile,
   type OpenShellWorkspaceResponse,
-} from "../../apps/controller/src/drivers/sandbox/openshell-gateway-client.ts";
+} from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 
 import { unconfiguredGateway } from "../helpers/openshell-gateway-client.ts";
 

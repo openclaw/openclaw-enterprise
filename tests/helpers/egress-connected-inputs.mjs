@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { Check } from "typebox/value";
 import { SecretReference } from "../../packages/contracts/src/api/common.ts";
 import { isArray, isRecord, record } from "./egress-observation-values.ts";
-import { createHarnessConfiguration } from "./harness-configuration.mjs";
+import { createHarnessConfiguration } from "./harness-configuration.ts";
 
 export {
   takeConnectedControllerBinding,
@@ -58,8 +58,15 @@ export function assertConnectedCheckout(input) {
     input.oceCommit,
     ...(input.controllerUpgrade ? [input.controllerUpgrade.fromCommit] : []),
   ];
+  // An upgrade can span the move into the OpenShell implementation directory.
+  const driverPaths = [
+    "apps/controller/src/drivers/sandbox/openshell/driver.ts",
+    "apps/controller/src/drivers/sandbox/openshell.ts",
+  ];
   for (const commit of controllers) {
-    const sandboxDriver = git("show", `${commit}:apps/controller/src/drivers/sandbox/openshell.ts`);
+    const path = git("ls-tree", "--name-only", commit, "--", ...driverPaths);
+    assert.ok(driverPaths.includes(path), `Expected one OpenShell Sandbox Driver at ${commit}`);
+    const sandboxDriver = git("show", `${commit}:${path}`);
     assert.ok(
       !/\bruntimeClassName\b/.test(sandboxDriver),
       `Controller ${commit} predates RuntimeClass removal; use its matching historical harness. Controller-only upgrades cannot cross this configuration change with an unchanged Installation.`,

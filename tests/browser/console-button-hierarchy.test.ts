@@ -22,6 +22,7 @@ import {
   routeFailedDeployment,
   assertControlEdge,
   consoleViewports,
+  createSlackSourceConsoleFixture,
   detailUrl,
   fileBrowser,
   holdRequests,
@@ -185,7 +186,7 @@ test("Agents, Agent detail, Workspace, Create Agent and Logs each show at most o
         name: "Create Agent",
         url: new URL(`/console/agents/new?namespace=${namespace.id}`, fixture.origin),
         ready: async () => {
-          await page.getByRole("button", { name: "Start without Preset", exact: true }).click();
+          await page.locator("#create-agent-form").waitFor();
           await page.getByRole("button", { name: "Create Agent", exact: true }).waitFor();
         },
         primary: "Create Agent",
@@ -273,10 +274,7 @@ test("Secondary buttons have an edge of at least 3:1 against their fill and the 
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
 
   const checks = [
-    [
-      new URL(`/console/agents/new?namespace=${namespace.id}`, fixture.origin),
-      "Start without Preset",
-    ],
+    [new URL(`/console/agents/new?namespace=${namespace.id}`, fixture.origin), "Start over"],
     [detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"), "Edit Configuration"],
     [detailUrl(fixture, namespace.id, agent.id, active.revision.id, "logs"), "Download"],
   ] as const;
@@ -488,7 +486,7 @@ async function openCreateForm(
   name: string,
 ) {
   await page.goto(new URL(`/console/agents/new?namespace=${namespace.id}`, fixture.origin).href);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Agent name").fill(name);
   await enterManualModel(page, `${name} key`, "gpt-busy-create");
   await waitForCreateFormReads(page);
@@ -577,10 +575,13 @@ const badgeState = (locator: Locator) =>
 // Status badges share one pattern. The version list's "Current version" label read as
 // "Currentversion" (audit 2.2), and the Credentials tab's Slack token states had their own chrome.
 test("The version picker names the service selection, and bindings and Namespaces use badges and cards", async (t) => {
-  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Badges and cards");
+  const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
+    t,
+    "Badges and cards",
+  );
   const versioned = await fixture.createAgent(namespace.id, "Badge Agent", nativeValues("badge"));
   await fixture.seedActiveAgentRevision(namespace.id, versioned.id);
-  const bot = await fixture.createSecret(namespace.id, "Badge bot token", "xoxb-badge");
+  const bot = (await enroll("Badge bot token", "xoxb")).source;
   const slack = await fixture.createAgent(
     namespace.id,
     "Credential badges",

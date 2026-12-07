@@ -99,7 +99,7 @@ codes that a new deployment can clear, such as `DEPENDENCY_UNAVAILABLE` or
 `runtimeFailure` (`component`, `check`, `checkedAt`, `code`) from that version
 (unknown values read `UNRECOGNIZED`); missing evidence leaves the cause
 unspecified. Held failures end deployment early:
-`RUNTIME_AUTHENTICATION_FAILED` (rejected credential), `RUNTIME_CPU_STARVED`, `RUNTIME_MODEL_PROBE_TIMEOUT`,
+`RUNTIME_AUTHENTICATION_FAILED` (startup authentication failed), `RUNTIME_CPU_STARVED`, `RUNTIME_MODEL_PROBE_TIMEOUT`,
 `RUNTIME_MODEL_PROBE_FAILED`, `RUNTIME_LOGIN_FAILED`, `RUNTIME_STARTUP_FAILED`,
 `RUNTIME_STATE_LOCK_UNVERIFIED` (check `gateway-state-lock`), or
 `WORKSPACE_SETUP_REFUSED`; fix and redeploy. A dedicated gateway that refuses its
@@ -204,7 +204,7 @@ Deployment freezes binding references; dispatch rechecks source ownership and
 actor/Agent grants. Draft changes take effect only on deployment. Public
 responses omit credential values and private backend/account metadata. See
 [supported providers, topologies, and credential delivery](harness-execution.md#harness-authentication) and
-[Secret consumption grants](drivers/kubernetes-secret.md#bind-a-secret-to-gateway-environment).
+[Secret consumption grants](drivers/kubernetes-secret.md#bind-a-direct-harness-secret).
 
 ## Plugin selections
 

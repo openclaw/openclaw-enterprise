@@ -3,6 +3,7 @@ import type { AgentCredentialAccess } from "./agent-credential-access.ts";
 import { driverOperation } from "./driver-operation.ts";
 import { isDeepStrictEqual } from "node:util";
 import {
+  importedPluginDigest,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
   pathCovered,
   type Agent,
@@ -13,9 +14,11 @@ import {
   type StoredCredentialSource,
   type CredentialSourceReference,
   type HarnessExecutionMode,
+  type InspectedPluginPackage,
   type Namespace,
   type PluginCatalogEntry,
   type PluginCatalogPage,
+  type PluginConnectionRelease,
   type PluginDesiredState,
   type PluginDiscoveryAuthentication,
   type PluginDriver,
@@ -107,6 +110,24 @@ function hostedAccount(
 
 const PLUGIN_ID_SHAPE = /^[A-Za-z0-9._~:@-]{1,253}$/u;
 
+function importedCatalogEntry(
+  release: Pick<
+    InspectedPluginPackage,
+    "name" | "version" | "description" | "digest" | "mcpServers"
+  >,
+): PluginCatalogEntry {
+  return {
+    id: `occ-import:${release.digest}`,
+    ...(release.mcpServers.length === 0 && { policyScope: "enablement_only" as const }),
+    name: [release.name, release.version, `(${release.digest.slice(0, 12)})`]
+      .filter(Boolean)
+      .join(" "),
+    ...(release.description === undefined ? {} : { description: release.description }),
+    selectableWithoutTools: true,
+    tools: [],
+  };
+}
+
 /**
  * Discovery's refusal for a plugin ID the selected Driver does not offer. It names the IDs only
  * in the selection-key shape, and the offered ID only as the versioned form of the rejected one.
@@ -172,6 +193,54 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
   const { read } = dependencies.transactions;
   const { authorize, authorizationDecision, canRead } = dependencies.authority;
 
+  async function namespacePluginCatalog(
+    principalId: string,
+    namespaceId: string,
+    driver: PluginDriver,
+    input: PluginDiscoveryAuthentication & { readonly cursor?: string; readonly q?: string },
+    signal?: AbortSignal,
+  ): Promise<PluginCatalogPage> {
+    const page = await driver.discoverCatalog!(input, signal);
+    const namespace = { kind: "namespace" as const, id: namespaceId, namespaceId };
+    if (!driver.inspectPackage || input.cursor || !(await canRead(principalId, namespace))) {
+      return page;
+    }
+    const releases = await read((state) => state.pluginReleases.list(namespaceId));
+    const query = input.q?.toLowerCase() ?? "";
+    return {
+      ...page,
+      plugins: [
+        ...page.plugins,
+        ...releases
+          .map(importedCatalogEntry)
+          .filter((entry) =>
+            [entry.id, entry.name, entry.description ?? ""].some((value) =>
+              value.toLowerCase().includes(query),
+            ),
+          ),
+      ],
+    };
+  }
+
+  async function namespacePluginEntry(
+    principalId: string,
+    namespaceId: string,
+    driver: PluginDriver,
+    input: PluginDiscoveryAuthentication & { readonly pluginId: string },
+    signal?: AbortSignal,
+  ): Promise<PluginCatalogEntry> {
+    const digest = importedPluginDigest(input.pluginId);
+    if (!driver.inspectPackage || !digest) {
+      return driver.getCatalogPlugin!(input, signal);
+    }
+    await authorize(principalId, "read", { kind: "namespace", id: namespaceId, namespaceId });
+    const release = await read((state) => state.pluginReleases.find(namespaceId, digest));
+    if (!release) {
+      throw new PluginPolicyValidationError("unknownPlugin", driver.id, input.pluginId);
+    }
+    return importedCatalogEntry(release);
+  }
+
   async function discoverAgentPlugins(
     principalId: string,
     namespaceId: string,
@@ -198,7 +267,10 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
           if (authentication.accessToken === undefined && driver.discoveryCredential !== "none") {
             throw new PluginDiscoveryError("credentials_rejected");
           }
-          return driver.discoverCatalog!(
+          return namespacePluginCatalog(
+            principalId,
+            namespaceId,
+            driver,
             {
               ...authentication,
               ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
@@ -262,7 +334,13 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         if (authentication.accessToken === undefined && driver.discoveryCredential !== "none") {
           throw new PluginDiscoveryError("credentials_rejected");
         }
-        return driver.getCatalogPlugin!({ ...authentication, pluginId: input.pluginId }, signal);
+        return namespacePluginEntry(
+          principalId,
+          namespaceId,
+          driver,
+          { ...authentication, pluginId: input.pluginId },
+          signal,
+        );
       };
     });
   }
@@ -426,7 +504,12 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         }
       }
     }
-    return driver.credentials.choices(sources, templates);
+    const releases =
+      driver.inspectPackage &&
+      (await canRead(principalId, { kind: "namespace", id: namespaceId, namespaceId }))
+        ? await state.pluginReleases.list(namespaceId)
+        : [];
+    return driver.credentials.choices(sources, templates, releases);
   }
 
   async function savedCredentialSlots(
@@ -440,41 +523,81 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     if (!driver.credentials) {
       return slots;
     }
-    const bound = new Map<string, Readonly<Record<string, Readonly<Record<string, string>>>>>();
+    const bound = new Map<AgentPluginCredentialSlot, string>();
     for (const [pluginId, selection] of Object.entries(agent.plugins ?? {})) {
-      if (!selection.enabled || !slots.some((slot) => slot.pluginId === pluginId)) {
+      if (!selection.enabled) {
         continue;
       }
+      const pluginSlots = slots.filter((slot) => slot.pluginId === pluginId);
+      if (pluginSlots.length === 0) {
+        continue;
+      }
+      let release: PluginConnectionRelease | undefined;
       try {
-        const selected = await verifiedSavedPluginBindings(
-          state,
-          namespaceId,
-          driver,
-          agent,
-          pluginId,
-        );
-        if (selected) {
-          bound.set(pluginId, selected);
-        }
+        release = await discoveryRelease(state, principalId, namespaceId, driver, pluginId);
       } catch (error) {
-        if (!(error instanceof DependencyUnavailableError)) {
-          throw error;
+        if (error instanceof DependencyUnavailableError) {
+          continue;
+        }
+        throw error;
+      }
+      for (const slot of pluginSlots) {
+        try {
+          const sourceId = await verifiedSavedPluginBinding(
+            state,
+            namespaceId,
+            driver,
+            agent,
+            pluginId,
+            slot.id,
+            release,
+          );
+          if (sourceId !== undefined) {
+            bound.set(slot, sourceId);
+          }
+        } catch (error) {
+          if (!(error instanceof DependencyUnavailableError)) {
+            throw error;
+          }
         }
       }
     }
     return slots.map((slot) => {
-      const sourceId = bound.get(slot.pluginId)?.[slot.id]?.default;
+      const sourceId = bound.get(slot);
       return sourceId === undefined ? slot : { ...slot, boundSourceId: sourceId };
     });
   }
 
-  async function verifiedSavedPluginBindings(
+  // Resolve only in the caller's Namespace. The Plugin Driver receives endpoint
+  // metadata, never the full archive or executable skill bytes for tool discovery.
+  async function discoveryRelease(
+    state: PlatformReadView,
+    principalId: string,
+    namespaceId: string,
+    driver: PluginDriver,
+    pluginId: string,
+  ): Promise<PluginConnectionRelease | undefined> {
+    const digest = importedPluginDigest(pluginId);
+    if (!digest) {
+      return undefined;
+    }
+    await authorize(principalId, "read", { kind: "namespace", id: namespaceId, namespaceId });
+    const release = driver.inspectPackage && (await state.pluginReleases.find(namespaceId, digest));
+    if (!release || release.digest !== digest) {
+      throw new PluginPolicyValidationError("unknownPlugin", driver.id, pluginId);
+    }
+    return { name: release.name, digest, mcpServers: release.mcpServers };
+  }
+
+  async function verifiedSavedPluginBinding(
     state: PlatformReadView,
     namespaceId: string,
     driver: PluginDriver,
     agent: Readonly<Agent>,
     pluginId: string,
-  ): Promise<Readonly<Record<string, Readonly<Record<string, string>>>> | undefined> {
+    slot: string,
+    release?: PluginConnectionRelease,
+  ): Promise<string | undefined> {
     const credentials = driver.credentials;
     const selection = agent.plugins?.[pluginId];
     if (!credentials || !selection?.enabled) {
@@ -482,9 +605,15 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     }
     try {
       const selected = credentials.selectedBindings({ pluginId, selection });
+      const accountsForSlot = selected[slot];
+      const bound = accountsForSlot?.default;
+      if (!accountsForSlot || !bound) {
+        return undefined;
+      }
       const sources = new Map<string, StoredCredentialSource>();
       const templates = new Map<string, ConnectionTemplateVersion>();
-      for (const accounts of Object.values(selected)) {
+      const bindings = release ? [accountsForSlot] : Object.values(selected);
+      for (const accounts of bindings) {
         for (const sourceId of Object.values(accounts)) {
           if (sources.has(sourceId)) {
             continue;
@@ -513,8 +642,10 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
         [...sources.values()],
         modelBinding?.method === "credential_source" ? modelBinding.sourceId : undefined,
         templates,
+        release ? { [pluginId]: release } : undefined,
+        release ? slot : undefined,
       );
-      return selected;
+      return bound;
     } catch (error) {
       if (
         error instanceof ConfigurationHarnessError ||
@@ -609,7 +740,10 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
           );
         }
         return (authentication) =>
-          driver.discoverCatalog!(
+          namespacePluginCatalog(
+            principalId,
+            namespaceId,
+            driver,
             {
               ...authentication,
               ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
@@ -685,7 +819,13 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
           );
         }
         return (authentication) =>
-          driver.getCatalogPlugin!({ ...authentication, pluginId: input.pluginId }, signal);
+          namespacePluginEntry(
+            principalId,
+            namespaceId,
+            driver,
+            { ...authentication, pluginId: input.pluginId },
+            signal,
+          );
       },
       input.credentialSource,
       signal,
@@ -769,15 +909,22 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       state: PlatformReadView,
       driver: PluginDriver,
       agent?: Readonly<Agent>,
+      release?: PluginConnectionRelease,
     ) => {
       if ((await authorizationDecision(principalId, "operate", sourceRef)).decision.allowed) {
         return;
       }
       const saved =
         agent &&
-        (await verifiedSavedPluginBindings(state, namespaceId, driver, agent, pluginId))?.[
-          connection.slot
-        ]?.default === sourceRef.id;
+        (await verifiedSavedPluginBinding(
+          state,
+          namespaceId,
+          driver,
+          agent,
+          pluginId,
+          connection.slot,
+          release,
+        )) === sourceRef.id;
       if (agent && saved) {
         await authorize(agent.servicePrincipalId, "operate", sourceRef);
       } else {
@@ -807,8 +954,9 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     }: PluginTarget & {
       agent?: Readonly<Agent>;
     }) => {
-      await authorizeSource(state, driver, agent);
-      return { ...(await qualifySource(state, namespace)), driver, harness };
+      const release = await discoveryRelease(state, principalId, namespaceId, driver, pluginId);
+      await authorizeSource(state, driver, agent, release);
+      return { ...(await qualifySource(state, namespace)), driver, harness, release };
     };
     const readNamespaceTarget = async <R>(use: (target: PluginTarget) => Promise<R>) => {
       if (!("harnessId" in context)) {
@@ -841,6 +989,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       connection.slot,
       target.source,
       target.template,
+      target.release,
     );
     if (!discovery) {
       throw new ResourceStateConflictError(
@@ -851,7 +1000,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     const mcpMethods = ["POST", "GET", "DELETE"] as const;
     const template = target.template;
     const allowedMethods =
-      template.mode === "static_bearer"
+      template.mode === "static"
         ? mcpMethods.filter((method) =>
             template.destinations.some(
               (destination) =>
@@ -862,7 +1011,11 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
             ),
           )
         : mcpMethods;
-    const entry = await target.driver.getCatalogPlugin?.({ pluginId }, signal);
+    const catalogInput = {
+      pluginId,
+      ...(target.release && { release: target.release, slotId: connection.slot }),
+    };
+    const entry = await target.driver.getCatalogPlugin?.(catalogInput, signal);
     if (!entry || entry.id !== pluginId) {
       throw new PluginDiscoveryError("invalid_response");
     }
@@ -876,6 +1029,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       const current = await target.recheck();
       if (
         current.driver !== target.driver ||
+        !isDeepStrictEqual(current.release, target.release) ||
         current.harness.id !== target.harness.id ||
         current.harness.mode !== target.harness.mode ||
         current.source.tokenServiceInstanceId !== target.source.tokenServiceInstanceId ||
@@ -919,7 +1073,7 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
           // Never move a peer's echoed bearer across the Plugin Driver boundary.
           assertDiscoveryResponse(upstreamNames, accessToken);
           const described = await target.driver.getCatalogPlugin?.(
-            { pluginId, discoveredMcpToolNames: upstreamNames },
+            { ...catalogInput, discoveredMcpToolNames: upstreamNames },
             signal,
           );
           if (!described || described.id !== pluginId || !Array.isArray(described.tools)) {

@@ -1,5 +1,6 @@
 import {
   DriverConfigurationsResponse,
+  InstallationDriverConfigurationsResponse,
   ConfigurationValidationResponse,
 } from "./driver-configurations.ts";
 import {
@@ -21,7 +22,7 @@ import {
   ModelProviderListResponse,
 } from "./model-providers.ts";
 import { Type } from "typebox";
-import { AgentAuditQuery, AgentAuditResponse } from "./agent-audit.ts";
+import { AgentAuditMessageResponse, AgentAuditQuery, AgentAuditResponse } from "./agent-audit.ts";
 import {
   AgentAutomationParams,
   CreateAgentAutomationBody,
@@ -43,25 +44,38 @@ import {
   ConnectionTemplateParams,
   ConnectionTemplateResponse,
   CreateConnectionTemplateBody,
-  RotateCredentialClientBody,
-  CredentialClientParams,
-  CreateCredentialClientBody,
-  CredentialClientListResponse,
-  CredentialClientResponse,
   DiscoverTemplateBody,
   DiscoverTemplateResponse,
   UpdateConnectionTemplateBody,
 } from "./connection-templates.ts";
+import {
+  CreateCredentialClientBody,
+  CredentialClientListResponse,
+  CredentialClientParams,
+  GitHubPreviewBody,
+  GitHubPreviewResponse,
+  GitHubSavedQuery,
+  GitHubInstallationsResponse,
+  GitHubInstallationsBody,
+  GitHubInstallationParams,
+  GitHubRepositoriesResponse,
+  GitHubRepositoriesBody,
+  GitHubPolicyResponse,
+  CredentialClientResponse,
+  RotateCredentialClientBody,
+} from "./credential-clients.ts";
 
 import {
   AgentParams,
+  RepositoryOptionsQuery,
+  AuditId,
   FirstDeploymentIntent,
   AgentDeploymentBody,
   AgentStopQuery,
   FirstDeploymentRecoveryTuple,
   AgentId,
   NamespaceId,
-  SecretId,
+  DeviceAuthorizationSessionId,
   AgentProvisioningParams,
   PresetParams,
   CreatePresetBody,
@@ -82,7 +96,6 @@ import {
   ProvisionAgentBody,
   ValidateAgentCreateBody,
   CreateSecretBody,
-  CreateCredentialSourceBody,
   AgentCredentialSourceParams,
   CredentialSourceParams,
   CreateServiceAccountBody,
@@ -104,7 +117,6 @@ import {
   UpdateAgentBody,
   UpdateConfigurationBody,
   UpdateSecretBody,
-  UpdateServiceAccountCredentialBody,
   UpdateWorkspaceFileBody,
   WorkspaceFileParams,
 } from "./common.ts";
@@ -115,6 +127,9 @@ import {
   AgentDeviceAuthorizationResponse,
   AgentModelListResponse,
   AgentPluginCatalogResponse,
+  InspectPluginPackageBody,
+  PublishPluginPackageBody,
+  PluginPackagePreviewResponse,
   AgentPluginDetailsResponse,
   AgentPluginPolicyCapabilitiesResponse,
   ChannelDirectoryLookupResponse,
@@ -279,7 +294,7 @@ export const occApiRoutes = [
     schema: {
       querystring: EmptyQuery,
       params: Type.Object(
-        { namespaceId: NamespaceId, sessionId: SecretId },
+        { namespaceId: NamespaceId, sessionId: DeviceAuthorizationSessionId },
         { additionalProperties: false },
       ),
       body: Type.Object({}, { additionalProperties: false }),
@@ -299,7 +314,7 @@ export const occApiRoutes = [
     schema: {
       querystring: EmptyQuery,
       params: Type.Object(
-        { namespaceId: NamespaceId, sessionId: SecretId },
+        { namespaceId: NamespaceId, sessionId: DeviceAuthorizationSessionId },
         { additionalProperties: false },
       ),
       response: { 204: Type.Null(), 501: ErrorResponseRef, ...mutationErrors },
@@ -341,7 +356,7 @@ export const occApiRoutes = [
     schema: {
       querystring: EmptyQuery,
       params: Type.Object(
-        { namespaceId: NamespaceId, agentId: AgentId, sessionId: SecretId },
+        { namespaceId: NamespaceId, agentId: AgentId, sessionId: DeviceAuthorizationSessionId },
         { additionalProperties: false },
       ),
       body: Type.Object({}, { additionalProperties: false }),
@@ -361,7 +376,7 @@ export const occApiRoutes = [
     schema: {
       querystring: EmptyQuery,
       params: Type.Object(
-        { namespaceId: NamespaceId, agentId: AgentId, sessionId: SecretId },
+        { namespaceId: NamespaceId, agentId: AgentId, sessionId: DeviceAuthorizationSessionId },
         { additionalProperties: false },
       ),
       response: { 204: Type.Null(), 501: ErrorResponseRef, ...mutationErrors },
@@ -697,6 +712,89 @@ export const occApiRoutes = [
       querystring: EmptyQuery,
       body: CreateCredentialClientBody,
       response: { 201: CredentialClientResponse, ...createErrors },
+    },
+  },
+  {
+    operationId: "previewGitHubApp",
+    method: "POST",
+    path: "/credential-clients/github-app/preview",
+    action: "openclaw.credential_clients.github_app.preview",
+    iamAction: "administer",
+    resourceKind: "installation",
+    authorizationTarget: "installation",
+    summary: "Verify a GitHub App and list installations before storing its key",
+    tags: ["Connections"],
+    schema: {
+      querystring: EmptyQuery,
+      body: GitHubPreviewBody,
+      response: { 200: GitHubPreviewResponse, ...createErrors },
+    },
+  },
+  {
+    operationId: "listGitHubAppInstallations",
+    method: "GET",
+    path: "/credential-clients/:credentialClientId/github-app/installations",
+    action: "openclaw.credential_clients.github_app.installations.list",
+    iamAction: "administer",
+    resourceKind: "installation",
+    authorizationTarget: "installation",
+    summary: "Review GitHub installations for a registered App",
+    tags: ["Connections"],
+    schema: {
+      querystring: GitHubSavedQuery,
+      params: CredentialClientParams,
+      response: { 200: GitHubInstallationsResponse, ...mutationErrors },
+    },
+  },
+  {
+    operationId: "updateGitHubAppInstallations",
+    method: "PUT",
+    path: "/credential-clients/:credentialClientId/github-app/installations",
+    action: "openclaw.credential_clients.github_app.installations.update",
+    iamAction: "administer",
+    resourceKind: "installation",
+    authorizationTarget: "installation",
+    summary: "Replace approved installations for a GitHub App Client",
+    tags: ["Connections"],
+    schema: {
+      querystring: EmptyQuery,
+      params: CredentialClientParams,
+      body: GitHubInstallationsBody,
+      response: { 200: CredentialClientResponse, ...createErrors },
+    },
+  },
+  {
+    operationId: "listGitHubAppRepositories",
+    method: "GET",
+    path: "/credential-clients/:credentialClientId/github-app/installations/:installationId/repositories",
+    action: "openclaw.credential_clients.github_app.repositories.list",
+    iamAction: "administer",
+    resourceKind: "installation",
+    authorizationTarget: "installation",
+    summary: "Review available repositories and saved access for a GitHub installation",
+    tags: ["Connections"],
+    schema: {
+      querystring: GitHubSavedQuery,
+      params: GitHubInstallationParams,
+      response: { 200: GitHubRepositoriesResponse, ...mutationErrors },
+    },
+  },
+  {
+    operationId: "updateGitHubAppRepositories",
+    method: "PUT",
+    path: "/credential-clients/:credentialClientId/github-app/installations/:installationId/repositories",
+    action: "openclaw.credential_clients.github_app.repositories.update",
+    iamAction: "administer",
+    resourceKind: "installation",
+    authorizationTarget: "installation",
+    summary:
+      "Edit Namespace grants for a Client or separately restrict repositories across Clients",
+    tags: ["Connections"],
+    schema: {
+      querystring: EmptyQuery,
+      params: GitHubInstallationParams,
+      body: GitHubRepositoriesBody,
+      response: { 200: GitHubPolicyResponse, ...createErrors },
     },
   },
   {
@@ -1276,13 +1374,12 @@ export const occApiRoutes = [
     iamAction: "create",
     resourceKind: "credential_source",
     authorizationTarget: "namespace_collection",
-    summary: "Register a credential source",
+    summary: "Register a TokenService credential source",
     tags: ["Credential sources"],
     schema: {
       querystring: EmptyQuery,
       params: NamespaceParams,
       body: Type.Union([
-        CreateCredentialSourceBody,
         Type.Ref("RegisterTokenServiceSourceBody"),
         Type.Ref("RegisterGitHubAppTokenServiceSourceBody"),
       ]),
@@ -1318,7 +1415,7 @@ export const occApiRoutes = [
     schema: {
       querystring: EmptyQuery,
       params: CredentialSourceParams,
-      response: { 200: CredentialSourceResponseRef, ...readErrors },
+      response: { 200: CredentialSourceResponseRef, ...readErrors, 409: ErrorResponseRef },
     },
   },
   {
@@ -1367,22 +1464,7 @@ export const occApiRoutes = [
     schema: {
       querystring: EmptyQuery,
       params: CredentialSourceParams,
-      response: {
-        204: Type.Null(),
-        ...mutationErrors,
-        503: {
-          allOf: [ErrorResponseRef],
-          headers: {
-            "Retry-After": Type.Optional(
-              Type.String({
-                pattern: "^[1-9][0-9]*$",
-                description:
-                  "Whole seconds before retrying DELETE when error.reason is credential_registration_pending. Absent for other dependency failures.",
-              }),
-            ),
-          },
-        },
-      },
+      response: { 204: Type.Null(), ...mutationErrors },
     },
   },
   {
@@ -1501,23 +1583,6 @@ export const occApiRoutes = [
     },
   },
   {
-    operationId: "updateServiceAccountCredential",
-    method: "PATCH",
-    path: "/namespaces/:namespaceId/service-accounts/:serviceAccountId/credential",
-    action: "openclaw.service_accounts.update",
-    iamAction: "update",
-    resourceKind: "service_account",
-    authorizationTarget: "service_account",
-    summary: "Associate an exact Namespace-local credential reference with a ServiceAccount",
-    tags: ["Service accounts"],
-    schema: {
-      querystring: EmptyQuery,
-      params: ServiceAccountParams,
-      body: UpdateServiceAccountCredentialBody,
-      response: { 200: ServiceAccountResponse, ...createErrors },
-    },
-  },
-  {
     operationId: "deleteServiceAccount",
     method: "DELETE",
     path: "/namespaces/:namespaceId/service-accounts/:serviceAccountId",
@@ -1561,9 +1626,9 @@ export const occApiRoutes = [
     path: "/namespaces/:namespaceId/channel-directory/lookup",
     action: "openclaw.channel_directory.lookup",
     iamAction: "operate",
-    resourceKind: "secret",
+    resourceKind: "credential_source",
     authorizationTarget: "namespace_collection",
-    summary: "Search a channel directory using an authorized Namespace Secret",
+    summary: "Search a channel directory using an authorized Credential Source",
     tags: ["Agents"],
     schema: {
       querystring: EmptyQuery,
@@ -1571,6 +1636,54 @@ export const occApiRoutes = [
       body: ChannelDirectoryLookupBody,
       response: {
         200: ChannelDirectoryLookupResponse,
+        429: ErrorResponseRef,
+        501: ErrorResponseRef,
+        ...createErrors,
+      },
+    },
+  },
+  {
+    operationId: "previewPluginRelease",
+    method: "POST",
+    path: "/namespaces/:namespaceId/plugin-releases/preview",
+    action: "openclaw.plugin_releases.preview",
+    iamAction: "publish_plugins",
+    resourceKind: "namespace",
+    authorizationTarget: "namespace",
+    summary: "Inspect the components of a plugin package or marketplace entry",
+    tags: ["Namespaces"],
+    schema: {
+      querystring: EmptyQuery,
+      params: NamespaceParams,
+      body: InspectPluginPackageBody,
+      response: {
+        200: PluginPackagePreviewResponse,
+        413: ErrorResponseRef,
+        415: ErrorResponseRef,
+        422: ErrorResponseRef,
+        429: ErrorResponseRef,
+        501: ErrorResponseRef,
+        ...readErrors,
+      },
+    },
+  },
+  {
+    operationId: "publishPluginRelease",
+    method: "POST",
+    path: "/namespaces/:namespaceId/plugin-releases",
+    action: "openclaw.plugin_releases.publish",
+    iamAction: "publish_plugins",
+    resourceKind: "namespace",
+    authorizationTarget: "namespace",
+    summary: "Publish a reviewed plugin release in this Namespace",
+    tags: ["Namespaces"],
+    schema: {
+      querystring: EmptyQuery,
+      params: NamespaceParams,
+      body: PublishPluginPackageBody,
+      response: {
+        200: PluginPackagePreviewResponse,
+        422: ErrorResponseRef,
         429: ErrorResponseRef,
         501: ErrorResponseRef,
         ...createErrors,
@@ -1718,7 +1831,7 @@ export const occApiRoutes = [
     summary: "List approved repository choices for Agent creation in one Namespace",
     tags: ["Agents"],
     schema: {
-      querystring: EmptyQuery,
+      querystring: RepositoryOptionsQuery,
       params: NamespaceParams,
       response: {
         200: RepositoryOptionListResponse,
@@ -1726,7 +1839,7 @@ export const occApiRoutes = [
         409: ErrorResponseRef,
         503: Type.Ref("ErrorResponse", {
           description:
-            "Check `error.code`: `REPOSITORY_OPTIONS_UNAVAILABLE` means optional repository discovery is unavailable after Namespace lifecycle and Agent create authorization checks, because the selected Compute or Sandbox Driver cannot support repository credentials or the selected repository Driver is unavailable. Without repository settings the answer is 200 with `meta.notConfigured` instead. Creation without repository bindings remains available subject to fresh authorization. `DEPENDENCY_UNAVAILABLE` includes IAM and other required dependency failures and does not permit proceeding. Successful discovery returns a data array, including an empty array when no repositories are approved.",
+            "Check `error.code`: `REPOSITORY_OPTIONS_UNAVAILABLE` means optional repository discovery is unavailable after Namespace lifecycle and Agent create authorization checks, because the selected Compute or Sandbox Driver cannot support repository credentials or the selected repository Driver is unavailable. Without repository settings the answer is 200 with `meta.notConfigured` instead. Creation without repository bindings remains available subject to fresh authorization. `DEPENDENCY_UNAVAILABLE` includes IAM and other required dependency failures and does not permit proceeding.",
         }),
       },
     },
@@ -1742,7 +1855,7 @@ export const occApiRoutes = [
     summary: "List approved repository choices for updating one Agent",
     tags: ["Agents"],
     schema: {
-      querystring: EmptyQuery,
+      querystring: RepositoryOptionsQuery,
       params: AgentParams,
       response: {
         200: RepositoryOptionListResponse,
@@ -1924,7 +2037,7 @@ export const occApiRoutes = [
     tags: ["Installation"],
     schema: {
       querystring: EmptyQuery,
-      response: { 200: DriverConfigurationsResponse, ...readErrors },
+      response: { 200: InstallationDriverConfigurationsResponse, ...readErrors },
     },
   },
   {
@@ -2179,6 +2292,25 @@ export const occApiRoutes = [
       params: AgentParams,
       querystring: AgentAuditQuery,
       response: { 200: AgentAuditResponse, ...readErrors, 501: ErrorResponseRef },
+    },
+  },
+  {
+    operationId: "getAgentAuditEventMessage",
+    method: "GET",
+    path: "/namespaces/:namespaceId/agents/:agentId/audit-events/:auditEventId/message",
+    action: "openclaw.audit.agent.message.read",
+    iamAction: "read_audit_content",
+    resourceKind: "agent",
+    authorizationTarget: "agent",
+    summary: "Read the message or tool details linked to an Agent audit event",
+    tags: ["Agents"],
+    schema: {
+      params: Type.Object(
+        { ...AgentParams.properties, auditEventId: AuditId },
+        { additionalProperties: false },
+      ),
+      querystring: EmptyQuery,
+      response: { 200: AgentAuditMessageResponse, ...readErrors, 501: ErrorResponseRef },
     },
   },
   {

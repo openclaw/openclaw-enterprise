@@ -11,11 +11,12 @@ import {
 import { createPostgresControllerAuth } from "../../apps/controller/src/auth/index.ts";
 import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import { createFastifyApp } from "../../apps/controller/src/index.ts";
-import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.mjs";
-import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.mjs";
+import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
+import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { databaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs";
 import { waitFor } from "../helpers/wait-for.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ.ts";
+import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
+import { fixtureOAuthIssuer } from "../helpers/oauth-issuer.ts";
 
 const origin = "https://console.oce.localhost";
 const authSecret = "private-test-auth-" + randomUUID();
@@ -91,12 +92,14 @@ async function fixture(t: TestContext, transportUrl = databaseUrl) {
   const pool = await createPostgresPool(databaseUrl);
   const transport = transportUrl === databaseUrl ? pool : await createPostgresPool(transportUrl);
   const state = new PostgresPlatformState(transport);
-  const controller = new OpenClawController(installation, { state });
+  const controller = new OpenClawController(installation, {
+    state,
+    oauthIssuer: fixtureOAuthIssuer(manual),
+  });
   const iam = new NativeIAMDriver(state);
   controller.registerDriver(iam);
   controller.selectDriver("iam", iam.id);
   const { core, driver } = useInstallationSecretDriver(controller);
-  assert.ok(driver.privateSecrets);
   const instanceId = await controller.activateTokenServiceInstance(
     "private-client-token-service",
     "private-client-store",
@@ -104,7 +107,7 @@ async function fixture(t: TestContext, transportUrl = databaseUrl) {
   const owner = new OCCTokenServiceDriver(
     "private-client-token-service",
     installation.id,
-    driver.privateSecrets,
+    driver,
     instanceId,
     state,
   );
@@ -175,8 +178,8 @@ async function fixture(t: TestContext, transportUrl = databaseUrl) {
     kind: "oauth2",
     displayName: "Private client",
     issuer: manual.issuer,
-    tokenUrl: manual.tokenUrl,
     clientId: randomUUID(),
+    allowedTokenUrls: [manual.tokenUrl],
     tokenEndpointAuthMethod: "client_secret_basic" as const,
     clientSecret: inventedValue(),
   });
@@ -291,7 +294,9 @@ test(
       async (request: CreateRequest) => {
         const result = await create(request);
         key = request.namespace + "/" + request.body.metadata.name;
-        f.core.secrets.get(key).immutable = true;
+        const stored = f.core.secrets.get(key);
+        assert.ok(stored);
+        stored.immutable = true;
         return { ...result, immutable: true };
       },
       { times: 1 },
@@ -362,7 +367,9 @@ test(
             const result = await create(request);
             requestName = request.body.metadata.name;
             key = request.namespace + "/" + requestName;
-            f.core.secrets.get(key).immutable = true;
+            const stored = f.core.secrets.get(key);
+            assert.ok(stored);
+            stored.immutable = true;
             result.immutable = true;
             if (scenario === "missing-uid") {
               delete result.metadata.uid;
@@ -392,11 +399,14 @@ test(
               namespace: request.namespace,
               ...request.body?.preconditions,
             };
-            if (scenario === "uid-replacement") {
-              f.core.secrets.get(key).metadata.uid = "replacement";
-            }
-            if (scenario === "version-change") {
-              f.core.secrets.get(key).metadata.resourceVersion = "2";
+            if (scenario === "uid-replacement" || scenario === "version-change") {
+              const stored = f.core.secrets.get(key);
+              assert.ok(stored);
+              if (scenario === "uid-replacement") {
+                stored.metadata.uid = "replacement";
+              } else {
+                stored.metadata.resourceVersion = "2";
+              }
             }
             if (scenario === "delete-403" || scenario === "delete-503") {
               f.core.failureCodes.deleteNamespacedSecret.push(
@@ -447,10 +457,10 @@ test(
           });
         }
         if (scenario === "uid-replacement") {
-          assert.equal(f.core.secrets.get(key).metadata.uid, "replacement");
+          assert.equal(f.core.secrets.get(key)?.metadata.uid, "replacement");
         }
         if (scenario === "version-change") {
-          assert.equal(f.core.secrets.get(key).metadata.resourceVersion, "2");
+          assert.equal(f.core.secrets.get(key)?.metadata.resourceVersion, "2");
         }
         // Recovery is a separate current-state observation, never a replay of the uncertain create.
         await f.due(input.clientId);
@@ -690,7 +700,6 @@ test(
       await f.controller.withOAuthClientSecret(client, async (value) => value === replacement),
       true,
     );
-    assert.equal(f.core.calls.deleteNamespacedSecret, 0);
     const listed = await f.inject("GET", "/credential-clients");
     assert.equal(
       listed.body.includes(input.clientSecret) ||
@@ -701,6 +710,32 @@ test(
     assert.equal((await f.inject("DELETE", "/connection-templates/" + templateId)).statusCode, 204);
     assert.equal((await f.inject("DELETE", "/credential-clients/" + client.id)).statusCode, 204);
     await f.absentFromPublic(replacement, input.clientId);
+
+    // A retired Client can lose ownership of the object at its address.
+    // Keep the cleanup record and leave the foreign value untouched.
+    const [entry] = f.core.secrets;
+    assert.ok(entry);
+    const [address, stored] = entry;
+    const annotations = stored.metadata.annotations;
+    assert.ok(annotations);
+    annotations["openclaw.dev/secret-driver-id"] = "another-driver";
+    await f.due(input.clientId);
+    await f.recovered.cleanupCredentialClients();
+    assert.equal(f.core.calls.deleteNamespacedSecret, 0);
+    assert.equal((await f.row(input.clientId))?.due, false);
+
+    // Kubernetes can accept DELETE while a finalizer keeps the value readable.
+    annotations["openclaw.dev/secret-driver-id"] = f.driver.id;
+    stored.metadata.finalizers = ["example.test/hold"];
+    await f.due(input.clientId);
+    await f.recovered.cleanupCredentialClients();
+    assert.ok(f.core.secrets.get(address)?.metadata.deletionTimestamp);
+    const retry = await f.row(input.clientId);
+    assert.equal(retry?.id, client.id);
+    assert.equal(retry?.due, false);
+
+    // Simulate the finalizer completing between cleanup attempts.
+    f.core.secrets.delete(address);
     await f.due(input.clientId);
     await f.recovered.cleanupCredentialClients();
     assert.equal(await f.row(input.clientId), undefined);

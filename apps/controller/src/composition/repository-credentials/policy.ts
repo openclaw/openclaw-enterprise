@@ -35,6 +35,9 @@ export async function loadRepositoryPolicy(
 ) {
   const repositoryOwner = repositoryPolicyOwner(input);
   const { sessionDurationSeconds } = input.selection.configuration;
+  if (!input.backend.configuration.registryPath) {
+    throw new Error("This repository delivery mode requires a configured registry.");
+  }
   const registry = await loadGitHubRepositoryRegistry(
     input.backend.configuration.registryPath,
     input.backend.id,

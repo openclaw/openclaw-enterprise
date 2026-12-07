@@ -6,7 +6,11 @@ import { lstat, mkdtemp, open, readFile, readdir, realpath, rm, writeFile } from
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { validatePublicationRun, validateReceipt } from "./container-promote.ts";
+import {
+  requireImagePublicationJob,
+  validatePublicationRun,
+  validateReceipt,
+} from "./container-promote.ts";
 import {
   github,
   githubPages,
@@ -15,6 +19,7 @@ import {
   validateCi,
   validateContext,
 } from "./container-release.ts";
+import { readStandalonePublicationWorkflow } from "./container-release/admission.ts";
 import { field as jsonField, match } from "./container-release/metadata.ts";
 import { loadTestSuites } from "./test-suites.ts";
 
@@ -22,7 +27,7 @@ const env = process.env;
 const workflow = ".github/workflows/staging-qualification.yml";
 const maxReceiptBytes = 64 * 1024;
 const startupFiles = [
-  ["images-packaging", "tests/integration/production-image-startup.test.mjs"],
+  ["images-packaging", "tests/integration/production-image-startup.test.ts"],
   ["images-runtime-startup", "tests/integration/runtime-image-startup.test.ts"],
 ] as const;
 
@@ -151,10 +156,12 @@ async function releaseProfile(root: string, sourceSha = env.SOURCE_SHA) {
     assert.equal(hash, "12d579bc223c90d7b3392651b986ed0ac33b5f7e1954bc2344a38190a2f9a8b5");
   } else {
     assert.equal(codexVersion, "0.164.0", "Unsupported release profile; refuse before pull.");
-    assert.equal(
-      recipe,
-      await readFile(join(root, "deploy/runtime/Dockerfile"), "utf8"),
-      "Unreviewed historical runtime recipe.",
+    const trustedRecipe = await readFile(join(root, "deploy/runtime/Dockerfile"), "utf8");
+    assert.ok(
+      recipe === trustedRecipe,
+      `Source ${sourceSha} has a different deploy/runtime/Dockerfile. ` +
+        "For Codex 0.164.0, staging requires an exact match with the workflow revision. " +
+        "Select an Enterprise Containers publication with a matching Dockerfile or request review of this recipe.",
     );
   }
   const suites = loadTestSuites(join(root, "scripts/ci/test-suites.json"));
@@ -197,23 +204,16 @@ async function producer(
   git(root, ["merge-base", "--is-ancestor", env.GITHUB_WORKFLOW_SHA!, mainSha]);
   const profile = await releaseProfile(root, selection.SOURCE_SHA);
   const run = await github(`repos/${repository}/actions/runs/${selection.PUBLICATION_RUN_ID}`);
-  const definition = await github(`repos/${repository}/actions/workflows/container-publish.yml`);
-  validatePublicationRun(run, definition, selection);
+  const { path, definition, workflowSha } = await readStandalonePublicationWorkflow(
+    run,
+    selection.SOURCE_SHA,
+  );
+  validatePublicationRun(run, definition, selection, path, workflowSha);
   const jobs = await githubPages(
     `repos/${repository}/actions/runs/${selection.PUBLICATION_RUN_ID}/attempts/${selection.PUBLICATION_ATTEMPT}/jobs`,
     "jobs",
   );
-  const publish = jobs.filter(
-    (job) => jsonField(job, "name") === "Publish exact OCI digests to public GHCR",
-  );
-  assert.equal(publish.length, 1, "Require the exact image publication job.");
-  assert.equal(jsonField(publish[0], "head_sha"), selection.SOURCE_SHA);
-  assert.equal(jsonField(publish[0], "status"), "completed");
-  assert.equal(
-    jsonField(publish[0], "conclusion"),
-    "success",
-    "The image publication job must succeed.",
-  );
+  requireImagePublicationJob(jobs, path, workflowSha);
   const artifacts = await githubPages(
     `repos/${repository}/actions/runs/${selection.PUBLICATION_RUN_ID}/artifacts`,
     "artifacts",
@@ -230,7 +230,7 @@ async function producer(
     String(jsonField(jsonField(artifact, "workflow_run"), "id")),
     selection.PUBLICATION_RUN_ID,
   );
-  assert.equal(jsonField(jsonField(artifact, "workflow_run"), "head_sha"), selection.SOURCE_SHA);
+  assert.equal(jsonField(jsonField(artifact, "workflow_run"), "head_sha"), workflowSha);
   const id = jsonField(artifact, "id");
   assert.ok(
     typeof id === "number" && Number.isSafeInteger(id) && id > 0,
@@ -249,6 +249,7 @@ async function producer(
     selection,
     artifact: { digest, size_in_bytes: size },
     artifactId,
+    workflowSha,
     profile,
   };
 }
@@ -432,7 +433,11 @@ async function verifiedPublication(
   const sourceSha = selection.SOURCE_SHA;
   assert.ok(sourceSha);
   const receipt = await publicationReceipt(path, artifact);
-  validateReceipt(receipt, { ...selection, NODE_BASE_IMAGE: profile.nodeBaseImage });
+  validateReceipt(
+    receipt,
+    { ...selection, NODE_BASE_IMAGE: profile.nodeBaseImage },
+    publication.workflowSha,
+  );
   await receiptCi(sourceSha, receipt[0]);
   const selected: Record<string, string> = {};
   const seals: Record<string, PlatformSeal> = {};

@@ -6,31 +6,23 @@ import { basename, dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { stagedCreateTimeout } from "../../scripts/ci/k3d-preparation-diagnostics.ts";
+import { assertLane, lanePrepare } from "../../scripts/ci/prepare-inputs.ts";
 import { defaultK3sImage } from "../../scripts/ci/prepare.ts";
 import { prepareGatewayRouting } from "../../scripts/ci/routing.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import {
   assertStderrMatch,
   digest,
-  fixtureImageCommands as imageCommands,
+  fixtureImageCommands,
   fixturePreparationMetrics,
   immutableImage,
   nodeBaseImage,
   writeFixtureCommand,
 } from "../helpers/ci-prepare-fixture.ts";
-import { eachSettled } from "../helpers/child-processes.mjs";
+import { eachSettled } from "../helpers/child-processes.ts";
 import { bashString, startCommandServer } from "../helpers/fixture-command-server.ts";
-import { fileTemporaryDirectory } from "../helpers/temporary-directory.ts";
 import { waitFor, waitUntil, within } from "../helpers/wait-for.ts";
 import { interceptFixtureDocker, type ImageCommands } from "./ci-prepare-k3d-docker-fixture.ts";
-
-// Reuse Node's compiled modules only among the CLI children of this test file.
-const cacheEnv =
-  process.env.NODE_DISABLE_COMPILE_CACHE || process.env.NODE_V8_COVERAGE
-    ? {}
-    : { NODE_COMPILE_CACHE: fileTemporaryDirectory("k3d-compile-") };
-const fixtureImageCommands: typeof imageCommands = (t, scenario, lane, env) =>
-  imageCommands(t, scenario, lane, { ...cacheEnv, ...env });
 
 // Linux reports an exited but unreaped process as a zombie; it holds nothing.
 function processRunning(pid: number) {
@@ -99,7 +91,7 @@ export function registerFixtureBuildDeadlineCases() {
       const version = stage === "fixture-engine-version";
       const buildBudgetMs = 8_000;
       const reserveMs = 2_000;
-      const lane = "k3d-fixture-network";
+      const lane = "k3d-fixture-configuration";
       const commands = await fixtureImageCommands(t, "success", lane, {
         OPENCLAW_CI_K3D_IMAGE_CHECK_TIMEOUT_MS: version ? "3000" : "30000",
         OPENCLAW_CI_COMMAND_KILL_GRACE_MS: version ? "3000" : "100",
@@ -408,7 +400,7 @@ export function registerFixtureBuildDeadlineCases() {
   );
 
   test("fixture preparation refuses an exhausted image budget before probing Docker", async (t) => {
-    const commands = await fixtureImageCommands(t, "success", "k3d-fixture-network", {
+    const commands = await fixtureImageCommands(t, "success", "k3d-fixture-configuration", {
       CI_RUNNER_DEADLINE_MS: String(Date.now()),
     });
     const result = await commands.prepare();
@@ -424,7 +416,7 @@ export function registerFixtureBuildDeadlineCases() {
 
   for (const timeout of ["Infinity", "2147483648"]) {
     test(`fixture preparation rejects unsupported command timeout ${timeout}`, async (t) => {
-      const commands = await fixtureImageCommands(t, "success", "k3d-fixture-network", {
+      const commands = await fixtureImageCommands(t, "success", "k3d-fixture-configuration", {
         OPENCLAW_CI_K3D_IMAGE_CHECK_TIMEOUT_MS: timeout,
         CI_RUNNER_DEADLINE_MS: "invalid",
       });
@@ -482,7 +474,43 @@ async function slackHelmPreparation(t: TestContext) {
   return commands;
 }
 
+// Reuse the two successful cluster preparations below to exercise file setup
+// both with and without PostgreSQL.
+async function checkFixtureFile(commands: ImageCommands, file: string, postgres: boolean) {
+  const result = await commands.prepareFile(file);
+  assert.equal(result.status, 0, result.stderr);
+  const names = asRecord(JSON.parse(result.stdout))?.envNames;
+  assert.ok(Array.isArray(names));
+  for (const name of [
+    "OCC_TEST_KUBERNETES_KUBECONFIG",
+    "OCC_TEST_KUBERNETES_CONTEXT",
+    "OCC_TEST_KUBERNETES_IMAGE",
+    proxyCidrsKey,
+  ]) {
+    assert.ok(names.includes(name), name);
+  }
+  assert.equal(names.includes("OCC_TEST_DATABASE_URL"), postgres);
+  const calls = await commands.commands();
+  const composed = calls.some(({ args }) => args[0] === "compose");
+  const queried = calls.some(({ command }) => command === "postgres");
+  const migrated = calls.some(({ args }) => args.includes("db:migrate"));
+  assert.equal(composed, postgres, "Compose server");
+  assert.equal(queried, postgres, "PostgreSQL queries");
+  assert.equal(migrated, postgres, "template migration");
+}
+
 export function registerClusterBootstrapCases() {
+  test("only the Configuration and State fixtures provision PostgreSQL", () => {
+    for (const [lane, postgres] of [
+      ["k3d-fixture-network", false],
+      ["k3d-fixture-plugins", false],
+      ["k3d-fixture-configuration", true],
+      ["k3d-fixture-state", true],
+    ] as const) {
+      assert.equal(lanePrepare(assertLane(lane)).postgres, postgres, lane);
+    }
+  });
+
   test("Slack Helm file preparation publishes only the local Pod route IPv4 host", async (t) => {
     const commands = await slackHelmPreparation(t);
     const result = await commands.prepare(["--file", slackHelmFile], {
@@ -890,16 +918,18 @@ export function registerClusterCreateCases() {
       )
       .map(({ stage, status }) => `${stage}:${status}`);
     assert.deepEqual(stages, ["k3d-node-image:passed", "k3d-create:passed"]);
+    await checkFixtureFile(commands, "tests/integration/kubernetes-compute-real.test.ts", true);
     await commands.cleanupSuccessfully();
   });
 
   test("k3d preparation pulls no K3s node image the engine already holds", async (t) => {
-    const commands = await fixtureImageCommands(t, "success");
+    const commands = await fixtureImageCommands(t, "success", "k3d-fixture-network");
     const result = await commands.prepare();
     assert.equal(result.status, 0, result.stderr);
     const calls = (await commands.commands()).map(({ args }) => args.join(" "));
     assert.ok(calls.includes(`image inspect --format {{json .RepoDigests}} ${defaultK3sImage}`));
     assert.equal(calls.includes(`pull ${defaultK3sImage}`), false);
+    await checkFixtureFile(commands, "tests/integration/production-network-access.test.ts", false);
     await commands.cleanupSuccessfully();
   });
 

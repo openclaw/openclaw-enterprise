@@ -835,11 +835,10 @@ export function requireHarnessCredentialBinding(
 export type KubernetesHarnessTopology =
   "embedded OpenClaw" | "Dedicated OpenClaw" | "Dedicated Codex";
 
-// The Harness authentication methods Kubernetes Compute delivers to each topology. What a
-// method also needs from the Installation (credential_source needs its paired Sandbox)
-// is checked after this, with a fixed refusal.
+// The Harness authentication methods Kubernetes Compute delivers to each topology.
+// Admission checks the selected delivery dependencies separately.
 const HARNESS_AUTH_METHODS: Readonly<Record<KubernetesHarnessTopology, readonly string[]>> = {
-  "embedded OpenClaw": ["api_key"],
+  "embedded OpenClaw": ["api_key", "credential_source"],
   "Dedicated OpenClaw": ["api_key", "credential_source"],
   "Dedicated Codex": ["api_key", "codex_pat", "credential_source"],
 };
