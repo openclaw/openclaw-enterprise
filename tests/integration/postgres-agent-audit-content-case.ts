@@ -16,7 +16,10 @@ type Fixture = Awaited<ReturnType<typeof createPostgresAgentApp>>;
 
 export async function checkClassifierReads(
   t: TestContext,
-  fixture: Pick<Fixture, "app" | "state" | "computeDriver" | "controller" | "inject" | "pool">,
+  fixture: Pick<
+    Fixture,
+    "principal" | "app" | "state" | "computeDriver" | "controller" | "inject" | "pool"
+  >,
   agentPath: string,
   gatewayKey: string,
   checkDisclosure: CheckDisclosure,
@@ -628,7 +631,7 @@ export async function checkClassifierReads(
   await producer.close();
 
   const auditEventId = permitted.json().data.event.id as string;
-  const expectDenied = await checkDisclosure(t, {
+  const { expectDenied, strict, receipts } = await checkDisclosure(t, {
     namespaceId: revision.namespaceId,
     agentId: revision.agentId,
     path: `${auditPath}/${auditEventId}/message`,
@@ -639,6 +642,117 @@ export async function checkClassifierReads(
     privateText: approved,
     gateway: { key: gatewayKey, driver: serving },
   });
+
+  {
+    // Make this the oldest event in the disposable ledger. Keep the same producer,
+    // ID, revision, timestamp and turn even when the linked message changes.
+    const turn = {
+      action: "openclaw.runtime.turn.started",
+      eventId: randomUUID(),
+      occurredAt: "2020-01-01T00:00:00.000Z",
+      sessionId,
+      turnId: randomUUID(),
+      messageLink: "linked",
+    };
+    const saveMessage = async () => {
+      const messageId = randomUUID();
+      transcript.messages.set(messageId, {
+        role: "user",
+        content: `private text ${messageId}`,
+        __openclaw: { id: messageId, runId: turn.turnId },
+      });
+      await send({ ...turn, messageId });
+      return messageId;
+    };
+    await saveMessage();
+    const link = await pool.query<{ id: string }>(
+      "SELECT id FROM occ.audit_events WHERE resource_id = $1 AND details->>'turnId' = $2",
+      [revision.agentId, turn.turnId],
+    );
+    assert.equal(link.rowCount, 1);
+    const id = link.rows[0]!.id;
+    for (const [mode, reader] of [
+      ["best effort", app],
+      ["strict", strict],
+    ] as const) {
+      await t.test(
+        `${mode} withholds a message when retention frees its event ID during lookup`,
+        async () => {
+          const read = () => inject("GET", `${auditPath}/${id}/message`, undefined, reader);
+          const before = await read();
+          assert.equal(before.statusCode, 200, before.body);
+          const oldText: string = before.json().data.message.text;
+          assert.match(oldText, /^private text /);
+
+          const requested = Promise.withResolvers<void>();
+          const release = Promise.withResolvers<void>();
+          transcript.setMessageHandler(async ({ messageId }) => {
+            assert.ok(messageId);
+            requested.resolve();
+            await release.promise;
+            return { ok: true, message: transcript.messages.get(messageId) };
+          });
+          const pending = read();
+          let replacement: string;
+          try {
+            await Promise.race([
+              requested.promise,
+              pending.then(() => assert.fail("Expected Gateway lookup")),
+            ]);
+            // Only the maintenance function may delete ledger events. Remove the
+            // temporary policy before submitting the replacement to the real listener.
+            const version = randomUUID();
+            await pool.query(
+              `INSERT INTO occ.audit_metadata_retention_policy
+               (installation_id, version, retention_days, updated_by)
+             SELECT id, $1, 1, $2 FROM occ.installation`,
+              [version, fixture.principal.id],
+            );
+            try {
+              await pool.query("SELECT occ.expire_audit_metadata(1)");
+              assert.equal(
+                (await pool.query("SELECT id FROM occ.audit_events WHERE id = $1", [id])).rowCount,
+                0,
+              );
+            } finally {
+              await pool.query(
+                "DELETE FROM occ.audit_metadata_retention_policy WHERE version = $1",
+                [version],
+              );
+            }
+            replacement = await saveMessage();
+          } finally {
+            release.resolve();
+            await pending;
+          }
+          const refused = await pending;
+          const current = await read();
+          assert.equal(current.statusCode, 200, current.body);
+          assert.equal(current.json().data.event.id, id);
+          assert.equal(current.json().data.event.details.messageId, replacement);
+          assert.equal(current.json().data.message.text, `private text ${replacement}`);
+
+          // Wait for the later successful disclosure so the queue has also
+          // processed any earlier disclosure from the same reader.
+          assert.ok(refused.json().meta.requestId);
+          assert.ok(current.json().meta.requestId);
+          await waitUntil(
+            "replacement disclosure",
+            async () => (await receipts(current)).length === 1,
+          );
+          assert.deepEqual(
+            {
+              status: refused.statusCode,
+              returnedData: refused.json().data !== undefined,
+              leakedText: refused.body.includes(oldText),
+              receipts: (await receipts(refused)).length,
+            },
+            { status: 404, returnedData: false, leakedText: false, receipts: 0 },
+          );
+        },
+      );
+    }
+  }
 
   // Revoke while the Gateway has the request. OCC must release the first
   // transaction for the revocation and recheck both grants before disclosure.

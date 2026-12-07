@@ -134,9 +134,9 @@ before enablement. Rejected requests can fill the ledger.
 To require [disclosure receipts](../../guides/topics/audit-log.md#read-an-agents-audit-events),
 use Helm `--set controlPlaneAudit.requireDisclosureReceipt=true` or set
 `OCC_CONTROL_PLANE_AUDIT_REQUIRE_DISCLOSURE_RECEIPT=true` on every API replica.
-The default is `false`. Set `true` on upgrade to retain the earlier requirement
-for pages and linked messages. Use explicit booleans when reusing values.
-Wait for all replicas before relying on the setting.
+The default is `false`, including on upgrade. Use explicit booleans.
+Before upgrading, plan the [separate settings change](../../guides/deploy/one-off-upgrades.md#required-audit-receipts).
+If receipts are mandatory, stop reads until every replica enforces them.
 
 With Helm-managed routing and Control Plane audit enabled, Helm sets
 `OCC_CHART_RUNTIME_AUDIT` on the API and worker with the private runtime

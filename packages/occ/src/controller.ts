@@ -154,6 +154,7 @@ import {
   type UpdateManagedCredentialSourceInput,
 } from "./managed-credential-sources.ts";
 
+import type { AgentAuditMessageDisclosure } from "./agent-audit-reader.ts";
 import type { AgentAuditSelection } from "./ports/agent-audit.ts";
 import {
   type AuthorityFence,
@@ -658,7 +659,7 @@ export class OpenClawController {
     agentId: string,
     auditEventId: string,
     holdSession: AuthorityFence,
-    disclosure?: (decision: DeployAgentAuthorization) => AuditEvent,
+    disclosure?: AgentAuditMessageDisclosure,
   ) {
     return this.composition.agentAuditReader.selectAgentAuditMessage(
       principalId,

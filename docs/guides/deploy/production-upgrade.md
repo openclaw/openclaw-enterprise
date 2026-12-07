@@ -19,15 +19,16 @@ Use `--controller-image` for API and worker. Repository credentials also require
 concurrently. Allow capacity for overlapping versions. API and worker stop during
 migration and rollout.
 
-Keep the checkout unchanged and exclusive; evidence/baselines stay outside the chart.
-Chart files are verified before cluster access.
+Reserve the unchanged checkout. Keep evidence and baselines outside the chart.
+Chart checks precede cluster access.
 
 Configure endpoint and TLS settings in the selected kubeconfig.
 Unset `HELM_KUBEAPISERVER`, `HELM_KUBECAFILE`, `HELM_KUBETLS_SERVER_NAME` and
 `HELM_KUBEINSECURE_SKIP_TLS_VERIFY` before starting or resuming.
 These override kubeconfig/context flags.
 
-For settings changes, [prepare reviewed candidate files](#include-reviewed-settings).
+[Review settings](#include-reviewed-settings). For [required audit receipts](one-off-upgrades.md#required-audit-receipts),
+stop audit reads before upgrading.
 For the experimental two-cluster profile, first
 [upgrade the execution chart](../../testing/kubernetes.md#upgrade-the-execution-chart).
 

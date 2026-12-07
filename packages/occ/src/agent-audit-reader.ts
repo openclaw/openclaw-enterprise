@@ -1,9 +1,12 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   effectiveCapturePolicy,
   validateInstallationAuditCapturePolicy,
   type SealedAuditContent,
 } from "@openclaw-enterprise/audit";
 import type {
+  AgentAuditMessageLink,
+  AgentRevision,
   AuditEvent,
   InstallationAuditCapturePolicy,
   NamespaceAuditCapturePolicy,
@@ -30,6 +33,11 @@ import type {
 import type { CaptureItem } from "./audit-capture-observer.ts";
 import type { PlatformStateStore } from "./ports/platform-state-store.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
+
+export interface AgentAuditMessageDisclosure {
+  readonly expected: { readonly event: AgentAuditMessageLink; readonly revision: AgentRevision };
+  readonly record: (decision: AuthorizationSnapshot) => AuditEvent;
+}
 
 interface AgentAuditReaderDependencies {
   readonly installationId: string;
@@ -520,7 +528,7 @@ export function createAgentAuditReader({
     agentId: string,
     auditEventId: string,
     holdSession: AuthorityFence,
-    disclosure?: (decision: AuthorizationSnapshot) => AuditEvent,
+    disclosure?: AgentAuditMessageDisclosure,
   ) {
     return withAgentAuditAuthority(
       principalId,
@@ -548,10 +556,15 @@ export function createAgentAuditReader({
         if (revision === undefined) {
           throw new AgentAuditRevisionUnavailableError();
         }
-        return {
-          result: { event, revision },
-          ...(disclosure === undefined ? {} : { disclosure: disclosure(decision) }),
-        };
+        const result = { event, revision };
+        if (!disclosure) {
+          return { result };
+        }
+        // Retention can free a producer's event ID while the Gateway reads the message.
+        if (!isDeepStrictEqual(result, disclosure.expected)) {
+          throw new ScopeViolationError("The Agent has no current message link for this event.");
+        }
+        return { result, disclosure: disclosure.record(decision) };
       },
     );
   }

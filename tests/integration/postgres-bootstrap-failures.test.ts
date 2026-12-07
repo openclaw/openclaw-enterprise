@@ -874,15 +874,34 @@ test(
   },
 );
 
-for (const rejected of ["Installation", "bootstrap receipt"]) {
+async function bootstrapWithLockedLedger(environment: BootstrapEnvironment) {
+  return withPool(migratorDatabaseUrl(), async (pool: Pool) => {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("LOCK TABLE occ.audit_events IN SHARE MODE");
+      // The Job must report the refusal while the lock is still held.
+      // The harness killing a stalled Job cannot produce that diagnostic.
+      return await runBootstrapScript(environment);
+    } finally {
+      client.release(true);
+    }
+  });
+}
+
+for (const [fault, description] of [
+  ["installation", "a rejected Installation insert"],
+  ["receipt", "a rejected bootstrap receipt insert"],
+  ["lock", "a blocked bootstrap receipt insert"],
+] as const) {
   test(
-    `a rejected ${rejected} insert rolls back the grant and preserves credentials`,
+    `${description} rolls back the grant and preserves credentials`,
     requiresFailurePostgres,
     async (context) => {
       const directory = await prepareBootstrapFailureFixture(context, "known-failure");
-      if (rejected === "Installation") {
+      if (fault === "installation") {
         await installKnownInstallationFailure();
-      } else {
+      } else if (fault === "receipt") {
         // Fail after IAM and Namespace creation to test rollback of the entire grant.
         await withPool(migratorDatabaseUrl(), (pool: Pool) =>
           pool.query(`ALTER TABLE occ.audit_events ADD CONSTRAINT reject_bootstrap_receipt
@@ -895,7 +914,10 @@ for (const rejected of ["Installation", "bootstrap receipt"]) {
         email: `bootstrap-cleanup-${randomUUID()}@example.test`,
         name: "Bootstrap cleanup diagnostics",
       });
-      const result = await runBootstrapScript(environment);
+      const result =
+        fault === "lock"
+          ? await bootstrapWithLockedLedger(environment)
+          : await runBootstrapScript(environment);
       assert.equal(result.ok, false);
       const failure = jsonEvent(result.stderr, "installation.bootstrap-failed");
       assert.equal(failure.code, "BOOTSTRAP_FAILED");

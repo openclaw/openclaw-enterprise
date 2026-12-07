@@ -1,7 +1,7 @@
 ---
 created: 2026-08-24
 updated: "2026-12-07"
-last_updated_session: "authoring-run/3a1ac95d-0041-4805-abc3-325badbab34b"
+last_updated_session: "authoring-run/f737d204-1254-48a8-97df-7c2560da9728"
 ---
 
 # Bootstrap and human authentication flow
@@ -84,19 +84,18 @@ Additional accounts create no service administrator.
 
 [`apps/controller/src/auth/index.ts:registerBootstrapServiceKey`](../../apps/controller/src/auth/index.ts)
 uses initializer-only auth and the API-key plugin's supported `customKeyGenerator`.
-The plugin saves the supplied `bootstrap-admin` key hash for the service
-principal with a 30-day expiry. The unique constraint prevents duplicate
-ownership. Auth commits separately. Startup requires committed IAM.
+The plugin saves a unique `bootstrap-admin` key hash for the service
+principal with a 30-day expiry. Auth commits separately. Startup requires committed IAM.
 
 Helm mounts the Secret read-only at `/run/openclaw-bootstrap` during install.
 Compose mounts the files as secrets. Migration, API and worker containers
 receive neither input. Logs, audit and results omit plaintext.
 
-Singleton constraints reject competing Installation and IAM seeds.
-The Job calls `PostgresPlatformState.appendAuditReceipt` in the grant transaction.
-A rejected receipt rolls back the seed and Namespace work. Other
-[audit observations](audit-ledger.md) wait for confirmation before delivery. API startup
-verifies committed state without `POST /installation/bootstrap`.
+Singleton constraints reject competing seeds. `PostgresPlatformState.appendAuditReceipt`
+caps receipt waits at one second per lock and three seconds per statement,
+preserving tighter limits. Rejection rolls back grants and Namespace
+work. Other [observations](audit-ledger.md) await commit. API startup verifies
+state without `POST /installation/bootstrap`.
 
 Errors record `installation.bootstrap-failed` with available non-secret IDs and
 then exit nonzero. Helm sets `backoffLimit: 0`. Tracked accounts and keys
@@ -346,6 +345,8 @@ issuing its cookie.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 09:20: Limit database waits for the bootstrap receipt. (authoring-run/f737d204-1254-48a8-97df-7c2560da9728 - dfbf02a135b84d685eac53f857b4b02d5d07066c)
 
 - 2026-12-07 07:03: Trace the bootstrap receipt and grant rollback. (authoring-run/3a1ac95d-0041-4805-abc3-325badbab34b - d735ffa5f945dc2ce6e5c049e30437c483746ee5)
 

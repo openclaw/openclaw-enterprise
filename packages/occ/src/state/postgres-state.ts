@@ -1943,6 +1943,11 @@ function prefixPattern(prefix: string): string {
   return `${prefix.replaceAll("_", "\\_")}%`;
 }
 
+const auditReceiptTimeouts = [
+  ["lock_timeout", 1000],
+  ["statement_timeout", 3000],
+] as const;
+
 /**
  * Cap transaction-local millisecond GUC timeouts using `current_setting(name)` instead of
  * scanning `pg_catalog.pg_settings` (which materializes every server GUC on every call).
@@ -3227,6 +3232,14 @@ export class PostgresPlatformState implements PlatformStateStore {
   /** A required receipt belongs to the caller's transaction, outside background delivery. */
   async appendAuditReceipt(unit: PlatformUnitOfWork, event: AuditEvent): Promise<void> {
     const context = await this.auditWriteContext(unit, event);
+    // Agent reads already cap these waits. The fresh Job holds uncommitted
+    // grants while writing its receipt and has no reader transaction limits.
+    if (event.kind === "bootstrap") {
+      await capLocalTimeoutsMs(
+        (statement, parameters) => this.queryInTransaction(unit, statement, parameters),
+        auditReceiptTimeouts,
+      );
+    }
     const retained = await context.lifetime.run(() => appendAuditRow(context.client, event));
     if (!retained) {
       throw new AuditAppendUnavailableError();
@@ -3694,11 +3707,7 @@ export class PostgresPlatformState implements PlatformStateStore {
     // A caller can configure a lower timeout. Keep it for this transaction too.
     await capLocalTimeoutsMs(
       (statement, parameters) => this.queryInTransaction(unit, statement, parameters),
-      [
-        ["lock_timeout", 1000],
-        ["statement_timeout", 3000],
-        ["transaction_timeout", 5000],
-      ],
+      [...auditReceiptTimeouts, ["transaction_timeout", 5000]],
     );
   }
 

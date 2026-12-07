@@ -132,7 +132,7 @@ export function disclosureChecks(fixture: Fixture, migrationUrl: string, authSec
         );
       }
     });
-    return async () => {
+    const expectDenied = async () => {
       const denied = await read();
       assert.equal(denied.statusCode, 403);
       assert.equal(denied.json().data, undefined);
@@ -141,5 +141,6 @@ export function disclosureChecks(fixture: Fixture, migrationUrl: string, authSec
       }
       assert.deepEqual(await receipts(denied), []);
     };
+    return { expectDenied, strict: strict.app, receipts };
   };
 }
