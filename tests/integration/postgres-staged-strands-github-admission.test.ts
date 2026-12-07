@@ -2518,8 +2518,17 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             assert.ok(Date.now() < deadline);
             const result = activate(context);
             const [outcome] = await Promise.allSettled([result]);
-            assert.equal(outcome.status, "rejected");
-            assert.equal(harness.releaseCreates(), 0, "Released a token custody shortened or closed");
+            // The same refusal as any changed version before held renewals were released.
+            assert.ok(
+              outcome.status === "rejected" &&
+                outcome.reason instanceof Error &&
+                outcome.reason.message === "The projected Box credential version changed.",
+            );
+            assert.equal(
+              harness.releaseCreates(),
+              0,
+              "Released a token custody shortened or closed",
+            );
             assert.equal(harness.hasObject("ConfigMap", releaseName), false);
             assert.equal(materialUid(), uid);
             return { result };
