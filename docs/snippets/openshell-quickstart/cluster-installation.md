@@ -112,7 +112,7 @@ Store each value as 64 hexadecimal characters without a trailing newline.
 Keep files mode 0600 and retain the keys for redeployment.
 
 Use the matching release checkout, jq, yq v4, and Node.js matching `engines.node`
-in `package.json`. Installation generates bootstrap credentials and their Secret.
+in `package.json`.
 Before creating OCC inputs, check that the OpenShell PKI job’s
 `openshell-client-tls` Secret exists.
 
@@ -146,11 +146,9 @@ platform_kube=(kubectl --kubeconfig "$KUBECONFIG" --context "$CONTEXT" -n "$PLAT
   --from-file="occ=$OCC_SECRET_DIR/routing-key"
 ```
 
-Before the pre-install hook, the installer creates the bootstrap Secret and
-prints the protected recovery directory. It never overwrites Secrets; use
+The CLI creates the bootstrap Secret and prints the recovery directory. Use
 [existing-Secret mode](production-installation-preparation.md#optional-supply-bootstrap-credentials)
-for deliberately preprovisioned inputs. Only bootstrap receives its read-only
-projection, during installation only. Retain local inputs outside the checkout.
+for supplied inputs. Only bootstrap mounts them. Retain the files privately.
 The service key expires 30 days after registration; Secret changes do not rotate it.
 After failed or uncertain creation or installation, stop and
 [reconcile the attempt](../../reference/authentication/service-api-keys.md#recover-an-incomplete-bootstrap)
@@ -170,7 +168,7 @@ kubectl -n "$PLATFORM_NS" create secret generic occ-installation-startup \
   --from-file="installation.yaml=$RUN_DIR/installation.json"
 ```
 
-For direct Argo ownership, return to [Bootstrap once](../../guides/deploy/argocd-control-plane.md#bootstrap-once). Otherwise install with Helm.
+For direct Argo ownership, return to [Supply bootstrap credentials](../../guides/deploy/argocd-control-plane.md#supply-bootstrap-credentials). Otherwise install with Helm.
 
 ```bash
 occ installation install --release oce --chart "${OCE_CHART:?}" \

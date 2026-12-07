@@ -28,6 +28,8 @@ Confirm the Argo CLI and kubectl target the same installation. Review both resol
 
 ```bash
 run=$(mktemp -d "$RUN_DIR/sync.XXXXXXXX")
+printf 'Keep this private sync directory: %s\n' "$run"
+declare -p RUN_DIR KUBECONFIG CONTEXT APPS SITE OCC_SERVICE_KEY_FILE > "$run/inputs.sh"
 app() { "${k[@]}" -n argocd get application oce -o json; }
 job() { "${k[@]}" -n oce-system get job "$1" -o json; }
 app > "$run/before.json"
@@ -48,11 +50,16 @@ After inspecting the files, submit once. On a timeout or disconnect, inspect the
 
 ```bash
 "${k[@]}" -n oce-system get job oce-verify --ignore-not-found -o jsonpath='{.metadata.uid}' > "$run/previous-verify"
-argocd app sync oce --strategy hook --retry-limit 0 --timeout 600
-argocd app wait oce --operation --sync --health --timeout 600
+if argocd app sync oce --strategy hook --retry-limit 0 --timeout 600 &&
+   argocd app wait oce --operation --sync --health --timeout 600; then
+  echo "Check the operation and Job below."
+else
+  app > "$run/interrupted.json"
+  echo "Stop here. Inspect this operation under Recover or stop."
+fi
 ```
 
-Run these reads separately, including after reconnecting. Require a new successful operation on both requested commits. An unchanged installation can still look healthy after a hook refusal.
+After success, run these reads separately. Require a new successful operation on both requested commits. An unchanged installation can still look healthy after a hook refusal.
 
 ```bash
 app > "$run/result.json"
@@ -98,9 +105,25 @@ Use a disposable installation. Preserve backups. Record the Installation ID, boo
 
 ## Recover or stop
 
-Freeze syncs. Preserve the requested commits, operation, Jobs, Pod identities, outcomes and logs privately. Keep the original credentials, database and volumes.
+Freeze syncs. Keep the original credentials, database and volumes. After a disconnect, reopen the **original** directory in a private Bash session. Only source your own protected files. Before activation there may be no `session.sh`.
 
-- **Interrupted bootstrap.** Reconnect to the original attempt. A missing Job cannot establish an empty database. Migrations, authentication and Installation creation can commit separately. Check [bootstrap recovery](../../reference/authentication/service-api-keys.md#recover-an-incomplete-bootstrap), including the administrator, key, default Namespace and audit evidence. A completed bootstrap can precede a failed rollout. Preserve its Job and reconcile only the remaining resources. If the Job failed or identity is uncertain, stop. A retained failed Job can still degrade health. Use a separate fresh installation if you cannot recover the trial.
+```bash
+set -euo pipefail
+set +x
+umask 077
+run=/path/to/original/sync.directory
+source "$run/inputs.sh"
+if [[ -f "$RUN_DIR/session.sh" ]]; then source "$RUN_DIR/session.sh"; fi
+k=(kubectl --kubeconfig "$KUBECONFIG" --context "$CONTEXT")
+app() { "${k[@]}" -n argocd get application oce -o json; }
+job() { "${k[@]}" -n oce-system get job "$1" -o json; }
+app > "$run/reconnected.json"
+jq '.status.operationState | {phase,startedAt,finishedAt,revisions:.syncResult.revisions}' "$run/reconnected.json"
+```
+
+Match the Application UID, operation time and commits to the original request. Observe a running operation to completion. Preserve Job and Pod identities, outcomes and logs privately. On confirmed success finish the read checks for that attempt. For the intentional wrong-ID test require the specific refusal and unchanged workloads before submitting the correction.
+
+- **Interrupted bootstrap.** Reconnect to the original attempt. A missing Job cannot establish an empty database. Migrations, authentication and Installation creation can commit separately. Check [bootstrap recovery](../../reference/authentication/service-api-keys.md#recover-an-incomplete-bootstrap), including the administrator, key, default Namespace and audit evidence. A completed bootstrap can precede a failed rollout. Stop on either failure or uncertain identity. This experiment has no automatic recovery for a partial first install. Preserve the Job and use a separate fresh installation if necessary.
 - **Failed verification.** Existing writers can keep serving. Stop on pending migrations or unexplained identity drift. For a known configuration error, restore the last verified immutable settings with the same ID and a new full sync. Inspect both Deployments after a partial rollout. A Git revert cannot undo database writes. Never return to bootstrap.
 - **Changed Envoy addresses.** Recheck the approved proxy image and actual ready peers. Stage the corrected file in another immutable Secret. Review its checksum, name and contents before updating the site values. The annotation and checksum are operator records.
 - **Removal.** Delete Agents while OCC is running. Stop syncs, remove the OCC Application without cascading and retire its owned resources before its dependencies. Skip Helm uninstall for Argo-owned components. Preserve shared resources, claims and keys.

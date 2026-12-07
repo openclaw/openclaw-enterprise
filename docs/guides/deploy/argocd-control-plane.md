@@ -4,7 +4,7 @@ On a prepared cluster, point one [Application](../../../deploy/examples/argocd/o
 
 **Use a fresh evaluation installation.** Keep the chart and images fixed. This example supports configuration changes at the same release. Pending migrations block rollout. For coordinated upgrades, writer shutdown and Helm recovery, choose the [CLI-managed release](argocd.md#install-occ-once) from the start.
 
-There are two Git changes.
+The installation has two phases.
 
 1. **Bootstrap once.** Start with zero workers. A retained Job requires empty migration history, runs migrations and registers the first administrator.
 2. **Bind the Installation.** Record its authenticated ID in the Application and switch the site to verification. A separate Job checks startup settings, current migrations and the administrator before each subsequent rollout.
@@ -14,6 +14,8 @@ There are two Git changes.
 Follow [cluster preparation](argocd.md) through OpenShell readiness. Reuse existing dependencies when available. On EKS, run [prerequisite diagnosis](eks-openshell-setup.md#check-the-prepared-resources) and check the port mappings and network policies.
 
 In step 2 of [EKS installation](eks-openshell-installation.md#2-install-openshell-and-bootstrap-occ) or [Kubernetes setup](kubernetes-setup.md#2-install-openshell-and-bootstrap-occ), keep the protected Bash session. Set `CLUSTER_DOMAIN`, then run **Prepare OCC after OpenShell is ready** through creation of `occ-installation-startup`. Stop before `occ installation install`. On GitHub, the shared commands are in `docs/snippets/openshell-quickstart/cluster-installation.md`.
+
+## Supply bootstrap credentials
 
 Supply the [two bootstrap files](production-installation-preparation.md#optional-supply-bootstrap-credentials) privately. Both database URLs must reach the same fresh database with their separate roles. Protect the Secrets against replacement throughout each rollout.
 
@@ -28,6 +30,8 @@ k=(kubectl --kubeconfig "${KUBECONFIG:?}" --context "${CONTEXT:?}")
 export OCC_SERVICE_KEY_FILE="$RUN_DIR/owner.json"
 jq -n --rawfile key "$OCC_SECRET_DIR/admin-service-key" \
   '{data:{key:$key}}' > "$OCC_SERVICE_KEY_FILE"
+test -s "$OCC_SERVICE_KEY_FILE"
+"${k[@]}" -n oce-system get secret occ-bootstrap-credentials -o name
 ```
 
 ## Bootstrap once
