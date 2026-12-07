@@ -8,7 +8,8 @@ last_verified: "2026-11-02"
 
 Prepare Amazon Elastic Kubernetes Service (EKS) for OpenClaw Enterprise (OCE). Start in the matching OCE checkout on the operator’s laptop. Use Bash, AWS CLI, version-compatible kubectl, Helm, OpenSSL, jq, Node.js satisfying `engines.node` in the selected release checkout's `package.json`, Python 3, yq v4, PostgreSQL client tools and the [OCC CLI](../cli.md). Image selection needs Git and Docker; builds also need Buildx. Select compatible source, chart and image revisions.
 
-This OpenShell workflow supports development and evaluation.
+Use this quickstart for development and evaluation from one laptop. For shared
+HTTPS ingress, follow the [custom Helm path](aws.md#give-a-team-shared-https-access).
 [OpenShell production qualification remains incomplete](../../reference/drivers/openshell-sandbox.md#remaining-qualification-work).
 
 After preparation, [install OCE](eks-openshell-installation.md) in the same protected Bash session. Then [deploy your first Agent](deploy-first-agent.md). Git and plugins are optional.
@@ -22,7 +23,7 @@ If the policy cannot be used, obtain the inventory through the infrastructure wo
 
 ### Prepare AWS infrastructure
 
-Provision the following through your reviewed AWS infrastructure workflow. For a dedicated cluster, use the [Terraform reference and installation handoff](production-installation-preparation.md#use-a-terraform-managed-eks-cluster). The OCE chart does not create the EKS cluster, VPC, IAM roles, database or storage add-ons.
+Use your reviewed AWS infrastructure workflow. For a new cluster, [choose the installation path before using Terraform](aws.md). The OCE chart does not create the EKS cluster, VPC, IAM roles, database or storage add-ons.
 
 Use an authorized AWS account and role. The Kubernetes operator needs permission to create namespaces, RBAC, Secrets and storage claims; Kubernetes access does not replace OCC IAM grants.
 
@@ -32,7 +33,7 @@ For stock OpenShell v0.1.11 operator mode, namespace selectors do not restrict
 that authority. Use a dedicated evaluation cluster when other tenants must
 remain outside this trust boundary.
 
-- An IPv4 EKS cluster running Kubernetes 1.35 or later, with private worker subnets and an API reachable by the operator and controller Pods. The chart uses exact IPv4 `/32` API and database egress rules; [IPv4 policies do not apply to IPv6 clusters](https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy.html).
+- An IPv4 EKS cluster running Kubernetes 1.35 or later, with private worker subnets and an API reachable by the operator and controller Pods. [IPv4 policies do not apply to IPv6 clusters](https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy.html). Check [egress scope and Service ports](eks-openshell-installation.md#check-network-policy-coverage) before choosing this setup.
 - Separate EC2 managed node groups labeled `oce-role=control` and `oce-role=agents`. OCC and Agent Gateways use the control group; Codex workloads use the Agent group. Reserve capacity for volume reattachment in each volume’s availability zone. Verify the [Codex node requirements](../../reference/drivers/kubernetes-compute.md#requirements), including the reviewed seccomp profile on replacement nodes. The EKS-managed Kubernetes control plane is separate from OCC’s Pods.
 - NetworkPolicy enforcement, encrypted EBS storage and narrowly scoped IAM permissions for their add-ons, as described below.
 - Private PostgreSQL with separate application and migrator roles. Permit traffic only from intended clients, using the security group of the actual source interface.
@@ -44,7 +45,7 @@ The prior validated configuration used EKS 1.36, AL2023, kernel 6.18, VPC CNI 1.
 
 Enable Amazon VPC CNI NetworkPolicy support with `NETWORK_POLICY_ENFORCING_MODE=strict` in the managed add-on configuration. Strict mode denies traffic while policies initialize. Prepare DNS and system-service policies first, then verify allowed and denied paths using [AWS’s setup procedure](https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy-configure.html).
 
-[Enforcement can be unreliable for standalone Pods without controller ownership](https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy.html). Use controller-owned Jobs for temporary maintenance and upgrade clients that mount database or recovery credentials; matching policy labels alone is insufficient. See [sign-in maintenance](auth-maintenance.md#run-the-command). The quickstart installer creates the bootstrap credential Secret before it runs Helm. If you supply the Secret yourself, use [existing-Secret mode](production-installation-preparation.md#optional-supply-bootstrap-credentials).
+[Enforcement can be unreliable for standalone Pods without controller ownership](https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy.html). Use controller-owned Jobs for temporary maintenance and upgrade clients that mount database or recovery credentials; matching policy labels alone is insufficient. See [sign-in maintenance](auth-maintenance.md#run-the-command). The installer creates the bootstrap Secret unless you choose [existing-Secret mode](production-installation.md#choose-bootstrap-credential-preparation).
 
 Install the [EBS CSI driver](https://docs.aws.amazon.com/eks/latest/userguide/ebs-csi.html). Allow its controller to reach Kubernetes, DNS and regional EC2, STS and credential endpoints. The node plugin needs Kubernetes and DNS when instance metadata is unavailable. Keep workload access to instance metadata disabled. Require ready CSI Pods and topology labels on every eligible node before creating claims.
 
@@ -151,9 +152,39 @@ printf 'API egress: %s\nWebhook ingress: %s\n' "$API_CIDRS" "$webhook_cidrs"
 
 A failed read or target mismatch produces no CIDRs.
 
-Update and apply the affected prerequisite NetworkPolicies through the infrastructure workflow. Use the API CIDRs for clients that need Kubernetes API egress, including controllers, certificate Jobs and storage components. Allow the verified control-plane interface CIDRs to reach every installed prerequisite webhook, including the AWS Load Balancer Controller when used. Match each webhook's actual port and Pod labels. Use the refreshed `API_CIDRS` when rendering OCC values.
+Update and apply the affected prerequisite NetworkPolicies through the infrastructure workflow. Use the API CIDRs for clients that need Kubernetes API egress, including controllers, certificate Jobs and storage components. Allow the verified control-plane interface CIDRs to reach every installed prerequisite webhook, including the AWS Load Balancer Controller when used. Match each webhook's actual port and Pod labels.
+
+Run the inventory command above again after applying the policies. Compare
+both address sets with the peers you allowed. If either set changed, review
+the new inventory, update the affected policies and check again.
 
 Before changing OCC workloads, verify real API-server admission through every installed prerequisite webhook using its owning infrastructure procedure. Controller readiness alone does not prove webhook connectivity. For cert-manager, also confirm that a certificate request produces a Ready certificate under strict NetworkPolicy. The production upgrade command checks server-side admission for rendered Certificates before stopping the controllers.
+
+For a new installation, the EKS template uses `API_CIDRS` for Helm
+`cluster.cidrs`. If you use an installation profile, set
+`controlPlane.clusterCidrs` to the same list.
+
+For an installed release, compare `API_CIDRS` with `cluster.cidrs` in
+`helm get values`. If the addresses differ, schedule maintenance. For recovery, save
+the deployed values and any existing protected `values.yaml` in separate
+owner-only files.
+Change only `cluster.cidrs` in a copy of the full deployed values. Pass that
+copy to the [`helm upgrade` step](production-installation-changes.md) for
+your release, namespace and context with the installed chart and unchanged
+images. This change needs no Installation Secret or checksum edit. Helm
+still runs the chart's upgrade hooks.
+
+After Helm succeeds, verify the live NetworkPolicies. Save the values you
+applied as `<installationDirectory>/values.yaml`, owned by the upgrade
+operator with mode `0600`. Resolve a relative `installationDirectory` from
+the upgrade profile's directory. Use that file when you
+[record the matching baseline](upgrade-baseline.md#record-the-release-and-its-configuration)
+before the next [image upgrade](production-upgrade-command.md). Live preflight
+rejects a baseline that differs from the release, and `--candidate-values`
+cannot change `cluster.cidrs`.
+
+Before reusing a [quickstart session](quickstart-session.md), update
+`cluster.cidrs` in its JSON `VALUES_FILE` too. Preserve pending edits.
 
 ### Authenticate the image builder to ECR
 

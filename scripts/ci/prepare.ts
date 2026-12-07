@@ -85,10 +85,7 @@ import {
   readRuntimeProvenance,
 } from "./runtime-provenance.ts";
 import { metricsMonitoringImages } from "./metrics-monitoring-images.ts";
-import {
-  prepareRepositoryCredentials,
-  prepareRepositoryCredentialsFile,
-} from "./repository-credentials.ts";
+import { prepareRepositoryCredentials } from "./repository-credentials.ts";
 import { prepareCodexSeccompProfile } from "../lib/codex-seccomp-k3d.ts";
 import { prepareOpenShell, validateOpenShellSelection } from "./openshell.ts";
 import {
@@ -110,7 +107,6 @@ import {
   nativeIAMBarrierFile,
   normalizeFile,
   productionUpgradeImages,
-  repositoryCredentialsFileNeedsBinary,
   repositoryRoot,
   requireEnv,
   selectedLaneFile,
@@ -1657,14 +1653,17 @@ async function prepareLane({
     case "k3d-fixture-state":
     case "k3d-fixture-network":
     case "k3d-fixture-plugins": {
-      // Publish PostgreSQL's daemon-assigned port before k3d probes its fixed API
-      // port. The independent image build can overlap both resource startups.
-      const [cluster, built] = await timedPreparation(name, "postgres-cluster-fixture-build", () =>
+      const { postgres } = lanePrepare(name);
+      const phase = postgres ? "postgres-cluster-fixture-build" : "cluster-fixture-build";
+      const [cluster, built] = await timedPreparation(name, phase, () =>
         prepareTogether([
           async () => {
-            await timedPreparation(name, "postgres-start", () =>
-              ensurePostgresServer(resolvedStatePath, state),
-            );
+            // Publish PostgreSQL's daemon-assigned port before k3d probes its fixed API port.
+            if (postgres) {
+              await timedPreparation(name, "postgres-start", () =>
+                ensurePostgresServer(resolvedStatePath, state),
+              );
+            }
             return timedPreparation(name, "k3d-create", () =>
               ensureK3dCluster(resolvedStatePath, state),
             );
@@ -2379,21 +2378,10 @@ async function prepareFileWithState({
     if (state?.lane !== name) {
       throw new Error("Repository credential images require their own lane state.");
     }
-    if (!repositoryCredentialsFileNeedsBinary(relativeFile)) {
-      return {
-        defaults: laneDefaults(name, { ...state.defaults, ...env }),
-        env,
-        cleanup: null,
-      };
-    }
-    const prepared = await prepareRepositoryCredentialsFile({
-      clientImage: env.REPOSITORY_CREDENTIALS_CLIENT_IMAGE,
-      execFile,
-    });
     return {
       defaults: laneDefaults(name, { ...state.defaults, ...env }),
-      env: { ...env, ...prepared.env },
-      cleanup: prepared.cleanup,
+      env,
+      cleanup: null,
     };
   }
 

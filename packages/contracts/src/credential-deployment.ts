@@ -79,21 +79,29 @@ export interface CredentialDeploymentConfiguration {
 export type CredentialDeploymentReadiness =
   { readonly state: "ready" | "pending" } | { readonly state: "failed"; readonly code: string };
 
+type PluginCredentialConsumer = {
+  readonly kind: "plugin";
+  readonly pluginId: string;
+  readonly requirement: string;
+  readonly connection: string;
+};
+
+type DirectCredentialConsumer = { readonly kind: "credential_source"; readonly sourceId: string };
+type ModelCredentialConsumer = { readonly kind: "model"; readonly providerId: string };
+type RepositoryCredentialConsumer = { readonly kind: "repository" };
+
+type DeploymentCredentialConsumer =
+  | PluginCredentialConsumer
+  | DirectCredentialConsumer
+  | ModelCredentialConsumer
+  | RepositoryCredentialConsumer;
+
 /** The proxy selects and records delivery for each binding inside its own implementation. */
 export interface DeploymentCredentialBinding {
   readonly sourceRef: CredentialSourceReference;
   readonly bindingRef: string;
   readonly projection: { readonly environment: string };
-  readonly consumer:
-    | {
-        readonly kind: "plugin";
-        readonly pluginId: string;
-        readonly requirement: string;
-        readonly connection: string;
-      }
-    | { readonly kind: "credential_source"; readonly sourceId: string }
-    | { readonly kind: "model"; readonly providerId: string }
-    | { readonly kind: "repository" };
+  readonly consumer: DeploymentCredentialConsumer;
 }
 
 /** Every request for this binding must use the one header the runtime can enforce. */

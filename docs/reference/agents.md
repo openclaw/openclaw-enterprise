@@ -204,7 +204,7 @@ Deployment freezes binding references; dispatch rechecks source ownership and
 actor/Agent grants. Draft changes take effect only on deployment. Public
 responses omit credential values and private backend/account metadata. See
 [supported providers, topologies, and credential delivery](harness-execution.md#harness-authentication) and
-[Secret consumption grants](drivers/kubernetes-secret.md#bind-a-secret-to-gateway-environment).
+[Secret consumption grants](drivers/kubernetes-secret.md#bind-a-direct-harness-secret).
 
 ## Plugin selections
 

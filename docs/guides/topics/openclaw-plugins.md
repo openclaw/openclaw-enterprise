@@ -53,9 +53,25 @@ the Agent access transactionally when saving an eligible selection.
 
 On a saved Agent, **Try again**, changing the account, or saving the selection stops an earlier attachment if Console hasn't sent the update yet. The account itself may already be in the list. If Console couldn't confirm an update it sent, check the Agent's saved selection before trying again.
 
+For Gmail list access only, use a manual Google OAuth Template with
+`https://www.googleapis.com/auth/gmail.readonly`. Restrict the destination to
+`gmail.googleapis.com`, port `443`, method `GET` and exact path
+`/gmail/v1/users/me/messages`. To also read messages by ID, use
+`/gmail/v1/users/me/messages/**`. This permits all GET descendants, including
+attachments. Set the method to `GET` explicitly. Omitting methods can also
+admit writes such as sending a message. For a confidential Client with OpenShell
+TokenService, configure [operator access](../../reference/credential-sources/openshell.md#supply-the-gateway-credentials)
+before registration and enable Secret reveal for code exchange.
+Review [what the proxy enforces](../../reference/drivers/openclaw-plugin.md#google-workspace-requests)
+before granting access.
+
 Google Workspace executes `gog` on the dedicated worker. Slack connects to its reviewed MCP endpoint. Neither Plugin needs its account's real token in Gateway configuration.
 
 ## Select MCP tools
+
+With OpenShell TokenService, [configure operator access](../../reference/credential-sources/openshell.md#supply-the-gateway-credentials)
+so OCC can read the Provider token to list tools. This applies even to public
+Clients. Listing tools needs no Workspace Secret reveal.
 
 1. In the Slack Plugin, select **Load tools**. OCE authenticates to the reviewed MCP server using the selected Source.
 2. Select the upstream tools the Agent may use. The picker omits names that the reviewed Plugin cannot deploy. Tools are not selected automatically.
@@ -71,13 +87,13 @@ If an active revision exists and either it or the saved draft uses managed crede
 <a id="attach-to-the-agent"></a>
 <a id="verify-google-workspace-cli"></a>
 
-For Google Workspace, ask the Agent to run `gog --version`, then list one Gmail message ID with the reviewed `gmail.users.messages.list` operation:
+For Google Workspace, ask the Agent to run `gog --version`, then request only the size estimate from Gmail:
 
 ```sh
-gog --json --no-input api call gmail v1 gmail.users.messages.list --params '{"userId":"me","maxResults":1}'
+gog --json --no-input api call gmail v1 gmail.users.messages.list --params '{"userId":"me","maxResults":1,"fields":"resultSizeEstimate"}'
 ```
 
-The version check proves CLI installation; a successful API result proves credentialed access. The Source must permit the Gmail messages-list endpoint and have a compatible Gmail scope.
+Check the tool result for a successful list response. An empty mailbox is valid. The version check alone only verifies installation. If you granted the subtree, verify a separate read with `gmail.users.messages.get` on a test message. Request only the fields you need. See the [Gmail checks for both TokenService Drivers](../../testing/plugins.md#verify-google-workspace-delivery).
 
 <a id="verify-slack-mcp"></a>
 
@@ -86,8 +102,8 @@ Check the actual MCP tool result. To verify enforcement, attempt an unselected
 tool through a direct script and inspect the Sandbox or Credential Proxy denial.
 Live [Slack OAuth qualification](https://github.com/openclaw/openclaw-enterprise/pull/4673)
 covered a successful selected search and an OpenShell denial for an unselected
-tool; it did not provide an upstream request counter. Static Slack MCP and
-Google OAuth live execution remain separately unverified.
+tool. The check had no upstream request counter. Static Slack MCP remains
+unverified.
 
 ## Related documentation
 

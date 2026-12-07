@@ -177,6 +177,10 @@
                     "label": "Workspace Files"
                   },
                   {
+                    "page": "guides/topics/repository-development",
+                    "label": "Repository Development"
+                  },
+                  {
                     "page": "guides/topics/agent-logs",
                     "label": "Runtime Logs"
                   },
@@ -316,7 +320,7 @@
                   },
                   {
                     "page": "reference/credential-sources/openshell",
-                    "label": "OpenShell Custody Preview"
+                    "label": "OpenShell Custody"
                   },
                   {
                     "page": "guides/credential-proxy",
@@ -632,8 +636,6 @@
               "reference/repository-credentials/protected-openshell-git",
               "reference/repository-credentials/push-ref-guardrail",
               "guides/repository-credentials/standalone-service",
-              "guides/repository-credentials/development-token",
-              "reference/repository-credentials/development-token",
               "reference/repository-credentials/openshell-git",
               "reference/repository-credentials/openshell-git-refusals",
               "reference/repository-credentials/openshell-git-restarts",
@@ -673,6 +675,10 @@
                       {
                         "page": "guides/deploy/production-installation",
                         "label": "Install the Control Plane"
+                      },
+                      {
+                        "page": "guides/deploy/strands-box-installation",
+                        "label": "Strands Box"
                       },
                       {
                         "page": "guides/deploy/openshift",
@@ -824,6 +830,10 @@
                   {
                     "page": "guides/deploy/production-upgrade-credentials",
                     "label": "Credential Upgrade"
+                  },
+                  {
+                    "page": "guides/deploy/gateway-routing-upgrade",
+                    "label": "Gateway Routing Changes"
                   },
                   {
                     "page": "guides/deploy/one-off-upgrades",

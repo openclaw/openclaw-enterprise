@@ -129,7 +129,7 @@ const scratchCompute: Parameters<typeof checkPinnedScratchAdmission>[0] = (bindi
       id: "scratch-openshell",
       backend: {
         id: "openshell",
-        drivers: { sandbox: "scratch-openshell", credential_gateway: "openshell-credentials" },
+        drivers: { sandbox: "scratch-openshell" },
         client: new OpenShellGateway({ serviceName: "openshell-gateway" }, {}),
       },
     },

@@ -389,28 +389,46 @@ test(
         assert.ok(actual.spec.replicas > 0);
       }
     };
-    const assertPreflightClean = async () => {
-      const remaining = record(
-        JSON.parse(
-          await f.kubectl(
-            "-n",
-            f.system,
-            "get",
-            "jobs,pods,secrets,networkpolicies",
-            "-l",
-            `app.kubernetes.io/instance=${f.release}`,
-            "-o",
-            "json",
-          ),
-        ),
-      );
-      assert.deepEqual(
-        array(remaining.items).filter((item) =>
-          string(record(record(item).metadata).name).includes("-upgrade-preflight-"),
-        ),
-        [],
-        "preflight resources must be removed before return",
-      );
+    const assertPreflightClean = async ({ writersStopped = false } = {}) => {
+      const output = await f
+        .kubectl(
+          "-n",
+          f.system,
+          "get",
+          "jobs,pods,secrets,networkpolicies",
+          "-l",
+          `app.kubernetes.io/instance=${f.release}`,
+          "-o",
+          "json",
+        )
+        .catch(() => {
+          throw new Error("Could not list release resources");
+        });
+      // The list can contain Secrets. Keep resource bodies out of parse and assertion errors.
+      let remaining: unknown;
+      try {
+        remaining = JSON.parse(output);
+      } catch {
+        throw new Error("Expected a JSON release resource list");
+      }
+      for (const item of array(record(remaining).items)) {
+        const resource = record(item);
+        const metadata = record(resource.metadata);
+        assert.ok(
+          !string(metadata.name).includes("-upgrade-preflight-"),
+          "preflight resources must be removed before return",
+        );
+        if (writersStopped && string(resource.kind) === "Pod") {
+          const labels = record(metadata.labels);
+          assert.ok(labels["app.kubernetes.io/instance"] === f.release);
+          const component = labels["app.kubernetes.io/component"];
+          assert.ok(component === undefined || typeof component === "string");
+          assert.ok(
+            component !== "api" && component !== "worker",
+            "API and worker Pods must be gone",
+          );
+        }
+      }
     };
 
     // The production CLI checks the same retained database while both writers
@@ -686,9 +704,8 @@ test(
         assert.ok(current.metadata.generation > previous.metadata.generation);
         assert.deepEqual(current.metadata, handoff[component]);
         assert.equal(current.spec.replicas, 0);
-        assert.equal((await f.pods(component)).length, 0);
       }
-      await assertPreflightClean();
+      await assertPreflightClean({ writersStopped: true });
     };
     await assertWriterFence();
     recordPhaseTiming("initial-apply-writer-pause", initialApplyStarted);

@@ -150,7 +150,16 @@ test("A dedicated OpenClaw Agent can enable and disable Google Workspace without
     assert.equal(await dialog.locator("details.plugin-tool-row").count(), 0);
   }
   await dialog.getByRole("button", { name: "Google Workspace", exact: true }).click();
+  assert.equal(
+    await dialog
+      .getByRole("button", { name: "Google Workspace", description: "Not selected", exact: true })
+      .count(),
+    1,
+  );
   await dialog.getByRole("button", { name: "Add Google Workspace", exact: true }).click();
+  await dialog
+    .getByRole("button", { name: "Google Workspace", description: "Enabled", exact: true })
+    .waitFor();
   assert.equal(await dialog.getByLabel("Google account", { exact: true }).inputValue(), "");
   await dialog
     .getByRole("option", { name: "Install without an account" })
@@ -183,6 +192,7 @@ test("A dedicated OpenClaw Agent can enable and disable Google Workspace without
   assert.equal(await dialog.getByLabel(/plugin approvers mode/).count(), 0);
   assert.equal(await dialog.getByLabel("Filter tools").count(), 0);
   await enabled.uncheck();
+  await dialog.getByRole("button", { name: id, description: "Disabled", exact: true }).waitFor();
   await save(false);
   catalog.release();
 });
@@ -831,7 +841,7 @@ async function savedCodexPluginFixture(
   const native = controller(fixture);
   const { core, driver: secrets } = useInstallationSecretDriver(native);
   core.addNamespace(namespace.id);
-  assert.ok(secrets.privateSecrets && state);
+  assert.ok(state);
   const instance = await native.activateTokenServiceInstance(
     "console-pat-tokens",
     crypto.randomUUID(),
@@ -839,7 +849,7 @@ async function savedCodexPluginFixture(
   const tokens = new OCCTokenServiceDriver(
     "console-pat-tokens",
     native.installation.id,
-    secrets.privateSecrets,
+    secrets,
     instance,
     state,
   );
@@ -2117,7 +2127,6 @@ async function managedSlackPluginFixture(
   const native = controller(fixture);
   const { core, driver } = useInstallationSecretDriver(native);
   core.addNamespace(namespace.id);
-  assert.ok(driver.privateSecrets);
   assert.ok(state);
   const instance = await native.activateTokenServiceInstance(
     "console-mcp-tokens",
@@ -2126,7 +2135,7 @@ async function managedSlackPluginFixture(
   const tokens = new OCCTokenServiceDriver(
     "console-mcp-tokens",
     native.installation.id,
-    driver.privateSecrets,
+    driver,
     instance,
     state,
   );
@@ -3615,9 +3624,13 @@ test("Attaching the first saved Plugin account keeps a sibling edit on a phone",
 test("Undoing the sibling edit after first attachment returns to a clean editor", async (t) => {
   const { ui, page, save, discard } = await attachFirstSavedAccount(t, 1440, true);
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
-  for (const name of ["Google Workspace", "More actions", "Remove Google Workspace", "Done"]) {
+  for (const name of ["Google Workspace", "More actions", "Remove Google Workspace"]) {
     await ui.dialog.getByRole("button", { name, exact: true }).click();
   }
+  await ui.dialog
+    .getByRole("button", { name: "Google Workspace", description: "Not selected", exact: true })
+    .waitFor();
+  await ui.dialog.getByRole("button", { name: "Done", exact: true }).click();
   assert.equal(await save.isDisabled(), true);
   assert.equal(await discard.isDisabled(), true);
   await page.getByText("No plugin changes to save.", { exact: true }).waitFor();
@@ -4023,6 +4036,7 @@ test("Plugin dialog redraws leave unchanged live regions alone", async (t) => {
   await alphaHeading.waitFor();
   await alphaRow.waitFor();
   assert.equal(await alphaRow.locator(".badge").count(), 0);
+  await dialog.getByRole("button", { name: "Alpha", description: "", exact: true }).waitFor();
   assert.equal(await card.locator(".plugin-detail-header .badge").count(), 0);
   assert.equal(await add.count(), 0);
 

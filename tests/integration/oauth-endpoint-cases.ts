@@ -73,10 +73,20 @@ export async function manualTokenUrls(t: TestContext) {
   });
   assert.equal(rotation.statusCode, 200, rotation.body);
   assert.deepEqual(rotation.json().data.allowedTokenUrls, allowed);
-  for (const source of [teamA, teamB, publicGrant]) {
+  for (const [source, client] of [
+    [teamA, confidential],
+    [teamB, confidential],
+    [publicGrant, publicClient],
+  ] as const) {
     const result = await f.renew(source);
     assert.equal(result.statusCode, 200, result.body);
+    const { consent } = result.json().data;
+    assert.equal(consent.oauthClientId, client.id);
+    assert.equal(consent.clientId, client.clientId);
   }
+  // The public Client has no secret, but its Source still needs the registration for renewal.
+  const inUse = await f.inject("DELETE", "/credential-clients/" + publicClient.id);
+  assert.equal(inUse.statusCode, 409, inUse.body);
   assert.deepEqual(issuer.discoveryRequests, []);
   assert.deepEqual(
     issuer.requests.map(({ url, authorization }) => [url, authorization]),
@@ -233,7 +243,7 @@ export async function manualCallbacks(t: TestContext) {
   }
 
   // Even a provider denial must identify the right issuer on the shared callback.
-  const read = t.mock.method(f.secrets.privateSecrets, "withValue");
+  const read = t.mock.method(f.secrets, "withValue");
   const mismatch = issuer.issuer + "/";
   for (const [iss, reason] of [
     [undefined, "issuer_required"],
@@ -343,7 +353,7 @@ export async function mcpTokenUrls(t: TestContext) {
   const shared = await f.save(config);
   assert.equal(shared.current.useSharedCallback, true);
   assert.equal(shared.current.redirectUri, publicOrigin + "/oauth/callback");
-  const read = t.mock.method(f.secrets.privateSecrets, "withValue");
+  const read = t.mock.method(f.secrets, "withValue");
   for (const [iss, reason] of [
     [undefined, "issuer_required"],
     [issuer + "/wrong", "issuer_mismatch"],

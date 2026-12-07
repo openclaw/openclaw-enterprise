@@ -6,6 +6,7 @@ import type {
   SandboxFacet,
 } from "@openclaw-enterprise/contracts";
 import type { PlatformUnitOfWork } from "@openclaw-enterprise/occ";
+import { clientRepositoryAssignment } from "./agents.ts";
 import type { ResourceHandlers } from "./types.ts";
 
 const recommendationLimiter = new RuntimeLogLimiter();
@@ -123,7 +124,10 @@ export const sandboxPolicyHandlers = {
       );
       return updated;
     });
-    reply.send({ data: agent, meta: { requestId: request.id } });
+    reply.send({
+      data: { ...agent, ...clientRepositoryAssignment(agent.repositoryAccess) },
+      meta: { requestId: request.id },
+    });
   },
   async updateAgentSandboxPolicy({
     controller,
@@ -138,6 +142,7 @@ export const sandboxPolicyHandlers = {
   }) {
     const repositoryNetworkPolicy = body!.repositoryNetworkPolicy as
       readonly RepositoryNetworkGrant[] | undefined;
+    const resetLegacyRepositoryPolicy = body!.resetLegacyRepositoryPolicy === true;
     const save = async (unit: PlatformUnitOfWork) => {
       const updated = await controller.updateAgentSandboxPolicy(
         context.actorId,
@@ -148,6 +153,7 @@ export const sandboxPolicyHandlers = {
         body!.additions as readonly SandboxNetworkGrant[],
         repositoryNetworkPolicy,
         resolveHarness,
+        resetLegacyRepositoryPolicy,
       );
       await unit.audit.append(
         mutationEvent(
@@ -156,6 +162,7 @@ export const sandboxPolicyHandlers = {
             policyVersion: updated.version,
             agentId: updated.agentId,
             additions: updated.additions,
+            ...(resetLegacyRepositoryPolicy && { resetLegacyRepositoryPolicy: true }),
             ...(repositoryNetworkPolicy === undefined
               ? {}
               : { repositoryGrantCount: updated.repositoryNetworkPolicy?.length }),
@@ -166,7 +173,7 @@ export const sandboxPolicyHandlers = {
     };
     // The save and its audit share this transaction, including the IAM lock wait.
     const policy = await controller.transact(save, {
-      readCommitted: repositoryNetworkPolicy !== undefined,
+      readCommitted: repositoryNetworkPolicy !== undefined || resetLegacyRepositoryPolicy,
     });
     // An additions-only writer may lack permission to read the saved repository grants.
     reply.send({

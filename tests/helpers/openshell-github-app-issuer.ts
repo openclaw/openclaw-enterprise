@@ -71,7 +71,10 @@ export async function startOpenShellGitHubIssuer(t: TestContext, namespaceId: st
     { repository: other, access: "write" },
   ] as const;
 
-  async function verifyToken(value: string) {
+  async function verifyToken(
+    value: string,
+    expectedPermissions: Readonly<Record<string, string>> = permissions,
+  ) {
     for (const [repo, expected] of [
       [fixtureRepository, 200],
       [other, 404],
@@ -99,7 +102,7 @@ export async function startOpenShellGitHubIssuer(t: TestContext, namespaceId: st
     assert.ok(index);
     const mint = github.issuesOfTokens.find((issue) => issue.index === index);
     assert.deepEqual(mint?.repositoryIds, [Number(fixtureRepositoryId)]);
-    assert.deepEqual(mint?.permissions, permissions);
+    assert.deepEqual(mint?.permissions, expectedPermissions);
     return index;
   }
 
