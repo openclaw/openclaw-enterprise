@@ -273,8 +273,11 @@ async function fetchGithubJson(
     "X-GitHub-Api-Version": "2022-11-28",
     "User-Agent": "openclaw-enterprise-full-integration",
   };
-  let retried = false;
-  function recordFailure(reason: "transport" | "body" | `http-${number | "other"}`) {
+  let replacement: { initialStatus: number; signal: AbortSignal } | undefined;
+  function recordFailure(
+    reason: "transport" | "body" | `http-${number | "other"}`,
+    error?: unknown,
+  ) {
     // Several reads share one admission stage. Only fixed labels can enter the public step name.
     let resource = "";
     if (path.startsWith("/actions/artifacts?")) {
@@ -282,12 +285,25 @@ async function fetchGithubJson(
     } else if (path.startsWith("/actions/runs/")) {
       resource = path.includes("/jobs?") ? "jobs-" : "attempt-";
     }
-    progress.readFailure = resource + (retried ? "retry-" : "") + reason;
+    if (!replacement) {
+      progress.readFailure = resource + reason;
+      return;
+    }
+    const { initialStatus, signal } = replacement;
+    progress.readFailure = `${resource}retry-${reason}-after-${initialStatus}`;
+    if (reason === "transport" || reason === "body") {
+      // An unrelated failure can arrive after the signal fires.
+      if (!signal.aborted) {
+        progress.readFailure += "-signal-pending";
+      } else {
+        progress.readFailure += error === signal.reason ? "-deadline" : "-abort-unmatched";
+      }
+    }
   }
 
   let response = await fetch(url, { headers }).catch((error: unknown) => {
-    recordFailure("transport");
-    throw error;
+    recordFailure("transport", error);
+    throw new Error("GitHub API request failed.");
   });
   // Spend the retry on at most one GET across all reads in this preflight.
   if (
@@ -297,12 +313,13 @@ async function fetchGithubJson(
     response.headers.get("x-ratelimit-remaining") !== "0"
   ) {
     retry.available = false;
-    retried = true;
     // A broken or stalled error body must not delay the replacement GET.
     void response.body?.cancel().catch(() => undefined);
     await new Promise((resolve) => setTimeout(resolve, 250));
-    response = await fetch(url, { headers, signal: AbortSignal.timeout(10_000) }).catch(() => {
-      recordFailure("transport");
+    const signal = AbortSignal.timeout(10_000);
+    replacement = { initialStatus: response.status, signal };
+    response = await fetch(url, { headers, signal }).catch((error: unknown) => {
+      recordFailure("transport", error);
       throw new Error("GitHub API retry failed.");
     });
   }
@@ -314,11 +331,8 @@ async function fetchGithubJson(
     throw new Error(`GitHub API ${path} returned ${response.status}.`);
   }
   const body = await response.text().catch((error: unknown) => {
-    recordFailure("body");
-    if (retried) {
-      throw new Error("GitHub API retry response could not be read.");
-    }
-    throw error;
+    recordFailure("body", error);
+    throw new Error("GitHub API response could not be read.");
   });
   try {
     return JSON.parse(body);
