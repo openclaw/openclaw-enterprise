@@ -673,6 +673,10 @@
                         "label": "Install the Control Plane"
                       },
                       {
+                        "page": "guides/deploy/strands-box-installation",
+                        "label": "Strands Box"
+                      },
+                      {
                         "page": "guides/deploy/openshift",
                         "label": "OpenShift"
                       },

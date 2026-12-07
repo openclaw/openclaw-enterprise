@@ -1898,7 +1898,8 @@ test(
       [119, "preEmbeddedModelCredentialSources"],
       [120, "preConfigurationCredentialSources"],
       [121, "preGitHubAssignmentVersion"],
-      [122, "preScimDirectory"],
+      [122, "preStrandsBoxGitHubRepositoryReads"],
+      [123, "preScimDirectory"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2193,19 +2194,20 @@ test(
           await import("../../packages/occ/src/state/postgres-state.ts");
         const claim = await new PostgresWorkQueue(db.app).claim();
         assert.ok(claim);
-        const pool = new pg.Pool({ connectionString: db.applicationUrl, max: 1 });
-        try {
-          const running = await new PostgresPlatformState(pool).transact((state) =>
-            state.provisioning.beginEffect(claim, {
-              kind: "configuration",
-              targetId: `cfg_${randomUUID()}`,
-            }),
-          );
-          assert.equal(running.status, "running");
-          await assertLegacyConfigurationRefusal(db);
-        } finally {
-          await pool.end();
-        }
+        await withPool(
+          db.applicationUrl,
+          async (pool) => {
+            const running = await new PostgresPlatformState(pool).transact((state) =>
+              state.provisioning.beginEffect(claim, {
+                kind: "configuration",
+                targetId: `cfg_${randomUUID()}`,
+              }),
+            );
+            assert.equal(running.status, "running");
+            await assertLegacyConfigurationRefusal(db);
+          },
+          { max: 1 },
+        );
         continue;
       }
       const setBindings = (bindings) =>
@@ -3342,11 +3344,7 @@ async function assertDirectTemplateCredentialSourcesUpgrade(
     { old_dropped: true, app_exec: true, public_exec: false },
   );
 
-  const application = new URL(db.migrationUrl);
-  application.username = "occ_app";
-  application.password = "occ-app-local";
-  const pool = new pg.Pool({ connectionString: application.toString(), max: 1 });
-  try {
+  async function verifyCredentialSources(pool) {
     const state = new PostgresPlatformState(pool);
 
     const preRevisions = await state.read((view) =>
@@ -3556,9 +3554,8 @@ async function assertDirectTemplateCredentialSourcesUpgrade(
       path: "/mcp",
     };
     await refused(mcpRequest);
-  } finally {
-    await pool.end();
   }
+  await withPool(db.applicationUrl, verifyCredentialSources, { max: 1 });
 }
 
 test(
@@ -3662,7 +3659,8 @@ test(
       [119, "preEmbeddedModelCredentialSources"],
       [120, "preConfigurationCredentialSources"],
       [121, "preGitHubAssignmentVersion"],
-      [122, "preScimDirectory"],
+      [122, "preStrandsBoxGitHubRepositoryReads"],
+      [123, "preScimDirectory"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6548,7 +6546,8 @@ test(
       [119, "preEmbeddedModelCredentialSources"],
       [120, "preConfigurationCredentialSources"],
       [121, "preGitHubAssignmentVersion"],
-      [122, "preScimDirectory"],
+      [122, "preStrandsBoxGitHubRepositoryReads"],
+      [123, "preScimDirectory"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6716,7 +6715,8 @@ test(
       [119, "preEmbeddedModelCredentialSources"],
       [120, "preConfigurationCredentialSources"],
       [121, "preGitHubAssignmentVersion"],
-      [122, "preScimDirectory"],
+      [122, "preStrandsBoxGitHubRepositoryReads"],
+      [123, "preScimDirectory"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7395,7 +7395,8 @@ test(
       [119, "preEmbeddedModelCredentialSources"],
       [120, "preConfigurationCredentialSources"],
       [121, "preGitHubAssignmentVersion"],
-      [122, "preScimDirectory"],
+      [122, "preStrandsBoxGitHubRepositoryReads"],
+      [123, "preScimDirectory"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7428,7 +7429,8 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
-                [122, "CREATE TRIGGER"],
+                [123, "CREATE TRIGGER"],
+                [122, "CREATE FUNCTION"],
                 [121, "CREATE FUNCTION"],
                 // Fail after 0123 replaces the binding validator so rollback must restore it.
                 [120, "ALTER TABLE"],
@@ -7485,9 +7487,18 @@ test(
               ].find(([minimum]) => prefix >= minimum)[1];
         // A fresh install fails inside 0085 after its table exists. Drizzle must
         // roll back the whole install so retry starts from empty history.
+        let rollbackEvent = "ddl_command_start";
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preStrandsBoxGitHubRepositoryReads") {
+          rollbackEvent = "ddl_command_end";
+          failAt = `IF NOT EXISTS (
+            SELECT 1 FROM pg_event_trigger_ddl_commands() cmd
+            WHERE cmd.classid = 'pg_proc'::regclass
+              AND cmd.objid = 'occ.standalone_credential_deployment_is_valid(jsonb,text)'::regprocedure
+              AND cmd.command_tag = 'CREATE FUNCTION'
+          ) THEN RETURN; END IF;`;
         } else if (history === "preEmbeddedModelCredentialSources") {
           // Abort after replacing the execution check, before validation.
           failAt = `IF NOT EXISTS (
@@ -7495,7 +7506,7 @@ test(
               AND conname='agent_revisions_execution_admission' AND NOT convalidated
           ) THEN RETURN; END IF;`;
         } else if (history === "preScimDirectory") {
-          // Fail on the last trigger in 0125 after the SCIM grants have been applied.
+          // Fail on the last trigger in 0126 after the SCIM grants have been applied.
           failAt =
             "IF to_regprocedure('occ.withdraw_scim_user_memberships()') IS NULL THEN RETURN; END IF;";
         } else if (history === "preGitHubRepositoryReads") {
@@ -7608,7 +7619,7 @@ test(
           db,
           db.name,
           `CREATE FUNCTION public.reject_migration_ddl() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN ${failAt} RAISE EXCEPTION 'migration rollback fixture' USING ERRCODE='55000'; END $$;
-        CREATE EVENT TRIGGER reject_migration_ddl ON ddl_command_start WHEN TAG IN ('${rollbackTag}') EXECUTE FUNCTION public.reject_migration_ddl()`,
+        CREATE EVENT TRIGGER reject_migration_ddl ON ${rollbackEvent} WHEN TAG IN ('${rollbackTag}') EXECUTE FUNCTION public.reject_migration_ddl()`,
         );
         assert.deepEqual(
           await runHistoryMigration(

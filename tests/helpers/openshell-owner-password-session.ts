@@ -5,7 +5,6 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { deriveNativeAdminHost } from "../../apps/controller/src/gateway/native-admin-host.ts";
 import type { TestContext } from "node:test";
@@ -22,6 +21,7 @@ import {
   InstallationSchema,
   WorkspaceFileResponse,
 } from "../../packages/contracts/src/api/resources.ts";
+import { runOwnerFirstAgent } from "./openshell-owner-first-agent.ts";
 import { launchTrustingBrowser, preflightTrustingBrowser } from "./trusted-chromium.ts";
 
 const execute = promisify(execFile);
@@ -301,19 +301,7 @@ export async function verifyOpenShellOwnerPasswordSession({
     modelEnvironment.OPENCLAW_FIRST_AGENT_MODEL,
     "Set OCC_TEST_OPENAI_MODEL for the selected account",
   );
-  const runFirstAgent = () =>
-    execute(
-      process.execPath,
-      [
-        fileURLToPath(new URL("../../scripts/first-agent.ts", import.meta.url)),
-        name,
-        "--harness",
-        "codex",
-        "--control-ui",
-      ],
-      { env: modelEnvironment, timeout: 600_000, maxBuffer: 1024 * 1024 },
-    );
-  await runFirstAgent();
+  await runOwnerFirstAgent("initial", name, modelEnvironment);
   async function findFirstAgent() {
     const agents = (await api(agentList, "GET", scope + "/agents")).filter((a) => a.name === name);
     assert.equal(agents.length, 1, "the helper created one Agent in its own default Namespace");
@@ -365,7 +353,7 @@ export async function verifyOpenShellOwnerPasswordSession({
   // revision, complete its real model check, and leave their configuration intact.
   const configurationPath = scope + "/configurations/" + agent.configurationId;
   const beforeRepeat = await api(configurationSnapshot, "GET", configurationPath);
-  await runFirstAgent();
+  await runOwnerFirstAgent("repeat", name, modelEnvironment);
   const repeatedAgent = await findFirstAgent();
   assert.equal(repeatedAgent.id, agent.id);
   assert.equal(repeatedAgent.activeRevisionId, revisionId);

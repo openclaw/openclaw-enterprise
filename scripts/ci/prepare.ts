@@ -1653,14 +1653,17 @@ async function prepareLane({
     case "k3d-fixture-state":
     case "k3d-fixture-network":
     case "k3d-fixture-plugins": {
-      // Publish PostgreSQL's daemon-assigned port before k3d probes its fixed API
-      // port. The independent image build can overlap both resource startups.
-      const [cluster, built] = await timedPreparation(name, "postgres-cluster-fixture-build", () =>
+      const { postgres } = lanePrepare(name);
+      const phase = postgres ? "postgres-cluster-fixture-build" : "cluster-fixture-build";
+      const [cluster, built] = await timedPreparation(name, phase, () =>
         prepareTogether([
           async () => {
-            await timedPreparation(name, "postgres-start", () =>
-              ensurePostgresServer(resolvedStatePath, state),
-            );
+            // Publish PostgreSQL's daemon-assigned port before k3d probes its fixed API port.
+            if (postgres) {
+              await timedPreparation(name, "postgres-start", () =>
+                ensurePostgresServer(resolvedStatePath, state),
+              );
+            }
             return timedPreparation(name, "k3d-create", () =>
               ensureK3dCluster(resolvedStatePath, state),
             );

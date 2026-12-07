@@ -298,6 +298,30 @@ export function redactQaError(error: unknown): unknown {
   }
 }
 
+// Only the Podman Compose launcher reports a single stage. Tools share its
+// stdout, so this is a hint about startup, never proof of a hang.
+export function qaStartupMarker(stdout: unknown, env: NodeJS.ProcessEnv): string | undefined {
+  if (
+    env.OCC_DEVELOPMENT_CONTAINER_ENGINE !== "podman" ||
+    env.OCC_DEVELOPMENT_CONTROL_PLANE !== "compose"
+  ) {
+    return undefined;
+  }
+  const output = String(stdout ?? "");
+  // Never fall back to a stale marker after a clear or a truncated replacement.
+  const tail = output.slice(output.lastIndexOf("\n") + 1);
+  if (tail && "[occ-dev-progress]".startsWith(tail)) {
+    return undefined;
+  }
+  const start = output.lastIndexOf("[occ-dev-progress");
+  if (start < 0 || (start > 0 && output[start - 1] !== "\n")) {
+    return undefined;
+  }
+  return /^\[occ-dev-progress\] stage=(engine-selection|setup|database|cluster-create|node-dns|kubeconfig|kubernetes-version|secrets-namespace|runtime-selected|runtime-source|runtime-inspect|runtime-build|runtime-import|openshell-assets|openshell-gateway|rollback)\n/.exec(
+    output.slice(start),
+  )?.[1];
+}
+
 // Command arguments and stdout can contain API payloads. Publish only a bounded
 // stderr tail, using the CI redactor plus dynamically generated fixture secrets.
 export function qaCommandFailureDetail(stderr: unknown, env?: NodeJS.ProcessEnv): string {
