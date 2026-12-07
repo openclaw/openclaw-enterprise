@@ -97,6 +97,23 @@ should still be selected and its focus ring should be visible, even at 390 px.
 Press **Left** without clicking. **Repositories** should open. Press **Left**
 again and check that **Channels** shows the same Preset name.
 
+At 1440 and 390 px, reset the story and start the default Preset again.
+While it loads, select **Configuration** and press **Tab**. In the
+**Configuration JSON** editor, select the spaces before the first `"enabled"`.
+Wait without typing. This Preset leaves the text unchanged. When its name
+appears, check that the editor keeps focus and the same selection. Its
+accessible description should include the field help and the Preset name.
+Press **Enter** without clicking. A blank line should appear and `"enabled"`
+should move to the left edge. Undo the edit.
+
+## Save a token with a Preset selected
+
+Follow the **Service Accounts** steps under **Pages / Create Agent** at
+1440 and 390 px. Also try Tab and Enter on **Save service account token**.
+Check that **Preset** receives focus and its accessible description explains
+both choices. After selecting **No Preset**, verify that the description
+clears. Only the next deliberate save should write a simulated Credential Source.
+
 ## Stored Preset refusal
 
 Open **Pages / Create Agent / Preset with a non-text primary** at 1440 and 390 px.

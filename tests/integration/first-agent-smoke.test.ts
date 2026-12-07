@@ -28,7 +28,10 @@ import {
 } from "../../scripts/ci/first-agent-smoke.ts";
 import { diagnostics } from "../../scripts/ci/first-agent-smoke/reader.ts";
 import { readyGateway, waitForDeployment } from "../../scripts/ci/first-agent-smoke/agents.ts";
-import { startChannelProxies } from "../../scripts/ci/first-agent-smoke/channel-proxy.ts";
+import {
+  deployInitialChannelPair,
+  startChannelProxies,
+} from "../../scripts/ci/first-agent-smoke/channel-proxy.ts";
 import {
   channelProxyDeploymentStep,
   waitForChannelProxyReadiness,
@@ -36,7 +39,7 @@ import {
 } from "../../scripts/ci/first-agent-smoke/process.ts";
 import { selfSigned } from "../helpers/certificates.ts";
 import { withEnvironment } from "../helpers/environment.ts";
-import { commandPath, writeCommand } from "../helpers/fake-commands.ts";
+import { commandCalls, commandPath, writeCommand } from "../helpers/fake-commands.ts";
 import { listen } from "../helpers/listen.ts";
 import { waitUntil, within } from "../helpers/wait-for.ts";
 import {
@@ -302,8 +305,8 @@ test("smoke timing isolates channel proxy deployments from subsequent checks", a
   const parent = "controlled-channel-proxy";
   const proxy = smokeStep(parent, async () => {
     clock += 3;
-    const revisions = await smokeStep("channel-proxy-initial-deploy", () =>
-      Promise.all([Promise.resolve("revision-a"), peer.promise]),
+    const revisions = await deployInitialChannelPair(smokeStep, ["a", "b"], async (side) =>
+      side === "a" ? peer.promise : "revision-b",
     );
     assert.deepEqual(revisions, ["revision-a", "revision-b"]);
     // Advance time between waits to model follow-up checks owned by the parent.
@@ -323,7 +326,7 @@ test("smoke timing isolates channel proxy deployments from subsequent checks", a
   });
   // Only the slower peer holds the initial deployment open during this delay.
   clock += 47;
-  peer.resolve("revision-b");
+  peer.resolve("revision-a");
   await proxy;
   await writeTimingReport(directory);
   assert.deepEqual(
@@ -365,59 +368,106 @@ test("smoke timing isolates channel proxy deployments from subsequent checks", a
   );
 });
 
-test("initial deployment timing distinguishes concurrent callers and omits a pending peer", async (t) => {
+test("initial deployment timing stays open until the peer finishes verification", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "first-agent-timing-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  let clock = 1000;
+  let clock = 0;
   const { smokeStep, writeTimingReport } = createStepRecorder(() => clock);
-  const measureA = channelProxyDeploymentStep({
-    smokeStep,
-    context: "channel-proxy-initial-deploy-a",
-  });
-  const measureB = channelProxyDeploymentStep({
-    smokeStep,
-    context: "channel-proxy-initial-deploy-b",
-  });
-  const failingSubmit = Promise.withResolvers<never>();
-  const peerWait = Promise.withResolvers<void>();
   const failure = new Error("private deployment diagnostic");
+  const first = Promise.withResolvers<void>();
+  const verify = Promise.withResolvers<void>();
   const parent = "channel-proxy-initial-deploy";
-  let peer: Promise<void> | undefined;
-  const deployment = smokeStep(parent, () =>
-    Promise.all([
-      measureA("submit", () => failingSubmit.promise),
-      measureB("submit", () => Promise.resolve("private peer revision")).then(() => {
-        peer = measureB("wait", () => peerWait.promise);
-        return peer;
-      }),
-    ]),
-  );
+  let settled = false;
+  const deployment = deployInitialChannelPair(smokeStep, ["a", "b"], async (side, context) => {
+    assert.equal(context, `${parent}-${side}`);
+    const measure = channelProxyDeploymentStep({ smokeStep, context });
+    if (side === "a") {
+      return measure("submit", () => first.promise);
+    }
+    await measure("submit", async () => "private peer revision");
+    await measure("wait", async () => {});
+    await measure("verify", () => verify.promise);
+  }).finally(() => {
+    settled = true;
+  });
+  const rejected = assert.rejects(deployment, (error) => error === failure);
   try {
-    // Let B enter its wait before A's rejection closes the parent timing row.
-    clock += 7;
     await drainTurn();
-    assert.ok(peer);
-    clock += 12;
-    failingSubmit.reject(failure);
-    await assert.rejects(deployment, (rejection) => rejection === failure);
+    clock = 12;
+    first.reject(failure);
+    await drainTurn();
+    assert.equal(settled, false, "cleanup must wait for the pending verification");
+    clock = 19;
+    verify.resolve();
+    await rejected;
     await writeTimingReport(directory);
     assert.deepEqual(
       JSON.parse(await readFile(join(directory, "first-agent-smoke-timing-v2.json"), "utf8")),
       {
         version: 2,
         rows: [
-          { phase: `${parent}-b-submit`, parent, endMs: 7, status: "ok" },
-          { phase: `${parent}-a-submit`, parent, endMs: 19, status: "failed" },
+          { phase: `${parent}-b-submit`, parent, endMs: 0, status: "ok" },
+          { phase: `${parent}-b-wait`, parent, endMs: 0, status: "ok" },
+          { phase: `${parent}-a-submit`, parent, endMs: 12, status: "failed" },
+          { phase: `${parent}-b-verify`, parent, endMs: 19, status: "ok" },
           { phase: parent, parent: "controlled-channel-proxy", endMs: 19, status: "failed" },
         ].map((row) => ({ ...row, startMs: 0 })),
       },
     );
   } finally {
-    failingSubmit.reject(failure);
-    peerWait.resolve();
+    first.reject(failure);
+    verify.resolve();
     await deployment.catch(() => {});
-    await peer;
   }
+});
+
+test("a failed B stops further A polls without replacing the first rejection", async () => {
+  const reads: string[] = [];
+  let peer: Promise<unknown> | undefined;
+  const firstPoll = Promise.withResolvers<void>();
+  const failure = Promise.withResolvers<void>();
+  const signals: (AbortSignal | undefined)[] = [];
+  const { smokeStep } = createStepRecorder();
+  const deployment = deployInitialChannelPair(
+    smokeStep,
+    ["a", "b"],
+    async (side, _context, stopPolling) => {
+      if (side === "b") {
+        return failure.promise;
+      }
+      peer = waitForDeployment(
+        {
+          namespaceId: "smoke",
+          async api(method, path, _body, options) {
+            reads.push(`${method} ${path}`);
+            if (reads.length > 2) {
+              throw new Error("unexpected extra deployment poll");
+            }
+            signals.push(options?.signal);
+            await firstPoll.promise;
+            return {};
+          },
+        },
+        "embedded",
+        revision,
+        "embedded",
+        { ...virtualClock(), stopPolling },
+      );
+      return peer;
+    },
+  );
+  const outcome = Promise.allSettled([deployment]);
+  try {
+    failure.reject();
+    await drainTurn();
+  } finally {
+    firstPoll.resolve();
+  }
+  assert.deepEqual(await outcome, [{ status: "rejected", reason: undefined }]);
+  assert.ok(peer);
+  await assert.rejects(peer, { name: "AbortError" });
+  assert.deepEqual(reads, pairedReads);
+  assert.deepEqual(signals, [undefined, undefined], "keep the API client's own timeout");
 });
 
 test("smoke timing preserves a rejected proxy wait and omits unreached waits", async (t) => {
@@ -1863,10 +1913,65 @@ test("the Actions smoke command reports no retirement waits when image setup is 
   );
 });
 
+function runSmokeWithInstaller(installer: string, directory: string, env: NodeJS.ProcessEnv) {
+  const script = fileURLToPath(new URL("../../scripts/ci/first-agent-smoke.ts", import.meta.url));
+  // Substitute the absolute checkout CLI without modifying the checkout's bin/occ.
+  const preload = `import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+import os from "node:os";
+os.networkInterfaces = () => ({ lo: [{ family: "IPv4", address: "127.0.0.1" }] });
+globalThis.fetch = () => { throw new Error("Unexpected API call before installation checks completed"); };
+const spawn = childProcess.spawn;
+childProcess.spawn = (command, args, options) =>
+  spawn(command.endsWith("/bin/occ") ? ${JSON.stringify(installer)} : command, args, options);
+syncBuiltinESMExports();`;
+  const args = ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, script, "run"];
+  const child = spawnSync(process.execPath, args, {
+    encoding: "utf8",
+    env: { ...env, OCC_FIRST_AGENT_SMOKE_DIRECTORY: directory, PATH: directory },
+    timeout: 10_000,
+  });
+  assert.ifError(child.error);
+  return child;
+}
+
+test("smoke stops after Local Setup if the channel proxy bridge is unavailable", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "first-agent-bridge-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const installer = await writeCommand(
+    directory,
+    "occ",
+    `import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const dir = process.env.OCC_DEVELOPMENT_STATE_DIRECTORY;
+mkdirSync(dir, { recursive: true });
+const keyPath = join(dir, "key");
+writeFileSync(keyPath, JSON.stringify({ data: { key: "unused" } }));
+writeFileSync(join(dir, "state.json"), JSON.stringify({ cluster: "selected", apiPort: 3000, keyPath }));`,
+    { interpreter: process.execPath },
+  );
+  for (const [response, reason] of [
+    ['[{"IPAM":{"Config":[]}}]', /local IPv4 gateway/],
+    ['[{"IPAM":{"Config":[{"Gateway":"192.0.2.1"}]}}]', /local IPv4 gateway/],
+    ["private-inspect-output", /Cannot inspect the k3d bridge/],
+  ] as const) {
+    const log = join(directory, "docker.log");
+    await writeCommand(directory, "docker", `echo '${response}'`, { log });
+    const child = runSmokeWithInstaller(installer, directory, {
+      OCC_FIRST_AGENT_SMOKE_MODEL_DIRECTORY: directory,
+    });
+    assert.equal(child.status, 1);
+    assert.match(child.stderr, reason);
+    assert.match(child.stderr, /Linux Docker host/);
+    assert.doesNotMatch(child.stdout + child.stderr, /private-inspect-output/);
+    assert.deepEqual(await commandCalls(log), ["network inspect k3d-selected"]);
+    await rm(log);
+  }
+});
+
 test("the smoke installer reads a complete saved image selection", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "first-agent-images-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const script = fileURLToPath(new URL("../../scripts/ci/first-agent-smoke.ts", import.meta.url));
   const installer = await writeCommand(
     directory,
     "occ",
@@ -1879,13 +1984,6 @@ console.error("INSTALLER_OBSERVED");
 process.exit(71);`,
     { interpreter: process.execPath },
   );
-  // Substitute the absolute checkout CLI without modifying the checkout's bin/occ.
-  const preload = `import childProcess from "node:child_process";
-import { syncBuiltinESMExports } from "node:module";
-const spawn = childProcess.spawn;
-childProcess.spawn = (command, args, options) =>
-  spawn(command.endsWith("/bin/occ") ? ${JSON.stringify(installer)} : command, args, options);
-syncBuiltinESMExports();`;
   const image = (name: string, digest: string) =>
     `127.0.0.1:15012/oce-smoke/${name}@sha256:${digest.repeat(64)}`;
   const withoutOptional = {
@@ -1933,21 +2031,10 @@ syncBuiltinESMExports();`;
     } else {
       await rm(path, { force: true });
     }
-    const child = spawnSync(
-      process.execPath,
-      ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, script, "run"],
-      {
-        encoding: "utf8",
-        env: {
-          ...inputs,
-          IMAGE_KEYS: JSON.stringify(Object.keys(saved)),
-          OCC_FIRST_AGENT_SMOKE_DIRECTORY: directory,
-          PATH: directory,
-        },
-        timeout: 10_000,
-      },
-    );
-    assert.ifError(child.error);
+    const child = runSmokeWithInstaller(installer, directory, {
+      ...inputs,
+      IMAGE_KEYS: JSON.stringify(Object.keys(saved)),
+    });
     assert.equal(child.status, 1);
     assert.match(child.stderr, /dev up exited 71\nINSTALLER_OBSERVED/);
     const selections = child.stdout.match(/^\[dev-up\] (\{.*\})$/gm) ?? [];

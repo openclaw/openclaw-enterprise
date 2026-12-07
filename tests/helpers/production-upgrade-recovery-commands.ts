@@ -11,7 +11,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { asRecord } from "../../packages/utils/src/objects.ts";
 import { runDeployedCapability } from "./deployed-repository-capability.ts";
@@ -743,16 +743,20 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
           );
         }
         save();
-        if (fault === "migration-apply-ack-staging") {
+        if (fault === "migration-ack-staging" || fault === "migration-pod-ack-staging") {
           // The API has accepted the Job and its child before local receipt publication fails.
-          const attempt = join(root, "evidence", "migration-deploy-apply");
-          assert.equal(
-            realpathSync(source),
-            realpathSync(join(attempt, "preflight-migration-job.json")),
+          const jobFile = realpathSync(source);
+          const attempt = dirname(jobFile);
+          assert.equal(dirname(attempt), realpathSync(join(root, "evidence")));
+          assert.equal(basename(jobFile), "preflight-migration-job.json");
+          assert.match(
+            basename(attempt),
+            /^(migration-deploy-apply|upgrade-preflight-resume\.[A-Za-z0-9]+)$/,
           );
           assert.equal(kind, "job.batch");
           assert.equal(fileArg("-o"), "jsonpath={.metadata.uid}");
-          writeFileSync(join(attempt, ".preflight-migration-identity.json.tmp"), uid + "\n", {
+          const slot = fault === "migration-pod-ack-staging" ? "migration-pod" : "migration";
+          writeFileSync(join(attempt, `.preflight-${slot}-identity.json.tmp`), uid + "\n", {
             flag: "wx",
             mode: 0o600,
           });
