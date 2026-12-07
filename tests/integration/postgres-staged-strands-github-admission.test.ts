@@ -2682,7 +2682,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
 
     // With the Worker offline, seed the Box target from the saved revision.
     const harness = await attachHarness();
-    const { client: kube, labels } = await sandbox.stagedScope(namespaceId);
+    const { client: kube, labels } = await sandbox.stagedScope(namespaceId, t.signal);
     const stockStaged = validateStockRevision(revision, active.boxConfig);
     await kube.create({
       apiVersion: "v1",

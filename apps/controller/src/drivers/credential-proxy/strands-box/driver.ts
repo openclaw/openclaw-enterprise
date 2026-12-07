@@ -408,6 +408,7 @@ async function createMaterial(
       };
       let outcome: Awaited<ReturnType<typeof guarded>>;
       try {
+        await target.verifyNamespace();
         outcome = await dispatch(guarded);
       } catch (error) {
         refused = { error };
@@ -950,7 +951,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     }
     // Compute stops the Sandbox first. Its teardown fences the Pod and removes
     // the projection. This path cannot delete material belonging to a successor.
-    const scope = await this.sandbox.stagedScope(context.namespace.id);
+    const scope = await this.sandbox.stagedScope(context.namespace.id, context.signal);
     if (
       ref.namespaceName !== scope.namespace ||
       (await readSecret({ ...scope, name: ref.resourceName }, "-material")) ||
@@ -976,7 +977,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     if (source.kind !== "credential_source" || !source.id) {
       refuse();
     }
-    const scope = await this.sandbox.stagedScope(source.namespaceId);
+    const scope = await this.sandbox.stagedScope(source.namespaceId, signal);
     const selector = Object.entries(scope.labels)
       .map(([k, v]) => k + "=" + v)
       .join(",");
@@ -1053,7 +1054,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
         if (entry.sourceId !== source.id) {
           continue;
         }
-        if (!entry.rotating) {
+        if (this.sandbox.guardedModelOnly || !entry.rotating) {
           requireRetirement();
         }
         rotatingTargets.push(copy);

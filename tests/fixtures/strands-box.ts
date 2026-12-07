@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createConnection } from "node:net";
 import { join } from "node:path";
 import { addAbortSignal } from "node:stream";
+import type { StockKubernetesNamespace } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import type { strandsBoxResources } from "../../apps/controller/src/drivers/sandbox/strands-box/resources.ts";
 import {
   StrandsBoxSandboxDriver,
@@ -68,14 +69,15 @@ export function selection(namespace?: string, arch = "arm64"): StrandsBoxOptions
   };
 }
 
-export async function stagedStockFixture(issuer?: {
+export async function stagedStockFixture(setup?: {
   instanceId: string;
   registerSource: (namespace: Context["namespace"]) => Promise<string>;
+  stockNamespace?: StockKubernetesNamespace;
 }) {
   const context = await preparedHarness();
   const { agentId, namespaceId, configurationId } = context.revision;
-  const sourceId = issuer
-    ? await issuer.registerSource(context.namespace)
+  const sourceId = setup
+    ? await setup.registerSource(context.namespace)
     : "cs_11111111-1111-4111-8111-111111111111";
   const driverId = "strands-test";
   const grant = { agentId, sourceId, profile: "openai-responses" } as const;
@@ -131,7 +133,7 @@ export async function stagedStockFixture(issuer?: {
       method: "credential_source",
       sourceType: "static",
       sourceId,
-      tokenServiceInstanceId: issuer?.instanceId ?? "issuer",
+      tokenServiceInstanceId: setup?.instanceId ?? "issuer",
     },
     credentialDeployment: deployment,
   } satisfies Context["revision"];
@@ -139,6 +141,7 @@ export async function stagedStockFixture(issuer?: {
   // Unprotected inputs can carry a different kind of credential projection.
   const sandbox = new StrandsBoxSandboxDriver(stagedOptions, {
     id: driverId,
+    stockNamespace: setup?.stockNamespace,
     authentication: { mode: "inCluster" },
     routing: gatewayRouting,
     dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },

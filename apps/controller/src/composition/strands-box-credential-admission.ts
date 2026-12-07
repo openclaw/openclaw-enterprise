@@ -134,8 +134,10 @@ export function strandsBoxAgentModelGrant({
   harness,
 }: Omit<GrantInput, "agent"> & { agent: GrantInput["agent"] | Readonly<AgentRevision> }):
   typeof STOCK_RESPONSES_MATCH | undefined {
-  const grant =
-    sandbox instanceof StrandsBoxSandboxDriver ? sandbox.agentResponsesGrant : undefined;
+  if (!(sandbox instanceof StrandsBoxSandboxDriver)) {
+    return undefined;
+  }
+  const grant = sandbox.agentResponsesGrant;
   if (!grant) {
     return undefined;
   }
@@ -145,11 +147,7 @@ export function strandsBoxAgentModelGrant({
     }
     try {
       return (
-        validateStockRevision(revision, {
-          endpoints:
-            sandbox instanceof StrandsBoxSandboxDriver ? sandbox.configuredNetworkEndpoints : [],
-          allowRepositoryAccess: grant.allowRepositoryAccess,
-        }).sourceId === grant.sourceId
+        validateStockRevision(revision, sandbox.stockPolicyCapabilities).sourceId === grant.sourceId
       );
     } catch {
       return false;
@@ -237,8 +235,7 @@ export function supportsStrandsBoxPair({
       ({ sourceRef }) => kubernetesNamespaceName(sourceRef.namespaceId) === grant.namespace,
     ) &&
     supportsStockPolicy(policy, {
-      endpoints: sandbox.configuredNetworkEndpoints,
-      allowRepositoryAccess: grant.allowRepositoryAccess,
+      ...sandbox.stockPolicyCapabilities,
       ...(explain ? { explain } : {}),
     })
   );

@@ -201,9 +201,9 @@ cluster authentication. Use the canonical managed Namespace name and the live
 UID. Select the same name in the Sandbox Driver's
 `kubernetes.stockLauncher.namespace`. Use a single cluster with Gateway
 routing. Adopted and preprovisioned Namespaces are ineligible. Keep
-Installation-private Secrets in a separate Namespace. Use a dedicated API key
-and omit `kubernetes.stockLauncher.agentGrants`. Startup rejects managed Source
-grants with this binding.
+Installation-private Secrets in a separate Namespace. By default, use a
+dedicated API key and omit `kubernetes.stockLauncher.agentGrants`. The
+[managed inference preview](#guarded-managed-inference) requires separate approval.
 
 ```yaml
 stockTenantAdmission:
@@ -256,6 +256,42 @@ same UID, and verify enforcement before removing `stockTenantAdmission`.
 Restart the API and workers with the ordinary configuration. Namespace deletion
 is available after unbinding. Keep the guard active until you have prevented a
 return to Baseline.
+
+### Guarded managed inference
+
+The dedicated-key installer omits this preview. Keep the current release
+until both guards and recovery qualify. Retain a populated tenant only with
+verified empty commissioning and unchanged Installation and Namespace identities.
+
+Use the [managed OpenAI Source](../strands-box.md#use-a-managed-openai-source)
+with OCC TokenService and the paired Box Sandbox and Credential Proxy.
+Keep the Namespace binding. Set exactly one launcher grant for the stopped
+Agent and its static Source. Permit only `api.openai.com:443`. Omit repository
+access. Direct API Sources and Git are outside this profile.
+
+```yaml
+agentGrants:
+  - profile: openai-responses
+    agentId: <saved Agent ID>
+    sourceId: <approved Source ID>
+```
+
+Set Helm `controlPlane.stockModelConfigSHA256` to the reviewed lowercase
+digest from `sha256sum approved.yaml`. Helm supplies
+`OCC_STOCK_MODEL_CONFIG_SHA256` to the Installation check, API and Worker.
+Startup checks the exact bytes. Deployment checks saved selections and
+permissions. Reapprove file changes. Never derive approval from the running
+mount or rollout annotation.
+
+Protect the process settings independently. Prevent removal of the pin and
+replay of older process configurations. Without these controls, replacing
+both inputs can restore the pilot. Supply independent all-Pod
+and launcher guards. Require the Downward API Pod UID and read-only material
+and release mounts. Reject a dedicated key, refresh mount or extra identity.
+A Namespace read cannot prevent a later change by another writer.
+
+Follow the [controller handoff](../../../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair)
+in both directions. Removing the grant alone cannot switch modes.
 
 ## Experimental execution cluster
 

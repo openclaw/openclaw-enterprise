@@ -3,6 +3,7 @@ import { managedNamespaceName } from "../../compute/kubernetes/namespace-name.ts
 import type {
   KubernetesGatewayRoutingOptions,
   KubernetesWorkloadPeer,
+  StockKubernetesNamespace,
 } from "../../compute/kubernetes/index.ts";
 import { lookup } from "node:dns/promises";
 import {
@@ -25,7 +26,12 @@ import { networkPolicySpecToJson, networkPolicyToSdk } from "../../kubernetes/ne
 import type { KubernetesAuthentication } from "../../kubernetes/authentication.ts";
 import { requireWorkspaceSetupConfiguration } from "../../compute/workspace-setup-runtime.ts";
 import { withComputeAbortSignal } from "../../compute/operation-context.ts";
-import { compileStockPolicy, validateStockRevision, validStockConfiguration } from "./model.ts";
+import {
+  compileStockPolicy,
+  validateStockRevision,
+  validStockConfiguration,
+  validStockEndpoints,
+} from "./model.ts";
 import {
   strandsBoxEndpointEgress,
   strandsBoxGatewayEgress,
@@ -559,6 +565,20 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     );
   }
 
+  private readonly stockNamespace: StockKubernetesNamespace | undefined;
+
+  get guardedModelOnly() {
+    return this.stockNamespace !== undefined && this.agentResponsesGrant !== undefined;
+  }
+
+  get stockPolicyCapabilities() {
+    return {
+      modelOnly: this.guardedModelOnly,
+      allowRepositoryAccess: this.agentResponsesGrant?.allowRepositoryAccess === true,
+      endpoints: this.configuredNetworkEndpoints,
+    };
+  }
+
   get configuredNetworkEndpoints() {
     return this.options.policy.network.endpoints;
   }
@@ -570,15 +590,24 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       readonly authentication: KubernetesAuthentication;
       readonly dns: KubernetesWorkloadPeer;
       readonly routing: KubernetesGatewayRoutingOptions;
+      readonly stockNamespace?: StockKubernetesNamespace | undefined;
     },
   ) {
     requireConfiguration(StrandsBoxSandboxDriver, options);
     this.options = immutableCopy(options);
+    this.stockNamespace = selection.stockNamespace;
     this.routing = immutableCopy(selection.routing);
     this.dns = immutableCopy(selection.dns);
     this.id = selection.id;
     this.authentication = immutableCopy(selection.authentication);
     if (this.agentResponsesGrant) {
+      if (
+        this.stockNamespace &&
+        (this.agentResponsesGrant.allowRepositoryAccess ||
+          !validStockEndpoints(this.configuredNetworkEndpoints, false))
+      ) {
+        throw new Error("Guarded stock Box permits only managed OpenAI inference.");
+      }
       this.networkPolicy = Object.freeze({ wildcards: false, portRanges: false, live: false });
       this.admitNetworkPolicy = (additions, version, defaults = {}) => {
         if (
@@ -711,16 +740,39 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     };
   }
 
-  async stagedScope(namespaceId: string) {
+  private async verifyStagedNamespace(
+    namespaceId: string,
+    client: KubernetesObjectApi,
+    signal: AbortSignal,
+  ) {
+    const stock = this.stockNamespace;
+    if (!stock) {
+      return;
+    }
+    const observed = await withComputeAbortSignal(signal, () =>
+      client.read({
+        apiVersion: "v1",
+        kind: "Namespace",
+        metadata: { name: stock.namespaceName },
+      }),
+    );
+    stock.verify(namespaceId, observed);
+  }
+
+  async stagedScope(namespaceId: string, signal: AbortSignal) {
     // A changed installation grant does not move previously delivered copies.
     if (!namespaceId?.trim()) {
       throw new Error("Missing staged Box Namespace ID.");
     }
     const namespace = managedNamespaceName(namespaceId);
+    const client = await this.observerClient();
+    if (this.stockNamespace?.matches(namespaceId, namespace)) {
+      await this.verifyStagedNamespace(namespaceId, client, signal);
+    }
     return {
       namespace,
       labels: { [MANAGED]: sha256Hex(this.id, 20), [OWNER]: namespaceId },
-      client: await this.observerClient(),
+      client,
     };
   }
 
@@ -911,6 +963,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     context: SandboxHarnessContext,
   ): Promise<CredentialDeploymentTarget> {
     this.requireStaged(context);
+    await this.verifyStagedNamespace(context.namespace.id, api(context), context.signal);
     await this.provision(context);
     return (await this.stagedConfiguration(context)).targetRef;
   }
@@ -919,7 +972,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     const grant = this.agentResponsesGrant;
     const { revision, namespace } = context;
     this.harnessResource(context);
-    const staged = validateStockRevision(revision, this.options);
+    const staged = validateStockRevision(revision, this.stockPolicyCapabilities);
     if (
       !grant ||
       grant.namespace !== namespace.name ||
@@ -976,6 +1029,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     context: ExecutionContext,
     expected?: CredentialDeploymentConfiguration,
   ) {
+    await this.verifyStagedNamespace(context.namespace.id, api(context), context.signal);
     const current = await this.stagedConfiguration(context);
     if (
       expected &&
@@ -1034,6 +1088,8 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     const status = launcherStatus(report, expectedSources, policy, data["box.toml"]);
     return {
       client: api(context),
+      verifyNamespace: () =>
+        this.verifyStagedNamespace(context.namespace.id, api(context), context.signal),
       configuration: current,
       serving: report.state === "serving" && podReady(pod),
       hash: config.metadata?.annotations?.[HASH],
@@ -1156,13 +1212,16 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
         throw new DependencyUnavailableError("The Box release requires current Worker authority.");
       }
       const create = requireGuardedCreate(api(context));
-      await create(resource, (send) =>
-        dispatch(() => {
+      // Finish the Kubernetes read before the Worker takes its handoff locks.
+      // Its callback must start the write synchronously while authority is current.
+      await create(resource, async (send) => {
+        await this.verifyStagedNamespace(context.namespace.id, api(context), context.signal);
+        return dispatch(() => {
           context.signal.throwIfAborted();
           requireOwner();
           return send();
-        }),
-      );
+        });
+      });
     }
   }
 

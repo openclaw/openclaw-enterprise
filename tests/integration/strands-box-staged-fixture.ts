@@ -289,6 +289,16 @@ export async function attachStagedBoxKubernetesHarness(
   let releaseCreates = 0;
   const objects = Object.assign(Object.create(KubernetesObjectApi.prototype), {
     async read(ref: KubernetesObject) {
+      // The Box observer and Compute must see the same live, cluster-scoped tenant.
+      if (options.placement && ref.kind === "Namespace") {
+        assert.equal(ref.metadata?.namespace, undefined);
+        assert.ok(ref.metadata?.name);
+        return {
+          apiVersion: "v1",
+          kind: "Namespace",
+          ...(await options.placement.readNamespace({ name: ref.metadata.name })),
+        };
+      }
       const stored = transport.objects.get(objectKey(ref));
       if (!stored) {
         if (ref.kind === "Secret" && ref.metadata?.name) {

@@ -308,6 +308,8 @@ cluster:
 controlPlane:
   nodeSelector: {}
   installationChecksum: ""
+  # For model-only admission, supply the independently approved SHA-256 of the startup YAML.
+  stockModelConfigSHA256: ""
 
 # Separate operator-provisioned DP credentials for the API and worker.
 # The Installation selects /etc/openclaw/execution/kubeconfig explicitly.

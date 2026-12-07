@@ -79,11 +79,11 @@ export const STOCK_BOX_PROFILE = "oce-strands-box-v0.3.1";
 const STRICT_DNS_HOST =
   /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
 
-function validStockEndpoints(
+export function validStockEndpoints(
   endpoints: StrandsBoxOptions["policy"]["network"]["endpoints"],
-  hasAgentGrant: boolean,
+  allowAdditionalEndpoints: boolean,
 ): boolean {
-  if (!hasAgentGrant) {
+  if (!allowAdditionalEndpoints) {
     return isDeepStrictEqual(endpoints, [
       { host: OPENAI_RESPONSES.host, ports: [OPENAI_RESPONSES.port] },
     ]);
@@ -159,6 +159,7 @@ export const STOCK_RESPONSES_MATCH = immutableCopy({
 } satisfies DeploymentRequestMatch);
 
 export interface StockPolicyCapabilities {
+  readonly modelOnly?: boolean;
   readonly endpoints?: StrandsBoxOptions["policy"]["network"]["endpoints"];
   readonly allowRepositoryAccess?: boolean;
   /** Receives the reason for the refusals an Agent's owner can act on. */
@@ -279,6 +280,7 @@ export function supportsStockPolicy(
   );
   const model = models[0];
   if (
+    (capabilities.modelOnly && policy.bindings.length !== 1) ||
     models.length !== 1 ||
     !model ||
     !model.sourceRef.id ||
@@ -522,21 +524,21 @@ export function validateStockRevision(
     sandboxDriverId,
     credentialDeployment: policy,
   } = revision;
-  const fromDriver = options !== undefined && "kubernetes" in options;
-  const grant = fromDriver ? options.kubernetes.stockLauncher?.agentGrants?.[0] : undefined;
-  const allowRepositoryAccess = fromDriver
-    ? grant?.allowRepositoryAccess === true
-    : options?.allowRepositoryAccess === true;
-  const endpoints = (fromDriver ? options.policy.network.endpoints : options?.endpoints) ?? [
-    { host: OPENAI_RESPONSES.host, ports: [OPENAI_RESPONSES.port] },
-  ];
+  const capabilities =
+    options && "kubernetes" in options
+      ? {
+          endpoints: options.policy.network.endpoints,
+          allowRepositoryAccess:
+            options.kubernetes.stockLauncher?.agentGrants?.[0]?.allowRepositoryAccess === true,
+        }
+      : options;
   const hasRepository = revision.repositoryCredentials !== undefined;
   if (
     !isDeepStrictEqual(revision.executionAdmission, { version: 8, mode: "standalone" }) ||
     !revision.configurationId ||
     revision.harness.id !== "codex" ||
     revision.harness.mode !== "dedicated" ||
-    (hasRepository && !allowRepositoryAccess) ||
+    (hasRepository && !capabilities?.allowRepositoryAccess) ||
     (hasRepository && !isNativeStagedRepositoryRevision(revision)) ||
     revision.egressPlan !== undefined ||
     revision.networkProxy !== undefined ||
@@ -563,10 +565,7 @@ export function validateStockRevision(
     policy?.proxyDriverId !== sandboxDriverId ||
     policy.driver.id !== sandboxDriverId ||
     policy.driver.implementation !== "strands-box" ||
-    !supportsStockPolicy(policy, {
-      endpoints,
-      allowRepositoryAccess,
-    })
+    !supportsStockPolicy(policy, capabilities)
   ) {
     refuse();
   }

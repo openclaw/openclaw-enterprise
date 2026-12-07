@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -57,7 +58,7 @@ const IDENTITY =
 const FILESYSTEM_PATH =
   "Use an absolute path that is not the filesystem root and has no .. segment.";
 
-test("guarded stock tenant admission refuses managed Source grants", async (t) => {
+test("guarded stock tenant admission requires independent approval of the exact model-only installation", async (t) => {
   const installation = createStrandsCredentialProxyInstallationConfiguration();
   const namespaceId = "ns_11111111-1111-4111-8111-111111111111";
   const namespaceName = kubernetesNamespaceName(namespaceId);
@@ -74,6 +75,57 @@ test("guarded stock tenant admission refuses managed Source grants", async (t) =
     },
   });
   await assert.rejects(loadInstallationFile(t, installation), /dedicated key without agentGrants/);
+
+  const approve = (config: unknown) => ({
+    environment: {
+      OCC_STOCK_MODEL_CONFIG_SHA256: createHash("sha256")
+        .update(JSON.stringify(config))
+        .digest("hex"),
+    },
+  });
+  const approved = approve(installation);
+  const drivers = await loadInstallationFile(t, installation, approved);
+  assert.ok(drivers?.sandboxDriver);
+
+  // A stale mount must not select the pilot or move approval to another Agent.
+  const changed = structuredClone(installation);
+  const launcher = changed.drivers.sandbox.configuration.kubernetes.stockLauncher;
+  launcher.agentGrants[0]!.agentId = "agt_22222222-2222-4222-8222-222222222222";
+  await assert.rejects(
+    loadInstallationFile(t, changed, approved),
+    /approved stock model configuration/,
+  );
+  Reflect.deleteProperty(launcher, "agentGrants");
+  Reflect.deleteProperty(changed.drivers, "credential_proxy");
+  await assert.rejects(
+    loadInstallationFile(t, changed, approved),
+    /approved stock model configuration/,
+  );
+  await assert.rejects(
+    loadInstallationFile(t, changed, approve(changed)),
+    /requires a bound model grant/,
+  );
+
+  // Even an independently approved file cannot widen this profile.
+  const git = structuredClone(installation);
+  Object.assign(git.drivers.sandbox.configuration.kubernetes.stockLauncher.agentGrants[0]!, {
+    allowRepositoryAccess: true,
+  });
+  await assert.rejects(loadInstallationFile(t, git, approve(git)), /only managed OpenAI inference/);
+  const extra = structuredClone(installation);
+  const network = extra.drivers.sandbox.configuration.policy.network;
+  Object.assign(network, {
+    endpoints: [...network.endpoints, { host: "github.com", ports: [443] }],
+  });
+  await assert.rejects(
+    loadInstallationFile(t, extra, approve(extra)),
+    /only managed OpenAI inference/,
+  );
+  Reflect.deleteProperty(installation.drivers.compute.configuration, "stockTenantAdmission");
+  await assert.rejects(
+    loadInstallationFile(t, installation, approve(installation)),
+    /requires a bound model grant/,
+  );
 });
 
 test("startup rejects OpenShell network values outside the v0.1 protocol enums", (t) =>

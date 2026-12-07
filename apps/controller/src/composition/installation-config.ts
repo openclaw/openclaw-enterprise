@@ -149,6 +149,7 @@ import { loadInstallationPresets, type ShadowedDefaultPreset } from "./installat
 export { loadOperationalLoggingConfiguration } from "./startup-file.ts";
 
 export interface StartupConfigurationSnapshot {
+  readonly fileSha256?: string;
   readonly configuration?: ConfigurationRecord;
   readonly configurationPath?: string;
   readonly logging: LoggingConfiguration;
@@ -485,6 +486,7 @@ export async function loadStartupConfigurationSnapshot(options: {
   return Object.freeze({
     ...(configuration === undefined ? {} : { configuration }),
     ...(startup.path === undefined ? {} : { configurationPath: startup.path }),
+    ...(startup.fileSha256 === undefined ? {} : { fileSha256: startup.fileSha256 }),
     logging,
     ...(observability === undefined ? {} : { observability }),
   });
@@ -938,10 +940,14 @@ function resolveStockKubernetesNamespace(input: {
   readonly environment: NodeJS.ProcessEnv;
 }): StockKubernetesNamespace | undefined {
   const { compute, configured, secret, launcher, environment } = input;
+  const modelOnly = environment.OCC_STOCK_MODEL_CONFIG_SHA256 !== undefined;
+  if (modelOnly && (compute.stockTenantAdmission === undefined || !launcher?.agentGrants)) {
+    throw new Error("OCC_STOCK_MODEL_CONFIG_SHA256 requires a bound model grant.");
+  }
   if (compute.stockTenantAdmission === undefined) {
     return undefined;
   }
-  if (launcher?.agentGrants !== undefined) {
+  if (!modelOnly && launcher?.agentGrants !== undefined) {
     throw new Error("Stock tenant admission requires a dedicated key without agentGrants.");
   }
   const stockNamespace = input.kubernetesCompute
@@ -991,6 +997,11 @@ async function composeInstallationConfiguration(
   }
   const startup = options.startupConfiguration ?? (await loadStartupConfigurationSnapshot(options));
   const { configuration, configurationPath, logging } = startup;
+  // Match the bytes parsed for this start. Reopening a mounted file can read a different revision.
+  const approved = environment.OCC_STOCK_MODEL_CONFIG_SHA256;
+  if (approved !== undefined && (!configuration?.drivers || approved !== startup.fileSha256)) {
+    throw new Error("Startup does not match the approved stock model configuration.");
+  }
   if (configuration === undefined && options.mode === "production") {
     throw new Error("OCC_CONFIG_PATH must identify the Installation startup YAML.");
   }
@@ -1577,6 +1588,7 @@ async function composeInstallationConfiguration(
           authentication: kubernetes.authentication,
           dns: kubernetes.network.dns,
           routing: kubernetes.gatewayRouting,
+          stockNamespace,
         },
       );
       if (credentialProxy) {

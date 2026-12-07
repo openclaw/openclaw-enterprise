@@ -60,9 +60,8 @@ Both listeners allow five seconds from TCP acceptance for the TLS handshake. On 
 The [opt-in preview](../reference/drivers/strands-box.md#stock-launcher-preview)
 uses unmodified Box v0.3.3. Both launchers set `EXPERIMENTAL_LINUX_SUPPORT=TRUE`.
 Kubernetes supplies the model key to the trusted launcher, which passes it to Box.
-The Agent and its children run inside Box in the same container. They must be
-unable to read the key from either process. The workspace node connects to the
-Gateway. The Agent has no Gateway tunnel and reaches OpenAI through Box.
+Keep the key inaccessible to the Agent and its children inside Box. Only the
+workspace node connects to the Gateway. The Agent reaches OpenAI through Box.
 
 Verify the [Linux archive](https://github.com/strands-agents/box/releases/tag/v0.3.3)
 and extracted binaries before building.
@@ -83,8 +82,10 @@ RuntimeClass guard. Before using v0.3.3, verify profile enforcement, restored
 procfs masks and the required matching listener certificate receipt. Qualify the
 Agent and a child process as described below. Artifacts alone are insufficient.
 
-Use an isolated cluster. The [guarded 1.36 tenant](../reference/drivers/kubernetes-compute/configuration.md#guarded-stock-box-tenant)
-requires a dedicated key and no RuntimeClass exemption.
+Use an isolated cluster. The [guarded tenant](../reference/drivers/kubernetes-compute/configuration.md#guarded-managed-inference)
+forbids exemptions. For managed inference, [startup](../../apps/controller/src/composition/installation-config.ts)
+checks the approved file. [Box](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts)
+rechecks the Namespace before Worker authorization for material and release.
 
 The following setup keeps tenant labels Restricted. Its RuntimeClass exemption
 skips all Pod Security checks for that class cluster-wide. Keep the validating

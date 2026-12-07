@@ -120,6 +120,21 @@ and the Pods and managed credential copies are gone. Check for unfinished cleanu
 even when an Agent is already stopped or deleting. A `202` only confirms receipt.
 The repository restart assessment covers repository access.
 
+For [guarded managed inference](../../reference/drivers/kubernetes-compute/configuration.md#guarded-managed-inference),
+rehearse both directions with retained history. Use the original registrations
+to withdraw access and complete retirement. Keep revision records intact.
+Even after Stop, managed revisions require their recorded Credential Proxy.
+API and Worker startup reject a dedicated-key return while those records remain.
+Rehearse recovery with the compatible managed release and its approved inputs.
+
+Block enrollment, submissions, delivery, queued and recoverable work, and
+competing writers throughout the switch and recovery. Verify the predecessor
+and both guards on every serving Kubernetes API server. Start the new API
+alone. Verify the Installation, mounts and permissions. Recheck queues,
+leases and producers before starting the Worker. It can claim work immediately.
+Verify the running Worker and exclude stale work before lifting restrictions.
+On uncertainty keep the restrictions and recovery inputs.
+
 Drain API and Worker writers and settle submitted changes before switching
 controllers. If an outcome is unknown, keep the switch on hold. This applies to
 upgrades and rollbacks. Restarting the same software with unchanged configuration

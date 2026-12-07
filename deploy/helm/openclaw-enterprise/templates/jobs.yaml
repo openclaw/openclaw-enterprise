@@ -115,9 +115,7 @@ spec:
           env:
             - name: NODE_ENV
               value: production
-            - name: OCC_CONFIG_PATH
-              value: /etc/openclaw/installation/installation.yaml
-            {{- include "openclaw.listenerEnv" . | trim | nindent 12 }}
+            {{- include "openclaw.startupEnv" . | trim | nindent 12 }}
             {{- if (default dict .Values.gatewayRouting.public).domains }}
             {{- include "openclaw.browserOriginEnv" . | trim | nindent 12 }}
             {{- end }}

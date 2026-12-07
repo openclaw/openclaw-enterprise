@@ -17,11 +17,15 @@ import {
   KubernetesObjectApi,
   type KubernetesObject,
   type V1ConfigMap,
+  type V1Namespace,
   type V1Secret,
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import { ObjectSerializer } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/serializer.js";
 import { OAuthGrantStore } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
-import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import {
+  kubernetesNamespaceName,
+  StockKubernetesNamespace,
+} from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { decodeReplacementRuntime } from "../../apps/controller/src/drivers/compute/kubernetes/replacement-runtime.ts";
 import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
 import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
@@ -51,7 +55,7 @@ import {
   stagedStockFixture,
 } from "../fixtures/strands-box.ts";
 import { createInstallationDriverConfiguration } from "../helpers/installation-driver-configuration.ts";
-import { gatewayRouting } from "../helpers/kubernetes-routed-scenarios.mjs";
+import { gatewayRouting, routedOptions, tenant } from "../helpers/kubernetes-routed-scenarios.mjs";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { listen } from "../helpers/listen.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
@@ -127,6 +131,18 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   const instanceId = bootstrap.currentTokenServiceInstanceId();
   const creation = t.mock.method(secretDriver, "create");
   const observerBinding = t.mock.method(StrandsBoxSandboxDriver.prototype, "bindMaterialObserver");
+  const namespaceUid = randomUUID();
+  const stockNamespace = StockKubernetesNamespace.from(
+    routedOptions({
+      stockTenantAdmission: {
+        namespaceId: tenant.id,
+        namespaceName: kubernetesNamespaceName(tenant.id),
+        namespaceUid,
+        policyVersion: "v1.36",
+      },
+    }),
+  );
+  assert.ok(stockNamespace);
   const {
     staged,
     stagedOptions,
@@ -139,6 +155,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
     deployment,
   } = await stagedStockFixture({
     instanceId,
+    stockNamespace,
     registerSource: async (namespace) => {
       await store.transact((unit) => unit.namespaces.createNamespace(namespace));
       const source = await owner.createSource(
@@ -195,6 +212,18 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   );
   const resources = new Map<string, KubernetesObject>();
   const key = (ref: KubernetesObject) => ref.kind + "/" + ref.metadata!.name;
+  // Start from Compute's managed Namespace and apply the commissioned Pod Security settings.
+  const commissioned: V1Namespace = fixture.read("Namespace", namespace);
+  assert.ok(commissioned.metadata?.labels);
+  commissioned.metadata.uid = namespaceUid;
+  Object.assign(commissioned.metadata.labels, {
+    "kubernetes.io/metadata.name": namespace,
+    "pod-security.kubernetes.io/enforce": "baseline",
+    "pod-security.kubernetes.io/enforce-version": "v1.36",
+    "pod-security.kubernetes.io/audit-version": "v1.36",
+    "pod-security.kubernetes.io/warn-version": "v1.36",
+  });
+  resources.set(key(commissioned), commissioned);
   let pairedWrites = 0;
   const create = (ref: KubernetesObject) => {
     pairedWrites += 1;
@@ -609,6 +638,47 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
       });
     }
   }
+  async function checkNamespaceDrift(resourceKey: string, run: () => Promise<unknown>) {
+    for (const change of ["UID", "Pod Security label", "disappearance"]) {
+      await t.test(
+        `${resourceKey.split("/")[0]} refuses Namespace ${change} drift during SDK preparation`,
+        async (t) => {
+          const changed = structuredClone(commissioned);
+          if (change === "UID") {
+            changed.metadata!.uid = randomUUID();
+          } else {
+            changed.metadata!.labels!["pod-security.kubernetes.io/audit-version"] = "latest";
+          }
+          t.after(() => {
+            resources.set(key(commissioned), commissioned);
+            resources.delete(resourceKey);
+          });
+          // Discovery and authentication can outlast the initial Namespace check.
+          // Change only the live response just before the SDK requests permission to send.
+          t.mock.method(
+            kubernetes,
+            "createAtDispatch",
+            (ref: KubernetesObject, dispatch: typeof allowStagedWrite) => {
+              assert.equal(key(ref), resourceKey);
+              if (change === "disappearance") {
+                resources.delete(key(commissioned));
+              } else {
+                resources.set(key(commissioned), changed);
+              }
+              return createAtDispatch.call(kubernetes, ref, dispatch);
+            },
+          );
+          const before = pairedWrites;
+          await assert.rejects(
+            run(),
+            change === "disappearance" ? /missing/ : /Stock tenant identity/,
+          );
+          assert.equal(pairedWrites, before);
+          assert.equal(resources.has(resourceKey), false);
+        },
+      );
+    }
+  }
   await t.test("new material refuses a create-only client", async (t) => {
     removeGuardedCreate(t);
     const before = pairedWrites;
@@ -621,6 +691,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
   await checkDispatch(materialKey, (signal) =>
     proxy.configureDeployment({ ...context, signal }, push),
   );
+  await checkNamespaceDrift(materialKey, () => proxy.configureDeployment(context, push));
   for (const stage of ["SDK preparation", "synchronous transport refusal"]) {
     await t.test(`does not reconcile or expose a private error from ${stage}`, async (t) => {
       const refuse = () => {
@@ -842,6 +913,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
     driver.activateStagedHarness({ ...context, dispatchStagedWrite }),
   );
   await checkDispatch(releaseKey, (signal) => driver.activateStagedHarness({ ...context, signal }));
+  await checkNamespaceDrift(releaseKey, () => driver.activateStagedHarness(context));
   await t.test("an owner change during verification blocks release", async (t) => {
     const replacement = new OCCTokenServiceDriver(
       "replacement",

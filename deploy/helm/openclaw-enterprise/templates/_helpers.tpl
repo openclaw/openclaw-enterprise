@@ -391,6 +391,12 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- end -}}
 {{- if .Values.controlPlane.installationChecksum -}}{{- include "openclaw.requireString" (dict "label" "controlPlane.installationChecksum" "value" .Values.controlPlane.installationChecksum) -}}{{- end -}}
 {{- if and .Values.controlPlane.installationChecksum (not (regexMatch "^[a-f0-9]{64}$" .Values.controlPlane.installationChecksum)) -}}{{- fail "controlPlane.installationChecksum must be an empty string or a lowercase SHA-256 digest" -}}{{- end -}}
+{{- if hasKey .Values.controlPlane "stockModelConfigSHA256" -}}
+{{- $approval := .Values.controlPlane.stockModelConfigSHA256 -}}
+{{- include "openclaw.requireString" (dict "label" "controlPlane.stockModelConfigSHA256" "value" $approval) -}}
+{{- if and $approval .Values.preprovisionedNamespace -}}{{- fail "Stock model approval cannot use preprovisionedNamespace" -}}{{- end -}}
+{{- if and $approval (not (regexMatch "^[a-f0-9]{64}$" $approval)) -}}{{- fail "controlPlane.stockModelConfigSHA256 must be an empty string or a lowercase SHA-256 digest" -}}{{- end -}}
+{{- end -}}
 {{- range $label, $key := dict "database.appUrlKey" .Values.database.appUrlKey "database.migrationUrlKey" .Values.database.migrationUrlKey -}}
 {{- include "openclaw.validateSecretKey" (dict "label" $label "value" $key) -}}
 {{- end -}}
@@ -825,9 +831,14 @@ capabilities:
 {{- end }}
 {{- end -}}
 
-{{/* API and worker startup and the Installation check use the same chart listener
-     settings when they compose the selected Drivers. */}}
-{{- define "openclaw.listenerEnv" -}}
+{{/* The API, Worker and Installation check must load the same startup configuration. */}}
+{{- define "openclaw.startupEnv" -}}
+- name: OCC_CONFIG_PATH
+  value: /etc/openclaw/installation/installation.yaml
+{{- with .Values.controlPlane.stockModelConfigSHA256 }}
+- name: OCC_STOCK_MODEL_CONFIG_SHA256
+  value: {{ . | quote }}
+{{- end }}
 - name: OCC_CHART_OPENSHELL_OPERATOR_DIR
   value: {{ if .Values.backend.openshell.operatorSecretName }}{{ include "openclaw.openShellOperatorDir" . | quote }}{{ else }}""{{ end }}
 - name: OCC_CHART_STRANDS_BOX_WORKER_READINESS
