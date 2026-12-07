@@ -111,10 +111,10 @@ For Dedicated Codex on OpenShell, the `openai` preset supports
 [standalone web search](../../credential-sources/managed-static.md#openai-api-key).
 OCC rejects `supportsStandaloneWebSearch: true` with a Static Template.
 
-The [managed stock Strands Box profile](../strands-box.md#use-a-managed-openai-source)
-requires the OpenAI preset and does not support standalone search. Changing the
-Installation default or allowing a host in network policy cannot expand the
-Source's grant.
+For [managed stock Strands Box](../strands-box.md#use-a-managed-model-source),
+use the OpenAI preset for Responses and optional standalone search. Use a
+matching Static Template for a custom Responses endpoint. A network rule
+alone cannot authorize injection.
 
 When replacing an active Agent revision, check both revisions. If either
 uses Credential Proxy for the model, [complete **Stop**](../../agents/deployment.md#stop-and-resume)
