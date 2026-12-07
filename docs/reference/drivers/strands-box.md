@@ -187,7 +187,7 @@ For managed Sources, select the `occ` TokenService now and follow the
    - Existing Kubernetes namespace: [prepare it for Compute](kubernetes-compute/networking-and-isolation.md#namespaces-and-isolation) with the external ownership annotation, Restricted labels and tenant RoleBindings, then register via [`existingNamespace`](../namespaces.md#ownership-and-supported-operations).
      Never pass the OCE display name (for example, `team-test`) or `controlPlanePeer.namespace`.
 
-2. Install the rendered [admission policy and deny binding](../../flows/strands-box-companion.md#stock-launcher) for that Kubernetes namespace before enabling the RuntimeClass exemption; verify tenant RBAC and exclude alternate writers first.
+2. For a Restricted Namespace, install the rendered [admission policy and deny binding](../../flows/strands-box-companion.md#stock-launcher) before enabling the RuntimeClass exemption. Verify tenant RBAC and exclude alternate writers first. For Kubernetes 1.36 with Baseline enforcement, follow the [guarded tenant procedure](kubernetes-compute/configuration.md#guarded-stock-box-tenant) and verify its independently supplied all-Pod guard before switching enforcement.
 3. Configure `drivers.compute.configuration` and `strands-box-sandbox` with the Compute settings, `network.providerHarness` supervisor route, matching `kubernetes.io/arch` (`arm64` or `amd64`) and node seccomp profile, and control-plane peer. Replace `oce-0123456789abcde` with your Kubernetes namespace name:
 
 ```yaml

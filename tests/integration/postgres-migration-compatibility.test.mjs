@@ -2181,19 +2181,20 @@ test(
           await import("../../packages/occ/src/state/postgres-state.ts");
         const claim = await new PostgresWorkQueue(db.app).claim();
         assert.ok(claim);
-        const pool = new pg.Pool({ connectionString: db.applicationUrl, max: 1 });
-        try {
-          const running = await new PostgresPlatformState(pool).transact((state) =>
-            state.provisioning.beginEffect(claim, {
-              kind: "configuration",
-              targetId: `cfg_${randomUUID()}`,
-            }),
-          );
-          assert.equal(running.status, "running");
-          await assertLegacyConfigurationRefusal(db);
-        } finally {
-          await pool.end();
-        }
+        await withPool(
+          db.applicationUrl,
+          async (pool) => {
+            const running = await new PostgresPlatformState(pool).transact((state) =>
+              state.provisioning.beginEffect(claim, {
+                kind: "configuration",
+                targetId: `cfg_${randomUUID()}`,
+              }),
+            );
+            assert.equal(running.status, "running");
+            await assertLegacyConfigurationRefusal(db);
+          },
+          { max: 1 },
+        );
         continue;
       }
       const setBindings = (bindings) =>
