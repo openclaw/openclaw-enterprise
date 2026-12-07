@@ -1858,7 +1858,14 @@ test("Agent creation edits Preset plugin policies through the modal and persists
   assert.equal(await page.getByText(message, { exact: true }).isVisible(), true);
   assert.equal(await accessibleDescription(json), message);
   assert.equal(await json.getAttribute("aria-invalid"), "true");
-  assert.deepEqual(nonAuthWriteRequests(requests), []);
+  // The Preset can prefetch the plugin catalog while the operator edits the JSON.
+  const catalog = `/namespaces/${namespace.id}/agents/plugins`;
+  assert.deepEqual(
+    nonAuthWriteRequests(requests).filter(
+      (request) => request.method !== "POST" || request.path !== catalog,
+    ),
+    [],
+  );
   await json.fill(JSON.stringify(plugins));
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
@@ -4007,12 +4014,13 @@ test("Create Agent reuses its PAT Source and resumes plugin prefetch after an Ag
   ]);
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
+  // Install before the form can schedule a catalog read on the real clock.
+  await page.clock.install({ time: new Date("2026-09-27T12:00:00Z") });
+  await page.clock.pauseAt(new Date("2026-09-27T12:00:01Z"));
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`, member.credentials);
   await useDefaultPreset(page);
   await page.getByLabel("Agent name", { exact: true }).fill("Existing picker Agent");
   await page.getByLabel("Authentication method", { exact: true }).selectOption("codex_pat");
-  await page.clock.install({ time: new Date("2026-09-27T12:00:00Z") });
-  await page.clock.pauseAt(new Date("2026-09-27T12:00:01Z"));
   const sourceValue = "picker-created-model-token";
   await page.getByLabel("Model credential", { exact: true }).selectOption("new");
   await page.getByLabel("Service account token", { exact: true }).fill(sourceValue);

@@ -389,7 +389,7 @@ export async function runPreflight(
       .join(cwd + "/packages/");
   let result: Awaited<ReturnType<typeof spawnResult>>;
   if (image) {
-    if (state.openShellTestToken) {
+    if (typeof state.openShellTestToken === "string") {
       mounts.push([state.openShellTestToken, state.openShellTestToken]);
     }
     const entrypoint = field(field(container, "command"), 0);
