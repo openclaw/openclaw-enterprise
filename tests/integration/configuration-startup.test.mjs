@@ -837,7 +837,10 @@ test("closed Installation limits Compute and Configuration to its operator-bound
       },
     }),
   });
-  assert.equal(drivers.credentialDeliveryRegistration, undefined);
+  assert.equal(
+    drivers.credentialDeliveryRegistration?.require("credential_proxy").id,
+    configuration.drivers.credential_proxy.id,
+  );
   const { computeDriver: driver, configurationDriver } = drivers;
   const ns = {
     apiVersion: "v1",
