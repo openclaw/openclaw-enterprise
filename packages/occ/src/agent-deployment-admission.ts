@@ -1572,7 +1572,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       const modelAuthority =
         modelSource &&
         (await resolveModelCredentialAuthority(state, lockedAgent.namespaceId, modelSource));
-      const fixedPat = modelAuthority?.kind === "preset" && modelAuthority.presetId === "codex-pat";
       const { revisionHarness, stagedModel } = prepareHarnessDeployment(
         compute,
         requestedHarness,
@@ -1801,11 +1800,12 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           ? prepareCredentialDelivery(sandbox)
           : undefined);
       const dedicatedCodex = revisionHarness.id === "codex" && revisionHarness.mode === "dedicated";
+      const supportsHostedAccount = stagedModel?.preset.hostedAccountPresentation !== undefined;
       const hasEnabledPlugin = Object.values(pluginState?.plugins ?? {}).some(
         ({ enabled }) => enabled,
       );
       const hostedAccountRequests =
-        fixedPat && dedicatedCodex && hasEnabledPlugin && pluginState
+        dedicatedCodex && supportsHostedAccount && hasEnabledPlugin && pluginState
           ? driver?.hostedAccountRequests?.(pluginState.plugins)
           : undefined;
       const reservedEnvironments = reservedDeploymentEnvironments(
@@ -1890,7 +1890,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         // Model routes use ANY_EXECUTABLE, so a hosted plugin qualifies and keeps the
         // Installation's credential-free artifact rules for each declared Codex executable.
         ...(dedicatedCodex &&
-          (fixedPat || !hasEnabledPlugin) && {
+          (supportsHostedAccount || !hasEnabledPlugin) && {
             pluginArtifactConsumer: hostedAccountRequests?.length
               ? (credentialDeployment?.injectionPolicies.find(
                   ({ bindingRef }) => bindingRef === "model",
