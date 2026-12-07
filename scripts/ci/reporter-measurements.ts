@@ -209,6 +209,14 @@ function safeMeasurement(value: unknown): object | undefined {
       2_400_000,
     );
   }
+  if (value.kind === "gateway-after-refusal") {
+    const { kind, target, read } = value;
+    return Object.keys(value).length === 3 &&
+      isChoice(target, ["same-pod", "different-pod", "none", "unconfirmed"]) &&
+      isChoice(read, ["matched", "different", "http-503", "http-404", "unconfirmed"])
+      ? { kind, target, read }
+      : undefined;
+  }
   if (value.kind === "released-controller-history") {
     const { kind, status } = value;
     return isChoice(status, ["current", "unsupported", "unconfirmed"])

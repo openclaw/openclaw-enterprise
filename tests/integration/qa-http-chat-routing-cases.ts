@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { assertGatewayModelTurn } from "../helpers/kubernetes-real.ts";
 import { verifyQaHttpChatIsolation } from "../helpers/qa-http-chat-isolation.ts";
 
 type Fixture = Parameters<typeof verifyQaHttpChatIsolation>[0];
@@ -71,6 +72,34 @@ function routingFixture(routing: object, controlPlane: "kubernetes" | "compose" 
 }
 
 export function registerQaHttpChatRoutingCases(): void {
+  test("QA checks anonymous denial with the same valid Gateway chat request", async (t) => {
+    const nonce = "QA_MODEL_TURN";
+    const requests: Request[] = [];
+    t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+      const request = new Request(url, init);
+      requests.push(request);
+      if (!request.headers.has("authorization")) {
+        return new Response(null, { status: 401 });
+      }
+      return Response.json({ choices: [{ message: { role: "assistant", content: nonce } }] });
+    });
+
+    await assertGatewayModelTurn({
+      gatewayUrl: "https://gateway.example.test",
+      gatewayPassword: "fixture",
+      nonce,
+    });
+    const [anonymous, signed] = requests;
+    assert.equal(requests.length, 2);
+    assert.ok(anonymous && signed);
+    assert.equal(anonymous.headers.has("authorization"), false);
+    assert.equal(signed.headers.get("authorization"), "Bearer fixture");
+    assert.equal(anonymous.url, signed.url);
+    const payload = await signed.text();
+    assert.ok(payload.includes(nonce));
+    assert.equal(await anonymous.text(), payload);
+  });
+
   const cases = [
     {
       name: "QA HTTP chat uses the default chart Gateway hostname when omitted",

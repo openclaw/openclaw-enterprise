@@ -3,7 +3,12 @@ import { execFile, type ExecException, type ExecFileOptions } from "node:child_p
 import { writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { maskPrivateKeyLines } from "../../scripts/ci/failure-redaction.ts";
-import { qaCommandFailureDetail, redactedQaTail, registerQaSecret } from "./qa-secrets.ts";
+import {
+  qaCommandFailureDetail,
+  qaStartupMarker,
+  redactedQaTail,
+  registerQaSecret,
+} from "./qa-secrets.ts";
 
 const repository = resolve(import.meta.dirname, "../..");
 
@@ -235,6 +240,10 @@ export async function runQaCommand(
       registerQaSecret(f.credentials.password);
     }
     const env = executeOptions.env ?? f.env;
+    const marker =
+      error.timedOut && captureStartupTimings && !privateFailureOutput
+        ? qaStartupMarker(error.stdout, env)
+        : undefined;
     const detail = privateFailureOutput ? "" : qaCommandFailureDetail(error.stderr, env);
     const buildOutput = privateFailureOutput
       ? undefined
@@ -264,7 +273,7 @@ export async function runQaCommand(
     const timing = Number.isInteger(error.elapsedMs)
       ? ` after ${error.elapsedMs} ms (limit ${error.timeoutMs} ms)`
       : "";
-    error.message = `${command.split("/").at(-1)} ${error.timedOut ? "timed out" : "failed"}${timing} (exit ${error.code ?? "unknown"}, signal ${error.signal ?? "none"}); private state: ${f.stateDirectory}${buildOutput ? `; failed image build step output: ${buildOutput}` : ""}${startupTimings ? `; startup timings: ${startupTimings}` : ""}${detail ? `; stderr: ${detail}` : ""}`;
+    error.message = `${command.split("/").at(-1)} ${error.timedOut ? "timed out" : "failed"}${timing} (exit ${error.code ?? "unknown"}, signal ${error.signal ?? "none"})${marker ? "; reported startup marker: " + marker : ""}; private state: ${f.stateDirectory}${buildOutput ? `; failed image build step output: ${buildOutput}` : ""}${startupTimings ? `; startup timings: ${startupTimings}` : ""}${detail ? `; stderr: ${detail}` : ""}`;
     delete error.cmd;
     delete error.stdout;
     delete error.stderr;

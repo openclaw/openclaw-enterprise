@@ -2182,19 +2182,20 @@ test(
           await import("../../packages/occ/src/state/postgres-state.ts");
         const claim = await new PostgresWorkQueue(db.app).claim();
         assert.ok(claim);
-        const pool = new pg.Pool({ connectionString: db.applicationUrl, max: 1 });
-        try {
-          const running = await new PostgresPlatformState(pool).transact((state) =>
-            state.provisioning.beginEffect(claim, {
-              kind: "configuration",
-              targetId: `cfg_${randomUUID()}`,
-            }),
-          );
-          assert.equal(running.status, "running");
-          await assertLegacyConfigurationRefusal(db);
-        } finally {
-          await pool.end();
-        }
+        await withPool(
+          db.applicationUrl,
+          async (pool) => {
+            const running = await new PostgresPlatformState(pool).transact((state) =>
+              state.provisioning.beginEffect(claim, {
+                kind: "configuration",
+                targetId: `cfg_${randomUUID()}`,
+              }),
+            );
+            assert.equal(running.status, "running");
+            await assertLegacyConfigurationRefusal(db);
+          },
+          { max: 1 },
+        );
         continue;
       }
       const setBindings = (bindings) =>
@@ -3331,11 +3332,7 @@ async function assertDirectTemplateCredentialSourcesUpgrade(
     { old_dropped: true, app_exec: true, public_exec: false },
   );
 
-  const application = new URL(db.migrationUrl);
-  application.username = "occ_app";
-  application.password = "occ-app-local";
-  const pool = new pg.Pool({ connectionString: application.toString(), max: 1 });
-  try {
+  async function verifyCredentialSources(pool) {
     const state = new PostgresPlatformState(pool);
 
     const preRevisions = await state.read((view) =>
@@ -3545,9 +3542,8 @@ async function assertDirectTemplateCredentialSourcesUpgrade(
       path: "/mcp",
     };
     await refused(mcpRequest);
-  } finally {
-    await pool.end();
   }
+  await withPool(db.applicationUrl, verifyCredentialSources, { max: 1 });
 }
 
 test(
