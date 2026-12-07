@@ -126,7 +126,7 @@ controlPlaneAudit:
   # Defaults to false. Leave this key absent so Helm preserves an explicit null
   # for validation and upgrades can reuse values from before the setting existed.
   # requireDisclosureReceipt: false
-  # Optional OpenShell OCSF exporter credential, stored in the headers key.
+  # Retired. Helm rejects a non-empty value.
   openShellExporterSecret: ""
   # Optional dedicated Secret for encrypting protected audit content (separate from
   # auth.secretName so rotating OCC_AUTH_SECRET never invalidates retained content).
