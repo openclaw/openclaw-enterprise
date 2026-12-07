@@ -99,7 +99,6 @@ import Fastify, {
   type HTTPMethods,
   type InjectOptions,
   type RouteGenericInterface,
-  type RouteOptions,
 } from "fastify";
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -1048,8 +1047,6 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     ] as const
   ).map(installationAuthOperation);
   const runtimeLogLimiter = new RuntimeLogLimiter();
-  const sandboxPolicyRateLimit = new RequestRateLimiter(10, 2);
-  const preBodyAuthorizationRateLimit = new RequestRateLimiter(60, 5);
   const runtimeLogCursor =
     options.agentRuntimeLogs?.enabled === true
       ? createRuntimeLogCursorCodec(options.agentRuntimeLogs.cursorSecret)
@@ -1871,7 +1868,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
   }
 
   /**
-   * Preset and Configuration writes accept about 6 MiB; policy preview/save accept 32 MiB.
+   * Preset and Configuration writes accept about 6 MiB; policy preview/save/apply accept 32 MiB.
    * These routes exceed the general body limit. Their grant check needs only the
    * path and the caller, so it runs here, in onRequest, before the body is read: a caller
    * without the grant gets the same 403 or 404 and audit row as when the check ran in the
@@ -3868,9 +3865,9 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           ? { security: [{ sessionCookie: [] }] }
           : {}),
       } as DocumentedFastifySchema;
-      const routeOptions: RouteOptions & {
-        config?: { auditManagementRequest?: true; rateLimit?: RequestRateLimiter };
-      } = {
+      const route: Parameters<
+        typeof routes.route<RouteGenericInterface, { auditManagementRequest?: true }>
+      >[0] = {
         method: operation.method as HTTPMethods,
         url: operation.path,
         ...(auditRequest ? requestAuditHooks(operation) : {}),
@@ -3894,10 +3891,13 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
               bodyLimit: options.maxBodyBytes ?? SANDBOX_POLICY_BODY_LIMIT,
             }
           : {}),
-
         schema,
         onRequest: async (request) => {
           await admit(request, operation);
+          if (authorizesBeforeBody(operation)) {
+            await resolveIdentity(request, operation);
+            await authorizeBeforeBody(request, operation);
+          }
         },
         preValidation: async (request) => {
           const hasRequestBody =
@@ -3945,13 +3945,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         },
       };
       if (isPluginReleaseUpload(operation)) {
-        const {
-          method: _method,
-          url: _url,
-          handler,
-          onRequest: _onRequest,
-          ...shared
-        } = routeOptions;
+        const { method: _method, url: _url, handler, onRequest: _onRequest, ...shared } = route;
         routes.post<
           RouteGenericInterface,
           { auditManagementRequest?: true; rateLimit: RequestRateLimiter }
@@ -3982,77 +3976,8 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           },
           handler,
         );
-      } else if (authorizesBeforeBody(operation)) {
-        const { handler, ...bodyOptions } = routeOptions;
-        const writeOptions = {
-          ...bodyOptions,
-          config: { ...bodyOptions.config, rateLimit: preBodyAuthorizationRateLimit },
-          onRequest: async (request: FastifyRequest, reply: FastifyReply) => {
-            await admit(request, operation);
-            const admitted = admissions.get(request);
-            if (admitted === undefined) {
-              throw dependencyUnavailable();
-            }
-            // Bound identity resolution too, without sharing a budget across clients behind NAT.
-            const identityKey = JSON.stringify([
-              admitted.method,
-              admitted.externalIdentity.issuer,
-              admitted.externalIdentity.subject,
-            ]);
-            const authorizationRetryAfter = preBodyAuthorizationRateLimit.consume(identityKey);
-            if (authorizationRetryAfter !== undefined) {
-              reply.header("retry-after", String(authorizationRetryAfter));
-              throw failure(429, "RATE_LIMITED", "Too many write requests. Wait before retrying.");
-            }
-            await resolveIdentity(request, operation);
-            if (writesSandboxPolicy(operation)) {
-              const rateLimit = sandboxPolicyRateLimit;
-              const context = contexts.get(request);
-              if (context === undefined) {
-                throw dependencyUnavailable();
-              }
-              const retryAfter = rateLimit.consume(context.actorId);
-
-              if (retryAfter !== undefined) {
-                reply.header("retry-after", String(retryAfter));
-                throw failure(
-                  429,
-                  "SANDBOX_POLICY_RATE_LIMITED",
-                  "Too many network policy requests. Wait before retrying.",
-                );
-              }
-            }
-            await authorizeBeforeBody(request, operation);
-          },
-        };
-        // Keep the limiter configuration attached to the guarded write registration.
-        switch (operation.method) {
-          case "POST":
-            routes.post<RouteGenericInterface, { rateLimit: RequestRateLimiter }>(
-              operation.path,
-              writeOptions,
-              handler,
-            );
-            break;
-          case "PUT":
-            routes.put<RouteGenericInterface, { rateLimit: RequestRateLimiter }>(
-              operation.path,
-              writeOptions,
-              handler,
-            );
-            break;
-          case "PATCH":
-            routes.patch<RouteGenericInterface, { rateLimit: RequestRateLimiter }>(
-              operation.path,
-              writeOptions,
-              handler,
-            );
-            break;
-          default:
-            throw new Error("A body-gated write requires POST, PUT, or PATCH.");
-        }
       } else {
-        routes.route(routeOptions);
+        routes.route(route);
       }
     }
   });

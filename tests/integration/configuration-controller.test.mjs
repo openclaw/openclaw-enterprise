@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { retryWriteBudget } from "../helpers/write-budget-retry.ts";
 import { randomUUID } from "node:crypto";
 import { readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -111,12 +110,14 @@ function createConfigurationBackend() {
   };
 }
 
-// Cases share the expensive administrator/session setup, but each fixture gets its own app
-// and write budget. Unrelated cases must not spend one another's admission capacity. Cases run
-// one at a time with their own Namespace, Drivers, audit sink and IAM grants. A forwarding
-// Driver keeps one identity, because OCC rechecks it on every selection, so a case Driver's
-// own id and implementation never reach OCC.
+// Building a controller app and signing in to it cost more than most cases, so the cases share
+// one administrator and one session, and one app per Driver shape: with or without a Compute
+// Driver and a Configuration Driver. Cases run one at a time. Each gets a new Namespace and its
+// own Drivers, audit sink and IAM grants: the app's Drivers and sink forward to the running
+// case's. A forwarding Driver keeps one identity, because OCC rechecks it on every selection,
+// so a case Driver's own id and implementation never reach OCC.
 const running = {};
+const apps = new Map();
 let administrator;
 let session;
 
@@ -133,7 +134,7 @@ function forwarder(identity, target) {
   });
 }
 
-async function fixtureApp(withCompute, withConfiguration, computeImplementation) {
+async function sharedApp(withCompute, withConfiguration, computeImplementation) {
   const authFixture = await (administrator ??= createTestAuthPrincipal({
     name: "Configuration Integration Administrator",
   }));
@@ -242,11 +243,14 @@ async function fixture({
   auditSink = new InMemoryAuditSink(),
 } = {}) {
   Object.assign(running, { configurationDriver, computeDriver, auditSink });
-  const { grant, ...context } = await fixtureApp(
-    computeDriver !== undefined,
-    configurationDriver !== null,
-    computeImplementation,
-  );
+  const shape = `${computeDriver !== undefined}/${configurationDriver !== null}/${computeImplementation}`;
+  if (!apps.has(shape)) {
+    apps.set(
+      shape,
+      sharedApp(computeDriver !== undefined, configurationDriver !== null, computeImplementation),
+    );
+  }
+  const { grant, ...context } = await apps.get(shape);
   grant(permissions);
   namespaces += 1;
   const namespace = await request(context.app, "POST", "/namespaces", {
@@ -295,7 +299,7 @@ async function saveFixture(t, computeDriver = createReadyComputeDriver("compute-
  *   session?: Awaited<ReturnType<typeof signInToControllerApp>>,
  * }} [options]
  */
-async function requestOnce(
+async function request(
   app,
   method,
   pathname,
@@ -314,13 +318,8 @@ async function requestOnce(
   );
   return {
     status: response.status,
-    headers: response.headers,
     body: response.status === 204 ? undefined : await response.json(),
   };
-}
-
-async function request(...args) {
-  return retryWriteBudget(() => requestOnce(...args));
 }
 
 async function createAgentConfiguration(context, values, label) {
@@ -3745,14 +3744,9 @@ test("Configuration and Preset saves check a URL of many ${NAME:-fallback} refer
   const urls = [fallbacks("https://h.example/", ""), fallbacks("https://", "@h.example/v1")];
   // A refusal of a body-sized value: unbounded, this took 4 to 14 s; bounded, a few milliseconds.
   const refusedAtOnce = async (path, body, field) => {
-    let elapsed;
-    const response = await retryWriteBudget(async () => {
-      const start = performance.now();
-      const result = await requestOnce(context.app, "POST", path, { body });
-      // Measure parser work without including a client's Retry-After backoff.
-      elapsed = performance.now() - start;
-      return result;
-    });
+    const start = performance.now();
+    const response = await request(context.app, "POST", path, { body });
+    const elapsed = performance.now() - start;
     assertRefused(response, cost(field));
     assert.ok(elapsed < 500, `took ${elapsed} ms`);
   };

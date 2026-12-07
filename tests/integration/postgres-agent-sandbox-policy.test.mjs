@@ -7,7 +7,6 @@ import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { OpenClawController, ResourceStateConflictError } from "../../packages/occ/src/index.ts";
 import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
@@ -29,24 +28,6 @@ import { registerSandboxPolicyWorkerRecovery } from "./postgres-agent-sandbox-po
 
 // These app instances share one durable TokenService owner, so they must share its custody store.
 const channelSourceSecretDriver = createTestSecretDriver({ id: "sandbox-policy-pg-secret" });
-
-function policyRequests(inject) {
-  return async (...args) => {
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      const response = await inject(...args);
-      if (
-        response.statusCode !== 429 ||
-        !["SANDBOX_POLICY_RATE_LIMITED", "RATE_LIMITED"].includes(response.json().error?.code)
-      ) {
-        return response;
-      }
-      const seconds = Number(response.headers["retry-after"]);
-      assert.ok(Number.isFinite(seconds) && seconds >= 1 && seconds <= 5);
-      await delay(seconds * 1000);
-    }
-    assert.fail("policy request remained rate limited after honoring Retry-After");
-  };
-}
 
 async function createPolicyApp(
   t,
@@ -578,11 +559,8 @@ test(
   "Agent policy HTTP admission persists bounded grants without changing an admitted revision",
   requiresPostgres,
   async (t) => {
-    const fixture = await createPolicyApp(t);
-    const { pool, state, deployAgent, grant, providerRefusalGrant } = fixture;
-    // This persistence journey submits many refusals in a burst. Honor the real HTTP budget;
-    // capacity tests separately assert the first 429 and its rejection before body reads.
-    const inject = policyRequests(fixture.inject);
+    const { pool, state, inject, deployAgent, grant, providerRefusalGrant } =
+      await createPolicyApp(t);
     const { namespace, agent, revision } = await deployAgent("Sandbox policy");
     const base = `/namespaces/${namespace.id}/agents/${agent.id}/sandbox-policy/networking`;
     const read = await inject("GET", base);
@@ -1320,11 +1298,7 @@ test(
   requiresPostgres,
   async (t) => {
     const fixture = await createPolicyApp(t, true);
-    // This workflow also exercises enough pre-admission refusals to exhaust the shared budget.
-    await editStoredRepositoryGrants(
-      { ...fixture, inject: policyRequests(fixture.inject) },
-      fixture.grant,
-    );
+    await editStoredRepositoryGrants(fixture, fixture.grant);
   },
 );
 

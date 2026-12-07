@@ -85,11 +85,8 @@ combine adjacent ceiling ranges; gaps remain unauthorized. Drivers reject
 unsupported constraints. Ceilings and Agent additions allow 16,384 grants,
 with up to 16 ranges each; OpenShell additionally caps each grant at 1024 distinct ports.
 Preview, update and apply accept 32 MiB including JSON escaping and whitespace,
-subject to an explicit `maxBodyBytes` override. They share a replica-local,
-per-principal budget of 2 requests/second, burst 10, across Agents; exhaustion
-returns `429 SANDBOX_POLICY_RATE_LIMITED` with `Retry-After` before body reads.
-They also share the [early authorization budget](api-explorer.md#write-request-limits)
-with Preset and Configuration writes.
+subject to an explicit `maxBodyBytes` override. Required grants are checked before
+reading these bodies.
 
 Helm stores complete trusted startup for API, worker and preflight in one Secret.
 All decoded fields must fit the [1 MiB limit](https://kubernetes.io/docs/concepts/configuration/secret/#size-limit).

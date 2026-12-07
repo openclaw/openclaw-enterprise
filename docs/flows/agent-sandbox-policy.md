@@ -1,7 +1,7 @@
 ---
 created: 2026-10-15
-updated: "2026-12-03"
-last_updated_session: "authoring-run/90ae7158-257c-416f-9617-c3d64a444480"
+updated: "2026-12-07"
+last_updated_session: "authoring-run/cc2236c7-09aa-4e9d-b750-3143c5b1f515"
 ---
 
 # Agent sandbox policy flow
@@ -48,8 +48,8 @@ Other admission checks apply.
 
 ### 1. Admit and persist desired additions
 
-`apps/controller/src/index.ts` applies the [write budgets](../reference/api-explorer.md#write-request-limits)
-and delegates pre-body authorization through `OpenClawController` to
+`apps/controller/src/index.ts` delegates authorization before reading policy request
+bodies through `OpenClawController` to
 `packages/occ/src/sandbox-policy.ts`. Save requires Agent `manage_policy` and
 SandboxPolicy `update`; apply also requires policy `read`. Admission repeats checks.
 
@@ -263,6 +263,8 @@ counters, controls and empty rows.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-07 17:14: Remove policy and shared write throttling; retain authorization before body reads. (authoring-run/cc2236c7-09aa-4e9d-b750-3143c5b1f515 - d75055f711)
 
 - 2026-12-03 19:38: Check retained OpenShell policies on return. (authoring-run/90ae7158-257c-416f-9617-c3d64a444480 - 81652bb359db300f0fbe213d94cbfcad501e5e39)
 

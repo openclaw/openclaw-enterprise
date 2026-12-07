@@ -8,7 +8,7 @@ author: russellb
 
 - **ID:** RFC-20261111-network-policy-capacity
 - **Created:** 2026-11-11
-- **Last updated:** 2026-11-19
+- **Last updated:** 2026-12-07
 - **RFC PR:** https://github.com/openclaw/openclaw-enterprise/pull/5497
 - **Related:** [Sandbox policies](../../docs/reference/sandbox-policies.md)
 
@@ -39,12 +39,9 @@ Give policy preview, update and apply requests a separate finite body budget lar
 enough for 16,384 ordinary rules. Preserve explicit operator overrides and the
 ordinary request limit for unrelated routes. Byte limits remain independent of
 entry limits; arbitrary JSON whitespace or escaping does not receive unlimited
-space. Policy preview, save and apply share a replica-local per-principal token bucket:
-2 requests per second with a burst of 10 across Agents. Exhaustion returns 429
-and Retry-After before reading the body. Recommendation batches remain limited
-to 32 suggestions. The shared high-body write hook also budgets verified
-external identities before IAM lookup (5 requests per second, burst 60), including
-Preset and Configuration writes. Its 429 response also carries Retry-After.
+space. Required grants are checked before reading policy bodies. Recommendation
+batches remain limited to 32 suggestions. This proposal adds no request throttling;
+rate-limit design is deferred to a separate API-wide proposal.
 
 Compile the trusted ceiling into an executable/hostname index and combine
 adjacent port ranges. Admission must preserve exact executable matching,
@@ -66,8 +63,8 @@ proposal or its implementation is published.
   16,384. Installation configuration, Agent additions, discovery and generated API
   schemas retain their existing owners and grant fields.
 - Existing policy preview, save and apply HTTP operations accept up to 32 MiB,
-  subject to explicit overrides, and expose the bounded 429 responses described
-  above. Route identities, authorization and policy version semantics remain.
+  subject to explicit overrides. Route identities, authorization and policy version
+  semantics remain.
 - PostgreSQL enforces the larger maximum through a forward migration; published
   migration bytes and existing policy rows remain intact.
 
