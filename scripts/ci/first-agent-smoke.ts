@@ -33,6 +33,7 @@ import {
   expectPersistedRuntimeAudit,
   clusterName,
   routeModelProvider,
+  setLocalSetupAudit,
   startLocalSetup,
   type SmokeAgent,
   type SmokeStack,
@@ -289,7 +290,7 @@ async function smoke() {
         runtimeSource: "codex",
         toolName: "exec",
         previousIds,
-        expected: "succeeded",
+        expected: "admitted-success",
       });
       const audit = JSON.stringify(events);
       assert.ok(!audit.includes(reader.marker), "command audit disclosed the tool output");
@@ -320,7 +321,7 @@ async function smoke() {
       }
     });
     const workspaceAfterStart = `<!-- First Agent Smoke after start ${randomUUID()} -->\n`;
-    await embeddedReader.withCapture(async () => {
+    const strictRevision = await embeddedReader.withCapture(async () => {
       const [embeddedRevision, codexRevision] = await smokeStep("start-agents", async () => {
         await enableEmbeddedFileAuditTool(stack, embedded.agent);
         return Promise.all([
@@ -354,7 +355,7 @@ async function smoke() {
               embedded.agent,
               embeddedRevision,
               embeddedReader,
-              ["succeeded", "failed"],
+              ["admitted-success", "admitted-failure"],
               true,
             );
           },
@@ -379,11 +380,12 @@ async function smoke() {
           embedded.agent,
           embeddedRevision,
           embeddedReader,
-          ["audit-delayed"],
+          ["admission-refused"],
           true,
         );
         await expectPersistedRuntimeAudit(stack, embeddedRevision, await readEmbeddedAudit());
       });
+      return embeddedRevision;
     });
     assert.deepEqual(await apiProcess(stack), servingApi, "the API restarted during enrollment");
     const controlWorkspace = `<!-- First Agent Smoke channel proxy control ${randomUUID()} -->\n`;
@@ -412,6 +414,26 @@ async function smoke() {
         ),
       );
       workspaceReads.assertComplete();
+    });
+    await step("opt in to async tool audit and deploy a new embedded revision", async () => {
+      await setLocalSetupAudit(stack, true, undefined, undefined, "async");
+      // The running revision must still refuse a tool when its required write fails.
+      await proveEmbeddedFileToolAudit(stack, embedded.agent, strictRevision, embeddedReader, [
+        "admission-refused",
+      ]);
+      await embeddedReader.withCapture(async () => {
+        const next = await deployAgent(stack, embedded.agent);
+        assert.notEqual(next, strictRevision);
+        await proveEmbeddedFileToolAudit(
+          stack,
+          embedded.agent,
+          next,
+          embeddedReader,
+          ["async-success"],
+          true,
+        );
+        await expectPersistedRuntimeAudit(stack, next, await readEmbeddedAudit());
+      });
     });
   } catch (error) {
     await diagnostics(installed);

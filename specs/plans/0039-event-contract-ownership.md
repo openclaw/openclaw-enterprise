@@ -130,18 +130,19 @@ approval verdict, attempt admission, start, and result under one `toolCallId`.
 
 ## Milestone 4
 
-For new operations, audit failure must not stop permitted work. The stronger
-transactional and durable-admission guarantees described above are historical
-M1–M3 behavior; they remain the meaning of existing records, not the guarantee
-for new evidence. Keep existing Installation defaults. The frontend ships separately.
+Keep the Installation defaults and the meaning of historical receipts.
+The frontend ships separately. Most new observations can fail independently of the operation. Strict tool
+dispatch still needs a durable receipt. See the
+[tool delivery contract](../rfcs/0039-event-contract-ownership/index.md#runtime-tool-audit-delivery).
+Turn-only approval reporting and complete provider coverage remain open.
 
 1. Revise RFC-0039 and version the Agent event contract. Use generic `agent.*`
-   actions for new activity and retain legacy reader and producer support. Replace
-   durable tool admission with an authorization observation from the actual policy
-   owner. Metadata must never contain raw protected content.
+   actions for new activity and retain legacy reader and producer support.
+   Distinguish managed policy authorization from central admission and actual
+   execution. Keep raw protected content out of metadata.
 2. Deliver OCC and runtime evidence through bounded background work with stable
    IDs, limited retries, independent health, and honest gap reporting. Remove
-   audit-only API, chat, mutation, worker, tool, and disclosure gates. Preserve
+   audit-only API, chat, mutation, worker and disclosure gates. Preserve
    permission, approval, claim, receipt, and business-state checks. Move worker
    recovery facts out of the audit ledger into exact work-scoped State before
    removing transactional worker evidence. Never repeat an effect to reconstruct
@@ -193,7 +194,7 @@ disabled descriptors against authoritative policy. Mixed choices retain their
 indexes and carry a partial status; interrupted or unsupported output is unavailable.
 Installation administrators can read this controller process's writer health, effective retention, and a separate database storage-status view. Storage reports physical metadata/descriptor relation bytes, configured or default writer budget and headroom, and logical encrypted usage against the capture ceiling; null means unknown or unconfigured. Health does not claim to aggregate other controllers or workers. Metadata remains indefinite by default; changing Installation-wide metadata expiry requires separately defined deletion authority. PostgreSQL relation-size headroom includes metadata and descriptor indexes but can remain exhausted after deletes because physical pages are not automatically shrunk. Deleted-Agent evidence is retained by default, with exact audit denies, new direct
 reader grants, discovery directly from durable tombstones with deleting actor/time/disposition, independent deletion jobs, and refusal of pending-purge evidence reads.
-Gateway tool hooks attach sanitized arguments to the signed request and record
+When the revision collects tool evidence, Gateway hooks attach sanitized arguments to the signed request and record
 unqualified results separately at call scope. Native attempt outcomes retain their
 original signed identity; a result hook does not identify an attempt. Their volatile content queues
 are encrypted, the SQLite spool contains metadata only, and delivery uses the private

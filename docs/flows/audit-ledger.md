@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-07"
-last_updated_session: "authoring-run/acd0bb2a-c66f-410e-a2c3-0b867b34cf80"
+last_updated_session: "authoring-run/5d099188-5c89-4f28-ae27-ca45f29dc858"
 ---
 
 # Audit ledger flow
@@ -10,8 +10,8 @@ last_updated_session: "authoring-run/acd0bb2a-c66f-410e-a2c3-0b867b34cf80"
 
 OCC records control-plane and runtime observations in PostgreSQL. Permission,
 claim, approval, and business-state checks determine whether work may proceed.
-Audit delivery runs independently and may be delayed or lost. Historical events
-that describe durable admission retain their original meaning.
+Most evidence can arrive late or be lost. Covered tools in `require_ack` mode
+also need a durable OCC receipt before dispatch.
 
 ## Entry Points
 
@@ -27,8 +27,12 @@ that describe durable admission retain their original meaning.
 graph TD
   Request["Request or worker dispatch"] --> Auth{"Authorized and business checks pass?"}
   Auth -->|No| Deny["Deny the action"]
-  Auth -->|Yes| Effect["Perform the business action once"]
-  Deny --> Observation["Construct bounded audit observation"]
+  Auth -->|Yes| Strict{"Strict tool admission required?"}
+  Strict -->|No| Effect["Perform the business action once"]
+  Strict -->|Yes| Receipt{"OCC confirmed required writes?"}
+  Receipt -->|No| Deny
+  Receipt -->|Yes| Effect
+  Deny --> Observation["Construct eligible audit observations"]
   Effect --> Observation
   Effect --> Result["Return the business result"]
   Observation --> Buffer["Bounded process queue or Gateway spool"]
@@ -50,7 +54,7 @@ graph TD
   classDef gate fill:#F7F1E5,stroke:#B3A078,color:#514532,stroke-width:1px
   class Ledger,Buffer storage
   class Request,Effect,Observation,Writer,Retry,Health,Gap,Read,Disclose,Result operation
-  class Auth,Grant,Deny gate
+  class Auth,Grant,Deny,Strict,Receipt gate
 ```
 
 ## Execution Trace
@@ -149,12 +153,13 @@ counts and sizes. It drops paths, URLs and payloads, including arrays of
 file bytes. Secrets in ordinary prose or unrecognized encodings can survive.
 Treat captured content as sensitive.
 
-`deploy/runtime/managed-runtime-audit/sink.mjs:createAuditDelivery` stores signed
-metadata observations in the bounded Gateway SQLite spool and retries private
-HTTPS delivery. The receiver authenticates revision scope before committing;
-its 204 confirms evidence persistence. Gateway and OpenShell capacity tiers
-still return retryable failures to their evidence producers. OpenShell network
-policy enforcement remains independent of this receiver.
+`deploy/runtime/managed-runtime-audit/sink.mjs:createAuditDelivery` spools signed
+metadata in SQLite. `apps/controller/src/http/runtime-audit.ts:gatewayAuditEvidence`
+checks the original revision for live writes, protected content and signed replay.
+A successor can relay eligible older records. A 403 holds a refused queue entry.
+With tool collection off, `runtimeContentWithoutTools` restricts model and message
+content before transmission and again at ingress. See the
+[retained fields](../guides/topics/agent-runtime-audit.md#tools-approvals-and-policy).
 
 `hook-observations.mjs:observeChannelHook` reports only channel facts supplied by
 the public hooks. Telegram `edited_message` and `edited_channel_post` updates
@@ -175,15 +180,18 @@ success for the same run. It never reports a saved reply as channel delivery.
 
 ### 7. Tool and send owners preserve their actual authority
 
-`deploy/runtime/managed-mcp-policy/index.mjs:mode` checks managed-tool policy and any
-required human approval, then invokes the node once. The recorder emits
-`agent.tool_attempt.authorized` only at that policy owner; started and completed
-remain distinct observations. `tools.ts` keeps the known-duplicate attempt
-guard while missing observation scope or failed delivery cannot block a new
-call. The public result hook provides a call ID but no native attempt ID, so
-`tools.ts:afterToolCall` records `agent.tool_call.result_observed` at call scope.
-Late native attempts cannot receive that output. Legacy
-`openclaw.runtime.tool_attempt.admitted` records remain readable.
+`tools.ts:createToolAudit` retains duplicate checks across recorder restarts.
+With `none` it skips tool evidence, including worker observations and links.
+With `async` it queues observations without waiting for OCC. With `require_ack`
+it sends required records directly. Only HTTP 204 after commit permits dispatch.
+A timeout, cancellation, lost reply or queued content response cannot release
+the call. Dedicated OpenClaw worker tools run outside that Gateway hook.
+
+`deploy/runtime/managed-mcp-policy/index.mjs:mode` checks policy in every mode.
+After any required approval, `managed-mcp.ts:registerManagedMcpAudit` can report
+authorization. It uses the same attempt ID for strict admission, dispatch and
+completion. The public result hook identifies only the call. `tools.ts:afterToolCall`
+keeps that result separate from native attempts.
 
 `PreparedRepositoryGitStore` keeps durable Repository broker send receipts and their
 business fences. After a confirmed receipt transition it attempts a `repository_send`
@@ -211,6 +219,14 @@ the native Credential Proxy does not issue those receipts.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 03:12: Trace strict dispatch, revision checks and protected capture. (authoring-run/5d099188-5c89-4f28-ae27-ca45f29dc858 - 9ab198812abed302284c8be8ffcad68519869578)
+
+- 2026-12-07 01:01: Check observations against the producing revision. (authoring-run/55871333-f519-40bb-863c-3be5fa894e52 - 0659012cf623ce6e12f79c509bb432c2b230215d)
+
+- 2026-12-07 00:50: Check retained Gateway collection before enrollment. (authoring-run/42bd9bcb-762e-411f-b064-345b30a84c53 - ef2966ddb11c03f1c75105e097a6cfe09aeefa68)
+
+- 2026-12-04 00:00: Trace how Compute saves the tool delivery mode and how the Gateway applies it. (authoring-run/d7206df1-e117-40a9-9e0e-a912eef46184 - c101f83e19a9090acb3a157198d588c2918aaef3)
 
 - 2026-12-07 02:26: Explain credential names and when OCC can omit text after a redaction marker. (authoring-run/acd0bb2a-c66f-410e-a2c3-0b867b34cf80 - 700ad54a8f31db3756d4bf54cbbdbc7b301a9a40)
 

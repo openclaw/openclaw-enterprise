@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
-import { chmod, copyFile, mkdir, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, rename, writeFile } from "node:fs/promises";
 import { createServer as createHttpsServer } from "node:https";
 import { registerHooks } from "node:module";
 import { join } from "node:path";
@@ -56,6 +56,7 @@ import {
 import { startAuditTranscriptPeer } from "../helpers/audit-transcript-peer.ts";
 import { createTranscriptCapture } from "../../deploy/runtime/managed-runtime-audit/transcript-observations.mjs";
 import { selfSigned } from "../helpers/certificates.ts";
+import { setEnvironment } from "../helpers/environment.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import { waitFor, waitUntil, within } from "../helpers/wait-for.ts";
@@ -723,6 +724,7 @@ async function runtimeAuditSinkFixture(
     body: Record<string, unknown>,
   ) =>
     | number
+    | Promise<number | null>
     | {
         status: number;
         headers?: Record<string, string>;
@@ -754,7 +756,7 @@ async function runtimeAuditSinkFixture(
     (request, response) => {
       const chunks: Buffer[] = [];
       request.on("data", (chunk: Buffer) => chunks.push(chunk));
-      request.on("end", () => {
+      request.on("end", async () => {
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
         if (request.url === "/internal/runtime-audit/capture-policy") {
           response
@@ -762,8 +764,10 @@ async function runtimeAuditSinkFixture(
             .end(JSON.stringify(capturePolicy));
           return;
         }
-        const reply = respond(request.url, body);
-        if (typeof reply === "number") {
+        const reply = await respond(request.url, body);
+        if (reply === null) {
+          response.destroy();
+        } else if (typeof reply === "number") {
           response.writeHead(reply).end();
         } else if (reply.holdResponse) {
           return;
@@ -813,6 +817,7 @@ async function runtimeAuditSinkFixture(
   return {
     endpointUrl,
     queueDirectory,
+    paths,
     openRevisionSink,
     queue: runtimeAuditQueue(queueDirectory, endpointUrl),
   };
@@ -1127,28 +1132,34 @@ test("an unqualified result cannot be assigned when a tool call has two native a
   for (const timing of ["before", "after", "late"]) {
     const completed: unknown[] = [];
     const unavailable: unknown[] = [];
-    const tracker = createToolAudit({
-      source: "openclaw",
-      revisionId: "rev_tool_retry",
-      emit(row) {
-        if (row.action === "openclaw.runtime.tool_attempt.completed") {
-          completed.push(row.attemptId);
-        }
+    const tracker = createToolAudit(
+      {
+        source: "openclaw",
+        revisionId: "rev_tool_retry",
+        async requireRecord() {
+          assert.fail("async observation must not require admission");
+        },
+        emit(row) {
+          if (row.action === "openclaw.runtime.tool_attempt.completed") {
+            completed.push(row.attemptId);
+          }
+        },
+        capture(row, items) {
+          if (items.some((item) => item.kind === "tool_result" && item.available === false)) {
+            unavailable.push(row.attemptId);
+          }
+        },
+        emitWithContent(row, items) {
+          links.push({
+            action: row.action,
+            attemptId: row.attemptId,
+            toolCallId: row.toolCallId,
+            value: items[0]?.value,
+          });
+        },
       },
-      capture(row, items) {
-        if (items.some((item) => item.kind === "tool_result" && item.available === false)) {
-          unavailable.push(row.attemptId);
-        }
-      },
-      emitWithContent(row, items) {
-        links.push({
-          action: row.action,
-          attemptId: row.attemptId,
-          toolCallId: row.toolCallId,
-          value: items[0]?.value,
-        });
-      },
-    });
+      { delivery: "async" },
+    );
     const scope = { sessionId: randomUUID(), runId: randomUUID(), toolCallId: randomUUID() };
     const tool = { toolName: "read", toolCallId: scope.toolCallId };
     const first = randomUUID();
@@ -1535,16 +1546,20 @@ test("a full protected runtime queue rejects content before traversing model his
 
 test("tool audit tracks 8 distinct human approvals, scopes beforeToolCall, clamps timestamps, and guards guardian inputs", async () => {
   const emitted: Record<string, unknown>[] = [];
+  const required: Record<string, unknown>[] = [];
   const sink = {
     source: "openclaw",
     revisionId: "rev_tools_unit",
     emit(event: Record<string, unknown>) {
       emitted.push(event);
     },
+    async requireRecord(event: Record<string, unknown>) {
+      required.push(event);
+    },
   };
-  const tools = createToolAudit(sink, undefined, undefined, (runId) =>
-    runId === "run_resolved" ? "ses_from_run" : undefined,
-  );
+  const tools = createToolAudit(sink, {
+    sessionFor: (runId) => (runId === "run_resolved" ? "ses_from_run" : undefined),
+  });
   const { recordApproval } = tools;
   const scope = { sessionId: "ses_1", runId: "run_1", toolCallId: "call_1" };
   tools.observeAgentEvent({
@@ -1588,16 +1603,22 @@ test("tool audit tracks 8 distinct human approvals, scopes beforeToolCall, clamp
     Array.from({ length: 8 }, (_, i) => `apr_${i}`),
   );
 
-  // beforeToolCall ignores background callers and incomplete observation scopes,
+  // beforeToolCall ignores background callers without turn IDs, fails closed on incomplete turn IDs,
   // resolves sessionFor(runId), and accepts long/space session IDs (hashed by sink.mjs).
   assert.equal(await tools.beforeToolCall({ toolName: "read", toolCallId: "bg" }, {}), undefined);
   assert.equal(
-    await tools.beforeToolCall({ toolName: "read", toolCallId: "c_no_sess" }, { runId: "unknown" }),
-    undefined,
+    (
+      await tools.beforeToolCall(
+        { toolName: "read", toolCallId: "c_no_sess" },
+        { runId: "unknown" },
+      )
+    )?.block,
+    true,
   );
   assert.equal(
-    await tools.beforeToolCall({ toolName: "read" }, { sessionId: "ses_1", runId: "run_1" }),
-    undefined,
+    (await tools.beforeToolCall({ toolName: "read" }, { sessionId: "ses_1", runId: "run_1" }))
+      ?.block,
+    true,
   );
   assert.equal(
     await tools.beforeToolCall(
@@ -1607,7 +1628,7 @@ test("tool audit tracks 8 distinct human approvals, scopes beforeToolCall, clamp
     undefined,
   );
   assert.ok(
-    emitted.some((row) => row.toolCallId === "c_resolved" && row.sessionId === "ses_from_run"),
+    required.some((row) => row.toolCallId === "c_resolved" && row.sessionId === "ses_from_run"),
   );
   const longSpaceSession = `session with spaces ${"x".repeat(280)}`;
   assert.equal(
@@ -1618,7 +1639,7 @@ test("tool audit tracks 8 distinct human approvals, scopes beforeToolCall, clamp
     undefined,
   );
   assert.ok(
-    emitted.some((row) => row.toolCallId === "c_long_sess" && row.sessionId === longSpaceSession),
+    required.some((row) => row.toolCallId === "c_long_sess" && row.sessionId === longSpaceSession),
   );
 
   // Guardian subscription ignores missing data and clamps NaN, pre-2020, and far-future timestamps.
@@ -1910,6 +1931,730 @@ test("OpenShell OTLP decoder handles valid wire records and rejects adversarial 
   );
 });
 
+type Delivery = "none" | "async" | "require_ack";
+type BeforeTool = (
+  event: Record<string, unknown>,
+  context: Record<string, unknown>,
+) => Promise<{ block?: boolean } | undefined> | undefined;
+
+// Redirect only the image's fixed mount paths and SDK subscriptions. The two
+// packaged plugins read the real binding and use the real SQLite/HTTPS sender.
+async function registeredDelivery(
+  t: TestContext,
+  delivery: Delivery | undefined,
+  paths: Awaited<ReturnType<typeof runtimeAuditSinkFixture>>["paths"],
+  plugins?: Record<string, unknown>,
+) {
+  const bindingPath = join(paths.queueDirectory, "..", "tool-delivery.json");
+  if (delivery !== undefined) {
+    await writeFile(
+      bindingPath,
+      JSON.stringify({ toolDelivery: delivery, source: "openclaw", revisionId: "rev_delivery" }),
+    );
+  }
+  const toModule = (source: string) => `data:text/javascript,${encodeURIComponent(source)}`;
+  const sdk = toModule(`
+    export const id = ${JSON.stringify(randomUUID())};
+    export let signal;
+    export const cancelWith = value => { signal = value; };
+    export const isAgentLifecycleYieldedWaiting = () => false;
+    export const resolveAgentRunLifecycleTerminalFacts = () => ({ reason: "completed" });
+    export const onInternalDiagnosticEvent = () => () => {};
+    export const formatDiagnosticTraceparent = () => undefined;
+    export const getPluginRuntimeGatewayRequestScope = () => ({ signal });
+  `);
+  const sinkUrl = new URL("../../deploy/runtime/managed-runtime-audit/sink.mjs", import.meta.url)
+    .href;
+  const sink = toModule(`
+    import { createAuditSink, hasAuditDestination } from ${JSON.stringify(sinkUrl)};
+    const paths = ${JSON.stringify(paths)};
+    let transport;
+    function create(_paths, delivery) { return transport = createAuditSink(paths, delivery); }
+    export function capturing() { return transport?.captureStatus()?.enabled === true; }
+    function exists() { return hasAuditDestination(paths.destinationFile); }
+    export { create as createAuditSink, exists as hasAuditDestination };
+  `);
+  const fs = toModule(`
+    import { readFileSync as read } from "node:fs";
+    export const readFileSync = (path, ...args) => read(path === "/etc/openclaw-runtime-audit/tool-delivery.json" ? ${JSON.stringify(bindingPath)} : path, ...args);
+  `);
+  const bindingUrl =
+    new URL("../../deploy/runtime/managed-runtime-audit/tool-delivery.ts", import.meta.url).href +
+    "?fixture=" +
+    randomUUID();
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier.startsWith("openclaw/plugin-sdk/")) {
+        return { url: sdk, shortCircuit: true };
+      }
+      if (
+        specifier === "./sink.mjs" &&
+        context.parentURL?.includes("managed-runtime-audit/index.mjs")
+      ) {
+        return { url: sink, shortCircuit: true };
+      }
+      if (specifier === "./tool-delivery.ts" && context.parentURL?.includes("/index.mjs")) {
+        return { url: bindingUrl, shortCircuit: true };
+      }
+      if (specifier === "node:fs" && context.parentURL === bindingUrl) {
+        return { url: fs, shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  t.after(() => hooks.deregister());
+  const { default: audit } = await import(
+    `../../deploy/runtime/managed-runtime-audit/index.mjs?case=${randomUUID()}`
+  );
+  const { default: mcp } = await import(
+    `../../deploy/runtime/managed-mcp-policy/index.mjs?case=${randomUUID()}`
+  );
+  const { cancelWith } = (await import(sdk)) as { cancelWith(signal?: AbortSignal): void };
+  const config = {
+    plugins: plugins ?? {
+      entries: {
+        "oce-runtime-audit": { enabled: true },
+        "oce-managed-mcp-policy": {
+          enabled: true,
+          config: { servers: { srv: { ask: "ask", allow: "allow" } } },
+        },
+      },
+    },
+  };
+  let before!: BeforeTool;
+  let session!: (event: { sessionId: string }) => void;
+  let native!: (event: Record<string, unknown>) => void;
+  let lifecycle!: typeof native;
+  let model!: typeof native;
+  let transcript!: typeof native;
+  const hooksByName = new Map<string, typeof native & typeof before>();
+  let service!: { start(context?: { config: typeof config }): void; stop(): Promise<void> };
+  audit.register({
+    registrationMode: "full",
+    config,
+    runtime: {
+      events: {
+        onSessionTranscriptUpdate(handler: typeof native) {
+          transcript = handler;
+          return () => {};
+        },
+      },
+    },
+    agent: {
+      events: {
+        registerAgentEventSubscription(sub: { streams: string[]; handle: typeof native }) {
+          if (sub.streams.includes("lifecycle")) {
+            lifecycle = sub.handle;
+          }
+          if (sub.streams.includes("exec_audit")) {
+            native = sub.handle;
+          }
+        },
+      },
+    },
+    registerService(value: typeof service) {
+      service = value;
+    },
+    on(name: string, handler: typeof before & typeof session & typeof native) {
+      hooksByName.set(name, handler);
+      if (name === "model_call_started") {
+        model = handler;
+      }
+      if (name === "before_tool_call") {
+        before = handler;
+      }
+      if (name === "session_start") {
+        session = handler;
+      }
+    },
+  });
+  t.after(() => service.stop());
+  type Policy = {
+    handle(ctx: Record<string, unknown>): Promise<{ ok: boolean; code?: string }>;
+    allowLocalMcpTool(ctx: Record<string, unknown>): boolean;
+  };
+  let policy!: Policy;
+  mcp.register({
+    config,
+    registerNodeInvokePolicy(value: Policy) {
+      policy = value;
+    },
+  });
+  const counts = { calls: 0, prompts: 0 };
+  const pluginConfig = { nodeId: "node", servers: { srv: { ask: "ask", allow: "allow" } } };
+  assert.equal(
+    policy.allowLocalMcpTool({ nodeId: "node", server: "srv", tool: "allow", pluginConfig }),
+    false,
+  );
+  const invoke = (
+    tool: string,
+    decision: string | null = "allow-once",
+    duringReview?: () => void,
+  ) =>
+    policy.handle({
+      nodeId: "node",
+      params: { server: "srv", tool },
+      pluginConfig,
+      approvals:
+        decision === null
+          ? undefined
+          : {
+              async request() {
+                counts.prompts++;
+                duringReview?.();
+                return { decision };
+              },
+            },
+      async invokeNode() {
+        counts.calls++;
+        return { ok: true, payload: { content: [] } };
+      },
+    });
+  const scope = { sessionId: "session", runId: "run" };
+  const call = (attemptId: string, abortSignal?: AbortSignal) =>
+    before({ toolName: "read", toolCallId: "call", attemptId }, { ...scope, abortSignal });
+  const observeTurn = () => {
+    session({ sessionId: scope.sessionId });
+    lifecycle({ ...scope, ts: Date.now(), data: { phase: "start" } });
+    model({ ...scope, callId: "model", model: "gpt-4.1", provider: "openai" });
+  };
+  const observeArguments = (
+    tool: { name: string; arguments: Record<string, string> } = {
+      name: "read",
+      arguments: { path: "README.md" },
+    },
+  ) =>
+    transcript({
+      target: { sessionId: scope.sessionId },
+      messageId: "assistant",
+      runId: scope.runId,
+      message: {
+        role: "assistant",
+        __openclaw: { runId: scope.runId },
+        content: [{ type: "toolCall", id: "call", ...tool }],
+      },
+    });
+  const { capturing } = (await import(sink)) as { capturing(): boolean };
+  return {
+    service,
+    capturing,
+    hooksByName,
+    observeTurn,
+    observeArguments,
+    native,
+    counts,
+    call,
+    invoke,
+    cancelWith,
+    before,
+  };
+}
+
+test("registered Gateway and MCP preserve policy, attempts and cancellation with no recorder or destination", async (t) => {
+  for (const mode of ["require_ack", "async", "none"] as const) {
+    await t.test(mode, async (t) => {
+      const { paths } = await runtimeAuditSinkFixture(t, () => 204);
+      const { service, counts, call, invoke, cancelWith } = await registeredDelivery(
+        t,
+        mode,
+        paths,
+      );
+      const strict = mode === "require_ack";
+      for (const phase of ["before", "missing", "stopped"]) {
+        if (phase === "missing") {
+          service.start();
+        }
+        if (phase === "stopped") {
+          await service.stop();
+        }
+        assert.equal((await call(phase))?.block === true, strict);
+        assert.equal((await call(phase))?.block, true);
+        assert.equal((await call(phase + "-cancel", AbortSignal.abort()))?.block, true);
+        assert.equal((await invoke("disabled")).code, "MCP_TOOL_DISABLED");
+        if (strict) {
+          assert.equal((await invoke("ask")).code, "AUDIT_UNAVAILABLE");
+          assert.deepEqual(counts, { calls: 0, prompts: 0 });
+          continue;
+        }
+        const previous = { ...counts };
+        assert.equal((await invoke("ask", null)).code, "APPROVAL_UNAVAILABLE");
+        assert.equal((await invoke("ask", "deny")).code, "APPROVAL_DENIED");
+        assert.equal((await invoke("ask")).ok, true);
+        assert.equal((await invoke("allow")).ok, true);
+        const abort = new AbortController();
+        cancelWith(abort.signal);
+        await assert.rejects(
+          invoke("ask", "allow-once", () => abort.abort()),
+          { name: "AbortError" },
+        );
+        await assert.rejects(invoke("allow"), { name: "AbortError" });
+        await assert.rejects(invoke("ask"), { name: "AbortError" });
+        cancelWith();
+        assert.deepEqual(counts, { calls: previous.calls + 2, prompts: previous.prompts + 3 });
+      }
+      // A change in recorder availability does not forget the first native attempt.
+      assert.equal((await call("before"))?.block, true);
+    });
+  }
+});
+
+test("strict Gateway retains native attempt identity across service reload and recorder loss", async (t) => {
+  for (const delivery of [undefined, "require_ack"] as const) {
+    await t.test(delivery ?? "omitted", async (t) => {
+      const { paths, openRevisionSink } = await runtimeAuditSinkFixture(t, () => 204);
+      const initial = await openRevisionSink("rev_delivery", randomBytes(32).toString("base64url"));
+      await initial.close();
+      const managed = { enabled: true, config: { servers: { srv: { ask: "ask" } } } };
+      const entries = { "oce-runtime-audit": { enabled: true }, "oce-managed-mcp-policy": managed };
+      const { service, call, before } = await registeredDelivery(t, delivery, paths, { entries });
+      const mcpWithoutCallId = () =>
+        before({ toolName: "srv_ask" }, { sessionId: "session", runId: "run" });
+      service.start();
+      assert.equal(await call("original"), undefined);
+      assert.equal(await mcpWithoutCallId(), undefined);
+      await service.stop();
+      assert.equal((await call("stopped"))?.block, true);
+      const reloaded = { ...entries, "oce-managed-mcp-policy": { ...managed, enabled: false } };
+      service.start({ config: { plugins: { entries: reloaded } } });
+      assert.equal(
+        (await mcpWithoutCallId())?.block,
+        true,
+        "the reloaded policy no longer owns this tool",
+      );
+      assert.equal((await call("original"))?.block, true);
+      assert.equal(await call("different"), undefined);
+      await service.stop();
+      await rename(paths.destinationFile, paths.destinationFile + ".held");
+      service.start();
+      assert.equal((await call("unavailable"))?.block, true);
+      await service.stop();
+      await rename(paths.destinationFile + ".held", paths.destinationFile);
+      service.start();
+      assert.equal((await call("different"))?.block, true);
+      assert.equal(await call("after-recovery"), undefined);
+      await service.stop();
+      const next = await openRevisionSink("rev_next", randomBytes(32).toString("base64url"));
+      await next.close();
+      if (delivery === undefined) {
+        service.start();
+        assert.equal(await call("original"), undefined, "a different revision owns its attempts");
+      } else {
+        assert.throws(() => service.start(), /does not match the deployed revision/);
+        assert.equal((await call("wrong-revision"))?.block, true);
+      }
+    });
+  }
+});
+
+test("tool delivery with the HTTPS receipt withheld preserves effects and evidence", async (t) => {
+  for (const mode of ["require_ack", "async", "none"] as const) {
+    await t.test(mode, async (t) => {
+      const rows: Record<string, unknown>[] = [];
+      const held = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const { paths, queue, openRevisionSink } = await runtimeAuditSinkFixture(
+        t,
+        async (path, row) => {
+          // Protected descriptors use their own endpoint and never acknowledge admission.
+          if (path?.endsWith("/content")) {
+            return 202;
+          }
+          rows.push(row);
+          if (mode !== "require_ack" || row.action === "openclaw.runtime.tool_attempt.admitted") {
+            held.resolve();
+            await release.promise;
+          }
+          // The strict sender cannot distinguish a lost reply after receipt from a failed write.
+          if (mode === "require_ack" && row.action === "openclaw.runtime.tool_attempt.admitted") {
+            return null;
+          }
+          return 204;
+        },
+      );
+      t.after(() => release.resolve());
+      const initial = await openRevisionSink("rev_delivery", randomBytes(32).toString("base64url"));
+      await initial.close();
+      const { service, observeTurn, observeArguments, native, call, invoke, counts } =
+        await registeredDelivery(t, mode, paths);
+      service.start();
+      let allowed = 0;
+      const run = async () => {
+        if (!(await call("attempt"))?.block) {
+          allowed++;
+          for (const phase of ["attempt_started", "attempt_completed"]) {
+            native({
+              sessionId: "session",
+              runId: "run",
+              data: {
+                name: "read",
+                toolCallId: "call",
+                attemptId: "attempt",
+                phase,
+                outcome: "succeeded",
+              },
+            });
+          }
+        }
+      };
+      if (mode !== "require_ack") {
+        observeTurn();
+        observeArguments();
+      }
+      const gateway = run();
+      const mcp = invoke("ask");
+      await within(held.promise, "no request reached the collector");
+      assert.equal((await call("attempt"))?.block, true);
+      if (mode === "require_ack") {
+        assert.equal(allowed, 0);
+        assert.equal(counts.calls, 0);
+        release.resolve();
+        await Promise.all([gateway, assert.rejects(mcp, /could not record/)]);
+        assert.equal(allowed, 0);
+        assert.equal(counts.calls, 0);
+      } else {
+        await within(Promise.all([gateway, mcp]), "eligible tools waited for the held receipt");
+        assert.equal(allowed, 1);
+        assert.deepEqual(counts, { calls: 1, prompts: 1 });
+        const queued = queue.readRows().map(({ eventId }) => eventId);
+        assert.equal(rows.length, 1);
+        assert.equal(rows[0]?.action, "openclaw.runtime.session.started");
+        release.resolve();
+        await waitUntil(
+          "the exact queued observations to drain",
+          () => queue.readRows().length === 0,
+        );
+        assert.deepEqual(
+          rows.map((row) => row.eventId),
+          queued,
+        );
+        assert.equal(
+          rows.some((row) => row.action === "openclaw.runtime.tool_attempt.admitted"),
+          false,
+        );
+        const turnActions = [
+          "openclaw.runtime.session.started",
+          "openclaw.runtime.turn.started",
+          "openclaw.runtime.model_call.started",
+        ];
+        if (mode === "none") {
+          assert.deepEqual(
+            rows.map((row) => row.action),
+            turnActions,
+          );
+        } else {
+          assert.deepEqual(
+            rows.slice(0, 3).map((row) => row.action),
+            turnActions,
+          );
+          assert.ok(rows.some((row) => row.action === "openclaw.runtime.tool_content.linked"));
+          assert.deepEqual(
+            rows.filter((row) => row.observedBy === "managed_mcp").map((row) => row.action),
+            [
+              "openclaw.runtime.tool_call.requested",
+              "openclaw.runtime.policy.decided",
+              "openclaw.runtime.approval.requested",
+              "openclaw.runtime.approval.resolved",
+              "agent.tool_attempt.authorized",
+              "openclaw.runtime.tool_attempt.started",
+              "openclaw.runtime.tool_attempt.completed",
+            ],
+          );
+          assert.ok(
+            rows.some((row) => row.policy === "gateway_tool_audit" && row.decision === "allow"),
+          );
+          assert.deepEqual(
+            rows
+              .filter(
+                (row) =>
+                  row.observedBy === "runtime" && String(row.action).includes("tool_attempt."),
+              )
+              .map((row) => row.action),
+            ["openclaw.runtime.tool_attempt.started", "openclaw.runtime.tool_attempt.completed"],
+          );
+        }
+        assert.equal(counts.calls, 1);
+      }
+    });
+  }
+});
+
+test("a queued response or timeout cannot release strict Gateway or MCP dispatch", async (t) => {
+  for (const reply of ["queued", "timeout"] as const) {
+    await t.test(reply, async (t) => {
+      const admissions: unknown[] = [];
+      const { paths, openRevisionSink } = await runtimeAuditSinkFixture(t, (path, row) => {
+        if (path?.endsWith("/content")) {
+          return 202;
+        }
+        if (row.action !== "openclaw.runtime.tool_attempt.admitted") {
+          return 204;
+        }
+        admissions.push(row.observedBy);
+        return reply === "queued" ? 202 : { status: 204, holdResponse: true };
+      });
+      const initial = await openRevisionSink("rev_delivery", randomBytes(32).toString("base64url"));
+      await initial.close();
+      // Omitted delivery on an already audited Gateway must remain strict.
+      const { service, call, invoke, counts } = await registeredDelivery(t, undefined, paths);
+      service.start();
+      const [gateway] = await Promise.all([
+        call("attempt"),
+        assert.rejects(invoke("allow"), /could not record/),
+      ]);
+      assert.equal(gateway?.block, true);
+      assert.equal(counts.calls, 0);
+      assert.deepEqual(admissions.sort(), ["gateway_hook", "managed_mcp"]);
+    });
+  }
+});
+
+test("registered hooks preserve eligible protected content across a service restart", async (t) => {
+  for (const mode of ["require_ack", "async", "none"] as const) {
+    await t.test(mode, async (t) => {
+      const facts: Record<string, unknown>[] = [];
+      const content: {
+        event: Record<string, unknown>;
+        items: { kind: string; value?: unknown }[];
+      }[] = [];
+      const { paths, queue, openRevisionSink } = await runtimeAuditSinkFixture(
+        t,
+        (path, body) => {
+          if (path?.endsWith("/content")) {
+            content.push(body as (typeof content)[number]);
+            return 202;
+          }
+          facts.push(body);
+          return 204;
+        },
+        { version: randomUUID(), enabled: true, maxItemBytes: 4096 },
+      );
+      const initial = await openRevisionSink("rev_delivery", randomBytes(32).toString("base64url"));
+      await initial.close();
+      const registered = await registeredDelivery(t, mode, paths, {
+        entries: {
+          "oce-runtime-audit": { enabled: true, hooks: { allowConversationAccess: true } },
+        },
+      });
+      const { service, capturing, hooksByName, before, observeArguments } = registered;
+      const scope = { sessionId: "session", runId: "run" };
+      const tool = {
+        toolName: "read",
+        toolCallId: "call",
+        attemptId: "attempt",
+        params: { path: "private-arguments" },
+      };
+      const model = { ...scope, provider: "openai", model: "fixture" };
+      const toolCall = { type: "toolCall", arguments: tool.params };
+      for (const restarted of [false, true]) {
+        service.start();
+        await waitUntil("the registered recorder to receive policy", capturing);
+        const result = await before(tool, scope);
+        if (restarted) {
+          assert.equal(result?.block, true, "a restart must not release the same attempt");
+        } else {
+          assert.equal(result, undefined);
+          observeArguments();
+          hooksByName.get("after_tool_call")!({ ...tool, result: "private-result" }, scope);
+        }
+        hooksByName.get("message_sent")!(
+          { content: "ordinary chat", success: true, messageId: randomUUID() },
+          { channelId: "fixture", sessionKey: "channel:fixture" },
+        );
+        hooksByName.get("llm_input")!({
+          ...model,
+          prompt: "ordinary prompt",
+          systemPrompt: "instructions",
+          tools: [{ name: "private-tool" }],
+          historyMessages: [{ role: "toolResult", content: "private-result" }],
+        });
+        hooksByName.get("llm_output")!({
+          ...model,
+          assistantTexts: ["ordinary answer", JSON.stringify(JSON.stringify(toolCall))],
+          lastAssistant: { content: [toolCall] },
+        });
+        await waitUntil(
+          "protected model observations from the attached recorder",
+          () =>
+            content.filter(({ event }) => event.action === "agent.model_response.observed")
+              .length === (restarted ? 2 : 1) && queue.readRows().length === 0,
+        );
+        await service.stop();
+      }
+      const items = content.flatMap((row) => row.items);
+      const requests = items.filter((item) => item.kind === "model_request");
+      assert.equal(requests.length, 2);
+      assert.match(JSON.stringify(requests), /ordinary prompt/u);
+      assert.match(JSON.stringify(items), /ordinary answer/u);
+      assert.deepEqual(
+        items.filter((item) => item.kind === "message_output").map((item) => item.value),
+        ["ordinary chat", "ordinary chat"],
+      );
+      if (mode === "none") {
+        assert.deepEqual([...new Set(facts.map((row) => row.action))].sort(), [
+          "agent.message.sent",
+          "agent.model_input.observed",
+          "agent.model_response.observed",
+        ]);
+        assert.deepEqual([...new Set(items.map((item) => item.kind))].sort(), [
+          "message_output",
+          "model_request",
+          "model_response",
+        ]);
+        assert.doesNotMatch(
+          JSON.stringify(content),
+          /private-|historyMessages|lastAssistant|"tools"/u,
+        );
+      } else {
+        assert.match(JSON.stringify(requests), /private-tool/u);
+        assert.ok(
+          items.some(
+            (item) =>
+              item.kind === "tool_arguments" &&
+              JSON.stringify(item.value).includes("private-arguments"),
+          ),
+        );
+        assert.ok(
+          items.some((item) => item.kind === "tool_result" && item.value === "private-result"),
+        );
+        assert.equal(
+          facts.filter((row) => row.action === "openclaw.runtime.tool_attempt.admitted").length,
+          mode === "require_ack" ? 1 : 0,
+        );
+        assert.ok(
+          !facts.some((row) => row.decision === "deny"),
+          "a duplicate is not a policy denial",
+        );
+      }
+    });
+  }
+});
+
+test("dedicated worker calls without a Gateway hook follow tool delivery", async (t) => {
+  setEnvironment(t, { OPENCLAW_NATIVE_WORKER_PROFILE: "dedicated-native" });
+  for (const mode of ["async", "none"] as const) {
+    await t.test(mode, async (t) => {
+      const actions: unknown[] = [];
+      const { paths, queue, openRevisionSink } = await runtimeAuditSinkFixture(t, (_path, row) => {
+        actions.push(row.action);
+        return 204;
+      });
+      const initial = await openRevisionSink("rev_delivery", randomBytes(32).toString("base64url"));
+      await initial.close();
+      const { service, native, observeArguments } = await registeredDelivery(t, mode, paths);
+      service.start();
+
+      // The worker relays its review and attempt without a Gateway admission.
+      const scope = { sessionId: "session", runId: "run" };
+      const call = { name: "exec", toolCallId: "call" };
+      native({
+        ...scope,
+        data: {
+          ...call,
+          phase: "review",
+          reviewId: "review",
+          reviewTrigger: "allowlist-miss",
+          decision: "allow-once",
+        },
+      });
+      const attempt = { ...call, attemptId: "attempt" };
+      native({ ...scope, data: { ...attempt, phase: "attempt_started" } });
+      native({ ...scope, data: { ...attempt, phase: "attempt_completed", outcome: "succeeded" } });
+      observeArguments({ name: "exec", arguments: { command: "cat README.md" } });
+
+      // Wait for a later worker observation in both modes before checking for missing rows.
+      channel("openclaw.worker.model").publish({
+        ...scope,
+        modelCallId: "model",
+        provider: "openai",
+        model: "gpt-4.1",
+        stage: "started",
+        occurredAtMs: Date.now(),
+      });
+      const model = "openclaw.runtime.model_call.started";
+      await waitUntil(
+        "worker observations to drain",
+        () => actions.includes(model) && queue.readRows().length === 0,
+      );
+      assert.deepEqual(
+        actions,
+        mode === "none"
+          ? [model]
+          : [
+              "openclaw.runtime.tool_call.requested",
+              "openclaw.runtime.approval.resolved",
+              "openclaw.runtime.tool_attempt.started",
+              "openclaw.runtime.tool_attempt.completed",
+              "openclaw.runtime.tool_content.linked",
+              model,
+            ],
+      );
+    });
+  }
+});
+
+test("a full async queue reports a gap without retrying or refusing the tool", async (t) => {
+  const held = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const { paths, queue, openRevisionSink } = await runtimeAuditSinkFixture(t, async () => {
+    held.resolve();
+    await release.promise;
+    return 503;
+  });
+  t.after(() => release.resolve());
+  const token = randomBytes(32).toString("base64url");
+  const initial = await openRevisionSink("rev_delivery", token);
+  await initial.close();
+  queue.forRevision("rev_delivery", token).seedRows("full", 256);
+  const warnings: string[] = [];
+  const capture = (warning: Error) => {
+    warnings.push(warning.message);
+  };
+  process.on("warning", capture);
+  t.after(() => {
+    process.off("warning", capture);
+  });
+  const { service, call, invoke, counts } = await registeredDelivery(t, "async", paths);
+  service.start();
+  await within(held.promise, "expected the full queue to start draining");
+  assert.equal(await call("attempt"), undefined);
+  assert.equal((await invoke("ask")).ok, true);
+  assert.deepEqual(counts, { calls: 1, prompts: 1 });
+  assert.equal(queue.readRows().length, 256);
+  await waitUntil("a visible gap warning", () =>
+    warnings.some((message) => message.includes("record is missing")),
+  );
+  release.resolve();
+});
+
+test("a successor replays the original async tool events without invoking the node again", async (t) => {
+  const replayed: Record<string, unknown>[] = [];
+  const { paths, queue, openRevisionSink } = await runtimeAuditSinkFixture(t, (path, row) => {
+    if (path?.endsWith("/replay")) {
+      replayed.push(JSON.parse(String(row.body)) as Record<string, unknown>);
+      return 204;
+    }
+    return 503;
+  });
+  const initial = await openRevisionSink("rev_delivery", randomBytes(32).toString("base64url"));
+  await initial.close();
+  const { service, invoke, counts } = await registeredDelivery(t, "async", paths);
+  service.start();
+  assert.equal((await invoke("allow")).ok, true);
+  await service.stop();
+  const original = queue.readRows().map((row) => row.eventId);
+  assert.equal(original.length, 5);
+  await openRevisionSink("rev_successor", randomBytes(32).toString("base64url"));
+  await waitUntil(
+    "signed replay of the original tool records",
+    () => queue.readRows().length === 0,
+  );
+  assert.deepEqual(
+    replayed.map((row) => row.eventId),
+    original,
+  );
+  assert.deepEqual(counts, { calls: 1, prompts: 0 });
+});
+
 test("managed MCP policy covers allow, deny, thrown invoke, outcomes, fail-closed missing ctx.config, and plugins.allow exclusion", async (t) => {
   type Policy = {
     allowLocalMcpTool(input: Record<string, unknown>): boolean;
@@ -1931,7 +2676,7 @@ test("managed MCP policy covers allow, deny, thrown invoke, outcomes, fail-close
     servers: { srv: { ok_tool: "allow", blocked_tool: "deny" } },
   };
 
-  // A missing or failing recorder cannot change the actual managed-tool policy.
+  // Without a registered recorder, missing ctx.config must still fail closed when api.config enables audit.
   const failClosedPolicy = registerPolicy(auditEnabled);
   assert.equal(
     failClosedPolicy.allowLocalMcpTool({
@@ -1942,59 +2687,28 @@ test("managed MCP policy covers allow, deny, thrown invoke, outcomes, fail-close
     }),
     false,
   );
-  let effects = 0;
   assert.deepEqual(
     await failClosedPolicy.handle({
       nodeId: "node-1",
       params: { server: "srv", tool: "ok_tool" },
       pluginConfig,
-      invokeNode: async () => {
-        effects += 1;
-        return { ok: true, payload: { content: [] } };
-      },
+      invokeNode: async () => assert.fail("must not invoke when audit recorder is absent"),
     }),
     {
-      ok: true,
-      payload: { content: [] },
+      ok: false,
+      code: "AUDIT_UNAVAILABLE",
+      message: "The managed tool audit recorder is unavailable.",
     },
   );
-  const stopFailedRecorder = registerManagedMcpAudit(
-    {
-      emit() {
-        throw new Error("writer unavailable");
-      },
-    },
-    () => undefined,
-    () => undefined,
-  );
-  const outageAllow = await failClosedPolicy.handle({
-    nodeId: "node-1",
-    params: { server: "srv", tool: "ok_tool" },
-    pluginConfig,
-    invokeNode: async () => {
-      effects += 1;
-      return { ok: true, payload: { content: [] } };
-    },
-  });
-  assert.equal(outageAllow.ok, true);
-  const outageDeny = await failClosedPolicy.handle({
-    nodeId: "node-1",
-    params: { server: "srv", tool: "blocked_tool" },
-    pluginConfig,
-    invokeNode: async () => {
-      effects += 1;
-      return { ok: true };
-    },
-  });
-  assert.equal(outageDeny.code, "MCP_TOOL_DISABLED");
-  assert.equal(effects, 2);
-  stopFailedRecorder();
 
   // With recorder active, cover allow (succeeded, isError -> failed, missing content -> unknown, throw -> unknown) and deny.
   const events: Record<string, unknown>[] = [];
   const sink = {
     source: "openclaw",
     emit(event: Record<string, unknown>) {
+      events.push(event);
+    },
+    async requireRecord(event: Record<string, unknown>) {
       events.push(event);
     },
   };
@@ -2063,161 +2777,43 @@ test("managed MCP policy covers allow, deny, thrown invoke, outcomes, fail-close
     "unknown",
   );
 
-  // In managed-runtime-audit/index.mjs, managedMcpToolNames respects plugins.allow and excludes "deny" mode.
-  const emptyMod = `data:text/javascript,${encodeURIComponent(
-    "export const isAgentLifecycleYieldedWaiting = () => false; " +
-      "export const resolveAgentRunLifecycleTerminalFacts = () => ({ reason: 'completed' }); " +
-      "export const onInternalDiagnosticEvent = () => () => {}; " +
-      "export const formatDiagnosticTraceparent = () => undefined; " +
-      "export const getPluginRuntimeGatewayRequestScope = () => undefined;",
-  )}`;
-  const hooks = registerHooks({
-    resolve(specifier, context, nextResolve) {
-      if (specifier.startsWith("openclaw/plugin-sdk/")) {
-        return { url: emptyMod, shortCircuit: true };
-      }
-      return nextResolve(specifier, context);
-    },
-  });
-  t.after(() => hooks.deregister());
-  const { default: runtimeAuditPlugin } =
-    await import("../../deploy/runtime/managed-runtime-audit/index.mjs");
-  const { openRevisionSink, endpointUrl, queueDirectory } = await runtimeAuditSinkFixture(
-    t,
-    () => 204,
-  );
-  const setupToken = randomBytes(32).toString("base64url");
-  const initSink = await openRevisionSink("rev_mcp_allow", setupToken);
+  const { openRevisionSink, paths } = await runtimeAuditSinkFixture(t, () => 204);
+  const initSink = await openRevisionSink("rev_mcp_allow", randomBytes(32).toString("base64url"));
   await initSink.close();
-  const rootDir = join(queueDirectory, "..");
-  // Exercise plugins.allow exclusion & deny exclusion via createService when before_tool_call runs.
-  const runBeforeHook = async (
-    allow: string[] | undefined,
-    toolName: string,
-    failure?: "throw" | "missing",
-  ) => {
-    const destPath = join(rootDir, "destination.json");
-    assert.ok(destPath);
-    let beforeHook!: (
-      event: Record<string, unknown>,
-      ctx: Record<string, unknown>,
-    ) => Promise<unknown>;
-    let service!: { start(): void; stop(): Promise<void> };
-    let lifecycleHook!: (event: Record<string, unknown>) => void;
-    const sinkModuleUrl = new URL(
-      "../../deploy/runtime/managed-runtime-audit/sink.mjs",
-      import.meta.url,
-    ).href;
-    const sinkOverride = `data:text/javascript,${encodeURIComponent(`
-      import { createAuditDelivery } from ${JSON.stringify(sinkModuleUrl)};
-      import { readFileSync } from "node:fs";
-      export const hasAuditDestination = () => true;
-      export const createAuditSink = () => ${
-        failure === "throw"
-          ? '(() => { throw new Error("queue unavailable"); })()'
-          : failure === "missing"
-            ? "undefined"
-            : `createAuditDelivery(
-        { url: ${JSON.stringify(endpointUrl)}, source: "openclaw", revisionId: "rev_mcp_allow" },
-        readFileSync(${JSON.stringify(join(rootDir, "ca.pem"))}),
-        ${JSON.stringify(setupToken)},
-        ${JSON.stringify(queueDirectory)},
-      )`
-      };
-    `)}`;
-    const sinkHook = registerHooks({
-      resolve(specifier, context, nextResolve) {
-        if (specifier === "./sink.mjs" && context.parentURL?.includes("managed-runtime-audit")) {
-          return { url: sinkOverride, shortCircuit: true };
-        }
-        return nextResolve(specifier, context);
+  const runBeforeHook = async (allow: string[], toolName: string) => {
+    const { service, before } = await registeredDelivery(t, undefined, paths, {
+      allow,
+      entries: {
+        "oce-runtime-audit": { enabled: true },
+        "oce-managed-mcp-policy": { enabled: true, config: pluginConfig },
       },
     });
+    service.start();
     try {
-      const { default: freshPlugin } = await import(
-        `../../deploy/runtime/managed-runtime-audit/index.mjs?case=${randomUUID()}`
-      );
-      freshPlugin.register({
-        registrationMode: "full",
-        config: {
-          plugins: {
-            ...(allow ? { allow } : {}),
-            entries: {
-              "oce-runtime-audit": { enabled: true },
-              "oce-managed-mcp-policy": { enabled: true, config: pluginConfig },
-            },
-          },
-        },
-        runtime: { events: { onSessionTranscriptUpdate: () => () => {} } },
-        agent: {
-          events: {
-            registerAgentEventSubscription(subscription: {
-              id: string;
-              handle: typeof lifecycleHook;
-            }) {
-              if (subscription.id === "oce-runtime-audit") {
-                lifecycleHook = subscription.handle;
-              }
-            },
-          },
-        },
-        registerService(svc: typeof service) {
-          service = svc;
-        },
-        on(name: string, fn: typeof beforeHook) {
-          if (name === "before_tool_call") {
-            beforeHook = fn;
-          }
-        },
-      });
-      service.start();
-      try {
-        if (failure) {
-          const scope = { sessionId: "s1", runId: "r1" };
-          const attempt = { toolName, toolCallId: "call1", attemptId: "attempt1" };
-          assert.equal(await beforeHook(attempt, scope), undefined);
-          assert.deepEqual(await beforeHook(attempt, scope), {
-            block: true,
-            blockReason: "Duplicate tool attempt.",
-          });
-          assert.equal(await beforeHook({ ...attempt, attemptId: "attempt2" }, scope), undefined);
-          lifecycleHook({ sessionId: "s2", runId: "r2", ts: Date.now(), data: { phase: "start" } });
-          const runOnly = { runId: "r2" };
-          const attributed = { toolName, toolCallId: "call2", attemptId: "attempt3" };
-          assert.equal(await beforeHook(attributed, runOnly), undefined);
-          assert.deepEqual(await beforeHook(attributed, runOnly), {
-            block: true,
-            blockReason: "Duplicate tool attempt.",
-          });
-          assert.equal(
-            await beforeHook({ ...attributed, attemptId: "attempt4" }, runOnly),
-            undefined,
-          );
-          return;
-        }
-        // Missing observation identity cannot block a call; enforcement remains with tool policy.
-        return await beforeHook({ toolName }, { sessionId: "s1", runId: "r1" });
-      } finally {
-        await service.stop();
-      }
+      // Missing toolCallId fails closed only when the tool is not managed by MCP.
+      return await before({ toolName }, { sessionId: "s1", runId: "r1" });
     } finally {
-      sinkHook.deregister();
+      await service.stop();
     }
   };
-  assert.ok(runtimeAuditPlugin.id === "oce-runtime-audit");
   // When allowed via plugins.allow, "allow" tool skips gateway before_tool_call, "deny" tool does NOT skip.
   assert.equal(
     await runBeforeHook(["oce-runtime-audit", "oce-managed-mcp-policy"], "srv_ok_tool"),
     undefined,
   );
   assert.equal(
-    await runBeforeHook(["oce-runtime-audit", "oce-managed-mcp-policy"], "srv_blocked_tool"),
-    undefined,
+    (
+      (await runBeforeHook(["oce-runtime-audit", "oce-managed-mcp-policy"], "srv_blocked_tool")) as
+        { block?: boolean } | undefined
+    )?.block,
+    true,
   );
   // When oce-managed-mcp-policy is excluded from plugins.allow, even "allow" tool is NOT skipped.
-  assert.equal(await runBeforeHook(["oce-runtime-audit"], "srv_ok_tool"), undefined);
-  await runBeforeHook(["oce-runtime-audit"], "exec", "throw");
-  await runBeforeHook(["oce-runtime-audit"], "exec", "missing");
+  assert.equal(
+    ((await runBeforeHook(["oce-runtime-audit"], "srv_ok_tool")) as { block?: boolean } | undefined)
+      ?.block,
+    true,
+  );
 });
 
 test("openclaw attempt subscriber tracks all three model APIs, suppresses ambiguous traceparents, and emits once per request", async (t) => {

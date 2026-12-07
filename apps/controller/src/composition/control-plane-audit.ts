@@ -5,12 +5,15 @@ import type {
   PlatformUnitOfWork,
   PostgresPlatformState,
 } from "@openclaw-enterprise/occ";
+import { gatewayRuntimeAuditCollection } from "../drivers/compute/kubernetes/index.ts";
+import type { GatewayRuntimeAuditWriter } from "../http/runtime-audit.ts";
 
 interface ChartRuntimeAudit {
   readonly namespace: string;
   readonly release: string;
   readonly endpoint: string;
   readonly listenerPort: number;
+  readonly toolDelivery?: "none" | "async" | "require_ack";
 }
 
 export const CHART_RUNTIME_AUDIT_CA_PATH = "/etc/openclaw/runtime-audit-ca/ca.crt";
@@ -27,10 +30,16 @@ export function chartRuntimeAudit(value: string | undefined): ChartRuntimeAudit 
   const helmReleaseName = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/;
   try {
     const parsed: unknown = JSON.parse(value);
+    if (parsed === null || typeof parsed !== "object") {
+      throw new Error("Invalid runtime audit configuration.");
+    }
+    const toolDelivery = "toolDelivery" in parsed ? parsed.toolDelivery : undefined;
     if (
-      parsed !== null &&
-      typeof parsed === "object" &&
-      Object.keys(parsed).length === 4 &&
+      Object.keys(parsed).length === (toolDelivery === undefined ? 4 : 5) &&
+      (toolDelivery === undefined ||
+        toolDelivery === "none" ||
+        toolDelivery === "async" ||
+        toolDelivery === "require_ack") &&
       "namespace" in parsed &&
       typeof parsed.namespace === "string" &&
       dnsLabel.test(parsed.namespace) &&
@@ -48,12 +57,19 @@ export function chartRuntimeAudit(value: string | undefined): ChartRuntimeAudit 
         release: parsed.release,
         endpoint: `https://openclaw-enterprise-runtime-audit.${parsed.namespace}.svc:${parsed.servicePort}/internal/runtime-audit`,
         listenerPort: parsed.listenerPort,
+        ...(toolDelivery !== undefined && { toolDelivery }),
       };
     }
   } catch {
     // Report neither parser details nor the chart's environment value.
   }
   throw new Error("OCC_CHART_RUNTIME_AUDIT must identify the chart's private audit endpoint.");
+}
+
+export function postgresGatewayRuntimeAuditWriter(
+  state: PostgresPlatformState,
+): GatewayRuntimeAuditWriter {
+  return { state, collection: gatewayRuntimeAuditCollection };
 }
 
 export function postgresAgentAuditState(

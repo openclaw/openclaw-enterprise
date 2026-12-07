@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import pg from "pg";
+import type { AgentAuditPage, AgentRevision } from "@openclaw-enterprise/contracts";
 
 import { auditContentCipher, runtimeAuditReplayVerifier } from "../../packages/audit/src/index.ts";
 import { PostgresPlatformState } from "../../packages/occ/src/index.ts";
@@ -14,6 +15,7 @@ import { createToolAudit } from "../../deploy/runtime/managed-runtime-audit/tool
 import type { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import { waitUntil } from "../helpers/wait-for.ts";
+import { admitAuditRevision } from "./postgres-agent-audit-delivery-case.ts";
 import { credential, startListener } from "./postgres-agent-audit-gateway-case.ts";
 import { checkRuntimeHookContent } from "./postgres-runtime-hook-content-case.ts";
 
@@ -25,7 +27,14 @@ export async function checkRuntimeProtectedContent(
   fixture: Fixture,
   migrationUrl: string,
 ) {
-  const { namespace, agent, revision } = await fixture.deployAgent("Runtime protected tool");
+  const {
+    namespace,
+    agent,
+    revision: original,
+  } = await fixture.deployAgent("Runtime protected tool");
+  // This case deliberately locks admission storage. Only an async revision
+  // may continue the call and recover its observations through the spool.
+  const revision = await admitAuditRevision(fixture.state, original, "async");
   const policy = await fixture.inject("PUT", "/installation/audit-capture-policy", {
     enabled: true,
     allowNamespaceOverride: false,
@@ -35,7 +44,8 @@ export async function checkRuntimeProtectedContent(
     capacityBytes: 1048576,
   });
   assert.equal(policy.statusCode, 200, policy.body);
-  const { ca, endpoint, post } = await startListener(t, fixture.app);
+  const listener = await startListener(t, fixture.app);
+  const { ca, endpoint, post } = listener;
   const { grant, token } = credential(revision);
   await fixture.state.registerGatewayRuntimeGrant(grant, {
     endpoint,
@@ -66,7 +76,7 @@ export async function checkRuntimeProtectedContent(
     const runId = randomUUID();
     const toolCallId = `call|${randomUUID()}`;
     const attemptId = randomUUID();
-    const tracker = createToolAudit(sink);
+    const tracker = createToolAudit(sink, { delivery: "async" });
     const context = { sessionId, runId };
     assert.equal(
       await tracker.beforeToolCall(
@@ -332,10 +342,13 @@ export async function checkRuntimeProtectedContent(
     );
     outageTrigger = true;
     const beforeLoss = fixture.state.auditDelivery.health().lostEvents;
-    const outageTracker = createToolAudit(sink);
-    await outageTracker.beforeToolCall(
-      { toolName: "read", toolCallId: outageCall, params: { path: "/tmp/delayed" } },
-      context,
+    const outageTracker = createToolAudit(sink, { delivery: "async" });
+    assert.equal(
+      await outageTracker.beforeToolCall(
+        { toolName: "read", toolCallId: outageCall, params: { path: "/tmp/delayed" } },
+        context,
+      ),
+      undefined,
     );
     outageTracker.afterToolCall(
       { toolName: "read", toolCallId: outageCall, result: "outage result marker" },
@@ -543,6 +556,14 @@ export async function checkRuntimeProtectedContent(
       [uncertainGap.batchId],
     );
     assert.deepEqual(uncertain.rows, [{ count: "1", accuracy: "unknown" }]);
+    await checkProtectedCollection(
+      fixture,
+      revision,
+      listener,
+      token,
+      envelope.policyVersion,
+      base,
+    );
     const beforeReplay = fixture.state.auditDelivery.health();
     const disabled = await fixture.inject("PUT", "/installation/audit-capture-policy", {
       enabled: false,
@@ -574,4 +595,134 @@ export async function checkRuntimeProtectedContent(
     await sink.close();
     await rm(directory, { recursive: true, force: true });
   }
+}
+
+async function checkProtectedCollection(
+  fixture: Fixture,
+  revision: AgentRevision,
+  { endpoint, post }: Awaited<ReturnType<typeof startListener>>,
+  token: string,
+  policyVersion: string,
+  base: string,
+) {
+  // A faulty producer must not recover suppressed tool evidence by using
+  // the protected endpoint or nesting it in an otherwise eligible model hook.
+  const restricted = await admitAuditRevision(fixture.state, revision, "none");
+  const sender = credential(restricted);
+  await fixture.state.registerGatewayRuntimeGrant(sender.grant, {
+    endpoint,
+    replayVerifier: runtimeAuditReplayVerifier(sender.token),
+  });
+  const contentPath = "/internal/runtime-audit/content";
+  const sessionId = randomUUID();
+  const tool = {
+    sessionId,
+    turnId: randomUUID(),
+    toolCallId: randomUUID(),
+    toolName: "read",
+    occurredAt: new Date().toISOString(),
+  };
+  for (const [event, kind] of [
+    [
+      {
+        ...tool,
+        eventId: randomUUID(),
+        action: "openclaw.runtime.tool_call.requested",
+        observedBy: "gateway_hook",
+      },
+      "tool_arguments",
+    ],
+    [
+      {
+        ...tool,
+        eventId: randomUUID(),
+        action: "agent.tool_call.result_observed",
+        provenance: "after_tool_call_hook",
+        coverage: "partial",
+      },
+      "tool_result",
+    ],
+  ] as const) {
+    // Exercise the same valid envelope against both credentials. Malformed
+    // input cannot satisfy the refusal or silently lose the positive control.
+    const body = { policyVersion, event, items: [{ kind, value: "private-tool" }] };
+    assert.equal(await post(body, token, "openclaw", contentPath), 202);
+    assert.equal(await post(body, sender.token, "openclaw", contentPath), 403);
+  }
+  const scopedRun = randomUUID();
+  const toolBlock = { type: "tool_use", input: { path: "private-arguments" } };
+  for (const [phase, kind, value] of [
+    [
+      "input",
+      "model_request",
+      {
+        prompt: "kept question",
+        systemPrompt: "kept instructions",
+        historyMessages: [{ role: "tool", content: "private-result" }],
+        tools: [toolBlock],
+      },
+    ],
+    [
+      "response",
+      "model_response",
+      { assistantTexts: ["kept answer"], lastAssistant: { content: [toolBlock] } },
+    ],
+  ] as const) {
+    const modelEnvelope = {
+      policyVersion,
+      event: {
+        action: "agent.model_" + phase + ".observed",
+        eventId: randomUUID(),
+        occurredAt: new Date().toISOString(),
+        sessionId,
+        turnId: scopedRun,
+        provider: "openai",
+        model: "fixture",
+        observationUnit: "turn",
+        coverage: "partial",
+        provenance: phase === "input" ? "llm_input_hook" : "llm_output_hook",
+      },
+      items: [{ kind, value }],
+    };
+    assert.equal(await post(modelEnvelope, sender.token, "openclaw", contentPath), 202);
+  }
+  await waitUntil("both eligible model observations to reach the authorized reader", async () => {
+    const page = await fixture.inject("GET", base + "?projectionVersion=6");
+    assert.equal(page.statusCode, 200, page.body);
+    const models = page
+      .json<{ data: AgentAuditPage }>()
+      .data.events.filter((row) => row.event === "agent_activity")
+      .filter(
+        (row) =>
+          (row.action === "agent.model_input.observed" ||
+            row.action === "agent.model_response.observed") &&
+          row.details.turnId === scopedRun,
+      );
+    if (models.length !== 2) {
+      return false;
+    }
+    assert.deepEqual(models.map((row) => row.action).sort(), [
+      "agent.model_input.observed",
+      "agent.model_response.observed",
+    ]);
+    for (const row of models) {
+      assert.equal(row.details.agentRevisionId, restricted.id);
+      const descriptor = row.content?.[0];
+      assert.ok(descriptor && "ref" in descriptor && descriptor.ref);
+      const read = await fixture.inject("GET", base + "/" + row.id + "/content/" + descriptor.ref);
+      assert.equal(read.statusCode, 200, read.body);
+      assert.deepEqual(
+        JSON.parse(read.json().data.content),
+        descriptor.kind === "model_request"
+          ? { prompt: "kept question", systemPrompt: "kept instructions" }
+          : { assistantTexts: ["kept answer"] },
+      );
+    }
+    return true;
+  });
+  const unexpected = await fixture.pool.query(
+    "SELECT action FROM occ.audit_events WHERE details->>'agentRevisionId'=$1 AND details ? 'toolCallId'",
+    [restricted.id],
+  );
+  assert.deepEqual(unexpected.rows, []);
 }

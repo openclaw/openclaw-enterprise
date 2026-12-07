@@ -1982,6 +1982,17 @@ export interface GatewayRuntimeAuditGrant {
   readonly runtimeSource: "openclaw" | "codex";
 }
 
+type BuildGatewayRuntimeEvidence<T = AuditEvent> = (
+  installationId: string,
+  grant: GatewayRuntimeAuditGrant,
+  computeAdmission: string | undefined,
+) => T;
+
+type WithRuntimeAuditRevision<T> = (
+  unit: PlatformUnitOfWork,
+  ...args: Parameters<BuildGatewayRuntimeEvidence>
+) => Promise<T>;
+
 type StoredGatewayRuntimeGrant = GatewayRuntimeAuditGrant & { readonly tokenDigest: string };
 
 interface GatewayRuntimeReplayRegistration {
@@ -3226,33 +3237,31 @@ export class PostgresPlatformState implements PlatformStateStore {
     await context.lifetime.run(() => appendAuditRow(context.client, event, false));
   }
 
-  private async appendRuntimeAuditEvidence(
+  private async withRuntimeAuditRevision<T>(
     unit: PlatformUnitOfWork,
     row: PostgresRow,
-    build: (installationId: string, grant: GatewayRuntimeAuditGrant) => AuditEvent,
-  ): Promise<void> {
+    work: WithRuntimeAuditRevision<T>,
+  ): Promise<T> {
     const installation = await unit.installations.getInstallation();
     if (installation === undefined) {
       throw new ScopeViolationError("A runtime audit event requires an Installation.");
     }
-    await this.appendRuntimeAuditRowInTransaction(
+    return work(
       unit,
-      build(installation.id, {
+      installation.id,
+      {
         namespaceId: text(row, "namespace_id"),
         agentId: text(row, "agent_id"),
         agentRevisionId: text(row, "revision_id"),
         runtimeSource: text(row, "runtime_source") as GatewayRuntimeAuditGrant["runtimeSource"],
-      }),
+      },
+      optionalText(row, "compute_admission"),
     );
   }
 
   private async withGatewayRuntimeAuditGrant<T>(
     tokenDigest: string,
-    work: (
-      unit: PlatformUnitOfWork,
-      installationId: string,
-      grant: GatewayRuntimeAuditGrant,
-    ) => Promise<T>,
+    work: WithRuntimeAuditRevision<T>,
   ): Promise<T | undefined> {
     return this.transactReadCommitted(async (unit) => {
       await this.boundAgentAuditTransaction(unit);
@@ -3262,7 +3271,8 @@ export class PostgresPlatformState implements PlatformStateStore {
       // Hold the credential through COMMIT. A revoked credential must not authorize a later append.
       const result = await this.queryInTransaction(
         unit,
-        `SELECT credential.namespace_id, credential.agent_id, credential.revision_id, credential.runtime_source
+        `SELECT credential.namespace_id, credential.agent_id, credential.revision_id, credential.runtime_source,
+                revision.admitted_spec #>> '{compute,admission}' AS compute_admission
          FROM occ.gateway_runtime_audit_grants AS credential
          JOIN occ.agent_revisions AS revision
            ON (revision.namespace_id, revision.agent_id, revision.id) =
@@ -3277,43 +3287,48 @@ export class PostgresPlatformState implements PlatformStateStore {
       if (row === undefined) {
         return undefined;
       }
-      const installation = await unit.installations.getInstallation();
-      if (!installation) {
-        throw new ScopeViolationError("A runtime audit event requires an Installation.");
-      }
-      return work(unit, installation.id, {
-        namespaceId: text(row, "namespace_id"),
-        agentId: text(row, "agent_id"),
-        agentRevisionId: text(row, "revision_id"),
-        runtimeSource: text(row, "runtime_source") as GatewayRuntimeAuditGrant["runtimeSource"],
-      });
+      return this.withRuntimeAuditRevision(unit, row, work);
     });
   }
 
   async appendGatewayRuntimeAudit(
     tokenDigest: string,
-    build: (installationId: string, grant: GatewayRuntimeAuditGrant) => AuditEvent,
+    build: BuildGatewayRuntimeEvidence,
   ): Promise<boolean> {
     return (
-      (await this.withGatewayRuntimeAuditGrant(tokenDigest, async (unit, installationId, grant) => {
-        await this.appendRuntimeAuditRowInTransaction(unit, build(installationId, grant));
-        return true;
-      })) === true
+      (await this.withGatewayRuntimeAuditGrant(
+        tokenDigest,
+        async (unit, installationId, grant, admission) => {
+          await this.appendRuntimeAuditRowInTransaction(
+            unit,
+            build(installationId, grant, admission),
+          );
+          return true;
+        },
+      )) === true
     );
   }
 
-  async gatewayRuntimeCapturePolicy(tokenDigest: string, source: string | undefined) {
-    return this.withGatewayRuntimeAuditGrant(tokenDigest, async (unit, installationId, grant) => {
-      if (source !== grant.runtimeSource) {
-        return undefined;
-      }
-      const policy = this.auditPolicy(unit);
-      const installation = await policy.installation(installationId);
-      const namespace = installation.policy.allowNamespaceOverride
-        ? await policy.namespace(installationId, grant.namespaceId)
-        : undefined;
-      return effectiveCapturePolicy(installation, namespace);
-    });
+  async gatewayRuntimeCapturePolicy(
+    tokenDigest: string,
+    source: string | undefined,
+    checkCollection: (admission: string | undefined) => void,
+  ) {
+    return this.withGatewayRuntimeAuditGrant(
+      tokenDigest,
+      async (unit, installationId, grant, admission) => {
+        checkCollection(admission);
+        if (source !== grant.runtimeSource) {
+          return undefined;
+        }
+        const policy = this.auditPolicy(unit);
+        const installation = await policy.installation(installationId);
+        const namespace = installation.policy.allowNamespaceOverride
+          ? await policy.namespace(installationId, grant.namespaceId)
+          : undefined;
+        return effectiveCapturePolicy(installation, namespace);
+      },
+    );
   }
 
   async reportGatewayRuntimeCaptureGap(
@@ -3321,6 +3336,7 @@ export class PostgresPlatformState implements PlatformStateStore {
     validate: (
       grant: GatewayRuntimeAuditGrant,
       installationId: string,
+      computeAdmission: string | undefined,
     ) => {
       batchId: string;
       occurredAt: string;
@@ -3331,8 +3347,8 @@ export class PostgresPlatformState implements PlatformStateStore {
   ): Promise<boolean> {
     const accepted = await this.withGatewayRuntimeAuditGrant(
       tokenDigest,
-      async (unit, installationId, grant) => {
-        const batch = validate(grant, installationId);
+      async (unit, installationId, grant, admission) => {
+        const batch = validate(grant, installationId, admission);
         const digest = createHash("sha256")
           .update(
             JSON.stringify([
@@ -3407,15 +3423,16 @@ export class PostgresPlatformState implements PlatformStateStore {
   async appendGatewayRuntimeCapture(
     tokenDigest: string,
     secret: string,
-    build: (
-      installationId: string,
-      grant: GatewayRuntimeAuditGrant,
-    ) => { event: AuditEvent; version: string; items: readonly CaptureItem[] },
+    build: BuildGatewayRuntimeEvidence<{
+      event: AuditEvent;
+      version: string;
+      items: readonly CaptureItem[];
+    }>,
   ): Promise<boolean> {
     const authorized = await this.withGatewayRuntimeAuditGrant(
       tokenDigest,
-      async (unit, installationId, grant) => {
-        const observation = build(installationId, grant);
+      async (unit, installationId, grant, admission) => {
+        const observation = build(installationId, grant, admission);
         const selected = this.auditPolicy(unit);
         const installation = await selected.installation(installationId);
         const namespace = installation.policy.allowNamespaceOverride
@@ -3469,7 +3486,7 @@ export class PostgresPlatformState implements PlatformStateStore {
     senderSource: string | undefined,
     replay: GatewayRuntimeReplayScope,
     verify: () => boolean,
-    build: (installationId: string, original: GatewayRuntimeAuditGrant) => AuditEvent,
+    build: BuildGatewayRuntimeEvidence,
   ): Promise<"saved" | "unauthenticated" | "forbidden"> {
     return this.transactReadCommitted(async (unit) => {
       await this.boundAgentAuditTransaction(unit);
@@ -3501,13 +3518,19 @@ export class PostgresPlatformState implements PlatformStateStore {
       ) {
         return "forbidden";
       }
+      // The verifier belongs to the immutable producing revision. A successor
+      // can relay its observations even when the successor collects different events.
       const originalResult = await this.queryInTransaction(
         unit,
-        `SELECT namespace_id, agent_id, revision_id, runtime_source
-         FROM occ.gateway_runtime_audit_replay_verifiers
-         WHERE (replay_verifier, namespace_id, agent_id, revision_id, runtime_source, endpoint)
+        `SELECT original.namespace_id, original.agent_id, original.revision_id, original.runtime_source,
+                revision.admitted_spec #>> '{compute,admission}' AS compute_admission
+         FROM occ.gateway_runtime_audit_replay_verifiers AS original
+         JOIN occ.agent_revisions AS revision ON (revision.namespace_id, revision.agent_id, revision.id) =
+           (original.namespace_id, original.agent_id, original.revision_id)
+         WHERE (original.replay_verifier, original.namespace_id, original.agent_id,
+                original.revision_id, original.runtime_source, original.endpoint)
            = ($1, $2, $3, $4, $5, $6)
-         FOR KEY SHARE`,
+         FOR KEY SHARE OF original`,
         [
           replay.verifier,
           text(sender, "namespace_id"),
@@ -3521,7 +3544,9 @@ export class PostgresPlatformState implements PlatformStateStore {
       if (original === undefined || !verify()) {
         return "forbidden";
       }
-      await this.appendRuntimeAuditEvidence(unit, original, build);
+      await this.withRuntimeAuditRevision(unit, original, (transaction, ...args) =>
+        this.appendRuntimeAuditRowInTransaction(transaction, build(...args)),
+      );
       return "saved";
     });
   }

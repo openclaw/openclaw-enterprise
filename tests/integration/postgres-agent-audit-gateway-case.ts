@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
-import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
+import { Agent as HttpsAgent, createServer, request as httpsRequest } from "node:https";
 import type { TestContext } from "node:test";
 import { checkServerIdentity, createSecureContext } from "node:tls";
 import type { AgentAuditPage, AgentRevision } from "@openclaw-enterprise/contracts";
@@ -109,9 +109,54 @@ export async function startListener(t: TestContext, app: App) {
     path = route,
     extraHeaders: Record<string, string> = {},
   ) => (await postResponse(event, token, source, path, extraHeaders)).status;
+  // Drop only the reply to a real committed admission. The caller must
+  // see a transport failure even though the ledger contains that attempt.
+  const loseAdmissionReply = async () => {
+    const dropped: { status: number | undefined; attemptId: unknown }[] = [];
+    const relay = createServer(tls, async (request, response) => {
+      try {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) {
+          chunks.push(chunk);
+        }
+        const body = Buffer.concat(chunks);
+        const original = await postResponse(
+          body,
+          request.headers.authorization?.slice("Bearer ".length) ?? "",
+          String(request.headers["x-openclaw-runtime-audit-source"]),
+          request.url,
+          { "content-type": request.headers["content-type"] ?? "application/json" },
+        );
+        const event = JSON.parse(body.toString()) as { action?: string; attemptId?: unknown };
+        if (event.action === "openclaw.runtime.tool_attempt.admitted") {
+          dropped.push({ status: original.status, attemptId: event.attemptId });
+          response.destroy();
+          return;
+        }
+        response
+          .writeHead(original.status ?? 500, { "content-type": "application/json" })
+          .end(original.body);
+      } catch {
+        // A relay error cannot satisfy the exact dropped 204 and persisted attempt below.
+        response.destroy();
+      }
+    });
+    await new Promise<void>((resolve, reject) => {
+      relay.once("error", reject);
+      relay.listen(0, "127.0.0.1", resolve);
+    });
+    t.after(async () => {
+      relay.closeAllConnections();
+      await new Promise<void>((resolve) => relay.close(() => resolve()));
+    });
+    const bound = relay.address();
+    assert.ok(bound && typeof bound !== "string");
+    return { endpoint: "https://127.0.0.1:" + bound.port + route, dropped };
+  };
   return {
     post,
     postResponse,
+    loseAdmissionReply,
     ca: tls.cert,
     endpoint: `https://127.0.0.1:${address.port}${route}`,
   };
@@ -153,7 +198,7 @@ export async function checkGatewayAudit(
   },
 ) {
   const { app, state, pool, migrationUrl, revision, replacementId } = input;
-  const { post, postResponse, ca, endpoint } = await startListener(t, app);
+  const { post, postResponse, ca, endpoint, loseAdmissionReply } = await startListener(t, app);
   const { grant, token } = credential(revision);
   const replacement = credential({ ...revision, id: replacementId });
   const other = credential(input.other);
@@ -639,6 +684,7 @@ export async function checkGatewayAudit(
     );
   }
   await checkManagedMcpAudit(t, {
+    loseAdmissionReply,
     url: endpoint,
     ca,
     pool,

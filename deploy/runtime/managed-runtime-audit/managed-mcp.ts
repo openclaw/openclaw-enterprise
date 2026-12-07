@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import type { ToolDelivery } from "./tool-delivery.ts";
 import { runtimeAuditReference } from "./runtime-reference.ts";
 import type { RuntimeToolRow, ToolAuditAction, ToolAuditSink } from "./tool-audit-types.ts";
 
@@ -59,10 +60,25 @@ function mcpOutcome(result: InvokeResult) {
 }
 
 export function registerManagedMcpAudit(
-  sink: Pick<ToolAuditSink, "emit">,
+  sink: Pick<ToolAuditSink, "emit" | "requireRecord">,
   resolveSession: ResolveSession,
   getRequestScope: () => RequestScope | undefined,
+  delivery: Exclude<ToolDelivery, "none"> = "require_ack",
 ) {
+  let warned = false;
+  function observe(row: RuntimeToolRow) {
+    try {
+      sink.emit(row);
+    } catch {
+      if (!warned) {
+        warned = true;
+        process.emitWarning(
+          "Managed MCP could not queue an audit observation. Records are missing.",
+        );
+      }
+    }
+  }
+
   function begin(toolName: string, context: ManagedToolContext | undefined) {
     const request = getRequestScope();
     const scope = invocationScope(request, resolveSession);
@@ -86,50 +102,79 @@ export function registerManagedMcpAudit(
       ...fields,
       ...details,
     });
-    const save = (row: RuntimeToolRow) => {
+    const save = async (row: RuntimeToolRow) => {
+      if (delivery === "async") {
+        observe(row);
+        request?.signal?.throwIfAborted();
+        return;
+      }
       try {
-        sink.emit(row);
+        await sink.requireRecord(row, request?.signal);
+        request?.signal?.throwIfAborted();
       } catch {
-        /* Recording cannot change the policy decision or tool effect. */
+        throw new Error("The control plane could not record the managed tool audit event.");
       }
     };
     let approvalId: string | undefined;
-    let attemptId: string | undefined;
     return {
-      decide(decision: PolicyDecision) {
-        save(event("tool_call.requested"));
-        save(event("policy.decided", { policy: "managed_mcp_policy", decision }));
+      async decide(decision: PolicyDecision) {
+        const requested = event("tool_call.requested");
+        const decided = event("policy.decided", { policy: "managed_mcp_policy", decision });
+        if (decision === "deny") {
+          observe(requested);
+          observe(decided);
+          return;
+        }
+        await save(requested);
+        await save(decided);
       },
-      reviewRequested() {
+      async review<Result extends ReviewResult>(openReview: () => Promise<Result>) {
+        // Own one stable reference before opening the native approval dialog.
+        // The SDK supplies its internal record ID only after that dialog closes.
         approvalId = randomUUID();
-        save(event("approval.requested", { approvalId, reviewerType: "human" }));
-      },
-      reviewResolved(result: ReviewResult | undefined) {
-        if (!approvalId) return;
-        const decision = result?.decision;
-        save(
-          event("approval.resolved", {
+        await save(event("approval.requested", { approvalId, reviewerType: "human" }));
+        let result: Result | undefined;
+        try {
+          request?.signal?.throwIfAborted();
+          result = await openReview();
+        } finally {
+          const decision = result?.decision;
+          const row = event("approval.resolved", {
             approvalId,
             reviewerType: "human",
             ...(exactReference(result?.id) ? { nativeApprovalId: result.id } : {}),
             ...(exactReference(result?.reviewerId) ? { reviewerId: result.reviewerId } : {}),
             decision: decision === "allow-once" || decision === "deny" ? decision : "unavailable",
-          }),
-        );
+          });
+          if (decision === "allow-once") {
+            await save(row);
+          } else {
+            observe(row);
+          }
+        }
+        return result;
       },
-      attemptStarted() {
-        attemptId = randomUUID();
-        save(event("tool_attempt.authorized", { attemptId, ...(approvalId && { approvalId }) }));
-        save(event("tool_attempt.started", { attemptId }));
-      },
-      attemptCompleted(result: InvokeResult | undefined) {
-        if (attemptId)
-          save(
-            event("tool_attempt.completed", {
-              attemptId,
-              outcome: result ? mcpOutcome(result) : "unknown",
-            }),
-          );
+      async dispatch<Result extends InvokeResult>(invoke: () => Promise<Result>) {
+        request?.signal?.throwIfAborted();
+        const attemptId = randomUUID();
+        const attempt = { attemptId, ...(approvalId && { approvalId }) };
+        // Only the managed policy reaches dispatch after granting permission. Its
+        // observation cannot stand in for the control plane's strict admission.
+        observe(event("tool_attempt.authorized", attempt));
+        if (delivery === "require_ack") {
+          await save(event("tool_attempt.admitted", attempt));
+        }
+        request?.signal?.throwIfAborted();
+        let outcome = "unknown";
+        observe(event("tool_attempt.started", { attemptId }));
+        try {
+          request?.signal?.throwIfAborted();
+          const result = await invoke();
+          outcome = mcpOutcome(result);
+          return result;
+        } finally {
+          observe(event("tool_attempt.completed", { attemptId, outcome }));
+        }
       },
     };
   }

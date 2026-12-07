@@ -296,6 +296,42 @@ function sanitizedText(value: string, decoded: string, state: SanitizeState): st
   state.redacted = true;
   return safe;
 }
+function decodeAuditText(value: string, limit: number, depth: number) {
+  let candidate = value;
+  for (let layer = depth; layer <= 16; layer++) {
+    const prefix = candidate.slice(0, limit + 1).trimStart();
+    if (prefix.length === 0 && candidate.length > limit) {
+      return { kind: "redacted", truncated: true } as const;
+    }
+    if (!["{", "[", '"'].includes(prefix[0] ?? "")) {
+      break;
+    }
+    if (candidate.length > limit || Buffer.byteLength(candidate) > limit) {
+      return { kind: "redacted", truncated: true } as const;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(candidate);
+    } catch {
+      if (prefix.startsWith("{") || prefix.startsWith("[")) {
+        return { kind: "redacted", truncated: false } as const;
+      }
+      break;
+    }
+    if (typeof parsed === "object" && parsed !== null) {
+      return { kind: "structured", value: parsed, depth: layer + 1 } as const;
+    }
+    if (typeof parsed !== "string") {
+      break;
+    }
+    candidate = parsed;
+    if (layer === 16) {
+      return { kind: "redacted", truncated: true } as const;
+    }
+  }
+  return { kind: "text", value: candidate } as const;
+}
+
 function sanitize(
   value: unknown,
   attachment: boolean,
@@ -313,47 +349,16 @@ function sanitize(
     return REDACTED;
   }
   if (typeof value === "string") {
-    const limit = Math.min(state.remaining, 1024 * 1024);
-    let candidate = value;
-    for (let layer = 0; layer <= 16 - depth; layer++) {
-      const prefix = candidate.slice(0, limit + 1).trimStart();
-      if (prefix.length === 0 && candidate.length > limit) {
-        state.redacted = true;
-        state.truncated = true;
-        return REDACTED;
-      }
-      if (!["{", "[", '"'].some((start) => prefix.startsWith(start))) {
-        break;
-      }
-      if (candidate.length > limit || Buffer.byteLength(candidate) > limit) {
-        state.redacted = true;
-        state.truncated = true;
-        return REDACTED;
-      }
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(candidate);
-      } catch {
-        if (prefix.startsWith("{") || prefix.startsWith("[")) {
-          state.redacted = true;
-          return REDACTED;
-        }
-        break;
-      }
-      if (typeof parsed === "object" && parsed !== null) {
-        return sanitize(parsed, false, state, depth + layer + 1);
-      }
-      if (typeof parsed !== "string") {
-        break;
-      }
-      candidate = parsed;
-      if (layer === 16 - depth) {
-        state.redacted = true;
-        state.truncated = true;
-        return REDACTED;
-      }
+    const decoded = decodeAuditText(value, Math.min(state.remaining, 1024 * 1024), depth);
+    if (decoded.kind === "redacted") {
+      state.redacted = true;
+      state.truncated ||= decoded.truncated;
+      return REDACTED;
     }
-    return sanitizedText(value, candidate, state);
+    if (decoded.kind === "structured") {
+      return sanitize(decoded.value, false, state, decoded.depth);
+    }
+    return sanitizedText(value, decoded.value, state);
   }
   if (value === null || typeof value === "boolean" || typeof value === "number") {
     return value;
@@ -546,6 +551,77 @@ function fitJson(value: unknown, limit: number): FittedJson | undefined {
     }
   }
   return { value: result, bytes, partial };
+}
+
+// Model history and the last assistant message mix ordinary text with calls,
+// results and reasoning. With tool collection off, retain only the separate
+// text fields. Apply the same projection before transport and again at ingress.
+export function runtimeContentWithoutTools(kind: AuditContentKind, value: unknown): unknown {
+  if (kind === "attachment_details") {
+    return value;
+  } // The attachment filter admits only file metadata.
+  if (kind === "message_input" || kind === "message_output" || kind === "channel_message_edit") {
+    if (!Array.isArray(value)) {
+      return plainText(value);
+    }
+    if (value.length > MAX_MEMBERS) {
+      return undefined;
+    }
+    const blocks = [];
+    for (let index = 0; index < value.length; index++) {
+      const block = ownData(value, String(index));
+      if (!block || typeof block !== "object") {
+        continue;
+      }
+      const type = ownData(block, "type");
+      const text = plainText(ownData(block, "text"));
+      if (
+        (type === "text" || type === "input_text" || type === "output_text") &&
+        text !== undefined
+      ) {
+        blocks.push({ type, text });
+      }
+    }
+    return blocks.length ? blocks : undefined;
+  }
+  if (!value || typeof value !== "object") {
+    return undefined;
+  }
+  if (kind === "model_request") {
+    const prompt = plainText(ownData(value, "prompt"));
+    const systemPrompt = plainText(ownData(value, "systemPrompt"));
+    const imagesCount = ownData(value, "imagesCount");
+    return prompt === undefined
+      ? undefined
+      : {
+          prompt,
+          ...(systemPrompt !== undefined && { systemPrompt }),
+          ...(Number.isSafeInteger(imagesCount) && { imagesCount }),
+        };
+  }
+  if (kind !== "model_response") {
+    return undefined;
+  }
+  const texts = ownData(value, "assistantTexts");
+  if (!Array.isArray(texts) || texts.length > MAX_MEMBERS) {
+    return undefined;
+  }
+  const assistantTexts: string[] = [];
+  for (let index = 0; index < texts.length; index++) {
+    const text = plainText(ownData(texts, String(index)));
+    if (text !== undefined) {
+      assistantTexts.push(text);
+    }
+  }
+  return assistantTexts.length ? { assistantTexts } : undefined;
+}
+
+// A serialized object in a text slot would otherwise become structured
+// content when the common filter decodes it.
+function plainText(value: unknown): string | undefined {
+  return typeof value === "string" && decodeAuditText(value, 1024 * 1024, 0).kind === "text"
+    ? value
+    : undefined;
 }
 
 /** Bound and remove credentials and media payloads before any runtime-to-controller transport. */

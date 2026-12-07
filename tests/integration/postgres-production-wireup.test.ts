@@ -690,7 +690,9 @@ test(
               await assert.rejects(build, (error) => error === startup);
             }
             assert.deepEqual(events, ["driver", "audit pool", "application pool"]);
-            assert.equal(observePool.mock.callCount(), 2);
+            const closes = observePool.mock.calls;
+            assert.equal(closes.length, 2);
+            assert.notEqual(closes[0]!.this, closes[1]!.this);
           } finally {
             observePool.mock.restore();
           }

@@ -239,17 +239,17 @@ function validateDestination(destination) {
   };
 }
 
-export function createAuditSink(paths = defaultPaths) {
+export function createAuditSink(paths = defaultPaths, delivery) {
   const destination = readAuditDestination(paths.destinationFile);
   if (!destination) {
     return undefined;
   }
   const ca = readFileSync(paths.caFile);
   const token = readFileSync(paths.tokenFile, "utf8").trim();
-  return createAuditDelivery(destination, ca, token, paths.queueDirectory);
+  return createAuditDelivery(destination, ca, token, paths.queueDirectory, delivery);
 }
 
-export function createAuditDelivery(destination, ca, token, directory) {
+export function createAuditDelivery(destination, ca, token, directory, delivery) {
   const { endpoint, source, scope, revisionId } = validateDestination(destination);
   const signReplay = createRuntimeAuditReplaySigner(token);
   const currentVerifier = runtimeAuditReplayVerifier(token);
@@ -260,7 +260,7 @@ export function createAuditDelivery(destination, ca, token, directory) {
   };
   const db = openQueue(undefined, directory);
   const agent = new Agent({ ca, keepAlive: true });
-  const capture = createRuntimeCaptureDelivery(endpoint, headers, agent);
+  const capture = createRuntimeCaptureDelivery(endpoint, headers, agent, delivery);
   let captureTasks = 0;
   function deferCapture(work) {
     if (closing || captureTasks >= 64) {
@@ -345,6 +345,7 @@ export function createAuditDelivery(destination, ca, token, directory) {
   let closePromise;
   const deferredScopes = new Map();
   const shutdown = new AbortController();
+  const admissionShutdown = new AbortController();
 
   function warnDelay() {
     if (!deliveryDelayed) {
@@ -485,6 +486,7 @@ export function createAuditDelivery(destination, ca, token, directory) {
   startDrain();
   function queueEncoded(body) {
     if (closing) {
+      process.emitWarning("Runtime audit is closing. The record is missing.");
       return;
     }
     try {
@@ -584,11 +586,34 @@ export function createAuditDelivery(destination, ca, token, directory) {
         capture.reportDrop();
       }
     },
+    async requireRecord(event, signal) {
+      // An admission belongs to this waiting operation. Replaying it from the
+      // observation queue cannot release work after the original caller ends.
+      if (closing) {
+        throw new Error("Runtime audit delivery is closed.");
+      }
+      const body = encode(event);
+      if (Buffer.byteLength(body) > maxEventBytes) {
+        throw new Error("Runtime audit event is too large.");
+      }
+      const signals = [admissionShutdown.signal, AbortSignal.timeout(2000)];
+      if (signal) {
+        signals.push(signal);
+      }
+      const delivery = AbortSignal.any(signals);
+      delivery.throwIfAborted();
+      const { status } = await post(endpoint, headers, agent, body, delivery);
+      delivery.throwIfAborted();
+      if (status !== 204) {
+        throw new Error("The control plane did not acknowledge the runtime audit event.");
+      }
+    },
     close() {
       if (closePromise) {
         return closePromise;
       }
       closing = true;
+      admissionShutdown.abort();
       // Stop waiting admissions immediately while queued observations get a bounded flush.
       clearInterval(poll);
       clearTimeout(retryTimer);
