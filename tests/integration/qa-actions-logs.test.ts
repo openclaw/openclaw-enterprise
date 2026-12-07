@@ -3,6 +3,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFile, readdir, rename, symlink } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { join } from "node:path";
 import { finished } from "node:stream/promises";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -14,9 +15,16 @@ import { selectQaMatrix, validateQaInputs } from "../helpers/qa-selection.mjs";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import matrix from "../../scripts/ci/test-suites/qa-matrix.json" with { type: "json" };
 
-async function runShell(executable: string, args: string[], input: string, env: NodeJS.ProcessEnv) {
+async function runShell(
+  executable: string,
+  args: string[],
+  input: string,
+  env: NodeJS.ProcessEnv,
+  cwd?: string,
+) {
   // Writing even an empty string can race a short shell that already exited.
   const child = spawn(executable, args, {
+    cwd,
     env,
     stdio: [input.length ? "pipe" : "ignore", "pipe", "ignore"],
   });
@@ -201,7 +209,7 @@ const refusals = [
 ] as const;
 type Fault = (typeof refusals)[number][0] | "tcp" | "tcp-equal";
 const secret = "private-fixture-canary";
-const hook = fileURLToPath(new URL("../fixtures/qa-actions-reader.ts", import.meta.url));
+const hook = new URL("../fixtures/qa-actions-reader.ts", import.meta.url).href;
 const reader = fileURLToPath(
   new URL(
     "../../deploy/runtime/repository-credentials/github-repository-rest/read-job-log.ts",
@@ -211,8 +219,10 @@ const reader = fileURLToPath(
 
 // Only the workload path and network boundary are simulated. Exercise the QA
 // sequence, OCC wire calls, staged shell, packaged reader and result checks.
-async function pair(t: TestContext, fault?: Fault) {
+async function pair(t: TestContext, fault?: Fault, node = process.execPath) {
   const directory = await temporaryDirectory(t, "qa-actions-");
+  const work = "/sandbox/work/";
+  const localArg = (arg: string) => (arg.startsWith(work) ? "./" + arg.slice(work.length) : arg);
   const namespaceId = "ns_" + randomUUID();
   const model = "cs_" + randomUUID();
   const client = "ccr_" + randomUUID();
@@ -262,11 +272,14 @@ async function pair(t: TestContext, fault?: Fault) {
     }
     return runShell(
       exe!,
-      args.map((x) => x.replaceAll("/sandbox/work", directory)),
+      args.map(localArg),
       stdin,
       {
         PATH: process.env.PATH,
         QA_LOOPBACK: origin.href,
+        QA_NODE: node,
+        QA_HOOK: hook,
+        QA_READER: reader,
         ...(cleared && active === a
           ? {}
           : {
@@ -275,6 +288,7 @@ async function pair(t: TestContext, fault?: Fault) {
               }),
             }),
       },
+      directory,
     );
   };
   async function handle(req: IncomingMessage, res: ServerResponse) {
@@ -442,7 +456,7 @@ async function pair(t: TestContext, fault?: Fault) {
         }
         // Run the exact reader in place of its image path. Simulate the
         // anonymous workload curl and the corresponding supervisor records.
-        const localPath = file.replace("/sandbox/work", directory);
+        const localPath = join(directory, localArg(file));
         let local = await readFile(localPath, "utf8");
         const command =
           "/usr/local/bin/node --use-env-proxy --use-system-ca /usr/local/lib/oce/skills/github-repository-rest/read-job-log.ts";
@@ -475,12 +489,12 @@ async function pair(t: TestContext, fault?: Fault) {
             delayed = undefined;
           }
           local = local
-            .replace("test -x /usr/local/bin/node", "test -x " + process.execPath)
+            .replace("test -x /usr/local/bin/node", 'test -x "$QA_NODE"')
             .replace(
               "test -r /usr/local/lib/oce/skills/github-repository-rest/read-job-log.ts",
-              "test -r " + reader,
+              'test -r "$QA_READER"',
             )
-            .replace(command, `"${process.execPath}" --import "${hook}" "${reader}"`);
+            .replace(command, '"$QA_NODE" --import "$QA_HOOK" "$QA_READER"');
           if (fault === "missing-marker") {
             local = "unset OPENCLAW_WORKER_TOOL_DATA\n" + local;
           }
@@ -659,7 +673,12 @@ async function pair(t: TestContext, fault?: Fault) {
 }
 
 test("a real reader command distinguishes the same excluded job and still works on its peer after Clear", async (t) => {
-  const f = await pair(t);
+  const bin = await temporaryDirectory(t, "qa-actions-bin-");
+  // If the path enters shell source, the substitution leaves a marker in
+  // the fixture directory. The successful run below must leave it empty.
+  const node = `${bin}/node$(printf expanded>evaluated) "quoted" 'literal' $HOME`;
+  await symlink(process.execPath, node);
+  const f = await pair(t, undefined, node);
   await f.start();
   assert.deepEqual(f.events, [
     "76:/repositories/76/actions/jobs/34/logs",
