@@ -100,6 +100,9 @@ true
 {{- define "openclaw.oidc.providers" -}}
 {{- $oidc := default dict .Values.auth.oidc -}}
 {{- $enabled := and (kindIs "bool" $oidc.enabled) $oidc.enabled -}}
+{{- if and (hasKey $oidc "legacyCallback") (not (kindIs "invalid" $oidc.legacyCallback)) -}}
+{{- fail "auth.oidc.legacyCallback is only supported on named providers under auth.oidc.providers.<key>.legacyCallback" -}}
+{{- end -}}
 {{- $hasProviders := false -}}
 {{- if and (hasKey $oidc "providers") (not (kindIs "invalid" $oidc.providers)) -}}
 {{- if not (kindIs "map" $oidc.providers) -}}

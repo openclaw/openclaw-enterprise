@@ -1101,6 +1101,29 @@ test(
       /name: OCC_AUTH_OIDC_PARTNER_ISSUER\n\s+value: "https:\/\/partner\.sso\.example\.com\/"/,
     );
 
+    const booleanKeyManifests = await assertParity({
+      label: "YAML 1.1 boolean-like provider key quoted by profile renderer",
+      controlPlane: {
+        google: undefined,
+        oidc: { providers: { on: providerConfig("on.sso.example.com", "occ-oidc-on") } },
+      },
+      values: {
+        auth: {
+          google: { enabled: false },
+          oidc: {
+            enabled: true,
+            providers: { on: providerConfig("on.sso.example.com", "occ-oidc-on") },
+          },
+        },
+      },
+      accepted: true,
+    });
+    assert.match(booleanKeyManifests, /name: OCC_AUTH_OIDC_PROVIDERS\n\s+value: "on"/);
+    assert.match(
+      booleanKeyManifests,
+      /name: OCC_AUTH_OIDC_ON_ISSUER\n\s+value: "https:\/\/on\.sso\.example\.com\/"/,
+    );
+
     const allNamedProviders = twoProviders({ legacyCallback: false });
     const hostOnlyManifests = await assertParity({
       label: "named-only OIDC accepts host-only-exchange without Google",
@@ -1214,6 +1237,40 @@ test(
         accepted: false,
         rendererError: /controlPlane\.oidc\.providers must define 1 to 8 providers/,
         chartError: /auth\.oidc\.providers supports at most 8 providers/,
+      },
+      {
+        label: "flat legacyCallback: true rejected in single-provider mode",
+        controlPlane: {
+          google: undefined,
+          oidc: { ...oidcEndpoints, legacyCallback: true },
+        },
+        values: {
+          auth: {
+            google: { enabled: false },
+            oidc: { enabled: true, ...oidcEndpoints, legacyCallback: true },
+          },
+        },
+        accepted: false,
+        rendererError: /controlPlane\.oidc\.legacyCallback is not supported/,
+        chartError:
+          /auth\.oidc\.legacyCallback is only supported on named providers under auth\.oidc\.providers\.<key>\.legacyCallback/,
+      },
+      {
+        label: "flat legacyCallback: false rejected in single-provider mode",
+        controlPlane: {
+          google: undefined,
+          oidc: { ...oidcEndpoints, legacyCallback: false },
+        },
+        values: {
+          auth: {
+            google: { enabled: false },
+            oidc: { enabled: true, ...oidcEndpoints, legacyCallback: false },
+          },
+        },
+        accepted: false,
+        rendererError: /controlPlane\.oidc\.legacyCallback is not supported/,
+        chartError:
+          /auth\.oidc\.legacyCallback is only supported on named providers under auth\.oidc\.providers\.<key>\.legacyCallback/,
       },
       {
         label: "two providers with legacyCallback: true",

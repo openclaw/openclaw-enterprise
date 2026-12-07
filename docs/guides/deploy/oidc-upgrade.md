@@ -205,7 +205,9 @@ To keep existing attachments and the registered redirect URI, follow these steps
 
 1. Move `issuer`, `authorizationUrl`, `tokenUrl`, `jwksUrl`, and any
    `enrollment` rule from `auth.oidc` to `auth.oidc.providers.<key>` (for
-   example, `auth.oidc.providers.primary`). Keep the same `tokenAuth` method.
+   example, `"primary":` in YAML). Quote every provider key in Helm YAML files
+   so Helm's YAML 1.1 parser does not convert bare boolean spellings (`on`,
+   `yes`, `off`, `no`) to `true` or `false` before validation. Keep the same `tokenAuth` method.
    If it was empty or unset, omit it to use `client_secret_post`.
    In the new entry, set `legacyCallback: true` and
    set `secretName` to the existing Secret (by default, `occ-oidc-login`). Move
@@ -215,8 +217,25 @@ To keep existing attachments and the registered redirect URI, follow these steps
    Move `displayName` if it is nonblank. If it is blank or unset, set
    `displayName: single sign-on` to keep the old button label, or omit
    `displayName` to use the provider key. A named provider rejects a blank label.
-   Remove the old provider fields from `auth.oidc`. Keep `enabled: true` and any
+   Remove the old provider fields from `auth.oidc`, and do not leave
+   `legacyCallback` directly under `auth.oidc` (Helm rejects flat
+   `auth.oidc.legacyCallback`). Keep `enabled: true` and any
    shared `caSecretName` and `caSecretKey` there.
+
+   ```yaml
+   auth:
+     oidc:
+       enabled: true
+       providers:
+         "primary":
+           issuer: https://sso.example.com/realms/acme
+           authorizationUrl: https://sso.example.com/realms/acme/protocol/openid-connect/auth
+           tokenUrl: https://sso.example.com/realms/acme/protocol/openid-connect/token
+           jwksUrl: https://sso.example.com/realms/acme/protocol/openid-connect/certs
+           secretName: occ-oidc-login
+           displayName: single sign-on
+           legacyCallback: true
+   ```
 
 2. Run `helm upgrade`. The same issuer and client ID preserve the provider ID
    and attached identities. When the replacement API Pod is ready, verify that

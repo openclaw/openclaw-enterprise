@@ -98,9 +98,12 @@ auth:
     # or false email_verified claim without marking the email as verified.
     # Admission group strings are one exact group; arrays contain exact strings.
     # Optional multi-provider OIDC map (auth.oidc.providers.<key>, up to 8 providers).
+    # Quote provider keys in YAML (for example, "corp":, "on":) so Helm's YAML 1.1
+    # parser does not rewrite bare boolean spellings (on/yes/off/no) to true/false.
     # Mutually exclusive with the top-level single-provider fields above; caSecretName
     # and caSecretKey remain API-wide under auth.oidc. Each named provider requires a
-    # dedicated secretName; at most one provider may set legacyCallback: true.
+    # dedicated secretName; at most one provider may set legacyCallback: true
+    # (legacyCallback is only supported under auth.oidc.providers.<key>).
     providers: {}
 
 agentNativeAdmin:

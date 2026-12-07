@@ -447,7 +447,7 @@ spec:
             - name: {{ $prefix }}DISPLAY_NAME
               value: {{ $provider.displayName | toString | replace "$" "$$" | quote }}
             {{- end }}
-            {{- if $provider.legacyCallback }}
+            {{- if and (ne $key "") $provider.legacyCallback }}
             - name: {{ $prefix }}LEGACY_CALLBACK
               value: "true"
             {{- end }}

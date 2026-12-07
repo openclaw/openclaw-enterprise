@@ -25,12 +25,43 @@ For single and named providers, enter literal values in Helm. Before upgrading a
 
 Configure up to eight named OIDC providers under `auth.oidc.providers.<key>`
 (installation profile `controlPlane.oidc.providers.<key>`), where each `<key>`
-matches `^[a-z][a-z0-9-]{0,31}$`. Named providers require `auth.oidc.enabled: true`
+matches `^[a-z][a-z0-9-]{0,31}$`. In Helm values YAML files, **quote every
+provider key** (for example, `"corp":`, `"partner":`, `"on":`): Helm's YAML 1.1
+parser resolves unquoted boolean spellings (`on`, `yes`, `off`, `no`, `y`, `n`,
+`true`, `false`) to `true` or `false` before chart validation, which can alter
+the callback route or collapse two bare keys (such as `on` and `yes`) into one
+provider. The JSON installation profile renderer quotes those keys automatically.
+
+Named providers require `auth.oidc.enabled: true`
 and are mutually exclusive with the top-level single-provider fields above
 (`issuer`, `authorizationUrl`, `tokenUrl`, `jwksUrl`, non-default `secretName`,
 `clientIdKey`, `clientSecretKey`, `tokenAuth`, `displayName`, and `enrollment`).
+`auth.oidc.legacyCallback` is rejected at the flat scope; set `legacyCallback`
+only under `auth.oidc.providers.<key>`.
 `auth.oidc.caSecretName` and `auth.oidc.caSecretKey` remain shared API-wide under
 `auth.oidc`.
+
+```yaml
+auth:
+  recoveryUserId: "<recovery administrator user ID>"
+  oidc:
+    enabled: true
+    providers:
+      "corp":
+        issuer: https://corp.idp.example.com/
+        authorizationUrl: https://corp.idp.example.com/authorize
+        tokenUrl: https://corp.idp.example.com/oauth/token
+        jwksUrl: https://corp.idp.example.com/.well-known/jwks.json
+        secretName: occ-oidc-corp
+        displayName: Corp SSO
+        legacyCallback: true
+      "partner":
+        issuer: https://partner.idp.example.com
+        authorizationUrl: https://partner.idp.example.com/authorize
+        tokenUrl: https://partner.idp.example.com/token
+        jwksUrl: https://partner.idp.example.com/jwks
+        secretName: occ-oidc-partner
+```
 
 Each provider entry accepts:
 

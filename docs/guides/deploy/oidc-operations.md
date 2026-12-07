@@ -90,8 +90,10 @@ protected values file. Keep `auth.recoveryUserId`, the password policy and
 unrelated settings.
 
 - **Another OIDC provider remains.** Delete only the retiring entry from
-  `auth.oidc.providers`. Keep OIDC enabled. Preserve the remaining provider
-  keys, callbacks, enrollment and required CA trust.
+  `auth.oidc.providers`. Keep OIDC enabled. Preserve the remaining quoted
+  provider keys (for example, `"corp":`, `"on":` — Helm's YAML 1.1 parser
+  rewrites unquoted `on`/`yes`/`off`/`no` to booleans), callbacks, enrollment
+  and required CA trust.
 - **Only Google remains.** Keep Google enabled with its Secret and domain
   restrictions. Replace `auth.oidc` with `{enabled: false}`. Remove all
   provider entries, single-provider settings, enrollment, `caSecretName`

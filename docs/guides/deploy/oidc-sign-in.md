@@ -138,7 +138,9 @@ publish.
 
 To offer up to eight IdPs, configure `auth.oidc.providers.<key>` instead of the
 top-level single-provider fields (`auth.oidc.enabled: true` and any shared
-`caSecretName`/`caSecretKey` stay under `auth.oidc`). Each provider requires its own
+`caSecretName`/`caSecretKey` stay under `auth.oidc`). Quote every provider key in
+Helm YAML files (for example, `"staff":` or `"on":`) because YAML 1.1 resolves
+unquoted `on`, `yes`, `off`, and `no` to booleans before validation. Each provider requires its own
 dedicated `secretName`, a distinct `(issuer, clientId)` pair, and a distinct
 label after ignoring case and collapsing repeated spaces (including “Google” when enabled).
 [Register each client](#register-the-client) with its exact callback.
