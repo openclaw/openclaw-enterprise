@@ -4,6 +4,7 @@ import { ChildProcess, execFile, type ExecFileException } from "node:child_proce
 import { createHash } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { readFile, rm, writeFile } from "node:fs/promises";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
@@ -37,6 +38,7 @@ import {
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import { refusingPort } from "../helpers/available-port.ts";
 import { listen } from "../helpers/listen.ts";
+import { createTwoClusterApi } from "../helpers/kubernetes-two-cluster-observations.ts";
 import { setEnvironment, withEnvironment } from "../helpers/environment.ts";
 import { commandPath, prependPath, writeCommand } from "../helpers/fake-commands.ts";
 import { readJsonLines } from "../helpers/json-lines-file.ts";
@@ -2467,6 +2469,48 @@ test("the inline probe's refused connection passes a deny check", async (t) => {
   assert.deepEqual(denial, { denied: true, code: "ECONNREFUSED" });
 });
 
+test("the two-cluster API keeps the fixture key on the configured loopback origin", async (t) => {
+  let otherHits = 0;
+  const otherPort = await listen(
+    t,
+    createHttpServer((_request, response) => {
+      otherHits++;
+      response.end();
+    }),
+  );
+  const seen: Array<[string | undefined, string | string[] | undefined]> = [];
+  const other = new URL(`http://127.0.0.1:${otherPort}`);
+  const port = await listen(
+    t,
+    createHttpServer((request, response) => {
+      seen.push([request.url, request.headers["x-api-key"]]);
+      if (request.url === "/redirect") {
+        response.writeHead(302, { location: other.href }).end();
+      } else {
+        response.end(JSON.stringify({ data: { observed: true } }));
+      }
+    }),
+  );
+  const fixtureKey = "synthetic-two-cluster-key";
+  const origin = new URL(`http://127.0.0.1:${port}`);
+  const api = createTwoClusterApi(origin, fixtureKey);
+  origin.port = other.port;
+  assert.deepEqual(await api.request("GET", "/check?source=agent"), { observed: true });
+  for (const path of [other.href, `//${other.host}/`, String.raw`\\${other.host}/`]) {
+    await assert.rejects(api.request("GET", path), /must stay on the configured origin/);
+  }
+  await assert.rejects(api.request("GET", "/redirect"), { name: "TypeError" });
+  assert.throws(
+    () => createTwoClusterApi(new URL("https://example.invalid"), fixtureKey),
+    /loopback/,
+  );
+  assert.deepEqual(seen, [
+    ["/check?source=agent", fixtureKey],
+    ["/redirect", fixtureKey],
+  ]);
+  assert.equal(otherHits, 0);
+});
+
 test(
   "the installed two-cluster preflight rejects unsafe inputs without exposing private values",
   { timeout: 20_000 },
@@ -2475,7 +2519,7 @@ test(
     const configurationFile = join(directory, "configuration.json");
     const serviceKeyFile = join(directory, "missing-service-key.json");
     const installedTest = fileURLToPath(
-      new URL("../integration/kubernetes-two-cluster-real.test.mjs", import.meta.url),
+      new URL("../integration/kubernetes-two-cluster-real.test.ts", import.meta.url),
     );
     const env = {
       HOME: directory,
@@ -2488,6 +2532,27 @@ test(
     const invalidUrl = "The two-cluster fixture requires a valid apiUrl.";
     const privateUrl =
       "The two-cluster fixture apiUrl cannot contain credentials, a query or a fragment.";
+
+    async function expectRefusal(name: string, message: string, environment = env) {
+      await assert.rejects(
+        execute(process.execPath, ["--test", installedTest], {
+          env: environment,
+          encoding: "utf8",
+          signal: t.signal,
+          timeout: 5_000,
+        }),
+        (error: unknown): boolean => {
+          expectExecFailure(error);
+          assert.equal(error.code, 1, name);
+          const diagnostic = error.stdout + error.stderr;
+          for (const [index, marker] of [username, password, requestValue].entries()) {
+            assert.equal(diagnostic.includes(marker), false, `${name} leaked marker ${index + 1}`);
+          }
+          assert.ok(diagnostic.includes(message), name);
+          return true;
+        },
+      );
+    }
 
     // The absent key file and isolated child keep any unexpected fall-through
     // from reaching an installed cluster. A valid selection reaches the
@@ -2551,24 +2616,48 @@ test(
           ? configuration
           : JSON.stringify({ serviceKeyFile, ...configuration });
       await writeFile(configurationFile, input, { mode: 0o600 });
-      await assert.rejects(
-        execute(process.execPath, ["--test", installedTest], {
-          env,
-          encoding: "utf8",
-          signal: t.signal,
-          timeout: 5_000,
-        }),
-        (error: unknown): boolean => {
-          expectExecFailure(error);
-          assert.equal(error.code, 1, name);
-          const diagnostic = error.stdout + error.stderr;
-          for (const [index, marker] of [username, password, requestValue].entries()) {
-            assert.equal(diagnostic.includes(marker), false, `${name} leaked marker ${index + 1}`);
-          }
-          assert.ok(diagnostic.includes(message), name);
-          return true;
-        },
-      );
+      await expectRefusal(name, message);
+    }
+
+    // Once the credential mode is selected, bad topology or key-file data must
+    // still fail before the isolated child can reach any cluster command.
+    const selectedEnv = { ...env, OPENAI_API_KEY: "synthetic-model-key" };
+    const plane = {
+      kubeconfigPath: join(directory, "unused-kubeconfig"),
+      kubernetesContext: "k3d-unused-fixture",
+      release: "fixture",
+      systemNamespace: "occ-system",
+    };
+    const selection = {
+      apiUrl: "https://127.0.0.1",
+      serviceKeyFile,
+      dockerContext: "unused-fixture",
+      agentConfiguration: {},
+      control: plane,
+      execution: plane,
+    };
+    await writeFile(
+      configurationFile,
+      JSON.stringify({ ...selection, execution: { ...plane, release: [requestValue] } }),
+    );
+    await expectRefusal(
+      "invalid plane selection",
+      "Invalid two-cluster observation: fixture configuration",
+      selectedEnv,
+    );
+    await writeFile(configurationFile, JSON.stringify(selection));
+    for (const [value, message] of [
+      [
+        `{"data":{"key":"${requestValue}"!`,
+        "Invalid JSON for two-cluster observation: service key file",
+      ],
+      [
+        JSON.stringify({ data: { key: [requestValue] } }),
+        "Invalid two-cluster observation: service key file",
+      ],
+    ] as const) {
+      await writeFile(serviceKeyFile, value, { mode: 0o600 });
+      await expectRefusal("invalid service key", message, selectedEnv);
     }
   },
 );
