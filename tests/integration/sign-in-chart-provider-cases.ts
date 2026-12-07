@@ -535,9 +535,9 @@ export function registerProviderCases() {
           const unassigned = await issuerEnvironment("https://sso.example.com/re\u0378alm");
           assert.throws(
             () => oidcLoginConfigurations(unassigned),
-            /OCC_AUTH_OIDC_ISSUER must be an https URL/,
+            /OCC_AUTH_OIDC_PARTNER_ISSUER must be an https URL/,
           );
-          assert.equal(await startupCode(unassigned), "STARTUP_FAILED");
+          assert.equal(await startupCode(unassigned), "OIDC_PROVIDER_SETTINGS_INVALID");
         },
       );
 

@@ -1170,7 +1170,8 @@ test(
         assert.ok(Array.isArray(role.rules));
         const grants = role.rules
           .map((rule: unknown) => yamlMapping(rule))
-          .filter((rule) => Array.isArray(rule.resources) && rule.resources.includes("secrets"));
+          .filter((rule) => Array.isArray(rule.resources) && rule.resources.includes("secrets"))
+          .map((rule) => ({ ...rule }));
         assert.deepEqual(grants, [
           {
             apiGroups: [""],
