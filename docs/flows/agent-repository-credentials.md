@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
-updated: "2026-12-06"
-last_updated_session: "authoring-run/913380e3-d6b1-4bd8-826f-73d2fad5b043"
+updated: "2026-12-07"
+last_updated_session: "authoring-run/304fd23c-463b-4e60-8f98-80d6b6ef33f5"
 ---
 
 # Agent repository credential flow
@@ -180,7 +180,7 @@ TokenService, a reviewed Agent with Write on every repository on the token
 can also create issues if the App permits Issues write. OpenShell and Box
 admit `POST /repos/{owner}/{repo}/issues`. Box needs the GitHub API endpoint. GitHub handles
 all issue fields, including parent links. Verify uncertain writes before retrying.
-Eligible OpenShell revisions also get [private issue and pull request reads](../reference/repository-credentials/access-levels.md#reading-private-issues-and-pull-requests)
+Eligible OpenShell and Box revisions can [read private issues and pull requests](../reference/repository-credentials/access-levels.md#reading-private-issues-and-pull-requests)
 on `/repos/{owner}/{repo}/{issues,pulls}/**` (plus `/repositories/{id}/{issues,pulls}/**` for pagination links).
 OCC freezes Source and rules. Worker and Proxy
 enforce them. OCC renewal rechecks attached recipients' saved access (`resolveGitHubAdmittedRepository`)
@@ -281,11 +281,12 @@ Codex checks the named profile at thread start, resume, fork and turns.
 ### 5. Authenticate native Git and route GitHub CLI commands
 
 `projectGatewayRevision` disables bundled `github` for Dedicated TokenService Git.
-Compute loads `github-repository-rest` from `/usr/local/lib/oce/skills` when
-the Source grant permits issue or pull request creation or private reads.
-It remaps `github` selections. Both Harnesses use the catalog. Codex calls
-`skills_read`. The binding supplies the placeholder.
-A retained revision with the skill keeps its ConfigMap.
+For issue creation, pull request creation or private reads, Compute maps
+`github` to `github-repository-rest` in `/usr/local/lib/oce/skills`.
+With Box, both Pods copy the skills to `/home/node/.oce/skills` so the
+Gateway can list the path that the Shell reads. [Retire managed Box revisions
+before replacing the controller](../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair).
+Codex calls `skills_read`. The binding supplies the placeholder.
 
 Configuration routes canonical HTTPS hosts to the Gateway. The helper checks
 host, path, generation and deadline before returning a bearer.
@@ -389,10 +390,12 @@ See [repository credential tests](../testing/repository-credentials.md).
 
 ## Changelog
 
+- 2026-12-07 00:12: Trace Box skill copies. (authoring-run/304fd23c-463b-4e60-8f98-80d6b6ef33f5 - 2c53f2c50030ecd2a54e8f5594923bec56e2d9d1)
 - 2026-12-06 17:06: Clarify Git delivery and withdrawal. (authoring-run/913380e3-d6b1-4bd8-826f-73d2fad5b043 - e67c0f6ed89faa8e563e35dc6bcdaa5d94eeb5fb)
 - 2026-12-04 23:45: Explain when Compute loads the GitHub REST skill for Source grants. (authoring-run/a078fc36-c196-4fa5-898a-090572529bbd - 8e16945c9ed3cb0a857b7423ede9528dedf5aa96)
 - 2026-12-04 23:40: Trace conflict recovery for overlapping repository removals. (authoring-run/60ded7a9-af9d-4fc4-a84a-a2adcc37e7c7 - 0c9e14893f3d6c18c0c8dc9e3398b5d2d6619e33)
 - 2026-12-04 22:37: Show how the prepared broker serves Git and draft requests while Source grants use stock gh. (authoring-run/32facce4-0e97-4c9c-b7b6-ac4950680c7c - 0b8e7c19939df7eb55cbeca2acb45f5ee2a384fc)
+- 2026-12-04 15:18: Include Box in the GitHub read flow. (authoring-run/a3317ca7-5679-4231-ac2e-6052fedef60b - 01cea51b914cc79c5040b55ab726bc60474f6978)
 - 2026-12-04 12:50: Document live GitHub issue and pull request reads on OpenShell. (authoring-run/b8b8fc52-ec65-47b8-9672-3b9f9edbaff9 - f00a53f559bce0273f61afc99dad6d1c9fda93a1)
 - 2026-12-04 12:25: Explain versioned Console repository saves. (authoring-run/b163e9fe-19a7-4847-bae7-72cfbc42eb37 - f1f0ae25def5df8dcbaeb57e7c792e2730af4bdc)
 - 2026-12-04 08:58: Identify the shared operator key for GitHub discovery and activation. (authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f - 17f59e94fb153c2d6506c3c499aede52d75a8e33)

@@ -75,6 +75,31 @@ an exact scheme or username.
 OpenShell prepares admitted HTTP and managed MCP projections with one Provider
 per projection. See [current support and limits](../credential-sources.md#implementation-status).
 
+### Startup write dispatch
+
+The Worker supplies `dispatchStagedWrite` to Credential Proxy through
+`CredentialDeploymentContext`. Compute passes the callback from
+`ComputeRevisionContext` to Sandbox activation. Box requires it to create
+the initial material Secret or the first release ConfigMap. If the callback
+is absent, Box refuses the write.
+
+The Worker waits for the enclosing handoff transaction to commit before either
+checkpoint. Credential configuration also waits for its configuration transaction.
+A rollback prevents the write.
+
+1. Before Kubernetes SDK discovery or authentication, call `dispatchStagedWrite`
+   with a no-op and wait for the Worker transaction to commit. If it fails,
+   do not start the SDK request.
+2. After authentication, call it again. The Worker locks and rechecks authority
+   for the claim, Namespace, Agent, revision and prepared Sources. Start the POST
+   synchronously inside the supplied function and return its promise. Deferring
+   the send would release the locks before the write starts. The Worker waits
+   for the response after leaving the transaction.
+
+Propagate authority and transaction failures. If the SDK loses a reply, read
+and verify the exact owned object before adopting it. Adoption does not send
+a new CREATE. The callback cannot cancel a POST that has already started.
+
 <a id="legacy-protected-egress"></a>
 <a id="delivery-profiles"></a>
 <a id="registration-and-execution-release"></a>
