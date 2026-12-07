@@ -170,31 +170,43 @@ func TestAgentTableLabelsLifecycleSeparatelyFromDeploymentHealth(t *testing.T) {
 // observed state and the next step; a status OCC cannot read is unknown, never lost.
 func TestAgentGetShowsTheObservedHarnessSandbox(t *testing.T) {
 	agentPath := "/namespaces/" + testNamespaceID + "/agents/" + testAgentID
-	agent := `{"id":"` + testAgentID + `","name":"a","status":"active","desiredRuntimeState":"running","activeRevisionId":"` + testRevision1ID + `"}`
-	observed := func(harness string) string {
-		return `{"status":"observed","revisionId":"` + testRevision1ID + `","harness":` + harness + `}`
+	runningAgent := func(revisionID string) string {
+		return `{"id":"` + testAgentID + `","name":"a","status":"active","desiredRuntimeState":"running","activeRevisionId":"` + revisionID + `"}`
 	}
+	observed := func(revisionID, harness string) string {
+		return `{"status":"observed","revisionId":"` + revisionID + `","harness":` + harness + `}`
+	}
+	const lost = `{"state":"lost","code":"SANDBOX_STOPPED"}`
+	const restarting = `{"state":"starting","code":"HARNESS_RESTARTING","exitCode":1,"restarts":2}`
+	const retry = "Harness Sandbox: unknown for the displayed revision. Run occ agent get again."
 	for _, test := range []struct {
-		name, status, want string
+		name, active, status, want string
 	}{
-		{"lost", observed(`{"state":"lost","code":"SANDBOX_STOPPED"}`), "Harness Sandbox: lost (SANDBOX_STOPPED). OCC will not restart it; deploy the Agent again to replace it."},
-		{"healthy", observed(`{"state":"running"}`), "Harness Sandbox: running"},
-		{"observation failed", observed(`{"state":"unknown","code":"UNAVAILABLE"}`), "Harness Sandbox: unknown (UNAVAILABLE)"},
-		{"read failed", `raw:503 {"error":{"code":"DEPENDENCY_UNAVAILABLE","message":"unavailable"}}`, "Harness Sandbox: unknown (the status could not be read)."},
+		{"lost", testRevision1ID, observed(testRevision1ID, lost), "Harness Sandbox: lost (SANDBOX_STOPPED). OCC will not restart it; deploy the Agent again to replace it."},
+		{"healthy", testRevision1ID, observed(testRevision1ID, `{"state":"running"}`), "Harness Sandbox: running"},
+		{"observation failed", testRevision1ID, observed(testRevision1ID, `{"state":"unknown","code":"UNAVAILABLE"}`), "Harness Sandbox: unknown (UNAVAILABLE)"},
+		{"read failed", testRevision1ID, `raw:503 {"error":{"code":"DEPENDENCY_UNAVAILABLE","message":"unavailable"}}`, "Harness Sandbox: unknown (the status could not be read)."},
 		// The logs hint names the observed revision, so a later deployment cannot redirect it.
-		{"restarting", observed(`{"state":"starting","code":"HARNESS_RESTARTING","exitCode":1,"restarts":2}`), "Harness Sandbox: starting (HARNESS_RESTARTING, last exit code 1, restart 2). The Harness process exited and OpenShell is restarting it; if this persists, read its Sandbox logs (occ --namespace " + testNamespaceID + " agent logs " + testAgentID + " --source sandbox --revision " + testRevision1ID + ")."},
-		// A revision ID OCC would not issue is not echoed into the logs hint.
-		{"odd revision", `{"status":"observed","revisionId":"rev_00000000-0000-4000-8000-000000000001 --source gateway","harness":{"state":"starting","code":"HARNESS_RESTARTING","exitCode":1,"restarts":2}}`, "Harness Sandbox: starting (HARNESS_RESTARTING, last exit code 1, restart 2). The Harness process exited and OpenShell is restarting it; if this persists, read its Sandbox logs (occ --namespace " + testNamespaceID + " agent logs " + testAgentID + " --source sandbox)."},
+		{"restarting", testRevision1ID, observed(testRevision1ID, restarting), "Harness Sandbox: starting (HARNESS_RESTARTING, last exit code 1, restart 2). The Harness process exited and OpenShell is restarting it; if this persists, read its Sandbox logs (occ --namespace " + testNamespaceID + " agent logs " + testAgentID + " --source sandbox --revision " + testRevision1ID + ")."},
+		{"new revision lost", testRevision1ID, observed(testRevision2ID, lost), retry},
+		{"new revision restarting", testRevision1ID, observed(testRevision2ID, restarting), retry},
+		{"new revision running", testRevision1ID, observed(testRevision2ID, `{"state":"running"}`), retry},
+		{"unsafe revision", testRevision1ID, observed(testRevision1ID+" --source gateway", restarting), retry},
+		{"missing revision", testRevision1ID, `{"status":"observed","harness":` + lost + `}`, retry},
+		{"matching malformed revisions", "rev_deadbeef", observed("rev_deadbeef", restarting), retry},
 		// A stopped Agent, an embedded Harness or a Driver without a Sandbox record adds nothing.
-		{"unobserved", `{"status":"unobserved"}`, ""},
+		{"unobserved", testRevision1ID, `{"status":"unobserved"}`, ""},
 	} {
-		responses := map[string]string{"GET " + agentPath: agent, "GET " + agentPath + "/harness-status": test.status}
+		responses := map[string]string{
+			"GET " + agentPath:                     runningAgent(test.active),
+			"GET " + agentPath + "/harness-status": test.status,
+		}
 		out, requested, err := runOCC(t, responses, "--namespace", testNamespaceID, "agent", "get", testAgentID)
 		if err != nil {
 			t.Fatalf("%s: %v", test.name, err)
 		}
 		table, line, _ := strings.Cut(out, "\n\n")
-		if !strings.Contains(table, testAgentID) || strings.TrimSuffix(line, "\n") != test.want {
+		if !strings.Contains(table, testAgentID) || !strings.Contains(table, test.active) || strings.TrimSuffix(line, "\n") != test.want {
 			t.Errorf("%s: agent get printed:\n%s", test.name, out)
 		}
 		if !slices.Equal(requested, []string{"GET " + agentPath, "GET " + agentPath + "/harness-status"}) {
@@ -206,6 +218,7 @@ func TestAgentGetShowsTheObservedHarnessSandbox(t *testing.T) {
 	}
 	// Structured output is the Agent resource alone, and a stopped Agent has no Sandbox to
 	// read, so neither reads the status.
+	agent := runningAgent(testRevision1ID)
 	for _, test := range []struct {
 		name, agent string
 		args        []string
@@ -213,7 +226,7 @@ func TestAgentGetShowsTheObservedHarnessSandbox(t *testing.T) {
 		{"json", agent, []string{"-o", "json"}},
 		{"stopped", strings.Replace(agent, `"running"`, `"stopped"`, 1), nil},
 		{"deleting", strings.Replace(agent, `"active"`, `"deleting"`, 1), nil},
-		{"no active revision", strings.Replace(agent, testRevision1ID, "", 1), nil},
+		{"no active revision", strings.Replace(agent, `,"activeRevisionId":"`+testRevision1ID+`"`, "", 1), nil},
 	} {
 		args := append(append([]string{"--namespace", testNamespaceID}, test.args...), "agent", "get", testAgentID)
 		out, requested, err := runOCC(t, map[string]string{"GET " + agentPath: test.agent}, args...)

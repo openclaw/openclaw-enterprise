@@ -85,6 +85,27 @@ narrows existing grants and can trigger withdrawal. Raising or clearing a
 limit restores nothing automatically. Submit Namespace edits in a separate
 request with `changes`.
 
+## Find the GitHub App Source for an Agent revision
+
+The Agent draft can omit the Source. Use the saved revision ID.
+
+1. For the selected revision, get `data.activeRevisionId` from
+   `GET /namespaces/:namespaceId/agents/:agentId`.
+2. Read `GET /namespaces/:namespaceId/agents/:agentId/revisions/:revisionId`.
+3. For each `data.credentialSources[].sourceId`, read
+   `GET /namespaces/:namespaceId/credential-sources/:credentialSourceId`.
+   Find the Source with `data.type` set to `github-app-installation`. Check
+   `data.clientId` and the current repositories and permissions in `data.scope`.
+
+Deploy can reuse a matching `ready` Source if the caller can operate it.
+Overlapping first deployments can create separate Sources. A caller who can
+create Sources but cannot operate the existing one may also need another.
+
+If you cannot verify the ID, ask an operator with read access before acting.
+Never delete a Source because repositories match. Rotation can affect other
+Agents that share the ID. Before you [withdraw this Source from one Agent](../credential-sources/withdrawal.md),
+check that its selected revision uses the ID. Verify the withdrawal result.
+
 ## Registry profiles
 
 The registry's `namespaces[].profiles` lists the access modes that Agents in that
@@ -122,8 +143,9 @@ keeps its original permissions until it expires or GitHub revokes it.
 
 If the new Agent needs a token with the narrower permissions, ask an operator who
 can read and update every matching Source to [rotate each one](../credential-sources.md#request-renewal).
-Confirm each renewal succeeds before you deploy. Your Source list can omit Sources
-you have permission to use but cannot read.
+Confirm each renewal succeeds before you deploy. Your list can omit Sources
+you can operate but cannot read. For an existing deployment,
+[check its saved Source ID](#find-the-github-app-source-for-an-agent-revision).
 
 The other profiles do not accept a custom registry `permissions` map. Their
 effective permissions and supported operations depend on the selected delivery,
