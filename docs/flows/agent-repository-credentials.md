@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
 updated: "2026-12-07"
-last_updated_session: "authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667"
+last_updated_session: "authoring-run/b635de85-6cfe-4393-829e-159ee9203894"
 ---
 
 # Agent repository credential flow
@@ -281,11 +281,11 @@ Codex checks the named profile at thread start, resume, fork and turns.
 ### 5. Authenticate native Git and route GitHub CLI commands
 
 `projectGatewayRevision` disables bundled `github` for Dedicated TokenService Git.
-Compute loads `github-repository-rest` from `/usr/local/lib/oce/skills` when
-the Source grant permits issue or pull request creation or private reads.
-It remaps `github` selections. Both Harnesses use the catalog. Codex calls
-`skills_read`. The binding supplies the placeholder.
-A retained revision with the skill keeps its ConfigMap.
+For issue creation, pull request creation or private reads, Compute maps
+`github` to `github-repository-rest` in `/usr/local/lib/oce/skills`.
+Both Box Pods copy skills to `/home/node/.oce/skills` for Gateway listing and Shell reads.
+[Retire managed Box revisions before controller replacement](../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair).
+Codex calls `skills_read`. The binding supplies the placeholder.
 
 Configuration routes canonical HTTPS hosts to the Gateway. The helper checks
 host, path, generation and deadline before returning a bearer.
@@ -350,15 +350,16 @@ See [tests](../../tests/integration/postgres-standing-expiry-authority.test.ts).
 `completeActivatedRevision` supervises pending removal. `REPOSITORY_ACCESS_WITHDRAWN`
 records withdrawal. OpenShell can remove the binding’s Git and publication rules.
 
-`ControllerWorker.processAgentDeletion` retires Compute and queues version-keyed cleanup
-without waiting for sessions. `PostgresWorkQueue.completeAgentDeletion`
+`ControllerWorker.processAgentDeletion` retires Compute and queues version-keyed
+cleanup without waiting for sessions. `PostgresWorkQueue.completeAgentDeletion`
 calls `occ.finalize_agent_deletion_result` to detach attempts and delete live rows
-atomically. [Audit delivery](audit-ledger.md) follows confirmed commit.
-Unresolved provisioning defers completion without consuming retries.
+atomically. [Audit delivery](audit-ledger.md) follows confirmed commit. Unresolved provisioning
+defers completion without consuming retries.
 
-Compute waits for owned Pods to stop and preserves Secrets used by Pods or current Deployments.
-Deletion checks ownership and UID. Routes and Deployments also require `resourceVersion`.
-Stop preserves newer resources. Cleanup retries partial failure. Service restart gives no revocation evidence.
+Compute waits for owned Pods to stop and retains Secrets used by Pods or current
+Deployments. Deletion checks ownership, UID and, for Routes and Deployments,
+`resourceVersion`. Stop preserves newer resources. Cleanup retries partial failures.
+Restart cannot prove revocation.
 
 ## Debugging and Verification
 
@@ -366,21 +367,18 @@ The [installation check](../snippets/openshell-quickstart/verify-github-installa
 verifies TLS before a signed, bodyless GET. It checks IDs, rejects replies above
 65,536 bytes and reports only status and connection diagnostics.
 
-Read `activeRevisionId` with `occ agent get AGENT_ID --output json`.
-Check registry identity and expiry before retry. `processRepositoryCleanup`
+Before retry, check registry identity, expiry and `activeRevisionId`
+(`occ agent get AGENT_ID --output json`). `processRepositoryCleanup`
 logs one `worker.repository-cleanup-warning` with `cause` per worker.
 
 `repository-not-admitted` identifies unselected targets; `name-one-repository-target`
 and `name-one-repository-ref` require explicit selection. Inspect metadata
 and Pod generation without printing credentials.
 
-See [repository credential tests](../testing/repository-credentials.md).
-
 ## Related docs
 
 - [Repository credential reference](../reference/repository-credentials.md)
 - [Install repository access](../guides/repository-credentials/installation.md)
-- [Create and use a repository Agent](../guides/repository-credentials.md)
 - [Controller worker lifecycle](controller-worker.md)
 - [Credential service execution](repository-credentials.md)
 
@@ -390,8 +388,9 @@ See [repository credential tests](../testing/repository-credentials.md).
 
 ## Changelog
 
+- 2026-12-07 10:54: Combine Box skills and audit delivery. (authoring-run/b635de85-6cfe-4393-829e-159ee9203894 - cdd35464bea8a37cd46a8f4bcd591edee6535bac)
 - 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
-
+- 2026-12-07 00:12: Trace Box skill copies. (authoring-run/304fd23c-463b-4e60-8f98-80d6b6ef33f5 - 2c53f2c50030ecd2a54e8f5594923bec56e2d9d1)
 - 2026-12-06 17:06: Clarify Git delivery and withdrawal. (authoring-run/913380e3-d6b1-4bd8-826f-73d2fad5b043 - e67c0f6ed89faa8e563e35dc6bcdaa5d94eeb5fb)
 - 2026-12-04 23:45: Explain when Compute loads the GitHub REST skill for Source grants. (authoring-run/a078fc36-c196-4fa5-898a-090572529bbd - 8e16945c9ed3cb0a857b7423ede9528dedf5aa96)
 - 2026-12-04 23:40: Trace conflict recovery for overlapping repository removals. (authoring-run/60ded7a9-af9d-4fc4-a84a-a2adcc37e7c7 - 0c9e14893f3d6c18c0c8dc9e3398b5d2d6619e33)
