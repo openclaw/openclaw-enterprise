@@ -9,7 +9,7 @@ author: eranco74
 - **ID:** RFC-20261207-namespace-configured-role-bindings
 - **Created:** 2026-12-07
 - **Last updated:** 2026-12-07
-- **RFC PR:** Pending
+- **RFC PR:** [#8447](https://github.com/openclaw/openclaw-enterprise/pull/8447)
 - **Implementation plan:** [Implementation plan](../plans/20261207-namespace-configured-role-bindings.md)
 - **Related:** [Issue #8442](https://github.com/openclaw/openclaw-enterprise/issues/8442), [issue #8315](https://github.com/openclaw/openclaw-enterprise/issues/8315), [PR #7245](https://github.com/openclaw/openclaw-enterprise/pull/7245), [PR #1602](https://github.com/openclaw/openclaw-enterprise/pull/1602)
 
