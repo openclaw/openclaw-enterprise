@@ -15,7 +15,7 @@ import {
 import { isOpenShellLane } from "./openshell-full-integration.ts";
 import { prepareOpenShellClusterBootstrap } from "./openshell.ts";
 import { commandAvailable, execFile, type PreparationChild } from "./prepare-command.ts";
-import { effectiveLaneEnv, laneDefinition } from "./prepare-inputs.ts";
+import { effectiveLaneEnv, lanePrepare } from "./prepare-inputs.ts";
 import { ownedName } from "./resource-names.ts";
 
 export interface PreparationResource {
@@ -310,17 +310,14 @@ export function createK3dPreparation({
           ]);
           const parsed: unknown = JSON.parse(version.stdout);
           const gitVersion = asRecord(asRecord(parsed)?.serverVersion)?.gitVersion;
-          // Only the manifest can opt the guarded stock-tenant suite into its Kubernetes version.
-          const stockTenant =
-            state.lane === "k3d-fixture-plugins" &&
-            laneDefinition(state.lane).env.OCC_TEST_KUBERNETES_STOCK_TENANT === "1";
-          const expectedMinor = stockTenant ? "1.36" : "1.35";
+          // Only the lane manifest can declare a non-default Kubernetes minor version.
+          const expectedMinor = lanePrepare(state.lane).kubernetesMinor;
           if (
             typeof gitVersion !== "string" ||
             /^v(1\.\d+)\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.exec(gitVersion)?.[1] !==
               expectedMinor
           ) {
-            const clusterKind = stockTenant ? "stock tenant" : "ordinary";
+            const clusterKind = expectedMinor === "1.35" ? "ordinary" : "declared";
             throw new Error(
               `The ${clusterKind} k3d test cluster must resolve to Kubernetes ${expectedMinor}.x.`,
             );

@@ -386,11 +386,7 @@ test(
               policyVersion: "v1.36",
             },
           });
-          const version = {
-            async getCode() {
-              return { gitVersion: "v1.36.0" };
-            },
-          };
+          const version = { getCode: async () => ({ gitVersion: "v1.36.0" }) };
           const box = await mountStockBox(
             subtest,
             config,
@@ -399,7 +395,6 @@ test(
           box.controller.installPluginDrivers([new OCCPluginDriver()]);
           const value = randomUUID();
           material.push(value);
-          // PostgreSQL stores the Kubernetes Secret UID and requires its UUID spelling.
           core.secretUid = randomUUID();
           const secret = await request(
             "POST",
@@ -434,7 +429,6 @@ test(
           );
           assert.equal(revision.executionAdmission.mode, "unprotected");
 
-          // Use the same observed Namespace for discovery, admission and named reads.
           const observations: (typeof namespaceObject.metadata)[] = [];
           const harness = await attachStagedBoxKubernetesHarness(subtest, {
             box: box.drivers,
@@ -447,9 +441,9 @@ test(
             core,
             placement: {
               version,
-              async readNamespace(request) {
-                const observed = await core.readNamespace(request);
-                if (request.name === kubernetesNamespace) {
+              async readNamespace(req) {
+                const observed = await core.readNamespace(req);
+                if (req.name === kubernetesNamespace) {
                   observations.push(observed.metadata);
                 }
                 return observed;
@@ -521,21 +515,18 @@ test(
               );
               assert.ok(launcher);
               assert.ok(launcher.command?.includes("/opt/oce/strands-box/stock-launch.mjs"));
-              // Follow the submitted reference to the actual revision copy.
               const ref = launcher.env?.find(({ name }) => name === "OCE_STRANDS_OPENAI_KEY")
                 ?.valueFrom?.secretKeyRef;
               assert.ok(ref?.name);
               const copy = harness.getObject<V1Secret>("Secret", ref.name);
               assert.partialDeepStrictEqual(copy?.metadata?.labels, labels);
-              assert.ok(copy?.data?.[ref.key] === Buffer.from(value).toString("base64"));
+              assert.equal(copy?.data?.[ref.key], Buffer.from(value).toString("base64"));
               await request("POST", `${path}/stop`, undefined, 202, box.app);
               assert.equal((await waitForStopWork(agent.id)).state, "succeeded");
             },
             1,
             (event) => {
               if (event.event === "worker.started") {
-                // Preflight saw a valid binding. Change only the observed Namespace,
-                // after /deploy committed and before the Worker can take its first claim.
                 preflight = observations.at(-1);
                 observations.length = 0;
                 if (change === "uid") {

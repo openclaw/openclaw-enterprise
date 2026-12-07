@@ -179,49 +179,53 @@ Stock OpenShell addresses detach by Sandbox name. A replacement with the same na
 
 ## Remove Git write access from one Strands Box Agent
 
-For an Agent with a managed OpenAI Source, Stop and withdrawal both leave the
-saved repository selection intact. A new deployment can restore write access.
-Coordinate with other operators and pause automation so nobody else edits
-or deploys this Agent until you verify the replacement. Leave the shared
-GitHub App Source in place.
+With a managed OpenAI Source, Stop and withdrawal preserve the saved Git
+selection. Redeployment can restore writes. Pause automation and other edits
+or deployments until you verify the replacement. Leave shared Sources in
+place. Box enforces read access even with a write-capable token.
 
-Box enforces the new selection. A read-only revision can receive the same
-write-capable token from the shared Source.
+**Before Stop**, check your [permissions](../cheatsheets/permissions.md).
+To resume without Git, you need `installation:administer` to remove a
+Console-managed account. An Agent editor can set `repositories` to `[]`
+and keep both account IDs, but Box rejects deployment of that draft. Leave
+the Agent stopped until an administrator clears the account or an editor
+selects at least one eligible repository for read access.
 
 1. Run `occ --namespace NS agent get AGENT -o json`. Note the active revision,
-   Configuration ID, model Source and repository selection. If you get
-   `configurationReadError`, resolve it before you continue.
+   model Source and repository selection. Resolve any `configurationReadError`.
 2. Run `occ --namespace NS agent stop AGENT --if-active-revision OLD_REV`.
-   Stop interrupts chat. Wait until the Agent has no active revision and the
-   Worker has retired the old Pod and its credential copies. See
-   [Stop and resume](../agents/deployment.md#stop-and-resume).
-3. Save one of these updates as `patch.json`. Substitute the saved IDs.
-   `repositoryAccess` replaces the complete selection. To keep read access,
-   list every repository to keep and set its access to `read`.
+   [Stop](../agents/deployment.md#stop-and-resume) interrupts chat. Wait for
+   the revision to clear and the Worker to retire the Pod and credential copies.
+3. Read the Agent again. Copy `configurationId` and the full `repositoryAccess`
+   into `patch.json`. For a Console-managed account (`githubInstallationId`),
+   copy `repositoryAssignmentVersion` to the top-level
+   `expectedRepositoryAssignmentVersion`. Account removal requires this version.
 
-   ```json
-   {
-     "configurationId": "<cfg_id>",
-     "repositoryAccess": {
-       "defaultProfile": "github-repository",
-       "githubAppClientId": "<ccr_id>",
-       "repositories": [{ "repositoryRef": "<repository_ref>", "access": "read" }]
+   - **Keep read access.** Remove unwanted entries from `repositories`.
+     Keep at least one eligible entry.
+     Set each remaining `access` to `read`. Preserve other fields, including
+     `githubAppClientId`, `githubInstallationId`, `repository` and `review`
+     when present.
+   - **Remove Git access.** Omit both account IDs. Use the current
+     Configuration ID and assignment version below. For a configured
+     registry, omit `expectedRepositoryAssignmentVersion`.
+     Namespace grants remain. Shared tokens can stay valid.
+
+     ```json
+     {
+       "configurationId": "<cfg_id>",
+       "expectedRepositoryAssignmentVersion": "<saved_assignment_version>",
+       "repositoryAccess": { "defaultProfile": "github-repository", "repositories": [] }
      }
-   }
-   ```
+     ```
 
-   To remove Git access entirely, omit the Client and use an empty selection.
-
-   ```json
-   {
-     "configurationId": "<cfg_id>",
-     "repositoryAccess": { "defaultProfile": "github-repository", "repositories": [] }
-   }
-   ```
-
-4. Run `occ --namespace NS agent update AGENT --file patch.json`. Read the
-   saved Agent again. Check the full repository selection and the model Source
-   before you deploy. If either is wrong, leave the Agent stopped.
+4. Run `occ --namespace NS agent update AGENT --file patch.json`. On conflict,
+   stay stopped. Review the assignment. In the
+   [Console](../console/repository-access.md), reselect changed repositories
+   you want to keep and save with read access. Before retrying the CLI, rebuild the
+   patch from step 3 with the current selection and version, if present.
+   After saving, read the Agent again. Deploy only if the account,
+   repositories and model Source match your intent.
 5. Check the [Harness destination](../../guides/topics/agent-revisions.md#choose-a-harness-destination).
    Run `occ --namespace NS agent deploy AGENT` to use the Installation defaults.
    To keep the previous overrides, add `--retain-harness-overrides OLD_REV`.

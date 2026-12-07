@@ -206,6 +206,10 @@ export const RepositoryHiddenCharacters = story("createRepositoriesHiddenCharact
 export const RepositoryLocaleSearch = story("createRepositoriesLocaleSearch");
 export const RepositoryNoMatches = story("createRepositoriesNoMatches");
 export const AssignedGitHubRepositories = story("createAssignedGitHub");
+export const AssignedGitHubRecovery = {
+  ...story("createAssignedGitHubRecovery"),
+  name: "Retry after removing the last GitHub repository",
+};
 export const GitHubRepositoryGrants = {
   ...story("createGitHubRepositoryGrants"),
   name: "GitHub repository access",

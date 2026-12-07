@@ -117,16 +117,18 @@ If uncertain, do not switch.
 If migration history is unsupported, [verify a compatible recovery point](upgrade-baseline.md#record-the-database).
 Before reopening traffic, confirm all accepted writes survived.
 
-After an unknown Agent dispatch, requests in the same batch may still finish.
-Before resuming, inspect the Agent's revision history, status and audit records.
-A read showing the earlier revision cannot establish rejection. If you cannot
-confirm an accepted revision, or the journal is incomplete, preserve all records
-and contact the release owner. The helper cannot resume those attempts.
+After an interrupted Agent deploy, let the batch settle. Compare the dispatch
+journal with [revision history](../topics/agent-revisions.md), deployment status
+and audit records. Permissions can hide a revision. Even one new revision with
+the expected Configuration can belong to another request using the same service
+key.
 
-If you can attribute a revision to the interrupted request, set
-`OCC_NAMESPACE`, `OCC_AGENT` and `REVISION_ID` to the confirmed IDs. Set
-`DISPATCH_PREFIX` to the private evidence path `dispatch/<namespace>--<agent>`.
-Keep the intent, errors and partial responses.
+If the journal is incomplete or you cannot identify your revision, preserve
+the evidence and contact the release owner. Do not redeploy or resume.
+
+For a confirmed match, keep intent, errors and partial responses. Set
+`OCC_NAMESPACE`, `OCC_AGENT` and `REVISION_ID`. Set `DISPATCH_PREFIX` to
+`dispatch/<namespace>--<agent>` under the private evidence directory.
 
 ```bash
 umask 077

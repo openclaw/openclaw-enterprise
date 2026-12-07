@@ -4433,6 +4433,7 @@ const stockTenantAdmission = {
   namespaceUid: "bce4498d-1008-40b5-bb61-98ecd86fdaee",
   policyVersion: "v1.36",
 };
+const replacementStockUid = "064498ad-479d-4758-83b9-2b2b94a944ad";
 
 function stockInstallation() {
   const installation = buildSandboxInstallation();
@@ -4454,6 +4455,12 @@ test("stock tenant admission requires the exact managed tenant and bundled stock
   const loaded = await loadInstallationFile(t, installation);
   assert.ok(loaded.computeDriver instanceof KubernetesComputeDriver);
 
+  await assert.rejects(
+    loadInstallationFile(t, installation, {
+      environment: { OCC_INSTALLATION_SECRET_NAMESPACE: stockTenantAdmission.namespaceName },
+    }),
+    /Installation Secrets require a namespace outside the stock Box tenant/,
+  );
   const differentCluster = structuredClone(installation);
   differentCluster.drivers.secret.configuration.authentication = {
     mode: "kubeconfig",
@@ -4492,12 +4499,13 @@ function stockTenantTransport() {
   const namespace = driver.gatewayNamespaceManifest({ namespaceId: tenant.id });
   namespace.metadata.uid = stockTenantAdmission.namespaceUid;
   namespace.status = { phase: "Active" };
-  const labels = namespace.metadata.labels;
-  labels["kubernetes.io/metadata.name"] = namespace.metadata.name;
-  labels["pod-security.kubernetes.io/enforce"] = "baseline";
-  for (const mode of ["enforce", "audit", "warn"]) {
-    labels[`pod-security.kubernetes.io/${mode}-version`] = "v1.36";
-  }
+  Object.assign(namespace.metadata.labels, {
+    "kubernetes.io/metadata.name": namespace.metadata.name,
+    "pod-security.kubernetes.io/enforce": "baseline",
+    "pod-security.kubernetes.io/enforce-version": "v1.36",
+    "pod-security.kubernetes.io/audit-version": "v1.36",
+    "pod-security.kubernetes.io/warn-version": "v1.36",
+  });
   const state = { items: [namespace], writes: [], version: "v1.36.2-eks-fixture" };
   const missing = () => {
     throw Object.assign(new Error("Not found"), { statusCode: 404 });
@@ -4507,10 +4515,9 @@ function stockTenantTransport() {
     version: { getCode: async () => ({ gitVersion: state.version }) },
     core: {
       async listNamespace({ labelSelector }) {
-        if (labelSelector === "openclaw.dev/gateway-namespace") {
-          return { items: structuredClone(state.items) };
-        }
-        return namespaceListClient(state.items).listNamespace({ labelSelector });
+        return labelSelector === "openclaw.dev/gateway-namespace"
+          ? { items: structuredClone(state.items) }
+          : namespaceListClient(state.items).listNamespace({ labelSelector });
       },
       async readNamespace({ name }) {
         return structuredClone(
@@ -4569,16 +4576,18 @@ test("composed storage rechecks the commissioned tenant before accessing ConfigM
   const assertSecretValue = async (expected) => {
     const ref = await secretDriver.resolve(secret);
     assert.deepEqual(ref, backendRef);
-    const stored = secrets.secrets.get(`${ref.namespaceName}/${ref.name}`);
-    assert.equal(stored?.data[ref.key], Buffer.from(expected).toString("base64"));
+    assert.equal(
+      secrets.secrets.get(`${ref.namespaceName}/${ref.name}`)?.data[ref.key],
+      Buffer.from(expected).toString("base64"),
+    );
   };
   assert.deepEqual(await configurationDriver.create(config), config);
   assert.deepEqual(await configurationDriver.read(config), config);
   await assertSecretValue("one");
 
   const namespacedCalls = () => {
-    const { listNamespace: _configList, ...configCalls } = configs.calls;
-    const { listNamespace: _secretList, ...secretCalls } = secrets.calls;
+    const { listNamespace: _c, ...configCalls } = configs.calls;
+    const { listNamespace: _s, ...secretCalls } = secrets.calls;
     return { configCalls, secretCalls, secretReads: secrets.reads };
   };
   const nextConfig = { ...config, generation: 2 };
@@ -4602,31 +4611,19 @@ test("composed storage rechecks the commissioned tenant before accessing ConfigM
     }
     assert.deepEqual(namespacedCalls(), before, reason);
   };
-  const replacement = "064498ad-479d-4758-83b9-2b2b94a944ad";
   for (const [reason, drift] of [
-    [
-      "replacement UID",
-      (ns) => {
-        ns.metadata.uid = replacement;
-      },
-    ],
+    ["replacement UID", (ns) => (ns.metadata.uid = replacementStockUid)],
     [
       "missing PSA version",
-      (ns) => {
-        delete ns.metadata.labels["pod-security.kubernetes.io/audit-version"];
-      },
+      (ns) => delete ns.metadata.labels["pod-security.kubernetes.io/audit-version"],
     ],
     [
       "wrong enforcement",
-      (ns) => {
-        ns.metadata.labels["pod-security.kubernetes.io/enforce"] = "privileged";
-      },
+      (ns) => (ns.metadata.labels["pod-security.kubernetes.io/enforce"] = "privileged"),
     ],
     [
       "different Gateway",
-      (ns) => {
-        ns.metadata.labels["openclaw-enterprise.io/gateway"] = "ffffffffffff";
-      },
+      (ns) => (ns.metadata.labels["openclaw-enterprise.io/gateway"] = "ffffffffffff"),
     ],
   ]) {
     reset();
@@ -4641,7 +4638,7 @@ test("composed storage rechecks the commissioned tenant before accessing ConfigM
     const read = client.readNamespace.bind(client);
     return t.mock.method(client, "readNamespace", async (request) => {
       const live = await read(request);
-      live.metadata.uid = replacement;
+      live.metadata.uid = replacementStockUid;
       return live;
     });
   });
@@ -4701,11 +4698,12 @@ test("the stock tenant keeps its operator-owned PSA labels while Compute maintai
     state.writes.map(({ body }) => body.kind),
     ["ResourceQuota", "LimitRange", "NetworkPolicy", "NetworkPolicy", "NetworkPolicy"],
   );
-  const resolved = await driver.resolveSandboxNamespace(tenant);
-  assert.equal(resolved.name, stockTenantAdmission.namespaceName);
+  assert.equal(
+    (await driver.resolveSandboxNamespace(tenant)).name,
+    stockTenantAdmission.namespaceName,
+  );
 
-  // Stop and Agent cleanup use normal resolution. Namespace deletion must wait
-  // until the operator has restored Restricted and removed the binding.
+  // Namespace deletion must wait until Restricted is restored and the binding is removed.
   state.writes.length = 0;
   const deleting = { ...tenant, status: "deleting" };
   const check = await driver.checkNamespaceDeletion(deleting, new AbortController().signal);
@@ -4724,42 +4722,21 @@ test("the stock tenant keeps its operator-owned PSA labels while Compute maintai
 
 test("stock tenant resolution refuses drift before any tenant write", async (t) => {
   const cases = {
-    missing: (_, state) => {
-      state.items = [];
-    },
-    recreated: (ns) => {
-      ns.metadata.uid = "fce4498d-1008-40b5-bb61-98ecd86fdaee";
-    },
-    inactive: (ns) => {
-      ns.status.phase = "Terminating";
-    },
-    deleting: (ns) => {
-      ns.metadata.deletionTimestamp = tenant.createdAt;
-    },
-    external: (ns) => {
-      ns.metadata.annotations["openclaw.dev/namespace-lifecycle"] = "external";
-    },
-    owner: (ns) => {
-      ns.metadata.annotations["openclaw.dev/namespace-id"] = "ns_foreign";
-    },
-    gateway: (ns) => {
-      delete ns.metadata.labels["openclaw-enterprise.io/gateway"];
-    },
-    duplicate: (ns, state) => {
-      state.items.push({ ...ns, metadata: { ...ns.metadata, name: "other" } });
-    },
-    version: (_, state) => {
-      state.version = "v1.35.9";
-    },
+    missing: (_, state) => (state.items = []),
+    recreated: (ns) => (ns.metadata.uid = replacementStockUid),
+    inactive: (ns) => (ns.status.phase = "Terminating"),
+    deleting: (ns) => (ns.metadata.deletionTimestamp = tenant.createdAt),
+    external: (ns) => (ns.metadata.annotations["openclaw.dev/namespace-lifecycle"] = "external"),
+    owner: (ns) => (ns.metadata.annotations["openclaw.dev/namespace-id"] = "ns_foreign"),
+    gateway: (ns) => delete ns.metadata.labels["openclaw-enterprise.io/gateway"],
+    duplicate: (ns, state) =>
+      state.items.push({ ...ns, metadata: { ...ns.metadata, name: "other" } }),
+    version: (_, state) => (state.version = "v1.35.9"),
   };
   for (const mode of ["enforce", "audit", "warn"]) {
     const label = `pod-security.kubernetes.io/${mode}`;
-    cases[label] = (ns) => {
-      ns.metadata.labels[label] = "privileged";
-    };
-    cases[`${label}-version`] = (ns) => {
-      delete ns.metadata.labels[`${label}-version`];
-    };
+    cases[label] = (ns) => (ns.metadata.labels[label] = "privileged");
+    cases[`${label}-version`] = (ns) => delete ns.metadata.labels[`${label}-version`];
   }
   const failures = new Map([
     ["missing", /pinned stock tenant Namespace is missing/],
@@ -4790,7 +4767,7 @@ test("stock tenant resolution refuses drift before any tenant write", async (t) 
   clients.networking.patchNamespacedNetworkPolicy = async (request) => {
     await apply(request);
     if (request.body.metadata.name === "allow-gateway-ingress") {
-      changed.namespace.metadata.uid = "fce4498d-1008-40b5-bb61-98ecd86fdaee";
+      changed.namespace.metadata.uid = replacementStockUid;
     }
   };
   assert.equal((await changed.driver.ensureNamespace(tenant)).namespaceReady, false);

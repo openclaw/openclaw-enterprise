@@ -927,6 +927,51 @@ function loadRepositoryNetworkPolicyCeiling(
   }
 }
 
+function resolveStockKubernetesNamespace(input: {
+  readonly compute: Readonly<Record<string, unknown>>;
+  readonly configured: Readonly<Record<string, unknown>>;
+  readonly secret: Readonly<Record<string, unknown>>;
+  readonly kubernetesCompute: boolean;
+  readonly hasExternalConfiguration: boolean;
+  readonly hasCustomSandboxFactory: boolean;
+  readonly launcher: StrandsBoxOptions["kubernetes"]["stockLauncher"];
+  readonly environment: NodeJS.ProcessEnv;
+}): StockKubernetesNamespace | undefined {
+  const { compute, configured, secret, launcher, environment } = input;
+  if (compute.stockTenantAdmission === undefined) {
+    return undefined;
+  }
+  if (launcher?.agentGrants !== undefined) {
+    throw new Error("Stock tenant admission requires a dedicated key without agentGrants.");
+  }
+  const stockNamespace = input.kubernetesCompute
+    ? StockKubernetesNamespace.from(compute as unknown as KubernetesComputeDriverOptions)
+    : undefined;
+  const sameAuth =
+    isDeepStrictEqual(compute.authentication, configured.authentication) &&
+    isDeepStrictEqual(compute.authentication, secret.authentication);
+  if (
+    !stockNamespace ||
+    input.hasExternalConfiguration ||
+    !launcher ||
+    input.hasCustomSandboxFactory ||
+    launcher.namespace !== stockNamespace.namespaceName ||
+    !sameAuth ||
+    environment.OCC_PREPROVISIONED_NAMESPACE !== undefined
+  ) {
+    throw new Error(
+      "Stock tenant admission requires the bundled Kubernetes Drivers with the same cluster settings and the matching stock Box launcher namespace.",
+    );
+  }
+  if (
+    (environment.OCC_INSTALLATION_SECRET_NAMESPACE ?? "oce-installation-secrets") ===
+    stockNamespace.namespaceName
+  ) {
+    throw new Error("Installation Secrets require a namespace outside the stock Box tenant.");
+  }
+  return stockNamespace;
+}
+
 async function composeInstallationConfiguration(
   options: Parameters<typeof loadInstallationConfiguration>[0],
   loaded: { externalOwner?: InstalledDriver },
@@ -1351,38 +1396,16 @@ async function composeInstallationConfiguration(
     "occ/kubernetes-secret",
     KubernetesSecretDriver,
   );
-  const stockTenant = compute.configuration.stockTenantAdmission;
-  if (
-    stockTenant !== undefined &&
-    (!kubernetesCompute ||
-      configurationPackage !== undefined ||
-      !launcher ||
-      options.createSandboxDriver !== undefined ||
-      launcher.namespace !== asRecord(stockTenant)?.namespaceName ||
-      !isDeepStrictEqual(
-        compute.configuration.authentication,
-        configured.configuration.authentication,
-      ) ||
-      !isDeepStrictEqual(
-        compute.configuration.authentication,
-        secret.configuration.authentication,
-      ) ||
-      environment.OCC_PREPROVISIONED_NAMESPACE !== undefined)
-  ) {
-    throw new Error(
-      "Stock tenant admission requires the bundled Kubernetes Drivers with the same cluster settings and the matching stock Box launcher namespace.",
-    );
-  }
-  if (
-    stockTenant !== undefined &&
-    (environment.OCC_INSTALLATION_SECRET_NAMESPACE ?? "oce-installation-secrets") ===
-      launcher?.namespace
-  ) {
-    throw new Error("Installation Secrets require a namespace outside the stock Box tenant.");
-  }
-  const stockNamespace = StockKubernetesNamespace.from(
-    compute.configuration as unknown as KubernetesComputeDriverOptions,
-  );
+  const stockNamespace = resolveStockKubernetesNamespace({
+    compute: compute.configuration,
+    configured: configured.configuration,
+    secret: secret.configuration,
+    kubernetesCompute,
+    hasExternalConfiguration: configurationPackage !== undefined,
+    hasCustomSandboxFactory: options.createSandboxDriver !== undefined,
+    launcher,
+    environment,
+  });
   const namespaceBinding = environment.OCC_PREPROVISIONED_NAMESPACE;
   let preprovisionedNamespace: PreprovisionedKubernetesNamespace | undefined;
   if (namespaceBinding !== undefined) {
@@ -1656,17 +1679,15 @@ async function composeInstallationConfiguration(
           "Live GitHub policy requires TokenService delivery and no configured repository network ceiling.",
         );
       }
-      const openShellGitHubApi =
-        tokenServiceId === "occ" && nativeCredentialDelivery?.kind === "openshell";
-      const strandsGitHubApi =
+      const supportsGitHubApi =
         tokenServiceId === "occ" &&
-        nativeCredentialDelivery?.kind === "strands-box" &&
-        nativeCredentialDelivery.grant.allowRepositoryAccess === true &&
-        hasGitHubApiEndpoint(nativeCredentialDelivery.sandbox);
+        (nativeCredentialDelivery?.kind === "openshell" ||
+          (nativeCredentialDelivery?.kind === "strands-box" &&
+            nativeCredentialDelivery.grant.allowRepositoryAccess === true &&
+            hasGitHubApiEndpoint(nativeCredentialDelivery.sandbox)));
       repositoryRuntime = composeLiveRepositoryPolicy(
         { backend: repositoryBackend, selection: repoSelection },
-        () => openShellGitHubApi || strandsGitHubApi,
-        () => openShellGitHubApi,
+        supportsGitHubApi,
       );
     } else if (nativeRepositorySelection !== undefined) {
       const { composeRepositoryAccess } = await import("./repository-credentials/platform.ts");

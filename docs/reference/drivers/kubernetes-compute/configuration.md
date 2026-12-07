@@ -201,7 +201,9 @@ cluster authentication. Use the canonical managed Namespace name and the live
 UID. Select the same name in the Sandbox Driver's
 `kubernetes.stockLauncher.namespace`. Use a single cluster with Gateway
 routing. Adopted and preprovisioned Namespaces are ineligible. Keep
-Installation-private Secrets in a separate Namespace.
+Installation-private Secrets in a separate Namespace. Use a dedicated API key
+and omit `kubernetes.stockLauncher.agentGrants`. Startup rejects managed Source
+grants with this binding.
 
 ```yaml
 stockTenantAdmission:
@@ -211,24 +213,37 @@ stockTenantAdmission:
   policyVersion: v1.36
 ```
 
-Create an empty Namespace with Restricted enforcement. Commission it only after
-you confirm that it has no workload Pods or controllers that can recreate them.
-Existing Pods do not pass through admission again when you install a policy.
+**Keep Restricted until you can verify the independent guard.** The binding
+does not install admission policies. The RuntimeClass exemption procedure
+applies only to the Restricted setup. Leave that exemption off for this path.
 
-Keep Restricted until you independently supply and verify the Kubernetes 1.36
-Deny guard and workload-writer permissions specified in the
-[guarded stock Box RFC](https://github.com/openclaw/openclaw-enterprise/pull/8106).
-Verify that the guard protects every Pod throughout the Baseline interval.
-Restricted audit and warn report violations. Use the RuntimeClass exemption
-procedure only for the Restricted setup.
+1. Record the Installation ID and the UID of its empty managed Namespace
+   under Restricted. Keep both identities fixed. Stop the API,
+   workers, and older OCE writers before changing labels. Prevent other writers
+   from starting workloads during commissioning.
+2. Keep `enforce`, `audit`, and `warn` at `restricted`. Pin `enforce-version`,
+   `audit-version`, and `warn-version` to `v1.36`. Verify all six labels on
+   the expected UID.
+3. Supply the [all-Pod guard and writer restrictions](https://github.com/openclaw/openclaw-enterprise/blob/183cd43234ba3d8a3ed97447c9be97800f21a4a1/specs/rfcs/20261125-stock-box-launch.md#dedicated-eks-tenant-without-a-runtimeclass-exemption).
+   A separate security administrator must prevent OCE and release operators
+   from weakening or removing the last effective policy or Deny binding.
+   Verify the guard on every serving API server. Use server dry runs and audit
+   records to identify the policy and binding that denied a request. A denial
+   from Restricted or RBAC alone cannot verify the guard.
+4. Immediately before the first switch, confirm the guard is active and the
+   tenant has no workload Pods or controllers that can recreate them.
+   Admission does not check existing Pods again. If any check is incomplete,
+   stay Restricted.
+5. Only the designated Namespace operator may change `enforce` to `baseline`.
+   Change that label alone. Verify the same UID and all six labels. Before
+   starting the bound API and workers, check that admission allows the approved
+   launcher and denies a Pod without a RuntimeClass that passes Baseline but
+   violates Restricted. Follow the [admission checks](https://github.com/openclaw/openclaw-enterprise/blob/183cd43234ba3d8a3ed97447c9be97800f21a4a1/specs/rfcs/20261125-stock-box-launch.md#acceptance-criteria).
+   If verification fails, keep writers stopped and restore Restricted.
 
-Stop the API, workers, and any older OCE writer that can reconcile this
-Namespace before changing the labels. Keep `enforce`, `audit`, and `warn` at
-`restricted`. Set `enforce-version`, `audit-version`, and `warn-version` to
-`v1.36`. Verify all three versions on the expected UID while enforcement is
-still Restricted. Confirm that the tenant is empty and the guard is active.
-Then change only `enforce` to `baseline`. Verify the six labels, the live UID,
-and the guard before starting the bound API and workers.
+Keep the guard and writer restrictions active throughout the Baseline
+interval. Restricted audit and warn only report violations. Repeat qualification
+after a Kubernetes or policy version change.
 
 Compute checks policy and ownership before preparing
 the tenant, and leaves the Namespace metadata to the operator. A missing,
