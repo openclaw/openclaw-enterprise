@@ -10,12 +10,12 @@ before it forwards a push. See the [registry example](#enforce-the-ref-policy-at
 - The client hook matches case-sensitive full branch refs. Its matcher also
   understands prefixes ending in `/*`, but the prepared broker requires one
   exact ref.
-- Branch names may use any UTF-8 text Git's refname rules accept, such as
-  `agent/café`. Matching compares bytes exactly, with no Unicode normalization
-  or case folding: an entry spelled with a composed `é` (U+00E9) does not match
-  a push to the decomposed `e` + U+0301, though both render alike. Write entries
-  in the spelling your clients push. A ref that is not valid UTF-8 or contains
-  a control character (C0, DEL or C1) is refused.
+- Choose a UTF-8 branch name that meets Git's refname rules and the restrictions
+  below. For `agent/café`, enter `refs/heads/agent/café` in the allowlist.
+  The hook and broker match bytes exactly, without case folding or Unicode
+  normalization. Composed `é` (U+00E9) and decomposed `e` + U+0301 are
+  distinct. Both checks reject pushed refs with invalid UTF-8 or control
+  characters (C0, DEL or C1).
 - Invisible and direction-changing characters are refused in refs and entries,
   including bidi controls (U+061C, U+200E-U+200F,
   U+202A-U+202E, U+2066-U+2069), zero-width characters (U+200B-U+200D, U+2060,
