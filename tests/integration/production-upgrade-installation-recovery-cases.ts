@@ -899,6 +899,24 @@ export function registerInstallationRecoveryCases({
     }
   });
 
+  test("resume refuses a case-only change to protected Helm values", async (t) => {
+    const f = await fixture(t, { controllerOnly: true });
+    await runWithInjectedFault(f, "fail-scale-api");
+
+    // A Secret key is case-sensitive. Resume must preserve the edit and leave both writers up.
+    const path = join(f.directory, "values.json");
+    const values = mapping(await yamlFile(path));
+    mappingAt(values, "installation").key = "Installation.yaml";
+    const edited = JSON.stringify(values);
+    await writeFile(path, edited);
+    await assert.rejects(f.resumeWithNocasematch(), {
+      code: 1,
+      stderr: /protected Helm values changed outside this upgrade/,
+    });
+    await assertStoppedBeforeWriters(f);
+    assert.equal(await readFile(path, "utf8"), edited);
+  });
+
   test("resume refuses an intervening same-values Helm revision even with checked history", async (t) => {
     const f = await fixture(t);
     await runWithInjectedFault(f, "lost-helm-response");

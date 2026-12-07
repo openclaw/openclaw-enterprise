@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
 updated: 2026-12-07
-last_updated_session: authoring-run/4cbd28c6-10f3-468e-9d03-f7e3f7ee4253
+last_updated_session: authoring-run/609cc6fe-5cb3-40af-bcde-ad38f0836523
 ---
 
 # Production image upgrade flow
@@ -107,7 +107,8 @@ the read-only Job and requires recognized history and UID-bound cleanup.
 Uncertain creation retains evidence and lock.
 
 `matches_yaml` compares candidate, [baseline](../guides/deploy/upgrade-baseline.md#record-the-release-and-its-configuration)
-and live mappings. Invalid inputs or evidence yield `Cannot compare upgrade YAML`.
+and live mappings. The helper disables Bash `nocasematch` to preserve case in
+cache keys and comparisons. Invalid inputs or evidence yield `Cannot compare upgrade YAML`.
 `validate_candidate_inputs` rejects `slackProxy` and `api.channelDirectoryProxyUrl`
 before plan, apply or preflight. `scripts/upgrade-gateway-routing.py:validated_baseline`
 checks both files for equivalent routing. The helper compares the resulting
@@ -387,6 +388,8 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 16:30: Keep YAML comparisons case-sensitive. (authoring-run/609cc6fe-5cb3-40af-bcde-ad38f0836523 - cdf084cd9894a6ee37da411de13b249b88014dd1)
 
 - 2026-12-07 04:16: Recheck pending Secret writes on resume. (authoring-run/4cbd28c6-10f3-468e-9d03-f7e3f7ee4253 - d20a42a4e5be5d9158037d42b58a820111a29b7c)
 
