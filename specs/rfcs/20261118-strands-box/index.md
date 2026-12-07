@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Not implemented
+implementation_status: Partially implemented
 author: freeqaz-openai
 ---
 
@@ -140,7 +140,10 @@ Pair `StrandsBoxSandboxDriver` and `StrandsBoxCredentialProxyDriver` for
 GitHub App installation tokens, and approved Connection Template static or OAuth Bearer Sources.
 Refuse personal access tokens, interactive login, and WebSocket credential delivery. The optional
 [receiver profile](strands-box-held-launch.md#receiver-profile-for-the-split-pod) applies only to
-the bundled split Pod driver. The shared Sandbox interface stays unchanged.
+the bundled split Pod driver.
+
+The Compute, CredentialProxy, and Sandbox operation contexts gain one optional Worker callback.
+Staged stock Box requires it for [the two startup writes](strands-box-held-launch.md#authorization-at-send).
 
 <a id="alternatives-and-open-decisions"></a>
 
@@ -172,7 +175,8 @@ credentials.
 - **AC-2** ([Startup](#goal-startup)). Verify all staged Source versions (model, Git, and any
   approved API Sources) against TokenService for one execution and recipient. Hold startup after an
   unseen commit even if all copies agree. Reject stale releases at use. Test one stale copy and a
-  lost reply.
+  lost reply. Order actual Box spawn and initial material delivery with Stop or withdrawal
+  admission. Verify both outcomes independently after dispatch.
 
 <a id="ac-3"></a>
 

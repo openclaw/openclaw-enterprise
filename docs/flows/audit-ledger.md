@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: 2026-12-04
-last_updated_session: authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832
+last_updated_session: authoring-run/19a661a6-7191-4460-9b04-08ac601c7ee0
 ---
 
 # Audit ledger flow
@@ -206,6 +206,13 @@ page, OCC commits `openclaw.audit.agent.read` (actor, Agent, request ID, window,
 projection version, count). Cursors are encrypted, bound to session, Agent, and
 window, and expire after 15 minutes.
 
+For both the timeline and a linked message, PostgreSQL selects eligible events
+in the authorized transaction. `packages/occ/src/state/postgres-agent-audit.ts:postgresRuntimeEvidenceStore`
+reads the selected runtime details from those same rows by Agent scope and event ID.
+`projectAgentAuditRows` checks that each result matches the selected ID and action
+in order, including the extra row used for pagination, then projects the public fields.
+A failed check withholds the result. If the initial link check fails, OCC does not contact the Gateway.
+
 ### 7. A Gateway reports work for one revision
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:ensureGatewayRuntimeAudit`
@@ -363,6 +370,8 @@ do not issue those receipts.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-04 10:30: Trace the PostgreSQL runtime evidence read for pages and linked messages. (authoring-run/19a661a6-7191-4460-9b04-08ac601c7ee0 - 00cd8bbeae5478bd83f457bfc6479e2ea328af3f)
 
 - 2026-12-04 04:42: Distinguish Repository broker receipts from retired Proxy records. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb7aac940e796b84c6c0ed609d96cb7834)
 
