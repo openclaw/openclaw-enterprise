@@ -161,6 +161,8 @@ export function createAgentDetailScenarios({
     ...pluginSelectionState,
     [longPluginId]: { enabled: true },
   };
+  // With three versions in the fixture, v3 serves and the first historical snapshot is v1.
+  const historicalVersion = "rev_00000000-0000-4000-8000-000000000101";
   const newerDeployment: AgentRevisionSummaryWire = {
     id: "rev_00000000-0000-4000-8000-000000000008",
     namespaceId: "ns_00000000-0000-4000-8000-000000000001",
@@ -248,6 +250,12 @@ export function createAgentDetailScenarios({
     AgentDetailScenario,
     "group" | "path" | "configurationChangedElsewhere" | "actions"
   >;
+
+  const admissionFailure = {
+    code: "EXECUTION_ADMISSION_UNAVAILABLE",
+    message:
+      "This version was admitted for protected execution that the Installation can no longer provide, for example after its Credential Proxy changed. Deploy again; if the deploy is refused, ask an Installation administrator to check the Credential Proxy.",
+  } satisfies AgentDeploymentStatusWire["error"];
 
   const runtimeLogsPage = {
     group: "Pages/Agent detail",
@@ -790,9 +798,13 @@ export function createAgentDetailScenarios({
           "The version picker loads history one page at a time, newest first. Browsing does not deploy or roll back.",
         steps: [
           "Open Viewing version and check Draft, v8, v7, and v6. Selected for service identifies the service target.",
-          "Choose Load older versions. During the five-second read the button keeps focus and ignores repeat activation.",
+          "Choose Load older versions. Leave focus on the button. It ignores repeat activation during the five-second read.",
           "When v5, v4, and v3 load, the button keeps focus. Load the final page; focus returns to Viewing version without changing the viewed version.",
           "Choose v6, then Open draft. Neither action changes the version selected for service.",
+          "Reset the story and choose v7. Press Enter on Load older versions, then Tab to Version details while the page loads.",
+          "When loading finishes, focus stays on Version details. Press Enter to open it.",
+          "Reset the story and choose v7 again. Press Enter on Load older versions, then Tab twice to View current version.",
+          "When loading finishes, focus stays on View current version. Press Enter to view v8.",
           "Reload the story on Draft. Press Enter on Load older versions. During the five-second read, press Shift+Tab to return to Viewing version, then Alt+ArrowDown and ArrowDown to highlight v8.",
           "Wait for v5, v4, and v3 to load. The menu stays open with v8 highlighted, and Configuration still shows Draft.",
           "Press ArrowUp to highlight Draft, then Escape to close the menu without changing the viewed version.",
@@ -2340,6 +2352,31 @@ export function createAgentDetailScenarios({
           "Open draft and check the hint beside the enabled Deploy new version button. It reads “v7 was queued at the last check.”",
         ],
       },
+      deploymentPendingTabs: {
+        group: "Pages/Agent detail",
+        name: "Plugins while deployment status loads",
+        path: `${candidateVersion}&tab=configuration`,
+        scrollToTabs: false,
+        deployed: true,
+        candidateDeploymentStatus: "queued",
+        candidateSelected: true,
+        rules: [
+          {
+            suffix: "/deployments/rev_00000000-0000-4000-8000-000000000007",
+            once: true,
+            delayMs: 10_000,
+          },
+        ],
+        description:
+          "The first simulated deployment read takes ten seconds. Configuration opens while the Console waits for v7’s status.",
+        steps: [
+          "Open the preview in its own tab. While Latest visible deployment shows Loading, point at Plugins.",
+          "Wait for Queued and the notice above the summary. Click without moving. Plugins should open for v7.",
+          "Repeat at 390 px. Scroll to the tabs if needed.",
+          "In a short window, focus Configuration and press Right Arrow while the status loads. When Queued appears, Plugins should still be visible. Press Enter to open it.",
+          "Reload at the top and leave the pointer away from the tabs. The notice should appear without scrolling the page.",
+        ],
+      },
       deploymentRunning: {
         group: "Pages/Agent detail",
         name: "New version in progress",
@@ -2922,6 +2959,31 @@ export function createAgentDetailScenarios({
           "At phone width, the failure, both recovery links, and selected version are still near the top.",
         ],
       },
+      deploymentFailureFocus: {
+        group: "Pages/Agent detail",
+        name: "Refresh stays in view when deployment fails",
+        path: `${candidateVersion}&tab=configuration`,
+        scrollToTabs: false,
+        deployed: true,
+        candidateDeploymentStatus: "queued",
+        candidateFailsOnPoll: true,
+        candidateFailure: admissionFailure,
+        rules: [
+          {
+            suffix: "/deployments/rev_00000000-0000-4000-8000-000000000007",
+            skip: 1,
+            once: true,
+            delayMs: 10_000,
+          },
+        ],
+        description:
+          "The first poll waits ten extra seconds so you can position the pointer and move focus before the simulated failure.",
+        steps: [
+          "Open the preview in its own tab. While v7 is queued, use the keyboard to focus Refresh. Scroll until Refresh is near the top and point at Plugins.",
+          "Without moving the pointer, press Tab and then Shift+Tab. When v7 fails, Refresh should still be visible with its focus outline. Press Enter to refresh v7.",
+          "Reload and only point at Plugins. When v7 fails, click without moving. Plugins should open for v7. Repeat both checks at phone width.",
+        ],
+      },
       deploymentFailsWhileWatching: {
         group: "Pages/Agent detail",
         name: "Deployment fails while watching",
@@ -3048,11 +3110,7 @@ export function createAgentDetailScenarios({
         path: candidateVersion,
         deployed: true,
         candidateDeploymentStatus: "failed",
-        candidateFailure: {
-          code: "EXECUTION_ADMISSION_UNAVAILABLE",
-          message:
-            "This version was admitted for protected execution that the Installation can no longer provide, for example after its Credential Proxy changed. Deploy again; if the deploy is refused, ask an Installation administrator to check the Credential Proxy.",
-        },
+        candidateFailure: admissionFailure,
         description:
           "v7 failed because the Installation's protected execution changed after admission. OCC's step table says deploying again can help, so the recovery offers Deploy again first and adds no logs advice.",
         steps: [
@@ -4078,6 +4136,31 @@ export function createAgentDetailScenarios({
         ],
         gap: "The preview simulates a change in read access. It does not change grants.",
       },
+      olderVersionAccess: {
+        group: "Pages/Agent detail",
+        name: "Older version access",
+        path: draft.replace("revision=draft", `revision=${historicalVersion}&tab=configuration`),
+        deployed: true,
+        revisionHistory: 3,
+        revisionPageSize: 2,
+        scrollToTabs: false,
+        rules: [
+          {
+            suffix: `/revisions/${historicalVersion}`,
+            once: true,
+            status: 403,
+            code: "FORBIDDEN",
+          },
+        ],
+        description:
+          "A link opens a version outside the first page of history. Its first snapshot read is refused. Loading older versions identifies it as v1.",
+        steps: [
+          "Open the preview in its own tab. Check that Configuration leaves open whether the linked version exists.",
+          "Tab to Load older versions and press Enter. Focus returns to Viewing version on v1. Check that Configuration now explains the refused read and how to check again.",
+          "Use Refresh at the top of the page. The v1 snapshot opens and Read denied clears. v3 stays selected for service.",
+        ],
+        gap: "The preview simulates two versions per page and a change in read access.",
+      },
       deploymentSnapshotUnavailable: {
         group: "Pages/Agent detail",
         name: "Deployment snapshot unavailable",
@@ -4606,6 +4689,13 @@ export function createAgentDetailRepositoryScenarios(
       "Reset, remove example/application, and select example/handbook. Save succeeds with inherited Read-only access.",
     ],
   } satisfies AgentDetailScenario;
+  const repositorySaveConflict = {
+    path: "/namespaces/ns_00000000-0000-4000-8000-000000000001/agents/agt_00000000-0000-4000-8000-000000000001",
+    method: "PATCH",
+    status: 409,
+    code: "RESOURCE_CONFLICT",
+    once: true,
+  };
   const staleGitHubAccountClear = {
     ...repositoryEditor,
     name: "Reload after a stale GitHub account Clear",
@@ -4619,12 +4709,8 @@ export function createAgentDetailRepositoryScenarios(
     repositoryAssignmentVersion: "a".repeat(32),
     rules: [
       {
-        path: "/namespaces/ns_00000000-0000-4000-8000-000000000001/agents/agt_00000000-0000-4000-8000-000000000001",
-        method: "PATCH",
-        status: 409,
-        code: "RESOURCE_CONFLICT",
+        ...repositorySaveConflict,
         details: [{ path: "/expectedRepositoryAssignmentVersion", code: "INVALID_VALUE" }],
-        once: true,
       },
     ],
     description:
@@ -4672,5 +4758,18 @@ export function createAgentDetailRepositoryScenarios(
     repositoryCollaboratorReadOnly,
     staleGitHubAccountClear,
     staleRepositorySelection,
+    repositoryApprovalConflict: {
+      ...staleGitHubAccountClear,
+      name: "Review GitHub choices after a refused save",
+      rules: [repositorySaveConflict],
+      description:
+        "The first repository save conflicts with the saved state. The response does not identify an assignment change.",
+      steps: [
+        "Select Website (acme/site) and save repository access. Check that the selection stays visible and the message explains Cancel.",
+        "Select Cancel. Check that the account stays assigned and Website is no longer selected.",
+        "Select Website again and save. Check for Repository access saved.",
+      ],
+      gap: "The preview simulates the refusal and keeps the same choices. The Controller-backed browser test changes the GitHub approval.",
+    } satisfies AgentDetailScenario,
   };
 }

@@ -152,6 +152,9 @@ test(
         secrets,
       },
     );
+    t.mock.method(globalThis, "fetch", () => {
+      throw new Error("Unexpected network request outside the sign-in fixtures");
+    });
     const idp = fakeOidc(t, { clientId, clientSecret });
     const address = clientAddresses("198.20");
     // Password onboarding on the default install, before OIDC is configured.
@@ -212,6 +215,8 @@ test(
       });
     const session = async (cookie: string): Promise<unknown> =>
       authOperation("read the session", () => currentSession(activeApp(), cookie));
+    const sessionUserId = async (cookie: string) =>
+      text(record(record(await session(cookie)).user).id);
     async function assertSignIn(
       subject: string,
       userId: string,
@@ -220,7 +225,7 @@ test(
       const signInAttempt = await signIn({ subject, ...options });
       assert.equal(signInAttempt.callback.headers.location, "/console/");
       const cookie = sessionCookie(signInAttempt.callback);
-      assert.equal(text(record(record(await session(cookie)).user).id), userId);
+      assert.equal(await sessionUserId(cookie), userId);
       return { ...signInAttempt, cookie };
     }
     const assertReceiptExchange = async (exchange: InjectedResponse, cookie: string) => {
@@ -399,20 +404,27 @@ test(
       await assertSignIn(memberSubject, member.id);
     });
 
-    await t.test("a rotated signing key verifies on the next callback", async () => {
-      // An authorization issued under the old key fails once that key is withdrawn.
+    async function beginMemberSignIn() {
       const start = await startSignIn();
       assert.equal(start.statusCode, 200);
       const url = text(responseData("OIDC start", start).url);
       const state = new URL(url).searchParams.get("state");
       assert.ok(isBindingValue(state), "OIDC sends a valid authorization state");
       const code = text(idp.authorize(url, { subject: memberSubject }));
+      const cookie = cookieHeaderFromSetCookie(start.headers["set-cookie"]);
+      return () =>
+        activeApp().inject({
+          url: `/api/auth/providers/oidc/callback?state=${state}&code=${code}`,
+          remoteAddress: address(),
+          headers: { cookie },
+        });
+    }
+
+    await t.test("a rotated signing key verifies on the next callback", async () => {
+      // An authorization issued under the old key fails once that key is withdrawn.
+      const finish = await beginMemberSignIn();
       idp.rotate();
-      const stale = await activeApp().inject({
-        url: `/api/auth/providers/oidc/callback?state=${state}&code=${code}`,
-        remoteAddress: address(),
-        headers: { cookie: cookieHeaderFromSetCookie(start.headers["set-cookie"]) },
-      });
+      const stale = await finish();
       assert.equal(stale.headers.location, "/console/?authError=oidc");
       // The JWKS is read for every callback, so the new key works without a restart.
       await assertSignIn(memberSubject, member.id);
@@ -462,16 +474,27 @@ test(
       });
     });
 
-    await t.test("the coverage report drops accounts once their identity is attached", async () => {
+    await t.test("moving token and JWKS hosts preserves sessions and pending sign-in", async () => {
+      const { cookie } = await assertSignIn(memberSubject, member.id);
+      const finish = await beginMemberSignIn();
       await activeApp().close();
       app = undefined;
+      idp.issuer = {
+        ...fixtureOidcIssuer,
+        tokenUrl: "https://token.idp.example.test/token",
+        jwksUrl: "https://keys.idp.example.test/certs",
+      };
       const log = memoryLogger();
-      app = await composeApp(recoveryOnly(oidcUpgradeSettings(admin.id)), {
+      app = await composeApp(recoveryOnly(oidcUpgradeSettings(admin.id, idp.issuer)), {
         logger: log.logger,
       });
       const warning = first(coverageWarnings(log));
       assert.deepEqual(warningUserIds(warning).sort(), [both.id, stranded.id].sort());
       adminHeaders = await signInAdmin(app);
+      assert.equal(await sessionUserId(cookie), member.id);
+      const callback = response(await finish());
+      assert.equal(callback.headers.location, "/console/");
+      assert.equal(await sessionUserId(sessionCookie(callback)), member.id);
     });
 
     await t.test("an issuer change ends old sessions and needs a new attach", async () => {

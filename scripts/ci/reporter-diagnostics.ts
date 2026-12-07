@@ -383,6 +383,25 @@ export function projectFailureDiagnostic(
   if (!isRecord(diagnostic)) {
     return undefined;
   }
+  if (diagnostic.kind === "owner-first-agent") {
+    const invocation = ownFailureData(diagnostic, "invocation");
+    if (invocation !== "initial" && invocation !== "repeat") {
+      return undefined;
+    }
+    // execFile appends stderr to its error message. Only trust that copy after a
+    // normal exit. A killed or overflowing child can leave a convincing prefix.
+    const stderr = ownFailureData(error, "stderr");
+    const message = ownFailureData(error, "message");
+    const complete =
+      ownFailureData(error, "code") === 1 &&
+      ownFailureData(error, "signal") === null &&
+      ownFailureData(error, "killed") === false &&
+      typeof stderr === "string" &&
+      typeof message === "string" &&
+      message.indexOf("\n") >= 0 &&
+      message.slice(message.indexOf("\n") + 1) === stderr;
+    return { kind: "owner-first-agent", invocation, complete };
+  }
   if (diagnostic.kind === "skipper-operation") {
     return skipperOperationDiagnostic(diagnostic);
   }
