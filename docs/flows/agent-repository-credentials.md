@@ -1,53 +1,47 @@
 ---
 created: "2026-09-18"
 updated: "2026-12-06"
-last_updated_session: "authoring-run/4bb93cfd-237b-4a4d-ac32-8794d82d7bd8"
+last_updated_session: "authoring-run/913380e3-d6b1-4bd8-826f-73d2fad5b043"
 ---
 
 # Agent repository credential flow
 
 ## Overview
 
-OCC saves the approved Repository grants on each Agent revision at deployment.
-The Worker delivers and withdraws access. OpenShell checks requests against
-the admitted grants. Branch protection is outside Credential Design 1.0.
-See [setup](../guides/repository-credentials.md) and [qualification](../testing/repository-credentials.md).
+OCC pins grants at deployment. OpenShell and Box enforce Source-backed access.
+[Prepared Git](#prepared-repository-sessions) uses a broker.
+Credential Design 1.0 excludes branch protection.
+[Setup](../guides/repository-credentials.md) · [Qualification](../testing/repository-credentials.md)
 
 ## Entry Points
 
 - `apps/controller/src/console/agents/repositories.mts:createRepositoryFields`
-  renders approved choices.
+  lists repositories.
 - `packages/occ/src/agent-deployment-admission.ts:prepareGitHubRepository` resolves the Source.
-- `apps/controller/src/worker.ts:ControllerWorker.prepareRevision` starts runtime preparation.
+- `apps/controller/src/worker.ts:ControllerWorker.prepareRevision` prepares execution.
 
 ## Flow
 
 ### TokenService Git
 
-Console-managed Git starts with App verification. Configured Git starts with the draft.
+Box and new OpenShell revisions admit Git routes for every Sandbox process.
+Older OpenShell revisions retain executable restrictions.
 
 ```mermaid
----
-config:
-  htmlLabels: true
----
-flowchart TB
-  Preview["<b>Verify App</b><br/>List accounts before storage"] --> Approve["<b>Administrator</b><br/>Approve accounts and assign access"]
-  Approve --> Draft["<b>Agent editor</b><br/>Choose eligible repositories"]
+graph TD
+  Preview["<b>Console</b><br/>Verify App and preview accounts<br/>before saving the key"] --> Approve["<b>Installation administrator</b><br/>Approve installations, grant Namespace access<br/>and assign Client and account"]
+  Approve --> Draft["Editor selects repositories"]
+  Registry["Configured Git"] --> Draft
   Draft --> Deploy["<b>Deploy</b><br/>Check caller, GitHub and policy"]
-  Deploy --> Source["<b>TokenService Source</b><br/>Reuse or mint"]
-  Source --> Revision["<b>Agent revision</b><br/>Source and exact request rules"]
-  Revision --> Proxy["<b>Credential Proxy</b><br/>Worker checks access"]
-  Proxy --> Git["<b>OpenShell</b><br/>Injects on admitted Git or publication routes"]
-
-  classDef state fill:#EDF2F7,stroke:#879AB0,color:#25364A,stroke-width:1px
-  classDef operation fill:#EBF3F0,stroke:#7F9D93,color:#2B4038,stroke-width:1px
-  Loss["<b>Access reduced</b><br/>Saved locally or confirmed at GitHub"] --> Remove["<b>Worker</b><br/>Withdraw affected revisions"]
-  Revision -.-> Remove
-
-  class Draft,Revision,Loss state
-  class Preview,Approve,Deploy,Source,Proxy,Git,Remove operation
+  Deploy --> Source["<b>TokenService Source</b><br/>Reuse or create"]
+  Source --> Revision["<b>Agent revision</b><br/>Source reference and rules"]
+  Revision --> Git["Worker checks access"]
+  Git --> Inject["OpenShell or Box injects tokens<br/>on credential routes"]
+  Revision -->|Access reduced| Remove["Worker withdraws access"]
 ```
+
+Git may continue during [withdrawal](../reference/credential-sources/withdrawal.md). [OpenShell](openshell-sandbox-provisioning.md#6-withdraw-git-without-retiring-the-execution) can detach in place.
+[Box](../reference/credential-sources/withdrawal.md#remove-git-write-access-from-one-strands-box-agent) requires retiring the Pod and credential copies.
 
 ### Prepared repository sessions
 
@@ -352,10 +346,9 @@ See [tests](../../tests/integration/postgres-standing-expiry-authority.test.ts).
 
 `updateAgent` commits finite removal under Namespace/Agent locks through `withdrawFinite` (including staged GitHub App downgrades and Client changes): irreversible closure and cleanup with original deployment authority. The [guard](../../migrations/0074_finite_repository_session_withdrawal.sql) rejects sessions. Re-add, Stop supersession and stale-lease transfer cannot restore Git. Pending or denied Stop permits Git detachment, not retirement or running maintenance. Cleanup waits for running intent; authority loss, replacement and terminal retirement win.
 
-`PostgresWorkQueue.repositoryExpiryState` prioritizes retirement. `completeActivatedRevision`
-retains supervision while removal is pending. `REPOSITORY_ACCESS_WITHDRAWN` records
-withdrawal. For a Source-backed deployment, [native withdrawal](openshell-sandbox-provisioning.md#6-withdraw-git-without-retiring-the-execution)
-removes the Git and publication rules owned by the Repository binding.
+`PostgresWorkQueue.repositoryExpiryState` prioritizes retirement.
+`completeActivatedRevision` supervises pending removal. `REPOSITORY_ACCESS_WITHDRAWN`
+records withdrawal. OpenShell can remove the binding’s Git and publication rules.
 
 `ControllerWorker.processAgentDeletion` retires Compute and queues version-keyed cleanup
 without waiting for sessions. `PostgresWorkQueue.completeAgentDeletion`
@@ -396,8 +389,8 @@ See [repository credential tests](../testing/repository-credentials.md).
 
 ## Changelog
 
+- 2026-12-06 17:06: Clarify Git delivery and withdrawal. (authoring-run/913380e3-d6b1-4bd8-826f-73d2fad5b043 - e67c0f6ed89faa8e563e35dc6bcdaa5d94eeb5fb)
 - 2026-12-06 01:36: Trace the single-repository Actions job log read. (authoring-run/4bb93cfd-237b-4a4d-ac32-8794d82d7bd8 - da40f288c6632bee9c055d116d4203fd7a643f07)
-
 - 2026-12-04 23:45: Explain when Compute loads the GitHub REST skill for Source grants. (authoring-run/a078fc36-c196-4fa5-898a-090572529bbd - 8e16945c9ed3cb0a857b7423ede9528dedf5aa96)
 - 2026-12-04 23:40: Trace conflict recovery for overlapping repository removals. (authoring-run/60ded7a9-af9d-4fc4-a84a-a2adcc37e7c7 - 0c9e14893f3d6c18c0c8dc9e3398b5d2d6619e33)
 - 2026-12-04 22:37: Show how the prepared broker serves Git and draft requests while Source grants use stock gh. (authoring-run/32facce4-0e97-4c9c-b7b6-ac4950680c7c - 0b8e7c19939df7eb55cbeca2acb45f5ee2a384fc)

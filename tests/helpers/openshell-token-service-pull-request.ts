@@ -109,6 +109,12 @@ export async function runNativePullRequestProofs(
   }
 }
 
+export function reportsPullRequestLink(reply: string, link: string): boolean {
+  const forms = [link, `*${link}*`, `**${link}**`];
+  const words = reply.split(/[\s<>()`"']+/u);
+  return words.some((word) => forms.includes(word.replace(/[.,;:!?]$/u, "")));
+}
+
 export async function prepareNativePullRequest({
   repository,
   repositoryId,
@@ -240,7 +246,10 @@ export async function prepareNativePullRequest({
     );
     number = pull.number;
     if (!open) {
-      assert.ok(reply.includes(link), "The Agent must report the real GitHub pull request link.");
+      assert.ok(
+        reportsPullRequestLink(reply, link),
+        "The Agent must report the real GitHub pull request link.",
+      );
     }
   };
 

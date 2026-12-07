@@ -14,6 +14,7 @@ import { createGitHubAppRepositoryObserver } from "../helpers/github-app-observe
 import { listen } from "../helpers/listen.ts";
 import {
   PublicationFailure,
+  reportsPullRequestLink,
   runNativePullRequestProofs,
 } from "../helpers/openshell-token-service-pull-request.ts";
 import { cleanupRepositoryJourney } from "../helpers/repository-remote-cleanup.ts";
@@ -451,4 +452,14 @@ test("OpenShell retains the branch when the PR list disagrees with the publicati
   await visible.cleanup();
   assert.deepEqual(visible.mutationCounts(), { closeRequests: 1, pushCount: 1 });
   assert.equal(await visible.remoteSha(branchRef), undefined);
+});
+
+test("OpenShell requires the complete draft link in the goal reply", () => {
+  const link = `https://github.com/${repository}/pull/42`;
+  for (const reply of [`Created ${link}.`, `[draft](${link})`, `<${link}>`, `**${link}**`]) {
+    assert.ok(reportsPullRequestLink(reply, link));
+  }
+  for (const reply of [`${link}0`, `[draft](${link}0)`, `[${link}](${link}0)`, `${link}/files`]) {
+    assert.equal(reportsPullRequestLink(reply, link), false);
+  }
 });

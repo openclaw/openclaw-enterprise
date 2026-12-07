@@ -1,7 +1,7 @@
 ---
 created: 2026-08-20
-updated: 2026-11-22
-last_updated_session: authoring-run/e2bf3c80-1ad0-4e71-b380-f12048c9fc37
+updated: 2026-12-05
+last_updated_session: authoring-run/0239529e-971c-4904-a8b8-c80b4c115067
 ---
 
 # Compute Driver Lifecycle Hooks Flow
@@ -92,6 +92,17 @@ Pending or failed setup blocks readiness. Retries recheck completed effects;
 there is no Namespace compensation. OpenShell can create its namespace-owned
 gateway before any Agent exists. See [Namespace hooks](../reference/drivers/namespace-lifecycle.md).
 
+For the guarded stock Box tenant, Compute resolves the live Namespace before
+infrastructure writes. `apps/controller/src/drivers/compute/kubernetes/index.ts:StockKubernetesNamespace.verify`
+checks the UID, owner, Gateway membership, lifecycle, and six Pod Security labels.
+Compute leaves Namespace metadata to the operator, reconciles tenant resources,
+and verifies the binding again before reporting readiness.
+`apps/controller/src/drivers/compute/kubernetes/index.ts:resolveKubernetesControlNamespace`
+uses the same check for Configuration and Secret storage. A mismatch stops the
+operation before the Drivers access namespaced resources. Both deletion paths
+refuse the bound Namespace. See the
+[operator sequence](../reference/drivers/kubernetes-compute/configuration.md#guarded-stock-box-tenant).
+
 ### 4. Validate launch contributions before starting a workload
 
 `apps/controller/src/drivers/compute/lifecycle-hooks.ts:ComputeLifecycleDispatcher.beforeWorkloadStart`
@@ -179,6 +190,8 @@ after the remaining resources. The worker settles deletion only from the resulti
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-05 00:58: Trace guarded Namespace verification through Compute and tenant storage. (authoring-run/0239529e-971c-4904-a8b8-c80b4c115067 - 01ed803af1f27b45d0d4a11e750e60b24bc52ae9)
 
 - 2026-11-22 21:57: Correct Namespace readiness and workload hook cleanup branches. (authoring-run/e2bf3c80-1ad0-4e71-b380-f12048c9fc37 - 51156ad89111a818a4515e3f902d7e6fbc09f065)
 
