@@ -825,6 +825,7 @@ exec "$real_python" "$@"
       { kind = "Deployment", replicas = 1, namespace = "system", release = "oce" } = {},
     ) {
       return {
+        apiVersion: "apps/v1",
         kind,
         metadata: { namespace, name: "extra" },
         spec: {
@@ -857,16 +858,16 @@ exec "$real_python" "$@"
       assert.equal(existsSync(join(f.evidence, "helm-started")), false);
     }
     const f = await fixture(t);
-    const own = writer("api");
-    own.metadata.name = "openclaw-enterprise-api";
+    const other = writer("api", { namespace: "elsewhere" });
+    other.metadata.name = "openclaw-enterprise-api";
     await writeFile(
       join(f.directory, "state.json"),
       JSON.stringify({
         ...(await f.state()),
         workloadInventory: [
-          own,
-          writer("worker", { replicas: 0 }),
+          other,
           writer("api", { namespace: "elsewhere" }),
+          writer("worker", { replicas: 0 }),
           writer("api", { release: "other" }),
           writer("collector"),
         ],
@@ -2201,6 +2202,32 @@ exec "$real_python" "$@"
       await Promise.all(runs);
     },
   );
+
+  test("a Worker that loses availability during Doctor blocks completion until resume", async (t) => {
+    const f = await fixture(t, { agent: true });
+    // The Agent stays healthy and the Worker still requests one replica. Kubernetes
+    // can omit availableReplicas when the only Worker Pod becomes unavailable.
+    await updateDoctorFixtureState(f, { afterDoctor: { unavailableWriter: "worker" } });
+    const failure = await expectUpgradeFailure(f.run(), "the upgrade must stay resumable");
+    assert.match(failure.stderr, /openclaw-enterprise-worker.*after-workloads\.json.*resume/u);
+    assert.doesNotMatch(failure.stdout, /Upgraded/u);
+    assert.equal(existsSync(join(f.evidence, "completed")), false);
+    const rollout: unknown = JSON.parse(await f.readEvidence("after-worker-deployment.json"));
+    assert.equal(field(field(rollout, "status"), "availableReplicas"), 1);
+    const final: unknown = JSON.parse(await f.readEvidence("after-workloads.json"));
+    const worker = list(field(final, "items"), "final workloads").find(
+      (item) => field(field(item, "metadata"), "name") === "openclaw-enterprise-worker",
+    );
+    assert.equal(field(field(worker, "spec"), "replicas"), 1);
+    assert.equal(field(field(worker, "status"), "availableReplicas"), undefined);
+
+    await updateDoctorFixtureState(f, { unavailableWriter: null });
+    await f.run("--resume");
+    assert.ok(existsSync(join(f.evidence, "completed")));
+    const state = await f.state();
+    assert.equal(state.helmSubmissions, 1);
+    assert.equal(state.dispatches, 1);
+  });
 
   // Doctor passing proves nothing about a gateway that Kubernetes then evicted, replaced
   // or restarted (finding 2736: node memory pressure evicted a gateway after its Doctor

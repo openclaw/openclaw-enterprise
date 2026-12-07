@@ -678,10 +678,10 @@ require_mutable_installation_secret() {
 }
 
 check_installation_update_access() {
-  local decision
+  local decision next_step=$1
   if decision=$(named_access_review update "" secrets "$installation_secret" 15); then
     [[ "$decision" == true ]] ||
-      die "Kubernetes denied update on Installation Secret $namespace/$installation_secret. Obtain update access before upgrading."
+      die "Kubernetes denied update on Installation Secret $namespace/$installation_secret. $next_step"
   else
     warn "Could not verify update access to the Installation Secret. The upgrade requires update permission on that Secret."
   fi
@@ -1484,8 +1484,10 @@ PYTHON
 }
 
 acknowledge_preflight_check() {
-  acknowledge_preflight "$@" ||
-    die "preflight create acknowledged, but local identity evidence could not be confirmed; no OCC writer was stopped."
+  acknowledge_preflight "$@" && return 0
+  local observation="preflight create acknowledged"
+  [[ "$1" != *-pod ]] || observation="preflight child Pod observed"
+  die "$observation, but local identity evidence could not be confirmed (preflight-$1-identity.json). This check did not stop any OCC writers. Verify the API and Worker state and keep previously stopped writers offline. Preserve the original evidence directory and any sibling journals. Confirm cleanup of temporary preflight resources before continuing."
 }
 source scripts/lib/upgrade-preflight-cleanup.sh
 if ((migration_apply_only == 0)); then
@@ -1784,16 +1786,24 @@ No ${writer_qualifier}OCC writer was stopped; the old release keeps serving. Cor
           elif [[ -n "$name_refusal" ]]; then
             message="the $component startup preflight stopped: $name_refusal (INSTALLATION_NAME_INVALID) No ${writer_qualifier}OCC writer was stopped; the old release keeps serving. Rename the Installation as in docs/guides/deploy/production-upgrade-recovery.md#correct-an-invalid-installation-name, then start again with a new evidence directory."
           elif [[ -n "$refusal" ]]; then
-            message="the $component startup preflight stopped: $refusal No ${writer_qualifier}OCC writer was stopped; the old release keeps serving."
-            if [[ "$refusal" == *split-layout* ]]; then
-              message+=" See docs/reference/drivers/kubernetes-compute.md#existing-split-layout-installations."
-            elif [[ "$refusal" == *"openclaw-execution chart"* ]]; then
-              message+=" Upgrade the execution release as in docs/testing/kubernetes.md#upgrade-the-execution-chart, then start again with a new evidence directory."
-            elif [[ "$refusal" == *"execution cluster tenant grant review failed"* ]]; then
-              message+=" The Pod used its execution cluster kubeconfig, which must list Namespaces and create SelfSubjectAccessReviews there; fix that access and start again with a new evidence directory."
-            else
-              message+=" The Pod uses the installed release's service account and RBAC and only the chart's dependency egress (preflight-networkpolicy.json); fix its Kubernetes API access and start again with a new evidence directory."
-            fi
+            message="the $component startup preflight stopped: $refusal No ${writer_qualifier}OCC writer was stopped."
+            # A webhook error can mention a chart or storage layout without
+            # establishing that the release needs either change.
+            case "$refusal" in
+              "Kubernetes Compute startup preflight refused the candidate release: Existing split-layout Gateway storage prevents this single-cluster upgrade."*)
+                message+=" See docs/reference/drivers/kubernetes-compute.md#existing-split-layout-installations."
+                ;;
+              "Kubernetes Compute startup preflight refused the candidate release: The execution cluster's tenant $component grant in Namespace "*" lacks "*"Upgrade the openclaw-execution chart before this release."*)
+                message+=" Upgrade the execution release as in docs/testing/kubernetes.md#upgrade-the-execution-chart."
+                ;;
+              "Kubernetes Compute startup preflight could not complete: The execution cluster tenant grant review failed:"*)
+                message+=" Check why the execution cluster could not evaluate the review. The preflight kubeconfig must allow listing Namespaces and creating SelfSubjectAccessReviews."
+                ;;
+              *)
+                message+=" Inspect preflight-$component.log, preflight-$component-status.json, preflight-$component-job.json and preflight-networkpolicy.json before changing access."
+                ;;
+            esac
+            message+=" Resolve the cause and confirm cleanup before repeating preflight with a new evidence directory."
           else
             message=$(tail -n 3 "$evidence_dir/preflight-$component.log" | tr '\n' ' ' | cut -c 1-600)
             [[ -n "${message// /}" ]] || message="no output (see preflight-$component-status.json). "
@@ -3052,7 +3062,7 @@ if [[ -f "$evidence_dir/before-candidate-installation-secret.json" ]] ||
   if [[ ! -f "$evidence_dir/before-candidate-installation-secret.json" ]]; then
     require_mutable_installation_secret "$live_installation_secret" \
       "Stage a versioned immutable successor with the final candidate Installation configuration. Pass --candidate-values with installation.secretName set to the successor and use a fresh evidence directory. See docs/guides/deploy/immutable-installation-upgrade.md."
-    check_installation_update_access
+    check_installation_update_access "Obtain update access before upgrading."
   fi
   touch "$evidence_dir/installation-changed"
   installation_checksum=$(
@@ -3347,6 +3357,9 @@ if ((helm_complete == 0)); then
     ! matches_yaml "$evidence_dir/current-live-installation.yaml" "$candidate_installation"; then
     require_mutable_installation_secret "$live_secret" \
       "The prepared upgrade is bound to the recorded Installation Secret. Keep the maintenance freeze and preserve the original inputs and evidence. See docs/guides/deploy/production-upgrade-command.md#stop-when-the-recorded-installation-secret-is-immutable."
+    if ((resume)); then
+      check_installation_update_access "Keep the maintenance freeze. Restore update access and resume with the original inputs and evidence."
+    fi
     replace_installation_secret=1
   fi
   if [[ -f "$evidence_dir/helm-started" ]]; then
@@ -4426,6 +4439,8 @@ jq -e --arg recovered "$recovered_revision" --slurpfile submission "$evidence_di
   die "$final_helm_refusal"
 "${kube[@]}" get deployments,statefulsets,pods,persistentvolumeclaims --all-namespaces \
   --output json >"$evidence_dir/after-workloads.json"
+python3 scripts/upgrade-deployment-identity.py completion "$evidence_dir" "$namespace" "$release" ||
+  die "could not verify OCC writers in the final workload inventory; completion was not recorded."
 # Record the terminal state only after every required check and evidence read.
 # A lost final console message must not permit another run after the window closes.
 (

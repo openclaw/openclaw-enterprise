@@ -8093,6 +8093,7 @@ export async function renderAgentDetail(
       saveState = "saving";
       update();
       let mutationStarted = false;
+      let submittedGitHubAccount = false;
       let saved = false;
       try {
         const fresh = await readAgent();
@@ -8114,6 +8115,7 @@ export async function renderAgentDetail(
         const repositoryAccess = fields.access();
         const expectedRepositoryAssignmentVersion = agent.repositoryAssignmentVersion;
         mutationStarted = true;
+        submittedGitHubAccount = repositoryAccess.githubInstallationId !== undefined;
         const savedAgent = agentForPage(
           await request(path, {
             method: "PATCH",
@@ -8143,12 +8145,12 @@ export async function renderAgentDetail(
           return;
         }
         const failure = requestFailure(error);
+        const conflict = failure.status === 409 && failure.code === "RESOURCE_CONFLICT";
         if (failure.status === 401) {
           context.onExpired();
         } else if (
           mutationStarted &&
-          failure.status === 409 &&
-          failure.code === "RESOURCE_CONFLICT" &&
+          conflict &&
           requestErrorDetails(error).some(
             ({ path, code }) =>
               path === "/expectedRepositoryAssignmentVersion" && code === "INVALID_VALUE",
@@ -8156,6 +8158,12 @@ export async function renderAgentDetail(
         ) {
           saveState = "conflict";
           refuse("The GitHub account assignment changed. Reload this draft before saving.");
+        } else if (submittedGitHubAccount && !saved && conflict) {
+          // A changed GitHub approval can leave the assignment version intact. Other
+          // conflicts have the same response, so let the editor choose whether to reload.
+          refuse(
+            "Repository access was not saved. Your edits are still here. Cancel discards them and reloads the GitHub account and repository choices.",
+          );
         } else {
           refuse(
             rejectionMessage(
