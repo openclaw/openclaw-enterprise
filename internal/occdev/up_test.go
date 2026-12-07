@@ -124,7 +124,11 @@ func TestComposeKubernetesClusterCreateDisablesImageGCAndRollbackVerifiesImageVo
 
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			err := Up(ctx, Options{Repository: os.Getenv("OCC_TEST_REPOSITORY")})
+			var output strings.Builder
+			err := Up(ctx, Options{Repository: os.Getenv("OCC_TEST_REPOSITORY"), Out: &output})
+			if strings.Contains(output.String(), "[occ-dev-progress]") {
+				t.Fatal("Docker startup must not report a single Podman stage")
+			}
 			// Fail after cluster creation so every case reaches rollback verification.
 			if err == nil || !strings.Contains(err.Error(), "k3d kubeconfig get occ-dev-hybrid failed: exit status 41") {
 				t.Fatalf("expected kubeconfig export failure to trigger rollback, got %v; commands: %v", err, commands())
@@ -160,6 +164,159 @@ func TestComposeKubernetesClusterCreateDisablesImageGCAndRollbackVerifiesImageVo
 				if _, statErr := os.Stat(stateDir); !os.IsNotExist(statErr) {
 					t.Errorf("expected state directory %s to be removed, stat = %v", stateDir, statErr)
 				}
+			}
+		})
+	}
+}
+
+func TestComposeKubernetesPreflightGatesNodeOnCodexVerificationMode(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		mode           string
+		want           string
+		wantDockerCall bool
+	}{
+		{name: "default requires node", mode: "", want: "node is required on PATH"},
+		{name: "workspace-write requires node", mode: "workspace-write", want: "node is required on PATH"},
+		{name: "danger-full-access skips node", mode: "danger-full-access", want: "a running docker container engine with its Compose provider is required", wantDockerCall: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			state := filepath.Join(root, "state")
+			for _, key := range []string{"OCC_AUTH_COOKIE_DOMAIN", "OCC_DEVELOPMENT_AUTH_COOKIE_DOMAIN"} {
+				t.Setenv(key, "")
+				if err := os.Unsetenv(key); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, key := range []string{"OCC_DEVELOPMENT_SIGN_IN", "DOCKER_CONTEXT", "OCC_DEVELOPMENT_PROTECTED_EGRESS", "OCC_DEVELOPMENT_CHANNEL_EGRESS"} {
+				t.Setenv(key, "")
+			}
+			for key, value := range map[string]string{
+				"OCC_DEVELOPMENT_COMPUTE_DRIVER":          "kubernetes",
+				"OCC_DEVELOPMENT_CONTROL_PLANE":           "compose",
+				"OCC_DEVELOPMENT_SANDBOX_DRIVER":          "none",
+				"OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE": tc.mode,
+				"OCC_DEVELOPMENT_STATE_DIRECTORY":         state,
+				"OCC_DEVELOPMENT_KUBERNETES_CLUSTER":      "occ-dev-node",
+				"OCC_DEVELOPMENT_CONTAINER_ENGINE":        "docker",
+				"DOCKER_HOST":                             "unix:///fixture/docker.sock",
+				"OPENCLAW_DEV_PORT":                       "3000",
+				"OCC_DEVELOPMENT_KUBERNETES_API_PORT":     "6443",
+				"OCC_DEVELOPMENT_BROWSER_PORT":            "8443",
+			} {
+				t.Setenv(key, value)
+			}
+			t.Setenv("PATH", t.TempDir())
+			commands := fakeProfileCommands(t, map[string]string{
+				"k3d":     "",
+				"kubectl": "",
+				"docker":  `"version --format {{json .Server}}") exit 1 ;;`,
+			})
+			err := Up(context.Background(), Options{Repository: root})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want substring %q", err, tc.want)
+			}
+			calls := commands()
+			if tc.wantDockerCall {
+				if len(calls) != 1 || calls[0] != "docker version --format {{json .Server}}" {
+					t.Fatalf("expected preflight to advance to engine check without node, got %v", calls)
+				}
+			} else if len(calls) != 0 {
+				t.Fatalf("ran unexpected tool before preflight finished: %v", calls)
+			}
+			if _, statErr := os.Stat(state); !os.IsNotExist(statErr) {
+				t.Fatalf("preflight created state directory: %v", statErr)
+			}
+		})
+	}
+}
+
+// Sample the launcher's public output from inside each tool. A marker written
+// after the tool returns would be missing precisely when QA needs it.
+func TestPodmanComposeReportsStartupBeforeEachWait(t *testing.T) {
+	for _, route := range []string{"build", "selected"} {
+		t.Run(route, func(t *testing.T) {
+			const sample = `grep '^\[occ-dev-progress\] ' "$PROGRESS" | tail -n 1 >> "$SEEN"`
+			composeAPIPortCollisionFixture(t, "", "4000", "3000", map[string]string{
+				"podman-compose": "",
+				"podman": `
+"info") ` + sample + ` ;;
+"info --format json") echo '{"host":{"remoteSocket":{"path":"/run/podman.sock"}}}' ;;
+"compose version"|"compose "*" config --quiet") ;;
+"compose "*" build bootstrap") ` + sample + ` ;;
+"compose "*" up --no-start "*|"compose "*" build postgres "*|"compose "*" up --no-build "*) ;;
+"ps "*"service=bootstrap") echo bootstrap-id ;;
+"ps "*"service=migrate") echo migrate-id ;;
+"ps "*"service=controller") ` + sample + ` ;;
+"ps "*|"volume ls "*|"network ls "*|"container ls "*) ;;
+"inspect --format "*"State.Status"*) echo exited ;;
+"inspect --format "*"State.ExitCode"*) echo 0 ;;
+"inspect --format "*" bootstrap-id") echo '{"image":"controller","user":"1000:1000"}' ;;
+"run "*" -p "*) echo '[1000,1000]' ;;
+"run "*" CHOWN "*) ;;
+"exec k3d-occ-dev-hybrid-server-0 nslookup "*) ` + sample + ` ;;
+"image inspect "*|build*) ` + sample + `; exit 41 ;;
+`,
+				"k3d": `
+"cluster create "*) ` + sample + ` ;;
+"kubeconfig get occ-dev-hybrid") ` + sample + `
+  echo '{"contexts":[{"name":"k3d-occ-dev-hybrid","context":{"cluster":"local"}}],"clusters":[{"name":"local","cluster":{}}]}' ;;
+`,
+				"kubectl": `
+"--kubeconfig "*" get --raw=/version"|"get namespace oce-installation-secrets") ` + sample + ` ;;
+`,
+			})
+			repo := os.Getenv("OCC_TEST_REPOSITORY")
+			t.Setenv("OCC_DEVELOPMENT_CONTAINER_ENGINE", "podman")
+			t.Setenv("PODMAN_COMPOSE_PROVIDER", "podman-compose")
+			t.Setenv("OCC_DEVELOPMENT_KUBERNETES_CLUSTER", "occ-dev-hybrid")
+			t.Setenv("OCC_DEVELOPMENT_K3D_DNS_RESOLVER", "k3d")
+			t.Setenv("OCC_DEVELOPMENT_KEEP_ON_FAILURE", "")
+			t.Setenv("OCC_DEVELOPMENT_BUILD_CA_FILE", "")
+			out, err := os.CreateTemp(repo, "progress")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer out.Close()
+			t.Setenv("PROGRESS", out.Name())
+			t.Setenv("SEEN", filepath.Join(repo, "seen"))
+			want := []string{"engine-selection", "database", "cluster-create", "node-dns", "kubeconfig", "kubernetes-version", "secrets-namespace"}
+			wantErr := "podman failed: exit status 41"
+			if route == "selected" {
+				t.Setenv("OCC_KUBERNETES_RUNTIME_IMAGE", "runtime@"+profileTestDigest)
+				want = append(want, "runtime-selected")
+				wantErr = "explicitly selected runtime image must already exist locally"
+			} else {
+				// Use the checkout's real source identity to reach the build without running an engine.
+				source := filepath.Join("deploy", "runtime", "openclaw-source.json")
+				data, err := os.ReadFile(filepath.Join("../..", source))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(filepath.Join(repo, filepath.Dir(source)), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(repo, source), data, 0600); err != nil {
+					t.Fatal(err)
+				}
+				want = append(want, "runtime-inspect", "runtime-build")
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			if err := Up(ctx, Options{Repository: repo, Out: out}); err == nil || !strings.Contains(err.Error(), wantErr) || strings.Contains(err.Error(), "rollback incomplete") {
+				t.Fatal("expected the runtime operation to fail and rollback to complete")
+			}
+			if _, err := os.Stat(os.Getenv("OCC_DEVELOPMENT_STATE_DIRECTORY")); !os.IsNotExist(err) {
+				t.Fatalf("rollback left the state directory: %v", err)
+			}
+			want = append(want, "rollback")
+			const prefix = "[occ-dev-progress] stage="
+			if got, err := os.ReadFile(os.Getenv("SEEN")); err != nil || string(got) != prefix+strings.Join(want, "\n"+prefix)+"\n" {
+				t.Fatalf("markers observed by tools = %q, %v, want %v", got, err, want)
+			}
+			if got, err := os.ReadFile(out.Name()); err != nil || !strings.HasSuffix(string(got), prefix+"clear\n") {
+				t.Fatalf("rollback marker was not cleared: %v", err)
 			}
 		})
 	}

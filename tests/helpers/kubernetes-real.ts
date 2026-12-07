@@ -821,28 +821,24 @@ export async function assertGatewayModelTurn({
 }) {
   assert.ok(gatewayPassword, "Kubernetes model probes require the loopback gateway password.");
   const endpoint = `${gatewayUrl}/v1/chat/completions`;
-  const denied = await fetch(endpoint, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ model: "openclaw/default", messages: [] }),
+  const payload = JSON.stringify({
+    model: "openclaw/default",
+    stream: false,
+    messages: [
+      { role: "user", content: `Reply with exactly this nonce and no other text: ${nonce}` },
+    ],
   });
+  const chat = (headers: Record<string, string>) =>
+    fetch(endpoint, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body: payload,
+      signal: AbortSignal.timeout(180_000),
+    });
+  const denied = await chat({});
   assert.ok([401, 403].includes(denied.status), "the real gateway must reject unauthenticated use");
 
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${gatewayPassword}`,
-      "content-type": "application/json",
-    },
-    body: JSON.stringify({
-      model: "openclaw/default",
-      stream: false,
-      messages: [
-        { role: "user", content: `Reply with exactly this nonce and no other text: ${nonce}` },
-      ],
-    }),
-    signal: AbortSignal.timeout(180_000),
-  });
+  const response = await chat({ authorization: `Bearer ${gatewayPassword}` });
   const body = await response.text();
   for (const secret of [gatewayPassword, ...secrets]) {
     if (secret) {
