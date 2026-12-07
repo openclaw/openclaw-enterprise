@@ -3,6 +3,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFile, readdir, rename, symlink } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { finished } from "node:stream/promises";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { OpenShellSandboxLogLine } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
@@ -12,6 +13,88 @@ import { runActionsScenario } from "../helpers/openshell-actions-logs.ts";
 import { selectQaMatrix, validateQaInputs } from "../helpers/qa-selection.mjs";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import matrix from "../../scripts/ci/test-suites/qa-matrix.json" with { type: "json" };
+
+async function runShell(executable: string, args: string[], input: string, env: NodeJS.ProcessEnv) {
+  // Writing even an empty string can race a short shell that already exited.
+  const child = spawn(executable, args, {
+    env,
+    stdio: [input.length ? "pipe" : "ignore", "pipe", "ignore"],
+  });
+  const closed = new Promise<number | null>((resolve) => child.once("close", resolve));
+  let failure: Error | undefined;
+  const failed = (error: Error) => {
+    failure ??= error;
+  };
+  child.on("error", failed);
+  assert.ok(child.stdout);
+  const output: string[] = [];
+  child.stdout
+    .on("error", failed)
+    .setEncoding("utf8")
+    .on("data", (part) => output.push(part));
+  // A failed write must fail the fixture, but the caller still owns the child
+  // until close. Observe both before returning or cleaning its directory.
+  const sent = child.stdin && finished(child.stdin, { readable: false }).catch(failed);
+  child.stdin?.end(input);
+  const code = await closed;
+  await sent;
+  if (failure) {
+    throw failure;
+  }
+  return { code: code ?? -1, output: output.join("").trim() };
+}
+
+test("the fixture waits for the shell and reports failed script delivery", async (t) => {
+  const env = { PATH: process.env.PATH };
+  assert.deepEqual(await runShell("sh", ["-c", "printf done"], "", env), {
+    code: 0,
+    output: "done",
+  });
+  assert.deepEqual(await runShell("sh", ["-s"], "printf staged\n", env), {
+    code: 0,
+    output: "staged",
+  });
+  const dir = await temporaryDirectory(t, "qa-actions-pipe-");
+  const marker = dir + "/done";
+  // Close the read end without consuming the pending input. Use more than
+  // the pipe buffer so this checks a real write error without a timing delay.
+  await assert.rejects(
+    runShell(
+      "sh",
+      ["-c", 'exec 0<&-; printf closed > "$1"', "sh", marker],
+      "x".repeat(4 * 1024 * 1024),
+      env,
+    ),
+    { code: /^(EPIPE|ECONNRESET)$/ },
+  );
+  assert.equal(await readFile(marker, "utf8"), "closed");
+});
+
+const expectedJob = "https://api.github.com/repositories/76/actions/jobs/34/logs";
+const expectedCurl = `response=$(/usr/bin/curl -q --proto '=https' --max-time 20 --silent --output /dev/null --write-out '%{http_code}' ${expectedJob} 2>/dev/null) || status=$?`;
+
+function simulateRefusal(script: string, tcp: boolean) {
+  // Check the complete generated command, including the only URL, before
+  // substituting the fixture. A fragment or a second target must not pass.
+  const commands = script.split("\n").filter((line) => line.includes("/usr/bin/curl"));
+  assert.ok(commands.length === 1 && commands[0] === expectedCurl, "unexpected withdrawal command");
+  return (
+    `probe(){ printf 000; return ${tcp ? 35 : 6}; }\n` + script.replace("/usr/bin/curl", "probe")
+  );
+}
+
+test("the withdrawal fixture rejects a different URL or second request", () => {
+  for (const script of [
+    expectedCurl.replace(expectedJob, "https://other.invalid/#" + expectedJob),
+    expectedCurl.replace(expectedJob, expectedJob + "/extra"),
+    expectedCurl + "\n" + expectedCurl,
+  ]) {
+    assert.throws(() => simulateRefusal(script, false), {
+      name: "AssertionError",
+      message: "unexpected withdrawal command",
+    });
+  }
+});
 
 const selector = {
   OCC_TEST_QA_INSTALLATION: "kubernetes",
@@ -83,6 +166,9 @@ const refusals = [
   ["failed-digest", "read the first job", 0],
   ["wrong-nonce", "read the first job", 0],
   ["late", "refuse that same job", 0],
+  ["tcp-stale", "observe the host refusal", 1],
+  ["tcp-reversed", "observe the host refusal", 1],
+  ["tcp-after", "observe the host refusal", 1],
   ["unpaired", "observe the host refusal", 1],
   ["wrong-exit", "read the first job", 0],
   ["missing-job", "read the first job", 0],
@@ -101,6 +187,11 @@ const refusals = [
   ["bad-clear", "clear the exact reviewed assignment", 1],
   ["replaced", "confirm withdrawal", 1],
   ["still-allowed", "refuse a fresh job request", 1],
+  ["duplicate-denial", "refuse that same job", 0],
+  ["late-duplicate", "confirm the final exclusion observation", 1],
+  ["outside-withdrawal", "confirm the final withdrawal observations", 1],
+  ["outside-allow", "confirm the final exclusion observation", 1],
+  ["duplicate-positive", "read the first job", 0],
   ["late-excluded", "confirm the excluded request stayed denied", 0],
   ["loaded-storage", "confirm withdrawal on the original revision", 1],
   ["admitted-storage", "confirm withdrawal on the original revision", 1],
@@ -108,7 +199,7 @@ const refusals = [
   ["late-allow", "confirm the final withdrawal observations", 1],
   ["later-grant", "observe the host refusal", 1],
 ] as const;
-type Fault = (typeof refusals)[number][0] | "tcp";
+type Fault = (typeof refusals)[number][0] | "tcp" | "tcp-equal";
 const secret = "private-fixture-canary";
 const hook = fileURLToPath(new URL("../fixtures/qa-actions-reader.ts", import.meta.url));
 const reader = fileURLToPath(
@@ -165,36 +256,26 @@ async function pair(t: TestContext, fault?: Fault) {
   log(denied); // This old matching denial must never count for a later request.
   const run = (command: readonly string[], stdin: string) => {
     const [exe, ...args] = command;
-    const output: string[] = [];
     // Even a failing checksum process can print the expected bytes.
     if (fault === "failed-digest" && args[2]?.includes("rm --")) {
       args[2] = "sha256sum(){ /usr/bin/sha256sum; return 1; }\n" + args[2];
     }
-    const child = spawn(
+    return runShell(
       exe!,
       args.map((x) => x.replaceAll("/sandbox/work", directory)),
+      stdin,
       {
-        env: {
-          PATH: process.env.PATH,
-          QA_LOOPBACK: origin.href,
-          ...(cleared && active === a
-            ? {}
-            : {
-                OPENCLAW_WORKER_TOOL_DATA: JSON.stringify({
-                  gitPlaceholder: "openshell:resolve:env:s" + "b".repeat(64) + "_GITHUB_TOKEN",
-                }),
+        PATH: process.env.PATH,
+        QA_LOOPBACK: origin.href,
+        ...(cleared && active === a
+          ? {}
+          : {
+              OPENCLAW_WORKER_TOOL_DATA: JSON.stringify({
+                gitPlaceholder: "openshell:resolve:env:s" + "b".repeat(64) + "_GITHUB_TOKEN",
               }),
-        },
-        stdio: ["pipe", "pipe", "ignore"],
+            }),
       },
     );
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (part) => output.push(part));
-    child.stdin.end(stdin);
-    return new Promise<{ code: number; output: string }>((resolve, reject) => {
-      child.on("error", reject);
-      child.on("close", (code) => resolve({ code: code ?? -1, output: output.join("").trim() }));
-    });
   };
   async function handle(req: IncomingMessage, res: ServerResponse) {
     const path = req.url!;
@@ -221,6 +302,12 @@ async function pair(t: TestContext, fault?: Fault) {
                 : {},
           );
         }
+        if (fault === "duplicate-denial") {
+          lines.push({ ...lines.at(-1)! });
+          // Keep the next ring anchor unique. A failure must come from the
+          // duplicate decision itself, not a later lost log boundary.
+          log("turn complete", { target: "worker", level: "INFO" });
+        }
         if (fault === "late-excluded") {
           delayed = {
             ...lines.at(-1)!,
@@ -241,6 +328,9 @@ async function pair(t: TestContext, fault?: Fault) {
           targetPath +
           " [policy:fixture engine:opa]",
       );
+      if (fault === "duplicate-positive") {
+        lines.push({ ...lines.at(-1)! });
+      }
       if (fault === "missing-job") {
         return finish(404, secret);
       }
@@ -365,6 +455,21 @@ async function pair(t: TestContext, fault?: Fault) {
               delayed = lines.pop();
             }
           }
+          // This belongs to the first Sandbox. It appears only during the
+          // final peer read, well outside the original denial turn.
+          if (cleared && user === b && (fault === "late-duplicate" || fault === "outside-allow")) {
+            const message =
+              fault === "late-duplicate"
+                ? denied
+                : "HTTP:GET [INFO] ALLOWED GET https://api.github.com/repositories/77/actions/jobs/35/logs [policy:fixture engine:opa]";
+            log(message, { sandboxId: a.agentId });
+          }
+          if (cleared && user === b && fault === "outside-withdrawal") {
+            log(
+              "HTTP:GET [INFO] ALLOWED GET https://api.github.com/repositories/76/actions/jobs/34/logs [policy:fixture engine:opa]",
+              { sandboxId: a.agentId },
+            );
+          }
           if (delayed && ((cleared && user === b) || fault === "late-excluded")) {
             lines.push(delayed);
             delayed = undefined;
@@ -380,21 +485,33 @@ async function pair(t: TestContext, fault?: Fault) {
             local = "unset OPENCLAW_WORKER_TOOL_DATA\n" + local;
           }
         } else {
-          assert.ok(
-            cleared &&
-              user === a &&
-              local.includes("https://api.github.com/repositories/76/actions/jobs/34/logs"),
-          );
+          assert.ok(cleared && user === a);
           if (fault === "later-grant") {
             restored = true;
           }
-          const tcp = fault === "tcp" || fault === "unpaired";
-          local =
-            `probe(){ printf 000; return ${tcp ? 35 : 6}; }\n` +
-            local.replace("/usr/bin/curl", "probe");
+          const tcp = fault?.startsWith("tcp") || fault === "unpaired";
+          local = simulateRefusal(local, tcp);
           if (tcp) {
-            if (fault === "tcp") {
+            const now = Date.now();
+            const time = (ms: number, nanos: string) =>
+              new Date(ms).toISOString().replace("Z", nanos + "Z");
+            const terminal = time(now, "000001");
+            if (fault !== "unpaired") {
+              let warning = time(now, "000000");
+              if (fault === "tcp-equal") {
+                warning = terminal;
+              }
+              if (fault === "tcp-stale") {
+                warning = time(now - 3600000, "000000");
+              }
+              if (fault === "tcp-after") {
+                warning = time(now + 3600000, "000000");
+              }
+              if (fault === "tcp-reversed") {
+                warning = time(now, "000002");
+              }
               log("Denied staged transparent connection", {
+                time: warning,
                 target: "openshell_supervisor_network::proxy",
                 level: "WARN",
                 fields: {
@@ -405,6 +522,7 @@ async function pair(t: TestContext, fault?: Fault) {
             }
             log(
               "NET:OPEN [MED] DENIED /usr/bin/curl(0) -> api.github.com:443 [reason:transparent_tcp_policy_denied]",
+              { time: terminal },
             );
           } else {
             log("NET:REFUSE [MED] DENIED api.github.com [reason:policy_dns_ineligible]");
@@ -512,7 +630,7 @@ async function pair(t: TestContext, fault?: Fault) {
     }),
     getSandboxLogs: async ({ sandbox }) => {
       // End a negative fixture promptly if no qualifying new decision arrived.
-      if (++polls > 3) {
+      if (++polls > 4) {
         throw Error(secret);
       }
       const matching = lines.filter((l) => l.sandboxId === sandbox);
@@ -558,11 +676,13 @@ test("a real reader command distinguishes the same excluded job and still works 
   assert.deepEqual(await readdir(f.directory), []);
 });
 
-test("a transport denial requires the adjacent endpoint policy warning", async (t) => {
-  const f = await pair(t, "tcp");
-  await f.start();
-  assert.equal(f.events.filter((e) => e === "clear").length, 1);
-});
+for (const order of ["tcp", "tcp-equal"] as const) {
+  test(`a transport denial accepts ordered evidence (${order})`, async (t) => {
+    const f = await pair(t, order);
+    await f.start();
+    assert.equal(f.events.filter((e) => e === "clear").length, 1);
+  });
+}
 
 for (const [fault, stage, clears] of refusals) {
   test(`job QA rejects ${fault} without exposing output or retrying withdrawal`, async (t) => {
@@ -589,6 +709,9 @@ for (const [fault, stage, clears] of refusals) {
           "network-error",
           "unrelated-denial",
           "late",
+          "tcp-stale",
+          "tcp-after",
+          "tcp-reversed",
           "unpaired",
           "still-allowed",
           "missing-marker",

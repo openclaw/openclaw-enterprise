@@ -109,7 +109,22 @@ function observed(
       continue;
     }
     const { message } = line;
-    const time = eventTime(line.time).milliseconds;
+    const request =
+      /^HTTP:GET \[(?:INFO|MED)\] (ALLOWED|DENIED) (?:[^\s()]+\(\d+\) -> )?GET https:\/\/([a-z0-9.-]+)(?::443)?(\/\S*)(?: |$)/.exec(
+        message,
+      );
+    const terminal = eventTime(line.time);
+    const time = terminal.milliseconds;
+    // Count exact API decisions before filtering by turn time. We cannot
+    // attribute a second match in the retained records to this one command.
+    if (request && request[2] === "api.github.com" && request[3] === job.path) {
+      if (outcome === "read" || outcome === "excluded") {
+        assert.ok(api < 0 && !excluded && time >= started && time <= ended);
+      }
+      if (outcome === "withdrawn") {
+        assert.ok(request[1] !== "ALLOWED");
+      }
+    }
     if (time < started || time > ended) {
       continue;
     }
@@ -122,15 +137,13 @@ function observed(
         message,
       ) &&
       index > 0 &&
-      endpointPolicyWarning(lines[index - 1]!, "api.github.com") &&
-      eventTime(lines[index - 1]!.time).milliseconds >= started
+      endpointPolicyWarning(lines[index - 1]!, "api.github.com")
     ) {
+      // Canonical UTC timestamps preserve nanosecond order within one millisecond.
+      const warning = eventTime(lines[index - 1]!.time);
+      assert.ok(warning.milliseconds >= started && warning.timestamp <= terminal.timestamp);
       blocked = true;
     }
-    const request =
-      /^HTTP:GET \[(?:INFO|MED)\] (ALLOWED|DENIED) (?:[^\s()]+\(\d+\) -> )?GET https:\/\/([a-z0-9.-]+)(?::443)?(\/\S*)(?: |$)/.exec(
-        message,
-      );
     if (!request) {
       continue;
     }
@@ -541,6 +554,10 @@ export async function runActionsScenario(
     assert.ok(await first.current(true));
     assert.ok(await checkWithdrawal());
     assert.ok(await checkTransport());
+    // Only the first Agent's excluded job has no later legitimate read in
+    // that Sandbox. Check that path again through the last observation.
+    phase = "confirm the final exclusion observation";
+    assert.ok(await checkExclusion());
     await record("Verified withdrawal and peer continuity. Leave the first assignment cleared.");
   } catch {
     // Gateway, model and HTTP failures can contain credentials, URLs or raw logs.

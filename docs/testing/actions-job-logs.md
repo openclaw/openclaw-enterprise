@@ -54,11 +54,25 @@ withdrawal on the same revision and another successful peer read. A separate
 fresh request checks host denial even if the reader stops locally. Previously
 issued links can remain usable until expiry.
 
-Use an exclusive Sandbox. OpenShell reports the HTTP path for the excluded
-job. A DNS or connection refusal after Clear identifies the host. It has no
-HTTP path. Missing or ambiguous evidence fails the test. The scenario checks
-Gateway policy and behavior. To verify which headers a storage server
-receives, use a separately controlled endpoint.
+A green stage still needs an operator check. Keep the pair exclusive until
+all turns and any retries have stopped. For each prompt, verify exactly one
+foreground execution of the intended command in the original revision.
+Check the tool history and the bounded Sandbox records from before the
+first turn through settlement. Count matching decisions before using their
+times to place them. The receipt identifies a result. Stock OpenShell does
+not attach that receipt or an execution ID to the network decision.
+
+Require consistent evidence for **each** read, including the earlier
+success and both peer reads. If you have terminal API or storage responses,
+they must agree with the redirect and successful download. For exclusion,
+verify one policy rejection of the exact request and no forwarding. A DNS
+or connection refusal after Clear identifies only the host. An independent
+storage endpoint is needed to verify the headers it receives.
+
+Treat missing history, overlapping work, duplicates, clock uncertainty or
+contradictory records as inconclusive for the affected claim. Include late
+records and traffic just outside a turn. If you cannot separate repeated
+reads of the same job, do not infer attribution from timestamps alone.
 
 Leave access withdrawn. If interrupted, inspect the original assignments,
 turns, Providers and `actions-*.txt` in the QA artifacts. Reconcile Clear
