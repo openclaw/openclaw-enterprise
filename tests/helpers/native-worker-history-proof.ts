@@ -48,6 +48,7 @@ type HistoryEvidenceInputs = {
   toolPrefix: string;
   marker: string;
   command?: string | undefined;
+  plainChat?: boolean;
 };
 
 type HistoryRecord = Record<string, unknown>;
@@ -65,6 +66,7 @@ export function nativeWorkerHistoryEvidence({
   toolPrefix,
   marker,
   command,
+  plainChat = false,
 }: HistoryEvidenceInputs) {
   const isRecord = (value: unknown): value is HistoryRecord =>
     value !== null && typeof value === "object";
@@ -161,9 +163,23 @@ export function nativeWorkerHistoryEvidence({
         toolCalls,
       };
     });
-  const final = assistants.find(
-    (assistant) => assistant.text.trim() === marker && assistant.terminal,
-  );
+  // The Gateway can project progress as a separate assistant message with the
+  // same run ID. Only the last reply after exec can prove the requested answer.
+  const replies = plainChat ? assistants : assistants.slice(-1);
+  const final = replies.find(({ message, text, terminal }) => {
+    if (!terminal || text.trim() !== marker) {
+      return false;
+    }
+    if (plainChat) {
+      return true;
+    }
+    // Keep the reply diagnostic independent when the exec proof is missing.
+    return (
+      oneOf(message.stopReason, ["stop", "length"]) &&
+      asRecord(message.openclawAbort)?.aborted !== true &&
+      (!toolResult || messages.indexOf(message) > messages.indexOf(toolResult.message))
+    );
+  });
   const parts = messages.flatMap((message) =>
     isArray(message.content) ? message.content.map(asRecord) : [],
   );
