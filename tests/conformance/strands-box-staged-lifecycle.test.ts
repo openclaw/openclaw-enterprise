@@ -1477,6 +1477,15 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   deliveryPending = true;
   assert.deepEqual(await proxy.getDeploymentStatus(context, expected), { state: "ready" });
   await driver.prepareStagedHarness(context, credentialProjections);
+  // The renewed seed's own expiry is the release deadline, also when the clock
+  // reaches it between the observation and the final owner check.
+  expireAtDispatch = true;
+  await assert.rejects(driver.activateStagedHarness(context), {
+    code: "CREDENTIAL_ACTIVATION_PENDING",
+  });
+  assert.equal(resources.has("ConfigMap/" + name + "-release"), false);
+  expireAtDispatch = false;
+  now = deadline - 1;
   repoVer = seedVersion;
   currentVersions[repoSourceId] = seedVersion;
   deliveryPending = false;
