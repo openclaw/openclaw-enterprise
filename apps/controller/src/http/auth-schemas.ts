@@ -233,10 +233,15 @@ export function createAuthRouteSchemas() {
         },
       },
     );
+    const description =
+      "Requires a current human Native IAM Installation administrator who holds every grant of the target account's Principal, trusted Origin and expectedVersion from a guarded account read. Commits state and audit together. An unknown outcome must be inspected without automatic retry; present state does not attribute the earlier request.";
     return {
       ...installationAdminMetadata(
         operation,
-        "Requires a current human Native IAM Installation administrator who holds every grant of the target account's Principal, trusted Origin and expectedVersion from a guarded account read. Commits state and audit together. An unknown outcome must be inspected without automatic retry; present state does not attribute the earlier request.",
+        operationName === "oidc"
+          ? `${description} In named mode this request returns 409 after authorization. ` +
+              "Use `attachNamedOidcIdentity` with the expected issuer and client ID, even when the browser callback is unchanged."
+          : description,
       ),
       params:
         operationName === "detach"
@@ -342,6 +347,13 @@ export function createAuthRouteSchemas() {
     replaceRecovery,
     enrolAccount,
     passwordBody,
+    externalSignInErrors: {
+      403: { description: "Forbidden", ...error },
+      429: {
+        $ref: "ErrorResponse",
+        description: "`RATE_LIMITED`. Wait a minute before trying again.",
+      },
+    },
     bodyErrors,
     envelope,
     error,

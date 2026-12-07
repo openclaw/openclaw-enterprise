@@ -1,7 +1,7 @@
 ---
 created: 2026-08-24
-updated: "2026-12-07 01:02"
-last_updated_session: "authoring-run/8c352bf0-f3d4-4429-b5ae-afffd004db8f"
+updated: "2026-12-07 11:29"
+last_updated_session: "authoring-run/e44b18d7-6a0c-46b9-ad0e-da9ada548502"
 ---
 
 # Bootstrap and human authentication flow
@@ -166,35 +166,35 @@ check account, method, version and Principal; sessions expire after eight hours
 without refresh. HTTPS uses the [shared session cookie](../reference/authentication.md#native-admin-shared-sessions);
 session reads and logout reject duplicates.
 
-The Helm chart escapes dollar signs in OIDC settings before Kubernetes builds
-the API environment (`deploy/helm/openclaw-enterprise/templates/deployments.yaml`).
-`auth/oidc.ts:oidcLoginConfigurations` resolves up to eight providers in
+For Helm installs, `deploy/helm/openclaw-enterprise/templates/deployments.yaml`
+sorts named keys, selects each client's Secret and doubles dollar signs in
+literal OIDC fields so Kubernetes preserves them. The [profile renderer](installation-profile-rendering.md)
+can supply the chart values. Neither step attaches an identity.
+
+`auth/oidc.ts:oidcLoginConfigurations` reads flat settings or up to eight
+[named providers](../reference/settings/oidc.md#multiple-oidc-providers) in
 `OCC_AUTH_OIDC_PROVIDERS` order. `createPostgresControllerAuth` resolves default
-Groups. The Console uses labels and routes from `GET /api/auth/providers`.
-`auth/index.ts:resolveOidcRoutes` selects the exact route for start, callback,
-and result. Named providers use `oidc/<key>`. One can keep `oidc` instead with
-`legacyCallback: true`.
+Groups. `GET /api/auth/providers` publishes routes. `auth/index.ts:resolveOidcRoutes`
+selects `oidc/<key>` or the single `oidc` route for start, callback and result.
 
-For named attachment, `apps/controller/src/index.ts:humanAccountActor`
-checks the administrator and target grants. `auth/index.ts:attachOidc`
-compares the expected issuer and client ID with the selected provider instance.
-A mismatch returns `409` before State can attach the subject or end sessions.
+`auth/human-login.ts:oidcProvider` binds the five-minute attempt to the provider
+instance, client-secret and policy digests, and callback URL. State stores the
+PKCE verifier and digests of state and the host-only HttpOnly browser cookie.
+State commits attempt consumption before exchange. Unmatched callbacks cannot
+exchange codes and produce no login audit. For named providers, success and
+denial audits include `providerId`, derived from issuer and client ID, even
+on the unkeyed route.
 
-`auth/human-login.ts:oidcProvider` binds the callback URL to that route.
-The five-minute attempt binds issuer, client ID, client-secret and policy
-digests, state and browser-secret digests, callback, and PKCE verifier. A
-host-only HttpOnly cookie binds the browser. Callback commits
-attempt consumption before exchange. For named providers, the success or
-denial audit records the stable issuer and client ID hash as `providerId`.
-Unmatched callbacks produce no login audit.
+`auth/oidc.ts:exchangeOidcSubject` uses pinned token and JWKS endpoints.
+`auth/provider-transport.ts:providerJSON` refuses redirects. The exchange verifies
+the ID token, exact issuer and any required admission claim before lookup by
+instance and `sub`. Only a string or string array can match. Matching is exact
+and case-sensitive, without trimming or comma splitting. Eligible unknown
+identities reach [enrollment](#6-enroll-an-oidc-identity). State receives no provider token.
 
-`auth/oidc.ts:exchangeOidcSubject` uses the pinned token and JWKS endpoints.
-`auth/provider-transport.ts:providerJSON` refuses redirects. The exchange checks
-the exact issuer and configured signed admission claim (string or string array)
-before lookup by `sub`. Only eligible unknown identities reach [enrollment](#6-enroll-an-oidc-identity).
-State receives no provider token. The Console [redeems the signed provider,
-session and attempt receipt once](../reference/authentication/external-sign-in.md)
-with matching origin and session cookie.
+The signed login receipt binds provider, session and attempt. The starting tab
+[consumes it once](../reference/authentication/external-sign-in.md) with the
+matching origin and session cookie.
 
 Google reuses `auth/human-login.ts:externalProviderEndpoints`.
 `apps/controller/src/auth/google.ts:exchangeGoogleSubject` verifies its ID token,
@@ -208,11 +208,11 @@ header hops.
 
 Password admission validates email before known-device or State reads.
 Each profile owns its refusal audit. See [errors and failure accounting](../reference/authentication.md#session-lifecycle).
-`auth/human-login.ts:externalProviderEndpoints` limits callbacks before exchange.
-One provider gets four active callbacks per key, eight per controller.
-With N providers (including Google), each gets two per key and four per controller
-within shared limits of 2N and 4N. The rate limit still spans providers. See
-[admission keys, start and result limits, and transport bounds](../reference/authentication/external-sign-in.md#session-and-recovery-controls).
+`auth/human-login.ts:externalProviderEndpoints` admits four active callbacks
+per admission key and eight per controller with one external provider. With
+multiple providers (including Google), each gets two per key and four per
+controller. The combined callback caps scale with the provider count. The
+rate limit for each step stays shared. See [shared limits](../reference/authentication/external-sign-in.md#session-and-recovery-controls).
 State limits pending attempts and expired cleanup, and stores deadlines.
 Cookie Max-Age subtracts monotonic elapsed time. Expired completion releases no cookie.
 
@@ -240,12 +240,18 @@ Native IAM Installation `administer`, and the configured `Origin`. For a GET wit
 Metadata. Reads return current state, not prior-operation receipts. The [session and recovery controls](../reference/authentication/external-sign-in.md#session-and-recovery-controls)
 define the headers. Authorized calls without an external provider return `409 RESOURCE_CONFLICT`.
 
+After `humanAccountActor` checks target grants, `auth/index.ts:attachOidc`
+selects the provider by key. A request without a key can select only an
+unnamed provider. For a named provider, OCC checks `expectedIssuer` and
+`expectedClientId` even when the browser uses `oidc`. A missing provider
+or a mismatch returns `409` before State can change the account.
+
 State locks actor and target to check `expectedVersion`. After method or recovery
 locks, `human-authentication.ts:guardAuthority` holds six IAM tables through commit
 (`0073_account_administration_policy.sql`), rechecks IAM through the actor
 callback, then rechecks the session. `READ COMMITTED` sees grant changes during
 waits. `NOWAIT` contention returns retryable `503`. HTTP audits after denial rollback.
-Attaching, disabling or revoking advances the account version and ends target sessions
+Adding a method, disabling or revoking advances the account version and ends target sessions
 and proofs. IAM grants persist. Unknown outcomes return a dependency failure.
 Resolve them before another action, without replay or compensation.
 Logout commits deletion and audit before clearing the cookie.
@@ -334,6 +340,9 @@ issuing its cookie.
   A `401` indicates credential rejection; `403` indicates identity/scope/policy
   denial. For a failed bootstrap, follow
   [operator recovery](../guides/deploy/service-keys.md#recover-an-incomplete-bootstrap).
+- `tests/integration/postgres-oidc-multi-provider.test.ts` checks discovery,
+  route isolation and audit with fixture providers. `postgres-oidc-admin-attach.test.ts`
+  checks attachment conflicts. `oidc-login-transport.test.ts` checks admission limits.
 - `postgres-oidc-recovery-replacement.test.ts` uses real routes to exercise
   recovery-only sign-in, both session/replacement lock orders, retained sessions
   and lost COMMIT replies. The two-controller fixture checks the State invariant
@@ -358,22 +367,16 @@ issuing its cookie.
 
 ## Changelog
 
+- 2026-12-07 11:29: Trace the Helm settings that reach the controller in the accompanying changes. (authoring-run/e44b18d7-6a0c-46b9-ad0e-da9ada548502 - 37dba659b79972e34f26a18c7fb809e408b013cf)
+
+- 2026-12-07 08:46: Require keys for named OIDC attachments. (authoring-run/74602a16-44e4-40dc-a9f4-d684c4315ddc - 23ae001b2ab0a6735104359d5baac68eeeb10725)
+
+- 2026-12-07 08:02: Trace named OIDC routes, callback limits, audit and attachment checks. (authoring-run/75910159-ed2c-49ff-bdfc-2388ae191231 - 23ae001b2ab0a6735104359d5baac68eeeb10725)
+
 - 2026-12-07 01:02: Trace the named attachment check before account mutation. (authoring-run/8c352bf0-f3d4-4429-b5ae-afffd004db8f - 5061650c91df8fb2ce8aa04de4195ea40b696ecb)
 - 2026-12-07 01:01: Trace literal Helm inputs and named provider audit attribution. (authoring-run/f57f2123-d699-4d69-ab39-568f7ebdc202 - 513f5b07ec7051ff4fedc5f909d1695d3f461e43)
 - 2026-12-03 22:39: Trace named OIDC routing and callback limits. (authoring-run/bb414793-18af-46f2-bb46-fbf10aa5361a - 2c3c13eec6e1c03d6f58785d5baf062100cf990a)
 
 - 2026-11-18 20:21: Trace the PostgreSQL password session and audit commit. (authoring-run/b1e7eb2d-074c-4160-95df-a704f3d29ce9 - 86265b4ed8e8b22ae3882889d4febccdef1b5f65)
-
-- 2026-11-18 14:31: Compose recovery, OIDC transport and account-read traces. (authoring-run/71818c11-eeb5-4a34-8231-ea32f513c574 - 0cdebc5eda71caeb08b5036d15655a1f23f23903)
-- 2026-11-18 09:44: Trace same-origin browser reads of account and recovery state. (authoring-run/05059b24-93d6-4c07-b659-2d0b084a3070 - 43194d2b141b43d5da490c21661c85a91662ec83)
-
-- 2026-11-18 06:03: Trace OIDC endpoint routing. (authoring-run/9be587a9-79fa-49ca-9b7c-c0a743b5a058 - d8d985bc57d5d6861f244bac8b3f18d070658ca2)
-
-- 2026-11-18 07:50: Condense the bootstrap and authentication trace. (authoring-run/ecdff9cc-850a-496d-a883-2485233e72ab - 4657570be473fd721dc059021d0f6dda1f9451eb)
-- 2026-11-18 03:10: Order recovery-only password-session creation with online replacement. (authoring-run/99c6c84d-1684-4d25-9675-3414cb6273cf - 4657570be473fd721dc059021d0f6dda1f9451eb)
-
-- 2026-11-16 09:42: Align verification pointers with supplied-input parsing; no runtime suites run for this documentation pass. (authoring-run/e8039d10-1e3b-41aa-82f2-0d2c709b421f - 81ab0a9fbe38cd2eea88f599a5e0ac9aad9c4f92)
-
-- 2026-11-16 09:39: Trace supplied bootstrap inputs and server-only key registration in the accompanying changes. (pi/01a1e4f4-3138-71b5-b224-7ecf7ed57406 - 81ab0a9fbe38cd2eea88f599a5e0ac9aad9c4f92)
 
 [Bootstrap and human authentication documentation history](local-password-authentication/history.md) preserves older entries.

@@ -1,5 +1,8 @@
 # Upgrade from direct GitHub sign-in to OIDC
 
+For an existing OIDC installation, see [chart upgrades](#preserve-oidc-values-during-a-chart-upgrade)
+and [switching to named providers](#upgrade-from-single-provider-to-multiple-oidc-providers).
+
 Follow this procedure before installing a release that replaces direct GitHub
 sign-in with [OIDC enrollment](../../reference/authentication/team-enrollment.md).
 Qualify the selected broker before reopening access.
@@ -18,8 +21,7 @@ Group memberships through OIDC enrollment.
 2. Configure the selected IdP using the [OIDC sign-in guide](oidc-sign-in.md).
    Verify its issuer, client ID, callback, TLS trust, and API egress.
    [Check values that contain dollar signs](#preserve-oidc-values-during-a-chart-upgrade).
-   If an OIDC
-   provider is already configured, use that instance; a different issuer or
+   If OIDC is already configured, use that instance. A different issuer or
    client ID changes identity links and needs a separate reviewed change.
 3. Record the existing OCE user ID, Principal, external methods, and intended
    OIDC subject for each person. Obtain the subject from the trusted IdP. Never
@@ -187,67 +189,69 @@ under `auth.oidc`. In Helm values or the installation profile, enter the exact
 issuer, endpoint URLs, button label and enrollment values the API should use.
 The chart now preserves dollar signs for both single and named providers.
 
-If you wrote `team$$ops` for an older chart to get `team$ops`, enter `team$ops`.
-Keep `$$` where you intend two dollar signs. If you used `$(NAME)` for a variable,
-enter the intended public value. Keep credentials in their Secret unchanged.
+If the old chart needed `team$$ops` to give the API `team$ops`, enter `team$ops`
+for the new chart. Keep `$$` if you intend two dollar signs.
 
-Keep the old values for rollback. The image upgrade helper refuses changes to
-authentication settings. If the charts need different values, stop the image
-upgrade. Plan the chart and values change together during
-[stopped maintenance](auth-maintenance.md#stop-every-writer). Before reopening
-access, verify a fresh sign-in to the same account. Check that any admission
-rule accepts an eligible user and refuses an ineligible one.
+Review references such as `$(NAME)` privately. Enter the intended public text
+and keep credentials in Secrets. If a reference could have exposed a credential,
+revoke or [rotate it](oidc-operations.md#rotate-the-client-secret). Remove the
+reference before loading a replacement. Check that rollback cannot restore the reference.
+
+If a candidate flat setting above contains a dollar sign, the image upgrade
+helper compares those settings with the installed Helm manifest and live API
+Deployment. This check excludes named settings and Secret contents. It stops
+before startup Jobs or writer shutdown if values differ or expansion is uncertain.
+A variable reference or a lone dollar before a non-ASCII character can prevent
+verification.
+
+Keep the old chart and values for [recovery](production-upgrade-recovery.md).
+Resume skips this comparison. Keep the maintenance freeze. If the API was
+replaced, reconcile its OIDC settings before you consider resuming.
+
+If this check stops preparation, review the differences privately. You cannot
+change authentication through `--candidate-values`. Close general ingress and
+[stop all writers](auth-maintenance.md#stop-every-writer) before changing the release.
+
+- If both charts can use the same values, correct the installed release as needed.
+  With the corrected release running, record a [fresh baseline](upgrade-baseline.md)
+  and repeat preflight with new evidence.
+- If the charts need different values or the helper still cannot verify them,
+  stop the image upgrade. Plan a separate chart change with reviewed values and
+  writers stopped. Keep the [release and database checks](upgrade-checklist.md).
+
+Before reopening ingress, verify recovery access and a fresh OIDC sign-in to
+the same account. Check that each admission rule accepts an eligible user and
+refuses an ineligible one.
 
 ## Upgrade from single-provider to multiple OIDC providers
 
-[Check the literal values](#preserve-oidc-values-during-a-chart-upgrade) first.
-To keep existing attachments and the registered redirect URI, follow these steps.
+[Check the literal values](#preserve-oidc-values-during-a-chart-upgrade).
+Use a chart and controller that support named providers. Install a Console
+that reads `oidcProviders`. Make this configuration change separately from
+an image upgrade.
 
-1. Move `issuer`, `authorizationUrl`, `tokenUrl`, `jwksUrl`, and any
-   `enrollment` rule from `auth.oidc` to `auth.oidc.providers.<key>` (for
-   example, `"primary":` in YAML). Quote every provider key in Helm YAML files
-   so Helm's YAML 1.1 parser does not convert bare boolean spellings (`on`,
-   `yes`, `off`, `no`) to `true` or `false` before validation. Keep the same `tokenAuth` method.
-   If it was empty or unset, omit it to use `client_secret_post`.
-   In the new entry, set `legacyCallback: true` and
-   set `secretName` to the existing Secret (by default, `occ-oidc-login`). Move
-   any `clientIdKey` and `clientSecretKey` overrides too. Otherwise the new entry
-   looks for `client-id` and `client-secret`.
+Follow [Change or restore providers](oidc-operations.md#change-or-restore-providers)
+for every switch, including rollback. Prepare these settings before stopping writers.
 
-   Move `displayName` if it is nonblank. If it is blank or unset, set
-   `displayName: single sign-on` to keep the old button label, or omit
-   `displayName` to use the provider key. A named provider rejects a blank label.
-   Remove the old provider fields from `auth.oidc`, and do not leave
-   `legacyCallback` directly under `auth.oidc` (Helm rejects flat
-   `auth.oidc.legacyCallback`). Keep `enabled: true` and any
-   shared `caSecretName` and `caSecretKey` there.
+1. Use the `"primary"` entry in the [named example](../../reference/settings/oidc.md#multiple-oidc-providers)
+   as a template. Move the four URLs, any enrollment rule and any Secret key
+   overrides into this entry. Name the existing Secret explicitly. Keeping
+   the issuer and client ID preserves attachments.
+2. Keep the token authentication method. Omit an empty `tokenAuth` to use
+   `client_secret_post`. Move a nonblank label. To keep the flat default,
+   set `displayName: single sign-on`. Otherwise omit it to use the key.
+   Set `legacyCallback: true` to keep the registered URI.
+3. Remove flat provider settings. In Helm, keep `enabled: true` and any shared
+   CA settings under `auth.oidc`. For a profile, make the same move under
+   `controlPlane.oidc` and render again. Preserve separate Helm overrides for trust.
+4. Apply the complete values during the stopped change. Switch provisioning to the
+   [checked request](oidc-sign-in.md#attach-and-detach) for each key, including `primary`.
+   The API rejects unkeyed attachments in named mode. Before any account
+   changes, verify an existing valid session and a fresh sign-in to the same account.
 
-   ```yaml
-   auth:
-     oidc:
-       enabled: true
-       providers:
-         "primary":
-           issuer: https://sso.example.com/realms/acme
-           authorizationUrl: https://sso.example.com/realms/acme/protocol/openid-connect/auth
-           tokenUrl: https://sso.example.com/realms/acme/protocol/openid-connect/token
-           jwksUrl: https://sso.example.com/realms/acme/protocol/openid-connect/certs
-           secretName: occ-oidc-login
-           displayName: single sign-on
-           legacyCallback: true
-   ```
+To add providers, [register each client](oidc-sign-in.md#register-the-client)
+and add its entry and dedicated Secret. You can do this during the switch or later.
 
-2. Run `helm upgrade`. The same issuer and client ID preserve the provider ID
-   and attached identities. When the replacement API Pod is ready, verify that
-   an existing valid session still works and that a fresh sign-in reaches the
-   same account. With `legacyCallback: true`, the redirect URI still ends in
-   `/api/auth/providers/oidc/callback`.
-3. **Add additional providers:** Configure up to seven more entries under
-   `auth.oidc.providers.<otherKey>` in the same or a later upgrade, each with its
-   own dedicated Secret, distinct case-insensitive display label, and registered IdP
-   redirect URI `<OCC_AUTH_BASE_URL>/api/auth/providers/oidc/<otherKey>/callback`.
-4. **Optional redirect-URI cutover:** To retire the legacy callback path, add
-   `<OCC_AUTH_BASE_URL>/api/auth/providers/oidc/<key>/callback` alongside the
-   existing URI in the original IdP client, remove `legacyCallback: true`, run
-   `helm upgrade`, verify a fresh sign-in on the keyed callback, and then remove
-   `/api/auth/providers/oidc/callback` from the IdP client.
+To retire the old callback, register the keyed URI alongside it. Remove
+`legacyCallback`, apply the change and verify a fresh sign-in on the keyed route.
+Then remove the old URI at the IdP.

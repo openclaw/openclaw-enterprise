@@ -201,9 +201,9 @@ suites for those outcomes.
 
 ## Keycloak OIDC tests
 
-The `keycloak-oidc` lane checks real browser sign-in, key rotation, rejection,
-and sign-out against a disposable Keycloak server. It uses generated fixture
-credentials and an in-process production API with PostgreSQL.
+The `keycloak-oidc` lane uses disposable Keycloak, one unnamed provider and an
+in-process production API with PostgreSQL. [Chart checks](../flows/installation-profile-rendering.md#debugging-and-verification)
+cover named settings. Installed upgrades need separate verification.
 
 ### Verified Keycloak flows
 

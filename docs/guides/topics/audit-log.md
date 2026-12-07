@@ -229,12 +229,19 @@ WHERE action = 'authentication.login'
 ORDER BY occurred_at DESC;
 ```
 
-For named OIDC providers, use `provider_id` to distinguish identical subjects
-from different issuer and client pairs. Older records may omit it. Failures
-before identity verification omit `subject`. To trace one attempt, ask for
-only the `attemptId` from the provider's start response. Keep authorization
-URLs, callbacks, cookies and codes private. Unmatched callbacks have no audit
-row. Each attempt has its own ID.
+To trace one known sign-in, ask only for `data.attemptId` from the start
+response. Each attempt has its own ID. Keep audit results, authorization
+URLs, callbacks, tokens, cookies and codes private. Unmatched callbacks have
+no login audit row. Failures before identity verification omit `subject`.
+
+To [identify an attached method](../deploy/oidc-operations.md#identify-an-attached-method),
+verify which provider served the route at sign-in. The audit omits the key.
+Find the `success` row by attempt ID. On that row, also select
+`details ->> 'userId'` and `details ->> 'methodId'`. Match both IDs and
+the exact subject to the current account.
+For named OIDC, also match the full `provider_id`, even on the legacy callback.
+Flat OIDC login records omit it. Read the full ID from the matching account
+method. Older records can lack fields. Stop if you cannot establish the mapping.
 
 ## Read an Agent’s audit events
 

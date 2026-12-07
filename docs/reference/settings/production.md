@@ -170,9 +170,10 @@ return `403` on API calls (sign-in still works), and the API logs
 peer is outside `api.trustedProxy.cidrs`. Without a proxy, a
 scanner sending `X-Forwarded-For` can trigger `TRUSTED_PROXY_NOT_CONFIGURED`;
 ignore it and leave `api.trustedProxy` unset. Failed password sign-ins have per-email limits only: browsers behind
-a proxy share its address. With Google or OIDC, start, callback, and result
-key on browser cookies; start has only an active cap and the 1,000-pending-attempt
-cap. Startup logs `authentication.sign-in-limit-warning`; Helm notes and profile
+a proxy share its address. Without a trusted proxy, Google and OIDC callbacks
+and results use browser cookies for [request limits](../authentication/external-sign-in.md#session-and-recovery-controls).
+Starts have only the active request and pending attempt caps.
+Startup logs `authentication.sign-in-limit-warning`. Helm notes and profile
 rendering also warn without failing. Set `api.trustedProxy` unless the API sees
 each client's address. Presets:
 

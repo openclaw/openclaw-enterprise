@@ -7,7 +7,8 @@ and the [OCC CLI](../cli.md#connect-to-your-installation).
 lack the required chart-owned initializer.
 
 1. [Prepare the release](#prepare-the-release) and live baseline. Take [required backups](upgrade-checklist.md).
-2. [Preflight](#rehearse-before-the-maintenance-window) and [compare manifests](upgrade-baseline.md#compare-the-candidate-with-the-installed-manifest).
+2. [Check OIDC literals](oidc-upgrade.md#preserve-oidc-values-during-a-chart-upgrade),
+   [run preflight](#rehearse-before-the-maintenance-window) and [compare manifests](upgrade-baseline.md#compare-the-candidate-with-the-installed-manifest).
 3. Plan traffic handoff and freeze writers. Apply the [control plane](#upgrade-the-control-plane)
    or [runtime](#upgrade-agent-runtimes) upgrade once with fresh evidence.
 4. [Verify](#verify-the-release) with a real workload.
@@ -54,10 +55,10 @@ interface. Privately record its Agent and location.
   preflight Jobs, Secrets and NetworkPolicies, lists Jobs, reads Pods, logs and
   Installation Secrets, and gets, patches and watches Deployments. Rendered
   cert-manager Certificates require server-side dry-run apply.
-  Preparation checks named `update` permission for changed mutable Installation
-  Secrets. Apply and resume check named `patch` permission before stopping a
-  running worker. A confirmed denial stops the command. An inconclusive check
-  warns. Staged immutable Secrets remain read-only.
+  Preparation and resume check `update` on the named Installation Secret only
+  for pending writes. Staged immutable Secrets remain read-only. Apply and resume
+  check `patch` before stopping a running worker. Denials stop the command.
+  Inconclusive checks warn.
 - for the bundled Collector, grant `get` on its config Secret in the release namespace.
   [Refresh that Secret](../observability.md#refresh-the-collector-configuration-on-upgrade)
   from the release checkout and restart the Collector, including for image-only releases.

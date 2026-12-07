@@ -2379,18 +2379,15 @@ export async function createPostgresControllerAuth(
                   expectedVersion: number,
                   expectedProvider?: NamedOidcAttachment,
                 ) => {
-                  const provider =
-                    expectedProvider === undefined
-                      ? humanLogin.oidcProviders.find((entry) => entry.route === "oidc")
-                      : humanLogin.oidcProviders.find(
-                          (entry) => entry.key === expectedProvider.key,
-                        );
+                  const provider = humanLogin.oidcProviders.find(
+                    (entry) => entry.key === expectedProvider?.key,
+                  );
                   if (provider === undefined) {
                     throw failure(
                       409,
                       "RESOURCE_CONFLICT",
                       expectedProvider === undefined
-                        ? "OIDC sign-in is not configured."
+                        ? "Named OIDC providers require POST /api/auth/accounts/{userId}/providers/oidc/{providerKey} with expectedIssuer and expectedClientId."
                         : `OIDC sign-in provider "${expectedProvider.key}" is not configured.`,
                     );
                   }

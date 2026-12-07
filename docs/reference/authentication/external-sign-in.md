@@ -29,41 +29,62 @@ Helm `auth.recoveryUserId`, to seed the first local recovery administrator.
 Activation enrolls qualifying existing accounts and reports accounts that cannot
 sign in. Account creation remains available after activation.
 
-A human administrator explicitly attaches the provider's immutable subject to an
-existing OCE account (`POST /api/auth/accounts/:userId/providers/oidc` for
-single-provider OIDC or `POST /api/auth/accounts/:userId/providers/oidc/:providerKey`
-for a named provider under `auth.oidc.providers.<key>`). The named route requires
-`expectedIssuer` and `expectedClientId` alongside `subject` and `expectedVersion`.
-A mismatch returns `409` before attachment. Use this route even when the named
-provider keeps the legacy callback. The unkeyed route targets the current legacy
-provider without checking the expected instance. Each OIDC identity is
-scoped to `(issuer, clientId, subject)` through the derived provider instance ID,
-isolating identities across configured providers even when subjects or issuers
-overlap. Attachment keeps the account's user ID, Principal and grants, advances
+A human administrator [attaches the immutable subject](../../guides/deploy/oidc-sign-in.md#attach-and-detach)
+to an existing OCE account. OIDC identifies a person by issuer, client ID and
+subject. The same subject can identify different people across clients or
+issuers. Anyone who signs in to the account can use all its Principal's grants,
+including Group access that OCE assigned during sign-in with another provider.
+
+- For a [named provider](../settings/oidc.md#multiple-oidc-providers), use
+  `POST /api/auth/accounts/:userId/providers/oidc/:providerKey`, even if it keeps
+  the legacy callback. Send `subject`, `expectedVersion`, `expectedIssuer` and
+  `expectedClientId`. After authorization, a missing provider or a mismatch
+  returns `409 RESOURCE_CONFLICT` without changing the account.
+- For flat configuration, use `POST /api/auth/accounts/:userId/providers/oidc`
+  with `subject` and `expectedVersion`. This route uses the sole unnamed
+  provider without checking an expected issuer or client ID. In named mode,
+  a valid request to this route returns `409 RESOURCE_CONFLICT` after authorization.
+
+A new attachment keeps the account's user ID, Principal and grants, advances
 its account version, and invalidates sessions and pending proofs. An identity
 already held by another account returns `409 RESOURCE_CONFLICT`. Email association,
 identity transfer and self-service linking are unsupported. Opt-in
 [OIDC enrollment](team-enrollment.md) can create unknown identities and assign
 initial access; it never links them by email.
 
-Changing a client ID, or the OIDC issuer, creates a new provider instance and ends
-old-instance sessions on their next request. Attach identities under the intended
-instance explicitly. Client-secret rotation invalidates pending attempts for that
-provider and preserves attachments. Direct GitHub browser sign-in is retired; follow the
+Changing only the provider key or label preserves the instance and its
+attachments. If the callback URL changes, register it and start sign-in again.
+Rotating the client secret preserves attachments and sessions. Pending attempts
+cannot finish with the new secret. An unconsumed attempt can match again if
+you restore its settings before it expires. See
+[provider rollback](../../guides/deploy/oidc-operations.md#change-or-restore-providers).
+A different issuer or client ID creates a new instance. Attach identities
+under that instance explicitly.
+See [session and recovery controls](#session-and-recovery-controls) for removal.
+Direct GitHub browser sign-in is retired. Follow the
 [upgrade procedure](../../guides/deploy/oidc-upgrade.md) before installing this release.
 Repository GitHub credentials remain separate.
 
 ## Browser callback and audit
 
-`GET /api/auth/providers` returns `google`, `oidc`, `password` and `sessionBinding`.
-When single-provider OIDC is configured, `oidcSignIn` supplies its `label` and
-`authorizationUrl`; when named providers are configured, `oidcProviders` lists each
-entry's `key`, `route`, `label`, and `authorizationUrl`. A same-origin
-`POST /api/auth/providers/<route>/start` (`oidc` for single-provider or the one
-`legacyCallback: true` provider; `oidc/:providerKey` for other named providers)
-returns `data.url` and a public `data.attemptId`, and sets a browser-binding cookie.
-Google uses the matching `google` routes. Callers cannot select callback or return
-destinations.
+`GET /api/auth/providers` reports `google`, `password` and `sessionBinding`.
+It has no fields for issuer, client ID or the account method's `providerId`.
+Read the OIDC fields together.
+
+- With named providers, `oidcProviders` lists each `key`, `route`, `label` and
+  `authorizationUrl` in configuration order. Use each returned `route`.
+- `oidc: true` and `oidcSignIn` (`label` and `authorizationUrl`) describe only
+  the unkeyed `oidc` route. Flat configuration returns these without a list.
+  A named provider that keeps this route appears in both places. Offer it once.
+- With only keyed OIDC routes, `oidc` is `false` and `oidcSignIn` is absent.
+  `sessionBinding` remains `true`.
+
+Use the same route for `POST /api/auth/providers/<route>/start`,
+`GET /api/auth/providers/<route>/callback` and `POST /api/auth/providers/<route>/result`.
+The route is `google`, `oidc` or `oidc/<key>`. A named provider that keeps
+`oidc` has no second browser route at `oidc/<key>`. A same-origin start returns
+`data.url` and a public `data.attemptId`, and sets a browser-binding cookie.
+Callers cannot select callback or return destinations.
 
 The callback consumes a five-minute, browser-bound attempt before exchanging its
 code. Signature, issuer, audience, expiry and nonce checks precede identity lookup.
@@ -73,10 +94,8 @@ the callback session's `sessionKey` once, only while that session cookie is curr
 The exchange does not issue or extend a session.
 
 On failure, the callback redirects to `/console/?authError=<route>` without
-automatic retry. The value is `google`, `oidc` for the unkeyed callback
-(including `legacyCallback: true`), or `oidc/<key>` for a keyed callback.
-For example, `/console/?authError=oidc/staff` identifies the `staff` route.
-
+automatic retry. For example, `/console/?authError=oidc/staff` identifies the
+`staff` route. A named provider that keeps the unkeyed route uses `authError=oidc`.
 An authenticated identity attached to a disabled account gets
 `authReason=account-disabled`, audited as `ACCOUNT_DISABLED`. Provider unavailability
 gets `authReason=provider-unavailable`, audited as `PROVIDER_UNAVAILABLE`.
@@ -84,18 +103,25 @@ Other identity and admission refusals remain generic. An internal dependency
 failure or uncertain commit gets `authReason=unavailable`; it is not an identity
 denial and is not retried automatically.
 
-Malformed, replayed, expired or unbound callbacks prove nothing about their sender.
-They increment [`occ_sign_in_unmatched_callbacks_total`](../metrics.md#application-families)
-instead of writing audit records. Matched attempts record denials. Successful
-external login audits include the verified subject and attempt ID.
+With API metrics enabled, a configured callback handler increments
+[`occ_sign_in_unmatched_callbacks_total`](../metrics.md#application-families)
+when it rejects malformed input or finds no matching live attempt. These
+refusals have no login audit. The counter groups all OIDC providers under
+`oidc`. It excludes unknown routes and requests refused before that check,
+such as requests over the admission limit.
+
+Successful external login audits include the verified subject, user, method
+and attempt IDs. For named OIDC, matched success and denial records include
+[`details.providerId`](../../guides/topics/audit-log.md#investigate-an-external-sign-in),
+even on the unkeyed route. Flat OIDC login records omit this field.
 
 Provider failures log `authentication.provider-unavailable-warning` with the
 provider, instance, step (`authorization`, `token` or `jwks`), and a bounded cause.
 Causes include network errors, timeout, redirect, HTTP failure, oversized or malformed
 response, provider error, and rejected client configuration. Logs omit tokens,
 client secrets and response bodies. Check the endpoint, client credentials, TLS
-trust and API egress. Provider bodies share a 64 KiB limit and requests share a
-10-second deadline.
+trust and API egress. Each response body has a 64 KiB limit. Requests for one
+exchange share a 10-second deadline.
 
 ## Recovery-only password sign-in
 
@@ -112,9 +138,9 @@ Every other email, existing or not, receives the ordinary `401` bad-credential
 answer after the same password hashing, audited as `INVALID_CREDENTIALS`; no
 other account's credential is read, so the answer reveals nothing. `GET /api/auth/providers`
 reports `password: false`. The Console keeps the password form behind
-**Recovery sign-in** while discovering sign-in methods, then adds the configured
-provider buttons. If all configured providers are unavailable, only the recovery
-account can complete a new sign-in in this mode.
+**Recovery sign-in** while discovering sign-in methods, then adds the provider
+buttons it supports. If all configured providers are unavailable, only the
+recovery account can complete a new sign-in in this mode.
 
 Keep `all` until you can verify access for every enabled, enrolled account.
 
@@ -165,12 +191,17 @@ Attach an identity explicitly to a manually created account, or use OIDC enrollm
 Password, Google and OIDC sessions share admission rules: an eight-hour lifetime without refresh, current account and
 method checks, and required audit before a cookie is released or, on logout,
 cleared. Older sessions without account/method binding are rejected; users sign in again.
-An external session authenticates only while its provider instance is configured: removing
-a provider, or changing its client ID (or OIDC issuer), ends that instance's sessions on their
-next request, audited once as `authentication.session.end` with reason
-`PROVIDER_NOT_CONFIGURED`. Password sessions are unaffected. Activation is one-way:
-removing every provider fails startup, and the database refuses sessions from older
-binaries. Returning to password-only sign-in needs [stopped maintenance](../../guides/deploy/auth-maintenance.md#deactivate-external-sign-in).
+
+Removing a provider instance leaves its methods intact. When OCC checks an
+otherwise valid session while the instance is absent, it deletes that session
+and audits `authentication.session.end` once with reason `PROVIDER_NOT_CONFIGURED`.
+If you restore the instance before the check, an unexpired session can still
+work. Removal alone leaves password sessions unchanged. Follow the
+[provider change and rollback procedure](../../guides/deploy/oidc-operations.md#change-or-restore-providers).
+
+After activation, startup fails if you remove every provider. The database
+refuses sessions from older binaries. Returning to password-only sign-in needs
+[stopped maintenance](../../guides/deploy/auth-maintenance.md#deactivate-external-sign-in).
 
 The recovery user needs one local password, its Installation Principal, and
 native IAM Installation `administer`; disabling it returns `409`. Keep its password
@@ -237,13 +268,15 @@ sign-in, the API returns `429` with `Retry-After`. A browser with a valid
 [known-device cookie](../authentication.md#known-devices) for the email spends its own
 budget instead.
 
-Each external sign-in uses one start, one callback, and one result request. Each
+The controller limits start, callback and result requests separately. Each
 step allows 30 requests per minute per key across Google and OIDC. Start and
 result each allow four active requests per key and eight in total. With one
 provider, callback has the same limits. With two or more providers, each provider
 can handle up to two active callbacks per key and four in total. Across all providers,
 multiply those limits by the number of configured providers, including Google
-if enabled. For example, three providers allow six per key and twelve in total.
+if enabled. With Google and flat OIDC, the combined limits stay at four per
+key and eight in total. Each provider can now use only half, even when the
+other is idle.
 
 With [trusted proxies](../cheatsheets/environment-variables.md#controller-and-authentication),
 the key is the client address. Without them, callback and result use the browser's
@@ -251,5 +284,4 @@ attempt and receipt cookies, respectively. Start has no per-key limit in this ca
 The active request cap and the 1,000 pending attempts (oldest evicted) still apply.
 Startup and Helm's install notes warn
 ([trusted proxies](../settings/production.md#external-sign-in-and-trusted-proxies)).
-A 4,096-key table bounds memory. Provider calls share a ten-second deadline, refuse
-redirects, read at most 64 KiB. Limits are per controller.
+Each admission table holds up to 4,096 keys. Limits are per controller.

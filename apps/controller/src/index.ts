@@ -2866,11 +2866,15 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
             required: ["google", "oidc", "password", "sessionBinding"],
             properties: {
               google: { type: "boolean" },
-              oidc: { type: "boolean" },
+              oidc: {
+                type: "boolean",
+                description:
+                  "True when a provider uses `/api/auth/providers/oidc/start`. Check `oidcProviders` for named providers even when `oidc` is false.",
+              },
               oidcSignIn: {
                 type: "object",
                 description:
-                  "Present only when OIDC sign-in is configured on the legacy /oidc route: the Console's button label and the configured authorization endpoint that the start URL must use.",
+                  "Present when `oidc` is true. This object gives the button label and the authorization endpoint that the unkeyed start URL must use.",
                 additionalProperties: false,
                 required: ["label", "authorizationUrl"],
                 properties: {
@@ -2881,7 +2885,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
               oidcProviders: {
                 type: "array",
                 description:
-                  "Present only when named OIDC sign-in providers are configured: each provider's key, route segment, Console button label and configured authorization endpoint.",
+                  "Present when named OIDC providers are configured. Use this list for all OIDC buttons and each `route` under `/api/auth/providers/` for sign-in. An entry with `route` set to `oidc` describes the same provider as `oidcSignIn`.",
                 minItems: 1,
                 maxItems: MAX_OIDC_PROVIDERS,
                 items: {
@@ -2931,26 +2935,54 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         };
       },
     );
-    // Handlers resolve on each request, as before: options.auth is read lazily.
+
+    const namedOidcParams = {
+      type: "object",
+      additionalProperties: false,
+      required: ["providerKey"],
+      properties: {
+        providerKey: { type: "string", pattern: OIDC_PROVIDER_KEY_PATTERN.source },
+      },
+    };
+    type SignInStep = "Start" | "Callback" | "Result";
+    const namedOidcPath = "oidc/:providerKey";
     const externalSignInProviders = [
-      { name: "google", label: "Google", article: "a", operation: "Google" },
-      { name: "oidc", label: "OIDC", article: "an", operation: "Oidc" },
+      { path: "google", label: "Google", article: "a", operation: "Google" },
+      { path: "oidc", label: "OIDC", article: "an", operation: "Oidc" },
+      { path: namedOidcPath, label: "named OIDC", article: "a", operation: "NamedOidc" },
     ] as const;
-    for (const provider of externalSignInProviders) {
-      const startOperationId = `start${provider.operation}SignIn`;
-      const resultOperationId = `confirm${provider.operation}SignIn`;
+    for (const { path, label, article, operation } of externalSignInProviders) {
+      const named = path === namedOidcPath;
+      const pathSchema = named ? { params: namedOidcParams } : {};
+      const pathErrors = named ? { 400: { description: "Bad Request", ...error } } : {};
+      const providerScope = named ? " for the named OIDC provider" : "";
+
+      // Resolve the auth method on each request. Only named OIDC routes accept a provider key.
+      function signInHandler(step: SignInStep) {
+        return async (request: FastifyRequest, reply: FastifyReply) => {
+          if (path === namedOidcPath) {
+            const { providerKey } = request.params as { providerKey: string };
+            return options.auth[`oidc${step}`](request, reply, providerKey);
+          }
+          return options.auth[`${path}${step}`](request, reply);
+        };
+      }
+
+      const startOperationId = `start${operation}SignIn`;
+      const resultOperationId = `confirm${operation}SignIn`;
       routes.post(
-        `/api/auth/providers/${provider.name}/start`,
+        `/api/auth/providers/${path}/start`,
         {
           ...requestAuditHooks({ operationId: startOperationId, method: "POST" }),
           schema: {
             operationId: startOperationId,
-            summary: `Start ${provider.label} sign-in for an enrolled account`,
-            description:
-              "Requires the exact configured browser Origin and, when Sec-Fetch-Site is present, same-origin. Creates a one-use browser-bound login attempt and returns its public attemptId for the result exchange; does not create an account or grant access.",
+            summary: `Start ${label} sign-in for an enrolled account`,
+            description: `Requires the exact configured browser Origin and, when Sec-Fetch-Site is present, same-origin. Creates a one-use browser-bound login attempt${providerScope} and returns its public attemptId for the result exchange; does not create an account or grant access.`,
             tags: ["Authentication"],
             security: [],
+            ...pathSchema,
             response: {
+              ...pathErrors,
               ...responses({
                 type: "object",
                 additionalProperties: false,
@@ -2960,40 +2992,44 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
                   attemptId: { type: "string", pattern: "^[A-Za-z0-9_-]{43}$" },
                 },
               }),
-              403: { description: "Forbidden", ...error },
+              ...authSchemas.externalSignInErrors,
             },
           },
         },
-        async (request, reply) => options.auth[`${provider.name}Start`](request, reply),
+        signInHandler("Start"),
       );
       // The login producer records callbacks bound to a real attempt. Unmatched callbacks do
       // not identify an actor or an attempt and use only the existing operational counter.
       routes.get(
-        `/api/auth/providers/${provider.name}/callback`,
+        `/api/auth/providers/${path}/callback`,
         {
           schema: {
-            operationId: `complete${provider.operation}SignIn`,
-            summary: `Complete an enrolled ${provider.label} sign-in`,
-            description:
-              "Consumes the browser-bound attempt before provider exchange. Redirects to Console after session and audit commit or with a fixed failure classification.",
+            operationId: `complete${operation}SignIn`,
+            summary: `Complete an enrolled ${label} sign-in`,
+            description: `Consumes the browser-bound attempt${providerScope} before provider exchange. Redirects to Console after session and audit commit or with a fixed failure classification.`,
             tags: ["Authentication"],
             security: [],
-            response: { 302: { description: "Redirect to Console", type: "null" } },
+            ...pathSchema,
+            response: {
+              302: { description: "Redirect to Console", type: "null" },
+              ...pathErrors,
+            },
           },
         },
-        async (request, reply) => options.auth[`${provider.name}Callback`](request, reply),
+        signInHandler("Callback"),
       );
       routes.post(
-        `/api/auth/providers/${provider.name}/result`,
+        `/api/auth/providers/${path}/result`,
         {
           ...requestAuditHooks({ operationId: resultOperationId, method: "POST" }),
           schema: {
             operationId: resultOperationId,
-            summary: `Confirm which session ${provider.article} ${provider.label} sign-in created`,
+            summary: `Confirm which session ${article} ${label} sign-in created`,
             description:
               "Requires the configured browser Origin, the one-use login receipt cookie set by the callback, the matching attemptId and the session cookie that callback issued. Returns that session's sessionKey; never issues or extends a session.",
             tags: ["Authentication"],
             security: [{ sessionCookie: [] }],
+            ...pathSchema,
             body: {
               type: "object",
               additionalProperties: false,
@@ -3001,7 +3037,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
               properties: { attemptId: { type: "string", pattern: "^[A-Za-z0-9_-]{43}$" } },
             },
             response: {
-              // A body without the exact attemptId fails the schema.
+              // Every result requires a valid attemptId, even on routes without a provider key.
               400: { description: "Bad Request", ...error },
               ...responses({
                 type: "object",
@@ -3009,123 +3045,14 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
                 required: ["sessionKey"],
                 properties: { sessionKey: { type: "string" } },
               }),
-              403: { description: "Forbidden", ...error },
+              ...authSchemas.externalSignInErrors,
               ...bodyErrors,
             },
           },
         },
-        async (request, reply) => options.auth[`${provider.name}Result`](request, reply),
+        signInHandler("Result"),
       );
     }
-    const namedOidcParams = {
-      type: "object",
-      additionalProperties: false,
-      required: ["providerKey"],
-      properties: {
-        providerKey: { type: "string", pattern: OIDC_PROVIDER_KEY_PATTERN.source },
-      },
-    };
-    routes.post(
-      "/api/auth/providers/oidc/:providerKey/start",
-      {
-        ...requestAuditHooks({ operationId: "startNamedOidcSignIn", method: "POST" }),
-        schema: {
-          operationId: "startNamedOidcSignIn",
-          summary: "Start named OIDC sign-in for an enrolled account",
-          description:
-            "Requires the exact configured browser Origin and, when Sec-Fetch-Site is present, same-origin. Creates a one-use browser-bound login attempt for the named OIDC provider and returns its public attemptId for the result exchange; does not create an account or grant access.",
-          tags: ["Authentication"],
-          security: [],
-          params: namedOidcParams,
-          response: {
-            400: { description: "Bad Request", ...error },
-            ...responses({
-              type: "object",
-              additionalProperties: false,
-              required: ["url", "attemptId"],
-              properties: {
-                url: { type: "string", format: "uri" },
-                attemptId: { type: "string", pattern: "^[A-Za-z0-9_-]{43}$" },
-              },
-            }),
-            403: { description: "Forbidden", ...error },
-            429: { description: "Too Many Requests", ...error },
-          },
-        },
-      },
-      async (request, reply) =>
-        options.auth.oidcStart(
-          request,
-          reply,
-          (request.params as { providerKey: string }).providerKey,
-        ),
-    );
-    // The login producer records callbacks bound to a real attempt. Unmatched callbacks do
-    // not identify an actor or an attempt and use only the existing operational counter.
-    routes.get(
-      "/api/auth/providers/oidc/:providerKey/callback",
-      {
-        schema: {
-          operationId: "completeNamedOidcSignIn",
-          summary: "Complete an enrolled named OIDC sign-in",
-          description:
-            "Consumes the browser-bound attempt for the named OIDC provider before provider exchange. Redirects to Console after session and audit commit or with a fixed failure classification.",
-          tags: ["Authentication"],
-          security: [],
-          params: namedOidcParams,
-          response: {
-            302: { description: "Redirect to Console", type: "null" },
-            400: { description: "Bad Request", ...error },
-          },
-        },
-      },
-      async (request, reply) =>
-        options.auth.oidcCallback(
-          request,
-          reply,
-          (request.params as { providerKey: string }).providerKey,
-        ),
-    );
-    routes.post(
-      "/api/auth/providers/oidc/:providerKey/result",
-      {
-        ...requestAuditHooks({ operationId: "confirmNamedOidcSignIn", method: "POST" }),
-        schema: {
-          operationId: "confirmNamedOidcSignIn",
-          summary: "Confirm which session a named OIDC sign-in created",
-          description:
-            "Requires the configured browser Origin, the one-use login receipt cookie set by the callback, the matching attemptId and the session cookie that callback issued. Returns that session's sessionKey; never issues or extends a session.",
-          tags: ["Authentication"],
-          security: [{ sessionCookie: [] }],
-          params: namedOidcParams,
-          body: {
-            type: "object",
-            additionalProperties: false,
-            required: ["attemptId"],
-            properties: { attemptId: { type: "string", pattern: "^[A-Za-z0-9_-]{43}$" } },
-          },
-          response: {
-            // A body without the exact attemptId or an invalid providerKey fails the schema.
-            400: { description: "Bad Request", ...error },
-            ...responses({
-              type: "object",
-              additionalProperties: false,
-              required: ["sessionKey"],
-              properties: { sessionKey: { type: "string" } },
-            }),
-            403: { description: "Forbidden", ...error },
-            429: { description: "Too Many Requests", ...error },
-            ...bodyErrors,
-          },
-        },
-      },
-      async (request, reply) =>
-        options.auth.oidcResult(
-          request,
-          reply,
-          (request.params as { providerKey: string }).providerKey,
-        ),
-    );
 
     function accountAdmission(operation: RequestOperation) {
       return {
@@ -3346,14 +3273,14 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
         action: "openclaw.auth.accounts.oidc",
         path: "/api/auth/accounts/:userId/providers/oidc",
         operationId: "attachOidcIdentity",
-        summary: "Attach an exact OIDC identity to an existing account",
+        summary: "Attach an OIDC identity in single-provider flat mode",
       },
       {
         operationName: "oidc-named",
         action: "openclaw.auth.accounts.oidc",
         path: "/api/auth/accounts/:userId/providers/oidc/:providerKey",
         operationId: "attachNamedOidcIdentity",
-        summary: "Attach an exact named OIDC identity to an existing account",
+        summary: "Attach an OIDC identity by provider key, issuer and client ID",
       },
       {
         operationName: "disable",

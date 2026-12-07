@@ -118,8 +118,8 @@ the paths.
 | [`POST /api/auth/accounts/{userId}/enrol`](#post-apiauthaccountsuseridenrol) | Enrol an existing account that activation skipped |
 | [`POST /api/auth/accounts/{userId}/methods/{methodId}/detach`](#post-apiauthaccountsuseridmethodsmethodiddetach) | Detach an external sign-in identity from an account |
 | [`POST /api/auth/accounts/{userId}/providers/google`](#post-apiauthaccountsuseridprovidersgoogle) | Attach an exact Google identity to an existing account |
-| [`POST /api/auth/accounts/{userId}/providers/oidc`](#post-apiauthaccountsuseridprovidersoidc) | Attach an exact OIDC identity to an existing account |
-| [`POST /api/auth/accounts/{userId}/providers/oidc/{providerKey}`](#post-apiauthaccountsuseridprovidersoidcproviderkey) | Attach an exact named OIDC identity to an existing account |
+| [`POST /api/auth/accounts/{userId}/providers/oidc`](#post-apiauthaccountsuseridprovidersoidc) | Attach an OIDC identity in single-provider flat mode |
+| [`POST /api/auth/accounts/{userId}/providers/oidc/{providerKey}`](#post-apiauthaccountsuseridprovidersoidcproviderkey) | Attach an OIDC identity by provider key, issuer and client ID |
 | [`POST /api/auth/accounts/{userId}/revoke`](#post-apiauthaccountsuseridrevoke) | Revoke all sessions for a human account |
 | [`GET /api/auth/providers`](#get-apiauthproviders) | List configured browser sign-in methods |
 | [`GET /api/auth/providers/google/callback`](#get-apiauthprovidersgooglecallback) | Complete an enrolled Google sign-in |
@@ -640,11 +640,11 @@ Example response
 
 <span id="post-apiauthaccountsuseridprovidersoidc"></span>
 
-Attach an exact OIDC identity to an existing account
+Attach an OIDC identity in single-provider flat mode
 
 **Operation ID:** `attachOidcIdentity`
 
-**Permissions:** Requires a current human Native IAM Installation administrator who holds every grant of the target account's Principal, trusted Origin and expectedVersion from a guarded account read. Commits state and audit together. An unknown outcome must be inspected without automatic retry; present state does not attribute the earlier request.
+**Permissions:** Requires a current human Native IAM Installation administrator who holds every grant of the target account's Principal, trusted Origin and expectedVersion from a guarded account read. Commits state and audit together. An unknown outcome must be inspected without automatic retry; present state does not attribute the earlier request. In named mode this request returns 409 after authorization. Use `attachNamedOidcIdentity` with the expected issuer and client ID, even when the browser callback is unchanged.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -714,7 +714,7 @@ Example response
 
 <span id="post-apiauthaccountsuseridprovidersoidcproviderkey"></span>
 
-Attach an exact named OIDC identity to an existing account
+Attach an OIDC identity by provider key, issuer and client ID
 
 **Operation ID:** `attachNamedOidcIdentity`
 
@@ -885,13 +885,13 @@ List configured browser sign-in methods
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
 | `data.google` | `boolean` | Yes | — |
-| `data.oidc` | `boolean` | Yes | — |
-| `data.oidcProviders` | `array<object>` | No | min items: 1; max items: 8; Present only when named OIDC sign-in providers are configured: each provider's key, route segment, Console button label and configured authorization endpoint. |
+| `data.oidc` | `boolean` | Yes | True when a provider uses `/api/auth/providers/oidc/start`. Check `oidcProviders` for named providers even when `oidc` is false. |
+| `data.oidcProviders` | `array<object>` | No | min items: 1; max items: 8; Present when named OIDC providers are configured. Use this list for all OIDC buttons and each `route` under `/api/auth/providers/` for sign-in. An entry with `route` set to `oidc` describes the same provider as `oidcSignIn`. |
 | `data.oidcProviders[].authorizationUrl` | `string (uri)` | Yes | — |
 | `data.oidcProviders[].key` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,31}$` |
 | `data.oidcProviders[].label` | `string` | Yes | min length: 1; max length: 40 |
 | `data.oidcProviders[].route` | `string` | Yes | pattern: `^oidc(?:/[a-z][a-z0-9-]{0,31})?$` |
-| `data.oidcSignIn` | `object` | No | Present only when OIDC sign-in is configured on the legacy /oidc route: the Console's button label and the configured authorization endpoint that the start URL must use. |
+| `data.oidcSignIn` | `object` | No | Present when `oidc` is true. This object gives the button label and the authorization endpoint that the unkeyed start URL must use. |
 | `data.oidcSignIn.authorizationUrl` | `string (uri)` | Yes | — |
 | `data.oidcSignIn.label` | `string` | Yes | min length: 1; max length: 40 |
 | `data.password` | `boolean` | Yes | False when password sign-in is recovery-only: ordinary accounts sign in with an external provider, and only the recovery account uses a password. |
@@ -905,8 +905,16 @@ Example response
   "data": {
     "google": false,
     "oidc": false,
-    "password": true,
-    "sessionBinding": false
+    "oidcProviders": [
+      {
+        "authorizationUrl": "https://idp.example.test/authorize",
+        "key": "okta",
+        "label": "Company SSO",
+        "route": "oidc/okta"
+      }
+    ],
+    "password": false,
+    "sessionBinding": true
   },
   "meta": {
     "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
@@ -967,6 +975,7 @@ Example request
 | `403` | Forbidden |
 | `413` | Payload Too Large |
 | `415` | Unsupported Media Type |
+| `429` | `RATE_LIMITED`. Wait a minute before trying again. |
 | `503` | Service Unavailable |
 
 **`200` response body:** `application/json`
@@ -1007,6 +1016,7 @@ Start Google sign-in for an enrolled account
 | `200` | OK |
 | `401` | Unauthorized |
 | `403` | Forbidden |
+| `429` | `RATE_LIMITED`. Wait a minute before trying again. |
 | `503` | Service Unavailable |
 
 **`200` response body:** `application/json`
@@ -1085,6 +1095,7 @@ Example request
 | `403` | Forbidden |
 | `413` | Payload Too Large |
 | `415` | Unsupported Media Type |
+| `429` | `RATE_LIMITED`. Wait a minute before trying again. |
 | `503` | Service Unavailable |
 
 **`200` response body:** `application/json`
@@ -1125,6 +1136,7 @@ Start OIDC sign-in for an enrolled account
 | `200` | OK |
 | `401` | Unauthorized |
 | `403` | Forbidden |
+| `429` | `RATE_LIMITED`. Wait a minute before trying again. |
 | `503` | Service Unavailable |
 
 **`200` response body:** `application/json`
@@ -1216,7 +1228,7 @@ Example request
 | `403` | Forbidden |
 | `413` | Payload Too Large |
 | `415` | Unsupported Media Type |
-| `429` | Too Many Requests |
+| `429` | `RATE_LIMITED`. Wait a minute before trying again. |
 | `503` | Service Unavailable |
 
 **`200` response body:** `application/json`
@@ -1264,7 +1276,7 @@ Start named OIDC sign-in for an enrolled account
 | `400` | Bad Request |
 | `401` | Unauthorized |
 | `403` | Forbidden |
-| `429` | Too Many Requests |
+| `429` | `RATE_LIMITED`. Wait a minute before trying again. |
 | `503` | Service Unavailable |
 
 **`200` response body:** `application/json`
@@ -1282,7 +1294,7 @@ Example response
 {
   "data": {
     "attemptId": "example000000000000000000000000000000000000",
-    "url": "https://identity.example.com/authorize?client_id=example&state=example-browser-bound-state"
+    "url": "https://idp.example.test/authorize?client_id=console&state=example-browser-bound-state"
   },
   "meta": {
     "requestId": "req_123e4567-e89b-42d3-a456-426614174000"

@@ -1,28 +1,31 @@
 # Recover a partial production upgrade
 
-Keep one operator and the maintenance freeze. Resume from the original checkout
-and private [evidence directory](production-upgrade.md). Aliases share its lock.
-Directory identity changes block live access.
+Keep one operator and the maintenance freeze. Use the original checkout and private
+[evidence directory](production-upgrade.md). Aliases share its lock.
+Changed directory identity blocks live access.
 
-For runtime upgrades, preserve `<evidence-directory>.dispatch-state` separately
-from evidence backups. Missing or
-invalid journals block live access. After possible restoration, reconcile OCC
-history and audit records. For [separate migration](separate-database-upgrade.md#apply-and-verify-the-prepared-migration),
-keep its sibling journal and writers stopped through verification and cleanup.
+Keep the original runtime journal `<evidence-directory>.dispatch-state` separate from
+evidence backups. Missing or invalid journals block live access.
+For [separate migrations](separate-database-upgrade.md#apply-and-verify-the-prepared-migration),
+retain the journal and keep writers stopped through verification and cleanup.
 
-`--preflight-only` leaves writers serving and cannot resume. Before `prepared`, reconcile resources and use
-fresh evidence. For immutable Secret refusal, [stage a successor before preparation](immutable-installation-upgrade.md)
+Restored evidence can hide deployments. Check OCC history and audit records
+after possible restoration. Without `prepared`, preserve evidence and reconcile
+prior actions. Confirm preparation never finished before using fresh evidence.
+
+`--preflight-only` keeps writers serving and cannot resume.
+For immutable Secret refusal, [stage a successor before preparation](immutable-installation-upgrade.md)
 or [preserve the prepared attempt](production-upgrade-command.md#stop-when-the-recorded-installation-secret-is-immutable).
 
-Reconcile processes, Helm, migration, rollout and dispatch. Add `--resume` to the
-original command with the same paths, kubeconfig, OCC URL, scripts, flow, chart
-and equivalent candidates. Resume checks images, nodes, live state, both Secret
-UIDs and data on a [reference switch](immutable-installation-upgrade.md), and
-`controller-compatibility-results.json` when selected.
+Reconcile processes, Helm, migration, rollout and dispatch. Resume
+with unchanged paths, kubeconfig, OCC URL, scripts, flow, chart and equivalent
+candidates. Resume checks images, nodes, live state, any selected
+`controller-compatibility-results.json` and both Secrets' UIDs and data on a
+[reference switch](immutable-installation-upgrade.md).
 
-Verify completion against live state if output or markers are missing. Keep
-`completed` markers, which block resume before live access. Clean up without
-repeating rollout or Doctor. Use fresh evidence for a new upgrade.
+Verify uncertain completion against live state. Preserve `completed` markers,
+which block resume before live access. Clean up without repeating rollout or
+Doctor. New upgrades need fresh evidence.
 
 ## Correct unusable comparison inputs
 
@@ -166,17 +169,22 @@ For stalled ReplicaSet creation, check [namespace object capacity](upgrade-check
 
 ## Correct a refused Agent deployment
 
-The startup preflight refuses some such drafts before any writer stops. If
-OCC still refuses an Agent's deployment with a 4xx answer, such as
-`HTTP 400 ... must use reviewed task actions`, it saved no new version. The same
-applies when `occ` sends no request because it cannot establish the active
-revision's Harness overrides. The command lists each such Agent with the
-message, keeps it in `dispatch/*.rejected`, and stops. Correct the cause, for
-example with `occ configuration update`, and repeat the command with `--resume`.
-The resume deploys each refused Agent once; do not deploy it yourself. A 408 or
-5xx answer stays an unknown dispatch. When OCC rejects the command's service
-key, the command lists the Agents it did not deploy; get a new key, point
-`OCC_SERVICE_KEY_FILE` at it, and resume.
+First reconcile **all unknown deployments**, including
+HTTP 408 and 5xx responses. If you cannot identify a revision, do not resume.
+
+Startup preflight catches some errors before writers stop. During deployment,
+the command records definite refusals in `dispatch/*.rejected`. These requests
+saved no revision. Correct each cause.
+
+- For an OCC refusal such as `HTTP 400 ... must use reviewed task actions`,
+  correct the draft with `occ configuration update`.
+- If `occ` could not determine the active revision's Harness overrides, it sent
+  no deployment request. Resolve the reported error.
+- If OCC rejected the service key, point `OCC_SERVICE_KEY_FILE` at a new key.
+
+Use the [profile resume command](production-upgrade-command.md#recover-an-interrupted-run)
+or add `--resume` to the original command if you did not use a profile.
+Resume retries each refusal once. Do not deploy these Agents yourself.
 
 ## Correct a Doctor failure
 

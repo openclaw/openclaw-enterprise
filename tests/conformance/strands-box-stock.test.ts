@@ -1,6 +1,19 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  chmod,
+  link,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { createServer } from "node:http";
+import { text } from "node:stream/consumers";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
@@ -13,6 +26,7 @@ import type {
   V1ConfigMap,
   V1Deployment,
   V1NetworkPolicy,
+  V1Pod,
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import {
   boxConfigFiles,
@@ -45,6 +59,7 @@ import {
 import { startStockCredsd } from "../../deploy/runtime/strands-box/stock-credsd.mjs";
 import type { OpenClawConfigurationDocument } from "../../packages/contracts/src/index.ts";
 import {
+  boxWorkspaceProgram,
   credsdClient,
   credsdLease,
   credsdSocketPath,
@@ -57,6 +72,7 @@ import {
   gatewayRouting,
   routedGatewayConfiguration,
 } from "../helpers/kubernetes-routed-scenarios.mjs";
+import { fileProgram, openReceipt, workspaceClaim } from "../helpers/strands-stock-workspaces.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 
 type Context = Parameters<typeof strandsBoxResources>[0];
@@ -170,6 +186,113 @@ test("only the stock supervisor receives the API key and unmasked procfs", async
   assert.ok(receiver.pod.containers.every((c) => !c.securityContext?.procMount));
   assert.match(receiver.data["box.toml"]!, /container-agent = true/u);
   assert.match(receiver.workload.secretEnvironment.OPENAI_API_KEY, /^\/run\/strands-secrets\//u);
+});
+
+test("stock Box keeps one workspace claim per Agent across revisions", async () => {
+  // Prepare each revision through Compute. Match the stock Pod's two mounts to the
+  // actual claim object, independently of the implementation's naming convention.
+  async function claim(agentId: string, revision: number) {
+    const id = "rev_" + randomUUID();
+    const { context, objects } = await preparedHarnessFixture(undefined, undefined, {
+      agentId,
+      revision,
+      id,
+      servicePrincipalId: `service-agent-${agentId}`,
+    });
+    assert.equal(context.revision.id, id);
+    const name = workspaceClaim(render(context).pod);
+    const pvc = [...objects.values()].find(
+      (object) =>
+        object.kind === "PersistentVolumeClaim" &&
+        object.metadata.namespace === context.namespace.name &&
+        object.metadata.name === name,
+    );
+    assert.ok(pvc, "The stock Pod must use a claim prepared in its tenant.");
+    assert.equal(pvc.metadata.annotations["openclaw.dev/namespace-id"], context.namespace.id);
+    assert.equal(pvc.metadata.annotations["openclaw.dev/agent-id"], agentId);
+    return { tenant: context.namespace.name, name };
+  }
+  const a = "agt_" + randomUUID();
+  const b = "agt_" + randomUUID();
+  const first = await claim(a, 1);
+  const peer = await claim(b, 1);
+  assert.equal(peer.tenant, first.tenant);
+  assert.notEqual(peer.name, first.name);
+  assert.deepEqual(await claim(a, 2), first);
+});
+
+const linuxFiles = {
+  skip: process.platform !== "linux" && "The file checks use Linux /proc/self/fd.",
+};
+
+test("stock workspace checks reject a visible peer", linuxFiles, async (t) => {
+  const root = await temporaryDirectory(t, "stock-workspace-");
+  await chmod(root, 0o700);
+  const content = "local edit";
+  await writeFile(join(root, "USER.md"), content);
+  function check(phase: "seed" | "check", workspace = root) {
+    // Run the same serialized file check as the ordinary file node. Use the local
+    // test UID. This control needs no cluster or assumption about the host UID.
+    const input = fileProgram(workspace, process.getuid!(), {
+      phase,
+      content,
+      own: "own",
+      peer: "peer",
+      marker: "own bytes",
+    });
+    const result = spawnSync(process.execPath, ["--input-type=module", "-"], {
+      input,
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  }
+  assert.equal(check("seed"), "verified");
+  assert.equal(check("check"), "verified");
+  await writeFile(join(root, "USER.md"), "stale");
+  assert.equal(check("check"), "USER.md");
+  await writeFile(join(root, "USER.md"), content);
+  // Even the right bytes must fail if another name aliases the same file.
+  const alias = join(root, "alias");
+  await link(join(root, "USER.md"), alias);
+  assert.equal(check("check"), "USER.md");
+  await rm(alias);
+  await symlink(root, alias);
+  assert.equal(check("check", alias), "workspace owner");
+  await rm(alias);
+  assert.equal(check("check"), "verified");
+  await mkdir(join(root, "peer"));
+  const peer = join(root, "peer", "marker");
+  await writeFile(peer, "peer bytes");
+  assert.equal(check("check"), "peer path");
+  assert.equal(await readFile(peer, "utf8"), "peer bytes");
+});
+
+test("stock workspace receipt refuses a replaced audit path", linuxFiles, async (t) => {
+  const root = await temporaryDirectory(t, "stock-receipt-");
+  const dir = join(root, "private");
+  await mkdir(dir, { mode: 0o700 });
+  const path = join(dir, "audit");
+  const { save, read } = openReceipt(t, path);
+  save({ event: "intent" });
+  const original = await readFile(path, "utf8");
+  assert.equal(JSON.parse(original).event, "intent");
+  assert.equal(read(), original);
+
+  // An identical copy cannot stand in for the original audit trail.
+  const saved = join(root, "saved");
+  await rename(path, saved);
+  await writeFile(path, original, { mode: 0o600 });
+  assert.throws(read, /Cannot verify the workspace receipt/u);
+
+  // Even the original file under a replacement parent must stop dispatch.
+  await rename(dir, join(root, "moved"));
+  await mkdir(dir, { mode: 0o700 });
+  await rename(saved, path);
+  assert.throws(() => save({ event: "intent" }), /Cannot verify the workspace receipt/u);
+  assert.equal(await readFile(path, "utf8"), original);
+  assert.equal(await readFile(join(root, "moved", "audit"), "utf8"), original);
 });
 
 function standaloneGitPolicy() {
@@ -902,6 +1025,23 @@ test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfi
       path: "/repos/acme/app/pulls",
     },
   };
+  const ghIssueCreate = {
+    ...ghPrCreate,
+    requestPolicy: { ...ghPrCreate.requestPolicy, path: "/repos/acme/app/issues" },
+  };
+  function repositoryReads(repository: string, id: number) {
+    return [`/repos/${repository}`, `/repositories/${id}`].flatMap((base) =>
+      ["issues", "pulls"].map((family) => ({
+        ...ghPrCreate,
+        requestPolicy: {
+          type: "http" as const,
+          method: "GET" as const,
+          path: `${base}/${family}/**`,
+        },
+      })),
+    );
+  }
+  const ghReads = repositoryReads("acme/app", 42);
   const ghPublicMeta = {
     subject: "agent" as const,
     host: "api.github.com",
@@ -932,6 +1072,11 @@ test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfi
           { ...gitUpload, presentation: { header: "authorization" } },
           { ...gitReceive, presentation: { header: "authorization" } },
           { ...ghPrCreate, presentation: { header: "authorization" } },
+          { ...ghIssueCreate, presentation: { header: "authorization" } },
+          ...ghReads.map((request) => ({
+            ...request,
+            presentation: { header: "authorization" as const },
+          })),
         ],
       },
     ],
@@ -942,6 +1087,8 @@ test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfi
         gitUpload,
         gitReceive,
         ghPrCreate,
+        ghIssueCreate,
+        ...ghReads,
         ghPublicMeta,
       ],
     },
@@ -1000,13 +1147,40 @@ test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfi
   assert.ok(
     policy.includes('context.input.method == "GET" && context.input.path == "/repos/acme/app"'),
   );
+  assert.ok(
+    policy.includes(
+      'context.input.method == "POST" && context.input.path == "/repos/acme/app/issues"',
+    ),
+  );
+  for (const base of [
+    "/repos/acme/app/issues",
+    "/repos/acme/app/pulls",
+    "/repositories/42/issues",
+    "/repositories/42/pulls",
+  ]) {
+    assert.equal(toml.split(`"api.github.com:443${base}"`).length - 1, 1, base);
+    assert.ok(
+      policy.includes(
+        `context.input.method == "GET" && (context.input.path == "${base}" || context.input.path like "${base}/*")`,
+      ),
+    );
+    for (const unsafe of ["*%*", "*;*", "*//*", `${base}/*..*`, `${base}/*.+*.*`]) {
+      assert.ok(policy.includes(`!(context.input.path like "${unsafe}")`));
+    }
+  }
   assert.ok(policy.includes('@id("admitted_tools")'));
   assert.ok(policy.includes('action == Box::Action::"shell:spawn"'));
   assert.ok(policy.includes('context.input.program_path == "/usr/bin/git"'));
   assert.ok(policy.includes('context.input.program_path == "/usr/local/bin/gh"'));
   assert.ok(policy.includes('context.input.program_path == "/usr/bin/curl"'));
   assert.ok(policy.includes('@id("oce_skills")'));
-  assert.ok(policy.includes('context.input.path like "/usr/local/lib/oce/skills/*"'));
+  assert.doesNotMatch(policy, /\/usr\/local\/lib\/oce\/skills/u);
+  const plain = render(staged, stagedOptions);
+  const init = plain.pod.initContainers!.find(
+    (c) => c.name === "initialize-workspace-directories",
+  )!;
+  assert.doesNotMatch(boxWorkspaceProgram(init.command!), /oce\/skills/u);
+  assert.doesNotMatch(plain.data["box.toml"]! + plain.data["policy.dw"]!, /oce\/skills/u);
 
   // inner.mjs writes /home/node/tmp/gitconfig with phantom Basic extraHeader (no /bin/sh).
   assert.equal(workload.environment.GIT_CONFIG_GLOBAL, "/home/node/tmp/gitconfig");
@@ -1047,6 +1221,103 @@ test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfi
       .map((m) => [c.name, m.mountPath, m.readOnly, m.subPath]),
   );
   assert.deepEqual(refreshMounts, [["box-workload", "/run/strands-refresh", true, undefined]]);
+
+  function renderRepositories(count: number, reads: boolean) {
+    const repos = Array.from({ length: count }, (_, index) => ({
+      repository: reads && index === 0 ? "acme/repo..one" : "acme/repo" + (index + 1),
+      access: "write" as const,
+    })).sort((a, b) => a.repository.localeCompare(b.repository));
+    const requests = [
+      ...strandsBoxRepositoryCredentialRequests(repos),
+      ...(reads
+        ? repos.flatMap(({ repository }, index) => repositoryReads(repository, index + 1))
+        : []),
+    ];
+    const credentialDeployment = {
+      ...repoDeployment,
+      injectionPolicies: [
+        repoDeployment.injectionPolicies[0]!,
+        {
+          bindingRef: "repository",
+          allowedRequests: requests.map((request) => ({
+            ...request,
+            presentation: { header: "authorization" as const },
+          })),
+        },
+      ],
+      networkAccessPolicy: {
+        allowed: [
+          repoDeployment.networkAccessPolicy.allowed[0]!,
+          ...repos.map(({ repository }) => strandsBoxRepositoryMetadataRequest(repository)),
+          ...requests,
+        ],
+      },
+    };
+    return render(
+      { ...repoContext, revision: { ...repoContext.revision, credentialDeployment } },
+      repoOptions,
+    ).data;
+  }
+
+  // Restart compares the saved policy byte for byte. Repository reads left this rendering
+  // unchanged; the digest moved once, when the skills rule moved to the home path.
+  const beforeReads = renderRepositories(5, false);
+  assert.equal(
+    createHash("sha256").update(beforeReads["policy.dw"]!).digest("hex"),
+    "18377652f322a3bcfe928fba9ddd4cd86aab51f4f88c9a3f2ced249f16bf5f8c",
+  );
+  // All 16 repositories must keep their named and numeric families in the rendered policy.
+  const full = renderRepositories(16, true);
+  for (let i = 1; i <= 16; i++) {
+    const slug = i === 1 ? "acme/repo..one" : `acme/repo${i}`;
+    for (const prefix of [`/repos/${slug}`, `/repositories/${i}`]) {
+      for (const family of ["issues", "pulls"]) {
+        assert.ok(full["box.toml"]!.includes(`"api.github.com:443${prefix}/${family}"`));
+        assert.ok(full["policy.dw"]!.includes(`context.input.path like "${prefix}/${family}/*"`));
+      }
+    }
+  }
+
+  // Frozen rules must keep the canonical repository and read-only method.
+  const capabilities = {
+    endpoints: repoOptions.policy.network.endpoints,
+    allowRepositoryAccess: true,
+  };
+  for (const [method, path] of [
+    ["POST", "/repositories/42/issues/**"],
+    ["HEAD", "/repositories/42/pulls/**"],
+    ["POST", "/repos/acme/app/issues/**"],
+    ["GET", "/repos/ACME/App/issues/**"],
+    ["GET", "/repos/acme/app.git/pulls/**"],
+    ["GET", "/repositories/042/issues/**"],
+    ["GET", "/repositories/9007199254740992/issues/**"],
+    ["GET", "/repositories/42/**"],
+    ["GET", "/repositories/42/issuesx/**"],
+    ["GET", "/repositories/42/actions/**"],
+  ] as const) {
+    const forged = structuredClone(repoDeployment);
+    for (const request of [
+      ...forged.networkAccessPolicy.allowed,
+      ...forged.injectionPolicies[1]!.allowedRequests,
+    ]) {
+      if (request.requestPolicy?.path === "/repositories/42/issues/**") {
+        Object.assign(request.requestPolicy, { method, path });
+      }
+    }
+    assert.equal(supportsStockPolicy(forged, capabilities), false, method + " " + path);
+  }
+  const publicRead = structuredClone(repoDeployment);
+  publicRead.injectionPolicies[1] = {
+    ...publicRead.injectionPolicies[1]!,
+    allowedRequests: publicRead.injectionPolicies[1]!.allowedRequests.filter(
+      (request) => request.requestPolicy?.path !== "/repositories/42/issues/**",
+    ),
+  };
+  assert.equal(
+    supportsStockPolicy(publicRead, capabilities),
+    false,
+    "repository read must stay credentialed",
+  );
 
   // Plugin-bound managed API Sources are refused by stock Strands Box.
   const vendorRequest = {
@@ -1454,6 +1725,620 @@ test("httpDestinations deduplicates trailing-slash equivalent paths and retains 
     [postItemsSlash, getItems, postItemsChild],
   ]) {
     assert.deepEqual(httpDestinations(matches), ["api.vendor.test:443/v1/items"]);
+  }
+});
+
+const admissionTenant = {
+  namespaceId: "ns_00000000-0000-4000-8000-000000000001",
+  namespaceName: "oce-89d99db2f971e50",
+  namespaceUid: "00000000-0000-4000-8000-000000000002",
+  policyVersion: "v1.36",
+};
+const admissionPins = {
+  creatorUid: "00000000-0000-4000-8000-000000000003",
+  operator: "system:serviceaccount:platform:tenant-operator",
+  operatorUid: "00000000-0000-4000-8000-000000000004",
+  gatewayMembership: "123456789abc",
+  nodeSelectorKey: "example.org.node-restriction.kubernetes.io/stock",
+  nodeSelectorValue: "yes",
+};
+const admissionCreator = "system:serviceaccount:kube-system:replicaset-controller";
+
+test("stock tenant admission requires one explicit managed identity, version and operator registration", () => {
+  const script = join(process.cwd(), "deploy/runtime/strands-box/admission/render.mjs");
+  const run = (tenant?: object, pins?: object, set?: string) => {
+    const env = { ...process.env };
+    delete env.OCE_STOCK_TENANT_ADMISSION;
+    delete env.OCE_STOCK_ADMISSION_PINS;
+    if (set === undefined) {
+      delete env.OCE_STOCK_ADMISSION_SET;
+    } else {
+      env.OCE_STOCK_ADMISSION_SET = set;
+    }
+    if (tenant !== undefined) {
+      env.OCE_STOCK_TENANT_ADMISSION = JSON.stringify(tenant);
+    }
+    if (pins !== undefined) {
+      env.OCE_STOCK_ADMISSION_PINS = JSON.stringify(pins);
+    }
+    return spawnSync(
+      process.execPath,
+      [
+        script,
+        admissionTenant.namespaceName,
+        `example.io/stock@sha256:${"a".repeat(64)}`,
+        admissionCreator,
+      ],
+      { encoding: "utf8", env },
+    );
+  };
+  // Exact bytes produced for these inputs by the original class-exemption renderer.
+  const legacy = run();
+  assert.equal(legacy.status, 0, legacy.stderr);
+  assert.equal(
+    createHash("sha256").update(legacy.stdout).digest("hex"),
+    "99573242dde071f197482f22c9efd6149f176e71dd849d1f448d3d7512d6dcd3",
+  );
+  const bound = run(admissionTenant, admissionPins);
+  assert.equal(bound.status, 0, bound.stderr);
+  const items = JSON.parse(bound.stdout).items as Array<{
+    kind: string;
+    metadata: { name: string };
+    spec: { policyName?: string; validationActions?: string[] };
+  }>;
+  const policies = items
+    .filter((o) => o.kind === "ValidatingAdmissionPolicy")
+    .map((o) => o.metadata.name);
+  assert.deepEqual(policies, [
+    "oce-strands-box",
+    "oce-strands-box-scheduling",
+    "oce-strands-box-tenant",
+  ]);
+  assert.deepEqual(
+    items
+      .filter((o) => o.kind === "ValidatingAdmissionPolicyBinding")
+      .map((o) => [o.spec.policyName, o.spec.validationActions]),
+    policies.map((name) => [name, ["Deny"]]),
+  );
+  // The reserve must guard the same RuntimeClass with the same CEL and Deny bindings.
+  const reserve = run(admissionTenant, admissionPins, "reserve");
+  assert.equal(reserve.status, 0, reserve.stderr);
+  const expected = JSON.parse(bound.stdout) as { items: typeof items };
+  for (const item of expected.items) {
+    item.metadata.name += "-reserve";
+    if (item.kind === "ValidatingAdmissionPolicyBinding") {
+      item.spec.policyName = item.metadata.name;
+    }
+  }
+  assert.deepEqual(JSON.parse(reserve.stdout), expected);
+
+  for (const [tenant, pins, set] of [
+    [undefined, undefined, "reserve"],
+    [admissionTenant, undefined, "reserve"],
+    [admissionTenant, admissionPins, ""],
+    [admissionTenant, admissionPins, "primary"],
+    [admissionTenant, admissionPins, "both"],
+    [admissionTenant, admissionPins, "reserve "],
+    [admissionTenant, undefined],
+    [undefined, admissionPins],
+    [{ ...admissionTenant, namespaceId: "ns_00000000-0000-4000-8000-000000000099" }, admissionPins],
+    [{ ...admissionTenant, namespaceName: "another" }, admissionPins],
+    [{ ...admissionTenant, namespaceUid: "" }, admissionPins],
+    [{ ...admissionTenant, policyVersion: "latest" }, admissionPins],
+    [{ ...admissionTenant, extra: true }, admissionPins],
+    [admissionTenant, { ...admissionPins, operatorUid: "" }],
+    [admissionTenant, { ...admissionPins, operator: admissionCreator }],
+    [admissionTenant, { ...admissionPins, nodeSelectorKey: "unprotected.example/pool" }],
+    [admissionTenant, { ...admissionPins, gatewayMembership: "" }],
+  ] as const) {
+    const refused = run(tenant, pins, set);
+    assert.notEqual(refused.status, 0);
+    assert.equal(refused.stdout, "");
+  }
+});
+
+// Model only the API defaults and omitted zero values relevant to these Pods.
+function defaultAdmittedPod(pod: V1Pod) {
+  pod.metadata!.name = "stock-check-l69gh";
+  pod.spec!.dnsPolicy = "ClusterFirst";
+  for (const c of [...(pod.spec!.initContainers ?? []), ...pod.spec!.containers]) {
+    for (const e of c.env ?? []) {
+      if (e.valueFrom?.fieldRef) {
+        e.valueFrom.fieldRef.apiVersion = "v1";
+      }
+    }
+    for (const mount of c.volumeMounts ?? []) {
+      if (mount.readOnly === false) {
+        delete mount.readOnly;
+      }
+    }
+  }
+  for (const v of pod.spec!.volumes ?? []) {
+    const source = v.configMap ?? v.secret ?? v.projected;
+    if (source) {
+      source.defaultMode ??= 0o644;
+    }
+    if (v.emptyDir?.medium === "") {
+      delete v.emptyDir.medium;
+    }
+    if (v.persistentVolumeClaim?.readOnly === false) {
+      delete v.persistentVolumeClaim.readOnly;
+    }
+  }
+}
+
+test("stock admission checker requires the API's exact denial and rejects ambiguous evidence", async (t) => {
+  // Only the operator transport is simulated. These responses test the checker's
+  // evidence parser, never the Kubernetes policy, authorization or PSA.
+  const { deployment } = render(await preparedHarness());
+  deployment.metadata!.namespace = admissionTenant.namespaceName;
+  // These explicit defaults disappear when the API serializes its response.
+  const volumes = deployment.spec!.template.spec!.volumes!;
+  volumes.find((v) => v.name === "private-home")!.emptyDir!.medium = "";
+  volumes.find((v) => v.persistentVolumeClaim)!.persistentVolumeClaim!.readOnly = false;
+  const dir = await temporaryDirectory(t, "stock-status-");
+  const socket = join(dir, "api.sock");
+  const expected =
+    "ValidatingAdmissionPolicy 'oce-strands-box' with binding 'oce-strands-box' denied request: Box requires the approved tenant, Pod creator and image";
+  const reserve = expected.replaceAll("'oce-strands-box'", "'oce-strands-box-reserve'");
+  const tenantRule = "Exact active managed tenant and pinned v1.36 PSA labels required";
+  const reserveTenant = reserve.replace(
+    "Box requires the approved tenant, Pod creator and image",
+    tenantRule,
+  );
+  let hostVolumeStatus: { code: number; reason: string; message: string } | undefined;
+  let denials: readonly (string | null)[] = [];
+  let changeAdmitted: ((pod: V1Pod) => void) | undefined;
+  const identities: [string | undefined, string | undefined][] = [];
+  let statusChange: { code?: number; details?: { causes: readonly { message: string }[] } } = {};
+  let requests = 0;
+  const auditId = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  let fault: { request: number; header?: string | string[]; trailer?: string } | undefined;
+  const server = createServer(async (req, res) => {
+    res.setHeader("content-type", "application/json");
+    if (req.url === "/version") {
+      return void res.end(JSON.stringify({ gitVersion: "v1.36.1-eks-fixture" }));
+    }
+    if (req.url === `/api/v1/namespaces/${admissionTenant.namespaceName}`) {
+      return void res.end(
+        JSON.stringify({
+          apiVersion: "v1",
+          kind: "Namespace",
+          metadata: {
+            name: admissionTenant.namespaceName,
+            uid: admissionTenant.namespaceUid,
+            labels: {
+              "app.kubernetes.io/managed-by": "openclaw-enterprise",
+              "openclaw.dev/namespace": admissionTenant.namespaceId,
+              "openclaw.dev/gateway-namespace": admissionTenant.namespaceId,
+              "openclaw-enterprise.io/gateway": admissionPins.gatewayMembership,
+              "pod-security.kubernetes.io/enforce": "baseline",
+              "pod-security.kubernetes.io/enforce-version": "v1.36",
+              "pod-security.kubernetes.io/audit": "restricted",
+              "pod-security.kubernetes.io/audit-version": "v1.36",
+              "pod-security.kubernetes.io/warn": "restricted",
+              "pod-security.kubernetes.io/warn-version": "v1.36",
+            },
+            annotations: {
+              "openclaw.dev/namespace-id": admissionTenant.namespaceId,
+            },
+          },
+          status: { phase: "Active" },
+        }),
+      );
+    }
+    requests++;
+    assert.equal(req.method, "POST");
+    const header = fault?.request === requests ? fault.header : auditId(requests);
+    if (header !== undefined) {
+      res.setHeader("Audit-ID", header);
+    }
+    if (fault?.request === requests && fault.trailer) {
+      res.setHeader("Transfer-Encoding", "chunked");
+      // Put the duplicate beyond Node's default field count but within its byte limit.
+      res.setHeader("Trailer", "X, Audit-ID");
+      res.addTrailers({ X: Array<string>(2100).fill("a"), "Audit-ID": fault.trailer });
+    }
+    const namespace = requests === 3 ? "other-check-tenant" : admissionTenant.namespaceName;
+    assert.equal(req.url, `/api/v1/namespaces/${namespace}/pods?dryRun=All&fieldValidation=Strict`);
+    const user = req.headers["impersonate-user"];
+    const uid = req.headers["impersonate-uid"];
+    assert.ok(!Array.isArray(user) && !Array.isArray(uid));
+    identities.push([user, uid]);
+    const pod = JSON.parse(await text(req)) as V1Pod;
+    if (requests === 1 || denials[requests - 2] === null) {
+      if (requests === 1) {
+        assert.deepEqual([user, uid], [admissionCreator, admissionPins.creatorUid]);
+      }
+      defaultAdmittedPod(pod);
+      changeAdmitted?.(pod);
+      res.statusCode = 201;
+      res.end(JSON.stringify(pod));
+    } else {
+      if (hostVolumeStatus && pod.spec!.volumes?.some((v) => v.hostPath)) {
+        assert.equal(pod.metadata!.generateName, "stock-check-");
+        res.statusCode = hostVolumeStatus.code;
+        return void res.end(
+          JSON.stringify({ kind: "Status", status: "Failure", ...hostVolumeStatus }),
+        );
+      }
+      res.statusCode = 422;
+      res.end(
+        JSON.stringify({
+          kind: "Status",
+          status: "Failure",
+          reason: "Invalid",
+          code: 422,
+          message: denials[requests - 2] ?? "User may not create pods",
+          ...statusChange,
+        }),
+      );
+    }
+  });
+  await new Promise<void>((resolve, reject) =>
+    server.once("error", reject).listen(socket, resolve),
+  );
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const script = join(process.cwd(), "deploy/runtime/strands-box/admission/check.mjs");
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    OCE_STOCK_TENANT_ADMISSION: JSON.stringify(admissionTenant),
+    OCE_STOCK_ADMISSION_PINS: JSON.stringify(admissionPins),
+    OCE_STOCK_CHECK_SOCKET: socket,
+    OCE_STOCK_CHECK_FOREIGN_TENANT: "other-check-tenant",
+  };
+  async function runProbe(input = deployment, pins: object = admissionPins) {
+    requests = 0;
+    identities.length = 0;
+    const child = spawn(process.execPath, [script, admissionCreator], {
+      env: { ...env, OCE_STOCK_ADMISSION_PINS: JSON.stringify(pins) },
+      timeout: 10000,
+    });
+    const exited = new Promise<number | null>((resolve, reject) =>
+      child.once("error", reject).once("close", resolve),
+    );
+    const stdout = text(child.stdout);
+    const stderr = text(child.stderr);
+    child.stdin.end(JSON.stringify(input));
+    return { code: await exited, stdout: await stdout, stderr: await stderr };
+  }
+  for (const pins of [
+    { ...admissionPins, operatorUid: undefined },
+    { ...admissionPins, operatorUid: admissionPins.creatorUid },
+    { ...admissionPins, nodeSelectorKey: "unprotected.example/pool" },
+    { ...admissionPins, nodeSelectorKey: "..node-restriction.kubernetes.io/stock" },
+  ]) {
+    const result = await runProbe(deployment, pins);
+    assert.equal(result.code, 1);
+    assert.match(result.stderr, /distinct creator and operator UIDs/u);
+    assert.equal(requests, 0);
+  }
+  const badStdin = spawnSync(process.execPath, [script, admissionCreator], {
+    env,
+    input: "{invalid-secret-token",
+    encoding: "utf8",
+    timeout: 10000,
+  });
+  assert.equal(badStdin.status, 1);
+  assert.doesNotMatch(badStdin.stderr, /invalid-secret-token/u);
+
+  fault = { request: 1 };
+  const missing = await runProbe();
+  assert.equal(requests, 1, "a missing Audit-ID must stop the next request");
+  assert.equal(missing.code, 1);
+  assert.match(missing.stderr, /expected a unique Audit-ID/u);
+  assert.equal(missing.stdout, "");
+  fault = undefined;
+
+  const { staged, stagedOptions } = await stagedStockFixture();
+  const held = render(staged, stagedOptions).deployment;
+  held.metadata!.namespace = admissionTenant.namespaceName;
+  const spec = held.spec!.template.spec!;
+  // Model the optional refresh projection used by rotating staged credentials.
+  spec.volumes!.push({
+    name: "stock-refresh",
+    secret: {
+      secretName: "box-refresh",
+      optional: true,
+      defaultMode: 0o440,
+      items: [{ key: "tokens.json", path: "tokens.json" }],
+    },
+  });
+  spec.containers[1]!.volumeMounts!.push({
+    name: "stock-refresh",
+    mountPath: "/run/strands-refresh",
+    readOnly: true,
+  });
+  for (const [input, change] of [
+    [
+      deployment,
+      (p) => {
+        p.spec!.containers[1]!.env![0]!.valueFrom!.secretKeyRef!.name = "other-private-name";
+      },
+    ],
+    [
+      deployment,
+      (p) => {
+        // An invalid API response must not expose the raw mount in an exception.
+        Object.assign(p.spec!.containers[0]!, { volumeMounts: ["other-private-name"] });
+      },
+    ],
+    [
+      held,
+      (p) => {
+        p.spec!.containers[1]!.env![0]!.valueFrom!.fieldRef!.fieldPath = "metadata.name";
+      },
+    ],
+    [
+      held,
+      (p) => {
+        p.spec!.volumes!.find((v) => v.name === "stock-material")!.secret!.secretName =
+          "other-private-name";
+      },
+    ],
+    [
+      held,
+      (p) => {
+        p.spec!.volumes!.find((v) => v.name === "stock-release")!.configMap!.name =
+          "other-private-name";
+      },
+    ],
+    [
+      held,
+      (p) => {
+        p.spec!.volumes!.find((v) => v.name === "stock-refresh")!.secret!.items![0]!.key =
+          "other-private-name";
+      },
+    ],
+    [
+      held,
+      (p) => {
+        p.spec!.containers[0]!.volumeMounts!.push({
+          name: "stock-material",
+          mountPath: "/other-private-name",
+        });
+      },
+    ],
+  ] satisfies [V1Deployment, (p: V1Pod) => void][]) {
+    changeAdmitted = change;
+    const result = await runProbe(input);
+    assert.equal(result.code, 1);
+    assert.match(result.stderr, /admitted Pod credential references or mounts changed/u);
+    assert.doesNotMatch(result.stderr, /other-private-name/u);
+    assert.equal(result.stdout, "");
+    assert.equal(requests, 1);
+  }
+  // The first CREATE must keep the listener key on its own memory volume.
+  changeAdmitted = (p) => {
+    const listener = p.spec!.volumes!.find((v) => v.name === "listener-identity")!;
+    assert.equal(listener.emptyDir!.medium, "Memory");
+    delete listener.emptyDir;
+    listener.persistentVolumeClaim = { claimName: "other-private-name" };
+  };
+  const redirectedListener = await runProbe();
+  assert.equal(redirectedListener.code, 1);
+  assert.match(
+    redirectedListener.stderr,
+    /rendered Agent: admitted Pod credential references or mounts changed/u,
+  );
+  assert.doesNotMatch(redirectedListener.stderr, /other-private-name/u);
+  assert.equal(redirectedListener.stdout, "");
+  assert.equal(requests, 1);
+  changeAdmitted = undefined;
+  // A defaulted staged Pod must pass the positive check and reach the first denial.
+  const stagedResult = await runProbe(held);
+  assert.equal(requests, 2);
+  assert.match(stagedResult.stdout, /rendered Agent approved/u);
+  assert.match(stagedResult.stderr, /wrong creator: no exact admission denial/u);
+  for (const [set, bound] of [
+    ["both", false],
+    ["reserve", false],
+    ["both ", true],
+    ["primary", true],
+  ] as const) {
+    const invalid: NodeJS.ProcessEnv = { ...env, OCE_STOCK_ADMISSION_SET: set };
+    if (!bound) {
+      delete invalid.OCE_STOCK_TENANT_ADMISSION;
+      delete invalid.OCE_STOCK_ADMISSION_PINS;
+    }
+    const refused = spawnSync(process.execPath, [script, admissionCreator], {
+      env: invalid,
+      input: JSON.stringify(deployment),
+      encoding: "utf8",
+      timeout: 10000,
+    });
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /OCE_STOCK_ADMISSION_SET/u);
+  }
+  for (const [message, matched, set, status] of [
+    [[`pods "stock-check-abcde" is forbidden: ${expected}`, reserveTenant, expected], true, "both"],
+    [reserve, false, "both", { code: 403 }],
+    [expected, false, "both", { details: { causes: [{ message: "failed expression" }] } }],
+    [reserve, true, "both"],
+    [
+      expected.replace("binding 'oce-strands-box'", "binding 'oce-strands-box-reserve'"),
+      false,
+      "both",
+    ],
+    [
+      reserve.replace("binding 'oce-strands-box-reserve'", "binding 'oce-strands-box'"),
+      false,
+      "both",
+    ],
+    [`admission webhook "foreign" denied the request: ${expected}`, false, "both"],
+    [`pods "stock-check-abcde" is forbidden: ${reserve}: ${expected}`, false, "both"],
+    [reserveTenant, false, "both"],
+    [
+      reserve.replaceAll("oce-strands-box-reserve", "oce-strands-box-tenant-reserve"),
+      false,
+      "both",
+    ],
+    [reserve, true, "reserve"],
+    [expected, false, "reserve"],
+    [
+      reserve.replace("binding 'oce-strands-box-reserve'", "binding 'oce-strands-box'"),
+      false,
+      "reserve",
+    ],
+    [reserve, false],
+    ["User may not create pods", false],
+    [
+      expected.replace("with binding 'oce-strands-box'", "with binding 'oce-strands-box-backup'"),
+      false,
+    ],
+    [expected.replace("denied request:", "failed to evaluate:"), false],
+    [expected + " (different rule)", false],
+    [expected, true],
+  ] as const) {
+    denials = typeof message === "string" ? [message] : message;
+    statusChange = status ?? {};
+    if (set === undefined) {
+      delete env.OCE_STOCK_ADMISSION_SET;
+    } else {
+      env.OCE_STOCK_ADMISSION_SET = set;
+    }
+    // No matching evidence is supplied after the last scripted denial.
+    const { code, stdout: output, stderr } = await runProbe();
+    assert.equal(code, 1);
+    assert.equal(output.includes("wrong creator denied"), matched, stderr);
+    if (denials.length > 1) {
+      assert.ok(output.includes(`wrong creator denied (HTTP 422, Invalid, ${expected})`));
+      assert.ok(output.includes(`wrong tenant denied (HTTP 422, Invalid, ${reserveTenant})`));
+      assert.ok(output.includes(`wrong image denied (HTTP 422, Invalid, ${expected})`));
+    }
+    assert.equal(requests, matched ? 2 + denials.length : 2);
+  }
+  // Drive the real checker through the preceding VAP controls to the native PSA probe.
+  const vap = (rule: string) =>
+    expected.replace("Box requires the approved tenant, Pod creator and image", rule);
+  const profiles = vap("Only the approved Box workload may unmask procfs");
+  const unprivileged = vap("Box requires unprivileged containers");
+  const launcher = vap("Box requires the stock launcher and exactly one delivery mode");
+  denials = [
+    expected,
+    vap(tenantRule),
+    expected,
+    launcher,
+    unprivileged,
+    launcher,
+    vap("Volumes must leave the Box executable and system files intact"),
+    profiles,
+    profiles,
+    profiles,
+    unprivileged,
+  ];
+  delete env.OCE_STOCK_ADMISSION_SET;
+  statusChange = {};
+  // Native message observed from Kubernetes v1.36.1 for the added volume.
+  const native =
+    'pods "stock-check-l69gh" is forbidden: violates PodSecurity "baseline:v1.36": hostPath volumes (volume "extra")';
+  for (const [message, code, reason, matched] of [
+    [native, 403, "Forbidden", true],
+    [
+      native.replace("violates", 'admission webhook "foreign" denied the request: violates'),
+      403,
+      "Forbidden",
+      false,
+    ],
+    [native.replace(' (volume "extra")', ""), 403, "Forbidden", false],
+    [native.replace('"extra"', '"other"'), 403, "Forbidden", false],
+    [native + ", privileged", 403, "Forbidden", false],
+    [native + "\n", 403, "Forbidden", false],
+    [native.replace("stock-check-l69gh", "other-l69gh"), 403, "Forbidden", false],
+    [native, 422, "Invalid", false],
+  ] as const) {
+    hostVolumeStatus = { message, code, reason };
+    const result = await runProbe();
+    assert.equal(result.code, 1);
+    const failedProbe = matched ? "ordinary tenant enforcement" : "host volume";
+    assert.ok(result.stderr.includes(failedProbe + ": no exact admission denial"));
+    assert.equal(result.stdout.includes("host volume denied"), matched);
+  }
+  // Continue through both ordinary positives to the wrong-UID placement control.
+  const isolation = vap(
+    "Ordinary Pods must use approved Linux isolation and RuntimeDefault profiles",
+  );
+  const privilege = vap(
+    "Ordinary Pods must drop capabilities, deny escalation and keep proc masks",
+  );
+  const placement = vap(
+    "Stock creation requires live Baseline, the pinned creator and the protected node pool",
+  );
+  hostVolumeStatus = { message: native, code: 403, reason: "Forbidden" };
+  denials = [
+    ...denials,
+    "",
+    isolation,
+    null,
+    null,
+    ...Array<string>(6).fill(privilege),
+    isolation,
+    vap("Ordinary Pods must run as non-root"),
+    vap("Ordinary Pods require restricted volumes"),
+    ...Array<string>(6).fill(isolation),
+    vap("No legacy security profile annotations"),
+    placement,
+    placement,
+    null,
+  ];
+  // Only redirect the file node's backing claim on the final successful CREATE.
+  changeAdmitted = (p) => {
+    if (requests === denials.length + 1) {
+      const node = p.spec!.initContainers!.find((c) => c.name === "workspace-node")!;
+      const state = node.volumeMounts!.find((m) => m.mountPath === "/home/node/.openclaw-node")!;
+      const volume = p.spec!.volumes!.find((v) => v.name === state.name)!;
+      volume.persistentVolumeClaim!.claimName = "other-private-name";
+    }
+  };
+  const redirectedState = await runProbe();
+  assert.equal(requests, denials.length + 1);
+  assert.match(redirectedState.stdout, /wrong node pool denied/u);
+  assert.equal(redirectedState.code, 1, "final CREATE must reject the redirected file-node claim");
+  assert.match(
+    redirectedState.stderr,
+    /rendered Agent after refusals: admitted Pod credential references or mounts changed/u,
+  );
+  assert.doesNotMatch(redirectedState.stderr, /other-private-name/u);
+
+  changeAdmitted = undefined;
+  const result = await runProbe();
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /wrong creator UID denied/u);
+  const lines = result.stdout.trimEnd().split("\n");
+  assert.equal(lines.length, denials.length + 1);
+  for (const [i, line] of lines.entries()) {
+    assert.ok(line.endsWith(` Audit-ID=${auditId(i + 1)}`), line);
+  }
+  assert.equal(lines[0], `rendered Agent approved (HTTP 201) Audit-ID=${auditId(1)}`);
+  assert.equal(
+    lines[1],
+    `wrong creator denied (HTTP 422, Invalid, ${expected}) Audit-ID=${auditId(2)}`,
+  );
+  assert.match(result.stdout, /^host volume denied \(HTTP 403, Forbidden, .*\) Audit-ID=/mu);
+  assert.deepEqual(identities[1], [undefined, undefined]);
+  // The second ordinary positive runs as the unimpersonated operator.
+  assert.deepEqual(identities[denials.indexOf(null) + 2], [undefined, undefined]);
+  assert.deepEqual(identities.slice(-3), [
+    [admissionCreator, admissionPins.operatorUid],
+    [admissionCreator, admissionPins.creatorUid],
+    [admissionCreator, admissionPins.creatorUid],
+  ]);
+
+  // Even a correct admission decision needs its own unambiguous audit event.
+  for (const invalid of [
+    { request: 2, header: "private-header" },
+    { request: 2, header: "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA" },
+    { request: 2, header: [auditId(2), auditId(2)] },
+    { request: 2, header: auditId(2), trailer: auditId(2) },
+    { request: 3, header: auditId(1) },
+  ]) {
+    fault = invalid;
+    const refused = await runProbe();
+    assert.equal(refused.code, 1);
+    assert.match(refused.stderr, /expected a unique Audit-ID/u);
+    assert.doesNotMatch(refused.stderr, /private-header/u);
+    assert.equal(requests, invalid.request);
+    assert.deepEqual(refused.stdout.split("\n"), [...lines.slice(0, invalid.request - 1), ""]);
   }
 });
 

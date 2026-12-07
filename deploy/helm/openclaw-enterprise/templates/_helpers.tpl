@@ -143,10 +143,12 @@ true
 {{- if not (kindIs "map" $raw) -}}
 {{- fail (printf "auth.oidc.providers.%s must be an object" $key) -}}
 {{- end -}}
-{{- range $field := sortAlpha (keys $raw) -}}
+{{- $entry := dict "clientIdKey" "client-id" "clientSecretKey" "client-secret" -}}
+{{- range $field, $value := $raw -}}
 {{- if not (has $field $allowedFields) -}}
 {{- fail (printf "auth.oidc.providers.%s.%s is not a supported OIDC provider setting" $key $field) -}}
 {{- end -}}
+{{- $_ := set $entry $field $value -}}
 {{- end -}}
 {{- if hasKey $raw "legacyCallback" -}}
 {{- if not (kindIs "bool" $raw.legacyCallback) -}}
@@ -158,10 +160,6 @@ true
 {{- end -}}
 {{- $legacyCallbackKey = $key -}}
 {{- end -}}
-{{- end -}}
-{{- $entry := dict "clientIdKey" "client-id" "clientSecretKey" "client-secret" -}}
-{{- range $field := sortAlpha (keys $raw) -}}
-{{- $_ := set $entry $field (index $raw $field) -}}
 {{- end -}}
 {{- $_ := set $result $key $entry -}}
 {{- end -}}

@@ -17,6 +17,11 @@ separately authorized replacement. Test expiry without renewal independently.
 
 ## Credential and execution boundary
 
+- **Startup dispatch (AC-2).** [#8214](https://github.com/openclaw/openclaw-enterprise/pull/8214)
+  adds a [Worker check](../../docs/reference/drivers/credential-proxy.md#startup-write-dispatch)
+  when each Driver starts its POST. After dispatch, separately order initial material delivery
+  and actual Box launch with admission of Stop or withdrawal. Test both orders for each event
+  against the [held startup requirements](../rfcs/20261118-strands-box/strands-box-held-launch.md#authorization-at-send).
 - **Dedicated model, merged.** [#7370](https://github.com/openclaw/openclaw-enterprise/pull/7370)
   and [#7373](https://github.com/openclaw/openclaw-enterprise/pull/7373) run stock Box `v0.3.3` with
   a dedicated revision Secret, no Git, and no migration. ARM64 qualification on `v0.3.3` remains
@@ -96,3 +101,4 @@ inference as planned.
 - 2026-11-19 — Select the direct native Box parent experiment and retain conditional descriptor-handoff requirements.
 - 2026-11-30 — Align with C6 native GitHub PR publication, `#7641` `subject: "agent"` + `0102`, stock Box `v0.3.3` `credsd://` renewal, and verified Stop-and-redeploy withdrawal.
 - 2026-12-02 — Record merged model and GitHub support and separate the direct API proposal.
+- 2026-12-07 07:08 — Track the two remaining AC-2 checks after dispatch. (authoring-run/ac4dd0e1-5899-4595-95a6-87bba0e61a60 - 40542e617100618b05c0052ba4c718082bb56959)

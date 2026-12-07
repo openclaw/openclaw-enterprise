@@ -28,6 +28,16 @@
           "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
         }
       },
+      "ExternalSignInRateLimit": {
+        "summary": "RATE_LIMITED",
+        "value": {
+          "error": {
+            "code": "RATE_LIMITED",
+            "message": "Too many attempts. Wait a minute, then try again."
+          },
+          "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
+        }
+      },
       "FORBIDDEN": {
         "summary": "FORBIDDEN",
         "value": {
@@ -6636,7 +6646,7 @@
     },
     "/api/auth/accounts/{userId}/providers/oidc": {
       "post": {
-        "description": "Requires a current human Native IAM Installation administrator who holds every grant of the target account's Principal, trusted Origin and expectedVersion from a guarded account read. Commits state and audit together. An unknown outcome must be inspected without automatic retry; present state does not attribute the earlier request.",
+        "description": "Requires a current human Native IAM Installation administrator who holds every grant of the target account's Principal, trusted Origin and expectedVersion from a guarded account read. Commits state and audit together. An unknown outcome must be inspected without automatic retry; present state does not attribute the earlier request. In named mode this request returns 409 after authorization. Use `attachNamedOidcIdentity` with the expected issuer and client ID, even when the browser callback is unchanged.",
         "operationId": "attachOidcIdentity",
         "parameters": [
           {
@@ -7205,7 +7215,7 @@
           }
         },
         "security": [{ "sessionCookie": [] }],
-        "summary": "Attach an exact OIDC identity to an existing account",
+        "summary": "Attach an OIDC identity in single-provider flat mode",
         "tags": ["Authentication"],
         "x-openclaw-permissions": [
           { "action": "administer", "resourceKind": "installation", "scope": "requested" }
@@ -7810,7 +7820,7 @@
           }
         },
         "security": [{ "sessionCookie": [] }],
-        "summary": "Attach an exact named OIDC identity to an existing account",
+        "summary": "Attach an OIDC identity by provider key, issuer and client ID",
         "tags": ["Authentication"],
         "x-openclaw-permissions": [
           { "action": "administer", "resourceKind": "installation", "scope": "requested" }
@@ -8406,8 +8416,16 @@
                       "data": {
                         "google": false,
                         "oidc": false,
-                        "password": true,
-                        "sessionBinding": false
+                        "oidcProviders": [
+                          {
+                            "authorizationUrl": "https://idp.example.test/authorize",
+                            "key": "okta",
+                            "label": "Company SSO",
+                            "route": "oidc/okta"
+                          }
+                        ],
+                        "password": false,
+                        "sessionBinding": true
                       },
                       "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
                     }
@@ -8421,9 +8439,12 @@
                       "additionalProperties": false,
                       "properties": {
                         "google": { "type": "boolean" },
-                        "oidc": { "type": "boolean" },
+                        "oidc": {
+                          "description": "True when a provider uses `/api/auth/providers/oidc/start`. Check `oidcProviders` for named providers even when `oidc` is false.",
+                          "type": "boolean"
+                        },
                         "oidcProviders": {
-                          "description": "Present only when named OIDC sign-in providers are configured: each provider's key, route segment, Console button label and configured authorization endpoint.",
+                          "description": "Present when named OIDC providers are configured. Use this list for all OIDC buttons and each `route` under `/api/auth/providers/` for sign-in. An entry with `route` set to `oidc` describes the same provider as `oidcSignIn`.",
                           "items": {
                             "additionalProperties": false,
                             "properties": {
@@ -8444,7 +8465,7 @@
                         },
                         "oidcSignIn": {
                           "additionalProperties": false,
-                          "description": "Present only when OIDC sign-in is configured on the legacy /oidc route: the Console's button label and the configured authorization endpoint that the start URL must use.",
+                          "description": "Present when `oidc` is true. This object gives the button label and the authorization endpoint that the unkeyed start URL must use.",
                           "properties": {
                             "authorizationUrl": { "format": "uri", "type": "string" },
                             "label": { "maxLength": 40, "minLength": 1, "type": "string" }
@@ -8984,6 +9005,17 @@
             },
             "description": "Unsupported Media Type"
           },
+          "429": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/ExternalSignInRateLimit" }
+                },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "`RATE_LIMITED`. Wait a minute before trying again."
+          },
           "503": {
             "content": {
               "application/json": {
@@ -9221,6 +9253,17 @@
               }
             },
             "description": "Forbidden"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/ExternalSignInRateLimit" }
+                },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "`RATE_LIMITED`. Wait a minute before trying again."
           },
           "503": {
             "content": {
@@ -9670,6 +9713,17 @@
             },
             "description": "Unsupported Media Type"
           },
+          "429": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/ExternalSignInRateLimit" }
+                },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "`RATE_LIMITED`. Wait a minute before trying again."
+          },
           "503": {
             "content": {
               "application/json": {
@@ -9907,6 +9961,17 @@
               }
             },
             "description": "Forbidden"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/ExternalSignInRateLimit" }
+                },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "`RATE_LIMITED`. Wait a minute before trying again."
           },
           "503": {
             "content": {
@@ -10450,63 +10515,13 @@
           "429": {
             "content": {
               "application/json": {
-                "examples": { "example": { "$ref": "#/components/examples/RATE_LIMITED" } },
-                "schema": {
-                  "additionalProperties": false,
-                  "description": "Too Many Requests",
-                  "properties": {
-                    "error": {
-                      "additionalProperties": false,
-                      "properties": {
-                        "code": { "type": "string" },
-                        "details": {
-                          "items": {
-                            "additionalProperties": false,
-                            "properties": {
-                              "code": {
-                                "anyOf": [
-                                  { "const": "REQUIRED", "type": "string" },
-                                  { "const": "UNKNOWN_FIELD", "type": "string" },
-                                  { "const": "INVALID_TYPE", "type": "string" },
-                                  { "const": "INVALID_FORMAT", "type": "string" },
-                                  { "const": "INVALID_VALUE", "type": "string" },
-                                  { "const": "TOO_LONG", "type": "string" },
-                                  { "const": "TOO_DEEP", "type": "string" },
-                                  { "const": "INVALID_RANGE", "type": "string" },
-                                  { "const": "OUTSIDE_CEILING", "type": "string" }
-                                ]
-                              },
-                              "message": { "maxLength": 512, "type": "string" },
-                              "path": {
-                                "maxLength": 512,
-                                "pattern": "^(?:/(?:[^~/]|~0|~1)*)*$",
-                                "type": "string"
-                              }
-                            },
-                            "required": ["path", "code"],
-                            "type": "object"
-                          },
-                          "maxItems": 32,
-                          "type": "array"
-                        },
-                        "message": { "type": "string" }
-                      },
-                      "required": ["code", "message"],
-                      "type": "object"
-                    },
-                    "meta": {
-                      "additionalProperties": false,
-                      "properties": { "requestId": { "type": "string" } },
-                      "required": ["requestId"],
-                      "type": "object"
-                    }
-                  },
-                  "required": ["error", "meta"],
-                  "type": "object"
-                }
+                "examples": {
+                  "example": { "$ref": "#/components/examples/ExternalSignInRateLimit" }
+                },
+                "schema": { "$ref": "#/components/schemas/def-7" }
               }
             },
-            "description": "Too Many Requests"
+            "description": "`RATE_LIMITED`. Wait a minute before trying again."
           },
           "503": {
             "content": {
@@ -10605,7 +10620,7 @@
                     "value": {
                       "data": {
                         "attemptId": "example000000000000000000000000000000000000",
-                        "url": "https://identity.example.com/authorize?client_id=example&state=example-browser-bound-state"
+                        "url": "https://idp.example.test/authorize?client_id=console&state=example-browser-bound-state"
                       },
                       "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
                     }
@@ -10824,63 +10839,13 @@
           "429": {
             "content": {
               "application/json": {
-                "examples": { "example": { "$ref": "#/components/examples/RATE_LIMITED" } },
-                "schema": {
-                  "additionalProperties": false,
-                  "description": "Too Many Requests",
-                  "properties": {
-                    "error": {
-                      "additionalProperties": false,
-                      "properties": {
-                        "code": { "type": "string" },
-                        "details": {
-                          "items": {
-                            "additionalProperties": false,
-                            "properties": {
-                              "code": {
-                                "anyOf": [
-                                  { "const": "REQUIRED", "type": "string" },
-                                  { "const": "UNKNOWN_FIELD", "type": "string" },
-                                  { "const": "INVALID_TYPE", "type": "string" },
-                                  { "const": "INVALID_FORMAT", "type": "string" },
-                                  { "const": "INVALID_VALUE", "type": "string" },
-                                  { "const": "TOO_LONG", "type": "string" },
-                                  { "const": "TOO_DEEP", "type": "string" },
-                                  { "const": "INVALID_RANGE", "type": "string" },
-                                  { "const": "OUTSIDE_CEILING", "type": "string" }
-                                ]
-                              },
-                              "message": { "maxLength": 512, "type": "string" },
-                              "path": {
-                                "maxLength": 512,
-                                "pattern": "^(?:/(?:[^~/]|~0|~1)*)*$",
-                                "type": "string"
-                              }
-                            },
-                            "required": ["path", "code"],
-                            "type": "object"
-                          },
-                          "maxItems": 32,
-                          "type": "array"
-                        },
-                        "message": { "type": "string" }
-                      },
-                      "required": ["code", "message"],
-                      "type": "object"
-                    },
-                    "meta": {
-                      "additionalProperties": false,
-                      "properties": { "requestId": { "type": "string" } },
-                      "required": ["requestId"],
-                      "type": "object"
-                    }
-                  },
-                  "required": ["error", "meta"],
-                  "type": "object"
-                }
+                "examples": {
+                  "example": { "$ref": "#/components/examples/ExternalSignInRateLimit" }
+                },
+                "schema": { "$ref": "#/components/schemas/def-7" }
               }
             },
-            "description": "Too Many Requests"
+            "description": "`RATE_LIMITED`. Wait a minute before trying again."
           },
           "503": {
             "content": {

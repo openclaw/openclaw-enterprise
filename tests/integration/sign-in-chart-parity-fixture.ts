@@ -44,9 +44,10 @@ export const googleParsed = {
   recoveryUserId,
 };
 
-const fixtureSecrets: Readonly<Record<string, string>> = secrets;
-
-export function resolveSecrets(settings: SignInSettings): Record<string, string> {
+export function resolveSecrets(
+  settings: SignInSettings,
+  fixtureSecrets: Readonly<Record<string, string>> = secrets,
+): Record<string, string> {
   return Object.fromEntries(
     Object.entries(settings).map(([name, value]) => {
       if (typeof value === "string") {

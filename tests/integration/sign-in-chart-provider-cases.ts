@@ -1,20 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
+import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import {
   clientAddressConfiguration,
   humanLoginConfiguration,
   oidcLoginConfigurations,
   resolveClientAddress,
 } from "../../apps/controller/src/auth/index.ts";
-import {
-  assertSecretMount,
-  deploymentEnv,
-  signInSettings,
-  type SignInSettings,
-} from "../helpers/sign-in-chart.ts";
+import { assertSecretMount, deploymentEnv, signInSettings } from "../helpers/sign-in-chart.ts";
 import {
   defaultInstallSettings,
   fixtureOidcIssuer,
@@ -312,27 +307,13 @@ export function registerProviderCases() {
         ]),
       ]);
 
-      const multiSecrets: Readonly<Record<string, string>> = {
+      const multiSecrets = {
         ...secrets,
         "occ-oidc-corp/corp-client-id": "chart-parity-corp-client-id",
         "occ-oidc-corp/corp-client-secret": "chart-parity-corp-client-secret",
         "occ-oidc-partner/client-id": "chart-parity-partner-client-id",
         "occ-oidc-partner/client-secret": "chart-parity-partner-client-secret",
-        "occ-oidc-on/client-id": "chart-parity-on-client-id",
-        "occ-oidc-on/client-secret": "chart-parity-on-client-secret",
       };
-      const resolveMultiSecrets = (settings: SignInSettings): Record<string, string> =>
-        Object.fromEntries(
-          Object.entries(settings).map(([name, value]) => {
-            if (typeof value === "string") {
-              return [name, value];
-            }
-            const { name: secret, key } = value.secretKeyRef;
-            const resolved = multiSecrets[`${secret}/${key}`];
-            assert.ok(resolved !== undefined, `Missing fixture Secret ${secret}/${key}.`);
-            return [name, resolved];
-          }),
-        );
       const corpIssuer = {
         issuer: "https://corp.idp.example.test/",
         authorizationUrl: "https://corp.idp.example.test/authorize",
@@ -409,7 +390,7 @@ export function registerProviderCases() {
           assert.ok(
             !deploymentEnv(objects, "worker").some(({ name }) => name.startsWith("OCC_AUTH_OIDC_")),
           );
-          const environment = resolveMultiSecrets(rendered);
+          const environment = resolveSecrets(rendered, multiSecrets);
           assert.deepEqual(oidcLoginConfigurations(environment), [
             {
               key: "corp",
@@ -452,7 +433,8 @@ export function registerProviderCases() {
           assert.equal(hostOnlySettings.OCC_AGENT_NATIVE_ADMIN_SESSION_MODE, "host-only-exchange");
           assert.equal(hostOnlySettings.OCC_AUTH_OIDC_PROVIDERS, "corp,partner");
           assert.equal(hostOnlySettings.OCC_AUTH_OIDC_CORP_LEGACY_CALLBACK, undefined);
-          await startsUp(resolveMultiSecrets(hostOnlySettings), "named-only OIDC host-only");
+          const hostOnly = resolveSecrets(hostOnlySettings, multiSecrets);
+          await startsUp(hostOnly, "named-only OIDC host-only");
           assert.match(
             await refusal({
               ...hostOnlyValues,
@@ -463,22 +445,33 @@ export function registerProviderCases() {
           );
           assert.equal(
             await startupCode({
-              ...resolveMultiSecrets(hostOnlySettings),
+              ...hostOnly,
               OCC_AUTH_GOOGLE_CLIENT_ID: secrets["occ-google-login/client-id"],
               OCC_AUTH_GOOGLE_CLIENT_SECRET: secrets["occ-google-login/client-secret"],
             }),
             "EXTERNAL_SIGN_IN_NATIVE_ADMIN_UNSUPPORTED",
           );
 
-          // "Google" display label is allowed on named OIDC when Google is disabled.
-          const googleNamedAllowed = await render(
-            multiProviderValues({ "auth.oidc.providers.partner.displayName": "Google" }),
+          // Each provider keeps its own admission policy. With Google disabled, a named
+          // provider may use that button label.
+          const enrolled = await render(
+            multiProviderValues({
+              "auth.oidc.providers.corp.enrollment.admission.groupsClaim": "groups",
+              "auth.oidc.providers.corp.enrollment.admission.anyOf[0]": "staff",
+              "auth.oidc.providers.partner.enrollment.admission.groupsClaim": "teams",
+              "auth.oidc.providers.partner.enrollment.admission.anyOf[0]": "partners",
+              "auth.oidc.providers.partner.displayName": "Google",
+            }),
           );
-          assert.equal(
-            humanLoginConfiguration(
-              resolveMultiSecrets(signInSettings(deploymentEnv(googleNamedAllowed, "api"))),
-            ).oidcProviders?.[1]?.config.displayName,
-            "Google",
+          const settings = signInSettings(deploymentEnv(enrolled, "api"));
+          const { oidcProviders } = humanLoginConfiguration(resolveSecrets(settings, multiSecrets));
+          assert.equal(oidcProviders?.[1]?.config.displayName, "Google");
+          assert.deepEqual(
+            oidcProviders?.map(({ key, config }) => [key, config.enrollment?.admission]),
+            [
+              ["corp", { groupsClaim: "groups", anyOf: ["staff"] }],
+              ["partner", { groupsClaim: "teams", anyOf: ["partners"] }],
+            ],
           );
         },
       );
@@ -486,6 +479,16 @@ export function registerProviderCases() {
       await t.test("Helm escapes literal OIDC settings for Pod environment expansion", async () => {
         const literal = "$(OCC_AUTH_OIDC_CORP_CLIENT_SECRET)/$$";
         const escaped = "$$(OCC_AUTH_OIDC_CORP_CLIENT_SECRET)/$$$$";
+        const flat = await render(
+          oidcUpgradeValues(recoveryUserId, fixtureOidcIssuer, {
+            displayName: "$(OCC_AUTH_OIDC_CLIENT_ID) $$",
+          }),
+        );
+        assert.equal(
+          signInSettings(deploymentEnv(flat, "api")).OCC_AUTH_OIDC_DISPLAY_NAME,
+          "$$(OCC_AUTH_OIDC_CLIENT_ID) $$$$",
+        );
+
         const base = "https://partner.idp.example.test/";
         const objects = await render(
           multiProviderValues({
@@ -518,7 +521,7 @@ export function registerProviderCases() {
             const objects = await render(
               multiProviderValues({ "auth.oidc.providers.partner.issuer": issuer }),
             );
-            const env = resolveMultiSecrets(signInSettings(deploymentEnv(objects, "api")));
+            const env = resolveSecrets(signInSettings(deploymentEnv(objects, "api")), multiSecrets);
             assert.equal(env.OCC_AUTH_OIDC_PARTNER_ISSUER, issuer);
             return env;
           };
@@ -540,217 +543,57 @@ export function registerProviderCases() {
 
       await t.test(
         "quoted YAML 1.1 boolean-like provider keys preserve their spelling through Helm",
-        async () => {
-          const onIssuer = {
-            issuer: "https://on.idp.example.test",
-            authorizationUrl: "https://on.idp.example.test/authorize",
-            tokenUrl: "https://on.idp.example.test/token",
-            jwksUrl: "https://on.idp.example.test/jwks",
-          };
-          const yamlDir = await mkdtemp(join(tmpdir(), "occ-oidc-yaml-key-"));
-          try {
-            const valuesPath = join(yamlDir, "values.yaml");
-            await writeFile(
-              valuesPath,
-              [
-                "auth:",
-                `  recoveryUserId: ${JSON.stringify(recoveryUserId)}`,
-                "  oidc:",
-                "    enabled: true",
-                "    providers:",
-                '      "on":',
-                `        issuer: ${onIssuer.issuer}`,
-                `        authorizationUrl: ${onIssuer.authorizationUrl}`,
-                `        tokenUrl: ${onIssuer.tokenUrl}`,
-                `        jwksUrl: ${onIssuer.jwksUrl}`,
-                "        secretName: occ-oidc-on",
-                "agentNativeAdmin:",
-                "  enabled: false",
-                "",
-              ].join("\n"),
-            );
-            const objects = await render({}, [valuesPath]);
-            const rendered = signInSettings(deploymentEnv(objects, "api"));
-            assert.equal(rendered.OCC_AUTH_OIDC_PROVIDERS, "on");
-            assert.equal(rendered.OCC_AUTH_OIDC_ON_ISSUER, onIssuer.issuer);
-            assert.equal(rendered.OCC_AUTH_OIDC_ON_AUTHORIZATION_URL, onIssuer.authorizationUrl);
-            assert.equal(rendered.OCC_AUTH_OIDC_ON_TOKEN_URL, onIssuer.tokenUrl);
-            assert.equal(rendered.OCC_AUTH_OIDC_ON_JWKS_URL, onIssuer.jwksUrl);
-            assert.deepEqual(rendered.OCC_AUTH_OIDC_ON_CLIENT_ID, {
-              secretKeyRef: { name: "occ-oidc-on", key: "client-id" },
-            });
-            assert.deepEqual(rendered.OCC_AUTH_OIDC_ON_CLIENT_SECRET, {
-              secretKeyRef: { name: "occ-oidc-on", key: "client-secret" },
-            });
-            assert.ok(
-              !Object.keys(rendered).some((name) => name.startsWith("OCC_AUTH_OIDC_TRUE_")),
-            );
-            const environment = resolveMultiSecrets(rendered);
-            assert.deepEqual(oidcLoginConfigurations(environment), [
-              {
-                key: "on",
-                route: "oidc/on",
-                config: {
-                  ...onIssuer,
-                  clientId: multiSecrets["occ-oidc-on/client-id"],
-                  clientSecret: multiSecrets["occ-oidc-on/client-secret"],
-                  tokenAuth: "client_secret_post",
-                  displayName: "on",
-                },
+        async (context) => {
+          const directory = await temporaryDirectory(context, "occ-oidc-yaml-key-");
+          const valuesPath = join(directory, "values.yaml");
+          const provider = { ...partnerIssuer, secretName: "occ-oidc-partner" };
+          await writeFile(
+            valuesPath,
+            [
+              "auth:",
+              "  oidc:",
+              "    enabled: true",
+              "    providers:",
+              `      "on": ${JSON.stringify(provider)}`,
+              "",
+            ].join("\n"),
+          );
+          const objects = await render(
+            { "auth.recoveryUserId": recoveryUserId, "agentNativeAdmin.enabled": "false" },
+            [valuesPath],
+          );
+          const rendered = signInSettings(deploymentEnv(objects, "api"));
+          assert.equal(rendered.OCC_AUTH_OIDC_PROVIDERS, "on");
+          assert.deepEqual(rendered.OCC_AUTH_OIDC_ON_CLIENT_ID, {
+            secretKeyRef: { name: "occ-oidc-partner", key: "client-id" },
+          });
+          assert.deepEqual(rendered.OCC_AUTH_OIDC_ON_CLIENT_SECRET, {
+            secretKeyRef: { name: "occ-oidc-partner", key: "client-secret" },
+          });
+          const environment = resolveSecrets(rendered, multiSecrets);
+          assert.deepEqual(oidcLoginConfigurations(environment), [
+            {
+              key: "on",
+              route: "oidc/on",
+              config: {
+                ...partnerIssuer,
+                clientId: multiSecrets["occ-oidc-partner/client-id"],
+                clientSecret: multiSecrets["occ-oidc-partner/client-secret"],
+                tokenAuth: "client_secret_post",
+                displayName: "on",
               },
-            ]);
-            await startsUp(environment, "quoted boolean-like OIDC provider key");
-          } finally {
-            await rm(yamlDir, { recursive: true, force: true });
-          }
+            },
+          ]);
+          await startsUp(environment, "quoted boolean-like OIDC provider key");
         },
       );
 
-      await t.test("multi-provider OIDC chart refuses invalid configurations", async () => {
-        const nineProviders: Record<string, string> = {
-          "auth.recoveryUserId": recoveryUserId,
-          "agentNativeAdmin.enabled": "false",
-          "auth.oidc.enabled": "true",
-        };
-        for (let i = 1; i <= 9; i += 1) {
-          const key = `p${i}`;
-          nineProviders[`auth.oidc.providers.${key}.issuer`] = `https://${key}.idp.example.test`;
-          nineProviders[`auth.oidc.providers.${key}.authorizationUrl`] =
-            `https://${key}.idp.example.test/authorize`;
-          nineProviders[`auth.oidc.providers.${key}.tokenUrl`] =
-            `https://${key}.idp.example.test/token`;
-          nineProviders[`auth.oidc.providers.${key}.jwksUrl`] =
-            `https://${key}.idp.example.test/jwks`;
-          nineProviders[`auth.oidc.providers.${key}.secretName`] = `occ-oidc-${key}`;
-        }
-        const chartCases: readonly [
-          label: string,
-          values: Record<string, string | boolean | number>,
-          pattern: RegExp,
-        ][] = [
-          [
-            "format character in a named provider's authorization path",
-            multiProviderValues({
-              "auth.oidc.providers.partner.authorizationUrl": "https://sso.example.com/au\u200bth",
-            }),
-            /auth\.oidc\.providers\.partner\.authorizationUrl must be an https URL/,
-          ],
-          [
-            "mixing top-level issuer with providers",
-            multiProviderValues({ "auth.oidc.issuer": fixtureOidcIssuer.issuer }),
-            /auth\.oidc\.issuer cannot be combined with auth\.oidc\.providers/,
-          ],
-          [
-            "mixing top-level enrollment with providers",
-            multiProviderValues({ "auth.oidc.enrollment.admission.groupsClaim": "groups" }),
-            /auth\.oidc\.enrollment cannot be combined with auth\.oidc\.providers/,
-          ],
-          [
-            "more than 8 providers",
-            nineProviders,
-            /auth\.oidc\.providers supports at most 8 providers/,
-          ],
-          [
-            "flat auth.oidc.legacyCallback set to true",
-            { ...oidcUpgradeValues(recoveryUserId), "auth.oidc.legacyCallback": "true" },
-            /auth\.oidc\.legacyCallback is only supported on named providers under auth\.oidc\.providers\.<key>\.legacyCallback/,
-          ],
-          [
-            "flat auth.oidc.legacyCallback set to false",
-            { ...oidcUpgradeValues(recoveryUserId), "auth.oidc.legacyCallback": "false" },
-            /auth\.oidc\.legacyCallback is only supported on named providers under auth\.oidc\.providers\.<key>\.legacyCallback/,
-          ],
-          [
-            "flat auth.oidc.legacyCallback set to a non-boolean",
-            { ...oidcUpgradeValues(recoveryUserId), "auth.oidc.legacyCallback": "yes" },
-            /auth\.oidc\.legacyCallback is only supported on named providers under auth\.oidc\.providers\.<key>\.legacyCallback/,
-          ],
-          [
-            "top-level auth.oidc.legacyCallback combined with providers",
-            multiProviderValues({ "auth.oidc.legacyCallback": "true" }),
-            /auth\.oidc\.legacyCallback is only supported on named providers under auth\.oidc\.providers\.<key>\.legacyCallback/,
-          ],
-          [
-            "flat auth.oidc.legacyCallback when OIDC is disabled",
-            { "auth.oidc.enabled": "false", "auth.oidc.legacyCallback": "true" },
-            /auth\.oidc\.legacyCallback is only supported on named providers under auth\.oidc\.providers\.<key>\.legacyCallback/,
-          ],
-          [
-            "two legacyCallback providers",
-            multiProviderValues({ "auth.oidc.providers.partner.legacyCallback": "true" }),
-            /at most one provider in auth\.oidc\.providers may set legacyCallback: true/,
-          ],
-          [
-            "missing named provider secretName",
-            multiProviderValues({ "auth.oidc.providers.partner.secretName": "" }),
-            /auth\.oidc\.providers\.partner requires a dedicated operator-created Secret name/,
-          ],
-          [
-            "duplicate secretName across providers",
-            multiProviderValues({ "auth.oidc.providers.partner.secretName": "occ-oidc-corp" }),
-            /auth\.oidc\.providers\.partner\.secretName must name a dedicated Secret/,
-          ],
-          [
-            "secretName colliding with auth.oidc.caSecretName",
-            multiProviderValues({
-              "database.caSecretName": "database-ca",
-              "auth.oidc.caSecretName": "occ-oidc-corp",
-              "auth.oidc.caSecretKey": "roots.pem",
-            }),
-            /auth\.oidc\.caSecretName must name a dedicated Secret/,
-          ],
-          [
-            "secretName colliding with Google secretName",
-            multiProviderValues({
-              "auth.google.enabled": "true",
-              "auth.oidc.providers.partner.secretName": "occ-google-login",
-            }),
-            /auth\.oidc\.providers\.partner\.secretName must name a dedicated Secret/,
-          ],
-          [
-            "whitespace-only named displayName",
-            multiProviderValues({ "auth.oidc.providers.partner.displayName": "\u3000\u00a0" }),
-            /auth\.oidc\.providers\.partner\.displayName must be 1 to 40 printable characters/,
-          ],
-          [
-            "Unicode case-folded duplicate labels",
-            multiProviderValues({
-              "auth.oidc.providers.corp.displayName": "Équipe",
-              "auth.oidc.providers.partner.displayName": "équipe",
-            }),
-            /display label "équipe" conflicts with another configured sign-in provider label "Équipe"/,
-          ],
-          [
-            "Google label collision on named provider when Google enabled",
-            multiProviderValues({
-              "auth.google.enabled": "true",
-              "auth.oidc.providers.partner.displayName": "google",
-            }),
-            /display label "google" conflicts with another configured sign-in provider label "Google"/,
-          ],
-          [
-            "Google label collision on single OIDC when Google enabled",
-            {
-              ...googleUpgradeValues(recoveryUserId),
-              ...oidcUpgradeValues(recoveryUserId, fixtureOidcIssuer, { displayName: "Google" }),
-            },
-            /display label "Google" conflicts with another configured sign-in provider label "Google"/,
-          ],
-          [
-            "duplicate button labels after collapsing spaces",
-            multiProviderValues({ "auth.oidc.providers.partner.displayName": "corp  sso" }),
-            /display label "corp sso" conflicts with another configured sign-in provider label "Corp SSO"/,
-          ],
-          [
-            "unknown per-provider field",
-            multiProviderValues({ "auth.oidc.providers.corp.extraField": "unexpected" }),
-            /auth\.oidc\.providers\.corp\.extraField is not a supported OIDC provider setting/,
-          ],
-        ];
-        await settle(
-          chartCases.map(async ([label, values, pattern]) => {
-            assert.match(await refusal(values), pattern, label);
-          }),
+      // Installation profiles omit disabled providers. Only direct Helm values can
+      // leave a misplaced callback flag on a disabled OIDC configuration.
+      await t.test("disabled OIDC rejects a top-level legacyCallback", async () => {
+        assert.match(
+          await refusal({ "auth.oidc.enabled": "false", "auth.oidc.legacyCallback": "true" }),
+          /auth\.oidc\.legacyCallback is only supported on named providers under auth\.oidc\.providers\.<key>\.legacyCallback/,
         );
       });
     },

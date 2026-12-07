@@ -265,20 +265,27 @@ The new configuration must omit the OIDC CA mount and these variables.
 - `OCC_AGENT_NATIVE_ADMIN_SESSION_MODE`
 
 Without Helm, remove these settings and any OIDC-only CA trust from your
-configuration. With Helm, complete both steps before deactivation.
+configuration. With Helm, prepare the values before deactivation. If you
+use a profile, first remove `google`, `oidc`, `recoveryUserId`, `passwordSignIn`
+and any host-only session override from `controlPlane`. Render again.
+Check `agentNativeAdmin.enabled` because the renderer enables native access
+when you remove Google.
 
 1. Edit a complete protected values file. Replace each of `auth.oidc` and
    `auth.google` with `{enabled: false}`. Leave no `auth.oidc.providers`
    entries, enrollment, OIDC CA settings or Google domain restrictions.
    Set `auth.recoveryUserId` to `""`, `auth.passwordSignIn` to `all` and
    `agentNativeAdmin.sessionMode` to `shared-cookie`. Preserve unrelated settings.
-   If you regenerate values from a profile, check `agentNativeAdmin.enabled`.
-   The renderer enables native access when you remove Google.
 2. Run `helm template --is-upgrade` offline with the installed chart version,
    release name, namespace and this file alone. Keep the output private.
    Helm merges maps, so an empty map over earlier values can retain providers.
    **Do not deactivate** unless the chart renders and the API Deployment omits
    the mount and variables above.
+
+If any OIDC methods must stay retired when you restore a provider,
+[identify them](oidc-operations.md#identify-an-attached-method) and follow
+the [detachment checks](oidc-sign-in.md#attach-and-detach) before deactivation.
+The account API requires external sign-in.
 
 [Stop every writer](#stop-every-writer) and
 [run the maintenance Job](#run-the-command) with `deactivate --writers-stopped`.

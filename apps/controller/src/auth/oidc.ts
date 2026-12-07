@@ -71,27 +71,27 @@ const requiredSuffixes = [
   "CLIENT_ID",
   "CLIENT_SECRET",
 ] as const;
-const optionalSuffixes = ["TOKEN_AUTH", "DISPLAY_NAME", "ENROLLMENT"] as const;
-const namedProviderSuffixes = [
-  ...requiredSuffixes,
-  ...optionalSuffixes,
-  "LEGACY_CALLBACK",
-] as const;
-const requiredVariables = [
-  "OCC_AUTH_OIDC_ISSUER",
-  "OCC_AUTH_OIDC_AUTHORIZATION_URL",
-  "OCC_AUTH_OIDC_TOKEN_URL",
-  "OCC_AUTH_OIDC_JWKS_URL",
-  "OCC_AUTH_OIDC_CLIENT_ID",
-  "OCC_AUTH_OIDC_CLIENT_SECRET",
-] as const;
-const optionalVariables = [
-  "OCC_AUTH_OIDC_TOKEN_AUTH",
-  "OCC_AUTH_OIDC_DISPLAY_NAME",
-  "OCC_AUTH_OIDC_ENROLLMENT",
-] as const;
-const legacyVariables = [...requiredVariables, ...optionalVariables] as const;
+const providerSuffixes = [...requiredSuffixes, "TOKEN_AUTH", "DISPLAY_NAME", "ENROLLMENT"] as const;
+const legacyVariables = providerSuffixes.map((suffix) => `OCC_AUTH_OIDC_${suffix}`);
 const legacyVariableSet = new Set<string>(legacyVariables);
+
+const remedies = {
+  variables:
+    "Check for missing or empty OIDC settings. Remove unknown OCC_AUTH_OIDC_ variables. Check prefixes and keep single and named settings separate.",
+  labels:
+    "Use distinct DISPLAY_NAME labels of 1 to 40 printable characters. Reserve Google when Google sign-in is enabled.",
+  values: "Check OIDC HTTPS URLs and client credentials. Remove control and hidden characters.",
+};
+
+// Parser messages can quote operator input. Only the fixed remedy belongs in the startup log.
+export class OidcSettingsError extends Error {
+  readonly reason: string;
+
+  constructor(problem: keyof typeof remedies, message: string) {
+    super(message);
+    this.reason = remedies[problem];
+  }
+}
 
 const dnsName =
   /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -142,64 +142,83 @@ export function oidcLoginConfiguration(
   if (legacyVariables.every((name) => environment[name] === undefined)) {
     return undefined;
   }
-  const values = Object.fromEntries(
-    requiredVariables.map((name) => [name, environment[name]?.trim() ?? ""]),
-  ) as Record<(typeof requiredVariables)[number], string>;
-  if (Object.values(values).some((value) => value.length === 0)) {
-    throw new Error(
-      "OIDC sign-in requires issuer, authorization URL, token URL, JWKS URL, client ID and client secret.",
-    );
-  }
-  for (const variable of ["OCC_AUTH_OIDC_CLIENT_ID", "OCC_AUTH_OIDC_CLIENT_SECRET"] as const) {
-    if (/\p{C}/u.test(values[variable])) {
-      throw new Error(`${variable} must not contain control characters.`);
-    }
-  }
-  const issuer = endpointURL(values.OCC_AUTH_OIDC_ISSUER);
-  // `iss` is compared with the configured string, so an explicit port (even `:443`, which the
-  // URL parser drops) would never match a token; refuse it here rather than at every callback.
-  if (issuer === undefined || /^https:\/\/[^/]*:/i.test(values.OCC_AUTH_OIDC_ISSUER)) {
-    throw new Error(
-      "OCC_AUTH_OIDC_ISSUER must be an https URL on port 443 with a DNS host name and no query or fragment, written without a port.",
-    );
-  }
-  const endpoints = {} as Record<"authorization" | "token" | "jwks", string>;
-  for (const [name, variable] of [
-    ["authorization", "OCC_AUTH_OIDC_AUTHORIZATION_URL"],
-    ["token", "OCC_AUTH_OIDC_TOKEN_URL"],
-    ["jwks", "OCC_AUTH_OIDC_JWKS_URL"],
-  ] as const) {
-    const url = endpointURL(values[variable]);
-    if (url === undefined) {
-      throw new Error(
-        `${variable} must be an https URL on port 443 with a DNS host name and no query or fragment.`,
+  return parseOidcProvider(environment, "OCC_AUTH_OIDC_");
+}
+
+function parseOidcProvider(
+  environment: Readonly<Record<string, string | undefined>>,
+  prefix: string,
+  key?: string,
+): OidcLoginConfiguration {
+  function required(suffix: (typeof requiredSuffixes)[number]): string {
+    const value = environment[prefix + suffix]?.trim();
+    if (!value) {
+      throw new OidcSettingsError(
+        "variables",
+        "OIDC sign-in requires issuer, authorization URL, token URL, JWKS URL, client ID and client secret.",
       );
     }
-    endpoints[name] = url.href;
+    return value;
   }
-  const tokenAuth = environment.OCC_AUTH_OIDC_TOKEN_AUTH?.trim() || "client_secret_post";
+  function credential(suffix: "CLIENT_ID" | "CLIENT_SECRET"): string {
+    const value = required(suffix);
+    if (/\p{C}/u.test(value)) {
+      throw new OidcSettingsError(
+        "values",
+        prefix + suffix + " must not contain control characters.",
+      );
+    }
+    return value;
+  }
+  function endpoint(suffix: "AUTHORIZATION_URL" | "TOKEN_URL" | "JWKS_URL"): PinnedEndpoint {
+    const url = endpointURL(required(suffix));
+    if (!url) {
+      throw new OidcSettingsError(
+        "values",
+        prefix +
+          suffix +
+          " must be an https URL on port 443 with a DNS host name and no query or fragment.",
+      );
+    }
+    return url.href as PinnedEndpoint;
+  }
+
+  // Match the literal issuer, including its trailing slash. URL parsing drops an explicit :443.
+  const issuer = required("ISSUER");
+  if (!endpointURL(issuer) || /^https:\/\/[^/]*:/i.test(issuer)) {
+    throw new OidcSettingsError(
+      "values",
+      prefix +
+        "ISSUER must be an https URL on port 443 with a DNS host name and no query or fragment, written without a port.",
+    );
+  }
+  const provider = {
+    issuer,
+    authorizationUrl: endpoint("AUTHORIZATION_URL"),
+    tokenUrl: endpoint("TOKEN_URL"),
+    jwksUrl: endpoint("JWKS_URL"),
+    clientId: credential("CLIENT_ID"),
+    clientSecret: credential("CLIENT_SECRET"),
+  };
+  const tokenAuth = environment[prefix + "TOKEN_AUTH"]?.trim() || "client_secret_post";
   if (tokenAuth !== "client_secret_post" && tokenAuth !== "client_secret_basic") {
-    throw new Error("OCC_AUTH_OIDC_TOKEN_AUTH must be client_secret_post or client_secret_basic.");
+    throw new Error(prefix + "TOKEN_AUTH must be client_secret_post or client_secret_basic.");
   }
-  const displayName = environment.OCC_AUTH_OIDC_DISPLAY_NAME?.trim() || OIDC_DEFAULT_DISPLAY_NAME;
+  const label = environment[prefix + "DISPLAY_NAME"]?.trim();
+  // Only the original unnamed configuration treats an explicit blank label as the default.
+  const displayName = key === undefined ? label || OIDC_DEFAULT_DISPLAY_NAME : (label ?? key);
   if (!OIDC_DISPLAY_NAME_PATTERN.test(displayName)) {
-    throw new Error("OCC_AUTH_OIDC_DISPLAY_NAME must be 1 to 40 printable characters.");
+    throw new OidcSettingsError(
+      "labels",
+      prefix + "DISPLAY_NAME must be 1 to 40 printable characters.",
+    );
   }
+  const enrollment = environment[prefix + "ENROLLMENT"];
   return {
-    ...(environment.OCC_AUTH_OIDC_ENROLLMENT === undefined
+    ...(enrollment === undefined
       ? {}
-      : {
-          enrollment: oidcEnrollmentPolicy(JSON.parse(environment.OCC_AUTH_OIDC_ENROLLMENT)),
-        }),
-    // The configured string itself: `iss` must match it exactly, trailing slash included.
-    issuer: values.OCC_AUTH_OIDC_ISSUER,
-    authorizationUrl: endpoints.authorization,
-    // Checked above: each selected endpoint is HTTPS on 443 with a DNS host. This is the only place a
-    // PinnedEndpoint is constructed.
-    tokenUrl: endpoints.token as PinnedEndpoint,
-    jwksUrl: endpoints.jwks as PinnedEndpoint,
-    clientId: values.OCC_AUTH_OIDC_CLIENT_ID,
-    clientSecret: values.OCC_AUTH_OIDC_CLIENT_SECRET,
+      : { enrollment: oidcEnrollmentPolicy(JSON.parse(enrollment)) }),
+    ...provider,
     tokenAuth,
     displayName,
   };
@@ -262,14 +281,27 @@ export function validateOidcProviders<C extends OidcLoginConfiguration>(
     seenProviderIds.add(providerId);
     const label = provider.config.displayName;
     if (!OIDC_DISPLAY_NAME_PATTERN.test(label) || label.trim() !== label) {
-      throw new Error("OIDC displayName must be 1 to 40 printable characters.");
+      throw new OidcSettingsError(
+        "labels",
+        "OIDC displayName must be 1 to 40 printable characters.",
+      );
     }
     if (seenLabels.some((existing) => oidcDisplayNamesMatch(existing, label))) {
-      throw new Error(`Duplicate OIDC sign-in button label "${label}".`);
+      throw new OidcSettingsError("labels", `Duplicate OIDC sign-in button label "${label}".`);
     }
     seenLabels.push(label);
   }
   return providers;
+}
+
+function rejectUnknownVariables(defined: readonly string[], allowed: ReadonlySet<string>) {
+  const unexpected = defined.filter((name) => !allowed.has(name)).sort();
+  if (unexpected.length > 0) {
+    throw new OidcSettingsError(
+      "variables",
+      `Unexpected OIDC environment variable: ${unexpected[0]}.`,
+    );
+  }
 }
 
 export function oidcLoginConfigurations(
@@ -300,7 +332,8 @@ export function oidcLoginConfigurations(
       seenKeys.add(key);
     }
     if (legacyVariables.some((name) => environment[name] !== undefined)) {
-      throw new Error(
+      throw new OidcSettingsError(
+        "variables",
         "Legacy OCC_AUTH_OIDC_* variables cannot be combined with OCC_AUTH_OIDC_PROVIDERS.",
       );
     }
@@ -308,29 +341,10 @@ export function oidcLoginConfigurations(
     const providers: ConfiguredOidcProvider[] = [];
     for (const key of keys) {
       const prefix = `OCC_AUTH_OIDC_${key.replaceAll("-", "_").toUpperCase()}_`;
-      for (const suffix of namedProviderSuffixes) {
-        allowedVars.add(`${prefix}${suffix}`);
+      for (const suffix of providerSuffixes) {
+        allowedVars.add(prefix + suffix);
       }
-      const scoped: Record<string, string | undefined> = {};
-      for (const suffix of [...requiredSuffixes, ...optionalSuffixes]) {
-        const value = environment[`${prefix}${suffix}`];
-        if (value !== undefined) {
-          scoped[`OCC_AUTH_OIDC_${suffix}`] = value;
-        }
-      }
-      const rawDisplayName = environment[`${prefix}DISPLAY_NAME`];
-      if (rawDisplayName === undefined) {
-        scoped.OCC_AUTH_OIDC_DISPLAY_NAME = key;
-      } else {
-        const trimmedDisplayName = rawDisplayName.trim();
-        if (
-          trimmedDisplayName.length === 0 ||
-          !OIDC_DISPLAY_NAME_PATTERN.test(trimmedDisplayName)
-        ) {
-          throw new Error(`${prefix}DISPLAY_NAME must be 1 to 40 printable characters.`);
-        }
-        scoped.OCC_AUTH_OIDC_DISPLAY_NAME = trimmedDisplayName;
-      }
+      allowedVars.add(`${prefix}LEGACY_CALLBACK`);
       const rawLegacyCallback = environment[`${prefix}LEGACY_CALLBACK`];
       let route = `oidc/${key}`;
       if (rawLegacyCallback !== undefined) {
@@ -340,24 +354,12 @@ export function oidcLoginConfigurations(
           throw new Error(`${prefix}LEGACY_CALLBACK must be true or false.`);
         }
       }
-      const config = oidcLoginConfiguration(scoped);
-      if (config === undefined) {
-        throw new Error(
-          "OIDC sign-in requires issuer, authorization URL, token URL, JWKS URL, client ID and client secret.",
-        );
-      }
-      providers.push({ key, route, config });
+      providers.push({ key, route, config: parseOidcProvider(environment, prefix, key) });
     }
-    const unexpected = definedOidcVars.filter((name) => !allowedVars.has(name)).sort();
-    if (unexpected.length > 0) {
-      throw new Error(`Unexpected OIDC environment variable: ${unexpected[0]}.`);
-    }
+    rejectUnknownVariables(definedOidcVars, allowedVars);
     return validateOidcProviders(providers);
   }
-  const unexpected = definedOidcVars.filter((name) => !legacyVariableSet.has(name)).sort();
-  if (unexpected.length > 0) {
-    throw new Error(`Unexpected OIDC environment variable: ${unexpected[0]}.`);
-  }
+  rejectUnknownVariables(definedOidcVars, legacyVariableSet);
   const config = oidcLoginConfiguration(environment);
   return config === undefined ? [] : validateOidcProviders([{ route: "oidc", config }]);
 }
