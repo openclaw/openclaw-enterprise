@@ -5,6 +5,9 @@ KUBECTL_VERSION="v1.35.0"
 K3D_VERSION="v5.8.3"
 HELM_VERSION="v3.19.2"
 WORK_DIR=""
+STAGED_FILES=()
+STAGED_NAMES=()
+STAGED_VERSIONS=()
 
 cleanup() {
   if [[ -n "${WORK_DIR}" && -d "${WORK_DIR}" ]]; then
@@ -216,16 +219,23 @@ tool_sha256() {
 
 tool_version_matches() {
   local tool="$1" cmd="$2" expected="$3" current=""
+  # pipefail checks both statuses. Read through EOF so a tool that prints
+  # more lines after its version can finish without a broken pipe.
   case "${tool}" in
     kubectl)
-      current="$("${cmd}" version --client=true 2>/dev/null | awk '$1 == "Client" && $2 == "Version:" { print $3; exit }' || true)"
+      current="$("${cmd}" version --client=true 2>/dev/null |
+        awk '!seen && $1 == "Client" && $2 == "Version:" { print $3; seen = 1 }')" || current=""
       if [[ -z "${current}" ]]; then
-        current="$("${cmd}" version --client -o yaml 2>/dev/null | awk '$1 == "gitVersion:" { gsub(/["'\'']/, "", $2); print $2; exit }' || true)"
+        current="$("${cmd}" version --client -o yaml 2>/dev/null |
+          awk '!seen && $1 == "gitVersion:" { gsub(/["'\'']/, "", $2); print $2; seen = 1 }')" || return 1
       fi
       ;;
-    k3d) current="$("${cmd}" version 2>/dev/null | awk '$1 == "k3d" && $2 == "version" { print $3; exit }' || true)" ;;
+    k3d)
+      current="$("${cmd}" version 2>/dev/null |
+        awk '!seen && $1 == "k3d" && $2 == "version" { print $3; seen = 1 }')" || return 1
+      ;;
     helm)
-      current="$("${cmd}" version --short 2>/dev/null | awk 'NR == 1 { print $1 }' || true)"
+      current="$("${cmd}" version --short 2>/dev/null | awk 'NR == 1 { print $1 }')" || return 1
       current="${current%%+*}"
       ;;
     *) return 1 ;;
@@ -243,19 +253,40 @@ tool_reusable() {
   [[ -n "${candidate}" ]] && tool_version_matches "${tool}" "${candidate}" "${version}"
 }
 
-publish_binary() {
-  [[ ! -L "$2" ]] || die "Refusing to overwrite symlink at $2."
-  [[ ! -d "$2" ]] || die "Install target is a directory: $2."
-  chmod 0755 "$1"
-  mv -f "$1" "$2"
+stage_binary() {
+  STAGED_FILES+=("$1")
+  STAGED_NAMES+=("$2")
+  STAGED_VERSIONS+=("$3")
 }
 
-install_tool() {
+check_destination() {
+  [[ ! -L "$1" ]] || die "Refusing to overwrite symlink at $1."
+  [[ ! -d "$1" ]] || die "Install target is a directory: $1."
+  [[ ! -e "$1" || -f "$1" ]] || die "Install target is not a regular file: $1."
+}
+
+publish_binaries() {
+  local bin_dir="$1" i target
+  # Check the whole set before the first rename. Each rename can still fail.
+  for i in "${!STAGED_FILES[@]}"; do
+    check_destination "${bin_dir}/${STAGED_NAMES[i]}"
+    chmod 0755 "${STAGED_FILES[i]}"
+  done
+  for i in "${!STAGED_FILES[@]}"; do
+    target="${bin_dir}/${STAGED_NAMES[i]}"
+    check_destination "${target}"
+    mv -f "${STAGED_FILES[i]}" "${target}"
+    printf 'Installed %s %s to %s\n' "${STAGED_NAMES[i]}" "${STAGED_VERSIONS[i]}" "${target}"
+  done
+}
+
+prepare_tool() {
   local tool="$1" version="$2" url="$3" bin_dir="$4" os="$5" arch="$6" force="$7"
   if [[ "${force}" -eq 0 ]] && tool_reusable "${tool}" "${version}" "${bin_dir}"; then
     printf 'Reusing %s %s\n' "${tool}" "${version}"
     return 0
   fi
+  check_destination "${bin_dir}/${tool}"
   local expected staged="${WORK_DIR}/${tool}.staged"
   expected="$(tool_sha256 "${tool}" "${os}" "${arch}")"
   printf 'Downloading %s %s (%s/%s)\n' "${tool}" "${version}" "${os}" "${arch}"
@@ -270,8 +301,7 @@ install_tool() {
     [[ -f "${extract_dir}/${member}" && ! -L "${extract_dir}/${member}" ]] || die "Extracted helm binary is not a regular file: ${member}"
     staged="${extract_dir}/${member}"
   fi
-  publish_binary "${staged}" "${bin_dir}/${tool}"
-  printf 'Installed %s %s to %s/%s\n' "${tool}" "${version}" "${bin_dir}" "${tool}"
+  stage_binary "${staged}" "${tool}" "${version}"
 }
 
 # Look for a candidate only. occ validates the checkout before starting the stack.
@@ -360,14 +390,15 @@ main() {
   expected_occ="$(lookup_checksum "${sums_file}" "${asset}")"
   download_url "${releases_url}/download/${version}/${asset}" "${occ_staged}"
   verify_sha256 "${occ_staged}" "${expected_occ}" "${asset}"
-  publish_binary "${occ_staged}" "${bin_dir}/occ"
-  printf 'Installed occ %s to %s/occ\n' "${version}" "${bin_dir}"
-
+  check_destination "${bin_dir}/occ"
   if [[ "${skip_tools}" -eq 0 ]]; then
-    install_tool kubectl "${KUBECTL_VERSION}" "${kubectl_base}/${KUBECTL_VERSION}/bin/${os}/${arch}/kubectl" "${bin_dir}" "${os}" "${arch}" "${force_tools}"
-    install_tool k3d "${K3D_VERSION}" "${k3d_base}/${K3D_VERSION}/k3d-${os}-${arch}" "${bin_dir}" "${os}" "${arch}" "${force_tools}"
-    install_tool helm "${HELM_VERSION}" "${helm_base}/helm-${HELM_VERSION}-${os}-${arch}.tar.gz" "${bin_dir}" "${os}" "${arch}" "${force_tools}"
+    prepare_tool kubectl "${KUBECTL_VERSION}" "${kubectl_base}/${KUBECTL_VERSION}/bin/${os}/${arch}/kubectl" "${bin_dir}" "${os}" "${arch}" "${force_tools}"
+    prepare_tool k3d "${K3D_VERSION}" "${k3d_base}/${K3D_VERSION}/k3d-${os}-${arch}" "${bin_dir}" "${os}" "${arch}" "${force_tools}"
+    prepare_tool helm "${HELM_VERSION}" "${helm_base}/helm-${HELM_VERSION}-${os}-${arch}.tar.gz" "${bin_dir}" "${os}" "${arch}" "${force_tools}"
   fi
+
+  stage_binary "${occ_staged}" occ "${version}"
+  publish_binaries "${bin_dir}"
 
   case ":${PATH:-}:" in
     *":${bin_dir}:"*) ;;

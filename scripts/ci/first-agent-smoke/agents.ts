@@ -133,6 +133,11 @@ function deploymentWaitObserver(
   };
 }
 
+interface DeploymentSignals {
+  signal?: AbortSignal | undefined;
+  stopPolling?: AbortSignal | undefined;
+}
+
 // A deployment must settle at succeeded with its revision active; a failed
 // status fails the smoke at once. Serving is proven separately by a model turn.
 export async function waitForDeployment(
@@ -140,10 +145,10 @@ export async function waitForDeployment(
   agentId: string,
   revisionId: string | undefined,
   label: string,
-  options: Parameters<typeof waitFor>[3] & {
-    context?: ChannelProxyDeployment;
-    signal?: AbortSignal;
-  } = {},
+  options: Parameters<typeof waitFor>[3] &
+    DeploymentSignals & {
+      context?: ChannelProxyDeployment | undefined;
+    } = {},
 ) {
   const signal = options.signal;
   const observe = deploymentWaitObserver(options.context, options.now);
@@ -160,6 +165,7 @@ export async function waitForDeployment(
       if (
         !eligible ||
         signal?.aborted ||
+        options.stopPolling?.aborted ||
         !(socket instanceof Error) ||
         !("code" in socket) ||
         socket.code !== "UND_ERR_SOCKET" ||
@@ -180,6 +186,9 @@ export async function waitForDeployment(
   await waitFor(
     `${label} revision ${revisionId}`,
     async (hasTime) => {
+      // A peer failure stops the next poll. Keep submitted writes and current reads
+      // on their existing deadlines, including the client's default GET timeout.
+      options.stopPolling?.throwIfAborted();
       const deploymentRead = read(`${base}/deployments/${revisionId}`, hasTime);
       const terminalCheck = deploymentRead.then((deployment) => {
         if (deployment != null && wireField(deployment, "status") === "failed") {
@@ -310,21 +319,24 @@ function logPodTiming(
   }
 }
 
+function runningContainer(pod: Pod, role: "agent" | "gateway") {
+  const statuses = pod.status?.containerStatuses;
+  const matches = Array.isArray(statuses) ? statuses.filter((c) => c?.name === role) : [];
+  const container = matches.length === 1 ? matches[0] : undefined;
+  return container?.restartCount === 0 &&
+    container.lastState?.terminated == null &&
+    container.state?.waiting == null &&
+    container.state?.terminated == null &&
+    container.state?.running
+    ? container
+    : undefined;
+}
+
 function logGatewayPodIntervals(pod: Pod, context: GatewayTimingContext) {
   const created = kubernetesTimestamp(pod.metadata.creationTimestamp);
   const scheduled = podConditionTimestamp(pod, "PodScheduled");
-  const containerStatuses = pod.status?.containerStatuses;
-  const gateways = Array.isArray(containerStatuses)
-    ? containerStatuses.filter((container) => container?.name === "gateway")
-    : [];
-  const gateway = gateways.length === 1 ? gateways[0] : undefined;
-  const started =
-    gateway?.restartCount === 0 &&
-    gateway.lastState?.terminated == null &&
-    gateway.state?.waiting == null &&
-    gateway.state?.terminated == null
-      ? kubernetesTimestamp(gateway.state?.running?.startedAt)
-      : undefined;
+  const gateway = runningContainer(pod, "gateway");
+  const started = kubernetesTimestamp(gateway?.state?.running?.startedAt);
   const ready = gateway?.ready === true ? podConditionTimestamp(pod, "Ready") : undefined;
 
   // Ready is the latest recorded transition in this sample. These intervals do
@@ -390,8 +402,9 @@ const replicaSetOwnerFields = controllerFields + '{"\\t"}{.metadata.ownerReferen
 const gatewayTimingBudgetMs = 2_000;
 
 interface GatewayTimingSample {
-  stack: KubernetesAccess;
+  stack: KubernetesAccess & Pick<Partial<SmokeStack>, "namespaceId">;
   namespace: string;
+  revisionCreated: number | undefined;
   deadline: number;
 }
 
@@ -710,6 +723,7 @@ async function logWorkerTimings(
   let longestStop: number | undefined;
   let longestRemoval: ReturnType<typeof workerPassTimings> | undefined;
   let longestRetirement: ReturnType<typeof workerPassTimings> | undefined;
+  const stoppingTimes = new Set<unknown>();
   for (const line of output.split("\n").slice(0, -1)) {
     let record: unknown;
     try {
@@ -730,6 +744,15 @@ async function logWorkerTimings(
       continue;
     }
     const pass = workerPassTimings(record);
+    const stoppingAt = wireField(record, "predecessorStoppingAtMs");
+    if (
+      stoppingAt !== undefined &&
+      sample.stack.namespaceId &&
+      wireField(record, "namespaceId") === sample.stack.namespaceId
+    ) {
+      // Keep invalid values too. A later valid pass cannot resolve a conflicting record.
+      stoppingTimes.add(stoppingAt);
+    }
     if (pass.stop !== undefined) {
       longestStop = Math.max(longestStop ?? 0, pass.stop);
     }
@@ -775,29 +798,48 @@ async function logWorkerTimings(
       ["channelWaitInstalledMs", pass.preparation?.wait],
     ]);
   }
+  // A retargeted replacement can inherit a stop time. The move and clear each
+  // deploy one new revision after the previous deployment has succeeded.
+  const [stoppingAt] = stoppingTimes;
+  if (
+    (context === "channel-proxy-move-deploy-a" || context === "channel-proxy-clear-deploy-a") &&
+    stoppingTimes.size === 1 &&
+    typeof stoppingAt === "number" &&
+    Number.isSafeInteger(stoppingAt) &&
+    stoppingAt > 0 &&
+    performance.now() < sample.deadline
+  ) {
+    const elapsed = podInterval(sample.revisionCreated, stoppingAt);
+    if (elapsed !== undefined) {
+      log(`${context}: revisionToPredecessorStoppingRecordMs=${elapsed}`);
+    }
+  }
 }
 
-async function logNodeConnection(sample: GatewayTimingSample, pod: Pod, revisionCreated: number) {
-  const { name, namespace, labels, deletionTimestamp } = pod.metadata;
-  const uid = wireField(pod.metadata, "uid");
-  const agents = pod.status?.containerStatuses?.filter((c) => c.name === "agent");
-  const agent = agents?.length === 1 ? agents[0] : undefined;
-  const container = agent && wireField(agent, "containerID");
-  const startedAt = agent?.state?.running?.startedAt;
+async function readContainerLog(
+  sample: GatewayTimingSample,
+  pod: Pod,
+  role: "agent" | "gateway",
+  revisionCreated: number,
+) {
+  const { name, namespace, labels, deletionTimestamp, uid } = pod.metadata;
+  const status = runningContainer(pod, role);
+  const container = status?.containerID;
+  const startedAt = status?.state?.running?.startedAt;
   const started = kubernetesTimestamp(startedAt);
+  // For the Gateway, also bind the latest Ready transition to an unchanged Pod snapshot.
+  const version = wireField(pod.metadata, "resourceVersion");
   if (
     !validTimingTarget(namespace, name) ||
     deletionTimestamp != null ||
     !labels ||
     typeof uid !== "string" ||
-    !uid ||
+    !uid.trim() ||
     typeof container !== "string" ||
-    !container ||
+    !container.trim() ||
     pod.status?.phase !== "Running" ||
-    agent?.restartCount !== 0 ||
-    agent.lastState?.terminated != null ||
-    agent.state?.waiting != null ||
-    agent.state?.terminated != null ||
+    (role === "gateway" &&
+      (status?.ready !== true || typeof version !== "string" || !version.trim())) ||
     started === undefined ||
     // The kubelet drops milliseconds. Compare whole seconds here and check
     // the precise log timestamp against the revision below.
@@ -814,9 +856,10 @@ async function logNodeConnection(sample: GatewayTimingSample, pod: Pod, revision
       "-n",
       namespace,
       "-c",
-      "agent",
+      role,
       "--timestamps",
-      "--tail=64",
+      // The Gateway marker is near the beginning. Keep the byte cap on both reads.
+      ...(role === "agent" ? ["--tail=64"] : []),
       `--limit-bytes=${maxBytes + 1}`,
     ],
     maxBytes,
@@ -829,7 +872,10 @@ async function logNodeConnection(sample: GatewayTimingSample, pod: Pod, revision
     { ...sample, namespace },
     "pod",
     name,
-    'jsonpath={.metadata.name}{"\\t"}{.metadata.namespace}{"\\t"}{.metadata.uid}{"\\t"}{.metadata.deletionTimestamp}{"\\t"}{.metadata.labels.openclaw\\.dev/agent}{"\\t"}{.metadata.labels.openclaw\\.dev/revision}{"\\t"}{.metadata.labels.openclaw\\.dev/workload-role}{"\\t"}{.status.phase}{range .status.containerStatuses[?(@.name=="agent")]}{"\\t"}{.containerID}{"\\t"}{.restartCount}{"\\t"}{.state.running.startedAt}{end}',
+    'jsonpath={.metadata.name}{"\\t"}{.metadata.namespace}{"\\t"}{.metadata.uid}{"\\t"}{.metadata.deletionTimestamp}' +
+      '{"\\t"}{.metadata.labels.openclaw\\.dev/agent}{"\\t"}{.metadata.labels.openclaw\\.dev/revision}{"\\t"}{.metadata.labels.openclaw\\.dev/workload-role}{"\\t"}{.status.phase}' +
+      (role === "gateway" ? '{"\\t"}{.metadata.resourceVersion}' : "") +
+      `{range .status.containerStatuses[?(@.name=="${role}")]}{"\\t"}{.containerID}{"\\t"}{.restartCount}{"\\t"}{.state.running.startedAt}{end}`,
   );
   const expected = [
     name,
@@ -838,8 +884,9 @@ async function logNodeConnection(sample: GatewayTimingSample, pod: Pod, revision
     "",
     labels["openclaw.dev/agent"],
     labels["openclaw.dev/revision"],
-    "agent",
+    role,
     "Running",
+    ...(role === "gateway" ? [version] : []),
     container,
     "0",
     startedAt,
@@ -851,7 +898,15 @@ async function logNodeConnection(sample: GatewayTimingSample, pod: Pod, revision
   ) {
     return;
   }
-  const timing = nodeConnectionIntervals(output, started, revisionCreated);
+  return { output, started };
+}
+
+async function logNodeConnection(sample: GatewayTimingSample, pod: Pod, revisionCreated: number) {
+  const result = await readContainerLog(sample, pod, "agent", revisionCreated);
+  if (!result) {
+    return;
+  }
+  const timing = nodeConnectionIntervals(result.output, result.started, revisionCreated);
   if (!timing || performance.now() >= sample.deadline) {
     return;
   }
@@ -861,27 +916,36 @@ async function logNodeConnection(sample: GatewayTimingSample, pod: Pod, revision
   ]);
 }
 
-function nodeConnectionIntervals(output: string, started: number, revisionCreated: number) {
+function logOffsetNs(timestamp: string, origin: number) {
+  const match = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?Z$/u.exec(timestamp);
+  if (!match) {
+    return undefined;
+  }
+  const second = kubernetesTimestamp(`${match[1]}Z`);
+  if (second === undefined) {
+    return undefined;
+  }
   // Nanosecond offsets within the one-hour sample fit exactly in a JS number.
+  const ns = (second - origin) * 1_000_000 + Number((match[2] ?? "").padEnd(9, "0"));
+  return podInterval(0, ns / 1_000_000) === undefined ? undefined : ns;
+}
+
+function nodeConnectionIntervals(output: string, started: number, revisionCreated: number) {
   let hello: number | undefined;
   const refusals: number[] = [];
   for (const line of output.split("\n").slice(0, -1)) {
     const match =
-      /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?Z node host gateway (connected: |connect failed: gateway rejected websocket upgrade \(HTTP 503\)(?::|$))/u.exec(
+      /^(\S+) node host gateway (connected: |connect failed: gateway rejected websocket upgrade \(HTTP 503\)(?::|$))/u.exec(
         line,
       );
     if (!match) {
       continue;
     }
-    const second = kubernetesTimestamp(`${match[1]}Z`);
-    if (second === undefined || second < started) {
+    const ns = logOffsetNs(match[1]!, revisionCreated);
+    if (ns === undefined || ns < (started - revisionCreated) * 1_000_000) {
       continue;
     }
-    const ns = (second - revisionCreated) * 1_000_000 + Number((match[2] ?? "").padEnd(9, "0"));
-    if (podInterval(0, ns / 1_000_000) === undefined) {
-      continue;
-    }
-    if (match[3] === "connected: ") {
+    if (match[2] === "connected: ") {
       hello = Math.min(hello ?? ns, ns);
     } else {
       refusals.push(ns);
@@ -900,6 +964,61 @@ function nodeConnectionIntervals(output: string, started: number, revisionCreate
     helloMs: Math.floor(hello / 1_000_000),
     since503Ms: last503 === undefined ? undefined : Math.floor((hello - last503) / 1_000_000),
   };
+}
+
+async function logGatewayStartup(sample: GatewayTimingSample, pod: Pod, revisionCreated: number) {
+  const ready = podConditionTimestamp(pod, "Ready");
+  const created = kubernetesTimestamp(pod.metadata.creationTimestamp);
+  if (
+    ready === undefined ||
+    created === undefined ||
+    created < Math.floor(revisionCreated / 1000) * 1000
+  ) {
+    return;
+  }
+  const result = await readContainerLog(sample, pod, "gateway", revisionCreated);
+  if (!result) {
+    return;
+  }
+  const { output, started } = result;
+  const total = podInterval(started, ready);
+  // A native respawn can reuse the container.
+  if (
+    total === undefined ||
+    started < created ||
+    !output.endsWith("\n") ||
+    output.includes("gateway-respawn")
+  ) {
+    return;
+  }
+  const markers = output.split("\n").filter((line) => line.includes("native-spawn"));
+  // Match the wrapper's exact JSON line, including both copies of its elapsed
+  // time. The log timestamp locates the marker relative to the container start.
+  const marker =
+    markers.length === 1 &&
+    /^(\S+) \{"event":"runtime\.startup_phase","container":"gateway","phase":"native-spawn","outcome":"ok","ms":(0|[1-9]\d*),"sinceStartMs":\2\}$/u.exec(
+      markers[0]!,
+    );
+  if (!marker) {
+    return;
+  }
+  const ns = logOffsetNs(marker[1]!, started);
+  const wrapperMs = Number(marker[2]);
+  if (
+    ns === undefined ||
+    ns > total * 1_000_000 ||
+    ns < (revisionCreated - started) * 1_000_000 ||
+    wrapperMs * 1_000_000 > ns ||
+    performance.now() >= sample.deadline
+  ) {
+    return;
+  }
+  const before = Math.floor(ns / 1_000_000);
+  logPodTiming("channel-proxy-move-deploy-a", "sampled gateway startup", [
+    ["gatewayStartToSpawnMarkerMs", before],
+    ["spawnMarkerToLatestPodReadyMs", total - before],
+    ["gatewayWrapperToSpawnMarkerMs", wrapperMs],
+  ]);
 }
 
 async function logGatewayDeploymentOffsets(
@@ -937,7 +1056,7 @@ async function logGatewayDeploymentOffsets(
 }
 
 export async function readyGateway(
-  stack: KubernetesAccess,
+  stack: GatewayTimingSample["stack"],
   agentId: string,
   revision: string | SubmittedAgentRevision,
   context?: GatewayTimingContext,
@@ -985,7 +1104,12 @@ export async function readyGateway(
         const matchesRevision =
           namespace && gateway.metadata.labels["openclaw.dev/revision"] === revisionId;
         // All optional reads, including follow-ups, share one monotonic deadline.
-        const sample = { stack, namespace, deadline: performance.now() + gatewayTimingBudgetMs };
+        const sample = {
+          stack,
+          namespace,
+          revisionCreated,
+          deadline: performance.now() + gatewayTimingBudgetMs,
+        };
         if (elapsed !== undefined && matchesRevision) {
           const replicaSetOwner =
             gateway.metadata.deletionTimestamp == null
@@ -1028,10 +1152,12 @@ export async function readyGateway(
         if (
           context === "channel-proxy-move-deploy-a" &&
           matchesRevision &&
-          harness &&
           revisionCreated !== undefined
         ) {
-          await logNodeConnection(sample, harness, revisionCreated);
+          if (harness) {
+            await logNodeConnection(sample, harness, revisionCreated);
+          }
+          await logGatewayStartup(sample, gateway, revisionCreated);
         }
       } catch {
         // An unavailable sample must not change the readiness result.
@@ -2131,14 +2257,14 @@ export async function deployAgent(
   timing?: ChannelProxyDeploymentTiming,
   signal?: AbortSignal,
 ): Promise<string> {
-  return (await deployAgentRevision(stack, agent, timing, signal)).id;
+  return (await deployAgentRevision(stack, agent, timing, { signal })).id;
 }
 
 export async function deployAgentRevision(
   stack: SmokeStack,
   agent: SmokeAgent,
   timing?: ChannelProxyDeploymentTiming,
-  signal?: AbortSignal,
+  { signal, stopPolling }: DeploymentSignals = {},
 ): Promise<SubmittedAgentRevision> {
   const measure = channelProxyDeploymentStep(timing);
   const revision = await measure("submit", async () => {
@@ -2147,7 +2273,7 @@ export async function deployAgentRevision(
     assert.match(id ?? "", /^rev_/, `${agent.label}: deploy returned no revision`);
     return { id: id!, createdAt: wireField(revision, "createdAt") };
   });
-  const options = { ...(timing ? { context: timing.context } : {}), ...(signal ? { signal } : {}) };
+  const options = { context: timing?.context, signal, stopPolling };
   await measure("wait", () =>
     waitForDeployment(stack, agent.id, revision.id, agent.label, options),
   );

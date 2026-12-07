@@ -88,9 +88,13 @@ without sending an HTTP request. The test restores DNS before checking the outag
   the Authorization header. The fixture compares that digest with the expected
   Basic header digest for the issued token. During the outage the dial must fail
   and the receiver must see no request.
-- **Model provider.** Cluster DNS sends the model hostname to a Service with no
-  endpoints. The turn must fail without exposing the model credential, and the
-  same Agent revision must serve the next turn once DNS is restored.
+- **Model provider.** A client in the Agent Gateway Pod asks the Codex app
+  server to start a turn. Codex must acknowledge the turn and report that same
+  turn failed. Before and after the request, the model hostname in that Pod
+  must resolve to the same Service with no endpoints. The test cannot tell
+  whether the supervisor tried that destination or why the turn failed.
+  After DNS restoration, the client must receive the recovery reply on the
+  same active revision. Neither result may expose the model credential.
 
 ## Update and withdrawal
 

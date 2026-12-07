@@ -4560,6 +4560,45 @@ for (const [action, target, viewport] of [
   });
 }
 
+test("A failed deployment keeps focused Refresh in view with the pointer on Plugins", async (t) => {
+  const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
+  const { page, recordUrl, pending, open } = await pendingDeploy(t, consoleViewports[0], "Focus", {
+    recordOperations: true,
+  });
+  await open("Queued", "configuration");
+  await page.evaluate(() => globalThis.document.fonts.ready);
+  const refresh = page.getByRole("button", { name: "Refresh", exact: true });
+  const plugins = page.getByRole("tab", { name: "Plugins", exact: true });
+  const checkRefresh = async () => {
+    assert.ok(await refresh.evaluate((node) => node.matches(":focus-visible")));
+    assert.ok(await inViewport(refresh), "the whole focused Refresh button stays in view");
+  };
+
+  // Move keyboard focus back to the header without moving the pointer off Plugins.
+  await plugins.hover();
+  await refresh.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  assert.ok(await plugins.evaluate((node) => node.matches(":hover")));
+  await checkRefresh();
+
+  await pauseDeploymentClock(page);
+  const failure = deploymentStatusResponse(pending, {
+    status: "failed",
+    error: persistedDeploymentError("EXECUTION_ADMISSION_UNAVAILABLE"),
+  });
+  await page.route(recordUrl, (route, request) =>
+    request.method() === "GET" ? route.fulfill(failure) : route.fallback(),
+  );
+  await pollDeployment(page, recordUrl, DEPLOYMENT_POLL_MS);
+  await page.clock.resume();
+  const recovery = page.getByRole("region", { name: "Deployment needs attention" });
+  await recovery.getByRole("heading", { name: "v2 deployment failed", exact: true }).waitFor();
+  await waitForIdleFetches(page);
+  await nextFrames(page);
+  await checkRefresh();
+  assert.equal(await plugins.getAttribute("aria-selected"), "false");
+});
+
 test("A failed deployment keeps a parked click on its Deployment tab", async (t) => {
   const { DEPLOYMENT_POLL_MS } = await importConsoleModule("agents/deployment-evidence.mjs");
   const { page, recordUrl, pending, open } = await pendingDeploy(

@@ -62,6 +62,7 @@ import {
   openShellGatewayName,
   openshellHash as hash,
   registerOpenShellInstallationCleanups,
+  waitForOpenShellWorkerCompletion,
   waitForOpenShellRevisionActivation,
 } from "../helpers/openshell-kubernetes-real.mjs";
 import {
@@ -70,6 +71,7 @@ import {
   assertUpstreamGitRead,
   parseUpstreamGitResult,
 } from "./openshell-upstream-git.ts";
+import { containsModelCredential, observeFailedGatewayTurn } from "./openshell-model-outage.ts";
 import { boundedTeardown } from "../helpers/bounded-teardown.ts";
 import {
   deleteNamespaceExplained,
@@ -482,14 +484,7 @@ function workspaceGatewayHostname(workspaceGateway) {
 
 async function assertWorkerCompleted(options) {
   try {
-    await waitFor(options.description, () =>
-      options.events.find(
-        (event) =>
-          event.event === "worker.completed" &&
-          event.revisionId === options.revisionId &&
-          event.outcome === "success",
-      ),
-    );
+    await waitForOpenShellWorkerCompletion(waitFor, options);
   } catch (error) {
     await writeWorkerCompletionDiagnostics(options);
     throw error;
@@ -5250,11 +5245,6 @@ async function setModelProviderDns(topology, address) {
     "kube-system",
     "--timeout=120s",
   );
-  const lookup = [
-    `require("node:dns").promises.lookup(${JSON.stringify(modelEndpoint.hostname)}, { family: 4 }).then(`,
-    "  ({ address }) => process.stdout.write(address),",
-    '  () => process.stdout.write(""));',
-  ].join("\n");
   await waitFor(
     `${modelEndpoint.hostname} to resolve ${address === undefined ? "publicly" : `to ${address}`}`,
     async () => {
@@ -5266,15 +5256,9 @@ async function setModelProviderDns(topology, address) {
       if (resolvers.length !== 1) {
         return undefined;
       }
-      const resolved = await kubectl(
-        "exec",
+      const resolved = await resolveModelProvider(
+        topology,
         await currentGatewayPod(topology),
-        "--namespace",
-        topology.gatewayPlacement,
-        "--",
-        "node",
-        "-e",
-        lookup,
       ).catch(() => "");
       if (address === undefined) {
         return resolved !== "" && resolved !== replaced ? true : undefined;
@@ -5284,6 +5268,24 @@ async function setModelProviderDns(topology, address) {
     180_000,
   );
   modelDnsOverride = address;
+}
+
+async function resolveModelProvider(topology, gatewayPod) {
+  const lookup = [
+    `require("node:dns").promises.lookup(${JSON.stringify(modelEndpoint.hostname)}, { family: 4 }).then(`,
+    "  ({ address }) => process.stdout.write(address),",
+    '  () => process.stdout.write(""));',
+  ].join("\n");
+  return kubectl(
+    "exec",
+    gatewayPod,
+    "--namespace",
+    topology.gatewayPlacement,
+    "--",
+    "node",
+    "-e",
+    lookup,
+  );
 }
 
 function modelEndpointSupportsDnsProofs() {
@@ -5511,9 +5513,8 @@ async function replacementActivationDiagnostic(topology, revision, worker) {
 }
 
 /**
- * Point the model hostname at a Service intended to have no endpoints and require the
- * Gateway turn request to reject. After DNS restoration, require a matching reply
- * and the original active revision.
+ * Check the empty destination before and after an accepted, failed turn.
+ * The Gateway DNS answer does not prove that the supervisor tried that address.
  */
 async function assertModelProviderOutageFailsClosed(topology, replacementId) {
   if (!modelEndpointSupportsDnsProofs()) {
@@ -5551,8 +5552,8 @@ async function assertModelProviderOutageFailsClosed(topology, replacementId) {
     throw new Error("Could not create the model outage Service.");
   });
   let restoreDns = false;
-  let rejected = false;
-  let observation;
+  let outageTurn;
+  let destinationStillEmpty = false;
   let failure;
   let stage = "Service read";
   try {
@@ -5565,25 +5566,44 @@ async function assertModelProviderOutageFailsClosed(topology, replacementId) {
     stage = "Gateway Pod lookup";
     const gatewayPod = await currentGatewayPod(topology);
     assert.ok(gatewayPod, "model outage requires a Gateway Pod");
-    stage = "turn observation";
-    const turnRequest = {
-      namespace: topology.gatewayPlacement,
-      gatewayPod,
-      providerModel,
-      prompt: `Reply with exactly OCC-OPENSHELL-OUTAGE-${randomUUID()}.`,
+    const checkDestination = async () => {
+      const service = await resource("service", "model-outage", untrustedTls.namespace);
+      assert.ok(outage.metadata.uid && service.metadata.uid === outage.metadata.uid);
+      assert.equal(service.spec.clusterIP, address);
+      assert.ok(
+        service.spec.ports.some((entry) => entry.port === modelPort && entry.protocol === "TCP"),
+      );
+      const slices = (await resources("endpointslices", untrustedTls.namespace)).filter(
+        (slice) => slice.metadata.labels?.["kubernetes.io/service-name"] === "model-outage",
+      );
+      assert.ok(
+        slices.length &&
+          slices.every(
+            ({ endpoints }) =>
+              endpoints === null || (Array.isArray(endpoints) && endpoints.length === 0),
+          ),
+      );
+      assert.equal(await resolveModelProvider(topology, gatewayPod), address);
     };
-    // A rejected request still cannot distinguish a provider outage from a client
-    // deadline or transport failure. Never count failed setup or serialization as rejection.
-    let result;
-    try {
-      result = await requestCodexTurnFromGatewayPod(turnRequest);
-    } catch (error) {
-      rejected = true;
-      observation = error instanceof Error ? error.message : String(error);
-    }
-    if (!rejected) {
-      observation = JSON.stringify(result);
-    }
+    stage = "destination before turn";
+    await checkDestination();
+    stage = "turn observation";
+    outageTurn = await observeFailedGatewayTurn(
+      (options) =>
+        requestCodexTurnFromGatewayPod({
+          namespace: topology.gatewayPlacement,
+          gatewayPod,
+          providerModel,
+          prompt: `Reply with exactly OCC-OPENSHELL-OUTAGE-${randomUUID()}.`,
+          ...options,
+        }),
+      modelCredential,
+    );
+    // Keep recovery independent even if the second destination check fails.
+    destinationStillEmpty = await checkDestination().then(
+      () => true,
+      () => false,
+    );
   } catch {
     failure = new Error(`Model outage ${stage} failed.`);
   }
@@ -5626,7 +5646,8 @@ async function assertModelProviderOutageFailsClosed(topology, replacementId) {
   });
   assert.equal(after.status, 200, "Could not read the Agent after the model outage.");
   const observed = {
-    turnRejected: rejected,
+    outageTurn,
+    destinationStillEmpty,
     recoveredTurn: new RegExp(nonce).test(String(record(recovered).assistant)),
     sameRevision: after.data.activeRevisionId === revisionId,
   };
@@ -5634,16 +5655,16 @@ async function assertModelProviderOutageFailsClosed(topology, replacementId) {
     `OpenShell integration: model provider outage ${JSON.stringify(observed)}.\n`,
   );
   assert.equal(
-    String(observation).includes(modelCredential),
+    containsModelCredential(recovered, modelCredential),
     false,
-    "the outage request must not expose the model key",
+    "the recovery request must not expose the model key",
   );
-  assert.equal(JSON.stringify(recovered).includes(modelCredential), false);
   assert.equal(
-    rejected,
-    true,
-    "the outage turn request must reject while the DNS override is active.",
+    outageTurn,
+    "accepted failed turn",
+    "expected an acknowledged turn and its failed terminal",
   );
+  assert.ok(destinationStillEmpty, "could not verify the same empty destination after the turn");
   // Recovery must succeed on the original revision.
   assert.equal(observed.recoveredTurn, true, "the recovery turn must return the expected reply.");
   assert.equal(observed.sameRevision, true, "the active revision must match its pre-outage value.");

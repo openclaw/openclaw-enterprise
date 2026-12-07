@@ -203,6 +203,7 @@ export const CredentialRejectedBindingEditor = story("credentialRejectedBindingE
 export const CredentialRejectedHiddenSecretUpdater = story("credentialRejectedHiddenSecretUpdater");
 export const DeploymentFailedLogsFromDraft = story("deploymentFailedLogsFromDraft");
 export const DeploymentModelProbeFailed = story("deploymentModelProbeFailed");
+export const DeploymentFailureFocus = story("deploymentFailureFocus", { openInNewTab: true });
 export const DeploymentFailsWhileWatching = story("deploymentFailsWhileWatching");
 export const DeploymentModelProbeRetried = story("deploymentModelProbeRetried");
 export const DeploymentModelProbeFailedReadOnly = story("deploymentModelProbeFailedReadOnly");
@@ -347,6 +348,10 @@ export const StaleGitHubAccountClear = {
 export const StaleRepositorySelection = {
   ...story("staleRepositorySelection"),
   name: "Reload after a stale repository selection Save",
+};
+export const RepositoryApprovalConflict = {
+  ...story("repositoryApprovalConflict"),
+  name: "Review GitHub choices after a refused save",
 };
 export const RepositoryEditorUpdateDenied = story("repositoryEditorUpdateDenied");
 export const RepositoryEditorNotConfigured = story("repositoryEditorNotConfigured");

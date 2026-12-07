@@ -54,6 +54,10 @@ import {
 } from "../../apps/controller/src/drivers/compute/kubernetes/replacement-runtime.ts";
 import { fixtureRelease } from "../helpers/inspected-workspace-release.ts";
 import { backendFor } from "../integration/sandbox-driver-openshell-fixture.ts";
+import { FlakyConfigurationCoreV1Api } from "../helpers/kubernetes-configuration-core.ts";
+import { FakeSecretCoreV1Api } from "../helpers/kubernetes-secret-core.ts";
+import { loadInstallationFile } from "../helpers/installation-file.ts";
+import { selection as stockBoxSelection } from "../fixtures/strands-box.ts";
 import { buildSandboxInstallation } from "../integration/sandbox-driver-installation-fixture.ts";
 import { githubPullRequestCreationRequest } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import { openShellRepositoryCredentialRequests } from "../../apps/controller/src/drivers/credential-proxy/openshell/repository-policy.ts";
@@ -1243,6 +1247,8 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
         ...(publicationAllowed ? [githubPullRequestCreationRequest("octo/project")] : []),
       ];
       const configuration = createHarnessConfiguration(harnessId, "gpt-5");
+      // A caller can also list a home directory. OpenShell must leave its contents alone.
+      const customSkill = "/home/node/.oce/skills/github-repository-rest";
       const makeFixture = () =>
         dedicatedFirstDeployFixture({
           images: { ...fixtureRelease, requireImmutableDigest: true },
@@ -1267,7 +1273,10 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
                 ...configuration.agents,
                 defaults: { ...configuration.agents.defaults, skills: ["github", "slack"] },
               },
-              skills: { entries: { github: { enabled: true } } },
+              skills: {
+                ...(publicationAllowed && { load: { extraDirs: [customSkill] } }),
+                entries: { github: { enabled: true } },
+              },
             },
             harnessAuth: auth,
             credentialSources: [
@@ -1395,6 +1404,8 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
       const baseConfig = JSON.parse(
         fixture.read("ConfigMap", config.configMap.name).data["openclaw.json"],
       );
+      const prepare = pod.initContainers.find(({ name }) => name === "prepare-private-state");
+      assert.doesNotMatch(prepare.args[0], /\.oce\/skills/u);
       // The Gateway replaces generic GitHub instructions only with a skill the Agent can use.
       assert.equal(baseConfig.skills.entries.github.enabled, false);
       // Only a Dedicated OpenClaw direct binding adds the direct credential reader skill.
@@ -1405,6 +1416,7 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
           ...(direct ? ["direct-credentials"] : []),
         ]);
         assert.deepEqual(baseConfig.skills.load.extraDirs, [
+          customSkill,
           "/usr/local/lib/oce/skills/github-repository-rest",
           ...(direct ? ["/usr/local/lib/oce/skills/direct-credentials"] : []),
         ]);
@@ -4422,6 +4434,363 @@ test(
   "an adopted split-layout storage namespace resolves as both tenant and storage target",
   checkAdoptedSplitLayoutResolution,
 );
+
+const stockTenantAdmission = {
+  namespaceId: tenant.id,
+  namespaceName: kubernetesNamespaceName(tenant.id),
+  namespaceUid: "bce4498d-1008-40b5-bb61-98ecd86fdaee",
+  policyVersion: "v1.36",
+};
+const replacementStockUid = "064498ad-479d-4758-83b9-2b2b94a944ad";
+
+function stockInstallation() {
+  const installation = buildSandboxInstallation();
+  installation.backend = [];
+  const compute = installation.drivers.compute.configuration;
+  delete compute.network.gatewayClients;
+  compute.gatewayRouting = gatewayRouting;
+  compute.network.providerHarness = { mode: "namespace", port: 18790 };
+  compute.stockTenantAdmission = stockTenantAdmission;
+  installation.drivers.sandbox = {
+    id: "strands-box-sandbox",
+    configuration: stockBoxSelection(stockTenantAdmission.namespaceName),
+  };
+  return installation;
+}
+
+test("stock tenant admission requires the exact managed tenant and bundled stock launcher", async (t) => {
+  const installation = stockInstallation();
+  const loaded = await loadInstallationFile(t, installation);
+  assert.ok(loaded.computeDriver instanceof KubernetesComputeDriver);
+
+  await assert.rejects(
+    loadInstallationFile(t, installation, {
+      environment: { OCC_INSTALLATION_SECRET_NAMESPACE: stockTenantAdmission.namespaceName },
+    }),
+    /Installation Secrets require a namespace outside the stock Box tenant/,
+  );
+  const differentCluster = structuredClone(installation);
+  differentCluster.drivers.secret.configuration.authentication = {
+    mode: "kubeconfig",
+    ...conformanceKubeconfig,
+  };
+  await assert.rejects(loadInstallationFile(t, differentCluster), /same cluster settings/);
+  for (const name of [undefined, "another-tenant"]) {
+    installation.drivers.sandbox.configuration = stockBoxSelection(name);
+    await assert.rejects(loadInstallationFile(t, installation), /matching stock Box launcher/);
+  }
+  for (const change of [
+    { namespaceName: "another-tenant" },
+    { namespaceId: "ns_someone_else" },
+    { namespaceUid: "" },
+    { policyVersion: "latest" },
+    { acceptAnyUid: true },
+  ]) {
+    assert.throws(
+      () =>
+        new KubernetesComputeDriver(
+          routedOptions({ stockTenantAdmission: { ...stockTenantAdmission, ...change } }),
+        ),
+      SharedConfigurationValidationError,
+    );
+  }
+  assert.throws(
+    () => new KubernetesComputeDriver({ ...twoClusterOptions(), stockTenantAdmission }),
+    SharedConfigurationValidationError,
+  );
+});
+
+// Only the SDK transport is simulated. Record every write, including an attempted
+// Namespace apply: omitting a previously owned PSA key from that apply can remove it.
+function stockTenantTransport() {
+  const driver = new KubernetesComputeDriver(routedOptions({ stockTenantAdmission }));
+  const namespace = driver.gatewayNamespaceManifest({ namespaceId: tenant.id });
+  namespace.metadata.uid = stockTenantAdmission.namespaceUid;
+  namespace.status = { phase: "Active" };
+  Object.assign(namespace.metadata.labels, {
+    "kubernetes.io/metadata.name": namespace.metadata.name,
+    "pod-security.kubernetes.io/enforce": "baseline",
+    "pod-security.kubernetes.io/enforce-version": "v1.36",
+    "pod-security.kubernetes.io/audit-version": "v1.36",
+    "pod-security.kubernetes.io/warn-version": "v1.36",
+  });
+  const state = { items: [namespace], writes: [], version: "v1.36.2-eks-fixture" };
+  const missing = () => {
+    throw Object.assign(new Error("Not found"), { statusCode: 404 });
+  };
+  const record = async (request) => state.writes.push(request);
+  driver.apiClients = Promise.resolve({
+    version: { getCode: async () => ({ gitVersion: state.version }) },
+    core: {
+      async listNamespace({ labelSelector }) {
+        return labelSelector === "openclaw.dev/gateway-namespace"
+          ? { items: structuredClone(state.items) }
+          : namespaceListClient(state.items).listNamespace({ labelSelector });
+      },
+      async readNamespace({ name }) {
+        return structuredClone(
+          state.items.find((item) => item.metadata.name === name) ?? missing(),
+        );
+      },
+      readNamespacedResourceQuota: missing,
+      readNamespacedLimitRange: missing,
+      patchNamespacedResourceQuota: record,
+      patchNamespacedLimitRange: record,
+      patchNamespace: record,
+      deleteNamespace: record,
+    },
+    networking: { readNamespacedNetworkPolicy: missing, patchNamespacedNetworkPolicy: record },
+  });
+  return { driver, namespace, state };
+}
+
+test("composed storage rechecks the commissioned tenant before accessing ConfigMaps or Secrets", async (t) => {
+  const { configurationDriver, secretDriver } = await loadInstallationFile(t, stockInstallation());
+  const configs = new FlakyConfigurationCoreV1Api();
+  const secrets = new FakeSecretCoreV1Api();
+  configurationDriver.client = Promise.resolve(configs);
+  secretDriver.client = Promise.resolve(secrets);
+  const { namespace } = stockTenantTransport();
+  const name = namespace.metadata.name;
+  const clients = [configs, secrets];
+  const reset = () => {
+    for (const client of clients) {
+      client.namespaces.clear();
+      client.namespaces.set(name, structuredClone(namespace));
+    }
+  };
+  reset();
+  const config = {
+    namespaceId: tenant.id,
+    id: "cfg_00000000-0000-4000-8000-000000000001",
+    kind: "agent",
+    generation: 1,
+    createdAt: tenant.createdAt,
+    values: {},
+  };
+  const identity = {
+    namespaceId: tenant.id,
+    id: "sec_00000000-0000-4000-8000-000000000001",
+    name: "model-key",
+  };
+  const backendRef = await secretDriver.create(identity, "one");
+  assert.equal(backendRef.namespaceName, name);
+  const secret = {
+    ...identity,
+    driverId: secretDriver.id,
+    backendRef,
+    createdAt: tenant.createdAt,
+  };
+  const assertSecretValue = async (expected) => {
+    const ref = await secretDriver.resolve(secret);
+    assert.deepEqual(ref, backendRef);
+    assert.equal(
+      secrets.secrets.get(`${ref.namespaceName}/${ref.name}`)?.data[ref.key],
+      Buffer.from(expected).toString("base64"),
+    );
+  };
+  assert.deepEqual(await configurationDriver.create(config), config);
+  assert.deepEqual(await configurationDriver.read(config), config);
+  await assertSecretValue("one");
+
+  const namespacedCalls = () => {
+    const { listNamespace: _c, ...configCalls } = configs.calls;
+    const { listNamespace: _s, ...secretCalls } = secrets.calls;
+    return { configCalls, secretCalls, secretReads: secrets.reads };
+  };
+  const nextConfig = { ...config, generation: 2 };
+  const assertBlocked = async (reason) => {
+    const before = namespacedCalls();
+    for (const run of [
+      () => configurationDriver.create({ ...config, id: "cfg_other" }),
+      () => configurationDriver.read(config),
+      () => configurationDriver.update(nextConfig),
+      () => configurationDriver.delete(config),
+    ]) {
+      await assert.rejects(run(), /Stock tenant identity/, reason);
+    }
+    for (const run of [
+      () => secretDriver.create({ ...identity, id: "sec_other" }, "unused"),
+      () => secretDriver.resolve(secret),
+      () => secretDriver.update(secret, "unused"),
+      () => secretDriver.delete(secret),
+    ]) {
+      await assert.rejects(run(), /Secret namespace verification failed/, reason);
+    }
+    assert.deepEqual(namespacedCalls(), before, reason);
+  };
+  for (const [reason, drift] of [
+    ["replacement UID", (ns) => (ns.metadata.uid = replacementStockUid)],
+    [
+      "missing PSA version",
+      (ns) => delete ns.metadata.labels["pod-security.kubernetes.io/audit-version"],
+    ],
+    [
+      "wrong enforcement",
+      (ns) => (ns.metadata.labels["pod-security.kubernetes.io/enforce"] = "privileged"),
+    ],
+    [
+      "different Gateway",
+      (ns) => (ns.metadata.labels["openclaw-enterprise.io/gateway"] = "ffffffffffff"),
+    ],
+  ]) {
+    reset();
+    for (const client of clients) {
+      drift(client.namespaces.get(name));
+    }
+    await assertBlocked(reason);
+  }
+  // LIST still returns the commissioned UID. Only the later GET sees the replacement.
+  reset();
+  const mocks = clients.map((client) => {
+    const read = client.readNamespace.bind(client);
+    return t.mock.method(client, "readNamespace", async (request) => {
+      const live = await read(request);
+      live.metadata.uid = replacementStockUid;
+      return live;
+    });
+  });
+  await assertBlocked("replacement between discovery and named read");
+  for (const mock of mocks) {
+    mock.mock.restore();
+  }
+
+  // A different OCE ID cannot adopt the commissioned Kubernetes name as an external tenant.
+  const otherId = "ns_00000000-0000-4000-8000-000000000002";
+  for (const client of clients) {
+    client.namespaces.clear();
+    const external = client.addNamespace(otherId, "adopted");
+    const alias = client.namespaces.get(external);
+    client.namespaces.delete(external);
+    alias.metadata.name = name;
+    client.namespaces.set(name, alias);
+  }
+  const beforeAlias = namespacedCalls();
+  await assert.rejects(
+    configurationDriver.create({ ...config, namespaceId: otherId }),
+    /Stock tenant identity/,
+  );
+  await assert.rejects(
+    secretDriver.create({ ...identity, namespaceId: otherId }, "unused"),
+    /Secret namespace verification failed/,
+  );
+  assert.deepEqual(namespacedCalls(), beforeAlias);
+
+  reset();
+  assert.deepEqual(await configurationDriver.update(nextConfig), nextConfig);
+  await secretDriver.update(secret, "two");
+  await assertSecretValue("two");
+  await configurationDriver.delete(nextConfig);
+  await secretDriver.delete(secret);
+  assert.equal(configs.configMaps.size, 0);
+  assert.equal(secrets.secrets.size, 0);
+
+  // Other managed tenants in the same Installation retain normal placement.
+  for (const client of clients) {
+    client.addNamespace(otherId);
+  }
+  const otherConfig = { ...config, namespaceId: otherId };
+  assert.deepEqual(await configurationDriver.create(otherConfig), otherConfig);
+  const otherRef = await secretDriver.create({ ...identity, namespaceId: otherId }, "other");
+  assert.equal(otherRef.namespaceName, kubernetesNamespaceName(otherId));
+});
+
+test("the stock tenant keeps its operator-owned PSA labels while Compute maintains tenant resources", async () => {
+  const { driver, state } = stockTenantTransport();
+  assert.deepEqual(await driver.preflight(), { warnings: [] });
+  assert.deepEqual(await driver.ensureNamespace(tenant), {
+    namespaceId: tenant.id,
+    namespaceReady: true,
+  });
+  assert.deepEqual(
+    state.writes.map(({ body }) => body.kind),
+    ["ResourceQuota", "LimitRange", "NetworkPolicy", "NetworkPolicy", "NetworkPolicy"],
+  );
+  assert.equal(
+    (await driver.resolveSandboxNamespace(tenant)).name,
+    stockTenantAdmission.namespaceName,
+  );
+
+  // Namespace deletion must wait until Restricted is restored and the binding is removed.
+  state.writes.length = 0;
+  const deleting = { ...tenant, status: "deleting" };
+  const check = await driver.checkNamespaceDeletion(deleting, new AbortController().signal);
+  assert.equal(check.deletionAllowed, false);
+  assert.equal(check.failure, "permanent");
+  assert.equal((await driver.deleteNamespace(deleting)).namespaceDeleted, false);
+  assert.deepEqual(state.writes, []);
+
+  // A different tenant still receives the normal managed Restricted apply.
+  await driver.ensureNamespace({ ...tenant, id: "ns_different" });
+  const apply = state.writes[0].body;
+  assert.equal(apply.kind, "Namespace");
+  assert.equal(apply.metadata.name, kubernetesNamespaceName("ns_different"));
+  assert.equal(apply.metadata.labels["pod-security.kubernetes.io/enforce"], "restricted");
+});
+
+test("stock tenant resolution refuses drift before any tenant write", async (t) => {
+  const cases = {
+    missing: (_, state) => (state.items = []),
+    recreated: (ns) => (ns.metadata.uid = replacementStockUid),
+    inactive: (ns) => (ns.status.phase = "Terminating"),
+    deleting: (ns) => (ns.metadata.deletionTimestamp = tenant.createdAt),
+    external: (ns) => (ns.metadata.annotations["openclaw.dev/namespace-lifecycle"] = "external"),
+    owner: (ns) => (ns.metadata.annotations["openclaw.dev/namespace-id"] = "ns_foreign"),
+    gateway: (ns) => delete ns.metadata.labels["openclaw-enterprise.io/gateway"],
+    duplicate: (ns, state) =>
+      state.items.push({ ...ns, metadata: { ...ns.metadata, name: "other" } }),
+    version: (_, state) => (state.version = "v1.35.9"),
+  };
+  for (const mode of ["enforce", "audit", "warn"]) {
+    const label = `pod-security.kubernetes.io/${mode}`;
+    cases[label] = (ns) => (ns.metadata.labels[label] = "privileged");
+    cases[`${label}-version`] = (ns) => delete ns.metadata.labels[`${label}-version`];
+  }
+  const failures = new Map([
+    ["missing", /pinned stock tenant Namespace is missing/],
+    ["external", /requires restricted Pod Security/],
+    ["owner", /Refusing an unowned Kubernetes namespace/],
+    ["duplicate", /Multiple Kubernetes namespaces claim tenant/],
+    ["version", /Stock tenant admission requires Kubernetes v1.36/],
+  ]);
+  for (const [name, drift] of Object.entries(cases)) {
+    await t.test(name, async () => {
+      const { driver, namespace, state } = stockTenantTransport();
+      await driver.preflight();
+      drift(namespace, state);
+      await assert.rejects(driver.resolveSandboxNamespace(tenant), {
+        message:
+          failures.get(name) ??
+          /Stock tenant identity, lifecycle, Gateway membership or Pod Security/,
+      });
+      const result = await driver.ensureNamespace(tenant);
+      assert.equal(result.namespaceReady, false);
+      assert.equal(result.failure, "permanent");
+      assert.deepEqual(state.writes, []);
+    });
+  }
+  const changed = stockTenantTransport();
+  const clients = await changed.driver.apiClients;
+  const apply = clients.networking.patchNamespacedNetworkPolicy;
+  clients.networking.patchNamespacedNetworkPolicy = async (request) => {
+    await apply(request);
+    if (request.body.metadata.name === "allow-gateway-ingress") {
+      changed.namespace.metadata.uid = replacementStockUid;
+    }
+  };
+  assert.equal((await changed.driver.ensureNamespace(tenant)).namespaceReady, false);
+  assert.equal(changed.state.writes.length, 5);
+
+  const { driver, state } = stockTenantTransport();
+  for (const selection of [
+    { ...tenant, existingNamespace: "other" },
+    { ...tenant, id: "ns_different", existingNamespace: stockTenantAdmission.namespaceName },
+  ]) {
+    await assert.rejects(driver.resolveSandboxNamespace(selection), /cannot adopt/);
+    assert.equal((await driver.ensureNamespace(selection)).namespaceReady, false);
+  }
+  assert.deepEqual(state.writes, []);
+});
 
 test("an adopted split-layout storage namespace passes preflight and is deleted with its Namespace", async () => {
   const { adopted, relabelled } = adoptedSplitLayoutNamespaces();
