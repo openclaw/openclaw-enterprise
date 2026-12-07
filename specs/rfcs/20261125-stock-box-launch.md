@@ -261,46 +261,46 @@ Restricted. Record production upgrades and additional node images separately.
 ## Proposed extension for managed inference and Git
 
 Allow one saved Agent to use [managed inference](../../docs/reference/drivers/strands-box.md#use-a-managed-openai-source)
-and [Git](../../docs/reference/drivers/strands-box.md#repository-access-and-direct-api-sources)
-in the guarded tenant. Keep the dedicated-key pilot and unbound installations unchanged.
+and optional [Git](../../docs/reference/drivers/strands-box.md#repository-access-and-direct-api-sources)
+in the guarded tenant. Preserve pilot and unbound defaults.
 
 ### Verify the intended mode at startup
 
-Replace only the blanket refusal of bound `stockLauncher.agentGrants`. For
-installations entering this extension, the installer pins the approved mode,
-identities and exact configuration independently of mounted inputs. On every
-start, both API and Worker reject a missing, stale or mismatched target,
-including pilot replay. Retain every Namespace and workload check.
+Replace only the blanket refusal of bound `stockLauncher.agentGrants`. The
+installer pins mode, identities and exact configuration independently of
+mounted inputs. At startup, API and Worker reject missing, stale or mismatched
+targets, including pilot replay. Retain every Namespace and workload check.
 
 - **Pilot.** Reject `agentGrants`. Removing a managed grant cannot select this
   mode. Return only through verified retirement and reversal.
 - **Managed.** Require the paired Box Sandbox and Credential Proxy, OCC
   TokenService and exactly one approved grant. Match `agentId` and `sourceId`
-  to the saved Agent and static OpenAI Source. Require `profile:
-  openai-responses` and `allowRepositoryAccess: true`. Never fall back to a
-  dedicated key.
+  to the saved Agent and static OpenAI Source. Require
+  `profile: openai-responses`. Never substitute a dedicated key.
 
-At deployment verify the Agent's inference selection, `repositoryAccess`,
-deployer and Agent Source permissions, GitHub App and Namespace approvals, and
-revision grants. Allow only HTTPS on port 443 to `api.openai.com` and
-`github.com`. Optional `api.github.com` permits public metadata reads and
-approved pull requests. Retain all publication checks across token
-repositories. Any Agent process can use approved routes. Reject other Agents,
-direct API Sources, plugins, mixed credentials and grants that permit issue
-creation.
+Verify revision grants, inference selection and Source permissions
+for the deployer and Agent.
+Permit only Responses at `api.openai.com:443` for inference alone. Omit or
+disable `allowRepositoryAccess`. Reject repository selections and refresh mounts.
 
-Keep both independent guards, writer restrictions and node profiles. Only the
-launcher may mount read-only material, release and rotating refresh
-projections. Bind them to the Pod UID. Reject extra mounts and projected
-identities. Pod admission cannot authorize a revision.
+For Git, explicitly enable `allowRepositoryAccess`. Verify repository selection,
+GitHub App and Namespace approvals across token repositories. Add `github.com:443`.
+Optional `api.github.com:443` permits public metadata reads and approved pull
+requests. Require HTTPS. Any Agent process can use approved routes. Reject other
+Agents, direct API Sources, plugins, mixed credentials and issue-capable grants.
+
+Keep both guards, writer restrictions and node profiles. Only the launcher may
+mount Pod UID-bound read-only material, release and required refresh projections.
+Reject extra mounts and projected identities. Admission cannot authorize revisions.
 
 ### Change modes and recover
 
 Keep current pins until qualification. Fence before commissioning an empty
 pilot tenant with an Agent Configuration. Fresh tenants need new identities.
-Reuse IDs only after verifying prior commissioning and installed state.
+Retain identities only with verified commissioning and installed state.
+Refuse unverified adoption.
 
-Follow these steps in **both directions** and during recovery.
+In either direction and during recovery, follow this sequence.
 
 1. Maintain an independent fence across restarts. Block submissions,
    enrollment, delivery, queued and recoverable work, competing writers and
@@ -308,39 +308,42 @@ Follow these steps in **both directions** and during recovery.
    Withdraw managed access, Stop and verify retirement and removal of all
    mounted copies, including refresh material, before changing registrations.
    Preserve administration of retained Sources and Clients.
-2. For managed setup, stage OCC TokenService under these same controls. In
+2. For initial setup, stage OCC TokenService under these same controls. In
    verified pilot mode allow only operator saves of the stopped Agent and
    Source for their IDs. No temporary key is required.
 3. Stop writers. Verify the complete predecessor. Preserve Namespace UID and
    pins. Verify both guards on every serving Kubernetes API server. Start the
-   successor API alone. Verify mounts and Installation identity. In managed
-   mode let the administrator configure the GitHub App Client, approvals and
-   stopped Agent selection. Check permissions. Recheck guards, fence, queues,
-   leases and producers immediately before starting the Worker. It can claim
-   work at once.
+   successor API alone. Verify mounts and Installation identity. For Git,
+   let the administrator configure the Client, approvals and stopped Agent
+   selection. Check permissions. Recheck guards, fence, queues, leases and
+   producers immediately before Worker startup.
 4. Verify the running Worker and its mounts. Exclude stale work before lifting
    the fence. On uncertainty retain guards, fence and recovery inputs until one
-   complete configuration verifies. Reverse to pilot with the Agent stopped.
+   complete configuration verifies. Keep the Agent stopped on reversal.
    Restore and verify Restricted before unbinding.
+
+Preserve history. Rehearse startup and recovery before switching. Stopped
+revisions can require the original Proxy. On incompatibility retain the predecessor.
 
 ### Additional acceptance criteria
 
-- Retest pilot and unbound managed installations. Start both processes with the
-  approved managed successor. Both must refuse missing, extra or mismatched
-  grants, wrong modes and implicit reversal. Verify explicit reversal. In each
-  direction seed queued and recoverable work and interrupt cutover. Verify it
-  stays blocked through successor startup and recovery.
+- Retest pilot and unbound installations. Both processes must accept the approved
+  managed target and refuse missing, extra or mismatched grants, wrong modes and
+  implicit reversal. Verify explicit reversal. Interrupt each transition with
+  queued and recoverable work. Keep it blocked through startup and recovery.
 - Repeat AC-1 through AC-4 for managed routes. Deploy through API and Worker.
   Check both guards with the rendered Pod and a denied mount change. Reject
   Namespace drift before writes, including disappearance on reread.
-- Apply [AC-5](20261118-strands-box/index.md#ac-5) with reduced replacement
+- Restart both processes with retired model-only history. Deploy the saved Agent
+  again without Git. Verify inference and refusal of additional routes.
+- For Git apply [AC-5](20261118-strands-box/index.md#ac-5) with reduced replacement
   rights. With and without `api.github.com`, verify inference and native push
   on one revision, remote refs, denied repositories, renewal without restart,
   withdrawal and Stop. Test offline inference after release. Without that
   endpoint verify publication remains unavailable. Require draft publication
   and PR readback only when enabled and authorized. Deny unauthorized
   publication.
-- With that endpoint, publish on a writable Console-managed selection without
+- With the endpoint, publish on a writable Console-managed selection without
   issue rights. Retire it. Enable [issue
   creation](../../docs/reference/repository-credentials/access-levels.md#issue-creation)
   with Issues write on the App and Source. Reapprove Write on every token
