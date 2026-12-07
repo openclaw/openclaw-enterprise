@@ -4,13 +4,16 @@ import { createHash } from "node:crypto";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { chartPackage } from "./chart-package.ts";
 import {
+  ghcrPackageName,
   github,
   githubPages,
   repository,
   verifyCi,
   verifyEnvironment,
 } from "./container-release.ts";
+import { digestPattern } from "./container-release/metadata.ts";
 
 const cliWorkflow = `${repository}/.github/workflows/cli-release.yml@refs/heads/main`;
 const releaseWorkflow = `${repository}/.github/workflows/release-oce.yml@refs/heads/main`;
@@ -21,7 +24,63 @@ const platforms = [
   ["linux", "arm64"],
 ] as const;
 const sourcePattern = /^[a-f0-9]{40}$/u;
+const releaseTagPattern = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u;
 const nativeArch = process.arch === "x64" ? "amd64" : process.arch;
+
+function preparedImageDestination(reference: string) {
+  const at = reference.indexOf("@");
+  assert.ok(
+    at > 0 && at <= 255,
+    "Expected a digest-pinned image repository of at most 255 characters.",
+  );
+  const destination = reference.slice(0, at);
+  ghcrPackageName(destination);
+  assert.match(reference.slice(at + 1), digestPattern, "Expected a lowercase sha256 image digest.");
+  return destination;
+}
+
+function releaseBuild(version: string, env: NodeJS.ProcessEnv) {
+  assert.match(version, releaseTagPattern, "Release version tag must match vX.Y.Z.");
+  const chartVersion = version.slice(1);
+  const flags = [
+    "-s",
+    "-w",
+    `-X github.com/openclaw/openclaw-enterprise/internal/occcli.Version=${version}`,
+    `-X github.com/openclaw/openclaw-enterprise/internal/occdev.ReleaseChartVersion=${chartVersion}`,
+  ];
+  const controllerImage = env.RELEASE_CONTROLLER_IMAGE ?? "";
+  const runtimeImage = env.RELEASE_RUNTIME_IMAGE ?? "";
+  if (
+    controllerImage === "" &&
+    runtimeImage === "" &&
+    env.GITHUB_WORKFLOW_REF !== releaseWorkflow
+  ) {
+    return { ldflags: flags.join(" "), metadata: null };
+  }
+  assert.ok(
+    controllerImage !== "" && runtimeImage !== "",
+    "Both RELEASE_CONTROLLER_IMAGE and RELEASE_RUNTIME_IMAGE must be set together.",
+  );
+  assert.notEqual(
+    preparedImageDestination(controllerImage),
+    preparedImageDestination(runtimeImage),
+    "Set distinct controller and runtime repositories.",
+  );
+  flags.push(
+    `-X github.com/openclaw/openclaw-enterprise/internal/occdev.ReleaseControllerImage=${controllerImage}`,
+    `-X github.com/openclaw/openclaw-enterprise/internal/occdev.ReleaseRuntimeImage=${runtimeImage}`,
+  );
+  return {
+    ldflags: flags.join(" "),
+    metadata: {
+      version,
+      chartRepository: `oci://${chartPackage}`,
+      chartVersion,
+      controllerImage,
+      runtimeImage,
+    },
+  };
+}
 
 function assertRecord(value: unknown): asserts value is Record<string, unknown> {
   assert.ok(value !== null && typeof value === "object" && !Array.isArray(value));
@@ -126,31 +185,28 @@ async function packageCli(directory: string) {
     );
     assert.equal(command("go", ["env", "GOVERSION"]).trim(), "go1.27.3");
   }
+  const { ldflags, metadata } = releaseBuild(version, process.env);
+  if (metadata) {
+    assert.ok(
+      platforms.some(([os, arch]) => process.platform === os && nativeArch === arch),
+      "Coordinated packaging requires a native release target to verify the embedded metadata.",
+    );
+  }
   await mkdir(directory, { recursive: true });
   const checksums = [];
   for (const [os, arch] of platforms) {
     const name = assetName(version, os, arch);
     const path = join(directory, name);
-    command(
-      "go",
-      [
-        "build",
-        "-trimpath",
-        "-ldflags",
-        `-s -w -X github.com/openclaw/openclaw-enterprise/internal/occcli.Version=${version}`,
-        "-o",
-        path,
-        "./cmd/occ",
-      ],
-      {
-        env: { ...process.env, CGO_ENABLED: "0", GOOS: os, GOARCH: arch, GOTOOLCHAIN: "local" },
-        stdio: "pipe",
-      },
-    );
+    command("go", ["build", "-trimpath", "-ldflags", ldflags, "-o", path, "./cmd/occ"], {
+      env: { ...process.env, CGO_ENABLED: "0", GOOS: os, GOARCH: arch, GOTOOLCHAIN: "local" },
+      stdio: "pipe",
+    });
     await chmod(path, 0o755);
     const buildInfo = command("go", ["version", "-m", path]);
     assert.match(buildInfo, new RegExp(`\tGOOS=${os}(?:\n|$)`, "u"));
     assert.match(buildInfo, new RegExp(`\tGOARCH=${arch}(?:\n|$)`, "u"));
+    // Go omits -ldflags from BuildInfo when -trimpath is set (golang/go#52372).
+    assert.match(buildInfo, /\t-trimpath=true(?:\n|$)/u);
     if (process.env.SOURCE_SHA) {
       assert.match(buildInfo, new RegExp(`\tvcs.revision=${process.env.SOURCE_SHA}(?:\n|$)`, "u"));
       assert.match(buildInfo, /\tvcs.modified=false(?:\n|$)/u);
@@ -158,6 +214,16 @@ async function packageCli(directory: string) {
     if (process.platform === os && nativeArch === arch) {
       assert.equal(command(path, ["--version"]).trim(), `occ ${version}`);
       assert.match(command(path, ["--help"]), /Manage OpenClaw Control Plane resources/u);
+      // The selected source can predate the linker targets. Go silently ignores
+      // missing or unreachable -X symbols, so read back the packaged executable.
+      if (metadata) {
+        const actual: unknown = JSON.parse(command(path, ["version", "-o", "json"]));
+        assert.deepEqual(
+          actual,
+          metadata,
+          "Packaged CLI metadata differs from the coordinated release.",
+        );
+      }
     }
     const digest = createHash("sha256")
       .update(await readFile(path))
