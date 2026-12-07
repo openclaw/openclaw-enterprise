@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-07"
-last_updated_session: "authoring-run/2ca48483-c3b6-4379-8493-d0cb96a1dd10"
+last_updated_session: "authoring-run/153ce16c-b9c6-48d3-8791-9cadbb0ac8c1"
 ---
 
 # Audit ledger flow
@@ -122,6 +122,13 @@ Cursors remain encrypted and scoped to session, Agent, and window.
 
 ### 6. Runtime producers deliver observations in the background
 
+Kubernetes Compute enables conversation access for the audit plugin on new
+Gateway configurations unless the submitted hooks explicitly disable it.
+When preparing the same revision again, Compute also accepts the exact audited
+ConfigMap it rendered before adding that default. It leaves those bytes intact.
+Deploy a new revision to pick up the default. See
+`apps/controller/src/drivers/compute/kubernetes/index.ts:gatewayAuditPluginDocument`.
+
 The runtime and OCC share the bounded filter in
 `packages/audit/src/protected-content.ts:sanitize`.
 It removes recognized credential values, including Cookie and Set-Cookie
@@ -192,6 +199,8 @@ the native Credential Proxy does not issue those receipts.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 00:05: Explain conversation access on existing Gateway revisions. (authoring-run/153ce16c-b9c6-48d3-8791-9cadbb0ac8c1 - 021cd4548a5005758edb3e3e757cb3fb02d2b10d)
 
 - 2026-12-07 00:00: Describe the shared capture filter and its limits. (authoring-run/2ca48483-c3b6-4379-8493-d0cb96a1dd10 - 9c43f8868d1d96ba8581ad3651b9747f44cc75e9)
 

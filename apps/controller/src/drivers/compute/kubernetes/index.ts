@@ -3657,6 +3657,7 @@ function gatewayRuntimeAuditNames(agentId: string, revisionId: string) {
 
 function gatewayAuditPluginDocument(
   config: OpenClawConfigurationDocument,
+  rendering: "current" | "beforeConversationCapture",
 ): OpenClawConfigurationDocument {
   const id = RUNTIME_AUDIT_PLUGIN;
   const plugins = asRecord(config.plugins) ?? {};
@@ -3688,7 +3689,14 @@ function gatewayAuditPluginDocument(
         [id]: {
           ...plugin,
           enabled: true,
-          hooks: { ...hooks, allowConversationAccess: hooks.allowConversationAccess !== false },
+          ...(rendering === "current"
+            ? {
+                hooks: {
+                  ...hooks,
+                  allowConversationAccess: hooks.allowConversationAccess !== false,
+                },
+              }
+            : {}),
         },
       },
     } as Record<string, OpenClawConfigurationValue>,
@@ -3699,7 +3707,6 @@ function gatewayConfigurationDocument(
   revision: AgentRevision,
   nativeRuntime: NativeRuntimeSnapshot | undefined,
   pluginRuntime?: PluginRuntimeSpec,
-  runtimeAudit = false,
 ): OpenClawConfigurationDocument {
   let document: OpenClawConfigurationDocument;
   if (nativeRuntime === undefined) {
@@ -3738,7 +3745,7 @@ function gatewayConfigurationDocument(
     }
     document = copy;
   }
-  return runtimeAudit ? gatewayAuditPluginDocument(document) : document;
+  return document;
 }
 
 // Until finding 996, Compute rendered an omitted or auto gateway.bind as submitted. A revision
@@ -7429,12 +7436,14 @@ export class KubernetesComputeDriver implements ComputeDriver {
     const runtimeAuditEnabled =
       this.options.runtime !== undefined &&
       this.runtimeAuditTargetInNamespace(gatewayNamespace) !== undefined;
-    const nativeDocument = gatewayConfigurationDocument(
+    const baseDocument = gatewayConfigurationDocument(
       admittedRevision,
       nativeRuntime,
       pluginRuntime?.runtime,
-      runtimeAuditEnabled,
     );
+    const nativeDocument = runtimeAuditEnabled
+      ? gatewayAuditPluginDocument(baseDocument, "current")
+      : baseDocument;
     const document = JSON.stringify(nativeDocument);
     // Before the prepared sender omitted the gh api skill, Compute rendered it into every
     // Dedicated Codex revision. A revision retained across the upgrade keeps that immutable document.
@@ -7442,11 +7451,16 @@ export class KubernetesComputeDriver implements ComputeDriver {
       ? this.projectGatewayRevision(revision, repositoryConsumer?.role, true).admittedRevision
       : undefined;
     const earlierDocuments: string[] = [];
+    // Re-preparing an immutable revision cannot grant new conversation access.
+    // Reconstruct the exact prior plugin entry, including any submitted hooks.
+    const previousDocument = (base: OpenClawConfigurationDocument) =>
+      runtimeAuditEnabled ? gatewayAuditPluginDocument(base, "beforeConversationCapture") : base;
+    if (runtimeAuditEnabled) {
+      earlierDocuments.push(JSON.stringify(previousDocument(baseDocument)));
+    }
     if (withRestSkill !== undefined) {
-      const rendering = gatewayConfigurationDocument(
-        withRestSkill,
-        nativeRuntime,
-        pluginRuntime?.runtime,
+      const rendering = previousDocument(
+        gatewayConfigurationDocument(withRestSkill, nativeRuntime, pluginRuntime?.runtime),
       );
       if (!isDeepStrictEqual(rendering, nativeDocument)) {
         earlierDocuments.push(JSON.stringify(rendering));

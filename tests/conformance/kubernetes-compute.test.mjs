@@ -702,6 +702,53 @@ function gatewayAuditSecretName(revision) {
     .slice(0, 24)}`;
 }
 
+test("an audited Gateway keeps its exact immutable document from before conversation capture", async (t) => {
+  const fixture = dedicatedFirstDeployFixture({
+    gatewayRuntimeAuditTarget: gatewayAuditTarget((await harnessTlsFixture(t)).caBundle),
+    gatewayRuntimeAudit: { async register() {}, async remove() {} },
+  });
+  const { gateway, gatewayName } = fixture;
+  await fixture.prepare();
+  const pod = gateway.read("Deployment", gatewayName).spec.template.spec;
+  const name = pod.volumes.find(({ name }) => name === "openclaw-configuration").configMap.name;
+  const current = gateway.read("ConfigMap", name);
+  assert.equal(current.immutable, true);
+  const document = JSON.parse(current.data["openclaw.json"]);
+  const entry = document.plugins.entries["oce-runtime-audit"];
+  assert.equal(entry.hooks.allowConversationAccess, true);
+
+  // The previous renderer enabled the audit plugin without adding conversation access.
+  // Re-preparing the same revision must keep those bytes and the narrower access.
+  delete entry.hooks;
+  const prior = {
+    ...current,
+    data: { ...current.data, "openclaw.json": JSON.stringify(document) },
+  };
+  gateway.save(structuredClone(prior));
+  await fixture.prepare();
+  assert.deepEqual(gateway.read("ConfigMap", name).data, prior.data);
+
+  for (const change of [
+    (value) => {
+      delete value.plugins.entries["oce-runtime-audit"];
+    },
+    (value) => {
+      value.plugins.entries["oce-runtime-audit"].enabled = false;
+    },
+    (value) => {
+      value.gateway.bind = "loopback";
+    },
+  ]) {
+    const altered = structuredClone(document);
+    change(altered);
+    gateway.save({ ...prior, data: { ...prior.data, "openclaw.json": JSON.stringify(altered) } });
+    await assert.rejects(
+      fixture.prepare(),
+      /Refusing invalid immutable Kubernetes ConfigMap gateway-/,
+    );
+  }
+});
+
 test("dedicated Gateway waits for its own audit grant and reuses the winning Secret on retry", async (t) => {
   const target = gatewayAuditTarget((await harnessTlsFixture(t)).caBundle);
   const executionClusterCa = (await harnessTlsFixture(t)).caBundle;
