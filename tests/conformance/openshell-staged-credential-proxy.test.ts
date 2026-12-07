@@ -4709,23 +4709,43 @@ async function checkRepositoryAuthority(t: TestContext, retained: boolean, publi
     record((endpoint.rules as Wire[])[0]!).allow = structuredClone(discoveryAllow);
   }
 
-  // Drift after the conditional write must still prevent acknowledgment.
-  f.state.onNextSandboxRead = () => {
-    assert.equal(f.state.provider!.config.oce_source_version, "github-v3");
-    effectiveDiscovery.provider_credentialed = false;
-  };
-  await assert.rejects(refresh("github-v3"), DependencyUnavailableError);
-  assert.equal(f.state.updates.length, updates + 1);
-  assert.equal(effectiveDiscovery.provider_credentialed, false);
-  effectiveDiscovery.provider_credentialed = true;
+  // The Gateway addresses the effective read by name. Unchanged policy bytes
+  // cannot confirm that the result belongs to the listed recipient.
+  const config = f.state.config!;
+  for (const [field, other] of [
+    ["configuration_instance_id", randomUUID()],
+    ["config_revision", String(BigInt(String(config.config_revision)) + 1n)],
+    ["provider_attachment_epoch", randomUUID()],
+  ] as const) {
+    const original = config[field];
+    config[field] = other;
+    await assert.rejects(refresh("github-v3"), DependencyUnavailableError);
+    assert.equal(f.state.updates.length, updates, `mismatched ${field} must prevent the write`);
+    assert.equal(f.state.provider!.config.oce_source_version, "github-v2");
+    config[field] = original;
+  }
   await refresh("github-v3");
   assert.equal(f.state.updates.length, updates + 1);
+  assert.equal(f.state.provider!.config.oce_source_version, "github-v3");
+
+  // Drift after the conditional write must still prevent acknowledgment.
+  f.sourceVersions.set(repository.sourceRef.id, "github-v4");
+  f.state.onNextSandboxRead = () => {
+    assert.equal(f.state.provider!.config.oce_source_version, "github-v4");
+    effectiveDiscovery.provider_credentialed = false;
+  };
+  await assert.rejects(refresh("github-v4"), DependencyUnavailableError);
+  assert.equal(f.state.updates.length, updates + 2);
+  assert.equal(effectiveDiscovery.provider_credentialed, false);
+  effectiveDiscovery.provider_credentialed = true;
+  await refresh("github-v4");
+  assert.equal(f.state.updates.length, updates + 2);
 
   f.proxy.bindSourceRevisionResolver(async () => ({
     revision: { ...context.revision, id: "other-revision" },
     activeBindingRefs: new Set([repository.bindingRef]),
   }));
-  await assert.rejects(refresh("github-v4"), DependencyUnavailableError);
+  await assert.rejects(refresh("github-v5"), DependencyUnavailableError);
 
   const { sandbox: peer, context: peerBase } = addSecondSandboxTarget(f);
   const peerGrants = [{ repository: "fixture/write", access: "read" }] as const;

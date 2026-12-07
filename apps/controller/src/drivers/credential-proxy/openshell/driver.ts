@@ -363,17 +363,9 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       ]);
       const { context, routes } = await authorizeSource(sandbox);
       const revision = asRecord(policyStatus.revision);
-      const admission = sandbox.configurationAdmission;
       if (
-        admission?.state !== 2 ||
-        admission.error ||
-        typeof admission.policy_hash !== "string" ||
-        !/^[0-9a-f]{64}$/.test(admission.policy_hash) ||
+        !matchesAdmittedConfiguration(sandbox, config) ||
         config.workspace !== workspace ||
-        config.policy_hash !== admission.policy_hash ||
-        !Number.isSafeInteger(config.version) ||
-        Number(config.version) < 1 ||
-        admission.policy_version !== config.version ||
         config.configuration_admitted !== true ||
         config.configuration_error ||
         revision?.status !== "POLICY_STATUS_LOADED" ||
@@ -883,26 +875,14 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         return { state: "pending" };
       }
       if (
-        admission.state !== 2 ||
-        admission.error ||
-        !admission.instance_id ||
+        !matchesAdmittedConfiguration(target.sandbox, config) ||
         config.workspace !== target.workspace ||
         config.policy_source !== 1 ||
         config.global_policy_version ||
         config.policy_validation_failure_mode !== "fail_closed" ||
-        config.configuration_instance_id !== admission.instance_id ||
-        !Number.isSafeInteger(config.version) ||
-        Number(config.version) < 1 ||
         config.version !== revision.version ||
-        admission.policy_version !== config.version ||
-        !/^[0-9a-f]{64}$/.test(String(config.policy_hash)) ||
-        admission.policy_hash !== config.policy_hash ||
-        !positiveRevision(config.config_revision) ||
-        admission.config_revision !== config.config_revision ||
         !positiveRevision(config.provider_env_revision) ||
         !positiveRevision(admission.provider_env_revision) ||
-        !config.provider_attachment_epoch ||
-        config.provider_attachment_epoch !== target.sandbox.spec?.provider_attachment_epoch ||
         !/^[0-9a-f]{64}$/.test(String(revision.policy_hash)) ||
         !openShellPushedPolicyMatches(revision.policy, config.policy, routes)
       ) {
@@ -1532,6 +1512,34 @@ function requireLoadedRepositoryPolicy(
   if (status.state !== "POLICY_STATUS_LOADED" || status.activeVersion !== status.version) {
     throw new OpenShellCredentialDeliveryRefusedError();
   }
+}
+
+// A name can be reused. Bind the effective read to the admitted configuration
+// and its attachment. The Provider environment generation can advance during
+// repair and is checked separately when confirming delivery.
+function matchesAdmittedConfiguration(
+  sandbox: OpenShellSandboxResponse,
+  config: Readonly<Record<string, unknown>>,
+): boolean {
+  const admission = sandbox.configurationAdmission;
+  return (
+    admission?.state === 2 &&
+    !admission.error &&
+    typeof admission.instance_id === "string" &&
+    admission.instance_id.length > 0 &&
+    config.configuration_instance_id === admission.instance_id &&
+    positiveRevision(config.config_revision) &&
+    admission.config_revision === config.config_revision &&
+    typeof config.provider_attachment_epoch === "string" &&
+    config.provider_attachment_epoch.length > 0 &&
+    config.provider_attachment_epoch === sandbox.spec?.provider_attachment_epoch &&
+    Number.isSafeInteger(config.version) &&
+    Number(config.version) > 0 &&
+    admission.policy_version === config.version &&
+    typeof config.policy_hash === "string" &&
+    /^[0-9a-f]{64}$/.test(config.policy_hash) &&
+    admission.policy_hash === config.policy_hash
+  );
 }
 
 function positiveRevision(value: unknown): value is string {

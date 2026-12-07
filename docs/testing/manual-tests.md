@@ -23,22 +23,10 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
     --attempt "${PRIVATE_FRESH_ATTEMPT:?}"
   ```
 
-  The test first deploys an Agent with only its model Source. By default,
-  this Agent clones `octocat/Hello-World` and deepens its history using URLs
-  with and without `.git`. The test deletes that Agent before assigning Git
-  access. The Reader and Contributor repeat the public reads alongside their
-  private repository. The Contributor checks that OpenShell denies a dry-run
-  push to the public dependency. The Reader loses private access on withdrawal
-  and can still fetch public commits. Use a controlled origin to verify headers.
-
-  To choose another public repository, set
-  `OCC_TEST_OPENSHELL_TOKEN_SERVICE_GIT_AGENT_PUBLIC_REPOSITORY` to a small
-  `owner/name` outside the grants with at least two commits on its default
-  branch. To test strict access, remove any overlapping GitHub passthrough
-  and set `sandboxNetworkPolicyDefaults: []` at the Installation root
-  before deployment. Set the test variable to `off`. The test requires fresh
-  OpenShell denials for public discovery on the first Agent and for the
-  omitted private repository on the Reader.
+  For [public reads](openshell.md#model-and-git-on-the-same-agent), use
+  `OCC_TEST_OPENSHELL_TOKEN_SERVICE_GIT_AGENT_PUBLIC_REPOSITORY`. For strict
+  checks, remove GitHub passthrough, set `sandboxNetworkPolicyDefaults: []`
+  before deploying and set the test variable to `off`.
 
 - For the read-only public Repository metadata case, use two public repositories
   in the same prepared Installation and add `/usr/bin/curl` and `api.github.com:443`
