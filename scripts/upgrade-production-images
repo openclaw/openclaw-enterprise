@@ -678,10 +678,10 @@ require_mutable_installation_secret() {
 }
 
 check_installation_update_access() {
-  local decision
+  local decision next_step=$1
   if decision=$(named_access_review update "" secrets "$installation_secret" 15); then
     [[ "$decision" == true ]] ||
-      die "Kubernetes denied update on Installation Secret $namespace/$installation_secret. Obtain update access before upgrading."
+      die "Kubernetes denied update on Installation Secret $namespace/$installation_secret. $next_step"
   else
     warn "Could not verify update access to the Installation Secret. The upgrade requires update permission on that Secret."
   fi
@@ -2999,7 +2999,7 @@ if [[ -f "$evidence_dir/before-candidate-installation-secret.json" ]] ||
   if [[ ! -f "$evidence_dir/before-candidate-installation-secret.json" ]]; then
     require_mutable_installation_secret "$live_installation_secret" \
       "Stage a versioned immutable successor with the final candidate Installation configuration. Pass --candidate-values with installation.secretName set to the successor and use a fresh evidence directory. See docs/guides/deploy/immutable-installation-upgrade.md."
-    check_installation_update_access
+    check_installation_update_access "Obtain update access before upgrading."
   fi
   touch "$evidence_dir/installation-changed"
   installation_checksum=$(
@@ -3294,6 +3294,9 @@ if ((helm_complete == 0)); then
     ! matches_yaml "$evidence_dir/current-live-installation.yaml" "$candidate_installation"; then
     require_mutable_installation_secret "$live_secret" \
       "The prepared upgrade is bound to the recorded Installation Secret. Keep the maintenance freeze and preserve the original inputs and evidence. See docs/guides/deploy/production-upgrade-command.md#stop-when-the-recorded-installation-secret-is-immutable."
+    if ((resume)); then
+      check_installation_update_access "Keep the maintenance freeze. Restore update access and resume with the original inputs and evidence."
+    fi
     replace_installation_secret=1
   fi
   if [[ -f "$evidence_dir/helm-started" ]]; then
