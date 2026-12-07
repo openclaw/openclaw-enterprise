@@ -184,53 +184,57 @@ pending delivery in M5; this is not an unlimited-backlog guarantee.
 
 #### Runtime tool audit delivery
 
-An Installation operator can keep session, turn and model observations without
-making every covered tool wait for the control plane. Set
-`controlPlaneAudit.toolDelivery` for Gateway and managed MCP tool events.
+The chart defaults Control Plane audit off. Without managed runtime collection,
+reject an explicit `controlPlaneAudit.toolDelivery` setting during configuration
+or revision admission. Revisions admitted without collection skip tool audit.
+With collection enabled, omitting the setting keeps `require_ack` on install
+and upgrade.
 
 | Mode | What happens before a permitted tool runs |
 | --- | --- |
-| `none` | Skip tool audit. Other enabled event families continue. |
-| `async` | Try the [bounded local queue](runtime-audit-producers.md#write-and-read-behavior). Dispatch without waiting for a remote receipt, even if the recorder is unavailable or the queue is full. Report missing evidence. |
-| `require_ack` | Keep today's gate. Where the Gateway or managed MCP requires a record, OCC must acknowledge it before dispatch. Refuse the call if the receipt is missing. |
+| `none` | Skip tool audit. Keep other enabled observations, including session, turn and model records. |
+| `async` | Try the [bounded local queue](runtime-audit-producers.md#write-and-read-behavior). Dispatch without waiting for an audit receipt, even with a full queue or unavailable recorder. Report missing evidence. |
+| `require_ack` | Refuse covered Gateway and managed MCP calls unless OCC acknowledges each required record before dispatch. |
 
 In every mode enforce tool policy, human approval, cancellation and native
 duplicate-attempt checks. A missing recorder cannot grant permission. Never
 change modes on failure. Worker tools that already report asynchronously
 acquire no new wait.
 
-With `none`, omit tool audit records and links to tool content. This covers
-requests, policy decisions, call-bound approvals, attempts and results, even
-when a dedicated OpenClaw worker bypasses the Gateway admission hook and
-relays observations to the Gateway. Keep other enabled observations, including
+With `none`, omit tool requests, policy decisions, call-bound approvals,
+attempts, results and tool content links. This includes observations that
+dedicated workers relay when they bypass the Gateway admission hook. Keep
+other enabled observations, including
 [independently eligible turn-only decisions](#a-reviewer-is-known-but-the-tool-call-is-unknown).
 
-The chart defaults Control Plane audit off. Without managed runtime collection,
-skip tool audit and reject delivery requests. With collection enabled, omitting
-the setting preserves `require_ack` on installs and upgrades. Reject unknown
-modes. Bind the mode to the deployed revision. The Gateway and managed MCP
-must honor it across restarts and recorder failures.
+Reject unknown modes. Bind the mode to the deployed revision. The Gateway
+and managed MCP must honor it across restarts and recorder failures.
 
-**Image support.** Before enrolling a revision in `async` or `none`, OCC must
-verify support in the managed runtime audit plugin and, where used, the managed
-MCP policy plugin. Require trusted evidence for the selected Gateway image
-digest, runtime path and requested mode. Match the running Gateway Pod's
-digest to that evidence before readiness. Keep the serving revision and its
-registration until both checks pass. On failure or uncertainty, refuse
-enrollment. Leave unenrolled Agents unregistered. Report the revision, image,
-mode and remedy.
+**Pilot today.** Use matching current controller, worker and Gateway images.
+OCC can register before startup, and readiness alone cannot prove plugin
+behavior. Withhold traffic until you verify the running image on the target
+platform and exercise the selected mode through each required plugin.
+Mixed versions are outside the pilot. Replacement can interrupt service.
 
-Keep `tool_attempt.admitted` for a centrally recorded admission. In `async`,
+**Required automation.** Before enrolling a revision in `async` or `none`,
+OCC must automatically verify support in the managed runtime audit plugin
+and any applicable managed MCP policy plugin. Bind trusted evidence to the
+Gateway image digest, runtime path and mode. Before readiness, verify the
+running image against the qualified platform image. For an index, resolve
+the platform manifest first. Its digest can differ from the index digest.
+Refuse enrollment on failure or uncertainty. Leave the candidate unready
+and unregistered for audit. Report the revision, image, mode and remedy.
+
+Reserve `tool_attempt.admitted` for centrally recorded admission. In `async`,
 report the request, decision and observed execution stages as they occur.
-Replay evidence by its original ID. Never replay the tool. HTTP chat admission,
-State mutations, disclosure and repository and egress receipts keep their
-existing requirements.
+Replay evidence by original ID under the producing revision’s policy, even
+through a successor. Never replay the tool. Preserve receipt requirements for HTTP
+chat admission, State mutations, disclosure, repositories and egress.
 
-**Verification.** With OCC unavailable, check an allowed call, a denial and
-a human approval through the normal dispatch path. Repeat with a missing
-recorder, a full queue, cancellation and a duplicate attempt. Check both the
-invocation count and the evidence. A lost acknowledgment after a strict
-admission commits must still result in zero dispatches.
+**Verification.** Through normal dispatch, check an allowed call, a denial and a
+human approval during an OCC outage. Repeat with a missing recorder, full queue,
+cancellation and duplicate attempt. Check invocation counts and evidence.
+A lost reply after strict admission commits must still prevent dispatch.
 
 With OCC available and content capture enabled, check both approval settings
 under `none`. Run an approved Gateway call and a dedicated worker call that
@@ -240,11 +244,10 @@ tool content links. Only `include-turn` records an independently eligible
 turn decision. Repeat with `require_ack` to confirm both paths produce
 evidence, including approvals and links.
 
-Upgrade OCC but retain a Gateway image that supports only `require_ack`.
-Verify the default still works. Both opt-ins must fail without disrupting
-the serving revision or its registration. Verify the same refusals if one
-plugin lacks support or the running digest differs from the qualified digest.
-With a qualified image, verify readiness, dispatch and recording for each mode.
+Verify readiness, registration, dispatch and recording with default and
+explicit modes. Accept a qualified platform image from an index. Test missing
+plugin support and a wrong running image. Check the diagnostic and verify
+that neither failure leaves the candidate ready or registered.
 
 ### 4. Protect content separately
 
