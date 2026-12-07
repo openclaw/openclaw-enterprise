@@ -134,15 +134,17 @@ before enablement. Rejected requests can fill the ledger.
 To require [disclosure receipts](../../guides/topics/audit-log.md#read-an-agents-audit-events),
 use Helm `--set controlPlaneAudit.requireDisclosureReceipt=true` or set
 `OCC_CONTROL_PLANE_AUDIT_REQUIRE_DISCLOSURE_RECEIPT=true` on every API replica.
-Default `false`. On upgrade, explicitly set `true` to keep requiring receipts
-for pages and linked messages. Wait for every replica to update.
+The default is `false`, including on upgrade. Use explicit booleans.
+Before upgrading, plan the [separate settings change](../../guides/deploy/one-off-upgrades.md#required-audit-receipts).
+If receipts are mandatory, stop reads until every replica enforces them.
 
 With routing and audit enabled, Helm configures the private listener and optional
 tool delivery mode through `OCC_CHART_RUNTIME_AUDIT` on API and worker.
 [Redeploy Agents](../../guides/topics/audit-log.md#agent-runtime-activity) for runtime changes.
 
 For managed Gateways, `controlPlaneAudit.toolDelivery` accepts `require_ack`
-(default), `async`, or `none`. Upgrade the runtime before opting in. See
+(default), `async`, or `none`. Upgrade the runtime first. Change this protected setting
+separately. See
 [tool delivery and rollout](../../guides/topics/agent-runtime-audit.md#tools-approvals-and-policy).
 
 Gateway runtime audit uses the Agent state volume for its delivery queue. See

@@ -197,7 +197,7 @@ test(
     assert.equal(otherSession.statusCode, 400, otherSession.body);
 
     const checkDisclosure = disclosureChecks(fixture, verifiedMigrationUrl, authSecret);
-    const expectDeniedPage = await checkDisclosure(t, {
+    const { expectDenied: expectDeniedPage } = await checkDisclosure(t, {
       namespaceId: namespace.id,
       agentId: agent.id,
       path: auditPath + "?end=2001-01-01T00:00:00.000Z",

@@ -1,12 +1,39 @@
 # One Off Upgrades
 
-Use this page for release-specific transitions before the
-[normal image upgrade](production-upgrade.md). Run an applicable procedure once.
-Later upgrades use the normal command. Fresh installations use
+Check these release-specific transitions before the
+[normal image upgrade](production-upgrade.md). Fresh installations use
 [installation setup](production-installation.md).
 
 For flat Gateway settings alone, follow [Gateway conversion](gateway-routing-upgrade.md).
-If you also need the Slack proxy transition, use the procedure below.
+If you also need the Slack proxy transition, use [Envoy channel egress](#envoy-channel-egress).
+
+## Required audit receipts
+
+Earlier audited releases required a committed access record for each Agent
+audit page and linked message. The [new setting](../../reference/settings/production.md#control-plane-audit)
+defaults to best effort when omitted. The managed image upgrade cannot switch
+it on. Both `occ installation upgrade` and `scripts/upgrade-production-images`
+protect Helm settings. Adding `controlPlaneAudit.requireDisclosureReceipt` only
+to `--candidate-values` fails the comparison. Editing the baseline first makes
+it differ from the live release.
+
+If you require receipts, the image upgrade cannot guarantee continuity.
+Postpone the upgrade unless you have a reviewed procedure for a separate
+settings change and can complete these checks.
+
+1. Rehearse the image upgrade with the installed settings and the separate
+   change to set `controlPlaneAudit.requireDisclosureReceipt` to `true` on a matching
+   isolated installation. Verify that allowed reads write receipts. When you
+   reject receipt inserts there, pages, linked messages and captured content
+   must return `503` without data.
+2. Stop and drain Agent audit reads on all routes before upgrading. Keep them
+   stopped during rollout and recovery, including access through older replicas.
+3. Apply the rehearsed changes. Check the live release before refreshing
+   protected inputs. Match `values.yaml` to Helm release values and
+   `installation.yaml` to the live Installation Secret, including the
+   directory selected by the operator profile if applicable. Preserve upgrade evidence.
+4. Verify the setting and a successful receipt on every serving API replica
+   before reopening reads. A rendered chart alone cannot establish enforcement.
 
 ## Envoy channel egress
 

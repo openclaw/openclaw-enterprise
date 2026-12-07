@@ -245,15 +245,18 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preGitHubAssignmentVersion";
   }
   if (count === 122 && completedCount > 122) {
-    return "preAsyncAuditWorkProgress";
+    return "preStrandsBoxGitHubRepositoryReads";
   }
   if (count === 123 && completedCount > 123) {
-    return "preProtectedAuditContent";
+    return "preAsyncAuditWorkProgress";
   }
   if (count === 124 && completedCount > 124) {
-    return "preDeletedAgentAudit";
+    return "preProtectedAuditContent";
   }
   if (count === 125 && completedCount > 125) {
+    return "preDeletedAgentAudit";
+  }
+  if (count === 126 && completedCount > 126) {
     return "preAuditPurgeLifecycle";
   }
   if (count === completedCount) {

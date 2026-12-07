@@ -136,7 +136,7 @@ export async function checkProtectedReads(
     "a real event and reference cannot be read under a different permitted Agent",
   );
   assert.equal(wrongTarget.body.includes("private protected message"), false);
-  const expectDenied = await checkDisclosure(t, {
+  const { expectDenied } = await checkDisclosure(t, {
     namespaceId: namespace.id,
     agentId: agent.id,
     path: contentPath,

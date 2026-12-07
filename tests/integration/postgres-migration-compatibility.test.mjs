@@ -1895,10 +1895,11 @@ test(
       [119, "preEmbeddedModelCredentialSources"],
       [120, "preConfigurationCredentialSources"],
       [121, "preGitHubAssignmentVersion"],
-      [122, "preAsyncAuditWorkProgress"],
-      [123, "preProtectedAuditContent"],
-      [124, "preDeletedAgentAudit"],
-      [125, "preAuditPurgeLifecycle"],
+      [122, "preStrandsBoxGitHubRepositoryReads"],
+      [123, "preAsyncAuditWorkProgress"],
+      [124, "preProtectedAuditContent"],
+      [125, "preDeletedAgentAudit"],
+      [126, "preAuditPurgeLifecycle"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2193,19 +2194,20 @@ test(
           await import("../../packages/occ/src/state/postgres-state.ts");
         const claim = await new PostgresWorkQueue(db.app).claim();
         assert.ok(claim);
-        const pool = new pg.Pool({ connectionString: db.applicationUrl, max: 1 });
-        try {
-          const running = await new PostgresPlatformState(pool).transact((state) =>
-            state.provisioning.beginEffect(claim, {
-              kind: "configuration",
-              targetId: `cfg_${randomUUID()}`,
-            }),
-          );
-          assert.equal(running.status, "running");
-          await assertLegacyConfigurationRefusal(db);
-        } finally {
-          await pool.end();
-        }
+        await withPool(
+          db.applicationUrl,
+          async (pool) => {
+            const running = await new PostgresPlatformState(pool).transact((state) =>
+              state.provisioning.beginEffect(claim, {
+                kind: "configuration",
+                targetId: `cfg_${randomUUID()}`,
+              }),
+            );
+            assert.equal(running.status, "running");
+            await assertLegacyConfigurationRefusal(db);
+          },
+          { max: 1 },
+        );
         continue;
       }
       const setBindings = (bindings) =>
@@ -3657,10 +3659,11 @@ test(
       [119, "preEmbeddedModelCredentialSources"],
       [120, "preConfigurationCredentialSources"],
       [121, "preGitHubAssignmentVersion"],
-      [122, "preAsyncAuditWorkProgress"],
-      [123, "preProtectedAuditContent"],
-      [124, "preDeletedAgentAudit"],
-      [125, "preAuditPurgeLifecycle"],
+      [122, "preStrandsBoxGitHubRepositoryReads"],
+      [123, "preAsyncAuditWorkProgress"],
+      [124, "preProtectedAuditContent"],
+      [125, "preDeletedAgentAudit"],
+      [126, "preAuditPurgeLifecycle"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6557,10 +6560,11 @@ test(
       [119, "preEmbeddedModelCredentialSources"],
       [120, "preConfigurationCredentialSources"],
       [121, "preGitHubAssignmentVersion"],
-      [122, "preAsyncAuditWorkProgress"],
-      [123, "preProtectedAuditContent"],
-      [124, "preDeletedAgentAudit"],
-      [125, "preAuditPurgeLifecycle"],
+      [122, "preStrandsBoxGitHubRepositoryReads"],
+      [123, "preAsyncAuditWorkProgress"],
+      [124, "preProtectedAuditContent"],
+      [125, "preDeletedAgentAudit"],
+      [126, "preAuditPurgeLifecycle"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6728,10 +6732,11 @@ test(
       [119, "preEmbeddedModelCredentialSources"],
       [120, "preConfigurationCredentialSources"],
       [121, "preGitHubAssignmentVersion"],
-      [122, "preAsyncAuditWorkProgress"],
-      [123, "preProtectedAuditContent"],
-      [124, "preDeletedAgentAudit"],
-      [125, "preAuditPurgeLifecycle"],
+      [122, "preStrandsBoxGitHubRepositoryReads"],
+      [123, "preAsyncAuditWorkProgress"],
+      [124, "preProtectedAuditContent"],
+      [125, "preDeletedAgentAudit"],
+      [126, "preAuditPurgeLifecycle"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7401,10 +7406,11 @@ test(
       [119, "preEmbeddedModelCredentialSources"],
       [120, "preConfigurationCredentialSources"],
       [121, "preGitHubAssignmentVersion"],
-      [122, "preAsyncAuditWorkProgress"],
-      [123, "preProtectedAuditContent"],
-      [124, "preDeletedAgentAudit"],
-      [125, "preAuditPurgeLifecycle"],
+      [122, "preStrandsBoxGitHubRepositoryReads"],
+      [123, "preAsyncAuditWorkProgress"],
+      [124, "preProtectedAuditContent"],
+      [125, "preDeletedAgentAudit"],
+      [126, "preAuditPurgeLifecycle"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7437,8 +7443,9 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
-                [125, "CREATE FUNCTION"],
-                [123, "GRANT"],
+                [126, "CREATE FUNCTION"],
+                [124, "GRANT"],
+                [122, "CREATE FUNCTION"],
                 [121, "CREATE FUNCTION"],
                 // Fail after 0123 replaces the binding validator so rollback must restore it.
                 [120, "ALTER TABLE"],
@@ -7495,9 +7502,18 @@ test(
               ].find(([minimum]) => prefix >= minimum)[1];
         // A fresh install fails inside 0085 after its table exists. Drizzle must
         // roll back the whole install so retry starts from empty history.
+        let rollbackEvent = "ddl_command_start";
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preStrandsBoxGitHubRepositoryReads") {
+          rollbackEvent = "ddl_command_end";
+          failAt = `IF NOT EXISTS (
+            SELECT 1 FROM pg_event_trigger_ddl_commands() cmd
+            WHERE cmd.classid = 'pg_proc'::regclass
+              AND cmd.objid = 'occ.standalone_credential_deployment_is_valid(jsonb,text)'::regprocedure
+              AND cmd.command_tag = 'CREATE FUNCTION'
+          ) THEN RETURN; END IF;`;
         } else if (history === "preAuditPurgeLifecycle") {
           failAt =
             "IF to_regprocedure('occ.hold_deleted_agent_audit(text,text,text)') IS NULL THEN RETURN; END IF;";
@@ -7625,7 +7641,7 @@ test(
           db,
           db.name,
           `CREATE FUNCTION public.reject_migration_ddl() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN ${failAt} RAISE EXCEPTION 'migration rollback fixture' USING ERRCODE='55000'; END $$;
-        CREATE EVENT TRIGGER reject_migration_ddl ON ddl_command_start WHEN TAG IN ('${rollbackTag}') EXECUTE FUNCTION public.reject_migration_ddl()`,
+        CREATE EVENT TRIGGER reject_migration_ddl ON ${rollbackEvent} WHEN TAG IN ('${rollbackTag}') EXECUTE FUNCTION public.reject_migration_ddl()`,
         );
         assert.deepEqual(
           await runHistoryMigration(
@@ -8458,7 +8474,7 @@ test(
   requiresHistoryPostgres,
   async (context) => {
     const fixture = await migrationHistoryFixture();
-    const db = await historyDatabase(context, fixture, "legacy_deleted", { prefix: 123 });
+    const db = await historyDatabase(context, fixture, "legacy_deleted", { prefix: 124 });
     const namespace = await seedCanonicalData(db, {
       computeAdmission: true,
       executionAdmission: true,
@@ -8509,7 +8525,7 @@ test(
       (await db.app.query("SELECT 1 FROM occ.agent_revisions WHERE id=$1", [revision])).rowCount,
       0,
     );
-    await installCanonicalPrefix(db, 126, { from: 123 });
+    await installCanonicalPrefix(db, 127, { from: 124 });
     assert.equal(
       (
         await db.app.query(
@@ -8545,7 +8561,7 @@ test(
   requiresHistoryPostgres,
   async (context) => {
     const fixture = await migrationHistoryFixture();
-    const db = await historyDatabase(context, fixture, "protected_content", { prefix: 124 });
+    const db = await historyDatabase(context, fixture, "protected_content", { prefix: 125 });
     const namespace = await seedCanonicalData(db, {
       computeAdmission: true,
       executionAdmission: true,
@@ -8774,7 +8790,7 @@ test(
       await state?.close();
     });
     const fixture = await migrationHistoryFixture();
-    const db = await historyDatabase(context, fixture, "protected_writer", { prefix: 124 });
+    const db = await historyDatabase(context, fixture, "protected_writer", { prefix: 125 });
     const namespaceId = await seedCanonicalData(db, {
       computeAdmission: true,
       executionAdmission: true,

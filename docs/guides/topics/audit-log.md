@@ -314,7 +314,10 @@ GET /namespaces/{namespaceId}/agents/{agentId}/audit-events/{auditEventId}/messa
 The [response](../../reference/api.md#get-namespacesnamespaceidagentsagentidauditeventsauditeventidmessage)
 returns the audit event in `data.event` and, for a turn event, linked user text
 in `data.message.text` (untruncated, up to 64 KiB). OCC fetches the record from
-the Gateway on demand. Separately enabled capture can retain encrypted content.
+the Gateway on demand. If the final check finds no event or a
+different link under the same ID, OCC returns `404` without the message.
+List events again before opening the new link. Separately enabled capture
+can retain encrypted content.
 
 For a `tool_content.linked` event, the same request returns
 `data.message.arguments` or `data.message.classifierReason`. The event list

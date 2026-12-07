@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-07"
-last_updated_session: "authoring-run/d0f71047-0f29-47f6-9de9-e440c3a6a331"
+last_updated_session: "authoring-run/f737d204-1254-48a8-97df-7c2560da9728"
 ---
 
 # Audit ledger flow
@@ -130,11 +130,11 @@ Earlier Namespace observations keep their original scope.
 
 ### 5. Evidence reads retain exact authorization
 
-`packages/occ/src/agent-audit-reader.ts:createAgentAuditReader` checks direct `read_audit` on the exact
-Agent under State/IAM authority. Linked messages and saved content also require
-direct `read_audit_content`. OCC checks saved content locally. For linked messages
-it releases locks during Gateway I/O, then repeats authorization and checks the
-link and running revision in a new transaction.
+`packages/occ/src/agent-audit-reader.ts:createAgentAuditReader` checks direct
+`read_audit` on the Agent under State/IAM authority. Content also requires
+direct `read_audit_content`. OCC releases locks for Gateway I/O, then reauthorizes.
+Retention can free IDs. If the selected event or revision changed, OCC withholds
+the message without recording disclosure.
 
 `apps/controller/src/composition/control-plane-audit.ts:postgresAgentAuditState`
 selects [disclosure delivery](../reference/settings/production.md#control-plane-audit).
@@ -247,6 +247,8 @@ the native Credential Proxy does not issue those receipts.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 09:20: Recheck the selected event and revision before disclosure. (authoring-run/f737d204-1254-48a8-97df-7c2560da9728 - dfbf02a135b84d685eac53f857b4b02d5d07066c)
 
 - 2026-12-07 07:47: Distinguish tool admission from disclosure and bootstrap receipts. (authoring-run/d0f71047-0f29-47f6-9de9-e440c3a6a331 - dfbf02a135b84d685eac53f857b4b02d5d07066c)
 

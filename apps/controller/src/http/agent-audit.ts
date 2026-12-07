@@ -2,8 +2,10 @@ import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:
 import { auditContentCipher, type AuditEventFactory } from "@openclaw-enterprise/audit";
 import {
   AGENT_AUDIT_PROJECTION_VERSION,
+  type AgentAuditMessageLink,
   type AgentAuditPage,
   type AgentAuditQuery,
+  type AgentRevision,
   type ResourceRef,
 } from "@openclaw-enterprise/contracts";
 import {
@@ -125,7 +127,7 @@ export async function getAgentAuditEventMessage(
   reply.header("cache-control", "no-store");
   const record = (decision: DeployAgentAuthorization) =>
     disclosure(input, decision, "openclaw.audit.agent.message.read", { auditEventId });
-  const select = (onRead?: typeof record) =>
+  const select = (expected?: { event: AgentAuditMessageLink; revision: AgentRevision }) =>
     auth.withSessionAuthority(session, () =>
       controller.selectAgentAuditMessage(
         actorId,
@@ -133,11 +135,11 @@ export async function getAgentAuditEventMessage(
         agentId,
         auditEventId,
         (unit) => auth.holdSession(unit, session, request),
-        onRead,
+        expected && { expected, record },
       ),
     );
 
-  // Read the immutable event by ID. The client cannot choose a session or message.
+  // Only the selected event can identify the session and message.
   const { revision, event } = await select();
   const { sessionId, turnId } = event.details;
   const toolLink =
@@ -162,9 +164,8 @@ export async function getAgentAuditEventMessage(
     throw error;
   }
 
-  // Release the database locks during the Gateway call. Recheck the session,
-  // both grants and the active revision, and record the disclosure before sending text.
-  await select(record).catch((error: unknown) => reportFailure(input, error));
+  // Reauthorize the exact selection after Gateway I/O, before recording disclosure.
+  await select({ event, revision }).catch((error: unknown) => reportFailure(input, error));
   reply.send({ data: { event, message }, meta: { requestId: request.id } });
 }
 
