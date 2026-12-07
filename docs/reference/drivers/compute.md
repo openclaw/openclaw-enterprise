@@ -298,6 +298,9 @@ identity, readiness decision, and routing. Before starting a managed Harness,
 wait for Sandbox policy and Credential Proxy delivery readiness. Complete [Sandbox cleanup](sandbox.md#lifecycle)
 even if the workload is already absent.
 
+For Box activation, forward the Worker callback to Sandbox and follow the
+[staged startup write contract](credential-proxy.md#startup-write-dispatch).
+
 ### Optional selected-driver hooks
 
 Startup hooks run in selection order on the embedded workload or the dedicated

@@ -4,10 +4,6 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import {
-  createKubernetesClient,
-  validateExplicitK3dLoopbackContext,
-} from "../helpers/kubernetes-real.ts";
 import { readTwoClusterInputs } from "../helpers/kubernetes-two-cluster-inputs.ts";
 
 const execute = promisify(execFile);
@@ -21,6 +17,10 @@ test(
     // and worker credentials. Neither the controller nor its Drivers are mocked.
     const { configuration, origin, authMethod, modelEnvironment, modelCredential } =
       await readTwoClusterInputs(configurationFile, process.env);
+    // Each preflight rejection runs in a fresh process. Load the cluster fixtures
+    // only after the inputs pass validation.
+    const { createKubernetesClient, validateExplicitK3dLoopbackContext } =
+      await import("../helpers/kubernetes-real.ts");
     const key = JSON.parse(await readFile(configuration.serviceKeyFile, "utf8")).data.key;
     assert.equal(typeof key, "string");
     const planes = {};
