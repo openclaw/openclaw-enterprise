@@ -232,7 +232,8 @@ normal follow interval.
 
 On some HTTP 503 errors, `occ agent deploy` shows a request ID for
 [Agent audit lookup](../guides/topics/agent-revisions.md).
-Otherwise, capture it with the [HTTP API](../guides/http-api.md#troubleshoot).
+Never redeploy to obtain it. For [HTTP API calls](../guides/http-api.md#troubleshoot),
+save the ID from the original reply.
 
 OCC's `403` names the missing grant. For a generic `403` from an older OCC,
 `hint:` lists the required grants. A Namespace-scoped key used elsewhere gets

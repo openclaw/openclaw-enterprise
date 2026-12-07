@@ -331,7 +331,8 @@ func TestOrdinaryDeployAuditLookup(t *testing.T) {
 	const id = "req_11111111-1111-4111-8111-111111111111"
 	const other = "req_22222222-2222-4222-8222-222222222222"
 	const contentType = "application/json; charset=utf-8"
-	const problem = `"error":{"code":"DEPENDENCY_UNAVAILABLE","message":"A required platform dependency is unavailable."}`
+	const message = "A required platform dependency is unavailable."
+	const problem = `"error":{"code":"DEPENDENCY_UNAVAILABLE","message":"` + message + `"}`
 	const field = `"requestId":"` + id + `"`
 	const body = `{` + problem + `,"meta":{` + field + `}}`
 	for _, test := range []struct {
@@ -350,6 +351,9 @@ func TestOrdinaryDeployAuditLookup(t *testing.T) {
 		{"conflicting trailer", 503, contentType, []string{id}, body, false},
 		{"duplicate member", 503, contentType, []string{id}, `{` + problem + `,"meta":{` + field + `,"request\u0049d":"` + id + `"}}`, false},
 		{"invalid ID", 503, contentType, []string{"private-value"}, strings.Replace(body, id, "private-value", 1), false},
+		{"message at limit", 503, contentType, []string{id}, strings.Replace(body, message, strings.Repeat("é", 256), 1), true},
+		{"oversized message", 503, contentType, []string{id}, strings.Replace(body, message, strings.Repeat("a", 257), 1), false},
+		{"control in message", 503, contentType, []string{id}, strings.Replace(body, message, `line\nbreak`, 1), false},
 		{"unexpected metadata", 503, contentType, []string{id}, strings.Replace(body, field, field+`,"extra":"private-value"`, 1), false},
 		{"conflicting success", 503, contentType, []string{id}, `{"data":{},` + body[1:], false},
 		{"unexpected details", 503, contentType, []string{id}, strings.Replace(body, problem, problem[:len(problem)-1]+`,"details":null}`, 1), false},

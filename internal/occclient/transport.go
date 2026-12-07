@@ -144,6 +144,17 @@ type errorMessage struct {
 	Message string `json:"message"`
 }
 
+// OCC caps public error messages at 256 characters and replaces control
+// and format characters. Keep noncanonical diagnostics out of audit lookup.
+func (message errorMessage) deploymentLookupEligible() bool {
+	if message.Code != "DEPENDENCY_UNAVAILABLE" || strings.TrimSpace(message.Message) == "" || utf8.RuneCountInString(message.Message) > 256 {
+		return false
+	}
+	return !strings.ContainsFunc(message.Message, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+	})
+}
+
 type errorEnvelope struct {
 	Error struct {
 		errorMessage

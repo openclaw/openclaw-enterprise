@@ -401,7 +401,7 @@ func (client *Client) unconfirmedDeploy(status int, header http.Header, body []b
 		}
 		if json.Unmarshal(body, &reply, json.RejectUnknownMembers(true)) == nil {
 			err := &UnconfirmedDeployError{response: client.responseError(status, header, reply.Error, nil)}
-			if reply.Meta.RequestID == ids[0] && reply.Error.Code == "DEPENDENCY_UNAVAILABLE" && strings.TrimSpace(reply.Error.Message) != "" {
+			if reply.Meta.RequestID == ids[0] && reply.Error.deploymentLookupEligible() {
 				err.RequestID = ids[0]
 			}
 			return err
