@@ -187,7 +187,7 @@ For managed Sources, select the `occ` TokenService now and follow the
    - Existing Kubernetes namespace: [prepare it for Compute](kubernetes-compute/networking-and-isolation.md#namespaces-and-isolation) with the external ownership annotation, Restricted labels and tenant RoleBindings, then register via [`existingNamespace`](../namespaces.md#ownership-and-supported-operations).
      Never pass the OCE display name (for example, `team-test`) or `controlPlanePeer.namespace`.
 
-2. Install the rendered [admission policy and deny binding](../../flows/strands-box-companion.md#stock-launcher) for that Kubernetes namespace before enabling the RuntimeClass exemption; verify tenant RBAC and exclude alternate writers first.
+2. For a Restricted Namespace, install the rendered [admission policy and deny binding](../../flows/strands-box-companion.md#stock-launcher) before enabling the RuntimeClass exemption. Verify tenant RBAC and exclude alternate writers first. For Kubernetes 1.36 with Baseline enforcement, follow the [guarded tenant procedure](kubernetes-compute/configuration.md#guarded-stock-box-tenant) and verify its independently supplied all-Pod guard before switching enforcement.
 3. Configure `drivers.compute.configuration` and `strands-box-sandbox` with the Compute settings, `network.providerHarness` supervisor route, matching `kubernetes.io/arch` (`arm64` or `amd64`) and node seccomp profile, and control-plane peer. Replace `oce-0123456789abcde` with your Kubernetes namespace name:
 
 ```yaml
@@ -258,3 +258,11 @@ Only the named Agent uses this Source under `v8` `standalone` admission. Leave `
 - **Material limits.** Each JSON file (`material.json` / `tokens.json`) has a 64 KiB cap. Each secret must be 16–4096 printable ASCII bytes (`0x21`–`0x7E`) not starting with `strands_box_`. Static model/API Source updates return `409` while referenced by any active or retained revision (retire before rotating).
 - **Withdrawal.** Model Source withdrawal blocks new OCC HTTP chats; withdrawing only a GitHub or direct Source keeps chat working. After any Source withdrawal, refresh checks reject all Sources on that revision offline too (also verifying running state, grants, repository access and `credential_source:operate`). Already-authorized writes or provider mints (returning `503`) cannot be undone.
 - **Stop.** Running Pods keep static model/API keys and cached Git/OAuth tokens until expiry or provider revocation, but Stop blocks new OCC chats. Withdrawal completes as `revoked` only once the Pod and copies disappear. Retain the matching controller registration until cleanup completes; deployment, refresh and observation require an unchanged configuration while Stop and cleanup tolerate changes.
+
+### Check a denied shell command
+
+The stock launcher uses Node.js to start the Harness. Box checks separately
+whether the shell may start each program. If `node --version` exits with code
+126 and reports `[default-deny]` for `/usr/local/bin/node`, the shell lacks
+permission to run Node.js. Run your Node.js tests in CI or on your development
+machine.
