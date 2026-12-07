@@ -41,88 +41,16 @@ import {
 import { OpenShellSandboxDriver } from "../drivers/sandbox/openshell/driver.ts";
 import {
   compileOpenShellCredentialPolicy,
+  OPEN_SHELL_UNSUPPORTED_CREDENTIAL_POLICY,
   openShellCredentialPathsOverlap,
   openShellCredentialMethodLimits,
 } from "../drivers/sandbox/openshell/credential-policy.ts";
+import { OpenShellSandboxConfigurationFailure } from "../drivers/sandbox/openshell/errors.ts";
 import { openShellRepositoryMetadataRequest } from "../drivers/sandbox/openshell/git-network-policy.ts";
-import { openShellNetworkRouteMayOverlap } from "../drivers/sandbox/openshell/policy.ts";
 import {
   isGitHubAppSourceScopeCurrent,
   qualifyGitHubAppSourceScopeWithCeiling,
 } from "../connections/github-app-enrollment.ts";
-
-// OpenShell selects a credential by endpoint path, so two direct bindings on the same host and
-// port need disjoint paths. Identify bindings only by their saved environment variable names so
-// a deployer with operate-only Source access never learns Source display names or Template hosts.
-function directRouteOverlapReason(policy: DeploymentPolicy): string | undefined {
-  const direct = policy.bindings
-    .filter(({ consumer }) => consumer.kind === "credential_source")
-    .map(({ bindingRef, projection }) => ({
-      environment: projection.environment,
-      requests: (
-        policy.injectionPolicies.find((entry) => entry.bindingRef === bindingRef)
-          ?.allowedRequests ?? []
-      ).flatMap(({ host, ports, requestPolicy }) => {
-        const port = ports[0]?.from;
-        return port !== undefined &&
-          ports.length === 1 &&
-          ports[0]?.to === port &&
-          requestPolicy?.type === "http"
-          ? [{ host: host.toLowerCase(), port, path: requestPolicy.path }]
-          : [];
-      }),
-    }));
-  for (let index = 1; index < direct.length; index += 1) {
-    const current = direct[index]!;
-    for (let earlierIndex = 0; earlierIndex < index; earlierIndex += 1) {
-      const earlier = direct[earlierIndex]!;
-      if (
-        current.requests.some((request) =>
-          earlier.requests.some(
-            (other) =>
-              request.host === other.host &&
-              request.port === other.port &&
-              openShellCredentialPathsOverlap(request.path, other.path),
-          ),
-        )
-      ) {
-        return `The direct credential Sources bound to ${earlier.environment} and ${current.environment} approve overlapping paths on the same host and port. Make their Template paths disjoint or remove one binding.`;
-      }
-    }
-  }
-  return undefined;
-}
-
-// The compile refuses a credential route that an Installation default network rule may reach,
-// unless the model route owns that host and port; name the direct route it refused for that.
-function directRouteDefaultsReason(
-  policy: DeploymentPolicy,
-  defaults: unknown,
-): string | undefined {
-  const requests = (kind: "model" | "credential_source") =>
-    policy.bindings
-      .filter(({ consumer }) => consumer.kind === kind)
-      .flatMap(({ bindingRef, projection }) =>
-        (
-          policy.injectionPolicies.find((entry) => entry.bindingRef === bindingRef)
-            ?.allowedRequests ?? []
-        ).map(({ host, ports }) => ({
-          environment: projection.environment,
-          host: host.toLowerCase(),
-          port: ports[0]?.from ?? 0,
-        })),
-      );
-  const model = requests("model");
-  const reached = requests("credential_source").find(
-    ({ host, port }) =>
-      !model.some((route) => route.host === host && route.port === port) &&
-      openShellNetworkRouteMayOverlap(defaults, { host, port }),
-  );
-  return (
-    reached &&
-    `An Installation default network rule already reaches a destination that the direct credential Source bound to ${reached.environment} approves. Remove it from the Source's Template, or ask an Installation administrator to remove the rule.`
-  );
-}
 
 // The OpenShell Sandbox adds a node enrollment rule for the Workspace route's host and port, on
 // every path unless the route is inspected, so a direct route there is admitted but never
@@ -182,22 +110,11 @@ export function supportsOpenShellCredentialDeployment({
   explain?: ((reason: string) => void) | undefined;
 }): boolean {
   try {
-    const defaults = sandbox.admitNetworkPolicy([], 1).defaults;
-    let credentialRoutes: ReturnType<typeof compileOpenShellCredentialPolicy>["credentialRoutes"];
-    try {
-      ({ credentialRoutes } = compileOpenShellCredentialPolicy(
-        policy,
-        defaults,
-        proxy.nativeSourceOwner,
-      ));
-    } catch {
-      const reason =
-        directRouteOverlapReason(policy) ?? directRouteDefaultsReason(policy, defaults);
-      if (reason !== undefined) {
-        explain?.(reason);
-      }
-      return false;
-    }
+    const { credentialRoutes } = compileOpenShellCredentialPolicy(
+      policy,
+      sandbox.admitNetworkPolicy([], 1).defaults,
+      proxy.nativeSourceOwner,
+    );
     // OCC already intersected the requests with each Source Template. In OpenShell
     // a denial wins across endpoints, so a narrower HEAD grant could be ineffective.
     // Refuse that conflict on admission. Withdrawal must still compile saved policies.
@@ -226,7 +143,14 @@ export function supportsOpenShellCredentialDeployment({
     }
     // TODO(1.0 strict policy): require HTTPS when native support is available.
     return true;
-  } catch {
+  } catch (error) {
+    // A named compile refusal tells the operator what to change; the generic one does not.
+    if (
+      error instanceof OpenShellSandboxConfigurationFailure &&
+      error.message !== OPEN_SHELL_UNSUPPORTED_CREDENTIAL_POLICY
+    ) {
+      explain?.(error.message);
+    }
     return false;
   }
 }

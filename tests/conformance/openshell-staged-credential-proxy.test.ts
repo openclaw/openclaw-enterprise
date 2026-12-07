@@ -5460,7 +5460,10 @@ test("OpenShell direct credential_source policy enforces HEAD deny_rules, wildca
           { bindingRef: overlapBinding.bindingRef, allowedRequests: [bearer(overlapRequest)] },
         ],
       }),
-    /staged native credential policy is unsupported/i,
+    {
+      message:
+        "The direct credential Sources bound to STRIPE_API_KEY and OTHER_API_KEY approve overlapping paths on the same host and port. Make their Template paths disjoint or remove one binding.",
+    },
   );
 
   // One binary can use both Sources on the same host only when their paths are disjoint.
@@ -5926,8 +5929,15 @@ test("OpenShell keeps an any-executable direct route to its own paths beside sav
       endpoints: [{ host, ports: [port] }],
     },
   });
-  refused(policyWith([daily]), "default rule, same host", defaultRule(reports, 443));
-  refused(policyWith([daily]), "default rule, wildcard host", defaultRule("*.example.com", 443));
+  for (const host of [reports, "*.example.com"]) {
+    assert.throws(
+      () => compileOpenShellCredentialPolicy(policyWith([daily]), defaultRule(host, 443)),
+      {
+        message:
+          "An Installation default network rule already reaches a destination that the direct credential Source bound to REPORTS_TOKEN approves. Remove it from the Source's Template, or ask an Installation administrator to remove the rule.",
+      },
+    );
+  }
   for (const defaults of [defaultRule(reports, 8443), defaultRule("other.example.com", 443)]) {
     assert.deepEqual(routesOf(policyWith([daily]), defaults), [directRoute]);
   }
@@ -5954,7 +5964,10 @@ test("OpenShell keeps an any-executable direct route to its own paths beside sav
     ],
   );
   assert.equal(new Set(two.map(({ provider }) => provider)).size, 2);
-  refused(policyWith([daily], [other("/v1/**")]), "two direct bindings, overlapping paths");
+  assert.throws(() => compileOpenShellCredentialPolicy(policyWith([daily], [other("/v1/**")])), {
+    message:
+      "The direct credential Sources bound to OTHER_TOKEN and REPORTS_TOKEN approve overlapping paths on the same host and port. Make their Template paths disjoint or remove one binding.",
+  });
 
   // The model route keeps its executable while a direct route on the same host names every
   // executable. Their paths must be disjoint, whatever the methods.
@@ -6178,8 +6191,7 @@ test("OpenShell keeps the any-executable model route to its own paths beside sav
     "retained pinned-binary model route with unrelated L4 grant",
   );
 
-  // Installation defaults on the model host and port do not refuse the model route; the render
-  // takes that port of the model host away from them, so only the approved path stays reachable.
+  // Rendering removes a listed port from an exact host, leaving only the approved model path.
   const defaults = {
     baseline: {
       name: "baseline",
@@ -6191,6 +6203,95 @@ test("OpenShell keeps the any-executable model route to its own paths beside sav
     },
   };
   assert.deepEqual(routesOf(policyWith([model]), defaults), [modelRoute]);
+  // The render strips only an exact host's listed port. A default it would leave on the model
+  // host and port is refused by name, so OpenShell never rejects the policy after retries.
+  const defaultWith = (endpoint: Readonly<Record<string, unknown>>) => ({
+    ...defaults,
+    wild: { name: "wild", binaries: [{ path: "/usr/bin/python3" }], endpoints: [endpoint] },
+  });
+  const wildcard = `*${host.slice(host.indexOf("."))}`;
+  const refusedDefault = {
+    message:
+      "An Installation default network rule covers the model credential host. Name the host exactly and list its ports, or remove the rule.",
+  };
+  for (const endpoint of [
+    { host: wildcard, ports: [443] },
+    // OCC refuses even an inspected default if it still covers the model host and port.
+    { host: wildcard, ports: [443], protocol: "rest", access: "NETWORK_ACCESS_PRESET_READ_ONLY" },
+    { host: "a*.openai.com", ports: [443] },
+    { host: "a[p_]i.openai.com", ports: [443] },
+    { host: "a*[_p]i.openai.com", ports: [443] },
+    { host: "a[!_]i.openai.com", ports: [443] },
+    { host: "a[m-r_]i.openai.com", ports: [443] },
+    { host: "api.*.com", ports: [443] },
+    { host: wildcard, port: 443 },
+    { host, port: 443 },
+    { host },
+  ]) {
+    assert.throws(
+      () => compileOpenShellCredentialPolicy(policyWith([model]), defaultWith(endpoint)),
+      refusedDefault,
+      JSON.stringify(endpoint),
+    );
+  }
+  for (const endpoint of [
+    { host: host.toUpperCase(), ports: [443, 8443] },
+    { host: wildcard, ports: [8443] },
+    { host: wildcard, ports: [8443], protocol: "rest", access: "NETWORK_ACCESS_PRESET_READ_ONLY" },
+    { host: "a[p_]i.openai.com", ports: [8443] },
+    { host: "a[q_]i.openai.com", ports: [443] },
+    { host: "a[!p_]i.openai.com", ports: [443] },
+    { host: "a[^_]i.openai.com", ports: [443] },
+    // A selector with a trailing dot matches no host in OpenShell: accepted, as before.
+    { host: `${host}.`, ports: [443] },
+    // A numeric destination does not name the model host: accepted, as before.
+    { host: "10.0.0.7", ports: [443] },
+  ]) {
+    assert.deepEqual(
+      routesOf(policyWith([model]), defaultWith(endpoint)),
+      [modelRoute],
+      JSON.stringify(endpoint),
+    );
+  }
+
+  // A single star covers one DNS label. A recursive star also covers a deeper model host.
+  const deeperModel = policyWith([anyRoute("deep.api.openai.com", "/v1/responses")]);
+  assert.deepEqual(routesOf(deeperModel, defaultWith({ host: wildcard, ports: [443] })), [
+    modelRoute,
+  ]);
+  assert.throws(
+    () =>
+      compileOpenShellCredentialPolicy(
+        deeperModel,
+        defaultWith({ host: "**.openai.com", ports: [443] }),
+      ),
+    refusedDefault,
+  );
+
+  // OpenShell's TLD restriction applies to a leading whole-label wildcard, not a short
+  // partial selector over the stock Codex model destination.
+  const codexPath = "/backend-api/codex/responses";
+  const codexModel = policyWith([anyRoute("chatgpt.com", codexPath)]);
+  for (const selector of ["chat*.com", "chatgpt.*", "c[h*]atgpt.com"]) {
+    assert.throws(
+      () =>
+        compileOpenShellCredentialPolicy(codexModel, defaultWith({ host: selector, ports: [443] })),
+      refusedDefault,
+      selector,
+    );
+  }
+  for (const endpoint of [
+    { host: "chat*.com", ports: [8443] },
+    { host: "chatz*.com", ports: [443] },
+    { host: "*.com", ports: [443] },
+    { host: "**.com", ports: [443] },
+  ]) {
+    assert.deepEqual(
+      routesOf(codexModel, defaultWith(endpoint)),
+      [["model", ANY_EXECUTABLE, codexPath]],
+      JSON.stringify(endpoint),
+    );
+  }
 
   // A direct binding on the model host keeps disjoint paths. Each path is bound to its own
   // Provider, so the model key never reaches the direct path and the direct key never
@@ -6502,8 +6603,6 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
     projection: { environment: "GITHUB_TOKEN" },
   };
   const directSourceId = "cs_direct_oauth";
-  f.sourceVersions.set(repository.sourceRef.id, "gh-v1");
-  f.sourceVersions.set(directSourceId, "direct-v1");
   const directBinding = {
     bindingRef: `credential_source:${directSourceId}`,
     sourceRef: {
@@ -6755,31 +6854,37 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
     assert.throws(otherExecutable, /overlaps the Repository credential route/i);
   }
 
-  // Configure all three bindings on the Sandbox and verify live withdrawal preserves repository + model.
-  f.sandbox.spec.policy = structuredClone(baseline);
-  f.state.policyStatus = {
-    revision: { version: 1, status: "POLICY_STATUS_LOADED", policy: baseline },
-    active_version: 1,
-  };
-  await f.proxy.configureDeployment(context, {
-    ...configuration,
-    bindings: [
-      f.suppliedBinding,
-      {
-        binding: repository,
-        resolveCredential: async () => ({ credential: "synthetic-gh-token", version: "gh-v1" }),
-      },
-      {
-        binding: directBinding,
-        resolveCredential: async () => ({
-          credential: "synthetic-direct-oauth-v1",
-          version: "direct-v1",
-          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
-        }),
-      },
-    ],
-    injectionPolicies: context.revision.credentialDeployment!.injectionPolicies,
-  });
+  async function configure(target: typeof f, deployment: CredentialDeploymentContext) {
+    target.sourceVersions.set(repository.sourceRef.id, "gh-v1");
+    target.sourceVersions.set(directSourceId, "direct-v1");
+    target.sandbox.spec.policy = structuredClone(baseline);
+    target.state.policyStatus = {
+      revision: { version: 1, status: "POLICY_STATUS_LOADED", policy: baseline },
+      active_version: 1,
+    };
+    await target.proxy.configureDeployment(deployment, {
+      ...configuration,
+      bindings: [
+        target.suppliedBinding,
+        {
+          binding: repository,
+          resolveCredential: async () => ({ credential: "synthetic-gh-token", version: "gh-v1" }),
+        },
+        {
+          binding: directBinding,
+          resolveCredential: async () => ({
+            credential: "synthetic-direct-oauth-v1",
+            version: "direct-v1",
+            expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+          }),
+        },
+      ],
+      injectionPolicies: deployment.revision.credentialDeployment!.injectionPolicies,
+    });
+    observeConfiguredPolicy(target, baseline);
+  }
+
+  await configure(f, context);
   const modelProviderName = openShellProviderName(binding.sourceRef.id);
   const repoProviderName = openShellProjectedCredentialProviderName(
     repository.sourceRef.id,
@@ -6793,8 +6898,6 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
     [...(f.sandbox.spec.providers ?? [])].sort(),
     [directProviderName, modelProviderName, repoProviderName].sort(),
   );
-
-  observeConfiguredPolicy(f, baseline);
 
   // Model the live grant and withdrawal state independently of the persisted Provider.
   let directRenewalAuthorized = true;
@@ -6910,6 +7013,7 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
     [...(f.sandbox.spec.providers ?? [])].sort(),
     [modelProviderName, repoProviderName].sort(),
   );
+  assert.ok(f.state.policyStatus);
   assert.equal(
     Object.values(record(record(f.state.policyStatus.revision).policy).network_policies as Wire)
       .flatMap((rule) => (record(rule).endpoints as Wire[] | undefined) ?? [])
@@ -6929,42 +7033,8 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
   // Verify the reverse withdrawal order (repository first, then directBinding second) on a fresh
   // Sandbox also preserves live execution and detaches only the selected Provider each step.
   const f2 = await fixture(t);
-  f2.sourceVersions.set(repository.sourceRef.id, "gh-v1");
-  f2.sourceVersions.set(directSourceId, "direct-v1");
-  const context2: CredentialDeploymentContext = {
-    ...f2.context,
-    revision: {
-      ...f2.context.revision,
-      ...(readOnly && { repositoryCredentials }),
-      sandboxPolicy: context.revision.sandboxPolicy!,
-      credentialDeployment: context.revision.credentialDeployment!,
-    },
-  };
-  f2.sandbox.spec.policy = structuredClone(baseline);
-  f2.state.policyStatus = {
-    revision: { version: 1, status: "POLICY_STATUS_LOADED", policy: baseline },
-    active_version: 1,
-  };
-  await f2.proxy.configureDeployment(context2, {
-    ...configuration,
-    bindings: [
-      f2.suppliedBinding,
-      {
-        binding: repository,
-        resolveCredential: async () => ({ credential: "synthetic-gh-token-2", version: "gh-v1" }),
-      },
-      {
-        binding: directBinding,
-        resolveCredential: async () => ({
-          credential: "synthetic-direct-oauth-2",
-          version: "direct-v1",
-          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
-        }),
-      },
-    ],
-    injectionPolicies: context2.revision.credentialDeployment!.injectionPolicies,
-  });
-  observeConfiguredPolicy(f2, baseline);
+  const context2 = { ...f2.context, revision: context.revision };
+  await configure(f2, context2);
   await f2.proxy.removeDeployment(context2, {
     targetRef: configuration.targetRef,
     bindingRefs: [repository.bindingRef],
@@ -6979,6 +7049,106 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
     bindingRefs: [directBinding.bindingRef],
   });
   assert.deepEqual(f2.sandbox.spec.providers, [modelProviderName]);
+
+  if (readOnly) {
+    await t.test(
+      "withdraw a direct Source beside a repository and a saved model default",
+      async (t) => {
+        const saved = await fixture(t);
+        await configure(saved, { ...saved.context, revision: context.revision });
+
+        // Restore the inspected default an older revision could keep on the model host.
+        // The creation baseline, loaded policy and effective policy all carried this rule.
+        const retained = {
+          name: "retained",
+          binaries: [{ path: "/usr/bin/python3" }],
+          endpoints: [
+            {
+              host: "*.openai.com",
+              ports: [443],
+              protocol: "rest",
+              access: "NETWORK_ACCESS_PRESET_READ_ONLY",
+            },
+          ],
+        };
+        const restore = (policy: Wire) => ({
+          ...policy,
+          network_policies: { ...record(policy.network_policies), retained },
+        });
+        const revision = {
+          ...context.revision,
+          sandboxPolicy: { ...snapshot, defaults: { ...snapshot.defaults, retained } },
+        };
+        const target = { ...saved.context, revision };
+        const creation = restore(baseline);
+        saved.sandbox.spec.policy = creation;
+        const loaded = () => record(saved.state.policyStatus!.revision);
+        loaded().policy = restore(record(loaded().policy));
+        saved.state.config!.policy = restore(record(saved.state.config!.policy));
+        assert.throws(
+          () => openShellRepositoryDeploymentPolicy(revision, creation, allRoutes),
+          /default network rule covers the model credential host/,
+        );
+        const withdraw = (bindingRef: string) =>
+          saved.proxy.removeDeployment(target, {
+            targetRef: configuration.targetRef,
+            bindingRefs: [bindingRef],
+          });
+        const expected = structuredClone(record(loaded().policy));
+        const rules = record(expected.network_policies);
+        const selected = Object.keys(rules).filter((name) =>
+          (record(rules[name]).endpoints as Wire[]).some((endpoint) => endpoint.path === "/user"),
+        );
+        assert.equal(selected.length, 1);
+        delete rules[selected[0]!];
+
+        // A loaded reduction is insufficient while the effective policy differs.
+        saved.state.policyUpdateReadback = "widened";
+        await assert.rejects(
+          withdraw(directBinding.bindingRef),
+          /effective reduced policy is unsafe/,
+        );
+        assert.deepEqual(saved.state.detaches, []);
+        assert.deepEqual(loaded().policy, expected);
+        const version = loaded().version;
+        saved.sandbox.spec.policy = creation;
+        saved.state.policyUpdateReadback = "normal";
+        const effective = record(record(saved.state.config!.policy).network_policies);
+        delete effective.unexpected_github;
+        // A matching name alone cannot identify the saved rule.
+        effective.retained = { ...retained, binaries: [{ path: "/usr/bin/curl" }] };
+        await assert.rejects(
+          withdraw(directBinding.bindingRef),
+          /effective reduced policy is unsafe/,
+        );
+        effective.retained = retained;
+        // The saved default cannot stand in for the model's effective credential marker.
+        const model = Object.values(effective)
+          .flatMap((rule) => record(rule).endpoints as Wire[])
+          .find((endpoint) => endpoint.path === "/v1/responses")!;
+        assert.equal(model.provider_credentialed, true);
+        delete model.provider_credentialed;
+        await assert.rejects(
+          withdraw(directBinding.bindingRef),
+          /effective reduced policy is unsafe/,
+        );
+        assert.deepEqual(saved.state.detaches, []);
+        model.provider_credentialed = true;
+        await withdraw(directBinding.bindingRef);
+        // The saved wildcard still covers the model, even after the direct Source is gone.
+        await assert.rejects(
+          withdraw(binding.bindingRef),
+          /still permits the selected credential path/,
+        );
+        assert.equal(loaded().version, version);
+        assert.deepEqual(loaded().policy, expected);
+        assert.deepEqual(
+          [...(saved.sandbox.spec.providers ?? [])].sort(),
+          [modelProviderName, repoProviderName].sort(),
+        );
+      },
+    );
+  }
 
   // Verify standalone (model + direct, no repository) live withdrawal routes through
   // sandbox.withdrawStagedCredentialRoute and detaches only the direct Provider.

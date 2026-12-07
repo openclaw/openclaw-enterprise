@@ -1,7 +1,7 @@
 ---
 created: 2026-10-15
-updated: "2026-12-03"
-last_updated_session: "authoring-run/90ae7158-257c-416f-9617-c3d64a444480"
+updated: "2026-12-06"
+last_updated_session: "authoring-run/90cba007-06cc-4530-aaea-d020434ca045"
 ---
 
 # Agent sandbox policy flow
@@ -149,17 +149,20 @@ CLI `--file` sends checked JSON.
 ### 3. Reconcile provider effects
 
 `apps/controller/src/worker/sandbox-policy.ts:reconcileSandboxPolicy` locks the
-same lifecycle owners and rechecks current authority, ceiling, Driver identity,
-and Compute placement. Shared definition and provider admission are rerun before
-provider effects. One pass records the provider CAS version; a later pass
-can mutate with that fixed version and operation ID. Provider reads and effects
-are bounded by the claim lease. Database and audit failures roll back the pass.
+same owners and rechecks authority, ceiling, Driver, placement and admission.
+One pass records the provider CAS version. A later pass writes with that version
+and operation ID. The lease limits provider calls. Database or audit failure
+rolls back the pass.
+
+For [withdrawal](../reference/credential-sources/withdrawal.md#withdraw-a-source-from-an-agent),
+OpenShell reconstructs saved defaults. Proxy uses `withdrawRepositoryDeploymentRoute`
+with a repository binding. Otherwise Sandbox uses `withdrawStagedCredentialRoute`.
+Observation and application still check for conflicts.
 
 `apps/controller/src/drivers/sandbox/openshell/driver.ts` verifies exact provider
 ownership, preserves the Sandbox's static policy and generated access, and uses
-native status/UpdateConfig RPCs. A full candidate match plus loaded active version
-is required for `applied`. If the current resource version already differs from the
-pinned version and the policy does not match, the worker fails before it sends a write.
+native status/UpdateConfig RPCs. Before writing, the Worker fails if the resource
+version changed and the policy differs from the candidate.
 After a refused write, the worker reads the provider again and confirms its lease.
 A matching policy still loading is deferred within the deadline, `applied` is recorded
 only for a loaded active match, and a changed resource version with a nonmatch fails as
@@ -263,6 +266,8 @@ counters, controls and empty rows.
 
 ## Changelog
 
+- 2026-12-06 04:23: Trace repository withdrawal. (authoring-run/90cba007-06cc-4530-aaea-d020434ca045 - ddfc88a825ed8656c1218147d3b5775ed640422e)
+- 2026-12-06 02:48: Trace withdrawal against older model defaults. (authoring-run/b0663e9d-203e-4d79-800f-6f2815d75711 - 0dc718f746e0de66ea964ea8c5a5cfadb2af1220)
 - 2026-12-03 19:38: Check retained OpenShell policies on return. (authoring-run/90ae7158-257c-416f-9617-c3d64a444480 - 81652bb359db300f0fbe213d94cbfcad501e5e39)
 
 - 2026-11-26 04:30: Trace public metadata routes derived from Repository grants. (authoring-run/7d89351c-291e-4e5a-828d-3c7c81cdb253 - 28b1973112c415befd20b168336bbfaa6cbc09fb)

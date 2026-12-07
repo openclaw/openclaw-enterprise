@@ -732,6 +732,7 @@ export class ManagedOpenShellSandbox extends OpenShellSandboxDriver {
         sandbox,
         policy,
         revision.sandboxPolicy,
+        operation,
       )!;
       const fixed = { ...asRecord(policy.network_policies) };
       for (const [name, rule] of Object.entries(attached.admitted.network_policies)) {

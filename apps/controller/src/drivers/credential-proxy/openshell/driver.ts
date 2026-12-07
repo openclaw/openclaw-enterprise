@@ -1257,6 +1257,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     context: CredentialDeploymentContext,
     sandbox: Parameters<typeof assertOpenShellPushedTarget>[0],
     routes: readonly OpenShellCredentialRoute[],
+    operation?: "withdraw",
   ) {
     const baseline = asRecord(sandbox?.spec?.policy);
     if (
@@ -1272,6 +1273,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         baseline,
         routes,
         this.nativeSourceOwner,
+        operation,
       );
     } catch {
       throw new OpenShellCredentialDeliveryRefusedError();
@@ -1360,7 +1362,13 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     if (!client.getPolicyStatus || !client.updatePolicy || !client.getSandboxConfig) {
       throw new DependencyUnavailableError("The combined credential policy cannot be reduced.");
     }
-    const admitted = this.repositoryPolicies(context, target.sandbox, routes).combined;
+    // Reconstruct the saved rules only for reduction. Delivery must still pass current checks.
+    const { combined: admitted, withdrawalDefaults } = this.repositoryPolicies(
+      context,
+      target.sandbox,
+      routes,
+      "withdraw",
+    );
     const admittedNetworks = asRecord(admitted.network_policies);
     const request = { workspace: target.workspace, sandbox: target.name };
     const current = await client.getPolicyStatus(request, context.signal);
@@ -1424,7 +1432,12 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
         routes,
       ) ||
       (retained.length > 0 &&
-        !openShellPushedPolicyMatches(observed.policy, effective.policy, retained)) ||
+        !openShellPushedPolicyMatches(
+          observed.policy,
+          effective.policy,
+          retained,
+          withdrawalDefaults,
+        )) ||
       overlapsSelected(effectiveNetworks)
     ) {
       throw new SandboxNetworkPolicyConflictError(

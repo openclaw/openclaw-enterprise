@@ -203,9 +203,9 @@ or the [OpenShell custody requirements](../../reference/credential-sources/opens
 Complete [Installation setup](deploy-first-agent.md#prepare-the-installation), then
 follow the [personally owned Codex login procedure](deploy-first-agent.md#use-a-personally-owned-codex-login)
 to create and deploy the Agent, including browser chat and the Kubernetes peer
-policies. The Installation must allow the
-[preset requests](../../reference/credential-sources.md#codex-account-model-requests)
-for the Codex executable. Verify a model response.
+policies. Every process in the Sandbox can use the
+[preset requests](../../reference/credential-sources.md#codex-account-model-requests),
+which need no Installation ceiling entry. Verify a model response.
 
 Under **Model credential**, select a readable, ready built-in Codex OAuth Source
 in the same Namespace to reuse it, or choose **Sign in with OAuth** to start a
