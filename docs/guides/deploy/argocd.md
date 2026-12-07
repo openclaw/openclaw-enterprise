@@ -131,4 +131,8 @@ On GitHub, open `cluster-browser-access.md` in the same directory for browser ac
 
 ## Remove the example
 
-Delete the Agent first. In the platform cleanup, keep the OCC, listener and policy steps. Skip `helm uninstall openshell-gateway` and its Helm verification when Argo owns OpenShell. Retire OpenShell before Agent Sandbox, after checking all consumers. Remove the Application definitions from any parent first. Use non-cascading deletion (`argocd app delete <app> --cascade=false`) to retain resources for individual review. Cascading deletion can remove shared CRDs and their instances. Preserve namespaces, claims, databases and matching keys until their owners approve disposal.
+Delete the Agent while OCC is running. Remove only resources you created for this installation. Leave reused dependencies, namespaces, keys, policies and storage with their owners.
+
+1. Follow the platform cleanup for your OCC Helm release and its listener. **Skip the OpenShell Helm uninstall and the check that the release is absent.** A release with that name may belong to another team.
+2. For Applications you created, remove their definitions from any parent first. Use non-cascading deletion (`argocd app delete <app> --cascade=false`) to keep resources for individual review. Cascading deletion can remove shared CRDs and their instances.
+3. Check for other consumers before retiring OpenShell, then Agent Sandbox. Preserve claims, databases and matching keys until their owners approve disposal.
