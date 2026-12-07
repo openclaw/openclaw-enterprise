@@ -2,6 +2,7 @@ import { modelAdmission } from "./sandbox-driver-installation-fixture.ts";
 import { dedicatedModelDelivery } from "../../apps/controller/src/composition/installation-config.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import {
   type IncomingHttpHeaders,
@@ -10,6 +11,8 @@ import {
 } from "node:http";
 import { request as httpsRequest, Server as HttpsServer } from "node:https";
 import { stripTypeScriptTypes } from "node:module";
+import { Server as NetServer, Socket } from "node:net";
+import { addAbortSignal } from "node:stream";
 import { text } from "node:stream/consumers";
 import test from "node:test";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
@@ -21,6 +24,7 @@ import {
   createConsoleAppFixture,
   grantMember,
   memberRole,
+  startHttpsIngress,
 } from "../helpers/console-app.mjs";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { bindRole, grantRole, liftRestriction, restrict } from "../helpers/iam-grants.ts";
@@ -1054,6 +1058,43 @@ test("Console HTTPS ingress stops listening before it closes connections and awa
     assert.equal(listeningAtSweep, false);
     assert.equal(closeCallbackRan, true);
   });
+});
+
+test("Console HTTPS ingress closes accepted connections before TLS completes", async (t) => {
+  // Observe the real listener so a client-side connect alone cannot satisfy the test.
+  const listen = t.mock.method(NetServer.prototype, "listen", { times: 1 });
+  const ingress = await startHttpsIngress({ port: 0, upstreamPort: undefined, tls: undefined });
+  let closing: Promise<void> | undefined;
+  const signal = AbortSignal.timeout(5_000);
+  const client = addAbortSignal(signal, new Socket());
+  let clientError: Error | undefined;
+  client.on("error", (error: NodeJS.ErrnoException) => {
+    if (error.code !== "ECONNRESET") {
+      clientError = error;
+    }
+  });
+  const closed = new Promise<void>((resolve) => client.once("close", () => resolve()));
+  try {
+    const server = listen.mock.calls[0]?.this;
+    assert.ok(server instanceof HttpsServer);
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    // Send no TLS bytes. Shutdown must release this accepted peer on its own.
+    const [[peer]] = await Promise.all([
+      once(server, "connection", { signal }),
+      once(client.connect(address.port, "127.0.0.1"), "connect", { signal }),
+    ]);
+    assert.ok(peer instanceof Socket);
+    assert.equal(peer.remotePort, client.localPort);
+    assert.equal(peer.destroyed, false);
+    closing = ingress.close();
+    await Promise.all([closing, closed]);
+    assert.equal(signal.aborted, false, "only aborting the client released the ingress");
+    assert.ifError(clientError);
+  } finally {
+    client.destroy();
+    await (closing ?? ingress.close());
+  }
 });
 
 test("console scripts and styles are compressed when accepted; the shell and binaries are not", async (t) => {

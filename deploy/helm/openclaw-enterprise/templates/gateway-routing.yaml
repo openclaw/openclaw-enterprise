@@ -264,6 +264,8 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: openclaw-enterprise-strands-worker-readiness
+  labels:
+    {{- include "openclaw.labels" (dict "root" . "component" "gateway-routing") | nindent 4 }}
 spec:
   podSelector:
     matchLabels:

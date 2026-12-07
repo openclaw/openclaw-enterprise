@@ -135,6 +135,12 @@ that namespace remain trusted.
   reusable Source. For OCC storage, deletion must confirm absence. A Kubernetes
   finalizer can delay it. Retry through the owner after the object disappears.
 
+[OCC TokenService](../../apps/controller/src/drivers/token-service/occ/driver.ts)
+checks saved revision owners before replacing a static Source value.
+Admission and replacement lock the Namespace and Source. Staged admission
+serializes the owner check and write across Namespaces. Both PostgreSQL API
+modes and the Worker check saved owners at startup.
+
 ## Debugging and Verification
 
 Check the exact Source ID, Namespace, selected owner and both principals'

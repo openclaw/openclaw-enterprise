@@ -242,9 +242,12 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preConfigurationCredentialSources";
   }
   if (count === 121 && completedCount > 121) {
-    return "preHarnessCredentialSources";
+    return "preGitHubAssignmentVersion";
   }
   if (count === 122 && completedCount > 122) {
+    return "preHarnessCredentialSources";
+  }
+  if (count === 123 && completedCount > 123) {
     return "preNamespaceSecretRetirement";
   }
   if (count === completedCount) {

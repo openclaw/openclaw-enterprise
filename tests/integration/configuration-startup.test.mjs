@@ -139,7 +139,7 @@ test("startup pairs the native Credential Proxy and refuses legacy proxy configu
   assert.equal(owner.require("credential_proxy").id, runtime.sandboxDriver.id);
   await assert.rejects(
     load({ ...configuration, drivers: { ...configuration.drivers, credential_proxy: null } }),
-    /legacy drivers\.credential_proxy startup setting is retired/,
+    /drivers\.credential_proxy must be one object/,
   );
   await assert.rejects(
     load({ ...configuration, repository: { openShell: {} } }),
@@ -787,6 +787,7 @@ test("closed Installation limits Compute and Configuration to its operator-bound
   );
   const { KubernetesObjectApi } = controllerRequire("@kubernetes/client-node");
   const configuration = credentialProxyInstallation();
+  delete configuration.drivers.credential_proxy;
   configuration.drivers.sandbox.configuration.gateway.operatorNamespaceLabels = {
     "openshell.ai/openclaw-workspace": "true",
   };
@@ -845,6 +846,7 @@ test("closed Installation limits Compute and Configuration to its operator-bound
       },
     }),
   });
+  assert.equal(drivers.credentialDeliveryRegistration, undefined);
   const { computeDriver: driver, configurationDriver } = drivers;
   const ns = {
     apiVersion: "v1",

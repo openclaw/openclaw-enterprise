@@ -241,7 +241,7 @@ async function modelSourceFixture(
       gatewayClient: gatewayClient ?? completeOpenShellGatewayClient(openShellWorkspaceProtocol()),
     });
   }
-  const composition = runtime ? installationControllerOptions(runtime.installation) : undefined;
+  const composition = runtime ? installationControllerOptions(runtime) : undefined;
   const sandboxDriver: SandboxDriver = runtime
     ? present(runtime.sandboxDriver)
     : nativeSandboxDriver();
@@ -2312,7 +2312,7 @@ test("Replacing an OpenAI Source with a fixed Codex Source drops the prior model
   let state: PlatformStateStore | undefined;
   const fixture = await createConsoleAppFixture(t, {
     provisionedPeople: [],
-    ...installationControllerOptions(runtime.installation),
+    ...installationControllerOptions(runtime),
     backends: runtime.installation.backend,
     credentialSourceDelivery: credentialSourceDeliveryBinding(runtime),
     namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,

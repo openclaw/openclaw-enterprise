@@ -9,6 +9,52 @@ see [Resume an installation in progress](deploy/production-handoff.md#resume-an-
 For all commands and flags, see the [CLI command reference](../reference/cli.md).
 To deploy through the browser, see [Create and deploy Agents in the console](../reference/console/create-and-deploy.md).
 
+## Install the CLI and start a local stack
+
+Use a trusted OCE checkout at the release tag you want. Check its
+[local requirements](quickstart.md#requirements) and
+[Kubernetes tools and engine setup](deploy/local-kubernetes-development.md#start-the-profile).
+For native Linux Podman, follow that guide's rootful startup and cleanup
+commands. Keep the system `PATH` in its `sudo env` command.
+
+For Docker or a rootful Podman machine, start the engine as usual. If both are
+installed and you want Podman, run `export OCC_DEVELOPMENT_CONTAINER_ENGINE=podman`.
+Replace `vX.Y.Z` with your tag. Run the installer from the checkout root.
+
+```bash
+bash ./install.sh --version vX.Y.Z --bin-dir "$HOME/.local/bin"
+```
+
+This installer verifies all downloads before it replaces any binaries. It
+prepares `kubectl`, `k3d` and `helm`, replaces `occ` last, then runs
+`occ dev up`. Use `--no-open` to skip opening a browser on versions that
+support it.
+
+The installer replaces one file at a time. An interruption can leave a mix of
+versions. Older installers can also replace files before a download fails.
+In either case, check the installed versions, fix the error and rerun the same
+script with the same version, directory and tool options.
+
+For normal shutdown or recovery, run the printed cleanup command from the same
+checkout and account. Keep its state directory and environment settings. If it
+names `<checkout>/bin/occ`, substitute the installed CLI. In the example above,
+use `"$HOME/.local/bin/occ"` with `$HOME/.local/bin` on your `PATH`.
+
+If startup fails, the binaries stay installed. Complete any requested cleanup,
+fix the reported problem and retry with `PATH="$HOME/.local/bin:$PATH" occ dev up`.
+
+To install only the CLI from any directory, use
+`bash /path/to/install.sh --version vX.Y.Z --no-start --skip-tools`.
+Without `--bin-dir`, the script uses `OCC_INSTALL_DIR`, then `XDG_BIN_HOME`, then
+`$HOME/.local/bin`. Without `--version`, it uses `OCC_VERSION` or the latest release.
+
+The release must include the Linux or macOS binary for your CPU (amd64 or arm64)
+and `SHA256SUMS`. Otherwise, build from source as described below. The script
+checks the binary against that release's checksum. Trust the download source,
+including any [mirror you configure](../reference/cheatsheets/environment-variables.md#cli).
+The script reuses matching local tool versions. Use `--force-tools` to download
+the tools again and check them against the hashes in the script.
+
 ## Connect to your Installation
 
 Choose the release tag `v<version>` that matches your controller, then download

@@ -1032,48 +1032,32 @@ func TestAgentRuntimeNamesTheExactSandboxLogsCommandForARestartingHarness(t *tes
 func TestAgentStopNamesTheDeployCommandThatStartsTheAgentAgain(t *testing.T) {
 	// A stale environment scope must not replace the explicitly selected Namespace in the hint.
 	t.Setenv("OCC_NAMESPACE", "ns_55555555-5555-4555-8555-555555555555")
-	var requests []string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests = append(requests, r.Method+" "+r.URL.Path)
-		w.Header().Set("Content-Type", "application/json")
-		if r.Method == http.MethodGet {
-			// Before the stop, the Agent runs its active revision.
-			_, _ = io.WriteString(w, `{"data":{"id":"agt_00000000-0000-4000-8000-000000000001","name":"running-agent","namespaceId":"ns_00000000-0000-4000-8000-000000000001","desiredRuntimeState":"running","activeRevisionId":"rev_00000000-0000-4000-8000-000000000001"},"meta":{"requestId":"req_1"}}`)
-			return
+	// Neither the presence nor the absence of an active revision establishes cleanup progress.
+	requestStop := func(activeRevisionID string, flags ...string) string {
+		t.Helper()
+		args := append([]string{"--namespace", testNamespaceID, "agent", "stop", testAgentID}, flags...)
+		out, notices, requests, err := runOCCWithNotices(t, map[string]string{
+			stopRequest: "raw:202 " + stopResponse(activeRevisionID),
+		}, args...)
+		if err != nil {
+			t.Fatal(err)
 		}
-		_, _ = io.WriteString(w, `{"data":{"id":"agt_00000000-0000-4000-8000-000000000001","name":"stopped-agent","namespaceId":"ns_00000000-0000-4000-8000-000000000001","desiredRuntimeState":"stopped"},"meta":{"requestId":"req_1"}}`)
-	}))
-	t.Cleanup(server.Close)
-	keyFile := writeKeyFile(t, `{"data":{"key":"test-key"}}`)
-	var out, errOut strings.Builder
-	command := New(&out, &errOut)
-	command.SetArgs([]string{"agent", "stop", "agt_00000000-0000-4000-8000-000000000001", "--url", server.URL, "--service-key-file", keyFile, "--namespace", "ns_00000000-0000-4000-8000-000000000001"})
-	if err := command.Execute(); err != nil {
-		t.Fatal(err)
+		if want := []string{stopRequest}; !slices.Equal(requests, want) {
+			t.Fatalf("requests = %v, want %v", requests, want)
+		}
+		want := `notice: stop requested; run "occ --namespace ` + testNamespaceID + ` agent deploy ` + testAgentID + `" to start the Agent again` + "\n"
+		if notices != want {
+			t.Fatalf("stderr = %q, want %q", notices, want)
+		}
+		return out
 	}
-	if want := []string{"GET /namespaces/ns_00000000-0000-4000-8000-000000000001/agents/agt_00000000-0000-4000-8000-000000000001", "POST /namespaces/ns_00000000-0000-4000-8000-000000000001/agents/agt_00000000-0000-4000-8000-000000000001/stop"}; !slices.Equal(requests, want) {
-		t.Fatalf("requests = %v, want %v", requests, want)
+	if out := requestStop(""); !strings.Contains(out, "stopped-agent") {
+		t.Fatalf("stdout = %q", out)
 	}
-	if !strings.Contains(out.String(), "stopped-agent") {
-		t.Fatalf("stdout = %q", out.String())
-	}
-	if want := "notice: stop requested; run \"occ --namespace ns_00000000-0000-4000-8000-000000000001 agent deploy agt_00000000-0000-4000-8000-000000000001\" to start the Agent again\n"; errOut.String() != want {
-		t.Fatalf("stderr = %q, want %q", errOut.String(), want)
-	}
-	// Structured output stays machine-readable: the notice goes to stderr only.
-	out.Reset()
-	errOut.Reset()
-	command = New(&out, &errOut)
-	command.SetArgs([]string{"agent", "stop", "agt_00000000-0000-4000-8000-000000000001", "-o", "json", "--url", server.URL, "--service-key-file", keyFile, "--namespace", "ns_00000000-0000-4000-8000-000000000001"})
-	if err := command.Execute(); err != nil {
-		t.Fatal(err)
-	}
+	out := requestStop(testRevision1ID, "-o", "json")
 	var decoded map[string]any
-	if err := json.Unmarshal([]byte(out.String()), &decoded); err != nil || decoded["id"] != "agt_00000000-0000-4000-8000-000000000001" {
-		t.Fatalf("json stdout = %q, %v", out.String(), err)
-	}
-	if want := "notice: stop requested; run \"occ --namespace ns_00000000-0000-4000-8000-000000000001 agent deploy agt_00000000-0000-4000-8000-000000000001\" to start the Agent again\n"; errOut.String() != want {
-		t.Fatalf("json stderr = %q, want %q", errOut.String(), want)
+	if err := json.Unmarshal([]byte(out), &decoded); err != nil || decoded["id"] != testAgentID || decoded["activeRevisionId"] != testRevision1ID {
+		t.Fatalf("json stdout = %q, %v", out, err)
 	}
 	stop, _, err := New(io.Discard, io.Discard).Find([]string{"agent", "stop"})
 	if err != nil || !strings.Contains(stop.Long, `run "occ agent deploy ID" to start the Agent again`) {

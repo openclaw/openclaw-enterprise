@@ -121,7 +121,10 @@ const missingCodexPluginCatalog =
 // These requests need the real Sandbox and Proxy pair. Admission ends before runtime creation.
 async function openShellDelivery(context: TestContext, userNamespaces: boolean) {
   const installation = buildSandboxInstallation();
-  Object.assign(installation.drivers, { token_service: { id: "occ", configuration: {} } });
+  Object.assign(installation.drivers, {
+    token_service: { id: "occ", configuration: {} },
+    credential_proxy: { id: installation.drivers.sandbox.id, implementation: "openshell" },
+  });
   Object.assign(installation.drivers.sandbox.configuration.kubernetes, { userNamespaces });
   const runtime = await loadInstallationFile(context, installation, {
     createOpenShellBackend: (definition) =>

@@ -1,5 +1,6 @@
 import {
   DriverConfigurationsResponse,
+  InstallationDriverConfigurationsResponse,
   ConfigurationValidationResponse,
 } from "./driver-configurations.ts";
 import {
@@ -1929,7 +1930,7 @@ export const occApiRoutes = [
     tags: ["Installation"],
     schema: {
       querystring: EmptyQuery,
-      response: { 200: DriverConfigurationsResponse, ...readErrors },
+      response: { 200: InstallationDriverConfigurationsResponse, ...readErrors },
     },
   },
   {

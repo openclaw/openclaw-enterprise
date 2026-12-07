@@ -1565,7 +1565,7 @@ test(
       requestAudit: true,
       repositoryAdmission: admission,
       controllerOptions: {
-        ...installationControllerOptions(runtime.installation),
+        ...installationControllerOptions(runtime),
         backends: runtime.installation.backend,
       },
     });

@@ -192,6 +192,10 @@ export const RepositoryHiddenCharacters = story("createRepositoriesHiddenCharact
 export const RepositoryLocaleSearch = story("createRepositoriesLocaleSearch");
 export const RepositoryNoMatches = story("createRepositoriesNoMatches");
 export const AssignedGitHubRepositories = story("createAssignedGitHub");
+export const AssignedGitHubRecovery = {
+  ...story("createAssignedGitHubRecovery"),
+  name: "Retry after removing the last GitHub repository",
+};
 export const GitHubRepositoryGrants = {
   ...story("createGitHubRepositoryGrants"),
   name: "GitHub repository access",
@@ -406,6 +410,10 @@ export const PresetVariableNavigation = story("presetVariableNavigation");
 export const RepositoryNavigationOutage = story("createRepositoryNavigationOutage");
 
 export const DefaultPresetLoading = story("createDefaultPresetLoading");
+export const DefaultPresetFocus = {
+  ...story("createDefaultPresetFocus", { openInNewTab: true }),
+  name: "Focus while the default Preset loads",
+};
 export const DefaultPresetDenied = story("createDefaultPresetDenied");
 
 export const ExistingFallbackPrimary = {
