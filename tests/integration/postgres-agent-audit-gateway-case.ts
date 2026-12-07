@@ -877,14 +877,22 @@ export async function checkGatewayAudit(
   );
   // The Sandbox case ends by removing this grant. Restore it for the headroom cases below.
   await state.registerGatewayRuntimeGrant(replacement.grant, registration(replacement.token));
+  // Events and content descriptors share the metadata budget. Measure both before
+  // each case because writes and PostgreSQL maintenance can change their sizes.
+  const startAtUsage = async (percent: bigint) => {
+    const used = await pool.query<{ bytes: string }>(
+      "SELECT occ.audit_metadata_used_bytes()::text AS bytes",
+    );
+    return input.startCappedApp((BigInt(used.rows[0]!.bytes) * 100n) / percent);
+  };
   await checkOpenShellHeadroom({
     pool,
     state,
     revision: { ...revision, id: replacementId },
-    startCapped: async (maxBytes) => {
-      const capped = await input.startCappedApp(maxBytes);
+    startCapped: async () => {
+      const capped = await startAtUsage(80n);
       const listener = await startListener(t, capped.app);
-      return { post: listener.post, postResponse: listener.postResponse, pool: capped.pool };
+      return { postResponse: listener.postResponse, state: capped.state };
     },
     post,
     gateway: {
@@ -894,22 +902,19 @@ export async function checkGatewayAudit(
     warnings: input.warnings,
   });
 
-  // Gateway rows stop at 90 % of the shared audit storage limit. Size the limit so the
-  // table is already past 90 % but below the limit: the Gateway row is refused with a
-  // status it retries, and a Control Plane covered row still fits.
-  const used = await pool.query<{ size: string }>(
-    "SELECT pg_total_relation_size('occ.audit_events')::text AS size",
-  );
-  const capped = await input.startCappedApp((BigInt(used.rows[0]!.size) * 10n) / 9n);
+  // At 90% Gateway writes stop, but a Control Plane observation must still fit.
+  const capped = await startAtUsage(90n);
   const cappedReceiver = await startListener(t, capped.app);
   const refused = { ...envelope(), ...session, action: "openclaw.runtime.session.started" };
-  assert.equal(await cappedReceiver.post(refused, replacement.token), 503);
+  const rejection = await cappedReceiver.postResponse(refused, replacement.token);
+  assert.equal(rejection.status, 503, rejection.body);
+  assert.equal(JSON.parse(rejection.body).error.code, "DEPENDENCY_UNAVAILABLE");
   const headroomChat = { ...terminal, id: `aud_${randomUUID()}`, requestId: `req_${randomUUID()}` };
   await capped.state.auditSink.append(headroomChat);
   await waitUntil(
     "the headroom chat observation to reach PostgreSQL",
     async () =>
-      (await pool.query("SELECT 1 FROM occ.audit_events WHERE id = $1", [headroomChat.id]))
+      (await capped.pool.query("SELECT 1 FROM occ.audit_events WHERE id = $1", [headroomChat.id]))
         .rowCount === 1,
   );
   // The refused event is intact and stores normally under the default limit.
