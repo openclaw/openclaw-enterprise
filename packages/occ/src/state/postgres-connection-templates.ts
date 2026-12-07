@@ -1,3 +1,4 @@
+import { CONNECTION_CALLBACK_PATH, connectionCallbackPath } from "../oauth-template.ts";
 import { immutableCopy } from "@openclaw-enterprise/utils";
 import type {
   ConnectionTemplate,
@@ -10,7 +11,7 @@ import type { PostgresQueryClient } from "./postgres-work-queue.ts";
 
 type Row = Record<string, unknown>;
 
-const versionColumns = `v.template_id, v.version, v.issuer, v.mode, v.observed_metadata, v.issuer_verification, v.revocation_url,
+const versionColumns = `v.template_id, v.version, v.issuer, v.mode, v.observed_metadata, v.callback_path, v.revocation_url,
   v.authorization_url, v.token_url, v.scopes, v.authorization_parameters, v.destinations, v.created_at AS version_created_at`;
 
 function invalid(): never {
@@ -45,17 +46,12 @@ function versionFromRow(row: Row): OAuthConnectionTemplateVersion {
   ) {
     invalid();
   }
-  return {
+  const version: OAuthConnectionTemplateVersion = {
     templateId: text(row, "template_id"),
     version: integer(row, "version"),
     mode: row.mode === "manual" || row.mode === "mcp_discovery" ? row.mode : invalid(),
-    ...(row.issuer_verification === null
-      ? {}
-      : {
-          issuerVerification: row.issuer_verification as NonNullable<
-            OAuthConnectionTemplateVersion["issuerVerification"]
-          >,
-        }),
+    configured: row.callback_path !== null,
+    useSharedCallback: row.callback_path === CONNECTION_CALLBACK_PATH,
     ...(row.revocation_url === null ? {} : { revocationUrl: text(row, "revocation_url") }),
     ...(row.observed_metadata === null
       ? {}
@@ -76,6 +72,10 @@ function versionFromRow(row: Row): OAuthConnectionTemplateVersion {
     destinations: row.destinations as OAuthConnectionTemplateVersion["destinations"],
     createdAt: timestamp(row, "version_created_at"),
   };
+  if (version.configured && row.callback_path !== connectionCallbackPath(version)) {
+    invalid();
+  }
+  return version;
 }
 
 function templateFromRow(row: Row): Readonly<ConnectionTemplate> {
@@ -88,16 +88,14 @@ function templateFromRow(row: Row): Readonly<ConnectionTemplate> {
   });
 }
 
-function staticVersionFromRow(
-  row: Row,
-): Extract<ConnectionTemplateVersion, { mode: "static_bearer" }> {
+function staticVersionFromRow(row: Row): Extract<ConnectionTemplateVersion, { mode: "static" }> {
   return {
-    mode: "static_bearer",
+    mode: "static",
     templateId: text(row, "id"),
     version: integer(row, "current_version"),
     destinations: row.static_destinations as Extract<
       ConnectionTemplateVersion,
-      { mode: "static_bearer" }
+      { mode: "static" }
     >["destinations"],
     createdAt: timestamp(row, "static_created_at"),
   };
@@ -107,7 +105,7 @@ async function insertVersion(
   client: PostgresQueryClient,
   version: ConnectionTemplateVersion,
 ): Promise<void> {
-  if (version.mode === "static_bearer") {
+  if (version.mode === "static") {
     await client.query(
       "INSERT INTO occ.static_key_template_versions (template_id, version, destinations, created_at) VALUES ($1, $2, $3, $4)",
       [
@@ -119,10 +117,13 @@ async function insertVersion(
     );
     return;
   }
+  if (!version.configured && version.useSharedCallback) {
+    invalid();
+  }
   await client.query(
     `INSERT INTO occ.oauth_connection_template_versions
      (template_id, version, issuer, mode, authorization_url, token_url, revocation_url, scopes,
-      authorization_parameters, destinations, observed_metadata, issuer_verification, created_at)
+      authorization_parameters, destinations, observed_metadata, callback_path, created_at)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
     [
       version.templateId,
@@ -136,7 +137,7 @@ async function insertVersion(
       JSON.stringify(version.authorizationParameters),
       JSON.stringify(version.destinations),
       version.observed ?? null,
-      version.issuerVerification ?? null,
+      version.configured ? connectionCallbackPath(version) : null,
       version.createdAt,
     ],
   );
@@ -174,26 +175,6 @@ export function postgresConnectionTemplates(
       );
       return integer(row as Row, "count");
     },
-    hasOtherConnectionIssuer: async (issuer) =>
-      (
-        await client.query(
-          `SELECT 1 FROM occ.connection_templates t
-           JOIN occ.oauth_connection_template_versions v
-             ON v.template_id=t.id AND v.version=t.current_oauth_version
-           JOIN occ.oauth_clients c ON c.kind='oauth2' AND c.cleanup_after IS NULL
-             AND c.issuer=v.issuer
-             AND (t.namespace_id IS NULL OR c.namespace_id IS NULL OR t.namespace_id=c.namespace_id)
-             AND v.issuer_verification->'tokenEndpointAuthMethods' ? c.token_endpoint_auth_method
-           WHERE v.issuer<>$1
-           UNION ALL
-           SELECT 1 FROM occ.authentication_states a
-           JOIN occ.oauth_connection_template_versions v
-             ON v.template_id=a.connection_template_id AND v.version=a.connection_template_version
-           WHERE a.kind='oauth_connection' AND a.expires_at>now() AND v.issuer<>$1
-           LIMIT 1`,
-          [issuer],
-        )
-      ).rows.length > 0,
     listConnectionTemplates: async () => Object.freeze(await selectTemplates("", [])),
     findOAuthConnectionTemplateVersion: async (templateId, version) => {
       const [row] = (
@@ -224,7 +205,7 @@ export function postgresConnectionTemplates(
           template.displayName,
           template.current.version,
           template.createdAt,
-          template.current.mode === "static_bearer",
+          template.current.mode === "static",
         ],
       );
       await insertVersion(client, template.current);

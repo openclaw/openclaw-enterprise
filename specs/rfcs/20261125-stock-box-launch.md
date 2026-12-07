@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Not implemented
+implementation_status: Partially implemented
 author: freeqaz-openai
 ---
 
@@ -8,33 +8,41 @@ author: freeqaz-openai
 
 - **ID:** RFC-20261125-stock-box-launch
 - **Created:** 2026-11-25
-- **Last updated:** 2026-11-30
-- **RFC PR:** [#7370](https://github.com/openclaw/openclaw-enterprise/pull/7370)
-- **Implementation:** [Dedicated key #7373](https://github.com/openclaw/openclaw-enterprise/pull/7373)
-- **Implementation plan:** [Strands Box #6505](https://github.com/openclaw/openclaw-enterprise/pull/6505)
+- **Last updated:** 2026-12-06
+- **RFC PRs:** [Stock launch #7370](https://github.com/openclaw/openclaw-enterprise/pull/7370), [EKS admission #8106](https://github.com/openclaw/openclaw-enterprise/pull/8106)
+- **Implementation:** [Dedicated key #7373](https://github.com/openclaw/openclaw-enterprise/pull/7373), [AMD64 stock launch #7721](https://github.com/openclaw/openclaw-enterprise/pull/7721)
+- **Proposed EKS implementation:** [Namespace binding #8223](https://github.com/openclaw/openclaw-enterprise/pull/8223), [Installer and guard #8228](https://github.com/openclaw/openclaw-enterprise/pull/8228)
+- **Implementation plan:** [Strands Box](../plans/20261118-strands-box.md) ([#6505](https://github.com/openclaw/openclaw-enterprise/pull/6505))
 
 ## Summary
 
-Let one tenant on an isolated Kubernetes cluster run a dedicated Codex Agent
-with stock Box 0.3.3 and a dedicated OpenAI API key. Users get chat access.
-Every Agent process can use the approved inference route. None may read the key.
-The pilot requires a Pod Security exemption for the trusted Box launcher and
-restores sensitive path protections before starting the Agent.
+The [stock launcher](../../docs/reference/drivers/strands-box.md#stock-launcher-preview)
+already runs a dedicated Codex Agent on Linux ARM64 and AMD64 with Box 0.3.3.
+Today the cluster operator exempts a RuntimeClass from Pod Security admission.
+
+This amendment proposes an alternative for Amazon EKS. An operator can opt in
+one dedicated tenant and use admission policies to enforce Restricted checks
+with one exception. Only the trusted Box launcher may start with an unmasked
+`/proc`. The launcher must restore the masks before the Agent starts.
+
+Users get chat access. Every Agent process may use the approved inference
+route. None may read the dedicated OpenAI key.
 
 ## Motivation
 
-The [current driver](../../docs/reference/drivers/strands-box.md) requires an
-[unreleased container receiver](https://github.com/strands-agents/box/pull/482).
-The released launcher creates a sandbox inside the container. Its process
-isolation depends on a Linux mount that the default container masks can block.
+The [default receiver](../../docs/reference/drivers/strands-box.md#default-container-receiver)
+requires a [container feature](https://github.com/strands-agents/box/pull/482)
+absent from Box 0.3.3. The stock launcher creates a sandbox inside the
+container. Its process isolation depends on a Linux mount that the default
+container masks can block.
 
 ## Proposal
 
 Set `kubernetes.stockLauncher.namespace` to the exact tenant name in the
-Strands Box Sandbox configuration. Select API key login. Refuse other tenants,
-aliases, managed plugins, standalone search, Git, executable rules, additional
-credential grants and conflicting routes. Omitting the option preserves the
-existing receiver and credential defaults.
+Strands Box Sandbox configuration. For this pilot, select API key login.
+Refuse other tenants, aliases, managed plugins, standalone search, Git,
+executable rules, additional credential grants and conflicting routes.
+Omitting the option preserves the existing receiver and credential defaults.
 
 ```mermaid
 flowchart LR
@@ -85,7 +93,8 @@ rejects `Unmasked` before Box starts, even with a private user namespace.
 Relaxing an OCE startup check cannot change admission or remove the
 [Linux mount constraint](https://www.kubernetes.dev/resources/keps/4265/#motivation).
 
-Keep tenant labels Restricted. Install the cluster-wide validating policy
+On an isolated cluster with an operator-managed exemption, keep tenant labels
+Restricted. Install the cluster-wide validating policy
 and deny binding before exempting the `oce-strands-box` RuntimeClass.
 The [exemption](https://kubernetes.io/docs/concepts/security/pod-security-admission/#exemptions)
 skips **all** Pod Security checks for that class across the cluster.
@@ -95,6 +104,43 @@ cover updates and ephemeral containers. Only trusted operators may change
 the guard, class, admission configuration or node profiles. Remove the
 exemption before removing the guard.
 
+### Dedicated EKS tenant without a RuntimeClass exemption
+
+Under this proposal, a Kubernetes 1.36 installation may opt in one empty,
+OCE-managed Namespace. Pin the installation, OCE Namespace ID, Kubernetes
+name and live UID. Adopted and preprovisioned Namespaces are ineligible.
+All other tenants keep their existing Restricted requirements.
+
+1. Compute creates the managed Namespace under Restricted. While it is still
+   Restricted, the designated Namespace operator pins all three Pod Security
+   versions to `v1.36` and verifies the admission policies and Deny bindings
+   on every serving path.
+2. Only that operator may switch `enforce` to Baseline. Audit and warn stay
+   Restricted. The guard enforces Restricted v1.36 for **every** Pod in that
+   Namespace, including Pods without a RuntimeClass. Only the trusted
+   `box-workload` container may use `procMount: Unmasked`. Keep the creator,
+   class, image, launcher and profile checks. Cover init containers, updates,
+   ephemeral containers and resize.
+3. Bound Compute verifies the same identity, modes and versions on startup
+   and reconciliation. It maintains tenant resources without applying
+   Namespace metadata or changing enforcement. Refuse drift or a replacement
+   UID. Requalify before use after a Kubernetes or policy version change.
+4. For retirement, stop workloads and remove their material while the guard
+   remains active. The operator restores and verifies Restricted on the same
+   UID before unbinding. Ordinary Compute reconciliation may then resume.
+   Prevent a switch back to Baseline before releasing the guard.
+
+A separate cluster security administrator controls who can change admission.
+Before the switch, enforce an authorization boundary that prevents the release
+operator, OCE and other writers from removing or weakening the last effective
+policy or binding, directly or by granting themselves access. Keep it for the
+entire Baseline interval, including failed upgrades and teardown. If maintenance
+can remove a pair, first verify an independently protected replacement that
+enforces the same restrictions, or restore Restricted. Otherwise stay Restricted.
+`failurePolicy: Fail` handles evaluation errors. Kubernetes
+[ignores a binding whose policy is absent](https://kubernetes.io/docs/reference/kubernetes-api/admissionregistration/validating-admission-policy-binding-v1/#validatingadmissionpolicybindingspec).
+Stopping OCE launches alone leaves other Kubernetes callers able to create Pods.
+
 ### Who can control the workload
 
 Reserve the pilot namespace for trusted OCE components and operators. Only
@@ -102,6 +148,20 @@ they may write workloads, controller templates, mounted configuration or
 Secrets, mutate Pods at admission, or use exec and debug access. Chat users
 must have none of these privileges. The guard checks the ReplicaSet
 controller’s identity. That check cannot establish who wrote its template.
+
+### Supported architectures
+
+The stock launcher admits Linux ARM64 (`kubernetes.io/arch: arm64`) and Linux
+x86-64 (`kubernetes.io/arch: amd64`) under the same confinement contract. Each
+architecture uses its verified unmodified Box `v0.3.3` release archive
+(`box-v0.3.3-linux-arm64.tar.gz` or `box-v0.3.3-linux-x86_64.tar.gz`), the
+enforced `oce-strands-box-v0.3.1` AppArmor profile, and a seccomp profile
+generated from a reviewed containerd `RuntimeDefault` baseline for that
+architecture. On `amd64`, the Driver grants execution on
+`/usr/lib/x86_64-linux-gnu` and omits `/usr/lib64`, which Box `v0.3.3` reserves
+as a read-only loader directory and refuses to grant as executable. Omitting
+`stockLauncher` keeps the container-agent receiver path Linux ARM64-only:
+validation and rendering refuse `amd64` without `stockLauncher`.
 
 ### Rotation and retirement
 
@@ -131,19 +191,26 @@ No changes.
 
 ### Driver contracts
 
-Pin the opt-in launcher and dedicated-key mode to the revision. Preserve
-existing receiver identities. Keep listener and workspace credentials separate.
+Pin the opt-in launcher and dedicated-key mode to the revision. Admit
+`kubernetes.io/arch: amd64` only when `kubernetes.stockLauncher` is configured;
+render `/usr/lib/x86_64-linux-gnu` (without `/usr/lib64`) as the Box executable
+library grant on `amd64`, and keep the container-agent receiver path ARM64-only.
+Compute, the Sandbox and admission must agree on the same explicit tenant
+registration. The Namespace operator owns the Pod Security transition.
+Preserve existing receiver identities. Keep listener and workspace credentials
+separate.
 
 ## Simplifications
 
 Box enforces the approved route without a fork or an OCE relay. This pilot
 needs no migration. [Managed per-Agent grants](https://github.com/openclaw/openclaw-enterprise/pull/7641)
-and Git require separate decisions.
+and Git are outside the dedicated-key pilot.
 
 ## Acceptance Criteria
 
-On an isolated ARM64 Helm installation with a saved Agent and a synthetic key,
-verify the following before enabling a real key.
+On an isolated ARM64 or AMD64 Helm installation with a saved Agent, a synthetic
+key, and that architecture's reviewed node profiles, verify the following before
+enabling a real key on that architecture.
 
 - **AC-1 · Inference.** Complete a turn with Worker offline. Confirm upstream
   authentication only on the approved route.
@@ -156,6 +223,23 @@ verify the following before enabling a real key.
 - **AC-3 · Admission.** As an untrusted caller, verify denial of workload and
   template creation or changes, mounted input changes, admission mutation,
   class use, exec and debug access. Reject other departures from Restricted.
+  For EKS, exercise the following on the actual API server with a caller
+  otherwise authorized to submit the test requests.
+
+  - Follow the saved Agent from Restricted Namespace setup through binding,
+    reconciliation and restoration. Check the same UID and all six policy
+    labels. Reject missing, older, `latest` or changed pins and a recreated
+    tenant. Check ordinary, adopted and preprovisioned tenants separately.
+  - Admit the approved launcher. Check the expected decision for a compliant
+    ordinary Pod. Reject violations without a class, in init containers, on
+    updates, in ephemeral containers and on resize.
+  - Cause an active guard evaluation to fail. Separately exercise policy
+    loss, binding loss and weakening during maintenance and teardown. Verify
+    the independent control blocks changes to the last effective protection.
+    Under a verified replacement, exercise actual loss of the original pair.
+    In every case the API server must still reject an ordinary Pod that
+    passes Baseline but fails Restricted.
+
 - **AC-4 · Retirement.** Refuse a replacement using an old receipt. Confirm
   Stop removes access, rotation works on a new revision and existing receiver
   installations retain their defaults.
@@ -165,5 +249,8 @@ verify the following before enabling a real key.
 Earlier [#7373](https://github.com/openclaw/openclaw-enterprise/pull/7373)
 builds on **0.3.1** completed a controlled turn, blocked replacement, checked
 17 kernel paths and denied 13 altered Pod requests. Receiver adoption used
-in-memory transport. Repeat AC-1–4 on **0.3.3**. Live OpenAI inference,
-production upgrades and other node images remain unverified.
+in-memory transport. Repeat AC-1–4 on **0.3.3** for each target architecture
+(`arm64` and `amd64`) against its reviewed node profiles and selected admission
+path. For the guarded EKS path, verify admission on every serving API server,
+run a saved Agent against the intended provider and confirm rollback to
+Restricted. Record production upgrades and additional node images separately.

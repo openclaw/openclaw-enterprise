@@ -70,7 +70,7 @@ original Job, Pod, and database history. Preserve both evidence locations,
 including the lock and any retained kubeconfig snapshot.
 
 For pending migrations, `--apply-for-installation` takes PostgreSQL
-`SHARE` locks on existing tables in `occ` and `drizzle` and rechecks
+`EXCLUSIVE` locks on existing tables in `occ` and `drizzle` and rechecks
 the Installation ID. The migration transaction holds these locks through
 commit or rollback. Read-only checks and unguarded apply are unchanged.
 

@@ -31,6 +31,12 @@ Ctrl-C or `SIGTERM` cancels requests and exits nonzero.
 If I/O or cleanup blocks, a second interrupt terminates immediately; cleanup
 may remain incomplete.
 
+## Inspect the local CLI
+
+`occ version` shows the embedded CLI version, chart and image references offline.
+Missing values appear as `-` in the table and `null` with `-o json` or `-o yaml`.
+See [what each build records](../release/cli-publication.md#inspect-a-binary).
+
 ## Resource commands
 
 Replace `ID` with the resource ID, `NAME` with a Namespace name,
@@ -204,7 +210,7 @@ combined with `--previous`.
 ```sh
 occ agent runtime agt_...
 occ agent logs agt_... --source gateway --since 10m
-occ agent logs agt_... --source gateway --follow -o json | jq -r .message
+occ agent logs agt_... --source gateway --follow
 ```
 
 ## Output and errors

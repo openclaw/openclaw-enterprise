@@ -19,6 +19,7 @@ import {
   waitFor,
 } from "./process.ts";
 import {
+  setLocalSetupAudit,
   kubectl,
   wireField,
   podList,
@@ -56,9 +57,9 @@ interface InstallationValues {
   drivers: { compute: { configuration: { network: { publicGithubRead?: Reader["peer"] } } } };
 }
 
-// Local Setup installs the controller first. Use its generated Installation and
-// chart values to add the reserved reader peer before admitting a revision.
-export async function enablePublicReader(stack: LocalSetup): Promise<Reader> {
+// Use Local Setup's Installation and chart values to add the reader peer and
+// turn on the default chart-managed audit transport before admitting revisions.
+export async function configureSmokeInstallation(stack: LocalSetup): Promise<Reader> {
   const valuesPath = join(stack.directory, "helm-values.json");
   const chartValues: unknown = JSON.parse(await readFile(valuesPath, "utf8"));
   const values = chartValues as HelmValues;
@@ -107,22 +108,7 @@ export async function enablePublicReader(stack: LocalSetup): Promise<Reader> {
     installationChecksum: createHash("sha256").update(installationData).digest("hex"),
   };
   await writeFile(valuesPath, JSON.stringify(values));
-  await run("helm", [
-    "upgrade",
-    "openclaw-enterprise",
-    "deploy/helm/openclaw-enterprise",
-    "--namespace",
-    stack.state.platformNamespace,
-    "--kubeconfig",
-    stack.kubeconfig,
-    "--kube-context",
-    stack.context,
-    "-f",
-    valuesPath,
-    "--wait",
-    "--timeout",
-    "5m",
-  ]);
+  await setLocalSetupAudit(stack, true);
   return reader;
 }
 
@@ -750,6 +736,45 @@ export function clusterEventLines(list: { items?: readonly ClusterEvent[] | null
     .join("\n");
 }
 
+// The initialization Job never restarts its containers. A waiting bootstrap can
+// make `logs --all-containers` fail even though an init stage has already exited.
+function reportFailedInit(pod: Pod) {
+  if (pod.metadata.labels?.["app.kubernetes.io/component"] !== "initialization") {
+    return;
+  }
+  type InitStatus = {
+    name?: string;
+    state?: { terminated?: { exitCode?: number; reason?: string } };
+  };
+  const statuses = wireField(pod.status ?? {}, "initContainerStatuses") as InitStatus[] | undefined;
+  if (!Array.isArray(statuses)) {
+    return;
+  }
+  for (const status of statuses) {
+    const stage = status?.name;
+    if (stage !== "installation-check" && stage !== "migration") {
+      continue;
+    }
+    const terminated = status.state?.terminated;
+    const code = terminated?.exitCode;
+    // Kubernetes defines exitCode as int32.
+    if (
+      typeof code !== "number" ||
+      !Number.isInteger(code) ||
+      code === 0 ||
+      code < -2147483648 ||
+      code > 2147483647
+    ) {
+      continue;
+    }
+    const reason = terminated?.reason;
+    const known = reason === "Error" || reason === "OOMKilled" || reason === "ContainerCannotRun";
+    process.stdout.write(
+      `----- platform Pod ${pod.metadata.name} init stage=${stage} state=terminated exitCode=${code} reason=${known ? reason : "unknown"}\n`,
+    );
+  }
+}
+
 export async function diagnostics(stack: (LocalSetup & Partial<SmokeStack>) | undefined) {
   log("collecting diagnostics");
   const attempt = async (label: string, operation: () => Promise<{ stdout: string }>) => {
@@ -802,9 +827,19 @@ export async function diagnostics(stack: (LocalSetup & Partial<SmokeStack>) | un
       "get",
       "pods",
       "-o",
-      "jsonpath={.items[*].metadata.name}",
+      "json",
     ]);
-    for (const pod of stdout.split(/\s+/).filter(Boolean)) {
+    const pods = podList(stdout).filter(
+      ({ metadata }) =>
+        typeof metadata?.name === "string" &&
+        metadata.name.length <= 253 &&
+        /^[a-z0-9][a-z0-9.-]*$/.test(metadata.name),
+    );
+    for (const pod of pods) {
+      reportFailedInit(pod);
+    }
+    for (const item of pods) {
+      const pod = item.metadata.name;
       await attempt(`platform Pod ${pod} logs`, () =>
         kubectl(stack, [
           "-n",
@@ -817,9 +852,8 @@ export async function diagnostics(stack: (LocalSetup & Partial<SmokeStack>) | un
         ]),
       );
     }
-  } catch (error) {
-    process.stdout.write(
-      `----- platform Pods unavailable: ${(error as Error).message.slice(0, 500)}\n`,
-    );
+  } catch {
+    // Pod JSON, parse errors and kubectl stderr can contain private values.
+    process.stdout.write("----- platform Pods unavailable\n");
   }
 }

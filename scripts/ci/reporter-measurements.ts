@@ -1,8 +1,8 @@
 import {
   openShellGitRetentionKind,
   projectOpenShellGitRetention,
-} from "./openshell-git-retention.mjs";
-import { openShellProgress } from "./openshell-progress.mjs";
+} from "./openshell-git-retention.ts";
+import { openShellProgress } from "./openshell-progress.ts";
 import { isRecord } from "./records.ts";
 
 // Tests publish timings with t.diagnostic(`${measurementPrefix}${JSON}`). Only the
@@ -208,6 +208,14 @@ function safeMeasurement(value: unknown): object | undefined {
       value.outcome === "passed" && isAllowed(value.stage, productionMigrationStages),
       2_400_000,
     );
+  }
+  if (value.kind === "gateway-after-refusal") {
+    const { kind, target, read } = value;
+    return Object.keys(value).length === 3 &&
+      isChoice(target, ["same-pod", "different-pod", "none", "unconfirmed"]) &&
+      isChoice(read, ["matched", "different", "http-503", "http-404", "unconfirmed"])
+      ? { kind, target, read }
+      : undefined;
   }
   if (value.kind === "released-controller-history") {
     const { kind, status } = value;

@@ -195,10 +195,19 @@ implementation.
 
 ## Configuration
 
-Set `drivers.compute.id: compute-kubernetes` in the Installation YAML loaded
-by both API and worker through `OCC_CONFIG_PATH`. Restart both after changes.
-The [field tables and example](kubernetes-compute/configuration.md) define the
-settings inside `drivers.compute.configuration`:
+Select the Driver in the Installation YAML at `OCC_CONFIG_PATH`. This excerpt
+uses in-cluster authentication. Add the other required settings from the
+[full example](kubernetes-compute/configuration.md#example). Restart the API
+and worker after changes.
+
+```yaml
+drivers:
+  compute:
+    id: compute-kubernetes
+    configuration:
+      authentication:
+        mode: inCluster
+```
 
 | Setting                       | Type   | Requirement | Value, default, and constraints                                    |
 | ----------------------------- | ------ | ----------- | ------------------------------------------------------------------ |
@@ -208,7 +217,7 @@ settings inside `drivers.compute.configuration`:
 | `network`                     | object | Required    | DNS, gateway port, proxy trust, and permitted peers.               |
 | `servicePrincipalCredentials` | object | Required    | Explicit workload-identity projection policy.                      |
 | `runtime`                     | object | Optional    | Required in production; omission selects the verification runtime. |
-| `gatewayRouting`              | object | Conditional | Dedicated Harnesses with `runtime` need this and node enrollment.  |
+| `gatewayRouting`              | object | Optional    | Omit under Helm. Dedicated runtime needs routing and enrollment.   |
 | `executionCluster`            | object | Optional    | Experimental second cluster; omitted by default.                   |
 
 <a id="authentication"></a>
@@ -223,10 +232,9 @@ See [authentication](kubernetes-compute/configuration.md#authentication) and
 
 - Kubernetes 1.35 or later. On older, unsupported versions the API and worker
   log `compute.preflight-warning` and start.
-- A Kubernetes cluster dedicated to one OpenClaw Enterprise Installation; shared
-  clusters are not supported.
+- A dedicated Kubernetes cluster per Installation.
 - Enforced Kubernetes NetworkPolicies, verified Kubernetes API TLS, and
-  restricted Pod security.
+  Restricted Pod Security except for the [guarded stock Box tenant](kubernetes-compute/configuration.md#guarded-stock-box-tenant).
 - Separate controller API and worker ServiceAccounts with operator-managed,
   tenant-local permissions.
 - API and worker permission to `GET` the Kubernetes `/version` non-resource URL,
@@ -267,12 +275,12 @@ before replacing the controller images.
 
 <a id="failure-conditions"></a>
 
-- **Namespace provisioning or deletion fails:** A `worker.completed` log for `namespace.ensure`
-  or `namespace.delete` with `hintCode: KUBERNETES_TENANT_ACCESS_DENIED` means Kubernetes
-  returned HTTP 403 while the worker reconciled or cleaned up the tenant's resources. Check the worker's
-  [tenant-local RoleBinding](../../guides/deploy/production-agents.md#grant-tenant-rolebindings) in the affected target.
-  Also verify namespace ownership labels, restricted Pod Security labels, and enforced
-  NetworkPolicies in each selected tenant target. Existing
+- **Namespace provisioning or deletion fails:** In `worker.completed` for `namespace.ensure`
+  or `namespace.delete`, `hintCode: KUBERNETES_TENANT_ACCESS_DENIED` indicates
+  HTTP 403 from Kubernetes. Check the worker's
+  [tenant-local RoleBinding](../../guides/deploy/production-agents.md#grant-tenant-rolebindings),
+  ownership labels, and NetworkPolicies. Verify Restricted labels or the
+  [guarded tenant policy](kubernetes-compute/configuration.md#guarded-stock-box-tenant). Existing
   namespaces also require external lifecycle ownership, exclusive tenant use,
   and no foreign NetworkPolicies.
 - **Gateway or Harness remains pending:** Check image digests, image pull

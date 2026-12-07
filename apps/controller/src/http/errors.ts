@@ -1,3 +1,4 @@
+import { PluginPackageInspectionError } from "@openclaw-enterprise/contracts";
 import type { FastifyError, FastifyReply } from "fastify";
 import {
   ConnectionTemplateValidationError,
@@ -7,6 +8,7 @@ import { UNTRUSTED_ORIGIN_MESSAGE } from "../admission/admission-verifier.ts";
 import {
   AgentCredentialSourceBindingError,
   AgentDeletingError,
+  AgentAuditRevisionUnavailableError,
   AgentPrincipalAuthorizationError,
   AuthorizationDeniedError,
   CallerStateDeniedError,
@@ -18,15 +20,14 @@ import {
   NetworkProxyValidationError,
   NetworkProxyEnforcementUnavailableError,
   ConfigurationSizeError,
-  CredentialGatewayNotConfiguredError,
   CredentialSourceConfigError,
   CredentialSourceDriverError,
-  CredentialSourceRegistrationConfigError,
   CredentialTokenUnsettledError,
   CredentialWithdrawalInProgressError,
   CredentialWithdrawalNotFoundError,
   DependencyUnavailableError,
   CredentialDeliveryFailedError,
+  GitHubDiscoveryUnavailableError,
   DeviceAuthorizationStartError,
   BrowserAuthorizationError,
   IAMAccessBindingRoleError,
@@ -84,7 +85,7 @@ export class RequestFailure extends Error {
   readonly status: number;
   readonly code: string;
   readonly details?: readonly ErrorDetail[];
-  registrationRetryAfterSeconds?: number;
+  reason?: "revision_unavailable" | "message_unavailable";
   remainingResources?: readonly {
     kind: string;
     count: number;
@@ -187,15 +188,10 @@ export function responseHeaders(reply: FastifyReply, requestId: string): void {
 
 export function canonicalFailure(reply: FastifyReply, error: RequestFailure): void {
   responseHeaders(reply, reply.request.id);
-  if (error.registrationRetryAfterSeconds !== undefined) {
-    reply.header("retry-after", String(error.registrationRetryAfterSeconds));
-  }
   reply.status(error.status).send({
     error: {
       code: error.code,
-      ...(error.registrationRetryAfterSeconds === undefined
-        ? {}
-        : { reason: "credential_registration_pending" }),
+      ...(error.reason === undefined ? {} : { reason: error.reason }),
       // Some messages come from Drivers or name submitted values; none may break the cap.
       message: capped(error.message),
       ...(error.details === undefined ? {} : { details: error.details }),
@@ -788,8 +784,7 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
     }
   }
   if (error instanceof DeviceAuthorizationStartError) {
-    // The Refresh Driver starts Codex login at auth.openai.com from the API Pods.
-    // Name that egress boundary only when its issuer request could not get a response.
+    // Name the API server's connectivity boundary only when its issuer request could not get a response.
     return failure(
       503,
       "DEPENDENCY_UNAVAILABLE",
@@ -817,12 +812,9 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
   if (error instanceof IAMRoleInUseError) {
     return failure(409, "RESOURCE_CONFLICT", error.message);
   }
-  if (
-    error instanceof CredentialSourceConfigError ||
-    error instanceof CredentialSourceRegistrationConfigError
-  ) {
+  if (error instanceof CredentialSourceConfigError) {
     // OCC's catalog check names a submitted field, which can be any key: cap the message and
-    // escape the detail path. A registration-time refusal names a catalog field the same way.
+    // escape the detail path.
     return failure(
       400,
       "INVALID_REQUEST",
@@ -834,9 +826,6 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
     return failure(400, "INVALID_REQUEST", error.message, [
       { path: `/${error.field}`, code: "INVALID_VALUE" },
     ]);
-  }
-  if (error instanceof CredentialGatewayNotConfiguredError) {
-    return failure(409, "CREDENTIAL_GATEWAY_NOT_CONFIGURED", error.message);
   }
   if (error instanceof CredentialTokenUnsettledError) {
     // Names only the retry time; raised only after delete on the source and its lookup.
@@ -852,6 +841,9 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
   }
   if (error instanceof SecretValueError) {
     return failure(400, "INVALID_REQUEST", error.message, [{ path: "/value", code: error.code }]);
+  }
+  if (error instanceof PluginPackageInspectionError) {
+    return failure(422, "INVALID_REQUEST", error.message);
   }
   if (error instanceof ConfigurationHarnessError) {
     return failure(400, "INVALID_REQUEST", error.message);
@@ -928,6 +920,11 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
   if (error instanceof AgentDeletingError) {
     return failure(409, "AGENT_DELETING", "The requested Agent is being deleted.");
   }
+  if (error instanceof AgentAuditRevisionUnavailableError) {
+    const result = failure(404, "NOT_FOUND", error.message);
+    result.reason = "revision_unavailable";
+    return result;
+  }
   if (error instanceof BrowserAuthorizationError) {
     return failure(
       409,
@@ -959,15 +956,13 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
     return failure(503, "DEPENDENCY_UNAVAILABLE", error.message);
   }
   if (error instanceof RetryLaterError) {
-    // A fixed message naming the wait or the restart; raised only after the caller's grant and
-    // lookup (finding 2536).
-    const result = failure(503, "DEPENDENCY_UNAVAILABLE", error.message);
-    if (error.retryAfterSeconds !== undefined) {
-      result.registrationRetryAfterSeconds = error.retryAfterSeconds;
-    }
-    return result;
+    // A fixed message naming the retry or restart after the caller's grant and lookup.
+    return failure(503, "DEPENDENCY_UNAVAILABLE", error.message);
   }
-  if (error instanceof CredentialDeliveryFailedError) {
+  if (
+    error instanceof CredentialDeliveryFailedError ||
+    error instanceof GitHubDiscoveryUnavailableError
+  ) {
     return failure(503, "DEPENDENCY_UNAVAILABLE", error.message);
   }
   if (isDependencyUnavailable(error)) {
@@ -1001,6 +996,20 @@ export function requestFailure(error: unknown, denied?: DeniedRequest): RequestF
     return failure(409, "RESOURCE_CONFLICT", "The requested platform resource already exists.");
   }
   if (error instanceof TokenServiceSourceInputError) {
+    if (error.reason === "client_secret_invalid") {
+      return failure(
+        400,
+        "INVALID_REQUEST",
+        "Supply a nonempty Client secret or signing key of at most 8,192 UTF-8 bytes.",
+      );
+    }
+    if (error.reason === "client_endpoints_invalid") {
+      return failure(
+        400,
+        "INVALID_REQUEST",
+        "Supply up to 16 distinct canonical HTTPS token URLs without queries, each at most 2,048 UTF-8 bytes.",
+      );
+    }
     return failure(
       400,
       "INVALID_REQUEST",

@@ -19,7 +19,7 @@ import {
   type PluginRevisionState,
 } from "../../packages/contracts/src/index.ts";
 import { readOpenclawSource } from "../../scripts/lib/openclaw-source.ts";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { conformanceKubernetesOptions } from "../helpers/kubernetes-compute.ts";
 import { waitForResult } from "../helpers/wait-for.ts";
 
@@ -132,7 +132,6 @@ export function revision({
     ...(pluginApprovers === undefined ? {} : { pluginApprovers }),
     compute: { id: "compute-kubernetes", implementation: "kubernetes" },
     servicePrincipalId: agent.servicePrincipalId,
-    secretDriverId: "secret-kubernetes",
     createdAt: tenant.createdAt,
     ...overrides,
   };
@@ -140,7 +139,6 @@ export function revision({
 
 export function harnessAuthContext(candidate: ReturnType<typeof revision>): ComputeRevisionContext {
   return {
-    secretEnvironment: [],
     harnessAuth: {
       ...candidate.harnessAuth,
       backendRef: {

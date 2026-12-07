@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { OpenShellGateway } from "../../apps/controller/src/backends/openshell.ts";
+import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
+import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { tenant, digest, authContext } from "../helpers/kubernetes-routed-scenarios.mjs";
 import { openShellWorkspaceHarnessConfiguration } from "../integration/sandbox-driver-installation-fixture.ts";
 import { workspaceGatewayClient } from "../integration/sandbox-workspace-gateway-fixture.ts";
@@ -98,7 +98,6 @@ export function tlsPinnedWorkspaceSetupCode(url, expiresAtMs) {
 // Tests own readiness transitions and assertions; prepare/activate remain real Driver calls.
 /**
  * @param {{
- *   credentialGatewayDriver?: import("../../packages/contracts/src/index.ts").CredentialGatewayDriver,
  *   harnessEndpoint?: (context: import("../../packages/contracts/src/index.ts").SandboxHarnessContext) => Promise<import("../../packages/contracts/src/index.ts").SandboxHarnessEndpoint | undefined>,
  *   providerNetwork?: import("../../apps/controller/src/drivers/compute/kubernetes/index.ts").KubernetesComputeDriverOptions["network"]["providerHarness"],
  *   revisionOverrides?: Partial<import("../../packages/contracts/src/index.ts").AgentRevision>,
@@ -108,7 +107,6 @@ export function tlsPinnedWorkspaceSetupCode(url, expiresAtMs) {
  * }} [options]
  */
 export function providerEndpointFixture({
-  credentialGatewayDriver,
   harnessEndpoint = async () => ({
     url: "ws://tenant--sandbox.openshell.localhost:8080/",
     workspaceRoot: "/sandbox/enterprise",
@@ -126,7 +124,6 @@ export function providerEndpointFixture({
   const peerLookups = [];
   const provisioningPolicies = [];
   const fixture = providerReadinessFixture({
-    credentialGatewayDriver,
     providerNetwork,
     revisionOverrides,
     servicePrincipalCredentials,
@@ -149,9 +146,6 @@ export function providerEndpointFixture({
         resourceName: "provider-sandbox",
         agentId: context.revision.agentId,
         revisionId: context.revision.id,
-        ...(context.requirements.proxyWiring === undefined
-          ? {}
-          : { proxyWiring: context.requirements.proxyWiring }),
       };
     },
     async harnessEndpoint(context) {
@@ -256,10 +250,27 @@ export function providerEndpointFixture({
       async read(object) {
         return readRequired(object.kind, object.metadata.name, object.metadata.namespace);
       },
+      async create(object) {
+        if (read(object.kind, object.metadata.name, object.metadata.namespace)) {
+          throw Object.assign(new Error("already exists"), { statusCode: 409 });
+        }
+        return this.patch(object);
+      },
       async patch(object) {
         writes.push(structuredClone(object));
-        save(object);
-        return object;
+        const stored = {
+          ...object,
+          metadata: {
+            ...object.metadata,
+            uid: `${object.kind}-${object.metadata.name}-uid`,
+            resourceVersion: "1",
+          },
+        };
+        save(stored);
+        return stored;
+      },
+      async delete(object) {
+        objects.delete(key(object.kind, object.metadata.name, object.metadata.namespace));
       },
     },
     discovery: {
@@ -326,7 +337,16 @@ export function providerEndpointFixture({
         assert.equal(requestedNamespace, body.metadata.namespace);
         writes.push(structuredClone(body));
         const previous = read(kind, body.metadata.name, body.metadata.namespace);
-        save({ ...previous, ...body, metadata: { ...previous?.metadata, ...body.metadata } });
+        save({
+          ...previous,
+          ...body,
+          metadata: {
+            uid: `${body.metadata.name}-uid`,
+            resourceVersion: "1",
+            ...previous?.metadata,
+            ...body.metadata,
+          },
+        });
       };
     }
   }

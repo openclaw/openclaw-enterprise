@@ -2,16 +2,17 @@ import { registerManagedOpenShellStartupCases } from "./sandbox-driver-managed-s
 import {
   stagedManagedMcpPolicy,
   verifyStagedHarnessActivation,
+  verifyManagedGoogleWithdrawal,
   verifyStagedCodexAccountProjection,
   verifyStagedNativeSourceProjection,
   verifyStagedModelPolicyObservation,
+  verifyManagedCodexModelPolicy,
 } from "./sandbox-driver-staged-harness-cases.ts";
 import {
   registerInitialWorkspaceCases,
   registerRevisionProviderRetentionCase,
   registerForeignSandboxAnnotationsCase,
 } from "./sandbox-driver-native-startup-cases.ts";
-import { credentialGatewayOverProviders } from "./sandbox-driver-credential-fixture.ts";
 import { registerSandboxDriverNamespaceProviderCases } from "./sandbox-driver-namespace-provider-cases.ts";
 import {
   codexHarnessChecks,
@@ -28,10 +29,7 @@ import {
   verifyExistingSandboxAdoption,
   verifySandboxRequestReplay,
 } from "./sandbox-driver-adoption-cases.ts";
-import {
-  negotiatedGoogleGuard,
-  registerManagedPluginPolicyCases,
-} from "./sandbox-driver-provider-policy-cases.ts";
+import { registerManagedPluginPolicyCases } from "./sandbox-driver-provider-policy-cases.ts";
 import { callCount, storedSandbox } from "./sandbox-driver-gateway-response-fixture.ts";
 import { buildSandboxInstallation as sandboxInstallation } from "./sandbox-driver-startup-installation-fixture.ts";
 import { registerSandboxDriverNamespaceGatewayCleanupCases } from "./sandbox-driver-namespace-gateway-cleanup-cases.ts";
@@ -47,20 +45,34 @@ import {
 
 registerSandboxDriverStartupWiringCases();
 
+test(
+  "Managed Codex applies and withdraws its OpenAI route without Git or a separate Agent network grant",
+  verifyManagedCodexModelPolicy,
+);
+
 test("OpenShell observes canonical staged model and exact Repository policies", async (t) => {
   for (const mode of ["service", "legacy"] as const) {
     await t.test(mode, (t) => verifyStagedModelPolicyObservation(t, mode));
   }
+  await t.test("service with OpenShell TokenService", (t) =>
+    verifyStagedModelPolicyObservation(t, "service", true),
+  );
 });
 
-test("OpenShell qualifies and stages the managed MCP session and selected tool policy", async () => {
-  await stagedManagedMcpPolicy();
+test("OpenShell qualifies and stages the managed MCP session and selected tool policy", async (t) => {
+  await t.test("bundled release", async () => {
+    await stagedManagedMcpPolicy();
+  });
+  await t.test("imported release with a custom host, port and path", async () => {
+    await stagedManagedMcpPolicy(true);
+  });
 });
 
-test(
-  "OpenShell adopts an idle Sandbox and activates with model and Google Provider placeholders",
-  verifyStagedHarnessActivation,
-);
+test("OpenShell adopts an idle Sandbox and activates with model and Google Provider placeholders", async (t) => {
+  await t.test("managed withdrawal of an earlier list grant", verifyManagedGoogleWithdrawal);
+  await t.test("OCC TokenService", (t) => verifyStagedHarnessActivation(t, false));
+  await t.test("OpenShell TokenService", (t) => verifyStagedHarnessActivation(t, true));
+});
 
 test(
   "OpenShell staged Codex launch carries a placeholder and trusted account context",
@@ -72,7 +84,7 @@ test(
   verifyStagedNativeSourceProjection,
 );
 
-registerManagedPluginPolicyCases(credentialGatewayOverProviders);
+registerManagedPluginPolicyCases();
 
 test(
   "OpenShell provisions native OpenClaw without exposing an inbound Harness service",
@@ -154,7 +166,7 @@ test("OpenShell rejects unsupported or foreign Codex runtime providers before Sa
   await sandboxStartupGuardChecks().rejectsUnsupportedOrForeignRuntimeProviders(t);
 });
 
-registerSandboxDriverNamespaceProviderCases({ sandboxStartupGuardChecks, negotiatedGoogleGuard });
+registerSandboxDriverNamespaceProviderCases({ sandboxStartupGuardChecks });
 
 registerSandboxDriverHookProbeCases();
 

@@ -114,12 +114,13 @@ ring, including its bottom edge, is visible. Repeat at 390 px.
    and a refused list row icon, whose row note names the grant (**Pages /
    Agents / Stop from the list denied**, finding 2955). So are the header's
    Namespace selector with no readable Namespace (**Pages / Agents / No
-   readable Namespaces**, finding 2936) and **Start with default
-   Preset** without a default Preset (**Pages / Create Agent / No Presets**,
-   finding 2937), whose hint says why. With other Presets (**Pages / Create
-   Agent / Other Presets, no default**), the chooser's status says only
-   "Choose a Preset." and describes Use Preset; the hint is not repeated
-   (finding 2946). A list row refused for a reason other than grants shows the
+   readable Namespaces**, finding 2936). Without a default Preset (**Pages /
+   Create Agent / No Presets**, finding 2937), the form opens with **No
+   Preset** and the status under **Preset** says why. With other Presets
+   (**Pages / Create Agent / Other Presets, no default**), **Preset** lists
+   them, **Start with default Preset** does not show, and **Use Preset** shows
+   only once one is chosen (finding 2946). A list row refused for a reason
+   other than grants shows the
    API's text in its alert, its note names no grant but reads "Not deleted:
    see above", and its icons stay reachable, described by the alert, until
    Refresh (**Pages / Agents / Delete from the list refused for another
@@ -218,13 +219,18 @@ expiry. Use the late Stop response story to inspect its generic result.
 
 ## Keep your place in the Configuration editor
 
-Open **Pages / Agent detail / Plugins Prefetch Return** and choose
-**Edit Configuration**. Enter enough lines of JSON to scroll. Place the caret
-after a word in the middle of the text. Hold Shift and press Left Arrow until
-you select that word. Choose **Plugins**, then **Configuration**. While focus is
-still on the Configuration tab, check that the same lines are visible. Tab back
-into **Configuration JSON** and type `X`. Check that only the selected word
-changes. Repeat at desktop width and at 390 px.
+At desktop and 390 px, open each **Pages / Agent detail** preview. Choose
+**Edit Configuration**. Select a word backward (Shift+Left) midway through
+a scrollable draft. Do not save.
+
+- **Plugins Prefetch Return**. Choose **Plugins**, then **Configuration**.
+  The tab keeps focus and the same lines stay visible. Tab into the editor.
+  `X` replaces only the word.
+- **New Version**. Follow the **Open draft** checklist. Each return from
+  **v1** shows the caret. `X` inserts before the word.
+
+Reset **Open draft**, select **v1**, then **Edit current Configuration**.
+The **New version** notice and focused editor appear together when both fit.
 
 ## Configuration save conflict
 

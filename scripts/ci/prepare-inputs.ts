@@ -81,6 +81,16 @@ function flag(value: unknown, field: string): boolean {
   return value;
 }
 
+function kubernetesMinor(value: unknown, field: string): "1.35" | "1.36" {
+  if (value === undefined) {
+    return "1.35";
+  }
+  if (value !== "1.35" && value !== "1.36") {
+    throw new Error(`${field} must be "1.35" or "1.36".`);
+  }
+  return value;
+}
+
 function readLane(value: unknown, name: string) {
   const lane = asRecord(value);
   if (!lane) {
@@ -121,6 +131,7 @@ function readLane(value: unknown, name: string) {
       nodeBaseImage: flag(prepare?.nodeBaseImage, `${field}.nodeBaseImage`),
       postgres: flag(prepare?.postgres, `${field}.postgres`),
       k3d: flag(prepare?.k3d, `${field}.k3d`),
+      kubernetesMinor: kubernetesMinor(prepare?.kubernetesMinor, `${field}.kubernetesMinor`),
       keycloak: flag(prepare?.keycloak, `${field}.keycloak`),
       codexSeccomp: flag(prepare?.codexSeccomp, `${field}.codexSeccomp`),
       requiresPreparedStateForFile: flag(
@@ -138,13 +149,6 @@ const emptyLane = readLane({ files: [] }, "");
 
 export function laneDefinition(name: string) {
   return lanes.get(name) ?? emptyLane;
-}
-
-export function repositoryCredentialsFileNeedsBinary(file: string) {
-  const registered = laneDefinition("repository-credentials-container").files.find(
-    ({ path }) => path === file,
-  );
-  return registered?.requiredEnv.includes("REPOSITORY_CREDENTIALS_GH_BINARY") ?? true;
 }
 
 export function lanePrepare(name: string) {
@@ -243,11 +247,12 @@ export function validateLaneInputsBeforeSideEffects(
     modelSelectors,
   }: { file?: string | undefined; modelSelectors?: Environment | undefined } = {},
 ) {
-  const prepare = lanePrepare(name);
+  const lane = laneDefinition(name);
+  const { prepare } = lane;
   const effectiveEnv = effectiveLaneEnv(name);
   const modelEnv = modelSelectors ?? {
     ...effectiveEnv,
-    ...laneDefinition(name).files.find((entry) => entry.path === file)?.env,
+    ...lane.files.find((entry) => entry.path === file)?.env,
   };
   const harnessError = openShellHarnessError(name, file, modelEnv);
   if (harnessError) {
@@ -256,12 +261,6 @@ export function validateLaneInputsBeforeSideEffects(
   if (prepare.k3d && !isOpenShellLane(name) && effectiveEnv.OPENCLAW_CI_K3S_IMAGE) {
     assertImmutableImageReference(effectiveEnv.OPENCLAW_CI_K3S_IMAGE, "OPENCLAW_CI_K3S_IMAGE");
   }
-  const openShellApiKeyWorkflowFile = [
-    "tests/integration/openshell-upstream-real.test.ts",
-    "tests/integration/openshell-refresh-real.test.ts",
-    "tests/integration/openshell-withdrawal-real.test.ts",
-    "tests/integration/openshell-gateway-tool-policy-real.test.ts",
-  ].some((path) => path === file);
   // Custom keys must not reach sibling tests that register the public provider.
   if (isOpenShellLane(name)) {
     const endpoint = effectiveEnv.OCC_TEST_OPENSHELL_MODEL_BASE_URL?.trim();
@@ -271,8 +270,8 @@ export function validateLaneInputsBeforeSideEffects(
     }
     const customEndpoint =
       parsedEndpoint && parsedEndpoint.href.replace(/\/$/u, "") !== "https://api.openai.com/v1";
-    if (customEndpoint && !openShellApiKeyWorkflowFile) {
-      throw new Error("Custom OpenShell model endpoints require a focused gateway workflow file.");
+    if (customEndpoint && file !== "tests/integration/openshell-upstream-real.test.ts") {
+      throw new Error("Custom OpenShell model endpoints require a focused upstream workflow file.");
     }
     if (effectiveEnv.OCC_TEST_LOCAL_FIRST_AGENT_NATIVE_PROVIDER_FILE) {
       if (
@@ -290,9 +289,11 @@ export function validateLaneInputsBeforeSideEffects(
     isOpenShellLane(name) && file === undefined
       ? [
           ...new Set(
-            laneDefinition(name).files.flatMap((entry) =>
+            // Whole-lane execution clears inherited focused selectors. Use the
+            // declared harness for each file so scratch still requires its PAT.
+            lane.files.flatMap((entry) =>
               openShellRequiredEnv(name, entry.path, prepare.requireEnv, {
-                ...modelEnv,
+                ...lane.env,
                 ...entry.env,
               }),
             ),

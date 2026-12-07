@@ -1,8 +1,4 @@
-import type {
-  SecretBinding,
-  SecretMetadata,
-  SecretReference,
-} from "@openclaw-enterprise/contracts";
+import type { SecretMetadata, SecretReference } from "@openclaw-enterprise/contracts";
 import {
   ADMINISTRATOR_PATH,
   refusedAsNonAdministrator,
@@ -91,26 +87,11 @@ export function suggestedSecretName(suggestion: string) {
   return `${start.join("").trimEnd()}…${ending.join("").trimStart()}`;
 }
 
-export function secretIdForBinding(binding: unknown) {
-  return secretSourceForBinding(binding)?.id ?? null;
-}
-
-export function secretSourceForBinding(binding: unknown) {
-  return secretSource(responseFields(binding).source);
-}
-
 function secretSource(value: unknown): SecretReference | null {
   const { kind, namespaceId, id } = responseFields(value);
   return kind === "secret" && typeof namespaceId === "string" && typeof id === "string" && id
     ? { kind, namespaceId, id }
     : null;
-}
-
-export function secretBinding(secret: SecretMetadata): SecretBinding {
-  return {
-    source: secret.ref,
-    delivery: { type: "env" },
-  };
 }
 
 export function sameNamespaceSecretHref(value: unknown, namespaceId?: string) {
@@ -326,6 +307,15 @@ export function renderSecretReference(context: SecretContext, source?: SecretRef
   } else {
     node.replaceChildren(secretMetadataLink(source.namespaceId, source.id, known));
   }
+  function showUnavailable(text: string) {
+    const active = document.activeElement;
+    const linkWasFocused = active instanceof HTMLAnchorElement && active.parentElement === node;
+    node.textContent = text;
+    if (linkWasFocused) {
+      node.tabIndex = -1;
+      node.focus({ preventScroll: true });
+    }
+  }
   readSecretMetadata(context, context.request, href, source.id)
     .then((value) => {
       if (context.isCurrent && !context.isCurrent()) {
@@ -336,7 +326,7 @@ export function renderSecretReference(context: SecretContext, source?: SecretRef
         if (key !== null) {
           resolvedSecretNames.delete(key);
         }
-        node.textContent = `${bound} · Metadata unavailable`;
+        showUnavailable(`${bound} · Metadata unavailable`);
         return;
       }
       const { name } = secret;
@@ -360,13 +350,15 @@ export function renderSecretReference(context: SecretContext, source?: SecretRef
       // it is unreadable, or deleted after a historical version bound it (finding 2619). A caller
       // just found to be no administrator gets the same sentence as any member (finding D760).
       if (responseFields(cause).unlisted === true || refusedAsNonAdministrator(cause)) {
-        node.textContent = `${SECRET_UNLISTED} ${askForGrant("Secret read on it")}`;
+        showUnavailable(`${SECRET_UNLISTED} ${askForGrant("Secret read on it")}`);
         node.title = source.id;
       } else if (status === 403) {
-        node.textContent = `A Secret is bound. Its name is hidden because your access does not include reading it. ${askForGrant("Secret read on it")}`;
+        showUnavailable(
+          `A Secret is bound. Its name is hidden because your access does not include reading it. ${askForGrant("Secret read on it")}`,
+        );
         node.title = source.id;
       } else {
-        node.textContent = `${bound} · Metadata unavailable`;
+        showUnavailable(`${bound} · Metadata unavailable`);
       }
       if (status === 401) {
         context.onExpired?.();

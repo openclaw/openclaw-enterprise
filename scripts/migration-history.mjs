@@ -8,6 +8,7 @@ import {
   readManifest,
   receiptsMatchEntries,
   refuse,
+  requireMigrationReady,
   requireReceiptsMatchEntries,
 } from "./migration-history-preflight.ts";
 
@@ -177,6 +178,75 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 99 && completedCount > 99) {
     return "preNativeGitHubPullRequestPublication";
   }
+  if (count === 100 && completedCount > 100) {
+    return "preAgentDeploymentSubjects";
+  }
+  if (count === 101 && completedCount > 101) {
+    return "preNamespacePluginReleases";
+  }
+  if (count === 102 && completedCount > 102) {
+    return "preStrandsBoxAgentGitHubPr";
+  }
+  if (count === 103 && completedCount > 103) {
+    return "preNamespaceParticipantsRan";
+  }
+  if (count === 104 && completedCount > 104) {
+    return "preNarrowGitHubTokenScopes";
+  }
+  if (count === 105 && completedCount > 105) {
+    return "preCredentialClientReceipts";
+  }
+  if (count === 106 && completedCount > 106) {
+    return "preOAuthClientTokenUrls";
+  }
+  if (count === 107 && completedCount > 107) {
+    return "preCredentialRequestHeaders";
+  }
+  if (count === 108 && completedCount > 108) {
+    return "preOAuthSourcePublication";
+  }
+  if (count === 109 && completedCount > 109) {
+    return "preRuntimeAudit";
+  }
+  if (count === 110 && completedCount > 110) {
+    return "preDirectTemplateCredentialSources";
+  }
+  if (count === 111 && completedCount > 111) {
+    return "preSandboxAudit";
+  }
+  if (count === 112 && completedCount > 112) {
+    return "preGitHubSourceLifecycle";
+  }
+  if (count === 113 && completedCount > 113) {
+    return "preGitHubDiscovery";
+  }
+  if (count === 114 && completedCount > 114) {
+    return "preLegacyProxySourceRetirement";
+  }
+  if (count === 115 && completedCount > 115) {
+    return "preGitHubIssueCreation";
+  }
+  if (count === 116 && completedCount > 116) {
+    return "preGitHubRepositoryReads";
+  }
+  if (count === 117 && completedCount > 117) {
+    return "preUpstreamProxyCredentialSources";
+  }
+  if (count === 118 && completedCount > 118) {
+    return "preServiceAccountSource";
+  }
+  if (count === 119 && completedCount > 119) {
+    return "preEmbeddedModelCredentialSources";
+  }
+  if (count === 120 && completedCount > 120) {
+    return "preConfigurationCredentialSources";
+  }
+  if (count === 121 && completedCount > 121) {
+    return "preGitHubAssignmentVersion";
+  }
+  if (count === 122 && completedCount > 122) {
+    return "preStrandsBoxGitHubRepositoryReads";
+  }
   if (count === completedCount) {
     return "completed";
   }
@@ -304,6 +374,8 @@ async function requireInstallation(client, installationId) {
 
 // Resolve and quote table names before BEGIN. LOCK must precede the first
 // snapshot so a REPEATABLE READ migrator sees commits up to lock acquisition.
+// EXCLUSIVE conflicts with ROW SHARE (SELECT ... FOR UPDATE/SHARE) as well as
+// DML locks, while still allowing plain SELECT (ACCESS SHARE).
 /** @param {import("pg").PoolClient} client */
 async function maintenanceLockStatement(client) {
   const { rows } = await client.query(`
@@ -314,7 +386,7 @@ async function maintenanceLockStatement(client) {
   if (typeof tables !== "string" || !tables) {
     refuse("no tables found for a pending separate migration");
   }
-  return `LOCK TABLE ${tables} IN SHARE MODE NOWAIT`;
+  return `LOCK TABLE ${tables} IN EXCLUSIVE MODE NOWAIT`;
 }
 
 /** @param {import("pg").PoolClient} client @param {string} statement */
@@ -549,6 +621,37 @@ async function checkMigration0097(client, installedCount, targetCount) {
 }
 
 /**
+ * @param {import("pg").PoolClient} client
+ * @param {number} installedCount
+ * @param {number} targetCount
+ */
+async function checkMigration0120(client, installedCount, targetCount) {
+  // These counts cover the schemas that store upstream proxy Namespace Secret selections.
+  if (installedCount < 91 || installedCount >= 118 || targetCount < 118) {
+    return;
+  }
+  const { rows } = await client.query(
+    `SELECT EXISTS (SELECT 1 FROM occ.agents WHERE network_proxy_secret_id IS NOT NULL)
+       OR EXISTS (SELECT 1 FROM occ.agent_revisions WHERE network_proxy_secret_id IS NOT NULL)
+       OR EXISTS (
+         SELECT 1 FROM occ.agent_provisioning_work
+         WHERE status IN ('queued', 'running') AND (plan->'networkProxy') ? 'credentialSecretId'
+       ) AS legacy_proxy_references`,
+  );
+  if (rows[0]?.legacy_proxy_references === true) {
+    throw Object.assign(
+      new Error(
+        "Migration 0120 is blocked by legacy authenticated Network proxy selections. " +
+          "Clear old proxy credentials from Agent drafts and settle pending provisioning work on the installed release. " +
+          "Back up any data you need. Deletion permanently removes the workspace and version history. " +
+          "Delete an Agent only if a retained revision uses the old credential. Recreate it with a Source after the upgrade.",
+      ),
+      { code: "MIGRATION_LEGACY_PROXY_REFERENCES" },
+    );
+  }
+}
+
+/**
  * @param {Pick<import("pg").Pool, "connect">} pool
  * @param {{ checkOnly?: boolean; expectEmpty?: boolean; requireCurrent?: boolean; installationId?: string | undefined }} [options]
  */
@@ -602,9 +705,6 @@ export async function migrateWithHistory(
       }
       return history;
     }
-    if (checkOnly) {
-      await checkMigration0097(client, installedCount, migrations.length);
-    }
     // Migration 0086 cannot preserve an unfinished managed registration. Detect it
     // while the old controller can still reconcile it. Apply repeats the check,
     // and the migration constraint still guards changes after this read.
@@ -622,10 +722,46 @@ export async function migrateWithHistory(
         );
       }
     }
-    // Check 0095 credential cutover preconditions before stopping writers, while the old
-    // controller can still settle or revoke affected records. The 0095 SQL transaction rechecks.
+    // Check before stopping writers, while the old controller can still retire affected
+    // records. The SQL migrations repeat these checks atomically on apply.
     if (checkOnly) {
       await checkMigration0095(client, installedCount, migrations.length);
+      await checkMigration0097(client, installedCount, migrations.length);
+      const retirement = manifest.entries.findIndex(({ tag }) =>
+        tag.endsWith("_retire_legacy_proxy_sources"),
+      );
+      // 0060 introduced the Proxy. The first supported history with it is 0062,
+      // which already has both the enrollment and prepared Git tables.
+      if (installedCount >= 62 && installedCount <= retirement) {
+        const guard = migrations[retirement]?.sql[0];
+        if (!guard) {
+          refuse("the pending legacy Proxy retirement has no readiness guard");
+        }
+        await requireMigrationReady(client, guard, {
+          code: "MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING",
+          message:
+            "Legacy Proxy retirement requires settlement. " +
+            "Stop affected Agents and settle their pending legacy Proxy work on the installed controller before retrying the upgrade.",
+        });
+      }
+      await checkMigration0120(client, installedCount, migrations.length);
+      const bindings = manifest.entries.findIndex(({ tag }) =>
+        tag.endsWith("_configuration_credential_sources"),
+      );
+      if (installedCount > 0 && installedCount <= bindings) {
+        // Skip the migration's exclusive lock. Writers stay live during preflight.
+        const guard = migrations[bindings]?.sql[1];
+        if (!guard) {
+          refuse("the pending Configuration binding migration has no readiness guard");
+        }
+        await requireMigrationReady(client, guard, {
+          code: "MIGRATION_LEGACY_CONFIGURATION_BINDINGS",
+          message:
+            "Remove Namespace Secret bindings from Configuration drafts and settle pending provisioning on the installed release. " +
+            "Back up any data you need. Delete an Agent only if a retained revision contains an old binding. " +
+            "Deletion permanently removes its workspace and version history.",
+        });
+      }
     }
     if (!checkOnly) {
       if (history === "completed") {

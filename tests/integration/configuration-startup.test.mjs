@@ -1,7 +1,6 @@
 import {
   assertChatGPTStartupMetadata,
   checkNativeRepositoryStartup,
-  checkProtectedRepositoryWorker,
   checkRepositoryResolution,
   prepareRepositoryFiles,
   createChatGPTInstallation,
@@ -12,10 +11,6 @@ import {
   registerStartupProcessResolutionCases,
   startupDiagnostic,
 } from "./configuration-startup-resolution-cases.ts";
-import {
-  checkCredentialProxySelection,
-  registerStartupCredentialProxyCases,
-} from "./configuration-startup-credential-proxy-cases.ts";
 import {
   registerStartupDiagnosticsCases,
   registerStartupPresetCases,
@@ -58,12 +53,10 @@ import {
   admitLoggingConfiguration,
   ConfigurationValidationError,
 } from "../../packages/contracts/src/index.ts";
-import { validateSelectedBackendDrivers } from "../../packages/occ/src/index.ts";
 import { spawnSync } from "node:child_process";
-import { reservedPortArgs, reservePort } from "../helpers/available-port.ts";
-import { captureChild, concurrencyLimit, settled } from "../helpers/child-processes.mjs";
-import { fileCompileCache } from "../helpers/compile-cache.mjs";
-import { createHarnessConfiguration } from "../helpers/harness-configuration.mjs";
+import { captureChild, concurrencyLimit, settled } from "../helpers/child-processes.ts";
+import { fileCompileCache } from "../helpers/compile-cache.ts";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import {
   createCredentialProxyInstallationConfiguration as credentialProxyInstallation,
   createInstallationDriverConfiguration as installation,
@@ -129,18 +122,29 @@ test("TokenService registration selection does not require a Sandbox or Credenti
   });
   assert.equal(loaded.installation.drivers.token_service.id, "occ");
   assert.equal(loaded.installation.drivers.sandbox, undefined);
-  assert.equal(loaded.installation.drivers.credential_proxy, undefined);
+  assert.equal(loaded.credentialDeliveryRegistration, undefined);
 });
 
-test("Credential Proxy startup preserves the selection and refuses retired keys", async (t) => {
+test("startup pairs the native Credential Proxy and refuses legacy proxy configuration", async (t) => {
   const configuration = credentialProxyInstallation();
-  const path = await fixture(t, configuration);
-  const load = () =>
+  const load = async (input) =>
     loadInstallationConfiguration({
       mode: "development",
-      environment: { OCC_CONFIG_PATH: path },
+      environment: { OCC_CONFIG_PATH: await fixture(t, input) },
     });
-  await checkCredentialProxySelection(t, configuration, path, load, validateSelectedBackendDrivers);
+  const runtime = await load(configuration);
+  const owner = runtime.credentialDeliveryRegistration;
+  assert.equal(owner.require("sandbox"), runtime.sandboxDriver);
+  assert.equal(owner.require("credential_proxy").capability, "credential_proxy");
+  assert.equal(owner.require("credential_proxy").id, runtime.sandboxDriver.id);
+  await assert.rejects(
+    load({ ...configuration, drivers: { ...configuration.drivers, credential_proxy: null } }),
+    /drivers\.credential_proxy must be one object/,
+  );
+  await assert.rejects(
+    load({ ...configuration, repository: { openShell: {} } }),
+    /repository\.openShell is retired/,
+  );
 });
 
 test("Installation startup validates the optional external observability URL", async (t) => {
@@ -190,18 +194,6 @@ async function repositoryInstallation(t) {
   };
   return { configuration, registry, registrySource, tls, writableCaPath };
 }
-
-test("Installation rejects the retired protected GitHub metadata signer setting", async (t) => {
-  const configuration = credentialProxyInstallation();
-  configuration.drivers.credential_proxy.configuration.preparedGitHub = {
-    custodyKeyPath: "/nonexistent/fixture-custody.key",
-  };
-  const path = await fixture(t, configuration);
-  await assert.rejects(
-    loadInstallationConfiguration({ mode: "production", environment: { OCC_CONFIG_PATH: path } }),
-    /preparedGitHub/,
-  );
-});
 
 test("repository startup constructs the same local resolver without a private socket or App key", async (t) => {
   const { configuration, registry, registrySource } = await repositoryInstallation(t);
@@ -307,20 +299,6 @@ test("the worker refuses a repository App key that cannot sign before it reports
       );
       assert.ok(!worker.stderr.includes("-----BEGIN") && !worker.stderr.includes(directory));
     }),
-  );
-});
-
-test("the worker binds bundled OpenShell Git with the prepared owner's protected authority", async (t) => {
-  const {
-    configuration: repository,
-    registry,
-    registrySource,
-    tls,
-  } = await repositoryInstallation(t);
-  await checkProtectedRepositoryWorker(
-    t,
-    { repository, registry, registrySource, certFile: tls.certFile, keyFile: tls.keyFile },
-    { boot, fixture, reservePort, reservedPortArgs, credentialProxyInstallation },
   );
 });
 
@@ -603,12 +581,15 @@ test("production embedded replacements preserve their active Service across fail
     service.spec.selector = structuredClone(manifest.spec.selector);
     serviceWrites.push(structuredClone(manifest.spec.selector));
   };
-  computeDriver.prepareRevision = async (revision) => ({
-    namespaceId: revision.namespaceId,
-    agentId: revision.agentId,
-    revisionId: revision.id,
-    ready: true,
-  });
+  computeDriver.prepareRevision = async (revision, context) => {
+    assert.deepEqual(context?.harnessAuth, authContext.harnessAuth);
+    return {
+      namespaceId: revision.namespaceId,
+      agentId: revision.agentId,
+      revisionId: revision.id,
+      ready: true,
+    };
+  };
   const now = new Date();
   const claim = {
     idempotencyKey: `revision:${candidate.id}:reconcile`,
@@ -642,7 +623,13 @@ test("production embedded replacements preserve their active Service across fail
     });
 
   // Preparation must leave the currently serving selector untouched before CAS.
-  const observation = await worker.observeRevision(claim, candidate, predecessor, predecessor.id);
+  const observation = await worker.observeRevision(
+    claim,
+    candidate,
+    predecessor,
+    predecessor.id,
+    authContext,
+  );
   assert.deepEqual(service.spec.selector, activeSelector);
   assert.deepEqual(serviceWrites, []);
   assert.equal(observation.expectedActiveRevisionId, predecessor.id);
@@ -761,7 +748,7 @@ test("production embedded replacements preserve their active Service across fail
     { name: kubernetesNamespaceName(namespaceId), plane: "execution" },
     inactiveSelector,
   ).spec.selector;
-  const initial = await worker.observeRevision(claim, candidate, undefined, undefined);
+  const initial = await worker.observeRevision(claim, candidate, undefined, undefined, authContext);
   assert.equal(initial.outcome, "success");
   assert.equal(initial.code, "REVISION_ACTIVATED");
   assert.equal(Object.hasOwn(initial, "expectedActiveRevisionId"), false);
@@ -791,8 +778,6 @@ registerStartupPresetCases({
   settled,
 });
 
-registerStartupCredentialProxyCases({ boot, fixture, productionServer, settled });
-
 registerStartupDriverResolutionCases(
   { boot, fixture, productionServer },
   { installation, credentialProxyInstallation, repositoryInstallation },
@@ -813,6 +798,7 @@ test("closed Installation observes only its operator-bound Namespace, including 
   );
   const { KubernetesObjectApi } = controllerRequire("@kubernetes/client-node");
   const configuration = credentialProxyInstallation();
+  delete configuration.drivers.credential_proxy;
   configuration.drivers.sandbox.configuration.gateway.operatorNamespaceLabels = {
     "openshell.ai/openclaw-workspace": "true",
   };
@@ -837,10 +823,17 @@ test("closed Installation observes only its operator-bound Namespace, including 
   const id = "ns_closed_binding_test";
   const name = kubernetesNamespaceName(id);
   const uid = "19fc773a-b474-499e-9406-ba18ee701689";
-  compute.gatewayRouting = gatewayRouting;
   delete compute.network.gatewayClients;
   const environment = {
     OCC_CONFIG_PATH: await fixture(t, configuration),
+    OCC_CHART_GATEWAY_ROUTING: JSON.stringify({
+      enabled: true,
+      ...gatewayRouting,
+      tenantGatewayPort: compute.network.gatewayPort,
+      endpointPort: 443,
+      envoyHttpsTargetPort: 10443,
+      public: { domains: [], externalPort: 443 },
+    }),
     OCC_PREPROVISIONED_NAMESPACE: JSON.stringify({ namespaceId: id, uid }),
   };
   const drivers = await loadInstallationConfiguration({
@@ -864,6 +857,7 @@ test("closed Installation observes only its operator-bound Namespace, including 
       },
     }),
   });
+  assert.equal(drivers.credentialDeliveryRegistration, undefined);
   const { computeDriver: driver, configurationDriver, secretDriver } = drivers;
   const ns = {
     apiVersion: "v1",
