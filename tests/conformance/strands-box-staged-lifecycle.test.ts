@@ -1378,6 +1378,7 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   let now = deadline - 1;
   let expireAtDispatch = false;
   let deliveryPending = false;
+  let custodyDeadline: string | undefined;
   t.mock.method(Date, "now", () => now);
   proxy.bindProjectionVerifier(async (source, projected) => ({
     version: currentVersions[source.sourceRef.id] === projected.version ? "current" : "changed",
@@ -1386,10 +1387,12 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
       : {}),
     ...(source.sourceRef.id === repoSourceId && projected.version === repoVer
       ? { expiresAt: sourceExpiry }
-      : {}),
+      : custodyDeadline && source.sourceRef.id === repoSourceId
+        ? { expiresAt: custodyDeadline }
+        : {}),
     checkSelection: () => {
       if (expireAtDispatch && source.sourceRef.id === repoSourceId) {
-        now = deadline;
+        now = custodyDeadline ? Date.parse(custodyDeadline) : deadline;
       }
       return undefined;
     },
@@ -1485,6 +1488,23 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   });
   assert.equal(resources.has("ConfigMap/" + name + "-release"), false);
   expireAtDispatch = false;
+  // Custody that still holds the seed's bytes under the new version gives its own earlier
+  // deadline: ready before it, the old failure at it, and it bounds the dispatch.
+  custodyDeadline = new Date(deadline - 60_000).toISOString();
+  now = deadline - 60_000;
+  assert.deepEqual(await proxy.getDeploymentStatus(context, expected), {
+    state: "failed",
+    code: "CREDENTIAL_SOURCE_VERSION_CHANGED",
+  });
+  now = deadline - 60_001;
+  assert.deepEqual(await proxy.getDeploymentStatus(context, expected), { state: "ready" });
+  expireAtDispatch = true;
+  await assert.rejects(driver.activateStagedHarness(context), {
+    code: "CREDENTIAL_ACTIVATION_PENDING",
+  });
+  assert.equal(resources.has("ConfigMap/" + name + "-release"), false);
+  expireAtDispatch = false;
+  custodyDeadline = undefined;
   now = deadline - 1;
   repoVer = seedVersion;
   currentVersions[repoSourceId] = seedVersion;
