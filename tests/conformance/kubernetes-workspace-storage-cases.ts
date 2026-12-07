@@ -1,7 +1,17 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, statSync } from "node:fs";
-import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
@@ -22,12 +32,10 @@ import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 
 export async function checkWorkspacePreparation(t: TestContext) {
   const root = await temporaryDirectory(t, "oce-harness-workspace-");
-  const prepare = () => {
-    const result = spawnSync(
-      process.execPath,
-      ["-e", harnessWorkspacePreparationScript([`${root}/workspace`, `${root}/generated-images`])],
-      { encoding: "utf8" },
-    );
+  const prepare = (paths = [`${root}/workspace`, `${root}/generated-images`]) => {
+    const result = spawnSync(process.execPath, ["-e", harnessWorkspacePreparationScript(paths)], {
+      encoding: "utf8",
+    });
     assert.equal(result.status, 0, result.stderr);
     return result.stderr;
   };
@@ -71,6 +79,35 @@ export async function checkWorkspacePreparation(t: TestContext) {
   assert.equal(
     await readFile(`${root}/.workspace.kubelet-created/notes.md`, "utf8"),
     "released copy",
+  );
+
+  await t.test(
+    "Linux recovery distinguishes raw bytes from the UTF-8 replacement character",
+    { skip: process.platform !== "linux" },
+    async () => {
+      const old = `${root}/.generated-images.kubelet-created`;
+      const current = `${root}/generated-images`;
+      const raw = (dir: string) => Buffer.concat([Buffer.from(`${dir}/`), Buffer.from([0xff])]);
+      await mkdir(old);
+      await writeFile(raw(old), "raw");
+      await writeFile(`${old}/\uFFFD`, "text");
+      assert.equal(prepare([current]), "");
+      assert.equal(prepare([current]), "");
+      assert.equal(await readFile(raw(current), "utf8"), "raw");
+      assert.equal(await readFile(`${current}/\uFFFD`, "utf8"), "text");
+      await assert.rejects(lstat(old), { code: "ENOENT" });
+
+      // A byte-identical conflict keeps both copies. Once resolved, retry moves the last file.
+      await mkdir(old);
+      await writeFile(raw(old), "older");
+      assert.equal(prepare([current]), `kept in ${old}, already in ${current}: [{"hex":"ff"}]\n`);
+      assert.equal(await readFile(raw(current), "utf8"), "raw");
+      assert.equal(await readFile(raw(old), "utf8"), "older");
+      await rm(raw(current));
+      assert.equal(prepare([current]), "");
+      assert.equal(await readFile(raw(current), "utf8"), "older");
+      await assert.rejects(lstat(old), { code: "ENOENT" });
+    },
   );
 }
 
@@ -130,22 +167,39 @@ export async function checkReadOnlyWorkspacePreparation(t: TestContext) {
 
   // An entry the init cannot move names its owner and what frees it, and a read-only
   // directory that stays aside keeps its mode.
-  await mkdir(`${root}/.workspace.kubelet-created/held`, { recursive: true });
-  await chmod(`${root}/.workspace.kubelet-created/held`, 0o555);
-  await chmod(`${root}/.workspace.kubelet-created`, 0o500);
-  const blocked = run(harnessWorkspacePreparationScript([`${root}/workspace`]));
-  await chmod(`${root}/.workspace.kubelet-created`, 0o700);
-  assert.notEqual(blocked.status, 0);
+  const aside = `${root}/.workspace.kubelet-created`;
+  const blocked = async (permissions: number) => {
+    await chmod(aside, permissions);
+    try {
+      const result = run(harnessWorkspacePreparationScript([`${root}/workspace`]));
+      assert.notEqual(result.status, 0);
+      return result.stderr;
+    } finally {
+      await chmod(aside, 0o700);
+    }
+  };
+  await mkdir(`${aside}/held`, { recursive: true });
+  await chmod(`${aside}/held`, 0o555);
   const uid = process.getuid?.();
   assert.equal(typeof uid, "number");
   assert.match(
-    blocked.stderr,
+    await blocked(0o500),
     new RegExp(
       `EACCES.*; uid ${uid} cannot move .*\\.workspace\\.kubelet-created/held \\(owned by uid ${uid}\\): make its parent directory writable by uid ${uid} on the node`,
     ),
   );
-  assert.equal(await mode(`${root}/.workspace.kubelet-created/held`), 0o555);
-  await rm(`${root}/.workspace.kubelet-created`, { recursive: true });
+  assert.equal(await mode(`${aside}/held`), 0o555);
+
+  // Neither the native error nor the recovery hint should print a terminal escape.
+  const escape = "\u001b";
+  await rename(`${aside}/held`, `${aside}/${escape}`);
+  const lookup = await blocked(0o400);
+  const move = await blocked(0o500);
+  assert.match(lookup, /EACCES.*lstat.*\{"hex":"1b"\}/);
+  assert.match(move, /EACCES.*rename.*\{"hex":"1b"\}.*make its parent directory writable/);
+  assert.ok(!lookup.includes(escape) && !move.includes(escape));
+  assert.equal(await mode(`${aside}/${escape}`), 0o555);
+  await rm(aside, { recursive: true });
 }
 
 type KubernetesSdk = Awaited<ReturnType<typeof createKubernetesClientConfiguration>>["sdk"];

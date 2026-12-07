@@ -1,7 +1,7 @@
 ---
 created: 2026-08-21
-updated: 2026-12-04
-last_updated_session: authoring-run/0c25eef1-da13-400e-81e4-a4a8b3454d9f
+updated: 2026-12-07
+last_updated_session: authoring-run/f452cbf3-b5dd-49bf-b97d-831d982a0f27
 ---
 
 # Harness Execution Topology Flow
@@ -134,6 +134,12 @@ Compute separates transport and Gateway passwords. It retains combined sources f
 `runtime-entrypoints.ts:agentRuntimeReady` and the Docker healthcheck require
 Codex initialization for Compute-owned launches; provider commands remain
 unchanged. See the [readiness contract](../reference/drivers/kubernetes-compute.md#troubleshooting).
+
+`apps/controller/src/drivers/compute/kubernetes/harness/workspace-preparation.ts:harnessWorkspacePreparationScript`
+recovers retained entries by filename bytes before the Harness starts. Retries resume
+interrupted moves. In operator mode, OpenShell blocks creation of a native OpenClaw
+Sandbox if conflicts remain on a managed path.
+Strands Box keeps the original initializer when it adopts a Deployment.
 
 Ordinary dedicated replacement enrolls the node before activation. Compute can reuse a surviving ready Gateway for enrollment or repair an unready one. Dedicated Codex retains `agent-<agent digest>-workspace`.
 `KubernetesComputeDriver.gatewayNativeHookRelayConfiguration` binds callbacks; `AGENT_WITH_NODE_ENTRYPOINT` prepares capability storage and TLS for OpenClaw-authorized [native hooks](../reference/gateway-routing.md#native-node-endpoint).
@@ -333,6 +339,7 @@ removal.
 
 ## Changelog
 
+- 2026-12-07 06:30: Trace recovery by filename bytes. (authoring-run/f452cbf3-b5dd-49bf-b97d-831d982a0f27 - 2f8056570d8d4f2436fee5e83d7cedf3197f2de7)
 - 2026-12-04 22:23: Include Embedded Gateway Source delivery for testing. (authoring-run/0c25eef1-da13-400e-81e4-a4a8b3454d9f - 9fb66bd7866502d31a6250e2d28866a681506839)
 - 2026-11-26 04:59: Explain how Strands selects the revision listener. (authoring-run/2442f94c-71c1-4b08-9bd6-3ca52f354ae2 - 28b1973112c415befd20b168336bbfaa6cbc09fb)
 
