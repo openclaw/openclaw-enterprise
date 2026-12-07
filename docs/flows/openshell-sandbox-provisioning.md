@@ -1,7 +1,7 @@
 ---
 created: "2026-09-21"
-updated: 2026-12-06
-last_updated_session: authoring-run/8dddd2cc-4dab-4322-8ca1-1b3ca28649fd
+updated: 2026-12-07
+last_updated_session: authoring-run/bd56724b-121c-488a-86fc-8683b73eaf14
 ---
 
 # OpenShell Sandbox provisioning flow
@@ -362,6 +362,12 @@ Workspaces. Managed gateways with no ready Pod or an unavailable transport proce
 to owned-resource cleanup; provider and authorization refusals still block it.
 Compute deletes the Kubernetes namespace only after cleanup succeeds.
 
+`apps/controller/src/drivers/sandbox/openshell/driver.ts:cleanupResources` calls
+`apps/controller/src/backends/openshell/gateway-client.ts:listProviders`.
+`listProviders` uses `inventoryPageToken`. A blank `next_page_token` ends the
+list. Whitespace at either end, a non-string token, or a repeated token throws
+`OpenShellGatewayFailure` and stops cleanup before Workspace deletion.
+
 ### 6. Withdraw Git without retiring the execution
 
 `apps/controller/src/worker.ts:ControllerWorker.withdrawStagedRepositoryAccess`
@@ -406,6 +412,8 @@ setup, retry and restart under setgid parents. It excludes Kubernetes and model 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 08:51: Record the provider page failure in Namespace cleanup. (authoring-run/bd56724b-121c-488a-86fc-8683b73eaf14 - c16a93bb176db03cbc3d80a7cb6683330414e045)
 
 - 2026-12-06 01:24: Trace managed GitHub configuration in fresh OpenShell quickstarts. (authoring-run/8dddd2cc-4dab-4322-8ca1-1b3ca28649fd - da40f288)
 

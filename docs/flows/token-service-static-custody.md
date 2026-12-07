@@ -1,7 +1,7 @@
 ---
 created: "2026-11-20"
-updated: 2026-12-04
-last_updated_session: authoring-run/7da68317-7aca-421d-850a-0f9a8927ba74
+updated: 2026-12-07
+last_updated_session: authoring-run/bd56724b-121c-488a-86fc-8683b73eaf14
 ---
 
 # Managed static credential source custody flow
@@ -84,6 +84,8 @@ For a credential change, OCC commits intent and releases its locks before it cal
 
 OCC authorizes exact DELETE, refuses blocking references, and commits `deleting` and retirement intent. It releases its locks before Driver calls. If a Proxy is selected, OCC asks it to retire the owned delivery copy and profile first. If that call fails, the Source stays `deleting` and TokenService keeps custody for a retry. After retirement succeeds, or when no Proxy is selected, TokenService locks the Namespace and Source in its own transaction, rechecks references, erases private material, and deletes the Source and its IAM bindings. TokenService returns the actual removed AccessBindings, and OCC records them in completion audit separately. An uncertain removal can leave `deleting` for retry. If TokenService commits before completion audit fails, the Source and its exact IAM bindings are gone. A retry can return `403` if the caller lost delete authority, or `404` if still authorized. Retirement intent remains.
 
+`apps/controller/src/drivers/credential-proxy/openshell/driver.ts:retireSource` lists the Workspace before it deletes owned copies. It calls `apps/controller/src/backends/openshell/gateway-client.ts:listProviders` and `listProviderProfiles`. Both use `inventoryPageToken`. An empty or omitted `next_page_token` ends that list, and a token that has not been returned yet requests the next page. A token with leading or trailing whitespace, a token that is not a string, or a token already returned by that list throws `OpenShellGatewayFailure` and does not request another page. The Proxy returns that failure. The Source stays `deleting`, and TokenService keeps custody for a retry.
+
 ### 5. Stop at the Agent delivery boundary
 
 `packages/occ/src/agent-credential-access.ts:authorizeAgentCredentialSources`
@@ -106,6 +108,8 @@ Run `node --test tests/integration/postgres-staged-agent-credential-binding.test
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 08:51: Record that a repeated or padded provider inventory page fails Source retirement and leaves the Source deleting. (authoring-run/bd56724b-121c-488a-86fc-8683b73eaf14 - c16a93bb176db03cbc3d80a7cb6683330414e045)
 
 - 2026-12-04 09:18: Trace the selected storage owner and the address OCC TokenService uses. (authoring-run/7da68317-7aca-421d-850a-0f9a8927ba74 - 327ce796f7ba2302759f79bed8789ee3392217b2)
 
