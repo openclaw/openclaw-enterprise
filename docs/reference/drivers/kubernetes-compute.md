@@ -232,10 +232,9 @@ See [authentication](kubernetes-compute/configuration.md#authentication) and
 
 - Kubernetes 1.35 or later. On older, unsupported versions the API and worker
   log `compute.preflight-warning` and start.
-- A Kubernetes cluster dedicated to one OpenClaw Enterprise Installation; shared
-  clusters are not supported.
+- A dedicated Kubernetes cluster per Installation.
 - Enforced Kubernetes NetworkPolicies, verified Kubernetes API TLS, and
-  restricted Pod security.
+  Restricted Pod Security except for the [guarded stock Box tenant](kubernetes-compute/configuration.md#guarded-stock-box-tenant).
 - Separate controller API and worker ServiceAccounts with operator-managed,
   tenant-local permissions.
 - API and worker permission to `GET` the Kubernetes `/version` non-resource URL,
@@ -276,12 +275,12 @@ before replacing the controller images.
 
 <a id="failure-conditions"></a>
 
-- **Namespace provisioning or deletion fails:** A `worker.completed` log for `namespace.ensure`
-  or `namespace.delete` with `hintCode: KUBERNETES_TENANT_ACCESS_DENIED` means Kubernetes
-  returned HTTP 403 while the worker reconciled or cleaned up the tenant's resources. Check the worker's
-  [tenant-local RoleBinding](../../guides/deploy/production-agents.md#grant-tenant-rolebindings) in the affected target.
-  Also verify namespace ownership labels, restricted Pod Security labels, and enforced
-  NetworkPolicies in each selected tenant target. Existing
+- **Namespace provisioning or deletion fails:** In `worker.completed` for `namespace.ensure`
+  or `namespace.delete`, `hintCode: KUBERNETES_TENANT_ACCESS_DENIED` indicates
+  HTTP 403 from Kubernetes. Check the worker's
+  [tenant-local RoleBinding](../../guides/deploy/production-agents.md#grant-tenant-rolebindings),
+  ownership labels, and NetworkPolicies. Verify Restricted labels or the
+  [guarded tenant policy](kubernetes-compute/configuration.md#guarded-stock-box-tenant). Existing
   namespaces also require external lifecycle ownership, exclusive tenant use,
   and no foreign NetworkPolicies.
 - **Gateway or Harness remains pending:** Check image digests, image pull

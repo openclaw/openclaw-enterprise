@@ -9,8 +9,8 @@ use the original selection to stop and delete the affected Agents. Confirm
 retirement of their bindings and copies at the original placement. Plan for
 control-plane downtime. Stop the API and Worker processes that use the old
 selector before starting any with the new one. Restore the recorded selection
-if startup reports a conflict. The settings-only preflight checks startup
-settings. The operator confirms retirement.
+if startup logs `CREDENTIAL_PROXY_SELECTION_CONFLICT`. The settings-only
+preflight checks startup settings. The operator confirms retirement.
 See [Credential Proxy selection](../../reference/drivers/selection.md#select-a-credential-proxy)
 and the [OpenShell Backend limits](../../reference/backends.md#openshell-gateway).
 

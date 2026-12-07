@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: 2026-12-04
-last_updated_session: authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2
+updated: 2026-12-07
+last_updated_session: authoring-run/4cbd28c6-10f3-468e-9d03-f7e3f7ee4253
 ---
 
 # Production image upgrade flow
@@ -39,12 +39,13 @@ graph TD
     R -->|Yes| S["Exit unprepared<br/>Status 1 if original worker required"]
     R -->|No| T["Save prepared recovery record"]
     T --> C["Read live Secret/Helm state"]
+    CLI -->|Resume| C
     C --> RC{"Recover interrupted candidate?"}
     RC -->|No| D{"Candidate deployed?"}
     RC -->|Yes| AR["Verify and recover candidate"]
     AR -->|Refused| X
     AR -->|Acknowledged| I
-    D -->|No| RI{"Writers and required inventory valid?"}
+    D -->|No| RI{"Secret and writer checks permit shutdown?"}
     RI -->|No| X
     RI -->|Yes| CH{"One-off channel transition?"}
     CH -->|Yes| CP{"Writer previews passed?"}
@@ -52,30 +53,32 @@ graph TD
     CP -->|Yes| AS["Stop Agents or verify recorded Stops"]
     AS --> WR{"Writer identities and receipt match?"}
     WR -->|No| X
-    WR -->|Yes| E["Check Worker and stop writers"]
+    WR -->|Yes| E["Check Worker and required inventory<br/>before stopping writers"]
     CH -->|No| E
-    E --> DBP{"Separate database deployment?"}
+    E --> DBP{"Separate migration still required?"}
     DBP -->|Yes| PAUSE["Exit 3 with writers stopped"]
     PAUSE --> MA["Apply and verify SQL"]
     MA -->|Unresolved| X
     MA -->|Verified and cleaned| F["Resume with checked history"]
     PAUSE -->|Verified manual migration| F
     DBP -->|No| G
-    F --> G
+    F --> C
     G{"Helm completes?"}
     G -->|No| H["Inspect migration/release before retry"]
     H --> C
-    G -->|Yes| I["Verify OCC rollout"]
+    G --->|Yes| I["Verify OCC rollout"]
     D -->|Yes| I
     I --> J{"Runtime release?"}
     J -->|No| AC{"Selected Agent still Ready?"}
-    AC -->|"Yes or not selected"| K["Hand off application checks"]
+    AC -->|"Yes or not selected"| K
     AC -->|No| X
     J -->|Yes| L["Reconcile journal and deploy Agents"]
     L --> M{"Deployment accepted?"}
     M -->|Unknown or refused| X
     M -->|Yes| O["Check revisions, Pods and Doctor"]
     O --> K
+    K{"Helm and both writers verified?"} -->|No| X
+    K -->|Yes| DONE["Record completion"]
 ```
 
 ## Execution Trace
@@ -145,11 +148,9 @@ blob, 32 MiB total). `scripts/upgrade-repository-image-probe.ts:main` probes
 before preparation and resume. Its negative control needs an absent socket
 and Docker-confirmed broker exit without OOM or daemon error.
 
-For immutable switches, `prepare_upgrade` validates both Secret identities,
-unrelated data and candidate YAML. `upgrade-evidence.py` binds the snapshots.
-Different immutable Secret data needs a staged successor via
-`--candidate-values`. Prepared attempts keep their recorded Secret. Denied
-mutable Secret update reviews block preparation. Inconclusive reviews warn.
+Changing immutable Secret data requires a staged successor via `--candidate-values`.
+`prepare_upgrade` checks both identities, unrelated data and candidate YAML.
+`upgrade-evidence.py` binds the snapshots. Prepared attempts retain their recorded Secret.
 
 `preflight_startup` dry-runs Certificate admission before Jobs (45-second
 timeout, 30 for the webhook). Failure keeps protected diagnostics, blocks shutdown.
@@ -211,10 +212,14 @@ before unlocking. Follow the [maintenance freeze](../guides/deploy/production-up
 
 Resume locks evidence and dispatch journals, checks prepared identities and
 inputs, and requalifies images and nodes. Values must match baseline, candidate
-or recorded predecessor and revision. Verify both Secret UIDs and data before
-finishing Installation writes. `new_attempt` synchronizes evidence before
-publishing pointers. Failed identity or history checks keep writers stopped.
+or recorded predecessor and revision. Switches recheck both Secret UIDs and data.
+`new_attempt` synchronizes evidence before publishing pointers.
+Failed identity or history checks leave stopped writers down.
 A verified candidate or recovery successor skips Helm submission.
+
+For pending mutable Installation Secret writes, preparation and resume call
+`check_installation_update_access` before stopping Agents or writers.
+Denials block. Inconclusive reviews warn.
 
 Before retry preparation or preflight, verify the submitted migration mode.
 At the original separate revision, check both handoff identities, ownership
@@ -315,14 +320,16 @@ admission, dispatch and completion.
 `scripts/upgrade-dispatch-state.py:transition`
 
 Flush intent before dispatch. Unresolved intents block sends. The journal retains
-accepted revisions, definite refusals and superseded receipts. Resume may retry
-refusals. Replacements must name the current failed revision. Unknown outcomes
-or stale journals require
-[recovery](../guides/deploy/production-upgrade-recovery.md).
+accepted revisions, definite refusals (retryable on resume) and superseded receipts.
+Replacements must name the current failed revision. [Reconcile](../guides/deploy/production-upgrade-recovery.md)
+unknown outcomes and stale journals.
 
-Verify authorized deployment status, revisions and Pod readiness on the
-candidate digest. [Gateway and Harness storage](../reference/drivers/kubernetes-compute/storage-and-credentials.md#gateway-storage)
-describes how state migration and retries gate runtime startup.
+Polls check Namespace, Agent and deployment IDs before saving status.
+Mismatches stop upgrades and preserve the last valid reply.
+
+Verify authorized deployment status, revisions and Ready Pods on the candidate digest.
+[Storage migration and retries](../reference/drivers/kubernetes-compute/storage-and-credentials.md#gateway-storage)
+gate runtime startup.
 
 Replacement gateways run read-only `openclaw doctor --lint --json --severity-min error`
 serially. `gateway_free_memory` requires one cgroup v2 reading above heap cap
@@ -333,13 +340,17 @@ See [Doctor recovery](../guides/deploy/production-upgrade-recovery.md#correct-a-
 
 ### 6. Hand off application verification
 
-Follow [release verification](../guides/deploy/production-upgrade.md#verify-the-release).
-`verify_agent_continuity` precedes terminal controller and Helm checks. Require
-one Running, Ready Pod per role. Replacement UIDs and completed init containers
-qualify. Eight results leave uniqueness unknown. Preserve running provider
-Harnesses. On failure, preserve observations and reconcile failed writes.
-Resume skips successful Helm and refuses after `completed`. The
-[served Console check](../release/container-promotion.md#verify-the-served-console)
+`verify_agent_continuity` checks observed provider Harnesses remain running.
+Each role needs one Running, Ready Pod. Replacement UIDs and completed init
+containers qualify. Eight results leave uniqueness unknown.
+
+After controller and Helm checks, `scripts/upgrade-deployment-identity.py:verify_completion`
+requires both rollout UIDs and generations, each with one updated, available
+replica. Preserve failed observations and reconcile writes.
+Resume skips successful Helm and refuses after `completed`.
+
+[Verify the release](../guides/deploy/production-upgrade.md#verify-the-release).
+The [Console check](../release/container-promotion.md#verify-the-served-console)
 accepts an image-bound digest.
 
 ### Read-only export after a split-layout refusal
@@ -376,6 +387,12 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 04:16: Recheck pending Secret writes on resume. (authoring-run/4cbd28c6-10f3-468e-9d03-f7e3f7ee4253 - d20a42a4e5be5d9158037d42b58a820111a29b7c)
+
+- 2026-12-07 02:42: Verify both writers before completion. (authoring-run/0c893570-4707-4a65-b452-4b0c753de9bf - ff6135a9cb7a57753599d763a305df4b844fe512)
+
+- 2026-12-06 03:04: Verify the deployment identity before saving a poll result. (authoring-run/53138a6b-663a-4686-8320-df5a0836f13e - 410ca7c18e41cc4a0ae7b9bfb615bbc27355f053)
 
 - 2026-12-04 14:58: Reuse the checked routing conversion in protected comparisons. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - f76f20ffbdbcb1d8567cfdfa300601158ee74efb)
 - 2026-12-04 04:42: Keep the legacy delivery check before shutdown. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb7aac940e796b84c6c0ed609d96cb7834)
@@ -417,16 +434,5 @@ requires no Agents or Secrets.
 - 2026-11-22 17:37: Preview Worker stop. (authoring-run/8a4cdeff-6237-46d6-ad85-7ea5bfa0c302 - 3eedffbaae63cdc1b006e51d49b88504462d2a5c)
 - 2026-11-21 09:16: Trace rendered mode and retry. (authoring-run/06420637-f403-4d0d-a6b1-acf2f522dcb0 - f9fb2a1f6fed7afd4ba8e69737f611e55604f587)
 - 2026-11-21 03:11: Reconcile publication selection with current upgrade admission and recovery. (authoring-run/5e8acf3b-45b0-4fbd-801d-493e4787e9dc - e67cd3cd0357e002ccc62f410454649ea4bfefd9)
-
-- 2026-11-20 19:04: Refresh sources. (authoring-run/8a8bde8b-71de-4de5-80bf-e32f0e335c34 - 220f62d86ceb3dfc6f66dbee7c6f86cda50e5d05)
-- 2026-11-20 16:29: Update source pointers for runtime observation and fleet inventory. (authoring-run/c41017eb-dc85-4c43-90e8-3040fbace6ac - c6acc7271f7753f74d3657251f23a036c08e671c)
-
-- 2026-11-20 17:42: Refuse Helm credential overrides. (authoring-run/e16304ce-2b94-4022-a90d-9ab2e235d1d4 - aff441a5df9e3258752b034fb694e06333c0b231)
-
-- 2026-11-20 11:52: Trace sibling receipt selection and credential rules. (authoring-run/50e3a914-60d2-4d1e-9fbd-8bb9fc214ad5 - d215c0d95c2336244519eca4968df04ec4376ae2)
-
-- 2026-11-20 09:47: Trace immutable Installation refusals and the Certificate admission timeout. (authoring-run/d0f76046-8ddd-44e6-a67f-29c2288c9e33 - 9092839d0c3b9598e85300451f425ac6d3084fe5)
-
-- 2026-11-20 03:27: Check writer identity across the one-off Agent Stop phase. (authoring-run/835f8811-dc27-47d1-b27d-5d20413085f7 - 0e158e5f10ed1e65be1f6d64ff0f62cffb6f3283)
 
 [History](coordinated-production-upgrade/history.md)

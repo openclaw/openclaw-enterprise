@@ -29,7 +29,10 @@ import {
   fileConsoleApp,
 } from "../helpers/console-app.mjs";
 import { grantRole } from "../helpers/iam-grants.ts";
-import { STOP_REQUESTED_FIRST_DEPLOYMENT } from "../helpers/refusal-text.mjs";
+import {
+  STOP_REQUESTED_FIRST_DEPLOYMENT,
+  VERSION_READ_DENIED_HEADING,
+} from "../helpers/refusal-text.mjs";
 import {
   RUNTIME_STATUS_DENIED,
   RUNTIME_STATUS_OPERATE_DENIED,
@@ -2537,10 +2540,7 @@ test("a refocus shows a stop made elsewhere while a version the caller cannot re
   assert.equal(await page.getByRole("tab", { name: "Configuration", exact: true }).count(), 0);
   await page.getByRole("tab", { name: "Deployment", exact: true }).click();
   await waitForIdleFetches(page);
-  assert.equal(
-    await page.getByRole("heading", { name: "You cannot read this version" }).count(),
-    0,
-  );
+  assert.equal(await page.getByRole("heading", { name: VERSION_READ_DENIED_HEADING }).count(), 0);
   await expectNoUnreadableVersionDetails();
 });
 

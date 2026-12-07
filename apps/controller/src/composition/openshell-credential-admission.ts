@@ -21,6 +21,10 @@ import {
 import type { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell/driver.ts";
 import { openShellRepositoryCredentialRequests } from "../drivers/credential-proxy/openshell/repository-policy.ts";
 import {
+  frozenRepositoryRequestsApproved,
+  isGitHubHttps,
+} from "../drivers/credential-proxy/openshell/repository-requests.ts";
+import {
   repositoryGitRestOperations,
   restrictRepositoryPullRequestCreation,
 } from "../drivers/repo/access/delivery.ts";
@@ -527,7 +531,9 @@ export function admitOpenShellRepositoryCredentials(
 }
 
 /** Every frozen Git and publication route must still be approved. Newly eligible
- * publication routes do not change an existing revision. */
+ * publication routes do not change an existing revision. A revision admitted before every
+ * process could use the Git routes names one request per Git executable, so the frozen and
+ * admitted requests are compared by destination. */
 export function stagedRepositoryRequestsApproved(
   policy: NonNullable<AgentRevision["credentialDeployment"]>,
   bindingRef: string,
@@ -535,16 +541,7 @@ export function stagedRepositoryRequestsApproved(
 ): boolean {
   const injections = policy.injectionPolicies.filter((entry) => entry.bindingRef === bindingRef);
   const frozen = injections[0]?.allowedRequests ?? [];
-  const targetsGitHost = ({ host, ports }: DeploymentRequestMatch) =>
-    host.toLowerCase() === "github.com" && ports.some(({ from, to }) => from <= 443 && 443 <= to);
-  if (injections.length !== 1 || !matches?.some(targetsGitHost)) {
-    return false;
-  }
-  const approved = matches.filter(
-    (request) =>
-      targetsGitHost(request) || frozen.some((saved) => isDeepStrictEqual(saved, request)),
-  );
-  if (!isDeepStrictEqual(frozen, approved)) {
+  if (injections.length !== 1 || !frozenRepositoryRequestsApproved(frozen, matches)) {
     return false;
   }
 
@@ -558,9 +555,9 @@ export function stagedRepositoryRequestsApproved(
   const direct = policy.injectionPolicies
     .filter(({ bindingRef }) => directBindings.has(bindingRef))
     .flatMap(({ allowedRequests }) =>
-      allowedRequests.filter(targetsGitHost).map(injectionRequestMatch),
+      allowedRequests.filter(isGitHubHttps).map(injectionRequestMatch),
     );
-  const git = frozen.filter(targetsGitHost);
+  const git = frozen.filter(isGitHubHttps);
   for (const { requestPolicy, ports } of direct) {
     if (
       requestPolicy?.type !== "http" ||
@@ -580,7 +577,7 @@ export function stagedRepositoryRequestsApproved(
   const requestedNetwork = frozen.map(injectionRequestMatch);
   const network = policy.networkAccessPolicy.allowed.filter(
     (request) =>
-      (targetsGitHost(request) && !direct.some((saved) => isDeepStrictEqual(saved, request))) ||
+      (isGitHubHttps(request) && !direct.some((saved) => isDeepStrictEqual(saved, request))) ||
       requestedNetwork.some((saved) => isDeepStrictEqual(saved, request)),
   );
   return isDeepStrictEqual(network, requestedNetwork);
