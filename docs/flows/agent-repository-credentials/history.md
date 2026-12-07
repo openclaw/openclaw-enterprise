@@ -16,6 +16,8 @@ This record preserves the dated changes to the Agent repository credential flow.
 
 - 2026-12-04 22:37: Show how the prepared broker serves Git and draft requests while Source grants use stock gh. (authoring-run/32facce4-0e97-4c9c-b7b6-ac4950680c7c - 0b8e7c19939df7eb55cbeca2acb45f5ee2a384fc)
 
+- 2026-12-04 15:18: Include Box in the GitHub read flow. (authoring-run/a3317ca7-5679-4231-ac2e-6052fedef60b - 01cea51b914cc79c5040b55ab726bc60474f6978)
+
 - 2026-12-04 12:50: Document live GitHub issue and pull request reads on OpenShell. (authoring-run/b8b8fc52-ec65-47b8-9672-3b9f9edbaff9 - f00a53f559bce0273f61afc99dad6d1c9fda93a1)
 
 - 2026-12-04 12:25: Explain versioned Console repository saves. (authoring-run/b163e9fe-19a7-4847-bae7-72cfbc42eb37 - f1f0ae25def5df8dcbaeb57e7c792e2730af4bdc)

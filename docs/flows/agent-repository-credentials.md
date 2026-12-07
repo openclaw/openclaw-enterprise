@@ -184,7 +184,7 @@ TokenService, a reviewed Agent with Write on every repository on the token
 can also create issues if the App permits Issues write. OpenShell and Box
 admit `POST /repos/{owner}/{repo}/issues`. Box needs the GitHub API endpoint. GitHub handles
 all issue fields, including parent links. Verify uncertain writes before retrying.
-Eligible OpenShell revisions also get [private issue and pull request reads](../reference/repository-credentials/access-levels.md#reading-private-issues-and-pull-requests)
+Eligible OpenShell and Box revisions can [read private issues and pull requests](../reference/repository-credentials/access-levels.md#reading-private-issues-and-pull-requests)
 on `/repos/{owner}/{repo}/{issues,pulls}/**` (plus `/repositories/{id}/{issues,pulls}/**` for pagination links).
 OCC freezes Source and rules. Worker and Proxy
 enforce them. OCC renewal rechecks attached recipients' saved access (`resolveGitHubAdmittedRepository`)
