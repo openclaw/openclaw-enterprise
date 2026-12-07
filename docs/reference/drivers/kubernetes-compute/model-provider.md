@@ -49,6 +49,10 @@ every row it renders for Dedicated OpenClaw. Dedicated OpenClaw requires
 complete model metadata and a Credential Source for custom endpoints.
 Direct Secret keys for Dedicated OpenClaw can use only OpenAI's default endpoint.
 
+For either Dedicated Harness, if the Installation offers a managed preset
+that matches the model request, OCC rejects a direct Secret. Enroll the key
+as a TokenService Source and select it for Harness authentication.
+
 New deployments save requested overrides in `harness.overrides` and resolved
 settings in `harness.configuration`. Compute fingerprints the saved provider.
 Preparation, activation, probes, retry, and recovery use that snapshot. Changing
