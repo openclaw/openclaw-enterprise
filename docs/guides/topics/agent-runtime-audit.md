@@ -18,17 +18,23 @@ off. An audited Gateway defaults to `require_ack`.
 | `async`       | The Gateway tries to queue records locally. A permitted call can run even if the queue is full or the recorder is unavailable. |
 | `none`        | Skip tool records, including policy, approval, worker observations, and content links. Keep other enabled records.             |
 
-Use compatible controller and Gateway images before setting a mode. Older Gateway
-plugins reject the new configuration key. The setting requires Control Plane
-audit, managed routing, and a Kubernetes Gateway on the control cluster.
-Upgrade the worker before the API starts admitting revisions with this choice.
+The setting requires Control Plane audit, managed routing, and a Kubernetes
+Gateway on the control cluster. Upgrade the controller and worker before
+the API admits revisions with this choice. Verify support in the Gateway
+image and its managed MCP policy if you use it. Older audit plugins reject
+the new configuration key. An incompatible image can interrupt service
+because Compute replaces the Gateway before it verifies readiness.
+
 For a new revision, Compute saves whether to collect runtime audit even when
 you omit the setting. A revision admitted with collection off stays off if you
 enable the receiver later. If collection was on, restore the receiver before
 preparing or restarting that revision. Deploy a new revision to change the
-choice. Older revisions without this saved choice still use the receiver
-configuration at preparation, as before the upgrade. Redeploy them to pin the
 choice. Changing modes does not erase records or cancel queued deliveries.
+
+For older revisions without a saved choice, Compute uses the receiver setting
+at preparation. If the retained Gateway ConfigMap has a different audit
+setting, preparation fails with `invalid immutable Kubernetes ConfigMap`.
+Restore the previous receiver setting or deploy a new revision.
 
 Check the Gateway log for missing records. A later successful delivery or an
 empty queue cannot prove that all earlier events arrived. Policy, human review,

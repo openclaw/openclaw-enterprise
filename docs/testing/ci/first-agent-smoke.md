@@ -9,36 +9,29 @@ last_verified: "2026-11-04"
 
 ## Overview
 
-First Agent Smoke installs the Kubernetes platform from images built from the checkout
-and exercises embedded OpenClaw and dedicated Codex Agents. It uses a simulated
-model provider, so it tests deployment, chat, logs, stop/start, and saved workspace edits
-without proving access to a real model service.
+First Agent Smoke installs images from the checkout on Kubernetes. It tests deployment,
+chat, logs, restart and workspace edits for embedded OpenClaw and dedicated
+Codex Agents. The simulated provider leaves real model access untested.
 
 <a id="when-it-runs"></a>
 
 ## Trigger
 
-This is a job in the CI workflow, selected when CI Impact chooses `full` mode.
-Documentation-only and recognized test-only changes skip it. CI also runs on
-`main` pushes, merge groups, and manual dispatch.
+CI Impact selects this job in `full` mode and skips docs-only and recognized
+test-only changes. CI also runs on `main` pushes, merge groups and manual dispatch.
 
-In hosted CI, the job reuses the same verified runtime artifact as the four
-ordinary image lanes. It adds test trust to the runtime and pushes that image
-and the controller to its existing local registry. The simulated provider uses
-the pinned Node base, copies the WebSocket package from the verified runtime,
-and loads into the job's Docker engine. All installation, chat and lifecycle
-checks still run.
-See [shared runtime images](run-lanes.md#shared-runtime-image-in-ordinary-ci) for
-artifact verification and rerun behavior.
+Hosted CI adds test trust to the [verified runtime](run-lanes.md#shared-runtime-image-in-ordinary-ci)
+shared with four image lanes. It pushes that image and the controller to
+the local registry. The job builds the simulated provider from the pinned
+Node base and the runtime's WebSocket package, then loads it into Docker. All lifecycle checks still run.
 
-The job is outside `CI Required`, so its failure does not fail that merge gate.
-A failed main-push CI workflow can still block standalone container and CLI publication,
-which require successful CI for their source.
+The job falls outside `CI Required`. Failure on `main` can still block
+standalone container and CLI publication. Both require successful source CI.
 
 ## Scenarios
 
-The [smoke script](../../../scripts/ci/first-agent-smoke.ts) owns these checks;
-it does not use a suite manifest.
+The [smoke script](../../../scripts/ci/first-agent-smoke.ts) runs these checks
+without a suite manifest.
 
 | Setup and action                                                                   | Expected outcome                                                                                                                                                                          | Test source                                                                         |
 | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
@@ -48,18 +41,16 @@ it does not use a suite manifest.
 | Withdraw public Git reader access and deploy a revision without that access.       | The old workload and policy are removed and open connections close. The retired revision and the successor without reader access make no further reads; the control Agent retains access. | Smoke script: `proveRetirement`.                                                    |
 | Write and read Codex `USER.md`, then stop and start both Agents.                   | Stopped Pods terminate, runtime audit grants are revoked, and new revisions start. Saved edits persist across restart, new edits read back, and new revisions record chat audit events.   | `checkCodexWorkspaceFile`, `stopAgent`, `deployAgent`, and `chatTurn`.              |
 | Move Agent A's channel proxy while sampling A and checking Agent B's workspace.    | B returns the expected marker before and after deployment. If timing permits, a new B-only edit saves and reads back exactly.                                                             | Smoke script: `observeChannelProxyWorkspaceReads`.                                  |
-| Set tool delivery to `async` and redeploy the embedded Agent.                      | The running revision still refuses a read when admission fails. The successor reads the file while PostgreSQL rejects its request record and delivers that record after recovery.         | `proveEmbeddedFileToolAudit` and `withRefusedToolWrite`.                            |
+| Select `async` and redeploy embedded OpenClaw.                                     | The original revision refuses a read when admission fails. The successor reads the file while PostgreSQL rejects its request record and delivers the record after recovery.               | `proveEmbeddedFileToolAudit` and `withRefusedToolWrite`.                            |
 
 <a id="run-it"></a>
 
 ## Execution
 
-Use the CI job on a code/configuration change for a hosted run. For local
-reproduction, use a disposable host with the workflow's Docker, Kubernetes,
-Helm, Go, and Node tooling. The script uses named containers, a local registry,
-and a disposable cluster; select a distinct
-[smoke slot and directories](#local-isolation) before concurrent runs.
-It needs no real model credentials.
+For hosted checks, use CI on a code or configuration change. Locally, use
+a disposable host and cluster with the workflow's Docker, Kubernetes, Helm,
+Go and Node tools. Use [separate slots and directories](#local-isolation) for
+concurrent runs. You need no model credentials.
 
 From the repository root:
 
@@ -69,16 +60,13 @@ node scripts/ci/first-agent-smoke.ts images
 node scripts/ci/first-agent-smoke.ts run
 ```
 
-The second command builds images and saves the selection in `images.json` in
-the smoke work directory. `run` uses that selection as a whole, including the
-provider image. It reads image settings from the environment only when the file
-is absent. Do not substitute a production cluster for the script's disposable
-installation.
+The build saves all image choices, including the provider, in `images.json`
+in the smoke directory. `run` reads environment settings for images only
+if that file is absent. Never use a production cluster.
 
-Image build commands have a 40-minute budget. The protected prepared-Git job
-allows 120 minutes for image builds and its installed proof; the ordinary
-artifact-backed smoke job allows 40 minutes. These are cancellation limits,
-not expected durations.
+Image builds and the ordinary smoke job each time out after 40 minutes.
+The protected prepared-Git job allows 120 minutes for builds and installed
+checks together.
 
 ### Local isolation
 
@@ -256,9 +244,7 @@ backend, if any, served a request.
 
 ### Audit results
 
-First Agent Smoke exercises live runtime audit for embedded OpenClaw and
-dedicated Codex using the simulated model provider, and confirms that the
-ordinary API listener returns HTTP `404` for `/internal/runtime-audit`.
+The ordinary API listener returns HTTP `404` for `/internal/runtime-audit`.
 
 - **Runtime audit and persistence.** Each Agent records turn lifecycle and
   model observations in the Agent audit API and PostgreSQL (`occ.audit_events`).
@@ -271,18 +257,14 @@ ordinary API listener returns HTTP `404` for `/internal/runtime-audit`.
   produces one session, two turns, and distinct linked messages. Two inputs in
   one embedded OpenClaw request omit the message link and return HTTP `404` on
   message lookup.
-- **Tool calls.** Embedded OpenClaw reads a workspace file (`proveEmbeddedFileToolAudit`).
-  The reader already granted both `read_audit` and `read_audit_content` during
-  `embedded-audit` opens the linked `arguments` path without exposing the file
-  contents or user prompt (`403` enforcement for a `read_audit`-only reader is
-  checked in `embedded-audit` for turn messages and in
-  `tests/integration/postgres-agent-audit-read.test.ts` for linked tool content).
-  The event list omits the path and file contents. An admitted read of a missing
-  file reports failure. With `require_ack`, a refused admission prevents the read.
-  Dedicated Codex reads a public repository. For both tools, match the request,
-  admission and result by turn, call and attempt ID. After the switch to `async`,
-  match the new embedded revision's read by its observed start and result.
-  It has no central admission.
+- **Tool calls.** With both grants, the reader opens the embedded workspace
+  file's linked `arguments` path. The link omits contents and prompt. The list
+  omits path and contents. With only `read_audit`, `embedded-audit` checks
+  HTTP `403` for messages. `tests/integration/postgres-agent-audit-read.test.ts`
+  checks it for linked tool content. An admitted read fails for a missing file.
+  For strict file and Codex public repository reads, match request, admission
+  and result by turn, call and attempt ID. For the new `async` revision,
+  match start and result. It has no central admission.
 - **Stop and start.** Stopping both Agents revokes their runtime audit grants.
   Starting new revisions records fresh runtime audit events on the new
   revisions, and message lookup for the superseded Codex revision returns HTTP

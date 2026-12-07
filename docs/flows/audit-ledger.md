@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: 2026-12-04
-last_updated_session: authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832
+updated: 2026-12-07
+last_updated_session: authoring-run/42bd9bcb-762e-411f-b064-345b30a84c53
 ---
 
 # Audit ledger flow
@@ -216,11 +216,9 @@ window, and expire after 15 minutes.
 and `apps/controller/src/http/runtime-audit.ts`
 
 With audit and managed routing, Helm adds a private HTTPS listener. Compute
-mounts the revision token and CA, allows egress, and registers the token hash
-and replay verifier (replacing stale grants while keeping any live
-`sandbox_runtime_audit_bindings` row across Secret rotation). Stop revokes the
-grant; retirement deletes the Secret. `controlPlaneAudit.enabled` changes apply
-on deploy or redeploy.
+mounts the token and CA, permits egress and registers the token hash and replay verifier.
+Rotation replaces stale grants but preserves live `sandbox_runtime_audit_bindings`.
+Stop revokes the grant. Retirement deletes the Secret.
 
 `deploy/runtime/managed-runtime-audit/index.mjs:recordLifecycle` records
 `session_start`, `session_end` (`deleted`), and turns without blocking on OCC:
@@ -277,42 +275,41 @@ IDs (`turnId` may be hashed).
 `registerCodexGuardianSubscription`), `managed-mcp.ts:registerManagedMcpAudit`,
 and `tool-content.ts:createToolContentLinks`
 
-The runtime image copies the plugin directory, Node.js loads these TypeScript
-modules directly, and CI checks their types through `tests/tsconfig.json`.
+Node.js loads the packaged TypeScript modules directly. CI checks their types
+with `tests/tsconfig.json`.
 
-For new managed Gateways, Kubernetes Compute saves the collection choice in
-`admitRevision`. Without collection, it omits the plugin and its transport.
-With collection, preparation requires the managed target even when tool delivery
-defaults to strict. Legacy admissions without a saved choice still follow the
-target available at preparation. Only an explicit `controlPlaneAudit.toolDelivery`
-adds the read-only `tool-delivery.json` mount and plugin compatibility key. Both
-plugins read the revision's mode and identity independently of the destination,
-key, and queue. An Agent configuration cannot select the mode. Without the
-file, a managed audited revision keeps the existing `require_ack` behavior.
-In `async`, the Gateway and managed MCP enqueue request and decision records
-and report execution as observed. They never queue `tool_attempt.admitted`
-or repeat an action to recover a record. In `none`, they keep native attempt
-checks and actual approvals but omit tool records. Session, turn, and model
-observations continue through the same sink.
+Kubernetes Compute saves the collection choice in `admitRevision`. Collection
+requires the receiver. Disabling it omits the plugin and transport. Older
+revisions without a saved choice follow receiver availability. Before grant
+registration, `prepareRevisionWorkloads` checks the immutable Gateway ConfigMap.
+A retained configuration with the earlier Codex REST skill must match the
+audit setting. Explicit modes cannot use this exception.
 
-With `require_ack`, Gateway-gated calls (`before_tool_call` in embedded OpenClaw, dedicated Codex,
-and Gateway-hosted dedicated OpenClaw tools) wait for synchronous
-`tool_attempt.admitted` via `sink.requireRecord`; managed MCP calls also require
-synchronous request, policy, `approval.requested`, and `allow-once`
-`approval.resolved` writes. Failure refuses dispatch, and replay cannot release
-a tool. Dedicated OpenClaw Sandbox tools are only observed asynchronously
-(`runtime`). Revision, session, turn, and `toolCallId` (`local-` UUID when
-managed MCP lacks a verified native ID) identify calls; attempts use `attemptId`
-and reviews use `approvalId`. Codex Guardian (folded into `tools.ts`) watches
-`command`, `applyPatch`, and `mcpToolCall` targets with
-`reviewTrigger: "unavailable"`.
+Only explicit `controlPlaneAudit.toolDelivery` adds the compatibility key
+and read-only `tool-delivery.json`. Both plugins read mode and identity
+from this file independently of the destination, key and queue.
+Agents cannot select the mode. Audited revisions default to `require_ack`.
+In `async`, both plugins try to queue observations and decisions. Neither
+records admission or retries tools. In `none`, they omit tool records. Approvals, native duplicate
+checks and session, turn and model reporting continue.
 
-Async records share the single `observations.sqlite` spool (`sink.mjs`). Native
-OpenClaw attempt transitions (`pending -> admitted/refused -> started -> completed`)
-live in a bounded in-memory `Map` (4,096 entries), and deterministic UUID-v4
-`eventId`s (`util.mjs:stableId`) let PostgreSQL deduplicate retries. Duplicate
-native attempts emit a `gateway_tool_audit` denial unless aborted, leaving the
-original running. `tools.ts` ignores plugin-tagged events
+In `require_ack`, `before_tool_call` waits for `tool_attempt.admitted` through
+`sink.requireRecord` on embedded OpenClaw, dedicated Codex and Gateway-hosted
+OpenClaw tools. Managed MCP also requires synchronous request, policy and
+applicable approval writes (`approval.requested`, `allow-once` resolution).
+Failure blocks dispatch. Replay cannot release tools. Dedicated OpenClaw
+Sandbox tools report asynchronously (`runtime`).
+
+Calls use revision, session, turn and `toolCallId` (managed MCP substitutes
+a `local-` UUID for unverified IDs). Attempts use `attemptId`, reviews
+`approvalId`. Codex Guardian watches `command`, `applyPatch` and `mcpToolCall`
+with `reviewTrigger: "unavailable"`.
+
+OpenClaw tracks up to 4,096 native attempts in memory
+(`pending -> admitted/refused -> started -> completed`). PostgreSQL deduplicates
+retries by deterministic UUID-v4 `eventId` (`util.mjs:stableId`). Duplicate
+native attempts leave the original running and emit a `gateway_tool_audit`
+denial unless aborted. `tools.ts` ignores plugin-tagged events
 (`pluginId !== undefined`) except Codex Guardian (`pluginId === "codex"`). Human
 `approval.resolved` comes only from private `onApprovalDecision` (requiring
 `sessionId`, skipping `oce-managed-mcp-policy`) or `managed-mcp.ts`
@@ -383,6 +380,7 @@ do not issue those receipts.
 
 ## Changelog
 
+- 2026-12-07 00:50: Check retained Gateway collection before enrollment. (authoring-run/42bd9bcb-762e-411f-b064-345b30a84c53 - ef2966ddb11c03f1c75105e097a6cfe09aeefa68)
 - 2026-12-04 04:42: Distinguish Repository broker receipts from retired Proxy records. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb7aac940e796b84c6c0ed609d96cb7834)
 - 2026-12-04 00:00: Trace how Compute saves the tool delivery mode and how the Gateway applies it. (authoring-run/d7206df1-e117-40a9-9e0e-a912eef46184 - c101f83e19a9090acb3a157198d588c2918aaef3)
 - 2026-12-03: Trace tool admission, approvals, linked tool content, single-spool deduplication, OpenShell network enrollment, and send-receipt authorization. (authoring-run/3aa6a9c1-7c85-46e2-b8f5-c6a60134905f)

@@ -7502,7 +7502,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
         withRestSkill,
         nativeRuntime,
         pluginRuntime?.runtime,
-        configuration.auditMode === "default",
+        runtimeAuditEnabled,
       );
       if (!isDeepStrictEqual(rendering, nativeDocument)) {
         earlierDocuments.push(JSON.stringify(rendering));

@@ -76,10 +76,15 @@ export function jsonRecord(value: unknown): Record<string, unknown> {
 }
 
 type DriverSelection = NonNullable<ConstructorParameters<typeof KubernetesComputeDriver>[1]>;
+export type MaterialAudit = Pick<
+  DriverSelection,
+  "gatewayAuditMode" | "gatewayRuntimeAuditTarget" | "gatewayRuntimeAudit"
+>;
 type MaterialFixtureOptions = Pick<
   DriverSelection,
   "preparedRepositoryIngress" | "sandboxDriver"
 > & {
+  audit?: MaterialAudit;
   repositoryBroker?: boolean;
   repositoryNamespace?: string;
   repositoryPodLabels?: Record<string, string>;
@@ -317,6 +322,7 @@ export async function fixture(
     },
     {
       ...(nodeEnrollment === undefined ? {} : { nodeEnrollment }),
+      ...options.audit,
       ...(options.preparedRepositoryIngress === undefined
         ? {}
         : { preparedRepositoryIngress: options.preparedRepositoryIngress }),
