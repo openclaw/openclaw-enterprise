@@ -15,6 +15,10 @@ import { asRecord, sha256Hex } from "@openclaw-enterprise/utils";
 
 import { limitRepositoryApi } from "../../repo/access/delivery.ts";
 import {
+  canonicalizeRepositoryRequests,
+  isAllowedOpenShellGitBinary,
+} from "./repository-requests.ts";
+import {
   githubIssueCreationRequest,
   githubPullRequestCreationRequest,
   githubRepositoryReadRequests,
@@ -34,10 +38,7 @@ import {
   openShellNetworkRouteMayOverlap,
 } from "../../sandbox/openshell/policy.ts";
 import { stagedCredentialPolicies } from "../../sandbox/openshell/staged-credential-policy.ts";
-import {
-  OPEN_SHELL_GIT_CREDENTIAL_BINARIES,
-  openShellGitServiceRules,
-} from "../../sandbox/openshell/git-network-policy.ts";
+import { openShellGitServiceRules } from "../../sandbox/openshell/git-network-policy.ts";
 
 function checkedGrants(
   grants: readonly RepositoryNetworkGrant[],
@@ -56,7 +57,10 @@ function checkedGrants(
   return grants;
 }
 
-/** Generic admission bounds. Exact Git service-query narrowing remains owned by this Proxy. */
+/**
+ * Generic admission bounds for every process in the Sandbox. Exact Git service-query
+ * narrowing remains owned by this Proxy.
+ */
 export function openShellRepositoryCredentialRequests(
   grants: readonly RepositoryNetworkGrant[],
 ): readonly DeploymentRequestMatch[] {
@@ -65,14 +69,12 @@ export function openShellRepositoryCredentialRequests(
     const requests = new Map(
       openShellGitServiceRules(grant).map(({ allow }) => [allow.path, allow]),
     );
-    return OPEN_SHELL_GIT_CREDENTIAL_BINARIES.flatMap((binary) =>
-      [...requests.values()].map(({ method, path }) => ({
-        binary,
-        host: "github.com",
-        ports: [{ from: 443, to: 443 }],
-        requestPolicy: { type: "http" as const, method, path },
-      })),
-    );
+    return [...requests.values()].map(({ method, path }) => ({
+      binary: ANY_EXECUTABLE,
+      host: "github.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http" as const, method, path },
+    }));
   });
 }
 
@@ -104,7 +106,12 @@ export function narrowOpenShellRepositoryRoutes(
   ) {
     throw new Error("The admitted repository credential policy is unsupported.");
   }
-  const requests = injection.allowedRequests.map(injectionRequestMatch);
+  // A retained revision renders, reads back and withdraws with its own executables.
+  const admitted = injection.allowedRequests.map(injectionRequestMatch);
+  const requests = canonicalizeRepositoryRequests(admitted);
+  if (!requests) {
+    throw new Error("The admitted repository credential policy is unsupported.");
+  }
   // The Worker revalidates current Source authority. This boundary checks the frozen tuple.
   const publication = grants.flatMap(({ repository, access, apiLimits }) => {
     if (limitRepositoryApi(apiLimits, "pull_requests", true, access === "write") !== "write") {
@@ -115,7 +122,7 @@ export function narrowOpenShellRepositoryRoutes(
   });
   const git = openShellRepositoryCredentialRequests(grants);
   const issues =
-    requests.some(isGitHubIssueCreationRequest) &&
+    admitted.some(isGitHubIssueCreationRequest) &&
     grants.every(
       ({ access, apiLimits }) =>
         limitRepositoryApi(apiLimits, "issues", true, access === "write") === "write",
@@ -125,7 +132,7 @@ export function narrowOpenShellRepositoryRoutes(
         )
       : [];
   const reads: DeploymentRequestMatch[] = [];
-  if (requests.some(isGitHubRepositoryReadRequest)) {
+  if (admitted.some(isGitHubRepositoryReadRequest)) {
     const ids = (revision.repositoryCredentials?.bindings ?? [])
       .map(({ grant }) => grant.repositoryId)
       .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -146,7 +153,8 @@ export function narrowOpenShellRepositoryRoutes(
     );
   }
   const api = [...publication, ...issues, ...reads];
-  if (!isDeepStrictEqual(requests, [...git, ...api])) {
+  const expected = canonicalizeRepositoryRequests([...git, ...api]);
+  if (!expected || !isDeepStrictEqual(requests, expected)) {
     throw new Error("The admitted repository credential policy is unsupported.");
   }
   const rulesByPath = new Map<string, ReturnType<typeof openShellGitServiceRules>>();
@@ -194,6 +202,7 @@ export function narrowOpenShellRepositoryRoutes(
     const rules = rulesByPath.get(route.path);
     if (
       !rules ||
+      !isAllowedOpenShellGitBinary(route.binary) ||
       route.host !== "github.com" ||
       route.port !== 443 ||
       route.endpointPath !== route.path ||

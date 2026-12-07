@@ -256,8 +256,10 @@ Only the experimental two-cluster profile creates `oce-gateways-<hash>` in the
 control cluster, with the first 24 hexadecimal characters of `sha256(namespaceId)`.
 That target has the storage-role label and omits the tenant discovery label.
 
-Compute prepares restricted Pod security, quotas/defaults and default-deny/DNS
-policies per target. Dedicated Gateway/Harness Pods, ServiceAccounts, private
+Compute prepares quotas, defaults, and default-deny and DNS policies per target.
+It sets Restricted Pod Security by default. For a [guarded stock Box tenant](configuration.md#guarded-stock-box-tenant),
+Compute verifies the labels that the operator controls.
+Dedicated Gateway/Harness Pods, ServiceAccounts, private
 PVCs and credential mounts stay separate. Harness projections exclude Gateway
 password/channel credentials; OCE does not project Harness model credentials
 into dedicated Gateways. Humans with native `operator.write` can separately save
