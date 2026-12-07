@@ -108,6 +108,8 @@ true
 {{- if .Values.repositoryCredentials.delivery -}}{{- fail "repositoryCredentials.delivery is retired; select the independent broker with repositoryCredentials.enabled" -}}{{- end -}}
 {{- if hasKey .Values "workspaceFiles" -}}{{- fail "workspaceFiles is retired; configure private Envoy Gateway routing under gatewayRouting" -}}{{- end -}}
 {{- if or (not (kindIs "map" .Values.controlPlaneAudit)) (not (kindIs "bool" .Values.controlPlaneAudit.enabled)) -}}{{- fail "controlPlaneAudit.enabled must be a boolean" -}}{{- end -}}
+{{- /* TODO: Remove the unused exporter templates when the OpenShell audit receiver and bindings are removed. */ -}}
+{{- if .Values.controlPlaneAudit.openShellExporterSecret -}}{{- fail "controlPlaneAudit.openShellExporterSecret is retired; remove it from the Helm values. Gateway runtime audit remains supported" -}}{{- end -}}
 {{- range $name, $image := .Values.images -}}
 {{- include "openclaw.validateImageReference" (dict "label" (printf "images.%s" $name) "image" $image) -}}
 {{- end -}}

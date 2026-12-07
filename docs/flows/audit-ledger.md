@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: 2026-12-04
-last_updated_session: authoring-run/19a661a6-7191-4460-9b04-08ac601c7ee0
+updated: "2026-12-07"
+last_updated_session: "authoring-run/bc127eda-c852-4d63-9f77-f99108e9d526"
 ---
 
 # Audit ledger flow
@@ -316,15 +316,13 @@ link on both list (`SELECT_AGENT_AUDIT`) and `/message`
 (`SELECT_LINKED_AUDIT_MESSAGE`) reads. See
 [tool, approval, and send audit](../guides/topics/agent-runtime-audit.md#tools-approvals-and-policy).
 
-### 10. OpenShell enrolls a Sandbox for network observations
+### 10. Helm refuses OpenShell network decision export
 
-`apps/controller/src/drivers/sandbox/openshell/driver.ts:OpenShellSandboxDriver`,
-`apps/controller/src/http/openshell-runtime-audit.ts`, and
-`apps/controller/src/http/openshell-network-audit.ts`
-
-The bundled OpenShell Sandbox Driver reuses a Sandbox ID across Agent revisions.
-OCC rejects exporter configuration for this Driver because a delayed decision
-cannot be attributed to one revision. See [network decision audit availability](../guides/topics/openshell-audit.md).
+`deploy/helm/openclaw-enterprise/templates/_helpers.tpl:openclaw.validate` rejects
+`controlPlaneAudit.openShellExporterSecret` before an install or upgrade changes
+workloads. The bundled OpenShell Sandbox Driver reuses a Sandbox ID across Agent
+revisions, so OCC cannot attribute a delayed decision to one revision. Gateway
+runtime audit does not use the exporter. See [network decision audit availability](../guides/topics/openshell-audit.md).
 
 ### 11. A receipt owner authorizes a covered send
 
@@ -362,6 +360,8 @@ do not issue those receipts.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 09:48: Trace rejection of the retired OpenShell exporter at chart render. (authoring-run/bc127eda-c852-4d63-9f77-f99108e9d526 - e492eb277c369a3dc90ca2202816c3b09f4ed23c)
 
 - 2026-12-03 11:02: Record the managed Sandbox network audit limit and keep Gateway runtime audit separate. (authoring-run/489ab2b3-7eba-4137-8fd8-7502b8dd4ed8 - 1a197ac46398b8fd3f0cdca9c9f0d517e9ea1505)
 - 2026-12-04 10:30: Trace the PostgreSQL runtime evidence read for pages and linked messages. (authoring-run/19a661a6-7191-4460-9b04-08ac601c7ee0 - 00cd8bbeae5478bd83f457bfc6479e2ea328af3f)
