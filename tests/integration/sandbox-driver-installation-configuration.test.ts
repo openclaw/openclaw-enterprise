@@ -4,11 +4,13 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
+import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import type { OpenShellSandboxDriverOptions } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import type {
   ConfigurationValidationError,
   OpenShellBackendConfiguration,
 } from "../../packages/contracts/src/index.ts";
+import { createStrandsCredentialProxyInstallationConfiguration } from "../helpers/installation-driver-configuration.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { makeStructuralRefusal as structuralRefusal } from "./sandbox-driver-installation-fixture.ts";
@@ -54,6 +56,25 @@ const IDENTITY =
   "Use sandbox or a numeric ID from 1 to 4294967294; OpenShell refuses other identities.";
 const FILESYSTEM_PATH =
   "Use an absolute path that is not the filesystem root and has no .. segment.";
+
+test("guarded stock tenant admission refuses managed Source grants", async (t) => {
+  const installation = createStrandsCredentialProxyInstallationConfiguration();
+  const namespaceId = "ns_11111111-1111-4111-8111-111111111111";
+  const namespaceName = kubernetesNamespaceName(namespaceId);
+  installation.drivers.sandbox.configuration.kubernetes.stockLauncher.namespace = namespaceName;
+
+  // The same managed Source installation remains valid outside the dedicated-key pilot.
+  await loadInstallationFile(t, installation);
+  Object.assign(installation.drivers.compute.configuration, {
+    stockTenantAdmission: {
+      namespaceId,
+      namespaceName,
+      namespaceUid: "22222222-2222-4222-8222-222222222222",
+      policyVersion: "v1.36",
+    },
+  });
+  await assert.rejects(loadInstallationFile(t, installation), /dedicated key without agentGrants/);
+});
 
 test("startup rejects OpenShell network values outside the v0.1 protocol enums", (t) =>
   rejectsAtStartup(t, (c) => Reflect.set(endpointOf(c), "tls", "inspect"), TLS_MODE));

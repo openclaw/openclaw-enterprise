@@ -44,6 +44,15 @@ assert.deepEqual(
   { id: sandbox.id, implementation: "openshell" },
   "Use the default OpenShell Sandbox and Credential Proxy pair for this quickstart.",
 );
+assert.equal(record(drivers.token_service).id, "occ", "Use OCC TokenService for this quickstart.");
+const backends = records(config.backend);
+const backendId = "github-primary";
+assert.ok(
+  !Object.hasOwn(config, "repository") &&
+    !Object.hasOwn(config, "repositoryNetworkPolicyCeiling") &&
+    !backends.some((entry) => entry.type === "github" || entry.id === backendId),
+  "Use a fresh quickstart Installation without existing GitHub or repository settings.",
+);
 
 // Remove only the generated rule that bypasses inspection for GitHub Git.
 const sourceControl = networkPolicies.find((rule) => rule.name === "source-control");
@@ -59,4 +68,11 @@ assert.ok(plugin, "The generated Installation must define the codex-plugin Drive
 policy.codexArtifactRuleNames = [artifactRuleName];
 policy.networkPolicies = networkPolicies.filter((rule) => rule !== sourceControl);
 record(plugin.configuration).catalogSource = "openai-curated";
+// Console assignments supply repository access after the operator registers an App.
+const repo = "repository-credentials";
+config.backend = [
+  ...backends,
+  { id: backendId, type: "github", configuration: {}, drivers: { repo } },
+];
+config.repository = { id: repo, configuration: { sessionDurationSeconds: 600 } };
 writeFileSync(file, dumpYaml(config), { mode: 0o600 });
