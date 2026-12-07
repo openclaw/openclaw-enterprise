@@ -32,6 +32,7 @@ import {
 import {
   type CapabilityProbe,
   type PreflightIdentity,
+  type RecoveryState,
   field,
   isList,
   journalInteger,
@@ -119,6 +120,85 @@ function resourceAddress(address: string): { kind: keyof typeof collections; nam
   );
   assert.ok(name !== undefined, `missing name in ${address}`);
   return { kind, name };
+}
+
+async function servingDeployment(root: string, state: RecoveryState, component: "api" | "worker") {
+  const image =
+    component === "worker" ? (state.workerObservedImage ?? state.controller) : state.controller;
+  const container: ServingContainer = { name: component, image };
+  const podSpec: ServingPodSpec = { containers: [container] };
+  if (state.installationSuccessor) {
+    const values = await yamlFile(join(root, "live-values"));
+    const installation = field(values, "installation");
+    podSpec.volumes = [
+      {
+        name: "installation-startup",
+        secret: {
+          secretName: field(installation, "secretName"),
+          items: [{ key: field(installation, "key"), path: "installation.yaml" }],
+        },
+      },
+    ];
+    container.env = [
+      { name: "OCC_CONFIG_PATH", value: "/etc/openclaw/installation/installation.yaml" },
+    ];
+    container.volumeMounts = [
+      {
+        name: "installation-startup",
+        mountPath: state.installationDeploymentMountPath ?? "/etc/openclaw/installation",
+        readOnly: true,
+      },
+    ];
+  }
+  if (component === "worker" && state.workerPlacement !== "container") {
+    podSpec.containers =
+      state.workerPlacement === "ambiguous"
+        ? [container]
+        : [{ name: "repository-credentials", image: "broker" }];
+    if (state.workerPlacement !== "missing") {
+      podSpec.initContainers = [
+        {
+          ...container,
+          ...(state.workerPlacement === "nonrestartable" ? {} : { restartPolicy: "Always" }),
+        },
+      ];
+    }
+  }
+  const identity = optionalField(state.deploymentIdentities, component);
+  const generation = optionalField(identity, "generation") ?? 1;
+  const replicas = state[component];
+  const available = state.unavailableWriter === component ? undefined : replicas;
+  const labels = {
+    "app.kubernetes.io/name": "openclaw-enterprise",
+    "app.kubernetes.io/instance": state.release,
+    "app.kubernetes.io/component": component,
+  };
+  return {
+    apiVersion: "apps/v1",
+    kind: "Deployment",
+    metadata: {
+      namespace: "system",
+      name: "openclaw-enterprise-" + component,
+      uid: optionalField(identity, "uid") ?? component + "-deployment-uid",
+      resourceVersion: optionalField(identity, "resourceVersion") ?? "1",
+      generation,
+      labels,
+    },
+    spec: {
+      replicas,
+      template: {
+        metadata: { labels, annotations: { "openclaw.dev/installation-checksum": state.checksum } },
+        spec: podSpec,
+      },
+    },
+    status: {
+      observedGeneration: generation,
+      replicas,
+      updatedReplicas: replicas,
+      readyReplicas: available,
+      availableReplicas: available,
+    },
+  };
 }
 
 function servingComponent(args: readonly string[]) {
@@ -1354,84 +1434,16 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
         });
       } else if (args.some((a) => a.startsWith("deployment/")) && args.includes("get")) {
         const component = servingComponent(args);
-        const image =
-          component === "worker"
-            ? (state.workerObservedImage ?? state.controller)
-            : state.controller;
-        const container: ServingContainer = { name: component, image };
-        const podSpec: ServingPodSpec = { containers: [container] };
-        if (state.installationSuccessor) {
-          const values = await yamlFile(join(root, "live-values"));
-          const installation = field(values, "installation");
-          podSpec.volumes = [
-            {
-              name: "installation-startup",
-              secret: {
-                secretName: field(installation, "secretName"),
-                items: [{ key: field(installation, "key"), path: "installation.yaml" }],
-              },
-            },
-          ];
-          container.env = [
-            { name: "OCC_CONFIG_PATH", value: "/etc/openclaw/installation/installation.yaml" },
-          ];
-          container.volumeMounts = [
-            {
-              name: "installation-startup",
-              mountPath: state.installationDeploymentMountPath ?? "/etc/openclaw/installation",
-              readOnly: true,
-            },
-          ];
-        }
-        if (component === "worker" && state.workerPlacement !== "container") {
-          podSpec.containers =
-            state.workerPlacement === "ambiguous"
-              ? [container]
-              : [{ name: "repository-credentials", image: "broker" }];
-          if (state.workerPlacement !== "missing") {
-            podSpec.initContainers = [
-              {
-                ...container,
-                ...(state.workerPlacement === "nonrestartable" ? {} : { restartPolicy: "Always" }),
-              },
-            ];
-          }
-        }
+        const deployment = await servingDeployment(root, state, component);
         if (args.some((a) => a.startsWith("jsonpath="))) {
           out(
-            podSpec.containers
+            deployment.spec.template.spec.containers
               .filter((item) => item.name === component)
               .map((item) => item.image)
               .join(" "),
           );
         } else {
-          const identity = optionalField(state.deploymentIdentities, component);
-          const generation = optionalField(identity, "generation") ?? 1;
-          out({
-            metadata: {
-              name: "openclaw-enterprise-" + component,
-              uid: optionalField(identity, "uid") ?? component + "-deployment-uid",
-              resourceVersion: optionalField(identity, "resourceVersion") ?? "1",
-              generation,
-              labels: {
-                "app.kubernetes.io/instance": state.release,
-                "app.kubernetes.io/component": component,
-              },
-            },
-            spec: {
-              replicas: state[component],
-              template: {
-                metadata: { annotations: { "openclaw.dev/installation-checksum": state.checksum } },
-                spec: podSpec,
-              },
-            },
-            status: {
-              observedGeneration: generation,
-              replicas: 1,
-              updatedReplicas: 1,
-              availableReplicas: 1,
-            },
-          });
+          out(deployment);
         }
       } else if (args.includes("get") && args.includes("jobs")) {
         out({ items: state.initJobActive ? [{ status: { active: 0, conditions: [] } }] : [] });
@@ -1628,7 +1640,13 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
         args.includes("get") &&
         args.includes("deployments,statefulsets,pods,persistentvolumeclaims")
       ) {
-        out({ items: state.workloadInventory ?? [] });
+        out({
+          items: [
+            await servingDeployment(root, state, "api"),
+            await servingDeployment(root, state, "worker"),
+            ...list(state.workloadInventory ?? [], "additional workloads"),
+          ],
+        });
       } else if (args.includes("get")) {
         out({ items: [] });
       } else if (args.includes("exec") && args.includes("/sys/fs/cgroup/memory.max")) {
