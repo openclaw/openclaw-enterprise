@@ -436,7 +436,7 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 		return err
 	}
 	if state.SandboxDriver == "openshell" {
-		if err := r.configureManagedOpenShellTenant(ctx, state, tenant, namespaceID, timeout); err != nil {
+		if err := r.configureManagedOpenShellTenant(ctx, state, tenant, namespaceID); err != nil {
 			return startupError("openshell-managed-tenant", err)
 		}
 	}
@@ -1165,30 +1165,21 @@ func developmentOpenShellNetworkPolicies(namespace string, labels map[string]str
 
 // Bind workload access only in the initial OCE tenant Namespace, never in the
 // separate Namespace that OpenShell creates for its Workspace.
-func (r *runner) configureManagedOpenShellTenant(ctx context.Context, state *developmentState, tenant, namespaceID string, timeout time.Duration) error {
+func (r *runner) configureManagedOpenShellTenant(ctx context.Context, state *developmentState, tenant, namespaceID string) error {
 	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(namespaceID)))
 	if tenant != "oce-"+digest[:15] {
 		return fmt.Errorf("the bootstrap Kubernetes Namespace does not match its OCE Namespace ID")
 	}
-	// Store the scope in the release and in the values used by later upgrades.
-	valuesPath := filepath.Join(state.directory, "helm-values.json")
-	data, err := os.ReadFile(valuesPath)
+	const namespaceRole = "openclaw-enterprise-openclaw-namespace-worker"
+	patch, err := json.Marshal(map[string]any{"rules": []any{
+		map[string]any{"apiGroups": []string{""}, "resources": []string{"namespaces"}, "verbs": []string{"get", "list"}},
+		map[string]any{"apiGroups": []string{""}, "resources": []string{"namespaces"}, "resourceNames": []string{tenant}, "verbs": []string{"patch", "delete"}},
+		map[string]any{"nonResourceURLs": []string{"/version"}, "verbs": []string{"get"}},
+	}})
 	if err != nil {
 		return err
 	}
-	var values map[string]any
-	if err := json.Unmarshal(data, &values); err != nil {
-		return err
-	}
-	values["namespaceWorker"] = map[string]string{"tenantNamespace": tenant}
-	data, err = json.Marshal(values)
-	if err != nil {
-		return err
-	}
-	if err := replaceDevelopmentFile(valuesPath, data); err != nil {
-		return err
-	}
-	if err := r.helmUpgrade(ctx, state, valuesPath, timeout); err != nil {
+	if err := r.run(ctx, "kubectl", "patch", "clusterrole/"+namespaceRole, "--type=merge", "--patch", string(patch)); err != nil {
 		return err
 	}
 	labels := map[string]string{"app.kubernetes.io/managed-by": "openclaw-development"}

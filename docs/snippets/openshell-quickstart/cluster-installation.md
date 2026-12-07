@@ -237,26 +237,11 @@ Agent deployment pairs these egress rules with management ingress for the API, w
 
 If namespace ownership has changed or the Agent’s Gateway Service is gone, withdraw the obsolete grant directly. Check that its source namespace, Pod selector and management selector match the recorded owner: `kube -n "${OPENSHELL_NAMESPACE:-$PLATFORM_NS}" get networkpolicy "$policy" -o yaml`. Confirm another restrictive ingress policy still selects the management Pods, so they stay isolated. Then delete it: `kube -n "${OPENSHELL_NAMESPACE:-$PLATFORM_NS}" delete networkpolicy "$policy"`. Preserve grants for other tenants and callers.
 
-Scope worker Namespace writes to this tenant. Keep the saved value on upgrades.
+After Compute creates the backing namespace, apply the [tenant bindings](production-agents.md#prepare-each-namespace). Verify restricted Pod Security and grant the ordinary worker role last.
 
 ```bash
-digest=$(printf '%s' "$namespace" | sha256sum)
-TENANT_NAMESPACE="oce-${digest:0:15}"
-kube wait --for=create "namespace/$TENANT_NAMESPACE" --timeout=5m &&
-  kube get "namespace/$TENANT_NAMESPACE" -o json |
-  jq -e --arg id "$namespace" '.metadata.deletionTimestamp == null and
-    .metadata.labels["openclaw.dev/namespace"] == $id and
-    .metadata.annotations["openclaw.dev/namespace-id"] == $id' >/dev/null &&
-  jq --arg tenant "$TENANT_NAMESPACE" '.namespaceWorker.tenantNamespace=$tenant' \
-    "$VALUES_FILE" > "$RUN_DIR/scoped-values.json" &&
-  cp "$RUN_DIR/scoped-values.json" "$VALUES_FILE" &&
-  upgrade_installation
-```
-
-After the upgrade succeeds, verify restricted Pod Security and apply the
-[tenant bindings](production-agents.md#prepare-each-namespace), worker last.
-
-```bash
+TENANT_NAMESPACE=$(kubectl get ns -l "openclaw.dev/namespace=$namespace" -o json |
+  jq -er '.items|select(length==1)|first.metadata.name')
 worker_sa="$PLATFORM_NS:openclaw-enterprise-worker"
 api_sa="$PLATFORM_NS:openclaw-enterprise-api"
 kubectl -n "$TENANT_NAMESPACE" create rolebinding oce-api-secrets \
