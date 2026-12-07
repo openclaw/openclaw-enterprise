@@ -2233,7 +2233,8 @@ worker_stop_matches() {
 }
 
 unconfirmed_worker_stop_message() {
-  local message="The worker Deployment $namespace/openclaw-enterprise-worker is at zero replicas without a confirmed stop for this upgrade and Deployment generation. Check worker-stop-confirmed.json in the evidence directory."
+  local message=${2:-"The worker Deployment $namespace/openclaw-enterprise-worker is at zero replicas without a confirmed stop for this upgrade and Deployment generation."}
+  message+=" Check worker-stop-confirmed.json in the evidence directory."
   # A Helm submission intent does not clear a recorded external handoff.
   if [[ "$1" == separate && -f "$upgrade_evidence_dir/database-migration-handoff.json" ]]; then
     message+=" Keep both writers fenced. Preserve the evidence and reconcile the external migration and database migration history."
@@ -3337,18 +3338,59 @@ if ((helm_complete == 0)); then
     require_migration_handoff
   fi
   unconfirmed_worker_stop=$(unconfirmed_worker_stop_message "$upgrade_migration")
-  scale_writer() {
-    local component=$1
-    shift
-    if [[ "$component" == worker ]]; then
-      # Capture only the identity and replica state from the PATCH response.
-      # Command failure does not confirm the stop, even with a response body.
-      worker_stop_response=$("$@" --output 'jsonpath={.metadata.uid}{"\t"}{.metadata.generation}{"\t"}{.spec.replicas}') || return "$?"
-      printf '%s\n' "$worker_stop_response"
-    else
-      "$@"
-    fi
+  record_worker_stop() {
+    python3 - "$worker_stop_receipt" "$evidence_dir/current-worker-deployment.json" "$worker_stop_attempt" \
+      3<<<"$1" 2>/dev/null <<'PYTHON'
+import json, os, sys, tempfile
+from pathlib import Path
+
+receipt = Path(sys.argv[1])
+before = json.loads(Path(sys.argv[2]).read_bytes())["metadata"]
+with os.fdopen(3, encoding="utf-8") as response:
+    uid, generation, replicas = response.read().rstrip("\n").split("\t")
+# A change to the Deployment spec increments its generation. An exit-zero
+# response must confirm the same Deployment and the exact transition to zero.
+if uid != before["uid"] or generation != str(before["generation"] + 1) or replicas != "0":
+    sys.exit(1)
+with tempfile.NamedTemporaryFile(mode="w", dir=receipt.parent, prefix=".worker-stop.", delete=False) as staged:
+    try:
+        json.dump({"attempt": sys.argv[3], "uid": uid, "generation": int(generation)}, staged)
+        staged.write("\n")
+        staged.flush()
+        os.fsync(staged.fileno())
+        os.replace(staged.name, receipt)
+        os.fsync(8)
+    finally:
+        Path(staged.name).unlink(missing_ok=True)
+PYTHON
   }
+  scale_writer() {
+    local component=$1 response confirmed=0
+    shift
+    if [[ "$component" != worker ]]; then
+      "$@"
+      return
+    fi
+
+    # A failed PATCH cannot confirm the stop, even with a response body.
+    response=$("$@" --output 'jsonpath={.metadata.uid}{"\t"}{.metadata.generation}{"\t"}{.spec.replicas}') || return "$?"
+
+    # Save the acknowledgement before the output can fail. Keep the original
+    # response for diagnosis even if it could not confirm the stop.
+    record_worker_stop "$response" && confirmed=1
+    if (trap '' PIPE XFSZ; printf '%s\n' "$response") 2>/dev/null && ((confirmed)); then
+      return 0
+    fi
+
+    # These are local failures. Do not report them as failed kubectl commands.
+    trap '' PIPE XFSZ
+    if ((confirmed)); then
+      die "Worker stop recorded in worker-stop-confirmed.json. Output failed. Keep the writers stopped and check live state before resuming with the original evidence."
+    fi
+    die "$(unconfirmed_worker_stop_message "$upgrade_migration" \
+      "Could not record the worker stop acknowledgement. Keep the maintenance freeze and verify both writer Deployments.")"
+  }
+
   require_confirmed_worker_stop() {
     local recovery_note="${1:-}"
     if jq -e '.spec.replicas == 0' "$evidence_dir/observed-worker-deployment.json" >/dev/null; then
@@ -3499,33 +3541,6 @@ if ((helm_complete == 0)); then
     native_output quiescence-scale "$component" "quiescence-$component.txt" \
       scale_writer "$component" "${kube[@]}" --request-timeout="${remaining_seconds}s" --namespace "$namespace" patch "deployment/$deployment" \
       --type json --patch-file "$evidence_dir/quiescence-$component-patch.json"
-    if [[ "$component" == worker ]]; then
-      python3 - "$worker_stop_receipt" "$evidence_dir/current-worker-deployment.json" "$worker_stop_attempt" \
-        3<<<"$worker_stop_response" 2>/dev/null <<'PYTHON' ||
-import json, os, sys, tempfile
-from pathlib import Path
-
-receipt = Path(sys.argv[1])
-before = json.loads(Path(sys.argv[2]).read_bytes())["metadata"]
-with os.fdopen(3, encoding="utf-8") as response:
-    uid, generation, replicas = response.read().rstrip("\n").split("\t")
-# A change to the Deployment spec increments its generation. An exit-zero
-# response must confirm the same Deployment and the exact transition to zero.
-if uid != before["uid"] or generation != str(before["generation"] + 1) or replicas != "0":
-    sys.exit(1)
-with tempfile.NamedTemporaryFile(mode="w", dir=receipt.parent, prefix=".worker-stop.", delete=False) as staged:
-    try:
-        json.dump({"attempt": sys.argv[3], "uid": uid, "generation": int(generation)}, staged)
-        staged.write("\n")
-        staged.flush()
-        os.fsync(staged.fileno())
-        os.replace(staged.name, receipt)
-        os.fsync(8)
-    finally:
-        Path(staged.name).unlink(missing_ok=True)
-PYTHON
-        die "Could not record the worker stop acknowledgement. $unconfirmed_worker_stop"
-    fi
   done
   while true; do
     quiescence_remaining

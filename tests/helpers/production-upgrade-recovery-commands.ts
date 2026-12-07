@@ -215,7 +215,10 @@ function servingComponent(args: readonly string[]) {
 // cases) on its PATH use Bash and the shared command server. Each request reads
 // state.json anew. Cases can edit it between runs, and an accepted mutation can
 // persist before the command reports failure.
-export function createRecoveryCommandHandler(tools: RecoveryTools) {
+export function createRecoveryCommandHandler(
+  tools: RecoveryTools,
+  disconnectOutput: () => Promise<void>,
+) {
   return async function handleCommand(
     root: string,
     { command: tool, args, cwd, io }: CommandRequest,
@@ -1310,8 +1313,9 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
             return io.exit(0);
           }
           Object.assign(identity, document.metadata);
-          state[component] =
-            component === "api" && take("retain-live-api-replica") ? priorReplicas : replicas;
+          state[component] = take("retain-live-" + component + "-replica")
+            ? priorReplicas
+            : replicas;
         } else {
           state[component] = 0;
         }
@@ -1336,6 +1340,11 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
             fileArg("--output"),
             'jsonpath={.metadata.uid}{"\\t"}{.metadata.generation}{"\\t"}{.spec.replicas}',
           );
+          // Close the terminal reader after persisting the simulated stop and
+          // before kubectl returns the acknowledgement to the upgrade script.
+          if (take("disconnect-worker-output")) {
+            await disconnectOutput();
+          }
           out([identity.uid, identity.generation, state[component]].join("\t"));
         }
         // Persist the stop before dropping the final acknowledgement. The client

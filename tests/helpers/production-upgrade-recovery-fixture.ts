@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import type { ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:https";
 import { tmpdir } from "node:os";
@@ -415,7 +416,6 @@ async function kubernetesApi(
 
 export function createRecoveryFixture(tools: RecoveryTools) {
   const { repository, script, shimTools, sourceRevision } = tools;
-  const handleCommand = createRecoveryCommandHandler(tools);
 
   return async function fixture(
     t: TestContext,
@@ -469,6 +469,13 @@ export function createRecoveryFixture(tools: RecoveryTools) {
     const commands: string[] = [];
     const stopRequests: (readonly string[])[] = [];
     let upgradeProcess: ChildProcess | undefined;
+    const handleCommand = createRecoveryCommandHandler(tools, async () => {
+      const output = upgradeProcess?.stdout;
+      assert.ok(output);
+      const closed = once(output, "close");
+      output.destroy();
+      await closed;
+    });
     let interrupted = false;
     let database: (FakePostgres & PreflightDatabase) | undefined;
     let databaseSecretNames: string[] = [];
