@@ -31,6 +31,7 @@ import {
 import { asRecord } from "@openclaw-enterprise/utils";
 import { failureAfterCleanup } from "../../compute/cleanup-failure.ts";
 import {
+  assertNoDownloadOverlap,
   hasSavedDownloads,
   removeDownloads,
 } from "../../sandbox/openshell/repository-downloads.ts";
@@ -931,6 +932,16 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       ) {
         throw new OpenShellCredentialDeliveryRefusedError();
       }
+      // Downloads have no Provider credential. Check both policies for stale access
+      // when only other bindings remain attached.
+      if (!active.has("repository") && hasSavedDownloads(admitted)) {
+        const loadedNetworks = asRecord(asRecord(revision.policy)?.network_policies);
+        if (!loadedNetworks) {
+          throw new OpenShellCredentialDeliveryRefusedError();
+        }
+        assertNoDownloadOverlap(loadedNetworks);
+        assertNoDownloadOverlap(effectiveNetworks);
+      }
       if (admission.provider_env_revision !== config.provider_env_revision) {
         return { state: "pending" };
       }
@@ -997,7 +1008,10 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       if (error instanceof CredentialDeploymentFailedError) {
         return { state: "failed", code: error.code };
       }
-      if (error instanceof OpenShellCredentialDeliveryRefusedError) {
+      if (
+        error instanceof OpenShellCredentialDeliveryRefusedError ||
+        error instanceof SandboxNetworkPolicyConflictError
+      ) {
         return { state: "failed", code: "NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED" };
       }
       if (error instanceof ActivationPendingError || statusCode(error) === 5) {

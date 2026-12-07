@@ -6492,21 +6492,13 @@ function observeConfiguredPolicy(f: Awaited<ReturnType<typeof fixture>>, baselin
     }
   }
   f.sandbox.spec.policy = structuredClone(baseline);
-  f.state.policyStatus = {
-    revision: {
-      version: loadedVersion,
-      status: "POLICY_STATUS_LOADED",
-      policy: structuredClone(loadedPolicy),
-    },
-    active_version: loadedVersion,
-  };
-  f.state.config = {
+  Object.assign(record(f.state.policyStatus!.revision), {
     version: loadedVersion,
-    policy_hash: "b".repeat(64),
-    configuration_admitted: true,
-    workspace: namespace.name,
-    policy: effectivePolicy,
-  };
+    policy: loadedPolicy,
+  });
+  f.state.policyStatus!.active_version = loadedVersion;
+  Object.assign(f.state.config!, { version: loadedVersion, policy: effectivePolicy });
+  record(f.sandbox.status.configuration_admission).policy_version = loadedVersion;
 }
 
 // A retained revision keeps the exact executable it was admitted with; it must still render,
@@ -7129,6 +7121,41 @@ async function checkDirectCoexistence(t: TestContext, directExecutable: string, 
   });
   assert.deepEqual(f.sandbox.spec.providers, [modelProviderName]);
   assert.deepEqual(storageRules(record(f.state.policyStatus!.revision).policy), []);
+  if (readOnly) {
+    observeConfiguredPolicy(f, baseline);
+    assert.deepEqual(await f.proxy.getDeploymentStatus(context, configuration), { state: "ready" });
+    const loaded = record(record(record(f.state.policyStatus!.revision).policy).network_policies);
+    const effective = record(record(f.state.config!.policy).network_policies);
+    const group = storageRules(fullCombined.combined)[0]!;
+    const name = String(group.name);
+    const wildcard = {
+      name: "extra",
+      endpoints: [{ host: "*.blob.core.windows.net", ports: [443] }],
+    };
+    const refused = { state: "failed", code: "NATIVE_CREDENTIAL_DEPLOYMENT_REFUSED" };
+
+    // A detached binding cannot keep its downloads, even when both copies agree.
+    loaded[name] = structuredClone(group);
+    effective[name] = structuredClone(group);
+    assert.deepEqual(await f.proxy.getDeploymentStatus(context, configuration), refused);
+    delete loaded[name];
+    delete effective[name];
+
+    // Also refuse an overlapping rule in either copy under a different name.
+    for (const networks of [loaded, effective]) {
+      networks.extra = wildcard;
+      assert.deepEqual(await f.proxy.getDeploymentStatus(context, configuration), refused);
+      delete networks.extra;
+    }
+
+    // Readiness still follows the surviving model Provider.
+    f.state.providerStatus!.state = "PROVIDER_READINESS_STATE_PENDING";
+    assert.deepEqual(await f.proxy.getDeploymentStatus(context, configuration), {
+      state: "pending",
+    });
+    f.state.providerStatus!.state = "PROVIDER_READINESS_STATE_READY";
+    assert.deepEqual(await f.proxy.getDeploymentStatus(context, configuration), { state: "ready" });
+  }
 
   // Verify the reverse withdrawal order (repository first, then directBinding second) on a fresh
   // Sandbox also preserves live execution and detaches only the selected Provider each step.
