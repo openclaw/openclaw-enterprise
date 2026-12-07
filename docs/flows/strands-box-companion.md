@@ -1,7 +1,7 @@
 ---
 created: "2026-11-18"
 updated: "2026-12-07"
-last_updated_session: "authoring-run/ac4dd0e1-5899-4595-95a6-87bba0e61a60"
+last_updated_session: "authoring-run/a4a1615f-ddd8-45f0-bfa9-65a8fefdbc49"
 ---
 
 # Run the Strands Box companion
@@ -12,7 +12,7 @@ Compute prepares a Strands Box Harness for each dedicated Kubernetes Codex Agent
 
 ## Entry Points
 
-Configure [Kubernetes Compute and the Strands Box Driver](../reference/drivers/strands-box.md) before deploying. Compute passes the revision, namespace and workload requirements to the Driver in [`apps/controller/src/drivers/compute/kubernetes/harness/runtime.ts:SandboxHarnessRuntime.prepare`](../../apps/controller/src/drivers/compute/kubernetes/harness/runtime.ts).
+Configure [Kubernetes Compute and Strands Box](../reference/drivers/strands-box.md). Compute passes the revision, namespace and workload requirements through [`apps/controller/src/drivers/compute/kubernetes/harness/runtime.ts:SandboxHarnessRuntime.prepare`](../../apps/controller/src/drivers/compute/kubernetes/harness/runtime.ts).
 
 Build the provider layer from [its Dockerfile](../../deploy/runtime/strands-box/Dockerfile) for the target OCE runtime architecture. Supply reviewed `strands-box`, `strands-box-sock-alias` and `strands-box-contain-trampoline` binaries, matching modules in `bridge/`, and build arguments `OCE_RUNTIME_IMAGE` and `STRANDS_BOX_SOURCE_REVISION`. The image runs as `node`.
 
@@ -48,12 +48,12 @@ graph TD
 
 ## Default receiver startup and transport
 
-1. The supervisor reads the mounted manifest and runs Box with `/etc/strands-box/box.toml`. [outer.mjs](../../deploy/runtime/strands-box/outer.mjs) owns the child lifetime. Box supplies the private PID namespace. Its standard input and output carry framed channel messages. Child logs go to standard error.
-2. The contained [bootstrap](../../deploy/runtime/strands-box/inner.mjs) opens the projected files named by `secretEnvironment` and starts the admitted `command` in `workspace`. Model credentials belong to that process. Keep their values out of the manifest and Box configuration.
-3. The [listener initializer](../../deploy/runtime/strands-box/initialize-listener.mjs) creates a certificate for the Pod. The Gateway and worker verify the admitted certificate before sending credentials. The [supervisor](../../deploy/runtime/strands-box/supervisor.mjs) validates the revision bearer before passing native traffic to the contained process. The diagnostic listener accepts the revision readiness request and cannot upgrade to a native session. The [handshake](../../deploy/runtime/strands-box/handshake.mjs) checks native initialization. Readiness retains capacity when session channels are full.
-4. The contained proxy forwards the configured Gateway address over the private stream. Other destinations use Box's policy proxy. If a client disconnects or a write fails while the [contained proxy](../../deploy/runtime/strands-box/inner.mjs) opens a connection, it closes that channel. Both ends reserve space to send a close or abort after queued data, so other channels can continue. If that reserve runs out or a terminal write fails or stalls for 30 seconds, the shared transport stops. A normal EOF lets the destination finish its queued writes.
+1. [outer.mjs](../../deploy/runtime/strands-box/outer.mjs) supervises Box using the mounted manifest and `/etc/strands-box/box.toml`. Box provides a private PID namespace, exchanges framed messages on stdin/stdout and logs to stderr.
+2. Inside Box, [bootstrap](../../deploy/runtime/strands-box/inner.mjs) reads the projected `secretEnvironment` files and starts the admitted `command` in `workspace`. Keep its model credentials out of the manifest and Box configuration.
+3. Gateway and worker verify the [Pod certificate](../../deploy/runtime/strands-box/initialize-listener.mjs) before sending credentials. The [supervisor](../../deploy/runtime/strands-box/supervisor.mjs) checks the revision bearer before forwarding native traffic. Diagnostics reserve readiness capacity even when sessions are full and refuse native upgrades. The [handshake](../../deploy/runtime/strands-box/handshake.mjs) checks native initialization.
+4. The [contained proxy](../../deploy/runtime/strands-box/inner.mjs) routes the configured Gateway over the private stream and other destinations through Box's policy proxy. A disconnect or failed write during setup closes that channel. Both ends reserve space for close or abort after queued data. If the reserve runs out or a terminal write fails or stalls for 30 seconds, the shared transport stops. Normal EOF drains queued writes.
 
-On both listeners, the supervisor closes a connection if its TLS handshake has not completed within five seconds of TCP acceptance. On close, timeout or shutdown, the supervisor cancels the deadline and releases the pending socket. Established sessions remain open after the handshake deadline. For diagnostic and rejection replies, the supervisor closes the socket after the response flushes or after one second.
+Both listeners allow five seconds from TCP acceptance for the TLS handshake. On close, timeout or shutdown, the supervisor releases the pending socket and timer. Established sessions outlive that deadline. Diagnostic and rejection sockets close on flush or after one second.
 
 ## Stock launcher
 
@@ -227,12 +227,11 @@ With an existing Deployment, the Driver checks metadata, refreshes policy and ve
 
 ## Inspect standalone Git routes
 
-Installed stock Agents require `allowRepositoryAccess: true` in `agentGrants`. Dedicated-key mode
-refuses Git grants. Admission adds eligible pull request creation only when the
-Agent endpoint `api.github.com:443` is configured. See [GitHub repository
-access](../reference/drivers/strands-box.md#repository-access-and-direct-api-sources).
-To inspect standalone Box files, run
-[`render-strands-box-git.ts`](../../scripts/render-strands-box-git.ts) from the repository root.
+Stock Git requires `allowRepositoryAccess: true` in `agentGrants`. Dedicated-key mode refuses Git.
+With `api.github.com:443`, [Box admission](../../apps/controller/src/composition/strands-box-credential-admission.ts)
+applies [issue and pull request permissions](../reference/drivers/strands-box.md#repository-access-and-direct-api-sources) to the whole Agent.
+
+Run the [standalone renderer](../../scripts/render-strands-box-git.ts) from the repository root.
 
 ```sh
 node scripts/render-strands-box-git.ts policy.json delegation.json layout.json
@@ -281,7 +280,6 @@ Inspect revision and Pod status. Keep bearer headers and Secret values out of lo
 
 ## Changelog
 
-- 2026-12-07 07:08: Preserve Service checks and distinguish dispatch from delivery and launch. (authoring-run/ac4dd0e1-5899-4595-95a6-87bba0e61a60 - 40542e617100618b05c0052ba4c718082bb56959)
-- 2026-12-07 05:14: Check Service routing during preparation (authoring-run/371406cf-a6ff-445f-bb22-33399e522351 - e4c6f6938226d6bd67cd4cad56ca6b0e9c8cf2c0)
+- 2026-12-07 08:22: Shorten the default transport explanation and preserve earlier changes in the linked history. (authoring-run/a4a1615f-ddd8-45f0-bfa9-65a8fefdbc49 - 7779ccb03dd46b8ec15e11a22c136ccad964b015)
 
 [Earlier entries](strands-box-companion/history.md).
