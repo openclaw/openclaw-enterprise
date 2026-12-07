@@ -86,6 +86,21 @@ Select **Reload draft** and confirm that only `acme/docs` is selected. Select
 select **Save repository access**. Confirm **Repository access saved.** and both
 selections. The preview simulates the API and keeps its state in memory.
 
+## Review GitHub choices after a refused save
+
+Open **Pages / Agent detail / Review GitHub choices after a refused save**
+(`pages-agent-detail--repository-approval-conflict`). Select **Website**
+(`acme/site`) and **Save repository access**. The preview refuses the first
+save without reporting an assignment change. Check that **Website** stays
+selected and the message explains that **Cancel** discards your edits. The
+message should omit the preview's simulated error text.
+
+Select **Cancel**. The account stays assigned and the **Website** checkbox
+clears. In the preview frame, check that `window.__consoleStory.requests`
+shows only one Agent PATCH. Select **Website** again and save. Check for
+**Repository access saved.** The preview keeps the same choices. The browser
+test changes the approval through the Controller.
+
 ## Repository profiles
 
 Open these maintained stories under **Pages / Agent detail**:
