@@ -45,9 +45,11 @@ func (r *runner) writeKubeconfigs(ctx context.Context, s *developmentState) erro
 		return err
 	}
 	contextName := "k3d-" + s.Cluster
+	r.progress("kubernetes-version")
 	if _, err := r.output(ctx, "kubectl", "--kubeconfig", host, "--context", contextName, "get", "--raw=/version"); err != nil {
 		return err
 	}
+	r.progress("kubeconfig")
 	var config map[string]any
 	if err := yaml.Unmarshal(data, &config); err != nil {
 		return fmt.Errorf("invalid k3d kubeconfig: %w", err)
@@ -233,10 +235,12 @@ const runtimeFirstBuildNote = "Building the runtime image. With no build cache, 
 func (r *runner) importRuntime(ctx context.Context, s *developmentState) (string, error) {
 	image := r.setting("OCC_KUBERNETES_RUNTIME_IMAGE", "openclaw-enterprise-runtime:kubernetes-quickstart")
 	if r.env["OCC_KUBERNETES_RUNTIME_IMAGE"] != "" {
+		r.progress("runtime-selected")
 		if err := r.requireSelectedDevelopmentImage(ctx, "runtime", image); err != nil {
 			return "", err
 		}
 	} else {
+		r.progress("runtime-source")
 		const sourcePath = "deploy/runtime/openclaw-source.json"
 		data, err := os.ReadFile(filepath.Join(r.opts.Repository, sourcePath))
 		if err != nil {
@@ -267,13 +271,16 @@ func (r *runner) importRuntime(ctx context.Context, s *developmentState) (string
 		args = append(args, "--tag", image, ".")
 		// Startup keeps this tag, so its absence marks a first build on this
 		// engine, which is likely to run with no build cache.
+		r.progress("runtime-inspect")
 		if _, err := r.output(ctx, r.engine, "image", "inspect", "--format", "{{.Id}}", image); err != nil {
 			fmt.Fprintln(r.opts.Out, runtimeFirstBuildNote)
 		}
+		r.progress("runtime-build")
 		if err := r.run(ctx, r.engine, args...); err != nil {
 			return "", err
 		}
 	}
+	r.progress("runtime-import")
 	return r.importDevelopmentImage(ctx, s, image)
 }
 
@@ -503,6 +510,9 @@ func writeInstallation(s *developmentState, reference string, openShell *openShe
 			"port":    8080,
 		}
 		config["drivers"].(map[string]any)["sandbox"] = openShellInstallationConfiguration(s, openShell.workspaceResources, harnessResources)
+		config["drivers"].(map[string]any)["credential_proxy"] = map[string]string{
+			"id": openShellSandboxID, "implementation": "openshell",
+		}
 		config["backend"] = []any{openShellBackendConfiguration(s)}
 	}
 	data, err := yaml.Marshal(config)

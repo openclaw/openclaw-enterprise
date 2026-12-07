@@ -903,7 +903,7 @@ test("the SandboxPolicy read shows only current Namespace repository approvals",
     extraRepositories: ["manual"],
     compute: kubernetesCompute(KubernetesComputeDriver, model.selection),
     controllerOptions: {
-      ...installationControllerOptions(loaded.installation),
+      ...installationControllerOptions(loaded),
       ...model.options,
     },
   });

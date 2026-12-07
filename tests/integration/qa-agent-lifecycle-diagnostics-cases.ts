@@ -662,6 +662,60 @@ export function registerQaAgentLifecycleDiagnosticsCases(): void {
     }
   });
 
+  test("ordinary QA cleanup never retries a Stop whose accepted response was lost", async (t) => {
+    const { createConsoleAppFixture } = await import("../helpers/console-app.mjs");
+    const { createHarnessConfiguration } = await import("../helpers/harness-configuration.ts");
+    const { cleanupQaScenario } = await import("../helpers/qa-installation.mjs");
+    const { stopQaAgentForCleanup } = await import("../helpers/qa-repository.ts");
+
+    const fixture = await createConsoleAppFixture(t, { recordOperations: true });
+    await fixture.bootstrap();
+    const ns = await fixture.createNamespace("Unconfirmed stop", { ready: true });
+    const agent = await fixture.createAgent(
+      ns.id,
+      "Stop response lost",
+      createHarnessConfiguration("openclaw", "gpt-4.1"),
+    );
+    await fixture.seedActiveAgentRevision(ns.id, agent.id);
+
+    const owner = { closed: false };
+    const owned = { id: agent.id, namespaceId: ns.id, qaOwner: owner, stopped: false };
+    const sent: string[] = [];
+    const lost = new Error("lost response to the accepted Stop");
+    const f = {
+      agents: [owned],
+      retained: false,
+      controlPlane: "compose",
+      state: { platformNamespace: "platform" },
+      async api(method: string, path: string) {
+        sent.push(method + " " + path);
+        // Lose only the reply, after the real Controller has accepted the change.
+        const response = await fixture.request(method, path);
+        assert.equal(response.status, 202);
+        assert.equal(response.data.desiredRuntimeState, "stopped");
+        throw lost;
+      },
+      async kubectl() {
+        throw new Error("an unconfirmed stop must not inspect Pods");
+      },
+      async record() {
+        throw new Error("an unconfirmed stop must not record a drain");
+      },
+    };
+    await assert.rejects(
+      cleanupQaScenario(f, owner, (_name: string, work: () => Promise<boolean>) => work()),
+      (error) => error === lost,
+    );
+    assert.equal(f.retained, true);
+    assert.equal(owned.stopped, false);
+
+    // Installation teardown revisits the same handle after the scenario closes.
+    assert.equal(await stopQaAgentForCleanup(f, owned), false);
+    assert.equal(f.retained, true);
+    assert.equal(owned.stopped, false);
+    assert.deepEqual(sent, [`POST /namespaces/${ns.id}/agents/${agent.id}/stop`]);
+  });
+
   test("HTTP chat cleanup drains each owned Agent once and preserves a lost stop", async () => {
     const { cleanupQaScenario } = await import("../helpers/qa-installation.mjs");
     const { requestQaAgentStop, stopQaAgent, stopQaAgentForCleanup } =

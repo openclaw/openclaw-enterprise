@@ -50,7 +50,8 @@ import { postgresConnectionTemplates } from "./postgres-connection-templates.ts"
 import { postgresCredentialClients } from "./postgres-credential-clients.ts";
 import { postgresRepositorySessions } from "./postgres-repository-sessions.ts";
 import {
-  projectAgentAuditRow,
+  postgresRuntimeEvidenceStore,
+  projectAgentAuditRows,
   SELECT_AGENT_AUDIT,
   SELECT_LINKED_AUDIT_MESSAGE,
 } from "./postgres-agent-audit.ts";
@@ -2851,6 +2852,20 @@ export class PostgresPlatformState implements PlatformStateStore {
     return true;
   }
 
+  private async projectAuditSelection(
+    unit: PlatformUnitOfWork,
+    namespaceId: string,
+    agentId: string,
+    rows: PostgresRow[],
+  ) {
+    const installation = await unit.installations.getInstallation();
+    if (installation === undefined) {
+      throw new ScopeViolationError("The server-owned Installation has not been initialized.");
+    }
+    const scope = { installationId: installation.id, namespaceId, agentId };
+    return projectAgentAuditRows(scope, rows, postgresRuntimeEvidenceStore(scope, rows));
+  }
+
   async listAgentAuditInTransaction(
     unit: PlatformUnitOfWork,
     namespaceId: string,
@@ -2866,7 +2881,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       selection.after?.id ?? null,
       selection.limit + 1,
     ]);
-    return decodeQueryRows(result).map(projectAgentAuditRow);
+    return this.projectAuditSelection(unit, namespaceId, agentId, decodeQueryRows(result));
   }
 
   async findAgentAuditMessageLink(
@@ -2880,11 +2895,15 @@ export class PostgresPlatformState implements PlatformStateStore {
       agentId,
       auditEventId,
     ]);
-    const [row] = decodeQueryRows(result);
-    if (row === undefined) {
+    const [event] = await this.projectAuditSelection(
+      unit,
+      namespaceId,
+      agentId,
+      decodeQueryRows(result),
+    );
+    if (event === undefined) {
       return undefined;
     }
-    const event = projectAgentAuditRow(row);
     if (!isAgentAuditMessageLink(event)) {
       throw new PersistedStateInvalidError("The saved audit message reference is invalid.");
     }
@@ -3132,9 +3151,8 @@ export class PostgresPlatformState implements PlatformStateStore {
         }
       }
       if (committing) {
-        if (error instanceof PostgresCommitOutcomeUnknownError) {
-          throw error;
-        }
+        // Even inspecting a failed acknowledgment can throw. Never let that
+        // secondary error authorize compensation for a possibly committed write.
         throw new PostgresCommitOutcomeUnknownError();
       }
       // An observed client error means the connection is broken, whatever code it
@@ -3320,6 +3338,12 @@ export class PostgresPlatformState implements PlatformStateStore {
           [sessionId, userId],
         );
         return session.rowCount === 1;
+      },
+      holdCredentialProxyAdmission: async () => {
+        const installation = await this.requireInitialized(context);
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+          `occ:credential-proxy-admission:${installation.id}`,
+        ]);
       },
       holdIAMConfiguration: async (mode) => {
         // A transaction-scoped advisory lock: no row stands for the whole configuration.
@@ -5216,6 +5240,42 @@ export class PostgresPlatformState implements PlatformStateStore {
         Object.freeze(
           (await listRevisionRows(namespaceId, agentId)).map(revisionForBrowsingFromRow),
         ),
+      hasConflictingCredentialProxyRevision: async (selection, source) => {
+        const sourceBinding =
+          source === undefined
+            ? null
+            : JSON.stringify({
+                bindings: [
+                  {
+                    sourceRef: {
+                      kind: source.kind,
+                      id: source.id,
+                      namespaceId: source.namespaceId,
+                    },
+                  },
+                ],
+              });
+        const found = await client.query(
+          `SELECT EXISTS (
+             SELECT 1
+             FROM occ.agent_revisions AS r
+             WHERE r.admitted_spec ? 'credential_deployment'
+               AND ($1::text IS NULL OR
+                 (r.admitted_spec #>> '{credential_deployment,driver,id}',
+                  r.admitted_spec #>> '{credential_deployment,driver,implementation}')
+                   IS DISTINCT FROM ($1::text, $2::text))
+               AND ($3::text IS NULL OR (r.namespace_id = $3 AND
+                 (r.admitted_spec->'credential_deployment') @> $4::jsonb))
+           ) AS present`,
+          [
+            selection?.id ?? null,
+            selection?.implementation ?? null,
+            source?.namespaceId ?? null,
+            sourceBinding,
+          ],
+        );
+        return decodeQueryRows(found)[0]?.present === true;
+      },
       listRevisionMetadata: async (namespaceId, agentId) =>
         Object.freeze(
           decodeQueryRows(

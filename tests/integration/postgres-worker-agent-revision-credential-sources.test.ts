@@ -1788,6 +1788,7 @@ async function stagedCredentialScenario(
   context: TestContext,
   extendCompute: (compute: ComputeDriver) => ComputeDriver,
   credential: "static" | "builtin_codex" = "static",
+  proxyId?: string,
 ) {
   const grant = {
     id: "model-egress",
@@ -1796,7 +1797,13 @@ async function stagedCredentialScenario(
     ports: [{ from: 443, to: 443 }],
   };
   const installation = buildSandboxInstallation();
-  Object.assign(installation.drivers, { token_service: { id: "occ", configuration: {} } });
+  Object.assign(installation.drivers, {
+    credential_proxy: {
+      id: proxyId ?? installation.drivers.sandbox.id,
+      implementation: "openshell",
+    },
+    token_service: { id: "occ", configuration: {} },
+  });
   installation.drivers.compute.id = fixture.compute.id;
   const baseline = installation.drivers.sandbox.configuration.policy.networkPolicies[0]!;
   baseline.name = "baseline";
@@ -1810,7 +1817,7 @@ async function stagedCredentialScenario(
   });
   assert.ok(runtime?.credentialDeliveryRegistration && runtime.sandboxDriver);
   const registration = runtime.credentialDeliveryRegistration;
-  const sandbox = registration.require("sandbox");
+  const sandbox = runtime.sandboxDriver;
   // Control Compute and deployment configuration only. The API and Worker share the exact
   // selected native Proxy; its Source notification and Gateway receipt handling remain real.
   const deliveries: {
@@ -1865,7 +1872,7 @@ async function stagedCredentialScenario(
   });
   const controller = new OpenClawController(fixture.installation, {
     state: fixture.state,
-    ...installationControllerOptions(runtime.installation),
+    ...installationControllerOptions(runtime),
     nativeWorkerSupport: "custom-image",
     sandboxNetworkPolicyCeiling: [grant],
     namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
@@ -1954,6 +1961,7 @@ async function stagedCredentialScenario(
       },
       secretDriver,
       namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
+      sandboxRegistration: runtime.sandboxRegistration,
       credentialDeliveryRegistration: registration,
       sandboxDriver: sandbox,
     }),
@@ -2681,6 +2689,7 @@ cases.revisionTest(
         },
       }),
       "builtin_codex",
+      "openshell-worker-delivery",
     );
     const { controller, source, owner, namespaceId, actorId, secretDriver, core } = scenario;
     const compareAndSwap = context.mock.method(
@@ -2724,6 +2733,8 @@ cases.revisionTest(
       { namespaceId, agentId: owner.id },
       resolveApprovedHarness,
     );
+    assert.equal(first.credentialDeployment?.proxyDriverId, "openshell-worker-delivery");
+    assert.notEqual(first.sandboxDriverId, first.credentialDeployment?.proxyDriverId);
     await fixture.work(
       { id: first.id, idempotencyKey: `agent_revision:${first.id}:reconcile` },
       "succeeded",
@@ -3675,7 +3686,10 @@ cases.revisionTest(
     };
     const buildConfig = (baselineHost: string) => {
       const installation = buildSandboxInstallation();
-      Object.assign(installation.drivers, { token_service: { id: "occ", configuration: {} } });
+      Object.assign(installation.drivers, {
+        credential_proxy: { id: installation.drivers.sandbox.id, implementation: "openshell" },
+        token_service: { id: "occ", configuration: {} },
+      });
       installation.drivers.compute.id = fixture.compute.id;
       Reflect.deleteProperty(installation.drivers.compute.configuration.network, "gatewayClients");
       Object.assign(installation.drivers.compute.configuration, {
@@ -3782,7 +3796,7 @@ cases.revisionTest(
     const wireController = async (runtime: typeof runtimeA, compute: ComputeDriver) => {
       const controller = new OpenClawController(fixture.installation, {
         state: fixture.state,
-        ...installationControllerOptions(runtime.installation),
+        ...installationControllerOptions(runtime),
         nativeWorkerSupport: "custom-image",
         sandboxNetworkPolicyCeiling: [grant],
         namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
@@ -3910,6 +3924,7 @@ cases.revisionTest(
           },
           secretDriver,
           namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
+          sandboxRegistration: runtime.sandboxRegistration,
           credentialDeliveryRegistration: runtime.credentialDeliveryRegistration,
           sandboxDriver: runtime.sandboxDriver,
         }),

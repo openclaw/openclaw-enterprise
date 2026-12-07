@@ -236,4 +236,10 @@ kubectl -n "$TENANT_NAMESPACE" create rolebinding openclaw-enterprise-worker \
   --clusterrole=oce-openclaw-tenant-worker --serviceaccount="$worker_sa"
 ```
 
-Register credentials only after `request GET "$base"` reports `status: ready`. The Installation selects OCC TokenService for custody and the OpenShell Sandbox with native Credential Proxy for delivery.
+Register credentials only after `request GET "$base"` reports `status: ready`.
+The Installation selects OCC TokenService, OpenShell Sandbox and Credential Proxy.
+
+It also configures the Console-managed GitHub Backend and Repo Driver without
+an App key or repository grants. For GitHub access,
+[register the App and assign repositories](../repository-credentials.md#register-the-app),
+then save and deploy the Agent's selections.

@@ -238,6 +238,12 @@ Channel credentials, stop the Agent before changing them. If one update fails,
 repair it before deploying. Verify the new credentials before routine revocation.
 Removing `operate` blocks new admission. It cannot erase a copy already delivered.
 
+[OCC TokenService](../../apps/controller/src/drivers/token-service/occ/driver.ts)
+checks saved revision owners before replacing a static Source value.
+Admission and replacement lock the Namespace and Source. Staged admission
+serializes the owner check and write across Namespaces. Both PostgreSQL API
+modes and the Worker check saved owners at startup.
+
 [deleteSecret](../../packages/occ/src/secret-operations.ts) refuses a Namespace
 Secret with an outstanding stored reference. Its consumer list does not
 describe Credential Source bindings.

@@ -351,36 +351,60 @@ async function assertNativeNodeRouteAuthentication({
   }
 }
 
+function browserConnectionFailure(error) {
+  const failure = { connected: false };
+  if (!(error instanceof GatewayClientRequestError)) {
+    return failure;
+  }
+  // Gateway replies arrive after the upgrade. Even HTTP-shaped details in a
+  // reply cannot establish the status of the WebSocket handshake.
+  const { authReason, reason, httpStatus } = error.details ?? {};
+  if (isGatewayProtocolResponseError(error)) {
+    if (authReason === "trusted_proxy_delegation_denied") {
+      failure.authReason = authReason;
+    }
+  } else if (
+    reason === "websocket-upgrade-rejected" &&
+    Number.isInteger(httpStatus) &&
+    httpStatus >= 100 &&
+    httpStatus <= 599
+  ) {
+    failure.httpStatus = httpStatus;
+  }
+  return failure;
+}
+
 const input = await readInput();
 let result;
 switch (input.action) {
   case "browser-boundary": {
-    // Only return public outcomes. Credentials arrive on stdin and never enter
-    // error messages or the host test result.
+    // Never return raw errors. Upgrade messages can include the response body.
+    let connection;
     try {
-      result = await requestGatewayHello({
+      connection = await connectGateway({
         ...input,
         native: { ...input.native, scopes: input.native?.scopes ?? ["operator.admin"] },
-        onConnected: async (client, hello) => {
-          const self = input.readProfile
-            ? await client.request("users.self", {}, { timeoutMs: 15000 })
-            : undefined;
-          return {
-            connected: true,
-            scopes: hello.auth?.scopes,
-            deviceTokenIssued: Boolean(hello.auth?.deviceToken),
-            profileId: self?.profile?.id,
-          };
-        },
       });
     } catch (error) {
-      const http = /(?:HTTP |unexpected server response: )(401|403)\b/i.exec(String(error.message));
-      result = {
-        connected: false,
-        httpStatus: http ? Number(http[1]) : undefined,
-        authReason:
-          typeof error.details?.authReason === "string" ? error.details.authReason : undefined,
-      };
+      result = browserConnectionFailure(error);
+      break;
+    }
+    const { client, hello } = connection;
+    result = {
+      connected: true,
+      scopes: hello.auth?.scopes,
+      deviceTokenIssued: Boolean(hello.auth?.deviceToken),
+    };
+    try {
+      if (input.readProfile) {
+        const self = await client.request("users.self", {}, { timeoutMs: 15_000 });
+        result.profileId = self?.profile?.id;
+      }
+    } catch {
+      result.profileReadFailed = true;
+    } finally {
+      client.stop();
+      await client.stopAndWait?.({ timeoutMs: 1_000 }).catch(() => undefined);
     }
     break;
   }

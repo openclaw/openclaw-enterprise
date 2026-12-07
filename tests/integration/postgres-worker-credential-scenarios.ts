@@ -92,6 +92,9 @@ export async function sourceWorkerInstallation(
   }
   installation.drivers.compute.id = options.compute?.id ?? fixture.compute.id;
   if (paired) {
+    Object.assign(paired.drivers, {
+      credential_proxy: { id: paired.drivers.sandbox.id, implementation: "openshell" },
+    });
     if (options.paired === "openshell") {
       const backend = openShellSourceBackend(
         paired.drivers.sandbox.id,
@@ -154,7 +157,7 @@ export async function sourceWorkerInstallation(
   async function controllerFor(drivers: typeof runtime) {
     const controller = new OpenClawController(fixture.installation, {
       state: fixture.state,
-      ...installationControllerOptions(drivers.installation),
+      ...installationControllerOptions(drivers),
       gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(drivers),
       backends: options.backends ?? drivers.installation.backend,
       ...(paired && {

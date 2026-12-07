@@ -1,11 +1,10 @@
 # Render installation profiles
 
 [Render Helm values and Installation YAML](#render-files) from JSON.
-Both examples let Agent tools read model keys. For testing, set
+Both profiles let Agent tools read model keys. For tests, set
 `controlPlane.development` to `true` to enable
 [`occ.development`](../../reference/settings.md#allow-agent-tools-to-read-credentials-in-a-test-installation).
-For [production](production-installation.md), keep the default off and
-choose an isolated workload.
+For [production](production-installation.md), leave it off and isolate credentials.
 
 For OpenShell, use [Kubernetes setup](kubernetes-setup.md) or
 [EKS setup](eks-openshell-setup.md) and its first-Agent session.
@@ -26,10 +25,8 @@ must leave channels disabled.
 Use `codex` for dedicated Codex Agents with the bundled Codex PluginDriver.
 For hosted Plugin discovery, enroll a supported account Source in the Agent
 Namespace. For direct Codex startup, bind a static API key or Codex PAT Source.
-Agent-readable keys require [development mode](../../reference/settings.md#allow-agent-tools-to-read-credentials-in-a-test-installation).
 For managed OAuth, use a compatible Sandbox and Credential Proxy. See
 [Harness authentication](../../reference/agents.md#harness-authentication).
-The renderer does not enroll credentials or verify the catalog.
 
 Both profiles enable:
 
@@ -257,36 +254,46 @@ Each `google.allowedDomains` entry must be a lowercase DNS name of at most 253
 characters, such as `example.com`, and its last label must start with a letter.
 The chart and the API also refuse `example.123` and any longer name.
 
-If you opt in to repositories, add the broker inputs:
+For Dedicated Codex without a Sandbox, you can enable the GitHub App broker.
+[Prepare the registry and Secrets](../repository-credentials/installation.md#prepare-the-registry-and-protected-inputs),
+including the Worker’s custody key. Use your existing Backend ID and resource
+names if they differ from this example.
 
 ```json
 {
   "repository": {
     "enabled": true,
+    "authority": "prepared-git",
+    "preparedCustodySecretName": "occ-repository-custody",
     "image": "registry.example/openclaw-enterprise/repository-credentials@sha256:<64-hex>",
-    "backendId": "github-primary",
+    "backendId": "repository-backend",
     "registryConfigMapName": "occ-repository-registry-v1",
-    "serviceConfigSecretName": "occ-repository-service-config",
-    "appKeySecretName": "occ-repository-app-key",
+    "serviceConfigSecretName": "occ-repository-service",
+    "appKeySecretName": "occ-repository-app",
     "tlsSecretName": "occ-repository-tls",
-    "publicCaSecretName": "occ-repository-public-ca",
-    "serviceName": "git",
-    "upstreamCidrs": ["198.51.100.0/24"]
+    "publicCaSecretName": "occ-repository-ca",
+    "serviceName": "git"
   }
 }
 ```
 
-The repository registry ConfigMap and all four repository Secret names must be
+The registry ConfigMap name and all five Secret names must be
 Kubernetes DNS-subdomain resource names of at most 253 characters.
 
-`serviceName` is optional. When omitted, the renderer leaves it out of
-`values.yaml`: a new installation gets the chart's `git` Service, and a Helm
-upgrade fails until you set it. When upgrading an installation whose broker
-Service has another name, set `serviceName` to that current name so TLS and
-active repository sessions keep working, then switch it deliberately after
-sessions drain. A set name must be a DNS-1035 label of at most 63 characters:
-a lowercase letter, then lowercase letters, digits, or hyphens, ending in a
-letter or digit. The chart refuses any other spelling too.
+A fresh Helm install defaults to `git`. For a direct Helm upgrade with the
+broker enabled, set `repository.serviceName` in the profile or
+`repositoryCredentials.serviceName` in Helm. This includes first enablement
+after bootstrap. Use a DNS-1035 label of at most 63 characters. Start with a
+lowercase letter, use lowercase letters, digits or hyphens, and end with a
+letter or digit.
+
+For an [existing broker](../repository-credentials/installation.md#select-composition-and-network-access),
+keep the Service name, exact hostname, CA and certificate until sessions drain.
+The image upgrade helper carries both names forward. For direct Helm upgrades,
+keep any custom `repositoryCredentials.clusterDomain` and compare the rendered
+broker origin with the running one. If the hostname differs, set
+`repositoryCredentials.hostname` in Helm to the running hostname. The profile
+cannot set either field. A broker restart can interrupt sessions.
 
 ## Render files
 
@@ -387,12 +394,8 @@ the install as ready:
   issuance as unverified until the admin credential flow is separately proven.
 - For repositories, create the registry ConfigMap after the first bootstrap
   creates Namespace IDs, then rerender with repository support enabled.
-  Preserve the existing installation's approved GitHub ranges in
-  `repository.upstreamCidrs`. For a new installation, obtain the current API and
-  Git IPv4 ranges from [GitHub Meta](https://api.github.com/meta), following the
-  [repository installation guide](../repository-credentials/installation.md).
-  Do not replace provider ranges with a snapshot of DNS answers: GitHub rotates
-  addresses within those ranges. Both profiles pass these CIDRs through unchanged.
+  If you restrict Worker egress, allow HTTPS to GitHub for Git and API requests
+  in your network policy. The renderer rejects `repository.upstreamCidrs`.
 
 ## Related
 
