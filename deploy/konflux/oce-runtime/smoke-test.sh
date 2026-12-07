@@ -92,8 +92,6 @@ const release = require(`${root}/release.json`);
 const reported = require("node:child_process").execFileSync(`${root}/bin/${release.executable}`, ["--version"], { encoding: "utf8" });
 process.exit(reported.split(/\s/, 1)[0] === `v${release.version}` ? 0 : 1);
 '
-assert_ok "repository-credentials client is installed" podman run --rm "$IMAGE" \
-    test -x /opt/oce/repository-credentials/bin/gh
 assert_ok "repository-credentials oce-github is installed" podman run --rm "$IMAGE" \
     test -x /opt/oce/repository-credentials/bin/oce-github
 

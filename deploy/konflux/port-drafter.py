@@ -17,6 +17,13 @@ nothing, when:
   (OCE_REVIEWED_COMMIT in deploy/konflux/oce-runtime/build-args.conf records
   the last reviewed recipe; the comparison masks pin values, comments and
   blank lines, so routine pin bumps pass);
+- a carried stage other than the runtime stage changed beyond its pins since
+  OCE_REVIEWED_COMMIT: the drafter regenerates only the mirror region, so such
+  a change needs a hand port before --ported runtime can record the recipe as
+  reviewed;
+- deploy/runtime/additional-download-clients.json changed since
+  OCE_REVIEWED_COMMIT: --ported runtime records that selection as reviewed
+  too, and the toolchains it selects flow into the image build;
 - the body holds an instruction shape the rules below do not translate.
 
 A refusal leaves the manual flow in place: oce_pins.py --check reports the
@@ -160,22 +167,29 @@ def parse_instructions(lines):
     return instructions
 
 
-def mask_pin_values(text):
-    """Mask the pin values oce_pins.py derives from the runtime stage.
+def pin_values(text):
+    """Tolerantly extract the pin values oce_pins.py derives from a recipe.
 
     Unlike oce_pins.dockerfile_pins, a pin the text does not carry is skipped,
     so tests can run on partial recipes; a pin with two values is an error.
-    Every value is extracted before any replacement, so one pin's value
-    appearing inside another pin's pattern cannot break its extraction.
     """
     values = {}
     for key, pattern in oce_pins.DOCKERFILE_PINS:
         found = set(re.findall(pattern, text, re.MULTILINE))
         if len(found) > 1:
-            raise DraftError(f"ambiguous {key} in the runtime stage: {sorted(found)}")
+            raise DraftError(f"ambiguous {key} in the recipe: {sorted(found)}")
         if found:
             values[key] = found.pop()
-    for key, value in values.items():
+    return values
+
+
+def mask_pin_values(text):
+    """Mask the pin values oce_pins.py derives from the runtime stage.
+
+    Every value is extracted before any replacement, so one pin's value
+    appearing inside another pin's pattern cannot break its extraction.
+    """
+    for key, value in pin_values(text).items():
         text = text.replace(value, f"<{key}>")
     return text
 
@@ -208,6 +222,82 @@ def check_prefix(current, reviewed):
         raise DraftError(
             "the runtime stage changed beyond its pins before the mirror region; "
             "port it by hand and record it with --ported runtime\n" + "".join(diff)
+        )
+
+
+def stage_chunks(dockerfile):
+    """Split a masked recipe into its carried stages, as (name, text) chunks.
+
+    Masked with oce_pins.masked, so the chunks carry exactly the lines
+    oce_pins.py counts as recipe drift: pin values masked (tolerantly, so
+    partial recipes work), comments, blank lines and the skipped compile
+    stages dropped, heredoc bodies significant.
+    """
+    masked = oce_pins.masked(dockerfile, pin_values(dockerfile))
+    chunks = []
+    name = "preamble"
+    body = []
+    for line in masked.splitlines(keepends=True):
+        stage = oce_pins.STAGE.match(line)
+        if stage:
+            chunks.append((name, "".join(body)))
+            name = (stage.group(1) or f"unnamed stage {len(chunks)}").lower()
+            body = [line]
+        else:
+            body.append(line)
+    chunks.append((name, "".join(body)))
+    return chunks
+
+
+def check_other_stages(current, reviewed):
+    """Refuse when a carried stage other than the runtime stage drifted.
+
+    The drafter brings only the runtime stage's mirror region up to date, so a
+    change anywhere else needs a hand port. Refusing keeps refresh-pins.sh from
+    recording the whole recipe as reviewed (--ported runtime) while such a
+    change is still unported.
+    """
+    before, after = stage_chunks(reviewed), stage_chunks(current)
+    if [name for name, _ in before] != [name for name, _ in after]:
+        raise DraftError(
+            "the carried stages of the recipe changed; port it by hand and record it with --ported runtime\n"
+            f"  reviewed: {[name for name, _ in before]}\n"
+            f"  current: {[name for name, _ in after]}"
+        )
+    for (name, was), (_, now) in zip(before, after):
+        if name == STAGE_NAME or was == now:
+            continue
+        diff = difflib.unified_diff(
+            was.splitlines(keepends=True),
+            now.splitlines(keepends=True),
+            f"{name} stage@reviewed",
+            f"{name} stage",
+        )
+        raise DraftError(
+            f"the '{name}' stage changed beyond its pins; the mirror region does not cover it, "
+            "so port it by hand and record it with --ported runtime\n" + "".join(diff)
+        )
+
+
+def check_download_clients(reviewed):
+    """Refuse when the developer toolchain selection changed since the review.
+
+    --ported runtime records deploy/runtime/additional-download-clients.json
+    as reviewed too, and the toolchains it selects flow into the image build,
+    so a refresh must not record the file while its change is unreviewed.
+    """
+    before = oce_pins.repo_file_or_empty(reviewed, oce_pins.DOWNLOAD_CLIENTS)
+    after = oce_pins.repo_file_or_empty(None, oce_pins.DOWNLOAD_CLIENTS)
+    if before != after:
+        diff = difflib.unified_diff(
+            before.splitlines(keepends=True),
+            after.splitlines(keepends=True),
+            f"{oce_pins.DOWNLOAD_CLIENTS}@reviewed",
+            oce_pins.DOWNLOAD_CLIENTS,
+        )
+        raise DraftError(
+            f"{oce_pins.DOWNLOAD_CLIENTS} changed since OCE_REVIEWED_COMMIT; review the developer "
+            "toolchains the port installs and record it with --ported runtime\n" + "".join(diff)
         )
 
 
@@ -383,6 +473,7 @@ def draft(upstream, reviewed):
     """Return the mirror region drafted from the upstream runtime stage."""
     current_stage = stage_lines(upstream)
     check_prefix(current_stage, stage_lines(reviewed))
+    check_other_stages(upstream, reviewed)
     instructions = parse_instructions(current_stage)
     body_start = next(
         (index for index, inst in enumerate(instructions) if "\n".join(inst["lines"]).strip() == BODY_ANCHOR),
@@ -455,6 +546,7 @@ def update(check_only=False):
     upstream = Path(RECIPE).read_text()
     reviewed_commit = oce_pins.require(CONF.read_text(), "OCE_REVIEWED_COMMIT")
     try:
+        check_download_clients(reviewed_commit)
         region = draft(upstream, oce_pins.repo_file(reviewed_commit, RECIPE))
     except DraftError as error:
         if check_only:

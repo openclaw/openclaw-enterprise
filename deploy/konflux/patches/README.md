@@ -6,9 +6,8 @@ in this folder to its build context with `git apply`, before it installs
 dependencies. The upstream files in the repository stay unchanged, so upstream
 syncs never conflict with these fixes.
 
-| Patch                             | Image          | Drop when                               |
-| --------------------------------- | -------------- | --------------------------------------- |
-| `ws-8.23.0-cve-2026-140009.patch` | oce-controller | Upstream main locks ws 8.23.x or newer. |
+No patches are currently carried. List new patches in a table with their image
+and drop condition, as earlier patches did.
 
 The runtime image does not apply these patches. It installs the OCE workspace
 dependencies only to compile the repository-credentials client, and it ships

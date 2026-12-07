@@ -91,8 +91,12 @@ python3 deploy/konflux/oce_pins.py --ported controller
 refuses when the port has not changed since. If an upstream change needs no
 port, set `OCE_REVIEWED_COMMIT` by hand and say why in the pull request.
 `--check` fails when a port changes without `--ported`, when the two ports pin
-different base images, and when a downloaded artifact no longer matches its
-checksum.
+different base images, when a downloaded artifact no longer matches its
+checksum, and when a patch in `deploy/konflux/patches/` no longer applies to
+the working tree, so an obsolete patch fails this gate instead of the image
+build. The patch gate covers only `deploy/konflux/patches/`; a stale patch in
+`deploy/konflux/openclaw-patches/` still fails at the runtime image build,
+where it applies to the OpenClaw source.
 
 The `Konflux OCE Pins` workflow runs the same check on pull requests and on
 pushes to main.
@@ -109,9 +113,15 @@ MintMaker bumps, stays hand-maintained.
 
 The drafter refuses, changing nothing, when the upstream runtime stage changed
 beyond its pins before the mirror region (measured against
-`OCE_REVIEWED_COMMIT`, with pin values masked), or when the region holds an
-instruction shape its rules do not translate, such as a heredoc, a secret
-mount or a non-bind RUN flag. A refusal leaves the manual flow above in place.
+`OCE_REVIEWED_COMMIT`, with pin values masked), when a carried stage other
+than the runtime stage changed beyond its pins since `OCE_REVIEWED_COMMIT`
+(the drafter regenerates only the mirror region, so a refresh must not record
+the whole recipe as reviewed while such a change is unported), when
+`deploy/runtime/additional-download-clients.json` changed since
+`OCE_REVIEWED_COMMIT` (`--ported runtime` records that selection as reviewed
+too), or when the region holds an instruction shape its rules do not
+translate, such as a heredoc, a secret mount or a non-bind RUN flag. A refusal
+leaves the manual flow above in place.
 The inventory RUN keeps upstream's command lines verbatim inside its heredoc:
 bash reads continuation and chain lines from its input exactly as the
 upstream continuation-style RUN executes them, so the drafter never

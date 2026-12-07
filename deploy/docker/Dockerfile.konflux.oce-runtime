@@ -174,10 +174,9 @@ cp .build/repository-credentials/client/package.json "$client/package.json"
 cp -R .build/repository-credentials/client/dist "$client/dist"
 chmod 0755 .build/runtime-client/opt .build/runtime-client/opt/oce
 chmod -R a+rX "$client"
-chmod 0555 "$client/bin/gh" "$client/bin/oce-github"
-test -f "$client/dist/drivers/repo/github/access/client/router.js"
-test -f "$client/dist/drivers/repo/github/access/client/native-git.js"
+chmod 0555 "$client/bin/oce-github"
 test -f "$client/dist/drivers/repo/github/access/client/draft-pr.js"
+test -f "$client/dist/drivers/repo/github/access/client/native-git.js"
 test -x "$client/dist/drivers/repo/github/access/client/hooks/pre-push"
 find .build/runtime-client -exec touch -h -d @0 {} +
 EOF
@@ -632,15 +631,16 @@ RUN --mount=type=bind,from=runtime-download-clients,source=/out/runtime-download
   && rm /tmp/build-runtime-assets.ts /tmp/lib/openclaw-source.ts
 EOF
 
-RUN --mount=type=bind,source=deploy/runtime/repository-credentials/github-repository-rest/SKILL.md,target=/tmp/github-repository-rest.md \
-    --mount=type=bind,source=deploy/runtime/direct-credentials/SKILL.md,target=/tmp/direct-credentials.md \
-    /usr/bin/git config --system --add include.path /run/oce/repository-credentials/gitconfig \
-    && skill=/usr/local/lib/oce/skills/github-repository-rest \
-    && install -D -m 0444 /tmp/github-repository-rest.md "$skill/SKILL.md" \
-    && touch -d @0 "$skill/SKILL.md" "$skill" \
-    && skill=/usr/local/lib/oce/skills/direct-credentials \
-    && install -D -m 0444 /tmp/direct-credentials.md "$skill/SKILL.md" \
-    && touch -d @0 "$skill/SKILL.md" "$skill"
+RUN /usr/bin/git config --system --add include.path /run/oce/repository-credentials/gitconfig \
+    && install -d -m 0755 /usr/local/lib/oce/skills/github-repository-rest /usr/local/lib/oce/skills/direct-credentials
+# Podman can reuse a cached bind-mounted RUN after a skill changes.
+COPY --chmod=0444 deploy/runtime/repository-credentials/github-repository-rest/SKILL.md /usr/local/lib/oce/skills/github-repository-rest/SKILL.md
+COPY --chmod=0444 deploy/runtime/direct-credentials/SKILL.md /usr/local/lib/oce/skills/direct-credentials/SKILL.md
+# The runtime user can read the worker Git configuration, the managed MCP
+# policy plugin, the runtime audit plugin and run the credential helper, but
+# cannot change any of them.
+RUN cd /usr/local/lib/oce/skills \
+    && touch -d @0 github-repository-rest/SKILL.md github-repository-rest direct-credentials/SKILL.md direct-credentials
 
 RUN node -e 'const fs = require("node:fs"); const provenance = JSON.parse(fs.readFileSync("/opt/oce/runtime/provenance.json", "utf8")); if (!/^[a-f0-9]{40}$/.test(process.argv[1]) || provenance.commit !== process.argv[1]) throw new Error("OpenClaw label must match packaged provenance");' "${OPENCLAW_COMMIT}" \
     && node -e 'const fs = require("node:fs"); const revision = process.argv[1]; if (revision && !/^[a-f0-9]{40}$/.test(revision)) throw new Error("Invalid OCE build revision"); fs.writeFileSync("/opt/oce/runtime/build.json", JSON.stringify({commit: revision || null}));' "${OCE_COMMIT}"

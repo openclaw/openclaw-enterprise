@@ -1,6 +1,7 @@
 import importlib.util
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 
@@ -204,6 +205,62 @@ class DraftTests(unittest.TestCase):
         with self.assertRaises(drafter.DraftError) as error:
             drafter.draft(drifted, RECIPE)
         self.assertIn("before the mirror region", str(error.exception))
+
+    def test_a_change_outside_the_runtime_stage_refuses(self):
+        # The mirror region covers only the runtime stage, so a change in
+        # another carried stage must not let a draft record the recipe as
+        # reviewed while the change is unported.
+        drifted = RECIPE.replace(
+            "RUN apt-get update --error-on=any", "RUN apt-get update --error-on=any \\\n    && true"
+        )
+        with self.assertRaises(drafter.DraftError) as error:
+            drafter.draft(drifted, RECIPE)
+        self.assertIn("node-runtime-base", str(error.exception))
+        self.assertIn("port it by hand", str(error.exception))
+
+    def test_a_new_carried_stage_refuses(self):
+        drifted = RECIPE.replace(
+            "FROM node-runtime-base AS runtime",
+            "FROM node-runtime-base AS build-helper\nRUN helper thing\n\nFROM node-runtime-base AS runtime",
+        )
+        with self.assertRaises(drafter.DraftError) as error:
+            drafter.draft(drifted, RECIPE)
+        self.assertIn("carried stages", str(error.exception))
+
+    def test_a_comment_change_outside_the_runtime_stage_passes(self):
+        remarked = RECIPE.replace(
+            "RUN apt-get update --error-on=any", "# new comment\nRUN apt-get update --error-on=any"
+        )
+        self.assertEqual(drafter.draft(remarked, RECIPE), drafter.draft(RECIPE, RECIPE))
+
+    def test_a_pin_bump_outside_the_runtime_stage_passes(self):
+        # Pin values are masked per stage, so a routine pin bump in another
+        # carried stage does not refuse the draft.
+        before = (
+            "FROM node:24 AS base\n"
+            "RUN curl -O https://github.com/cli/cli/releases/download/v2.103.2/gh_2.103.2_checksums.txt\n"
+            "\n"
+            "FROM base AS runtime\n"
+            "COPY apps/controller/plugins/ /usr/local/lib/oce/plugin-catalog/\n"
+        )
+        after = before.replace("2.103.2", "2.104.0")
+        drafter.check_other_stages(after, before)
+
+
+class DownloadClientsTests(unittest.TestCase):
+    """The toolchain selection is reviewed like the recipe itself."""
+
+    def test_a_selection_change_refuses(self):
+        files = {"2" * 40: '["/opt/devtools/bin/cargo"]\n', None: "[]\n"}
+        with mock.patch.object(drafter.oce_pins, "repo_file_or_empty", side_effect=lambda ref, path: files[ref]):
+            with self.assertRaises(drafter.DraftError) as error:
+                drafter.check_download_clients("2" * 40)
+        self.assertIn("additional-download-clients.json", str(error.exception))
+        self.assertIn("--ported runtime", str(error.exception))
+
+    def test_an_unchanged_selection_passes(self):
+        with mock.patch.object(drafter.oce_pins, "repo_file_or_empty", return_value="[]\n"):
+            drafter.check_download_clients("2" * 40)
 
     def test_a_missing_google_cli_anchor_refuses(self):
         drifted = RECIPE.replace(

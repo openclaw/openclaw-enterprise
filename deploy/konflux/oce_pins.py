@@ -46,6 +46,10 @@ from pathlib import Path
 
 CONF = Path("deploy/konflux/oce-runtime/build-args.conf")
 CONTAINERFILE = Path("deploy/docker/Dockerfile.konflux.oce-runtime")
+# Fork-only patches the controller build applies to its context before the
+# dependency install. --check verifies each still applies, so an obsolete patch
+# fails the cheap pins gate instead of the image build.
+PATCHES = Path("deploy/konflux/patches")
 OPENCLAW_REPOSITORY = "openclaw/openclaw"
 RUNTIME_DOCKERFILE = "deploy/runtime/Dockerfile"
 SOURCE_MANIFEST = "deploy/runtime/openclaw-source.json"
@@ -349,9 +353,14 @@ def mask_bridge_tests(lines):
     return "".join(kept) + "".join(instruction)
 
 
-def masked(dockerfile):
-    """Return the Dockerfile with pin values masked and cosmetic changes dropped."""
-    pins = dockerfile_pins(dockerfile)
+def masked(dockerfile, pins=None):
+    """Return the Dockerfile with pin values masked and cosmetic changes dropped.
+
+    Callers that run on partial recipes pass tolerantly extracted pins; a pin
+    the text does not carry is then left alone.
+    """
+    if pins is None:
+        pins = dockerfile_pins(dockerfile)
     bridge_patches = set(BRIDGE_PATCH.findall(dockerfile))
     # Mask the bridge patch checksums first: a pin value can appear in a patch name.
     dockerfile = PATCH_CHECKSUM.sub(
@@ -475,6 +484,27 @@ def port_problems():
     return problems
 
 
+def patch_problems():
+    """Return the carried lockfile patches that no longer apply.
+
+    The message matches the one the controller build prints when git apply
+    fails, so the pins gate reports the same recovery steps earlier.
+    """
+    problems = []
+    for patch in sorted(PATCHES.glob("*.patch")):
+        result = subprocess.run(["git", "apply", "--check", str(patch)], capture_output=True, text=True)
+        if result.returncode:
+            # Name git's reason when it has one, so the gate tells an already
+            # applied patch from a context mismatch.
+            reason = result.stderr.strip().splitlines()
+            detail = f" ({reason[0]})" if reason else ""
+            problems.append(
+                f"{patch} no longer applies{detail}. Drop it if upstream main ships the fix; "
+                f"otherwise regenerate it ({PATCHES / 'README.md'})."
+            )
+    return problems
+
+
 def sync_controller(runtime_content):
     """Rewrite the controller's shared pins to match the runtime's."""
     content = CONTROLLER_CONF.read_text()
@@ -537,7 +567,7 @@ def check():
         if get_value(controller, key) != require(content, key):
             print(f"ERROR: {CONTROLLER_CONF}: {key}={get_value(controller, key)}, expected {require(content, key)}")
             ok = False
-    for problem in recipe_drift(content, dockerfile) + controller_drift(controller) + port_problems():
+    for problem in recipe_drift(content, dockerfile) + controller_drift(controller) + port_problems() + patch_problems():
         print(f"ERROR: {problem}")
         ok = False
     return ok

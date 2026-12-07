@@ -424,6 +424,49 @@ class PortTests(unittest.TestCase):
             pins.check()
 
 
+class PatchProblemsTests(unittest.TestCase):
+    """The carried lockfile patches must still apply to the working tree."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        cwd = os.getcwd()
+        os.chdir(self.directory.name)
+        self.addCleanup(os.chdir, cwd)
+        pins.PATCHES.mkdir(parents=True)
+
+    def patch(self):
+        # Applies to a pnpm-lock.yaml whose one line is "before".
+        return (
+            "diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml\n"
+            "--- a/pnpm-lock.yaml\n"
+            "+++ b/pnpm-lock.yaml\n"
+            "@@ -1 +1 @@\n"
+            "-before\n"
+            "+after\n"
+        )
+
+    def test_an_applying_patch_has_no_problem(self):
+        Path("pnpm-lock.yaml").write_text("before\n")
+        (pins.PATCHES / "fix.patch").write_text(self.patch())
+        self.assertEqual(pins.patch_problems(), [])
+
+    def test_a_stale_patch_reports_the_drop_guidance(self):
+        # The lockfile already carries the patched content, as it does after
+        # upstream ships the fix the patch carried.
+        Path("pnpm-lock.yaml").write_text("after\n")
+        (pins.PATCHES / "fix.patch").write_text(self.patch())
+        problems = pins.patch_problems()
+        self.assertEqual(len(problems), 1)
+        self.assertIn("no longer applies", problems[0])
+        # The gate names git's reason, not just the failing patch.
+        self.assertIn("error: patch failed:", problems[0])
+        self.assertIn("Drop it if upstream main ships the fix", problems[0])
+
+    def test_an_empty_patches_folder_has_no_problem(self):
+        self.assertEqual(pins.patch_problems(), [])
+
+
 class GitBaselineTests(unittest.TestCase):
     """The review baseline comes from this repository's own history."""
 
