@@ -6,14 +6,29 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+const (
+	// codexDiagnosticWriteTimeout bounds best-effort failure reporting on pipes
+	// and sockets so a full, stalled open reader cannot block probe cleanup.
+	codexDiagnosticWriteTimeout = 250 * time.Millisecond
+	// codexDiagnosticPipeChunk matches the POSIX _POSIX_PIPE_BUF guarantee so a
+	// pipe/FIFO reported writable by poll accepts a chunk without blocking.
+	codexDiagnosticPipeChunk = 512
 )
 
 // writeBestEffortNoSigpipe writes diagnostic output without triggering Go's
 // runtime.sigpipe() termination when w refers to stdout (fd 1) or stderr (fd 2)
-// backed by a closed pipe (os.(*File).Write raises SIGPIPE only on fd 1 and 2).
+// backed by a closed pipe (os.(*File).Write raises SIGPIPE only on fd 1 and 2),
+// and bounds pipe/socket writes to codexDiagnosticWriteTimeout without mutating
+// inherited O_NONBLOCK flags.
 func writeBestEffortNoSigpipe(w io.Writer, data []byte) {
 	if w == nil || len(data) == 0 {
 		return
@@ -24,43 +39,100 @@ func writeBestEffortNoSigpipe(w io.Writer, data []byte) {
 		w = lw.w
 	}
 	if f, ok := w.(*os.File); ok {
+		var isPipe, isSocket bool
+		if info, err := f.Stat(); err == nil {
+			mode := info.Mode()
+			isPipe = mode&os.ModeNamedPipe != 0
+			isSocket = mode&os.ModeSocket != 0
+		}
+		bounded := isPipe || isSocket
 		if rawConn, err := f.SyscallConn(); err == nil {
-			remaining := data
 			handled := false
-			_ = rawConn.Write(func(fd uintptr) bool {
-				if fd != uintptr(syscall.Stdout) && fd != uintptr(syscall.Stderr) {
-					return true
+			ctrlErr := rawConn.Control(func(fd uintptr) {
+				if !bounded && fd != uintptr(syscall.Stdout) && fd != uintptr(syscall.Stderr) {
+					return
 				}
 				handled = true
-				for len(remaining) > 0 {
-					n, err := syscall.Write(int(fd), remaining)
-					if n > 0 {
-						remaining = remaining[n:]
-					}
-					if err == syscall.EINTR {
-						continue
-					}
-					if err == syscall.EAGAIN || err == syscall.EWOULDBLOCK {
-						return false
-					}
-					if err != nil || n == 0 {
-						return true
-					}
+				if bounded {
+					writeFDBoundedNoSigpipe(int(fd), data, isSocket, codexDiagnosticWriteTimeout)
+					return
 				}
-				return true
+				writeFDNoSigpipe(int(fd), data)
 			})
-			if handled {
+			if handled || errors.Is(ctrlErr, os.ErrClosed) {
 				return
 			}
-		} else if fd := f.Fd(); fd == uintptr(syscall.Stdout) || fd == uintptr(syscall.Stderr) {
-			writeFDNoSigpipe(int(fd), data)
+		} else if errors.Is(err, os.ErrClosed) {
 			return
+		} else {
+			fd := f.Fd()
+			if bounded {
+				writeFDBoundedNoSigpipe(int(fd), data, isSocket, codexDiagnosticWriteTimeout)
+				return
+			}
+			if fd == uintptr(syscall.Stdout) || fd == uintptr(syscall.Stderr) {
+				writeFDNoSigpipe(int(fd), data)
+				return
+			}
 		}
 	}
 	_, _ = w.Write(data)
 }
 
+func writeFDBoundedNoSigpipe(fd int, data []byte, isSocket bool, budget time.Duration) {
+	if fd < 0 || fd > math.MaxInt32 || len(data) == 0 || budget <= 0 {
+		return
+	}
+	const maxPollTimeoutMs = 1<<31 - 1
+	deadline := time.Now().Add(budget)
+	remaining := data
+	pfd := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLOUT}}
+	for len(remaining) > 0 {
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return
+		}
+		ms := (rem + time.Millisecond - 1) / time.Millisecond
+		if ms > maxPollTimeoutMs {
+			ms = maxPollTimeoutMs
+		}
+		pfd[0].Revents = 0
+		ready, err := unix.Poll(pfd, int(ms))
+		if err == unix.EINTR {
+			continue
+		}
+		if err != nil || ready <= 0 {
+			return
+		}
+		if pfd[0].Revents&(unix.POLLERR|unix.POLLHUP|unix.POLLNVAL) != 0 {
+			return
+		}
+		if pfd[0].Revents&unix.POLLOUT == 0 {
+			return
+		}
+		var n int
+		if isSocket {
+			n, err = unix.SendmsgN(fd, remaining, nil, nil, unix.MSG_DONTWAIT)
+		} else {
+			chunk := remaining[:min(len(remaining), codexDiagnosticPipeChunk)]
+			n, err = unix.Write(fd, chunk)
+		}
+		if n > 0 {
+			remaining = remaining[n:]
+		}
+		if err == unix.EINTR || err == unix.EAGAIN || err == unix.EWOULDBLOCK {
+			continue
+		}
+		if err != nil || n == 0 {
+			return
+		}
+	}
+}
+
 func writeFDNoSigpipe(fd int, data []byte) {
+	if fd < 0 {
+		return
+	}
 	remaining := data
 	for len(remaining) > 0 {
 		n, err := syscall.Write(fd, remaining)

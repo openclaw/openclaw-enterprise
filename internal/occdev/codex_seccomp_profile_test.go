@@ -522,7 +522,6 @@ import {
   sha256Hex,
   stableJson,
 } from "../../scripts/lib/codex-seccomp-profile.ts";
-import { developmentCodexProfileName } from "../../scripts/lib/codex-seccomp-k3d.ts";
 
 const input = JSON.parse(process.argv[1]);
 const results = input.map(({ name, raw }) => {
@@ -534,7 +533,6 @@ const results = input.map(({ name, raw }) => {
     baselineJson: stableJson(baseline),
     profileJson,
     profileSha256: sha256Hex(profileJson),
-    profileName: developmentCodexProfileName(derived, "0.164.0"),
   };
 });
 process.stdout.write(JSON.stringify({
@@ -568,7 +566,6 @@ process.stdout.write(JSON.stringify({
 			BaselineJSON  string `json:"baselineJson"`
 			ProfileJSON   string `json:"profileJson"`
 			ProfileSHA256 string `json:"profileSha256"`
-			ProfileName   string `json:"profileName"`
 		} `json:"results"`
 	}
 	if err := json.Unmarshal(out, &ts); err != nil {
@@ -608,8 +605,9 @@ process.stdout.write(JSON.stringify({
 			if err != nil {
 				t.Fatal(err)
 			}
-			if goName != ts.Results[i].ProfileName {
-				t.Fatalf("profileName = %s, want %s", goName, ts.Results[i].ProfileName)
+			wantName := "openclaw/codex-0.164.0-" + ts.Results[i].ProfileSHA256 + ".json"
+			if goName != wantName {
+				t.Fatalf("profileName = %s, want %s", goName, wantName)
 			}
 		})
 	}

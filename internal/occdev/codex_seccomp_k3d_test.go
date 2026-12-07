@@ -904,14 +904,31 @@ func TestReadinessFailureReportAllowlistAndTiming(t *testing.T) {
 			stateDir, repoDir := setupCodexSeccompState(t, nil)
 			var diag bytes.Buffer
 			var beforeDelete string
+			var calls [][]string
+			var appliedManifest probePodManifest
+			var createdNS string
+			var observations int
+			var sawExec bool
 			execFn := func(_ context.Context, _ string, args []string, _ time.Duration) (codexCommandResult, error) {
-				sub := args[6:]
+				sub := slices.Clone(args[6:])
+				calls = append(calls, sub)
 				switch {
 				case sub[0] == "get" && sub[1] == "nodes":
 					return codexCommandResult{stdout: fmt.Sprintf(`{"items":[{"metadata":{"name":%q}}]}`, testCodexNode)}, nil
-				case sub[0] == "create" && sub[1] == "namespace", sub[0] == "apply" && sub[1] == "-f":
+				case sub[0] == "create" && sub[1] == "namespace":
+					createdNS = sub[2]
+					return codexCommandResult{}, nil
+				case sub[0] == "apply" && sub[1] == "-f":
+					raw, err := os.ReadFile(sub[2])
+					if err != nil {
+						return codexCommandResult{}, err
+					}
+					if err := json.Unmarshal(raw, &appliedManifest); err != nil {
+						return codexCommandResult{}, err
+					}
 					return codexCommandResult{}, nil
 				case sub[0] == "get" && sub[1] == "pod":
+					observations++
 					waiting := map[string]any{"message": "waiting-message-sentinel"}
 					if tc.reason != "" {
 						waiting["reason"] = tc.reason
@@ -925,6 +942,9 @@ func TestReadinessFailureReportAllowlistAndTiming(t *testing.T) {
 						},
 					})
 					return codexCommandResult{stdout: string(body)}, nil
+				case sub[0] == "exec":
+					sawExec = true
+					return codexCommandResult{}, fmt.Errorf("unexpected exec before readiness")
 				case sub[0] == "delete" && sub[1] == "namespace":
 					beforeDelete = diag.String()
 					return codexCommandResult{}, nil
@@ -946,9 +966,27 @@ func TestReadinessFailureReportAllowlistAndTiming(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "Timed out waiting for Pod ") {
 				t.Fatalf("got %v, want timeout", err)
 			}
+			if observations < 1 || observations > 3 {
+				t.Fatalf("expected 1..3 pod observations, got %d", observations)
+			}
+			if sawExec {
+				t.Fatal("unexpected kubectl exec on unready probe pod")
+			}
+			if createdNS == "" {
+				t.Fatal("expected probe namespace creation")
+			}
+			wantDelete := []string{"delete", "namespace", createdNS, "--ignore-not-found=true", "--wait=true"}
+			if len(calls) == 0 || !slices.Equal(calls[len(calls)-1], wantDelete) {
+				t.Fatalf("last kubectl call = %v, want %v", calls[len(calls)-1], wantDelete)
+			}
+			assertNoScratchDirs(t, stateDir)
+			assertRuntimeDefaultProbeManifest(t, appliedManifest, testCodexImage)
 			wantLine := fmt.Sprintf("OCE_CODEX_SECCOMP_READINESS_FAILURE {\"operation\":\"runtime-default-pod-readiness\",\"reason\":%s}\n", tc.wantReason)
 			if beforeDelete != wantLine {
 				t.Fatalf("before cleanup stderr = %q, want %q", beforeDelete, wantLine)
+			}
+			if strings.Count(diag.String(), "OCE_CODEX_SECCOMP_READINESS_FAILURE") != 1 {
+				t.Fatalf("expected exactly one readiness marker, got %q", diag.String())
 			}
 			if strings.Contains(diag.String(), "waiting-message-sentinel") || strings.Contains(diag.String(), "arbitrary-reason-sentinel") {
 				t.Fatalf("readiness report leaked waiting message or unknown reason: %q", diag.String())
@@ -1402,6 +1440,532 @@ esac
 	}
 	if _, err := os.Stat(filepath.Join(stateDir, "survived")); err != nil {
 		t.Fatalf("child did not reach completion after broken fd 2 writes: %v", err)
+	}
+}
+
+func TestWriteBestEffortNoSigpipeBounded(t *testing.T) {
+	if !unixBoundedDiagnosticTestsSupported {
+		t.Skip("unix-only bounded pipe/socket diagnostic test")
+	}
+
+	t.Run("multi-chunk write completes on draining pipe", func(t *testing.T) {
+		reader, writer, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reader.Close()
+		defer writer.Close()
+
+		payload := bytes.Repeat([]byte("diagnostic-chunk-"), 100) // 1700 bytes (> 3 * 512)
+		payload = append(payload, '\n')
+		gotCh := make(chan []byte, 1)
+		errCh := make(chan error, 1)
+		go func() {
+			data, readErr := io.ReadAll(reader)
+			if readErr != nil {
+				errCh <- readErr
+				return
+			}
+			gotCh <- data
+		}()
+
+		writeBestEffortNoSigpipe(writer, payload)
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case readErr := <-errCh:
+			t.Fatalf("read failed: %v", readErr)
+		case got := <-gotCh:
+			if !bytes.Equal(got, payload) {
+				t.Fatalf("got %d bytes, want %d bytes", len(got), len(payload))
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out reading multi-chunk diagnostic from pipe")
+		}
+	})
+
+	t.Run("drops writes on full open pipe without mutating O_NONBLOCK", func(t *testing.T) {
+		reader, writer, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reader.Close()
+		defer writer.Close()
+
+		fillPipeToCapacity(t, writer)
+		before := fdIsNonBlocking(t, writer)
+		start := time.Now()
+		writeBestEffortNoSigpipe(writer, bytes.Repeat([]byte("z"), 1024))
+		elapsed := time.Since(start)
+		if elapsed >= 2*time.Second {
+			t.Fatalf("writeBestEffortNoSigpipe blocked too long on full pipe: %v", elapsed)
+		}
+		if after := fdIsNonBlocking(t, writer); after != before {
+			t.Fatalf("O_NONBLOCK mutated from %t to %t", before, after)
+		}
+	})
+
+	t.Run("drops writes on full open unix socket without mutating O_NONBLOCK", func(t *testing.T) {
+		reader, writer := newUnixStreamSocketPair(t)
+		defer reader.Close()
+		defer writer.Close()
+
+		fillSocketToCapacity(t, writer)
+		before := fdIsNonBlocking(t, writer)
+		start := time.Now()
+		writeBestEffortNoSigpipe(writer, bytes.Repeat([]byte("s"), 1024))
+		elapsed := time.Since(start)
+		if elapsed >= 2*time.Second {
+			t.Fatalf("writeBestEffortNoSigpipe blocked too long on full socket: %v", elapsed)
+		}
+		if after := fdIsNonBlocking(t, writer); after != before {
+			t.Fatalf("O_NONBLOCK mutated from %t to %t", before, after)
+		}
+	})
+}
+
+func TestCodexSeccompStalledOpenStderrFD2DoesNotHang(t *testing.T) {
+	if os.Getenv("OCC_TEST_STALLED_STDERR_FD2") == "1" {
+		wantNonBlock := os.Getenv("OCC_TEST_STALLED_STDERR_MODE") == "nonblocking"
+		if wantNonBlock && os.Getenv("OCC_TEST_STALLED_STDERR_NONBLOCK_READY") != "1" {
+			reexecWithNonBlockingStderr(t, "OCC_TEST_STALLED_STDERR_NONBLOCK_READY")
+			return
+		}
+		if got := fdIsNonBlocking(t, os.Stderr); got != wantNonBlock {
+			t.Fatalf("initial stderr O_NONBLOCK = %t, want %t", got, wantNonBlock)
+		}
+		if wantNonBlock {
+			if err := os.Stderr.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
+				t.Fatalf("expected runtime-pollable stderr with inherited O_NONBLOCK: %v", err)
+			}
+			_ = os.Stderr.SetWriteDeadline(time.Time{})
+		}
+		stateDir := os.Getenv("OCC_TEST_STATE_DIR")
+		repoDir := os.Getenv("OCC_TEST_REPO_DIR")
+		r := newRunner(Options{Repository: repoDir, Out: io.Discard, Err: os.Stderr})
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		err := r.concurrently(ctx, func(ctx context.Context, step *runner) error {
+			profile, err := step.prepareDevelopmentCodexSandbox(ctx, &developmentState{directory: stateDir}, testCodexImage, 1)
+			if profile != "" {
+				t.Errorf("expected empty profile on readiness timeout, got %q", profile)
+			}
+			return err
+		})
+		if err == nil || !strings.Contains(err.Error(), "dedicated Codex sandbox preparation failed: Timed out waiting for Pod ") {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		// Exercise a >512-byte probe failure diagnostic on the same stalled fd 2.
+		writeCodexDiagnosticLine(os.Stderr, "OCE_CODEX_SECCOMP_PROBE_FAILURE", map[string]string{
+			"mode": "Localhost",
+			"pad":  strings.Repeat("p", 700),
+		})
+		if got := fdIsNonBlocking(t, os.Stderr); got != wantNonBlock {
+			t.Fatalf("stderr O_NONBLOCK mutated to %t, want %t", got, wantNonBlock)
+		}
+		if _, statErr := os.Stat(filepath.Join(stateDir, "deleted")); statErr != nil {
+			t.Fatalf("namespace deletion did not run: %v", statErr)
+		}
+		assertNoScratchDirs(t, stateDir)
+		if writeErr := os.WriteFile(filepath.Join(stateDir, "survived"), []byte("ok\n"), 0o600); writeErr != nil {
+			t.Fatal(writeErr)
+		}
+		return
+	}
+
+	if !unixBoundedDiagnosticTestsSupported {
+		t.Skip("unix-only stalled pipe fd 2 regression test")
+	}
+
+	for _, mode := range []string{"blocking", "nonblocking"} {
+		t.Run(mode, func(t *testing.T) {
+			stateDir, repoDir := setupCodexSeccompState(t, nil)
+			tools := t.TempDir()
+			fixture := `#!/bin/sh
+case "$7 $8" in
+"get nodes") printf '%s\n' '{"items":[{"metadata":{"name":"` + testCodexNode + `"}}]}' ;;
+"get pod") printf '%s\n' '{"status":{"containerStatuses":[{"name":"probe","state":{"waiting":{"reason":"ErrImageNeverPull","message":"waiting-message-sentinel"}}}]}}' ;;
+"create namespace"|"apply -f") ;;
+"delete namespace") printf 'deleted\n' > "${2%/*}/deleted" ;;
+*) exit 90 ;;
+esac
+`
+			if err := os.WriteFile(filepath.Join(tools, "kubectl"), []byte(fixture), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			reader, writer, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Keep the read end open and intentionally unread so fd 2 stays full and stalled.
+			defer reader.Close()
+			defer writer.Close()
+			fillPipeToCapacity(t, writer)
+
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCodexSeccompStalledOpenStderrFD2DoesNotHang$")
+			cmd.Env = append(os.Environ(),
+				"OCC_TEST_STALLED_STDERR_FD2=1",
+				"OCC_TEST_STALLED_STDERR_MODE="+mode,
+				"OCC_TEST_STATE_DIR="+stateDir,
+				"OCC_TEST_REPO_DIR="+repoDir,
+				"DOCKER_HOST="+testCodexDockerHost,
+				"PATH="+tools,
+			)
+			var stdout bytes.Buffer
+			cmd.Stdout = &stdout
+			cmd.Stderr = writer
+			start := time.Now()
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			_ = writer.Close()
+			if err := cmd.Wait(); err != nil {
+				t.Fatalf("child failed or hung on stalled open fd 2 (%s): %v\nstdout: %s", mode, err, stdout.String())
+			}
+			if elapsed := time.Since(start); elapsed >= 5*time.Second {
+				t.Fatalf("child took %v on stalled open fd 2 (%s), want < 5s", elapsed, mode)
+			}
+			if _, err := os.Stat(filepath.Join(stateDir, "deleted")); err != nil {
+				t.Fatalf("namespace deletion marker missing: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(stateDir, "survived")); err != nil {
+				t.Fatalf("child did not reach completion after stalled fd 2 writes: %v", err)
+			}
+		})
+	}
+}
+
+func TestPrepareDevelopmentCodexSandboxFailureReports(t *testing.T) {
+	t.Run("failed node probe reports stderr without stdout", func(t *testing.T) {
+		stateDir, repoDir := setupCodexSeccompState(t, nil)
+		tools := t.TempDir()
+		fixture := `#!/bin/sh
+printf 'mount-detail-that-must-not-print\n'
+printf 'Unable to connect to the server: connection refused\n' >&2
+exit 1
+`
+		if err := os.WriteFile(filepath.Join(tools, "kubectl"), []byte(fixture), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", tools)
+		t.Setenv("DOCKER_HOST", testCodexDockerHost)
+
+		var out, errOut bytes.Buffer
+		r := newRunner(Options{Repository: repoDir, Out: &out, Err: &errOut})
+		profile, err := r.prepareDevelopmentCodexSandbox(t.Context(), &developmentState{directory: stateDir}, testCodexImage, 1)
+		if err == nil {
+			t.Fatal("expected node probe failure")
+		}
+		if profile != "" {
+			t.Fatalf("expected empty profile, got %q", profile)
+		}
+		stderr := errOut.String()
+		if strings.Contains(stderr, "OCE_CODEX_SECCOMP_READINESS_FAILURE") {
+			t.Fatalf("unexpected readiness marker on node lookup failure: %q", stderr)
+		}
+		want := "Development Codex sandbox preparation failed: kubectl failed (exit 1): Unable to connect to the server: connection refused"
+		if !strings.Contains(stderr, want) {
+			t.Fatalf("stderr = %q, want substring %q", stderr, want)
+		}
+		if strings.Contains(stderr, "mount-detail-that-must-not-print") || strings.Contains(err.Error(), "mount-detail-that-must-not-print") {
+			t.Fatalf("stdout leaked into diagnostic: err=%v stderr=%q", err, stderr)
+		}
+		assertNoScratchDirs(t, stateDir)
+	})
+
+	t.Run("missing kubectl reports ENOENT", func(t *testing.T) {
+		stateDir, repoDir := setupCodexSeccompState(t, nil)
+		tools := t.TempDir()
+		t.Setenv("PATH", tools)
+		t.Setenv("DOCKER_HOST", testCodexDockerHost)
+
+		var errOut bytes.Buffer
+		r := newRunner(Options{Repository: repoDir, Out: io.Discard, Err: &errOut})
+		profile, err := r.prepareDevelopmentCodexSandbox(t.Context(), &developmentState{directory: stateDir}, testCodexImage, 1)
+		if err == nil {
+			t.Fatal("expected missing kubectl failure")
+		}
+		if profile != "" {
+			t.Fatalf("expected empty profile, got %q", profile)
+		}
+		stderr := errOut.String()
+		if strings.Contains(stderr, "OCE_CODEX_SECCOMP_READINESS_FAILURE") {
+			t.Fatalf("unexpected readiness marker on missing kubectl: %q", stderr)
+		}
+		if !strings.Contains(stderr, "Development Codex sandbox preparation failed: kubectl failed (ENOENT)") {
+			t.Fatalf("stderr = %q, want ENOENT diagnostic", stderr)
+		}
+		assertNoScratchDirs(t, stateDir)
+	})
+
+	for _, tc := range []struct {
+		name       string
+		reasonJSON string
+		wantReason string
+	}{
+		{name: "ErrImageNeverPull", reasonJSON: `"ErrImageNeverPull"`, wantReason: `"ErrImageNeverPull"`},
+		{name: "arbitrary-reason-sentinel", reasonJSON: `"arbitrary-reason-sentinel"`, wantReason: `null`},
+		{name: "absent", reasonJSON: "", wantReason: `null`},
+	} {
+		t.Run("readiness waiting reason "+tc.name, func(t *testing.T) {
+			stateDir, repoDir := setupCodexSeccompState(t, nil)
+			tools := t.TempDir()
+			waiting := `"message":"waiting-message-sentinel"`
+			if tc.reasonJSON != "" {
+				waiting = `"reason":` + tc.reasonJSON + `,` + waiting
+			}
+			podJSON := `{"status":{"containerStatuses":[{"name":"unrelated","state":{"waiting":{"reason":"ImagePullBackOff"}}},{"name":"probe","ready":false,"state":{"waiting":{` + waiting + `}}}]}}`
+			fixture := `#!/bin/sh
+state="${2%/*}"
+shift 6
+printf '%s\n' "$*" >> "$state/calls.log"
+case "$1 $2" in
+"get nodes")
+  printf '%s\n' '{"items":[{"metadata":{"name":"` + testCodexNode + `"}}]}'
+  ;;
+"create namespace")
+  printf '%s' "$3" > "$state/namespace"
+  ;;
+"apply -f")
+  while IFS= read -r line || [ -n "$line" ]; do
+    printf '%s\n' "$line"
+  done < "$3" > "$state/manifest.json"
+  ;;
+"get pod")
+  printf '%s\n' '` + podJSON + `'
+  ;;
+"delete namespace")
+  while IFS= read -r line || [ -n "$line" ]; do
+    printf '%s\n' "$line"
+  done < "$state/stderr.log" > "$state/before-cleanup.log"
+  ;;
+*)
+  exit 90
+  ;;
+esac
+`
+			if err := os.WriteFile(filepath.Join(tools, "kubectl"), []byte(fixture), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			stderrPath := filepath.Join(stateDir, "stderr.log")
+			stderrFile, err := os.OpenFile(stderrPath, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stderrFile.Close()
+
+			t.Setenv("PATH", tools)
+			t.Setenv("DOCKER_HOST", testCodexDockerHost)
+
+			r := newRunner(Options{Repository: repoDir, Out: io.Discard, Err: stderrFile})
+			profile, err := r.prepareDevelopmentCodexSandbox(t.Context(), &developmentState{directory: stateDir}, testCodexImage, 1)
+			if err == nil || !strings.Contains(err.Error(), "Timed out waiting for Pod ") {
+				t.Fatalf("got err=%v, want readiness timeout", err)
+			}
+			if profile != "" {
+				t.Fatalf("expected empty profile, got %q", profile)
+			}
+
+			rawCalls, err := os.ReadFile(filepath.Join(stateDir, "calls.log"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls := strings.Split(strings.TrimSpace(string(rawCalls)), "\n")
+			observations := 0
+			for _, call := range calls {
+				if strings.HasPrefix(call, "get pod ") {
+					observations++
+				}
+				if strings.HasPrefix(call, "exec ") {
+					t.Fatalf("unexpected kubectl exec before readiness: %s", call)
+				}
+			}
+			if observations < 1 || observations > 2 {
+				t.Fatalf("expected 1..2 pod readiness observations, got %d (%v)", observations, calls)
+			}
+			createdNSBytes, err := os.ReadFile(filepath.Join(stateDir, "namespace"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantDelete := fmt.Sprintf("delete namespace %s --ignore-not-found=true --wait=true", string(createdNSBytes))
+			if calls[len(calls)-1] != wantDelete {
+				t.Fatalf("last kubectl call = %q, want %q", calls[len(calls)-1], wantDelete)
+			}
+			assertNoScratchDirs(t, stateDir)
+
+			rawManifest, err := os.ReadFile(filepath.Join(stateDir, "manifest.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var manifest probePodManifest
+			if err := json.Unmarshal(rawManifest, &manifest); err != nil {
+				t.Fatal(err)
+			}
+			assertRuntimeDefaultProbeManifest(t, manifest, testCodexImage)
+
+			wantMarker := fmt.Sprintf("OCE_CODEX_SECCOMP_READINESS_FAILURE {\"operation\":\"runtime-default-pod-readiness\",\"reason\":%s}", tc.wantReason)
+			beforeCleanup, err := os.ReadFile(filepath.Join(stateDir, "before-cleanup.log"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(beforeCleanup) != wantMarker+"\n" {
+				t.Fatalf("before-cleanup stderr = %q, want %q", string(beforeCleanup), wantMarker+"\n")
+			}
+
+			rawStderr, err := os.ReadFile(stderrPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stderr := string(rawStderr)
+			var markers []string
+			for line := range strings.SplitSeq(stderr, "\n") {
+				if strings.HasPrefix(line, "OCE_CODEX_SECCOMP_READINESS_FAILURE") {
+					markers = append(markers, line)
+				}
+			}
+			if !slices.Equal(markers, []string{wantMarker}) {
+				t.Fatalf("readiness markers = %v, want [%q]", markers, wantMarker)
+			}
+			if !strings.Contains(stderr, "Development Codex sandbox preparation failed: Timed out waiting for Pod ") ||
+				!strings.Contains(stderr, " to become ready.") {
+				t.Fatalf("stderr missing final failure line: %q", stderr)
+			}
+			if strings.Contains(stderr, "waiting-message-sentinel") || strings.Contains(stderr, "arbitrary-reason-sentinel") {
+				t.Fatalf("stderr leaked waiting message or disallowed reason: %q", stderr)
+			}
+		})
+	}
+}
+
+func TestPrepareDevelopmentCodexSandboxAdapterProbeBinding(t *testing.T) {
+	for _, mode := range []string{"exit1", "exit2", "signal", "done_error", "success"} {
+		t.Run(mode, func(t *testing.T) {
+			stateDir, repoDir := setupCodexSeccompState(t, nil)
+			tools := t.TempDir()
+			reachedPath := filepath.Join(t.TempDir(), "profile-derivation")
+			receivedScriptPath := filepath.Join(t.TempDir(), "received-probe.sh")
+
+			kubectlFixture := `#!/bin/sh
+shift 6
+case "$1 $2" in
+"get nodes")
+  printf '%s\n' '{"items":[{"metadata":{"name":"` + testCodexNode + `"}}]}'
+  ;;
+"create namespace"|"apply -f"|"delete namespace")
+  ;;
+"get pod")
+  printf '%s\n' '{"status":{"containerStatuses":[{"name":"probe","ready":true,"containerID":"containerd://fixture"}]}}'
+  ;;
+"exec "*)
+  shift 5
+  if [ "$#" -ne 6 ] || [ "$1" != "sh" ] || [ "$2" != "-c" ] || [ "$4" != "codex-sandbox-probe" ] || [ "$5" != "0.164.0" ]; then
+    exit 72
+  fi
+  printf '%s' "$3" > "$OCC_TEST_RECEIVED_SCRIPT"
+  prefix="OCE_SANDBOX_PROBE_V1:$6:"
+  printf '%sSTART\n' "$prefix" >&2
+  case "$OCC_TEST_PROBE_MODE" in
+  done_error|success)
+    printf '%sENTERED\n%sEND:DONE:0\n' "$prefix" "$prefix" >&2
+    ;;
+  *)
+    printf 'bwrap: namespace: Operation not permitted\n%sEND:SANDBOX:1\n' "$prefix" >&2
+    ;;
+  esac
+  case "$OCC_TEST_PROBE_MODE" in
+  signal) kill -TERM $$ ;;
+  success) exit 0 ;;
+  exit2) exit 2 ;;
+  *) exit 1 ;;
+  esac
+  ;;
+*)
+  exit 90
+  ;;
+esac
+`
+			dockerFixture := `#!/bin/sh
+printf 'reached' > "$OCC_TEST_PROBE_REACHED"
+exit 71
+`
+			if err := os.WriteFile(filepath.Join(tools, "kubectl"), []byte(kubectlFixture), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(tools, "docker"), []byte(dockerFixture), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", tools)
+			t.Setenv("DOCKER_HOST", testCodexDockerHost)
+			t.Setenv("OCC_TEST_PROBE_MODE", mode)
+			t.Setenv("OCC_TEST_PROBE_REACHED", reachedPath)
+			t.Setenv("OCC_TEST_RECEIVED_SCRIPT", receivedScriptPath)
+
+			r := newRunner(Options{Repository: repoDir, Out: io.Discard, Err: io.Discard})
+			profile, err := r.prepareDevelopmentCodexSandbox(t.Context(), &developmentState{directory: stateDir}, testCodexImage, 5)
+			if mode == "success" {
+				if err != nil {
+					t.Fatalf("unexpected error on success mode: %v", err)
+				}
+				if profile != "" {
+					t.Fatalf("expected RuntimeDefault empty profile, got %q", profile)
+				}
+			} else if err == nil {
+				t.Fatalf("expected failure for mode %s", mode)
+			}
+
+			gotScript, readErr := os.ReadFile(receivedScriptPath)
+			if readErr != nil {
+				t.Fatalf("kubectl exec did not record probe script: %v", readErr)
+			}
+			if string(gotScript) != codexSandboxProbeScript {
+				t.Fatal("kubectl exec did not receive exact embedded codex_sandbox_probe.sh")
+			}
+
+			reachedData, reachedErr := os.ReadFile(reachedPath)
+			if mode == "exit1" {
+				if reachedErr != nil || string(reachedData) != "reached" {
+					t.Fatalf("expected exit1 denial to reach docker derivation, got err=%v data=%q", reachedErr, reachedData)
+				}
+			} else if !errors.Is(reachedErr, os.ErrNotExist) {
+				t.Fatalf("mode %s must not reach docker derivation, got err=%v data=%q", mode, reachedErr, reachedData)
+			}
+			assertNoScratchDirs(t, stateDir)
+		})
+	}
+}
+
+func assertRuntimeDefaultProbeManifest(t *testing.T, manifest probePodManifest, wantImage string) {
+	t.Helper()
+	if len(manifest.Spec.Containers) != 1 {
+		t.Fatalf("expected 1 probe container, got %d", len(manifest.Spec.Containers))
+	}
+	probe := manifest.Spec.Containers[0]
+	if probe.Image != wantImage {
+		t.Fatalf("probe image = %q, want %q", probe.Image, wantImage)
+	}
+	if probe.ImagePullPolicy != "Never" {
+		t.Fatalf("imagePullPolicy = %q, want Never", probe.ImagePullPolicy)
+	}
+	if manifest.Spec.SecurityContext.SeccompProfile != (seccompProfileManifest{Type: "RuntimeDefault"}) {
+		t.Fatalf("pod seccompProfile = %+v, want RuntimeDefault", manifest.Spec.SecurityContext.SeccompProfile)
+	}
+	if !manifest.Spec.SecurityContext.RunAsNonRoot {
+		t.Fatal("expected runAsNonRoot = true")
+	}
+	if manifest.Spec.AutomountServiceAccountToken {
+		t.Fatal("expected automountServiceAccountToken = false")
+	}
+	if manifest.Spec.TerminationGracePeriodSeconds != 1 {
+		t.Fatalf("terminationGracePeriodSeconds = %d, want 1", manifest.Spec.TerminationGracePeriodSeconds)
+	}
+	if probe.SecurityContext.AllowPrivilegeEscalation ||
+		!probe.SecurityContext.ReadOnlyRootFilesystem ||
+		!slices.Equal(probe.SecurityContext.Capabilities.Drop, []string{"ALL"}) ||
+		probe.SecurityContext.SeccompProfile != nil {
+		t.Fatalf("unexpected probe container securityContext: %+v", probe.SecurityContext)
 	}
 }
 
