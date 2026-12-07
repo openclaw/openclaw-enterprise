@@ -1,7 +1,7 @@
 ---
 created: 2026-09-21
-updated: "2026-12-04"
-last_updated_session: "authoring-run/32facce4-0e97-4c9c-b7b6-ac4950680c7c"
+updated: "2026-12-07"
+last_updated_session: "authoring-run/11ec25d4-62f9-4589-815f-a2a93128dd60"
 ---
 
 # Container publication flow
@@ -193,6 +193,13 @@ with Bun. Success writes `platform.json`, binding source, workflow, run/attempt,
 CI, image, base and platform digest. Failure blocks `platform-*` uploads.
 Recovery requires both runtime smoke jobs to pass.
 
+Native runtime smoke requires the Gateway restart tests to measure peak memory
+through the first turn. An unreadable peak or a mismatched cgroup limit fails
+qualification with the budget unchecked. A measured peak above the budget fails
+separately. Ordinary local tests can skip an unavailable measurement. For earlier
+exports, check the job log for the measurement. The platform receipt omits test
+outcomes.
+
 `.github/workflows/container-check.yml:jobs.assemble` downloads both qualified
 platform artifacts from this run/attempt. `scripts/ci/container-release/oci.ts:assemble`
 rejects receipt, platform, size or hash mismatches before linking blobs into one
@@ -303,6 +310,7 @@ owns package-write access and coordination.
 
 ## Changelog
 
+- 2026-12-07 23:03: Require a measured first-turn Gateway peak for native runtime smoke. (authoring-run/11ec25d4-62f9-4589-815f-a2a93128dd60 - 5ce686733db72428e47ebf5463d77c98e08c14d5)
 - 2026-12-04 22:37: Keep the pinned GitHub CLI download in the Agent runtime only. (authoring-run/32facce4-0e97-4c9c-b7b6-ac4950680c7c - 0b8e7c19939df7eb55cbeca2acb45f5ee2a384fc)
 - 2026-11-30 12:24: Trace standalone image preparation from an earlier main commit. (authoring-run/01a22e05-ea40-7e62-9a83-4c8f9d51c05e - eb35f28e88d7286c99f813110830189c4ed4b32f)
 

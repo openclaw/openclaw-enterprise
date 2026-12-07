@@ -1972,6 +1972,41 @@ test("the runtime release smoke runs every Image Runtime Startup file", () => {
   );
 });
 
+test("an unavailable Gateway peak fails required measurement but still skips locally", async (t) => {
+  // Run the real nested assertion in a separate test process. Native smoke relies
+  // on that process failing before it writes the platform receipt.
+  const directory = await temporaryDirectory(t, "oce-smoke-memory-");
+  // A host cgroup can expose a low peak even though it has no Gateway limit.
+  const docker = await writeCommand(directory, "docker", "printf 'max\\n123\\n'");
+  const probe = join(directory, "peak.test.ts");
+  const helper = new URL("../helpers/runtime-image-memory.ts", import.meta.url);
+  await writeFile(
+    probe,
+    `import test from "node:test";
+import { assertGatewayFirstTurnMemory, gatewayMemoryPeak } from ${JSON.stringify(helper.href)};
+test("first turn", async (t) => assertGatewayFirstTurnMemory(t, await gatewayMemoryPeak("gateway")));
+`,
+  );
+  const run = (required: string | undefined) =>
+    spawnSync(process.execPath, ["--test", "--test-reporter=tap", probe], {
+      env: {
+        ...process.env,
+        NODE_TEST_CONTEXT: undefined,
+        OCC_DOCKER_BIN: docker,
+        OCC_TEST_REQUIRE_GATEWAY_MEMORY_PEAK: required,
+      },
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+  const local = run(undefined);
+  assert.equal(local.status, 0, local.stderr);
+  assert.match(local.stdout, /# SKIP .*budget is unchecked: .*memory.max is max/);
+  const required = run("1");
+  assert.equal(required.status, 1, required.stderr);
+  assert.match(required.stdout, /budget is unchecked: .*memory.max is max/);
+  assert.doesNotMatch(required.stdout, /# SKIP|above its .* budget/);
+});
+
 test("native smoke rejects a transported image with another configuration before startup", async (t) => {
   const directory = await temporaryDirectory(t, "oce-smoke-config-");
   const binary = join(directory, "bin");
