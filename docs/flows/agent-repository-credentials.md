@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
-updated: "2026-12-06"
-last_updated_session: "authoring-run/913380e3-d6b1-4bd8-826f-73d2fad5b043"
+updated: "2026-12-07"
+last_updated_session: "authoring-run/52d23fc8-f90c-4337-b403-8423a5650b5a"
 ---
 
 # Agent repository credential flow
@@ -32,7 +32,8 @@ graph TD
   Preview["<b>Console</b><br/>Verify App and preview accounts<br/>before saving the key"] --> Approve["<b>Installation administrator</b><br/>Approve installations, grant Namespace access<br/>and assign Client and account"]
   Approve --> Draft["Editor selects repositories"]
   Registry["Configured Git"] --> Draft
-  Draft --> Deploy["<b>Deploy</b><br/>Check caller, GitHub and policy"]
+  Draft -->|None| Empty["Deploy without a Git binding"]
+  Draft -->|One or more| Deploy["<b>Deploy</b><br/>Check caller, GitHub and policy"]
   Deploy --> Source["<b>TokenService Source</b><br/>Reuse or create"]
   Source --> Revision["<b>Agent revision</b><br/>Source reference and rules"]
   Revision --> Git["Worker checks access"]
@@ -120,10 +121,9 @@ lists repositories and revokes its temporary token. Reopen to refresh.
 
 `apps/controller/src/composition/live-repository-policy.ts:composeLiveRepositoryPolicy`
 applies Namespace grants and [optional limits across Clients](../reference/repository-credentials/access-levels.md#optional-installation-limit-across-clients).
-The picker and OCC require matching token permissions. For an existing versioned
-GitHub assignment, the Console offers **Reload draft** if its preflight finds a
-change. Otherwise it sends the saved assignment version with a repository Save
-or Clear. An unassigned Agent has no saved version to submit.
+The picker and OCC require matching token permissions. For versioned assignments,
+the Console checks before Save or Clear. It offers **Reload draft** on change
+or sends the saved version.
 `packages/occ/src/live-repository-policy.ts:reviewRepositoryDraft` captures the
 server's assignment version before discovery. At save,
 `packages/occ/src/agent-drafts.ts:prepareUpdateAgent` holds session and IAM
@@ -134,7 +134,7 @@ whether the edit only removes repositories. A mismatch returns
 `409 RESOURCE_CONFLICT` with `/expectedRepositoryAssignmentVersion`. The Console
 offers **Reload draft** on the first refusal, even if another editor already
 saved the same removal.
-Deployment rechecks IDs, names and permissions even on reuse.
+Deployment rechecks selected IDs, names and permissions even on reuse.
 The [Worker](../../apps/controller/src/worker.ts) checks membership again before activation.
 With OpenShell custody, the API and Worker use the [same operator identity](../reference/credential-sources/openshell.md#manage-repositories-in-the-console) to read the saved key.
 On saved or observed loss, `packages/occ/src/github-withdrawal.ts:withdrawGitHubRepositoryAccess`
@@ -164,8 +164,11 @@ allowlist. Omitted selections persist. `[]` clears them.
 `apps/controller/src/composition/installation-config.ts:loadInstallationConfiguration`
 matches GitHub Backend and registry IDs and freezes the policy owner.
 `packages/occ/src/repository-policy.ts:bindInstallation` binds that owner.
-The configuration file selects `repository` with `built-in` policy. Drivers
-can also register programmatically.
+Configure `repository` with `built-in` policy or register Drivers programmatically.
+
+With no selections, `prepareGitHubRepository` skips GitHub.
+[Box](../../apps/controller/src/composition/strands-box-credential-admission.ts)
+checks the model grant independently of the saved account.
 
 `packages/occ/src/repository-policy.ts:admitRepositoryCredentials` saves the Driver
 identity and grants. Legacy sessions include the configured deadline.
@@ -389,6 +392,7 @@ See [repository credential tests](../testing/repository-credentials.md).
 
 ## Changelog
 
+- 2026-12-07 00:08: Allow model-only Box deployment with an assigned account. (authoring-run/52d23fc8-f90c-4337-b403-8423a5650b5a - 3e69d41fcbf50e6265c2a3636c125a79b32b04ca)
 - 2026-12-06 17:06: Clarify Git delivery and withdrawal. (authoring-run/913380e3-d6b1-4bd8-826f-73d2fad5b043 - e67c0f6ed89faa8e563e35dc6bcdaa5d94eeb5fb)
 - 2026-12-04 23:45: Explain when Compute loads the GitHub REST skill for Source grants. (authoring-run/a078fc36-c196-4fa5-898a-090572529bbd - 8e16945c9ed3cb0a857b7423ede9528dedf5aa96)
 - 2026-12-04 23:40: Trace conflict recovery for overlapping repository removals. (authoring-run/60ded7a9-af9d-4fc4-a84a-a2adcc37e7c7 - 0c9e14893f3d6c18c0c8dc9e3398b5d2d6619e33)

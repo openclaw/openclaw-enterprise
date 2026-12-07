@@ -26,7 +26,7 @@ import { validateStockRevision } from "../../apps/controller/src/drivers/sandbox
 import { decodeGitHubAppSourceCredential } from "../../apps/controller/src/drivers/token-service/github-app-source.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
-import { type ComputeAgentBinding } from "../../packages/contracts/src/index.ts";
+import type { AgentRevision, ComputeAgentBinding } from "../../packages/contracts/src/index.ts";
 import {
   ActivationPendingError,
   OpenClawController,
@@ -131,6 +131,10 @@ const boxGitCases = [
   [
     "A local Read grant preserves another Client's Box writer until an Installation cap withdraws it",
     { kind: "discovery", when: "serving", reduction: "installation" },
+  ],
+  [
+    "Strands Box deploys the model after an editor removes the last repository but keeps the account",
+    { kind: "discovery", when: "empty" },
   ],
   [
     "Restoring a GitHub grant cannot activate an already withdrawn queued Box deployment",
@@ -616,6 +620,39 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           },
         ],
       });
+    const attachHarness = async (
+      revision: Readonly<AgentRevision>,
+      box = active.runtime,
+      retainedObjects?: Awaited<
+        ReturnType<typeof attachStagedBoxKubernetesHarness>
+      >["retainedObjects"],
+    ) => {
+      const namespace = await state.read((view) => view.namespaces.findNamespace(namespaceId));
+      assert.ok(namespace?.status === "ready");
+      return attachStagedBoxKubernetesHarness(t, {
+        box,
+        ...(retainedObjects && { retainedObjects }),
+        namespaceId,
+        kubernetesNamespace: k8sNamespace,
+        namespaceObject,
+        placedNamespace: { ...namespace, name: k8sNamespace, status: namespace.status },
+        agentId,
+        revision,
+        core,
+      });
+    };
+    const settled = (key: string) =>
+      waitFor(key, async () => {
+        const work = await state.read((view) => view.operations.findWork(key));
+        return work && work.state !== "queued" && work.state !== "claimed" ? work : undefined;
+      });
+    const request = (host: string, method: "GET" | "POST", path: string) => ({
+      subject: "agent",
+      host,
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", method, path },
+    });
+    const modelRoute = request("api.openai.com", "POST", "/v1/responses");
     let liveClient: string | undefined;
     if (scenario.kind === "discovery") {
       assert.ok(liveWorker);
@@ -777,7 +814,11 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       });
       assert.equal(editor.statusCode, 201, editor.body);
       for (const [resourceKind, resourceId, actions] of [
-        ["agent", agentId, ["read", "update"]],
+        [
+          "agent",
+          agentId,
+          scenario.when === "empty" ? ["read", "update", "deploy", "operate"] : ["read", "update"],
+        ],
         ["configuration", configRes.json().data.id, ["read"]],
         ["credential_source", modelSourceId, ["operate"]],
         ["namespace", namespaceId, ["read"]],
@@ -797,7 +838,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         assert.equal(binding.statusCode, 201, binding.body);
       }
       const session = await signInToControllerApp(active.app, credentials);
-      const edit = (method: "GET" | "PATCH", url: string, payload?: object) =>
+      const edit = (method: "GET" | "PATCH" | "POST", url: string, payload?: object) =>
         active.app.inject({
           method,
           url,
@@ -993,11 +1034,46 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       const stillSelected = await edit("GET", agentPath);
       assert.deepEqual(stillSelected.json().data.repositoryAccess, selected);
       // Dropping access under the assigned account works without a GitHub read.
-      const afterSave = github.issuesOfTokens.length;
+      const requestsBeforeRemoval = github.trace.length;
       const removed = await edit("PATCH", agentPath, body(assigned));
       assert.equal(removed.statusCode, 200, removed.body);
       assert.deepEqual(removed.json().data.repositoryAccess, assigned);
-      assert.equal(github.issuesOfTokens.length, afterSave);
+      assert.equal(github.trace.length, requestsBeforeRemoval);
+      if (scenario.when === "empty") {
+        const version = removed.json().data.repositoryAssignmentVersion;
+        assert.match(version, /^[a-f0-9]{32}$/);
+        assert.notEqual(version, saved.json().data.repositoryAssignmentVersion);
+
+        // The account stays available for future edits. This deployment needs only the model.
+        const deployed = await edit("POST", `${agentPath}/deploy`, {});
+        assert.equal(deployed.statusCode, 202, deployed.body);
+        const revision = await state.read((view) =>
+          view.revisions.findRevision(namespaceId, agentId, deployed.json().data.id),
+        );
+        assert.ok(revision);
+        assert.equal(revision.repositoryCredentials, undefined);
+        assert.equal(revision.sandboxPolicy?.repositoryNetworkPolicy, undefined);
+        const policy = revision.credentialDeployment;
+        assert.ok(policy);
+        assert.deepEqual(
+          policy.bindings.map(({ consumer, sourceRef }) => [consumer.kind, sourceRef.id]),
+          [["model", modelSourceId]],
+        );
+        assert.deepEqual(policy.networkAccessPolicy.allowed, [modelRoute]);
+
+        const harness = await attachHarness(revision);
+        resume.resolve();
+        const work = await settled(`agent_revision:${revision.id}:reconcile`);
+        assert.equal(work.state, "succeeded", work.reasonCode ?? "model-only deployment");
+        assert.equal(harness.releaseCreates(), 1);
+        const current = await edit("GET", agentPath);
+        assert.equal(current.statusCode, 200, current.body);
+        assert.equal(current.json().data.activeRevisionId, revision.id);
+        assert.deepEqual(current.json().data.repositoryAccess, assigned);
+        assert.equal(current.json().data.repositoryAssignmentVersion, version);
+        assert.equal(github.trace.length, requestsBeforeRemoval);
+        return;
+      }
       const restored = await edit("PATCH", agentPath, body(selected));
       assert.equal(restored.statusCode, 200, restored.body);
     }
@@ -1144,13 +1220,6 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     ]);
     // The Source can publish. Only the configured API endpoint admits REST on this revision.
     const api = omit !== "api.github.com";
-    const request = (host: string, method: "GET" | "POST", path: string) => ({
-      subject: "agent",
-      host,
-      ports: [{ from: 443, to: 443 }],
-      requestPolicy: { type: "http", method, path },
-    });
-    const modelRoute = request("api.openai.com", "POST", "/v1/responses");
     const gitPath = `/${fixtureRepository}.git`;
     const repository = [
       request("github.com", "GET", `${gitPath}/info/refs`),
@@ -1226,26 +1295,6 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
 
     const sandbox = active.runtime.sandboxDriver;
     assert.ok(sandbox instanceof StrandsBoxSandboxDriver);
-    const attachHarness = async (
-      box = active.runtime,
-      retainedObjects?: Awaited<
-        ReturnType<typeof attachStagedBoxKubernetesHarness>
-      >["retainedObjects"],
-    ) => {
-      const namespace = await state.read((view) => view.namespaces.findNamespace(namespaceId));
-      assert.ok(namespace?.status === "ready");
-      return attachStagedBoxKubernetesHarness(t, {
-        box,
-        ...(retainedObjects && { retainedObjects }),
-        namespaceId,
-        kubernetesNamespace: k8sNamespace,
-        namespaceObject,
-        placedNamespace: { ...namespace, name: k8sNamespace, status: namespace.status },
-        agentId,
-        revision,
-        core,
-      });
-    };
     const sourceId = repoBinding.sourceRef.id;
     const storageFor = (id: string) => ({
       installationId: controller.installation.id,
@@ -1255,7 +1304,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     const readReceipt = (id = sourceId) =>
       driver.withValue(storageFor(id), async (value) => decodeGitHubAppSourceCredential(value));
     if (scenario.kind !== "renewal") {
-      const harness = await attachHarness();
+      const harness = await attachHarness(revision);
       const receipt = await readReceipt();
       assert.equal(receipt.version, repoVersion);
       const deadline = Date.parse(receipt.expiresAt);
@@ -1290,11 +1339,6 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         assert.equal(model?.expiresAt, undefined);
         return { data, payload, seed, git };
       };
-      const settled = (key: string) =>
-        waitFor(key, async () => {
-          const work = await state.read((view) => view.operations.findWork(key));
-          return work && work.state !== "queued" && work.state !== "claimed" ? work : undefined;
-        });
       // Advance only the time at which the Worker's own maintenance row can be claimed.
       const dueMaintenance = async () => {
         const due = await pool.query<{ idempotency_key: string }>(
@@ -2255,7 +2299,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     await assertRenewal(true);
 
     // With the Worker offline, seed the Box target from the saved revision.
-    const harness = await attachHarness();
+    const harness = await attachHarness(revision);
     const { client: kube, labels } = await sandbox.stagedScope(namespaceId);
     const stockStaged = validateStockRevision(revision, active.boxConfig);
     await kube.create({
@@ -2338,7 +2382,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     for (const allowed of [{ ...permissions, workflows: "write" }, permissions]) {
       await writeRegistry(allowed);
       const restricted = await makeBoxRuntime(agentGrant, "read");
-      const retained = await attachHarness(restricted.runtime, harness.retainedObjects);
+      const retained = await attachHarness(revision, restricted.runtime, harness.retainedObjects);
       const prior = github.issuesOfTokens.length;
       const refusedWrite = await restricted.request("POST", rotatePath);
       assert.equal(refusedWrite.statusCode, 503, refusedWrite.body);

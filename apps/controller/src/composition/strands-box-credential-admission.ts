@@ -1,9 +1,9 @@
-import { isDeepStrictEqual } from "node:util";
 import {
   isCanonicalRepositoryGrantList,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
   type AgentRevision,
   type DeploymentRequestMatch,
+  type RepositoryAccess,
   type RepositoryNetworkGrant,
 } from "@openclaw-enterprise/contracts";
 import { ResourceStateConflictError, type ControllerOptions } from "@openclaw-enterprise/occ";
@@ -24,13 +24,15 @@ import {
 } from "../drivers/sandbox/strands-box/model.ts";
 import { resolveStagedRepositoryEligibility } from "./openshell-credential-admission.ts";
 
-function hasEmptyRepositorySelection(repositoryAccess: unknown): boolean {
+function hasEmptyRepositorySelection(access: RepositoryAccess | undefined): boolean {
+  // OCC validates saved assignments. An editor can remove every repository
+  // while keeping the versioned Client and installation for future selections.
   return (
-    repositoryAccess === undefined ||
-    isDeepStrictEqual(repositoryAccess, {
-      defaultProfile: "github-repository",
-      repositories: [],
-    })
+    access === undefined ||
+    (access.defaultProfile === "github-repository" &&
+      access.repositories.length === 0 &&
+      (access.githubAppClientId === undefined ||
+        (access.githubInstallationId !== undefined && access.assignmentVersion !== undefined)))
   );
 }
 
@@ -159,9 +161,8 @@ export function strandsBoxAgentModelGrant({
     "agentId" in agent
       ? matchesRevision(agent)
       : (() => {
-          const hasRepository = !hasEmptyRepositorySelection(agent.repositoryAccess);
           const validRepositorySelection =
-            !hasRepository ||
+            hasEmptyRepositorySelection(agent.repositoryAccess) ||
             (grant.allowRepositoryAccess &&
               typeof agent.repositoryAccess?.githubAppClientId === "string" &&
               agent.repositoryAccess.githubAppClientId.length > 0 &&
