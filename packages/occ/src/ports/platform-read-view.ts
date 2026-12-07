@@ -106,6 +106,7 @@ export const platformReadMethods = deepFreeze({
     "listRevisions",
     "findRevisionForBrowsing",
     "listRevisionsForBrowsing",
+    "hasConflictingCredentialProxyRevision",
     "listRevisionMetadata",
     "pageRevisionSummaries",
   ],

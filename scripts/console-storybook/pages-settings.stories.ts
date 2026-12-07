@@ -3,6 +3,10 @@ import { story } from "./story.ts";
 export default { title: "Pages/Settings" };
 
 export const Settings = { ...story("settings"), name: "Account" };
+export const StrandsBoxCredentialProxy = {
+  ...story("settingsStrandsProxy"),
+  name: "Strands Box Credential Proxy",
+};
 export const SettingsNameIsEmail = {
   ...story("settingsNameIsEmail"),
   name: "Account without a display name",

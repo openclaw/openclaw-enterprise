@@ -9,10 +9,17 @@ import {
 } from "../../packages/contracts/src/index.ts";
 
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
+import { installationDriverConfigurations } from "../../apps/controller/src/composition/installation-config.ts";
+import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
 import { KubernetesConfigurationDriver } from "../../apps/controller/src/drivers/configuration/kubernetes/index.ts";
 import { KubernetesSecretDriver } from "../../apps/controller/src/drivers/secret/kubernetes/index.ts";
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture, memberRole } from "../helpers/console-app.mjs";
+import {
+  createCredentialProxyInstallationConfiguration,
+  createStrandsCredentialProxyInstallationConfiguration,
+} from "../helpers/installation-driver-configuration.ts";
+import { loadInstallationFile } from "../helpers/installation-file.ts";
 import {
   persistedDeploymentError,
   AGENT_READ,
@@ -1442,8 +1449,17 @@ test("Settings inspects nested Driver fields and the same JSON without changing 
     { ...accepted, operatorResources: writeOnlySentinel },
   );
   assert.ok(startupConfiguration);
+  // Use the accepted startup descriptors and selected runtime Drivers for these two rows.
+  const installation = createCredentialProxyInstallationConfiguration();
+  installation.drivers.credential_proxy.id = "openshell-proxy";
+  const drivers = await loadInstallationFile(t, installation);
+  assert.ok(drivers);
   const fixture = await createConsoleAppFixture(t, {
+    namespaceLifecycleBindings: drivers.namespaceLifecycleBindings,
     driverConfigurations: [
+      ...installationDriverConfigurations(drivers.installation).filter(
+        ({ capability }) => capability === "sandbox" || capability === "credential_proxy",
+      ),
       {
         capability: "configuration",
         driverId: "console-configuration",
@@ -1468,6 +1484,9 @@ test("Settings inspects nested Driver fields and the same JSON without changing 
   });
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace("Driver inspection", { ready: true });
+  const controller = fixture.controller;
+  assert.ok(controller);
+  installSelectedSandboxDrivers(controller, drivers);
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
   const discovery = responseTo(page, "GET", `${fixture.origin}/installation/driver-configurations`);
@@ -1475,6 +1494,20 @@ test("Settings inspects nested Driver fields and the same JSON without changing 
   const response = await discovery;
   assert.equal(response.status(), 200, "Driver configuration discovery succeeds");
   assert.equal((await response.text()).includes(writeOnlySentinel), false);
+  const proxy = page
+    .locator("details.driver-configuration")
+    .filter({ has: page.locator("summary", { hasText: "openshell-proxy" }) });
+  const proxySummary = proxy.locator("summary");
+  await proxySummary.getByText("Credential proxy", { exact: true }).waitFor();
+  await proxySummary.getByText("openshell-proxy · startup", { exact: true }).waitFor();
+  await proxySummary.getByText("Implementation: openshell", { exact: true }).waitFor();
+  const sandbox = page
+    .locator("details.driver-configuration")
+    .filter({ has: page.locator("summary", { hasText: "openshell-sandbox" }) });
+  await sandbox
+    .locator("summary")
+    .getByText("openshell-sandbox · startup", { exact: true })
+    .waitFor();
   const configuration = page
     .locator("details.driver-configuration")
     .filter({ has: page.locator("summary", { hasText: "console-configuration" }) });
@@ -1595,6 +1628,44 @@ test("Settings inspects nested Driver fields and the same JSON without changing 
     [],
     "inspection does not change startup configuration",
   );
+});
+
+test("Settings distinguishes the configured Strands Box Proxy from its revision ID", async (t) => {
+  const drivers = await loadInstallationFile(
+    t,
+    createStrandsCredentialProxyInstallationConfiguration(),
+  );
+  assert.ok(drivers);
+  const revisionId = "strands-box-sandbox-stock-model-source-v1";
+  assert.equal(drivers.credentialDeliveryRegistration?.ref.id, revisionId);
+  assert.equal(drivers.sandboxRegistration, drivers.credentialDeliveryRegistration);
+  const fixture = await createConsoleAppFixture(t, {
+    driverConfigurations: installationDriverConfigurations(drivers.installation).filter(
+      ({ capability }) => capability === "sandbox" || capability === "credential_proxy",
+    ),
+  });
+  await fixture.bootstrap();
+  assert.ok(fixture.controller);
+  installSelectedSandboxDrivers(fixture.controller, drivers);
+  const { page } = await newPage(t, fixture);
+  const discovery = responseTo(page, "GET", `${fixture.origin}/installation/driver-configurations`);
+  await login(page, fixture, "/console/settings");
+  const response = await discovery;
+  assert.equal(response.status(), 200);
+  const { data } = await response.json();
+  const proxy = data.configurations.find(
+    ({ capability }: { capability: string }) => capability === "credential_proxy",
+  );
+  assert.equal(proxy.configuredDriverId, "strands-box-sandbox");
+  assert.equal(proxy.driverId, revisionId);
+  const summary = page.locator("summary").filter({
+    has: page.getByText("Credential proxy", { exact: true }),
+  });
+  await summary.getByText("strands-box-sandbox · startup", { exact: true }).waitFor();
+  await summary.getByText(`Revision Driver ID: ${revisionId}`, { exact: true }).waitFor();
+  await summary.getByText("Implementation: strands-box", { exact: true }).waitFor();
+  await summary.click();
+  await page.getByText("No startup values to display.", { exact: true }).waitFor();
 });
 
 // Settle all the Installation reads on Settings before revoking the administrator. A pending

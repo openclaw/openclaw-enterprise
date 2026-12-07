@@ -57,7 +57,7 @@ ownership and valid version constraints in the database.
 
 Reuse the shared
 [network grant schema and semantics](../../packages/contracts/src/sandbox-policy.ts):
-at most 32 rules, at most 16 inclusive port ranges per rule, exact executable paths,
+at most 16,384 rules, at most 16 inclusive port ranges per rule, exact executable paths,
 and the existing hostname and wildcard rules. Keep provider-specific enforcement
 in the selected Sandbox Driver. Changing a ceiling neither invokes that Driver
 nor changes its defaults; actual Agent rules still require provider admission.

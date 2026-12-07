@@ -40,6 +40,7 @@ import {
   createModelCredentialSecret,
   enterManualModel,
   submitCreateAgent,
+  useDefaultPreset,
 } from "./console-agents-ui-test-support.ts";
 
 const defaultCodexPreset: unknown = JSON.parse(
@@ -104,7 +105,7 @@ async function createDirectSourceFixture(
           implementation: "openshell",
           backend: {
             id: "openshell",
-            drivers: { sandbox: "direct-sandbox", credential_gateway: "direct-credentials" },
+            drivers: { sandbox: "direct-sandbox" },
             client: new OpenShellGateway(
               { serviceName: "openshell-gateway" },
               { gatewayClient: completeOpenShellGatewayClient(openShellWorkspaceProtocol()) },
@@ -173,8 +174,8 @@ async function createDirectSourceFixture(
         {
           capabilities: {
             sandbox: sandboxDriver,
-            credential_proxy_delivery: {
-              capability: "credential_proxy_delivery" as const,
+            credential_proxy: {
+              capability: "credential_proxy" as const,
               id: sandboxDriver.id,
               implementation: sandboxDriver.implementation,
               async deployProxy() {
@@ -250,7 +251,7 @@ async function createDirectSourceFixture(
   await installDeviceTokenService(fixture.controller, state, secretDriver);
 
   if (sandboxOwner) {
-    fixture.controller.installDriver(sandboxOwner, ["sandbox", "credential_proxy_delivery"]);
+    fixture.controller.installDriver(sandboxOwner, ["sandbox", "credential_proxy"]);
   }
 
   async function createStaticTemplate(displayName: string, host: string, path = "/v1/**") {
@@ -425,7 +426,7 @@ test("creating an Agent with a direct Template-associated credential source pers
   await login(page, fixture, createUrl(namespace));
   const requests = apiRequests(page, fixture.origin);
 
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
   await page.getByLabel("Agent name").fill("Reports Assistant");
   await enterManualModel(page, "sk-test-direct-create", "gpt-5.1");
 
@@ -523,7 +524,7 @@ test("the direct API credential picker omits a Source whose Template the server 
 
   const { page } = await newPage(t, fixture);
   await login(page, fixture, createUrl(namespace));
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
   await page.getByRole("button", { name: "Add API credential", exact: true }).click();
   const sourceSelect = page
     .locator("section.direct-credentials-section")
@@ -555,7 +556,7 @@ test("the direct API credential picker says when no readable Template Source can
 
   const { page } = await newPage(t, fixture);
   await login(page, fixture, createUrl(namespace));
-  await page.getByRole("button", { name: "Start with default Preset" }).click();
+  await useDefaultPreset(page);
   await page.getByRole("button", { name: "Add API credential", exact: true }).click();
   const directSection = page.locator("section.direct-credentials-section");
   await directSection

@@ -508,6 +508,7 @@ p {
 }
 .auth-providers button {
   width: 100%;
+  overflow-wrap: anywhere;
   margin-top: var(--space-4);
 }
 .auth-provider-icon {
@@ -1979,6 +1980,9 @@ select:not([multiple])[size="1"] {
     background-image: none;
   }
 }
+.agent-access-badge {
+  margin-bottom: var(--space-4);
+}
 .agent-toolbar-actions {
   display: flex;
   align-items: center;
@@ -2569,6 +2573,22 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   width: 290px;
   max-width: 100%;
 }
+/* Let the refusal wrap beside the date without pushing the tabs down. */
+.agent-version-info {
+  display: contents;
+}
+.agent-version-info:has(.badge:not([hidden])) {
+  display: flex;
+  flex: 1 1 min-content;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--space-3);
+  white-space: nowrap;
+}
+/* Keep a stacked badge and creation date within the height of the picker. */
+.agent-version-info .badge {
+  padding-block: 0;
+}
 .agent-version-date,
 .agent-version-context {
   font-size: var(--text-sm);
@@ -2794,11 +2814,34 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .agent-form {
   max-width: 960px;
 }
-/* The Preset a Create Agent form started from, above its first field (UX plan A2). */
+/* On Basics the applied Preset sits between the chooser and the fields it filled.
+   Other sections show it with their first heading or field. */
 .create-agent-origin {
   margin: 0;
 }
-/* A long Preset name wraps inside the card instead of running past it at phone width. */
+.create-agent-origin:first-child {
+  margin-bottom: var(--space-2);
+}
+/* Keep the editor still when a Preset arrives. Its name fits beside the JSON
+   label on wider screens. Let the whole label move below longer names. */
+#create-panel-configuration > .create-agent-origin:has(+ .field) {
+  float: inline-end;
+  max-width: 100%;
+  margin-bottom: var(--space-1);
+  padding-inline-start: var(--space-2);
+}
+#create-panel-configuration > .create-agent-origin:has(+ .field) .badge {
+  padding: 0 var(--space-1);
+}
+#create-panel-configuration > .create-agent-origin + .field {
+  margin-top: 0;
+}
+#create-panel-configuration > .create-agent-origin + .field > label {
+  display: flow-root;
+  width: max-content;
+  max-width: 100%;
+}
+/* A long Preset name wraps within the panel at phone width. */
 .create-agent-origin .badge {
   max-width: 100%;
   white-space: normal;
@@ -3770,22 +3813,26 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .credential-source-catalog .oauth-catalog-table:has(.resource-row-actions) thead th:last-child {
   width: 20rem;
 }
-.connection-template-catalog .oauth-catalog-table thead th:nth-last-child(2) {
-  width: 6rem;
-}
 /* Leave room for Rotate and Delete together, including their focus outlines. */
 .credential-client-catalog .oauth-catalog-table thead th:last-child {
   width: 11rem;
 }
-.connection-template-catalog .oauth-catalog-table thead th:last-child {
-  width: 9rem;
+.connection-template-catalog .oauth-catalog-table {
+  table-layout: auto;
+}
+.connection-template-catalog .oauth-catalog-table thead th {
+  white-space: nowrap;
+}
+/* Size Version and Actions to their contents so long issuers can use the remaining space. */
+.connection-template-catalog .oauth-catalog-table thead th:is(:last-child, :nth-last-child(2)) {
+  width: 1%;
 }
 .oauth-catalog-table .resource-row-actions {
   width: max-content;
   margin-inline-start: auto;
   align-items: center;
 }
-:is(.credential-source-catalog, .credential-client-catalog)
+:is(.credential-source-catalog, .credential-client-catalog, .connection-template-catalog)
   .oauth-catalog-table
   .resource-row-actions {
   width: auto;
@@ -3793,6 +3840,16 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   justify-content: flex-end;
 }
 
+@container oauth-catalog (min-width: 60rem) {
+  .connection-template-catalog .oauth-catalog-table .resource-row-actions {
+    flex-wrap: nowrap;
+  }
+}
+@container oauth-catalog (46rem < width < 60rem) {
+  .connection-template-catalog .oauth-catalog-table :is(th, td) {
+    padding-inline: var(--space-2);
+  }
+}
 @container oauth-catalog (max-width: 46rem) {
   .oauth-catalog-table,
   .oauth-catalog-table tbody {
@@ -3822,6 +3879,9 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   .oauth-catalog-table td:last-child {
     grid-area: 1 / 2;
     width: auto;
+  }
+  .connection-template-catalog .oauth-catalog-table td:last-child {
+    grid-area: auto / 1 / auto / -1;
   }
   .oauth-catalog-table td[data-label] {
     grid-column: 1 / -1;
@@ -4902,6 +4962,13 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   }
 }
 
+/* Native fieldsets disable all credential enrollment controls without disabling Remove. */
+.credential-binding-controls {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
 .harness-auth-fields {
   border: 0;
   border-top: 1px solid var(--line);
@@ -4929,11 +4996,12 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .harness-auth-fields .model-selection .form-field {
   margin-bottom: 0;
 }
-/* Create Agent: the tabs, the form, the Channels tab and the lines under them share a width. */
+/* Keep the tabs, messages, recovery card and action bar as wide as the Create Agent form. */
 #create-agent-tabs,
 #create-agent-form ~ [role="tabpanel"],
 #create-agent-form ~ p[role="alert"],
 #create-agent-form ~ p[role="status"],
+#create-agent-form ~ .agent-card,
 #create-agent-form ~ .form-actions {
   max-width: 960px;
 }

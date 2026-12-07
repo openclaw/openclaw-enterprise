@@ -27,17 +27,15 @@ absent state. Running access stays unchanged.
 
 ## Contract and source touchpoints
 
-The Installation repository owns `{ installationId, version, rules, updatedAt, updatedBy }`.
-GET and PUT at `/installation/sandbox-network-policy-ceiling` use the standard
-data envelope. PUT takes `{ expectedVersion, rules }`; POST adds `/validate` to
-that path and returns `ConfigurationResult<{ rules }>` without writes. Both
-check Installation authority and version. Preview grants no write
-authority.
+Installation persistence owns `{ installationId, version, rules, updatedAt, updatedBy }`.
+GET/PUT `/installation/sandbox-network-policy-ceiling` use the data envelope;
+PUT accepts `{ expectedVersion, rules }`. POST `/validate` accepts the same input
+and returns `ConfigurationResult<{ rules }>` without writes. Preview and save
+check Installation authority and version independently.
 
-Shared ceiling locks precede Namespace/Agent locks in admission and worker
-transactions. Updates and initialization take the exclusive lock, including when
-the record is absent. Initialization precedes HTTP admission; workers require
-saved state and never seed it.
+Shared ceiling locks precede Namespace/Agent locks. Updates and initialization
+lock exclusively, including absent state. Initialization precedes HTTP admission;
+workers require saved state and never seed it.
 
 ## Implementation
 
@@ -64,11 +62,8 @@ Preserve ready-for-review status as requested; list outstanding merge requiremen
 
 ## Review Focus
 
-- Empty persisted rules must survive a different seed and restart.
-- Concurrent saves must reject stale editor versions.
-- Tightening rejects later admission and pending work without changing running access.
-- Failed audit commits roll back the setting; missing state cannot use a local seed.
-- Lost save responses require reading present state, without automatic retry.
+Verify empty-state preservation, stale saves, worker reauthorization, audit
+atomicity and uncertain-save recovery.
 
 <a id="verification"></a>
 
@@ -319,6 +314,14 @@ Main `2c78d43bb` owns 0085; ceiling migrations move to 0086–0087 with unchange
 Main `b3c6ef3d0`: ceiling migrations 0091–0092; extracted operations retain persisted authority.
 
 `b899d185e`: ceiling migrations 0093–0094.
+
+## December 7 refresh against current main
+
+Refreshed against `e6ee5cfa7d`. Startup remains seed-only; overwrite is rejected.
+One migration, 0127, creates the final schema after unchanged main migrations.
+Ceiling preview/save support 16,384 rules within 32 MiB, with authorization before
+body reads. Qualification covered 65 restores and seven fingerprints. PostgreSQL
+owner/Agent checks passed 62/62; Console browser checks passed 5/5.
 
 ## Manual Notes
 

@@ -18,8 +18,3 @@ To read a [Provider credential](../../drivers/token-service/openshell/provider.t
 or reveal a [Workspace Secret](../../drivers/token-service/openshell/workspace-secret.ts),
 TokenService calls `credentialClientForNamespace`. It uses the operator's TLS
 identity and a separate cache. `OpenShellGateway.close()` closes both sets of clients.
-
-The [supervisor middleware](supervisor-middleware/binding.ts) handles requests
-in the other direction. The OpenShell supervisor calls a listener such as the
-[Plugin Request Guard](../../plugin-request-guard.ts). That listener uses a
-[separate protocol](supervisor-middleware/proto/supervisor_middleware.proto).

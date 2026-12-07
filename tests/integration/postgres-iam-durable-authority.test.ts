@@ -252,13 +252,13 @@ async function createFixture(t: TestContext) {
   const tokenOwner = new OCCTokenServiceDriver(
     "durable-oauth",
     controller.installation.id,
-    secretDriver.privateSecrets,
+    secretDriver,
     instanceId,
     state,
     undefined,
     new OAuthAccountTokens(
       state,
-      secretDriver.privateSecrets,
+      secretDriver,
       controller.resolveConnectionClient.bind(controller),
     ),
   );

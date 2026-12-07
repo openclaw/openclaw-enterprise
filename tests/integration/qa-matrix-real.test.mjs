@@ -377,25 +377,12 @@ test(
         "oidc-agent-chat-upgrade",
       );
     }
-    for (const gitReplacement of [false, true].filter((git) =>
-      git ? selection.gitReplacement : selection.providerReplacement,
-    )) {
-      const { verifyOpenShellProviderReplacement } =
-        await import("../helpers/openshell-provider-replacement.mjs");
-      await stage(
-        context,
-        "kubernetes/Codex/OpenShell",
-        gitReplacement ? "managed Git replacement" : "managed Provider replacement",
-        () => verifyOpenShellProviderReplacement(context, { gitReplacement }),
-        gitReplacement ? "openshell-git-replacement" : "openshell-provider-replacement",
-      );
-    }
     if (selection.templateResources) {
       const inputs = JSON.parse(
         await readFile(process.env.OCC_TEST_OPENSHELL_RESOURCES_INPUT_FILE, "utf8"),
       );
       const { verifyOpenShellTemplateResources } =
-        await import("../helpers/openshell-provider-replacement.mjs");
+        await import("../helpers/openshell-template-resources.mjs");
       for (const workspaceMode of ["operator", "managed"]) {
         assert.ok(inputs[workspaceMode], `Select the prepared ${workspaceMode} installation`);
         await stage(
@@ -581,10 +568,10 @@ test(
                     "console-secrets",
                     async (agent, step) => {
                       await step(
-                        "console Secret lifecycle, Agent references and Namespace deletion blockers",
+                        "Console Credential Source lifecycle, Configuration references and Namespace deletion blockers",
                         async () => {
                           assert.ok(browser, "blocked by browser setup failure");
-                          await browser.verifySecrets(agent);
+                          await browser.verifyCredentialSource(agent);
                           await browser.verifyNamespaceDeletionBlockers(agent);
                         },
                       );
@@ -650,9 +637,9 @@ test(
                         },
                       );
                       await step(
-                        "embedded configured-provider Secret and real model turn",
+                        "embedded configured-provider Source and real model turn",
                         async () => {
-                          // Keep the admitted model and Secret, changing only the logical provider.
+                          // Keep the admitted model and Source, changing only the logical provider.
                           const values = structuredClone(agent.configuration.values);
                           const selected = values.agents.defaults.model;
                           const primary =

@@ -1,9 +1,6 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import {
-  MANAGED_PLUGIN_CREDENTIAL_HELPER,
-  managedCredentialEnvironment,
-} from "../../sandbox/openshell/plugin-runtime.ts";
+import { MANAGED_PLUGIN_CREDENTIAL_HELPER } from "../../sandbox/openshell/plugin-runtime.ts";
 import { CODEX_PLUGIN_STDIO_HELPER } from "./codex-plugin-stdio.ts";
 import { PLUGIN_RUNTIME_TRANSLATOR_SOURCE } from "../../plugin/runtime-translator.ts";
 import { GATEWAY_TOOL_POLICY_RUNTIME } from "../gateway-tool-policy.ts";
@@ -311,8 +308,7 @@ function serveHeldRuntimeFailureToTransportPeer(check, code, cause) {
 }
 `;
 
-// Reserve every bundled credential alias even when no package is selected. Independent
-// attachments may supply an issued placeholder; ordinary environment values must not.
+// Reserve bundled credential names even when no package is selected.
 const managedPluginCredentialEnvironments = JSON.parse(
   readFileSync(new URL("../../../../plugins/marketplace.json", import.meta.url), "utf8"),
 ).plugins.flatMap(({ name }: { name: string }) => {
@@ -6228,24 +6224,19 @@ const outdatedNodeDatabases = outdatedOpenClawDatabases(state);
 let nodeStateCurrent = outdatedNodeDatabases.length === 0 && !openClawMaintenancePending(state);
 
 const installs = managedPluginInstallations();
-const boundCredentialEnv = process.env[${JSON.stringify(managedCredentialEnvironment)}];
-const boundMarker = boundCredentialEnv === undefined ? undefined : process.env[boundCredentialEnv];
-if (boundCredentialEnv !== undefined && (
-  !installs.some(({ kind, credential }) => kind === "cli" && credential?.delivery?.env === boundCredentialEnv) ||
-  (boundMarker !== undefined && !isManagedPluginPlaceholder(boundCredentialEnv, boundMarker, "cli"))
-)) throw new Error("The selected account requires its issued credential placeholder.");
-// The credential adapter recognizes issued markers. A withdrawn attachment supplies no
-// marker after restart; unrelated raw environment values are never treated as credentials.
+// Rebuild CLI tool data from the selected release and the supervisor's current
+// projections. A withdrawn account has no projection on the next launch.
+delete process.env.OPENCLAW_WORKER_TOOL_DATA;
+const execution = JSON.parse(process.env.OPENCLAW_NODE_WORKER_EXECUTION ?? "{}");
+delete process.env.OPENCLAW_NODE_WORKER_EXECUTION;
+if (execution.toolData) delete execution.toolData.cliCredentialPlaceholders;
+const cliPlaceholders = {};
 const credentialEnvironments = [
   ...${JSON.stringify(managedPluginCredentialEnvironments)},
   ...installs.flatMap(({ kind, release, imported, mcp }) => imported
     ? [{ env: mcp.delivery.env, kind }]
     : Object.values(release?.credentials ?? {}).map((slot) => ({ env: slot.delivery.env, kind }))),
 ];
-for (const { env, kind } of credentialEnvironments) {
-  if (!isManagedPluginPlaceholder(env, process.env[env], kind)) delete process.env[env];
-}
-
 const pluginBins = [];
 const mcpServers = {};
 for (const install of installs) {
@@ -6254,7 +6245,20 @@ for (const install of installs) {
     const pluginBin = join(release.runtimeDirectory, "bin");
     const architecture = { x64: "linux-amd64", arm64: "linux-arm64" }[process.arch];
     verifiedPluginFile(join(pluginBin, release.executable), release.artifacts[architecture]?.binarySha256);
-    pluginBins.push(pluginBin);
+    const env = install.credential?.delivery.env;
+    if (env && Object.hasOwn(managedPluginCredentialAliases, env)) {
+      const marker = process.env[env];
+      if (!isManagedPluginPlaceholder(env, marker, "cli")) {
+        throw new Error("The selected account requires its issued credential placeholder.");
+      }
+      const commands = join(install.root, "commands");
+      require("node:fs").accessSync(join(commands, release.executable), require("node:fs").constants.X_OK);
+      pluginBins.push(commands);
+      cliPlaceholders[env] = { providerKey: managedPluginCredentialAliases[env], placeholder: marker };
+    } else {
+      // A separate direct grant can still supply its placeholder when explicitly invoked.
+      pluginBins.push(pluginBin);
+    }
   }
   // A withdrawn account leaves only its own MCP definition staged with discovery disabled.
   if (!install.mcp) continue;
@@ -6279,6 +6283,13 @@ for (const install of installs) {
       toolFilter: { include: toolNames },
     }),
   };
+}
+
+for (const { env, kind } of credentialEnvironments) {
+  if (kind === "cli" || !isManagedPluginPlaceholder(env, process.env[env], kind)) delete process.env[env];
+}
+if (Object.keys(cliPlaceholders).length > 0) {
+  execution.toolData = { ...execution.toolData, cliCredentialPlaceholders: JSON.stringify(cliPlaceholders) };
 }
 
 function nativeWorkerReady() {
@@ -6363,8 +6374,10 @@ const nodeEnv = {
 };
 if (pluginBins.length > 0) {
   // Only verified installation directories can satisfy the Agent's tool lookup configuration.
-  const execution = JSON.parse(nodeEnv.OPENCLAW_NODE_WORKER_EXECUTION ?? "{}");
-  nodeEnv.OPENCLAW_NODE_WORKER_EXECUTION = JSON.stringify({ ...execution, pathPrepend: pluginBins });
+  execution.pathPrepend = pluginBins;
+}
+if (Object.keys(execution).length > 0) {
+  nodeEnv.OPENCLAW_NODE_WORKER_EXECUTION = JSON.stringify(execution);
 }
 const gatewayCa = process.env.OPENCLAW_NODE_CA_PEM || (
   process.env.OPENCLAW_NODE_CA_PATH

@@ -11,7 +11,6 @@ import pg from "pg";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import { promisify } from "node:util";
 import {
-  InstalledDriver,
   OpenClawController,
   PostgresWorkQueue,
   ResourceStateConflictError,
@@ -20,7 +19,6 @@ import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
-import { OpenShellLegacyEgressProxyDriver } from "../../apps/controller/src/drivers/egress-proxy/openshell.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import {
   editStoredRepositoryGrants,
@@ -42,7 +40,7 @@ const channelSourceSecretDriver = createTestSecretDriver({ id: "sandbox-policy-p
 async function createPolicyApp(
   t,
   recordOperations = false,
-  { laxDriver = false, poolOptions = {}, channelSources = false } = {},
+  { laxDriver = false, poolOptions = {}, ceiling, channelSources = false } = {},
 ) {
   const grant = {
     id: "python-demo",
@@ -85,7 +83,7 @@ async function createPolicyApp(
     implementation: "openshell",
     backend: {
       id: "openshell",
-      drivers: { sandbox: "policy-openshell", credential_gateway: "policy-credentials" },
+      drivers: { sandbox: "policy-openshell" },
       client: new OpenShellGateway(
         { serviceName: "openshell-gateway" },
         { gatewayClient: completeOpenShellGatewayClient(openShellWorkspaceProtocol()) },
@@ -123,7 +121,7 @@ async function createPolicyApp(
     sandboxDriver,
     ...(channelSources ? { secretDriver: channelSourceSecretDriver } : {}),
     controllerOptions: {
-      sandboxNetworkPolicyCeiling: [grant, providerRefusalGrant],
+      sandboxNetworkPolicyCeiling: ceiling ?? [grant, providerRefusalGrant],
       recordOperations,
       // Controlled admission qualification; the cases below prove PostgreSQL/IAM ordering.
       ...(channelSources
@@ -144,11 +142,11 @@ async function createPolicyApp(
   });
   // Set the saved Installation owner through its real HTTP contract. Constructor seeds
   // are one-time initialization inputs and cannot reset an existing database.
-  const ceiling = await fixture.inject("GET", "/installation/sandbox-network-policy-ceiling");
-  assert.equal(ceiling.statusCode, 200, ceiling.body);
+  const saved = await fixture.inject("GET", "/installation/sandbox-network-policy-ceiling");
+  assert.equal(saved.statusCode, 200, saved.body);
   const savedCeiling = await fixture.inject("PUT", "/installation/sandbox-network-policy-ceiling", {
-    expectedVersion: ceiling.json().data.version,
-    rules: [grant, providerRefusalGrant],
+    expectedVersion: saved.json().data.version,
+    rules: ceiling ?? [grant, providerRefusalGrant],
   });
   assert.equal(savedCeiling.statusCode, 200, savedCeiling.body);
   return { ...fixture, grant, providerRefusalGrant, sandboxDriver, sandboxConfiguration };
@@ -159,16 +157,7 @@ test(
   requiresPostgres,
   async (t) => {
     const fixture = await createPolicyApp(t);
-    const {
-      controller,
-      state,
-      pool,
-      inject,
-      deployAgent,
-      grant,
-      sandboxDriver,
-      sandboxConfiguration,
-    } = fixture;
+    const { controller, state, pool, inject, deployAgent, grant, sandboxDriver } = fixture;
     const second = { ...grant, id: "second", host: "second.example.org" };
     const cases = [
       { name: "empty", ceiling: [], input: [], allowed: true },
@@ -206,15 +195,6 @@ test(
         fault: "accessor",
         allowed: true,
       },
-      { name: "protected empty", ceiling: [], input: [], protected: true, allowed: true },
-      {
-        name: "protected Driver adds",
-        ceiling: [],
-        input: [],
-        replacement: [grant],
-        protected: true,
-      },
-      { name: "protected caller adds", ceiling: [grant], input: [grant], protected: true },
     ];
     for (const scenario of cases) {
       await t.test(scenario.name, async () => {
@@ -248,38 +228,8 @@ test(
           restarted.registerDriver(driver);
           restarted.selectDriver(capability, driver.id);
         }
-        if (scenario.protected) {
-          const proxyConfiguration = { middlewareName: "integrity", authorityScope: "execution" };
-          const proxy = new OpenShellLegacyEgressProxyDriver(proxyConfiguration, {
-            id: sandboxDriver.id,
-            sandbox: sandboxDriver,
-            backend: {
-              id: "openshell",
-              drivers: { sandbox: sandboxDriver.id, credential_proxy: sandboxDriver.id },
-              client: new OpenShellGateway({ serviceName: "openshell-gateway" }),
-            },
-          });
-          restarted.installDriver(
-            new InstalledDriver(
-              {
-                id: sandboxDriver.id,
-                implementation: "openshell",
-                configuration: { sandbox: sandboxConfiguration, proxy: proxyConfiguration },
-              },
-              {
-                capabilities: { sandbox: sandboxDriver, credential_proxy: proxy },
-                namespaceLifecycleHooks: sandboxNamespaceLifecycleBinding(
-                  controller.selectedDriver("compute"),
-                  sandboxDriver,
-                ).hooks,
-              },
-            ),
-            ["sandbox", "credential_proxy"],
-          );
-        } else {
-          restarted.registerDriver(sandboxDriver);
-          restarted.selectDriver("sandbox", sandboxDriver.id);
-        }
+        restarted.registerDriver(sandboxDriver);
+        restarted.selectDriver("sandbox", sandboxDriver.id);
         const app = fixture.createApp(restarted);
         const path = `/namespaces/${namespace.id}/agents/${agent.id}/sandbox-policy/networking`;
         const enabled = await inject("PATCH", `${path}/editing`, { enabled: true }, app);
@@ -394,19 +344,13 @@ test(
           } else {
             assert.deepEqual(await policy(), before, "refusal must not persist any policy change");
             assert.equal(save.statusCode, 409, save.body);
-            if (scenario.protected && scenario.input.length > 0) {
-              assert.equal(preview.statusCode, 409, preview.body);
-            } else {
-              assert.equal(preview.statusCode, 200, preview.body);
-              assert.equal(preview.json().data.success, false, preview.body);
-              assert.ok(
-                preview
-                  .json()
-                  .data.error.details.some(
-                    ({ code }) => code === (scenario.code ?? "INVALID_VALUE"),
-                  ),
-              );
-            }
+            assert.equal(preview.statusCode, 200, preview.body);
+            assert.equal(preview.json().data.success, false, preview.body);
+            assert.ok(
+              preview
+                .json()
+                .data.error.details.some(({ code }) => code === (scenario.code ?? "INVALID_VALUE")),
+            );
             if (scenario.code === "OUTSIDE_CEILING") {
               assert.equal(admissions, 0, "OCC must refuse the caller before Driver admission");
             } else if (scenario.replacement !== undefined || scenario.fault !== undefined) {
@@ -536,20 +480,14 @@ test(
             restarted.selectDriver(capability, driver.id);
           }
           if (scenario.noAdmission) {
-            // Use the existing external package's genuine Sandbox capability, with its
-            // real factory validation. Neither optional policy member is implemented.
+            // Use an external Sandbox with neither optional policy member.
             const external =
-              await import("../fixtures/driver-packages/protected-execution-driver/index.ts");
-            const registration = external.createDriver({
+              await import("../fixtures/driver-packages/external-sandbox-driver/index.ts");
+            const driver = external.createDriver({
               id: "deployment-no-policy",
               implementation: "deployment-no-policy-fixture",
-              configuration: {
-                endpoint: "https://127.0.0.1:443",
-                ca: "unused-admission-fixture-ca",
-              },
+              configuration: {},
             });
-            t.after(() => registration.close?.());
-            const driver = registration.capabilities.sandbox;
             assert.ok(driver);
             assert.equal(driver.networkPolicy, undefined);
             assert.equal(driver.admitNetworkPolicy, undefined);
@@ -1604,10 +1542,85 @@ test(
 );
 
 test(
+  "PostgreSQL policy writes persist 16,384 additions and atomically reject excess or invalid grants",
+  requiresPostgres,
+  async (t) => {
+    const additions = Array.from({ length: 16_384 }, (_, index) => ({
+      id: `capacity-${index}`,
+      binary: "/usr/bin/python3.11",
+      host: "example.org",
+      ports: [{ from: 443, to: 443 }],
+    }));
+    const { inject, pool, deployAgent, state } = await createPolicyApp(t, false, {
+      ceiling: additions,
+    });
+    let namespace;
+    let agent;
+    let path;
+    let version;
+    // Cross the former SQL-only boundary, then save the maximum on independently admitted Agents.
+    for (const count of [32, 33, 16_384]) {
+      const deployed = await deployAgent(`Policy capacity ${count}`);
+      ({ namespace, agent } = deployed);
+      // As in the other admission cases, mark the admitted revision active without claiming provider execution.
+      await state.transact(async (unit) => {
+        await unit.namespaces.lockNamespace(namespace.id);
+        await unit.agents.compareAndSetActiveRevision(
+          namespace.id,
+          agent.id,
+          undefined,
+          deployed.revision.id,
+        );
+      });
+      path = `/namespaces/${namespace.id}/agents/${agent.id}/sandbox-policy/networking`;
+      const enabled = await inject("PATCH", `${path}/editing`, { enabled: true });
+      assert.equal(enabled.statusCode, 200, enabled.body);
+      const saved = await inject("PUT", path, {
+        expectedVersion: 1,
+        additions: additions.slice(0, count),
+      });
+      assert.equal(saved.statusCode, 200, `capacity ${count}: ${saved.body}`);
+      version = saved.json().data.version;
+      const read = await inject("GET", path);
+      assert.equal(read.statusCode, 200, read.body);
+      assert.deepEqual(read.json().data.policy.additions, additions.slice(0, count));
+    }
+    const rows = async () =>
+      (
+        await pool.query(
+          "SELECT * FROM occ.sandbox_policies WHERE namespace_id=$1 AND agent_id=$2",
+          [namespace.id, agent.id],
+        )
+      ).rows;
+    const before = await rows();
+    assert.equal(before.length, 1);
+    const excess = [...additions, { ...additions[0], id: "capacity-excess" }];
+    const refused = await inject("PUT", path, { expectedVersion: version, additions: excess });
+    assert.equal(refused.statusCode, 400, refused.body);
+    assert.deepEqual(await rows(), before);
+    // Direct application-role SQL must retain both the finite bound and all per-grant checks.
+    for (const invalid of [
+      excess,
+      [...additions.slice(0, -1), { ...additions.at(-1), ports: [{ from: 444, to: 443 }] }],
+      [...additions.slice(0, -1), additions[0]],
+    ]) {
+      await assert.rejects(
+        pool.query(
+          "UPDATE occ.sandbox_policies SET version=version+1, document=jsonb_set(jsonb_set(document,'{version}',to_jsonb(version+1)),'{additions}',$3::jsonb) WHERE namespace_id=$1 AND agent_id=$2",
+          [namespace.id, agent.id, JSON.stringify(invalid)],
+        ),
+        { code: "23514", constraint: "sandbox_policies_document_valid" },
+      );
+      assert.deepEqual(await rows(), before, "rejected SQL must preserve every saved column");
+    }
+  },
+);
+
+test(
   "Agent policy HTTP preserves and withdraws stored repository grants",
   requiresPostgres,
   async (t) => {
-    const fixture = await createPolicyApp(t);
+    const fixture = await createPolicyApp(t, true);
     await editStoredRepositoryGrants(fixture, fixture.grant);
   },
 );
@@ -1624,7 +1637,7 @@ test(
   "Channel credential handoff respects a concurrent Source permission revocation",
   requiresPostgres,
   async (t) => {
-    await verifyChannelPolicyHandoff(await createPolicyApp(t, false, { channelSources: true }));
+    await verifyChannelPolicyHandoff(t, await createPolicyApp(t, false, { channelSources: true }));
   },
 );
 
@@ -1637,7 +1650,6 @@ for (const boundary of /** @type {const} */ (["channel", "admission"])) {
         poolOptions: { options: "-c default_transaction_isolation=repeatable\\ read" },
         channelSources: true,
       });
-      Object.assign(fixture.sandboxDriver, { admitRepositoryNetworkPolicy: () => ({}) });
       await verifyDeploymentAuthorityAfterWait(fixture, boundary);
     },
   );

@@ -24,6 +24,10 @@ on:
     outputs:
       chart_sha256:
         value: ${{ jobs.chart.outputs.chart_sha256 }}
+      controller_image:
+        value: ${{ jobs.chart.outputs.controller_image }}
+      runtime_image:
+        value: ${{ jobs.chart.outputs.runtime_image }}
       version:
         value: ${{ jobs.chart.outputs.version }}
 
@@ -46,6 +50,8 @@ jobs:
     timeout-minutes: 10
     outputs:
       chart_sha256: ${{ steps.package.outputs.chart_sha256 }}
+      controller_image: ${{ steps.package.outputs.controller_image }}
+      runtime_image: ${{ steps.package.outputs.runtime_image }}
       version: ${{ steps.package.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

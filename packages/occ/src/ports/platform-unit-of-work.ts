@@ -91,6 +91,7 @@ export function bindPlatformUnitOfWork(
       "holdPrincipalAccount",
       "holdAuthenticationSession",
       "holdIAMConfiguration",
+      "holdCredentialProxyAdmission",
     ]),
     namespaces: bindRepository(repositories.namespaces, lifetime, [
       ...platformReadMethods.namespaces,
@@ -204,7 +205,7 @@ export function bindPlatformUnitOfWork(
       ...platformReadMethods.serviceAccounts,
       "createServiceAccount",
       "lockServiceAccount",
-      "updateCredential",
+      "setCredentialSource",
       "deleteServiceAccount",
       "hasReferences",
       "findIssuedCredentialBinding",

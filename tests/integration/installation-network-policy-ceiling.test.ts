@@ -410,6 +410,35 @@ test(
       },
     );
 
+    await t.test("full-capacity ceiling preview and save preserve 16,384 rules", async () => {
+      const previous = (await request("GET")).data;
+      const rules = Array.from({ length: 16_384 }, (_, index) => ({
+        ...rule,
+        id: `capacity-${index}`,
+        host: `host-${index}.example.test`,
+      }));
+      // Exercise real HTTP buffering, schema validation, audit and PostgreSQL at the shared limit.
+      const body = { expectedVersion: previous.version, rules };
+      assert.ok(Buffer.byteLength(JSON.stringify(body)) > 64 * 1024);
+      const preview = await fixture.inject("POST", `${path}/validate`, body);
+      assert.equal(preview.statusCode, 200, preview.body);
+      assert.equal(preview.json().data.success, true);
+      const saved = await fixture.inject("PUT", path, body);
+      assert.equal(saved.statusCode, 200, saved.body);
+      assert.deepEqual((await request("GET")).data.rules, rules);
+      const excess = await fixture.inject("PUT", path, {
+        expectedVersion: saved.json().data.version,
+        rules: [...rules, { ...rule, id: "capacity-excess" }],
+      });
+      assert.equal(excess.statusCode, 400, excess.body);
+      assert.deepEqual((await request("GET")).data, saved.json().data);
+      const restored = await fixture.inject("PUT", path, {
+        expectedVersion: saved.json().data.version,
+        rules: previous.rules,
+      });
+      assert.equal(restored.statusCode, 200, restored.body);
+    });
+
     await t.test(
       "missing state fails closed until trusted initialization seeds exactly once",
       async () => {

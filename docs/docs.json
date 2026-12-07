@@ -173,6 +173,10 @@
                     "label": "Workspace Files"
                   },
                   {
+                    "page": "guides/topics/repository-development",
+                    "label": "Repository Development"
+                  },
+                  {
                     "page": "guides/topics/agent-logs",
                     "label": "Runtime Logs"
                   },
@@ -628,8 +632,6 @@
               "reference/repository-credentials/protected-openshell-git",
               "reference/repository-credentials/push-ref-guardrail",
               "guides/repository-credentials/standalone-service",
-              "guides/repository-credentials/development-token",
-              "reference/repository-credentials/development-token",
               "reference/repository-credentials/openshell-git",
               "reference/repository-credentials/openshell-git-refusals",
               "reference/repository-credentials/openshell-git-restarts",
@@ -669,6 +671,10 @@
                       {
                         "page": "guides/deploy/production-installation",
                         "label": "Install the Control Plane"
+                      },
+                      {
+                        "page": "guides/deploy/strands-box-installation",
+                        "label": "Strands Box"
                       },
                       {
                         "page": "guides/deploy/openshift",
@@ -820,6 +826,10 @@
                   {
                     "page": "guides/deploy/production-upgrade-credentials",
                     "label": "Credential Upgrade"
+                  },
+                  {
+                    "page": "guides/deploy/gateway-routing-upgrade",
+                    "label": "Gateway Routing Changes"
                   },
                   {
                     "page": "guides/deploy/one-off-upgrades",
@@ -1398,7 +1408,6 @@
               "reference/sandbox-policies",
               "guides/topics/agent-sandbox-policy",
               "flows/agent-sandbox-policy",
-              "flows/agent-sandbox-policy/history",
               "reference/settings/installation-network-policy-ceiling"
             ]
           }

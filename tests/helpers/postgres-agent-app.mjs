@@ -30,14 +30,17 @@ const adminPassword = "postgres-development-password";
 const origin = "https://console.oce.localhost";
 
 // Bootstraps the shared development Installation once per database; later suites reuse it.
-export async function ensurePostgresAgentBootstrap(t, { label, authSecret }) {
-  const observer = new pg.Pool({ connectionString: databaseUrl, max: 2 });
+export async function ensurePostgresAgentBootstrap(
+  t,
+  { label, authSecret, databaseUrl: selectedDatabaseUrl = databaseUrl },
+) {
+  const observer = new pg.Pool({ connectionString: selectedDatabaseUrl, max: 2 });
   t.after(() => observer.end());
   if ((await new PostgresPlatformState(observer).loadInstallation()) !== undefined) {
     return;
   }
   await ensureDevelopmentBootstrap(t, {
-    databaseUrl,
+    databaseUrl: selectedDatabaseUrl,
     directory: await privateBootstrapDirectory(t, `openclaw-${label}-pg-`),
     email: adminEmail,
     password: adminPassword,
@@ -58,6 +61,7 @@ export async function ensurePostgresAgentBootstrap(t, { label, authSecret }) {
  * @param options.label names the Drivers (`<label>-pg-iam`, …) and, when this run bootstraps
  *   the database, its Installation.
  * @param options.authSecret the session signing secret (at least 32 characters).
+ * @param [options.bootstrapDatabaseUrl] an owned case database, also used by the default transport.
  * @param [options.createAuditSink] receives the PostgreSQL audit sink and returns the sink the
  *   app writes to (default: that sink).
  * @param [options.requestAudit] enables PostgreSQL audit for HTTP requests and the private Gateway listener.
@@ -90,12 +94,17 @@ export async function createPostgresAgentApp(
     repositoryAdmission,
     stateOptions,
     sandboxDriver,
-    transportDatabaseUrl = databaseUrl,
+    bootstrapDatabaseUrl = databaseUrl,
+    transportDatabaseUrl = bootstrapDatabaseUrl,
     secretDriver = createTestSecretDriver({ id: `${label}-pg-secret` }),
     poolOptions = {},
   },
 ) {
-  await ensurePostgresAgentBootstrap(t, { label, authSecret });
+  await ensurePostgresAgentBootstrap(t, {
+    label,
+    authSecret,
+    databaseUrl: bootstrapDatabaseUrl,
+  });
   const pool = new pg.Pool({ connectionString: transportDatabaseUrl, max: 6, ...poolOptions });
   t.after(() => pool.end());
   const state = new PostgresPlatformState(pool, stateOptions);

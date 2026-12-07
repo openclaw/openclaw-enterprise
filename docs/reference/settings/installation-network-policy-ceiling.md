@@ -1,7 +1,3 @@
----
-kind: reference
----
-
 # Installation network policy ceiling
 
 The Installation stores one versioned network policy ceiling in PostgreSQL.
@@ -24,7 +20,9 @@ with a draft `rules` value. It requires the same authority and checks the
 version and shared rule validation without saving. The data envelope contains
 `{ success: true, data: { rules } }` or
 `{ success: false, error: { details } }`. Preview success grants no authority to
-PUT, which repeats its checks.
+PUT, which repeats its checks. Preview and PUT accept up to 32 MiB, subject to an
+explicit `maxBodyBytes` override, and check Installation authority before reading
+the body.
 
 Ordinary Agent policy reads expose the rules through their existing Agent and
 SandboxPolicy permissions, without update attribution.
@@ -62,7 +60,7 @@ symlink or alternate interpreter path is a different value.
 `*.example.com` covers one DNS label, not the apex or deeper subdomains. A
 wildcard addition requires that exact wildcard in the ceiling. Port coverage may
 combine adjacent ceiling ranges; gaps remain unauthorized. Drivers reject
-unsupported constraints. Policy documents allow at most 32 grants and 16 ranges
+unsupported constraints. Policy documents allow at most 16,384 grants and 16 ranges
 per grant. OpenShell additionally limits each grant to 1024 distinct ports.
 
 Default rules, generated workspace access, model credential delivery, and Compute
