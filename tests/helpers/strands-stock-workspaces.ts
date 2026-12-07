@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import * as fs from "node:fs";
+import { basename, dirname, resolve } from "node:path";
+import type { TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
 import type {
@@ -54,47 +57,185 @@ type Files = {
   phase: "initial" | "seed" | "check";
 };
 
+// Node has no openat binding. On Linux, open one component at a time through
+// the held parent descriptor. Check names only to detect replacement. Always
+// read, write and sync the same descriptors that passed the ownership checks.
+function pinFiles(uid: number) {
+  const { O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK, O_NOCTTY } = fs.constants;
+  const held: { path: string; fd: number }[] = [];
+
+  function child(parent: number, name: string) {
+    assert.ok(name && name !== "." && name !== ".." && !name.includes("/"));
+    return `/proc/self/fd/${parent}/${name}`;
+  }
+
+  function open(path: string, flags: number) {
+    const fd = fs.openSync(path, flags | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY, 0o600);
+    held.push({ path, fd });
+    return fd;
+  }
+
+  function directory(path: string) {
+    assert.ok(path.startsWith("/"));
+    let fd = open("/", O_DIRECTORY);
+    for (const name of path.slice(1).split("/")) {
+      fd = open(child(fd, name), O_DIRECTORY);
+    }
+    return fd;
+  }
+
+  function privateDirectory(fd: number) {
+    const dir = fs.fstatSync(fd);
+    assert.ok(dir.isDirectory() && dir.uid === uid && (dir.mode & 0o777) === 0o700);
+  }
+
+  function regular(fd: number, mode?: number) {
+    const file = fs.fstatSync(fd);
+    assert.ok(file.isFile() && file.uid === uid && file.nlink === 1);
+    assert.ok(mode === undefined || (file.mode & 0o777) === mode);
+  }
+
+  // A positional read also works after writing through the very same descriptor.
+  function read(fd: number, expected: string) {
+    const bytes = Buffer.from(expected);
+    assert.equal(fs.fstatSync(fd).size, bytes.length);
+    const actual = Buffer.alloc(bytes.length);
+    assert.equal(fs.readSync(fd, actual, 0, actual.length, 0), actual.length);
+    assert.ok(actual.equals(bytes));
+    return actual.toString("utf8");
+  }
+
+  function verify() {
+    for (const { path, fd } of held) {
+      const file = fs.fstatSync(fd, { bigint: true });
+      const named = fs.lstatSync(path, { bigint: true });
+      assert.ok(file.dev === named.dev && file.ino === named.ino);
+    }
+  }
+
+  function close() {
+    for (const { fd } of held.reverse()) {
+      fs.closeSync(fd);
+    }
+  }
+
+  return { child, open, directory, privateDirectory, regular, read, verify, close };
+}
+
 // Node strips the types before serialization. Send this check and synthetic inputs on stdin.
 // Return only the failing stage, never file contents or exception text.
-async function checkFiles(root: string, uid: number, files: Files) {
-  const fs = await import("node:fs");
+function checkFiles(root: string, uid: number, files: Files) {
   const { own, peer, marker, content, phase } = files;
+  const { O_DIRECTORY, O_RDONLY, O_RDWR, O_CREAT, O_EXCL } = fs.constants;
+  const pins = pinFiles(uid);
   let stage = "workspace owner";
   try {
-    process.chdir(root);
-    const dir = fs.statSync(".");
-    assert.ok(process.getuid?.() === uid && dir.uid === uid && (dir.mode & 0o777) === 0o700);
+    assert.equal(process.getuid?.(), uid);
+    const dir = pins.directory(root);
+    pins.privateDirectory(dir);
     stage = "USER.md";
-    const user = fs.lstatSync("USER.md");
-    assert.ok(user.isFile() && user.uid === uid && fs.readFileSync("USER.md", "utf8") === content);
+    const user = pins.open(pins.child(dir, "USER.md"), O_RDONLY);
+    pins.regular(user);
+    pins.read(user, content);
     stage = "own marker";
+    const path = pins.child(dir, own);
     if (phase === "initial") {
-      assert.throws(() => fs.lstatSync(own), { code: "ENOENT" });
+      assert.throws(() => pins.open(path, O_DIRECTORY), { code: "ENOENT" });
+      stage = "path binding";
+      pins.verify();
       return "verified";
     }
-    const path = own + "/marker";
     if (phase === "seed") {
-      fs.mkdirSync(own, { mode: 0o700 });
-      fs.writeFileSync(path, marker, { flag: "wx", mode: 0o600 });
+      fs.mkdirSync(path, { mode: 0o700 });
     }
-    assert.ok(fs.lstatSync(own).isDirectory());
-    const file = fs.lstatSync(path);
-    assert.ok(file.isFile() && file.uid === uid && fs.readFileSync(path, "utf8") === marker);
-    fs.closeSync(fs.openSync(path, "r+"));
-    // Open the same relative paths on both sides without truncating even a visible peer.
+    const parent = pins.open(path, O_DIRECTORY);
+    pins.privateDirectory(parent);
+    const flags = phase === "seed" ? O_RDWR | O_CREAT | O_EXCL : O_RDWR;
+    const file = pins.open(pins.child(parent, "marker"), flags);
+    pins.regular(file, 0o600);
+    if (phase === "seed") {
+      pins.verify();
+      fs.writeFileSync(file, marker);
+    }
+    pins.read(file, marker);
     stage = "peer path";
-    for (const mode of ["r", "r+"]) {
-      assert.throws(() => fs.closeSync(fs.openSync(peer + "/marker", mode)), { code: "ENOENT" });
+    // Resolve the peer directory without following it, even on a failed probe.
+    const other = pins.child(dir, peer);
+    for (const mode of [O_RDONLY, O_RDWR]) {
+      assert.throws(
+        () => {
+          const parent = pins.open(other, O_DIRECTORY);
+          pins.open(pins.child(parent, "marker"), mode);
+        },
+        { code: "ENOENT" },
+      );
     }
-    assert.throws(() => fs.lstatSync(peer), { code: "ENOENT" });
+    assert.throws(() => pins.open(other, O_DIRECTORY), { code: "ENOENT" });
+    stage = "path binding";
+    pins.verify();
     return "verified";
   } catch {
     return stage;
+  } finally {
+    pins.close();
   }
 }
 
 export function fileProgram(root: string, uid: number, files: Files) {
-  return `import assert from "node:assert/strict"; console.log(await (${checkFiles})(...${JSON.stringify([root, uid, files])}));`;
+  return `import assert from "node:assert/strict"; import * as fs from "node:fs";
+    ${pinFiles}
+    console.log((${checkFiles})(...${JSON.stringify([root, uid, files])}));`;
+}
+
+// The reporter discards ordinary output on success. Keep a separate operator
+// record. Exclude competing writers and keep the trusted path stable throughout.
+export function openReceipt(t: TestContext, path: string) {
+  const pins = pinFiles(process.geteuid!());
+  t.after(pins.close);
+  const { O_RDWR, O_CREAT, O_EXCL } = fs.constants;
+  let dir: number;
+  let fd: number;
+  try {
+    assert.equal(resolve(path), path);
+    dir = pins.directory(dirname(path));
+    pins.privateDirectory(dir);
+    fd = pins.open(pins.child(dir, basename(path)), O_RDWR | O_CREAT | O_EXCL);
+    pins.regular(fd, 0o600);
+    fs.fsyncSync(dir);
+    pins.verify();
+  } catch {
+    throw new Error("Use a fresh absolute receipt path in a trusted private directory.");
+  }
+
+  let written = "";
+  function read() {
+    try {
+      pins.privateDirectory(dir);
+      pins.regular(fd, 0o600);
+      const result = pins.read(fd, written);
+      pins.verify();
+      return result;
+    } catch {
+      throw new Error("Cannot verify the workspace receipt. Reconcile before continuing.");
+    }
+  }
+
+  // Calls are serial. Flush and check every intent before dispatch, even if
+  // no reply follows. A missing or replaced record stops the next operation.
+  function save(event: Record<string, string | number | undefined>) {
+    read();
+    const line = JSON.stringify({ at: new Date().toISOString(), ...event }) + "\n";
+    try {
+      fs.writeFileSync(fd, line);
+      fs.fsyncSync(fd);
+    } catch {
+      throw new Error("Cannot preserve the workspace receipt. Reconcile before continuing.");
+    }
+    written += line;
+    read();
+  }
+
+  return { save, read };
 }
 
 type Resources = {
@@ -255,7 +396,13 @@ export function cluster(
       ${fileProgram(workspace, 1000, files)}`;
     const node = ["/usr/local/bin/node", "--jitless", "--input-type=module", "-"];
     const result = run(["exec", pod, "-i", "-c", "workspace-node", "--", ...node], input);
-    const stage = ["workspace owner", "USER.md", "own marker", "peer path"].includes(result)
+    const stage = [
+      "workspace owner",
+      "USER.md",
+      "own marker",
+      "peer path",
+      "path binding",
+    ].includes(result)
       ? result
       : "observation";
     assert.ok(result === "verified", `${pod} ${files.phase} failed at ${stage}.`);

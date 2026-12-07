@@ -1,23 +1,13 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import {
-  closeSync,
-  fstatSync,
-  fsyncSync,
-  openSync,
-  readFileSync,
-  realpathSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { readFileSync } from "node:fs";
 import { type IncomingMessage, request } from "node:http";
-import { dirname, resolve } from "node:path";
 import { text } from "node:stream/consumers";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 
-import { cluster } from "../helpers/strands-stock-workspaces.ts";
+import { cluster, openReceipt } from "../helpers/strands-stock-workspaces.ts";
 
 function required(name: string) {
   const value = process.env[name];
@@ -64,45 +54,13 @@ function digest(value: string) {
   return createHash("sha256").update(value).digest("hex");
 }
 
-// The runner discards ordinary output on success. Keep a separate operator record.
-// Calls are serial. Flush each intent before dispatch, even if no reply follows.
-function openReceipt(t: test.TestContext, path: string) {
-  let fd: number;
-  try {
-    const parent = dirname(path);
-    const dir = statSync(parent);
-    assert.ok(resolve(path) === path && realpathSync.native(parent) === parent);
-    assert.ok(dir.isDirectory() && dir.uid === process.geteuid!() && (dir.mode & 0o777) === 0o700);
-    fd = openSync(path, "wx", 0o600);
-    t.after(() => closeSync(fd));
-    assert.ok((fstatSync(fd).mode & 0o777) === 0o600);
-    const directory = openSync(parent, "r");
-    try {
-      fsyncSync(directory);
-    } finally {
-      closeSync(directory);
-    }
-  } catch {
-    throw new Error("Use a fresh absolute receipt path in a trusted private directory.");
-  }
-
-  return (event: Record<string, string | number | undefined>) => {
-    try {
-      writeFileSync(fd, JSON.stringify({ at: new Date().toISOString(), ...event }) + "\n");
-      fsyncSync(fd);
-    } catch {
-      throw new Error("Cannot preserve the workspace receipt. Reconcile before continuing.");
-    }
-  };
-}
-
-type Save = ReturnType<typeof openReceipt>;
+type Save = ReturnType<typeof openReceipt>["save"];
 
 // Each denial, owner write and deployment needs its own audit match on a passing run.
-function verifyAuditIds(path: string) {
+function verifyAuditIds(receipt: string) {
   const ids = new Set<string>();
   try {
-    for (const line of readFileSync(path, "utf8").trimEnd().split("\n")) {
+    for (const line of receipt.trimEnd().split("\n")) {
       const entry = record(JSON.parse(line));
       if (entry.event === "response") {
         ids.add(id(entry.requestId, "req"));
@@ -272,7 +230,7 @@ test(
       "Use keys for two different Namespace service principals.",
     );
     const path = required("OCC_TEST_STRANDS_WORKSPACE_RECEIPT");
-    const save = openReceipt(t, path);
+    const { save, read } = openReceipt(t, path);
     const callA = client(origin, first.key, t.signal, "A", save);
     const callB = client(origin, second.key, t.signal, "B", save);
     const a = target(namespace, required("OCC_TEST_PROVIDER_AGENT"), "A", callA);
@@ -400,7 +358,7 @@ test(
       await verify({ target: own, revision });
     }
     await exercise();
-    verifyAuditIds(path);
+    verifyAuditIds(read());
     save({ event: "verified" });
   },
 );
