@@ -122,6 +122,10 @@ delayed record load; both then show **Failed**. v1 stays in view, no version is
 selected for service, and neither refresh button is touched. Storybook simulates
 the maintenance failure.
 
+Open **Plugins while deployment status loads** separately. At desktop and phone
+widths, hover over **Plugins** until **Queued** appears. Click without moving.
+The tab should open.
+
 In **Bootstrap failure with cleanup pending**, hover over **Deployment** (scroll
 sideways on phones). When v7 fails, the tab stays put. Click without moving.
 Check v7’s failed record, pending cleanup and v6 selection. One check changes
@@ -163,7 +167,9 @@ visible until **Credentials** opens. Repeat signed in.
    refresh action sends a deployment request. Repeat at phone width. This is
    simulated presentation proof; no notice does not establish healthy Git access.
 3. Open **Pages / Agent detail / Long version history**. Load older pages. The
-   viewed version stays selected; the last page returns focus to its picker.
+   viewed version stays selected. If focus stays on **Load older versions**, the
+   last page returns focus to **Viewing version**. Follow the story steps to
+   check that you can also move focus while a page loads.
 4. Open **Components / Native admin / Available**. **Open Agent UI** opens the
    selected version's interface directly in a new tab. Review the target and
    Gateway managed-mode warning. Check stopped, unsupported, denied, and failed

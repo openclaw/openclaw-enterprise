@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: 2026-12-04
-last_updated_session: authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2
+updated: 2026-12-07
+last_updated_session: authoring-run/0c893570-4707-4a65-b452-4b0c753de9bf
 ---
 
 # Production image upgrade flow
@@ -69,13 +69,15 @@ graph TD
     D -->|Yes| I
     I --> J{"Runtime release?"}
     J -->|No| AC{"Selected Agent still Ready?"}
-    AC -->|"Yes or not selected"| K["Hand off application checks"]
+    AC -->|"Yes or not selected"| K
     AC -->|No| X
     J -->|Yes| L["Reconcile journal and deploy Agents"]
     L --> M{"Deployment accepted?"}
     M -->|Unknown or refused| X
     M -->|Yes| O["Check revisions, Pods and Doctor"]
     O --> K
+    K{"Helm and both writers verified?"} -->|No| X
+    K -->|Yes| DONE["Record completion"]
 ```
 
 ## Execution Trace
@@ -315,14 +317,16 @@ admission, dispatch and completion.
 `scripts/upgrade-dispatch-state.py:transition`
 
 Flush intent before dispatch. Unresolved intents block sends. The journal retains
-accepted revisions, definite refusals and superseded receipts. Resume may retry
-refusals. Replacements must name the current failed revision. Unknown outcomes
-or stale journals require
-[recovery](../guides/deploy/production-upgrade-recovery.md).
+accepted revisions, definite refusals (retryable on resume) and superseded receipts.
+Replacements must name the current failed revision. [Reconcile](../guides/deploy/production-upgrade-recovery.md)
+unknown outcomes and stale journals.
 
-Verify authorized deployment status, revisions and Pod readiness on the
-candidate digest. [Gateway and Harness storage](../reference/drivers/kubernetes-compute/storage-and-credentials.md#gateway-storage)
-describes how state migration and retries gate runtime startup.
+Polls check Namespace, Agent and deployment IDs before saving status.
+Mismatches stop upgrades and preserve the last valid reply.
+
+Verify authorized deployment status, revisions and Ready Pods on the candidate digest.
+[Storage migration and retries](../reference/drivers/kubernetes-compute/storage-and-credentials.md#gateway-storage)
+gate runtime startup.
 
 Replacement gateways run read-only `openclaw doctor --lint --json --severity-min error`
 serially. `gateway_free_memory` requires one cgroup v2 reading above heap cap
@@ -333,13 +337,17 @@ See [Doctor recovery](../guides/deploy/production-upgrade-recovery.md#correct-a-
 
 ### 6. Hand off application verification
 
-Follow [release verification](../guides/deploy/production-upgrade.md#verify-the-release).
-`verify_agent_continuity` precedes terminal controller and Helm checks. Require
-one Running, Ready Pod per role. Replacement UIDs and completed init containers
-qualify. Eight results leave uniqueness unknown. Preserve running provider
-Harnesses. On failure, preserve observations and reconcile failed writes.
-Resume skips successful Helm and refuses after `completed`. The
-[served Console check](../release/container-promotion.md#verify-the-served-console)
+`verify_agent_continuity` checks observed provider Harnesses remain running.
+Each role needs one Running, Ready Pod. Replacement UIDs and completed init
+containers qualify. Eight results leave uniqueness unknown.
+
+After controller and Helm checks, `scripts/upgrade-deployment-identity.py:verify_completion`
+requires both rollout UIDs and generations, each with one updated, available
+replica. Preserve failed observations and reconcile writes.
+Resume skips successful Helm and refuses after `completed`.
+
+[Verify the release](../guides/deploy/production-upgrade.md#verify-the-release).
+The [Console check](../release/container-promotion.md#verify-the-served-console)
 accepts an image-bound digest.
 
 ### Read-only export after a split-layout refusal
@@ -376,6 +384,10 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 02:42: Verify both writers before completion. (authoring-run/0c893570-4707-4a65-b452-4b0c753de9bf - ff6135a9cb7a57753599d763a305df4b844fe512)
+
+- 2026-12-06 03:04: Verify the deployment identity before saving a poll result. (authoring-run/53138a6b-663a-4686-8320-df5a0836f13e - 410ca7c18e41cc4a0ae7b9bfb615bbc27355f053)
 
 - 2026-12-04 14:58: Reuse the checked routing conversion in protected comparisons. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - f76f20ffbdbcb1d8567cfdfa300601158ee74efb)
 - 2026-12-04 04:42: Keep the legacy delivery check before shutdown. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb7aac940e796b84c6c0ed609d96cb7834)

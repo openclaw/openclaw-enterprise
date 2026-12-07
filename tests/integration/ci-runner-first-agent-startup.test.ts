@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFile, mkdir, readFile, unlink } from "node:fs/promises";
+import { copyFile, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
@@ -512,4 +512,108 @@ test("reject ambiguous or non-failure startup records", async (t) => {
       },
     ],
   );
+});
+
+test("the browser failure summary keeps the call and only a visible terminal deployment code", async (t) => {
+  const root = await createRunnerFixture(t);
+  const helper = "openshell-owner-first-agent.ts";
+  await mkdir(join(root, "tests/helpers"));
+  await copyFile(
+    new URL(`../helpers/${helper}`, import.meta.url),
+    join(root, "tests/helpers", helper),
+  );
+  const name = "dev-up installs the pinned OpenShell profile in its owned k3d cluster";
+  const wait = "Waiting for the selected revision and Kubernetes gateway...\n";
+  const auth = "RUNTIME_AUTHENTICATION_FAILED";
+  const failure = `first-agent: The Agent deployment failed (${auth}). Check the deployment.\n`;
+
+  // A checkout path can hide a quote until ordinary redaction removes that path.
+  // The private report drops the authorization line instead. Both masks must agree.
+  const cases = [
+    ["initial", wait + failure, auth],
+    ["repeat", "progress ".repeat(90) + "\n" + wait + failure, auth],
+    ["initial", `authorization: ${root}/"open\n` + wait + failure, "unknown"],
+    ["initial", wait + failure.replace(auth, "AUTHORIZATION_DENIED"), "unknown"],
+    [
+      "initial",
+      wait + failure.trim() + " The Agent deployment failed (RUNTIME_LOGIN_FAILED).\n",
+      "unknown",
+    ],
+    ["initial", "Local Setup is missing.\n", "unknown"],
+  ] as const;
+  for (const [i, [call, stderr, code]] of cases.entries()) {
+    // Run the real caller against a controlled child. A sibling reports the
+    // identical exception through the ordinary path for a disclosure comparison.
+    await writeFile(
+      join(root, "scripts/first-agent.ts"),
+      `if (!process.env.FIXTURE_INITIAL_SUCCESS) {
+        process.stderr.write(${JSON.stringify(stderr)});
+        process.exitCode = 1;
+      }`,
+    );
+    await writeSingleFileRunnerLane(
+      root,
+      "measure",
+      "tests/integration/dev-up-openshell-k3d-real.test.mjs",
+      `
+import test from "node:test";
+import { runOwnerFirstAgent } from "../helpers/${helper}";
+async function run() {
+  if ("${call}" === "repeat") {
+    await runOwnerFirstAgent("initial", "browser", { ...process.env, FIXTURE_INITIAL_SUCCESS: "1" });
+  }
+  await runOwnerFirstAgent("${call}", "browser", process.env);
+}
+test("${name}", run);
+test("ordinary", run);
+`,
+    );
+    const results = join(root, `results/browser-${i}.json`);
+    const state = `state/browser-${i}.jsonl`;
+    const run = runRunnerSync(laneArgs(root, "measure", state, results));
+    assert.equal(run.status, 1, run.stderr);
+    const publicResult = await readFile(results, "utf8");
+    const artifact = receiptRecord(JSON.parse(publicResult));
+    const file = receiptRecord(receiptArray(artifact.files)[0]);
+    const [summary, ordinary] = receiptArray(file.tests).map(
+      (entry) => receiptRecord(receiptRecord(entry).error).message,
+    );
+    assert.ok(typeof summary === "string" && typeof ordinary === "string");
+    const reason =
+      code === "unknown" ? "Deployment code unavailable." : `The CLI reported ${code}.`;
+    const label = `First-Agent setup failed on the ${call} call. ${reason}`;
+    assert.ok(run.stderr.includes(label));
+    if (call === "repeat") {
+      // The new summary uses part of the same budget. Only a prefix of the
+      // previously visible text can follow it.
+      assert.ok(summary.startsWith(label + "\n") && summary.endsWith("... [truncated]"));
+      assert.ok(summary.length <= ordinary.length);
+      assert.ok(ordinary.startsWith(summary.slice(label.length + 1, -"... [truncated]".length)));
+    } else {
+      assert.equal(summary, label + "\n" + ordinary);
+    }
+    const detail = receiptRecord(
+      JSON.parse(await readFile(join(root, state + ".diagnostics.json"), "utf8")),
+    );
+    const failed = receiptRecord(receiptArray(detail.failures)[0]);
+    const [original, sibling] = receiptArray(failed.tests).map(
+      (entry) => receiptRecord(entry).message,
+    );
+    assert.equal(original, sibling);
+    assert.ok(typeof original === "string");
+    if (call === "repeat" || stderr.startsWith("authorization:")) {
+      assert.ok(!ordinary.includes(auth) && original.includes(auth));
+    }
+    if (stderr.startsWith("authorization:")) {
+      assert.ok(!(publicResult + run.stderr).includes(auth));
+    }
+    if (stderr.includes("AUTHORIZATION_DENIED")) {
+      assert.ok(
+        ordinary.includes("AUTHORIZATION_DENIED") && !original.includes("AUTHORIZATION_DENIED"),
+      );
+    }
+    if (call === "initial" && code === auth) {
+      assert.ok(summary.includes("Check the deployment."));
+    }
+  }
 });
