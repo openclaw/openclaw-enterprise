@@ -141,8 +141,9 @@ If the K3s channel lookup fails or times out, follow
 ### Start the OpenShell fail-closed profile
 
 Agents can [read public GitHub repositories](local-sandbox-network-policy.md#turn-off-public-git-reads)
-by default. For private access or writes,
-[register a GitHub App](../repository-credentials.md#register-the-app) after startup.
+by default. For [managed access](../repository-credentials.md#register-the-app),
+use the [Kubernetes-only quickstart](local-setup.md).
+The Compose Gateway lacks authentication.
 
 ```bash
 go build -trimpath -o bin/occ ./cmd/occ

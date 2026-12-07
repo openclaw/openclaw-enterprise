@@ -109,43 +109,62 @@ func TestLocalOpenShellGitDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Controller startup must select Console assignments even when the operator
-	// declines public reads and supplies no other network grants.
+	// Public Git reads are independent of whether the Gateway can carry managed credentials.
 	const program = `
 import assert from "node:assert/strict";
 import { loadInstallationConfiguration } from "./apps/controller/src/composition/installation-config.ts";
-const runtime = await loadInstallationConfiguration({
-  mode: "development", environment: { OCC_CONFIG_PATH: process.argv[1] },
-});
-assert.ok(runtime.repositoryAdmission?.live, "Console repository assignments must be available");
+import { startupConfiguration } from "./apps/controller/src/composition/startup-file.ts";
+const options = { mode: "development", environment: { OCC_CONFIG_PATH: process.argv[1] } };
+const { configuration } = await startupConfiguration(options, true);
+const gateway = configuration.backend.find(b => b.type === "openshell").configuration;
+const managed = process.argv[2] === "k3d";
+assert.equal(new URL(gateway.endpoint).protocol, managed ? "https:" : "http:");
+assert.equal(gateway.auth?.mode, managed ? "mtls" : undefined);
+assert.equal(configuration.backend.some(b => b.type === "github"), managed);
+assert.equal(Object.hasOwn(configuration, "repository"), managed);
+const runtime = await loadInstallationConfiguration(options);
+assert.equal(Boolean(runtime.repositoryAdmission?.live), managed);
 const { defaults } = runtime.nativeCredentialDelivery.sandbox.admitNetworkPolicy([], 1);
-assert.deepEqual(Object.keys(defaults), process.argv.slice(2));
+assert.deepEqual(Object.keys(defaults), process.argv.slice(3));
 `
-	for _, disable := range []bool{false, true} {
-		state := &developmentState{SandboxDriver: "openshell", Cluster: "occ-test", directory: t.TempDir()}
-		args := []string{"--input-type=module", "-e", program, filepath.Join(state.directory, "installation.yaml")}
-		if disable {
-			path := filepath.Join(state.directory, "policy.yaml")
-			if err := os.WriteFile(path, []byte("allowPublicGitReads: false\nnetworkPolicies: []\n"), 0600); err != nil {
+	for _, tc := range []struct {
+		name                          string
+		kubernetesOnly, disablePublic bool
+	}{
+		{"compose/default", false, false},
+		{"compose/disabled", false, true},
+		{"kubernetes/default", true, false},
+		{"kubernetes/disabled", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := &developmentState{SandboxDriver: "openshell", Cluster: "occ-test", directory: t.TempDir()}
+			if tc.kubernetesOnly {
+				state = kubernetesOnlyOpenShellState(t)
+			}
+			args := []string{"--input-type=module", "-e", program, filepath.Join(state.directory, "installation.yaml"), state.DeploymentMode}
+			if tc.disablePublic {
+				path := filepath.Join(state.directory, "policy.yaml")
+				if err := os.WriteFile(path, []byte("allowPublicGitReads: false\nnetworkPolicies: []\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				r := newRunner(Options{Repository: repository, SandboxNetworkPolicyFile: path})
+				policy, err := r.loadSandboxNetworkPolicies(t.Context(), "openshell")
+				if err != nil {
+					t.Fatal(err)
+				}
+				state.setSandboxNetworkPolicy(policy)
+			} else {
+				args = append(args, "oce-public-git-reads")
+			}
+			if err := writeInstallation(state, "runtime@"+profileTestDigest, &openShellDevelopmentAssets{}, "10.43.0.50", "", "10.42.0.1/32"); err != nil {
 				t.Fatal(err)
 			}
-			r := newRunner(Options{Repository: repository, SandboxNetworkPolicyFile: path})
-			policy, err := r.loadSandboxNetworkPolicies(context.Background(), "openshell")
-			if err != nil {
-				t.Fatal(err)
+			command := exec.Command("node", args...)
+			command.Dir = repository
+			if output, err := command.CombinedOutput(); err != nil {
+				t.Fatalf("load local OpenShell Installation: %v\n%s", err, output)
 			}
-			state.setSandboxNetworkPolicy(policy)
-		} else {
-			args = append(args, "oce-public-git-reads")
-		}
-		if err := writeInstallation(state, "runtime@"+profileTestDigest, &openShellDevelopmentAssets{}, "10.43.0.50", "", "10.42.0.1/32"); err != nil {
-			t.Fatal(err)
-		}
-		command := exec.Command("node", args...)
-		command.Dir = repository
-		if output, err := command.CombinedOutput(); err != nil {
-			t.Fatalf("load local OpenShell Installation: %v\n%s", err, output)
-		}
+		})
 	}
 }
 

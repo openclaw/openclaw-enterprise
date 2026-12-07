@@ -1586,14 +1586,15 @@ test(
               [{ host: "example.com", ports: [443] }],
             );
             const policies = sandbox.spec.policy.network_policies;
-            // Only assert launcher defaults on the fresh stack this test owns.
-            if (process.env.OCC_DEVELOPMENT_STATE_DIRECTORY === undefined) {
+            if (stack.ownsInstallation) {
               assert.ok(policies["oce-public-git-reads"]);
               assert.equal(Object.hasOwn(policies, "source-control"), false);
             }
             assert.ok(policies["workspace-node-enrollment"]);
           },
         });
+      } else if (stack.ownsInstallation) {
+        assert.fail("Fresh OpenShell setup did not record the python-web startup rule.");
       } else {
         context.diagnostic(
           "Existing stack has no python-web startup rule; override delivery was not exercised.",

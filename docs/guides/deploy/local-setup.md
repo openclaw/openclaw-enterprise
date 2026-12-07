@@ -100,7 +100,7 @@ The launcher enables TLS, mutual TLS and authentication for the OpenShell Gatewa
 ## 3. Prepare model credential delivery
 
 The launcher selects OCC TokenService, the OpenShell Credential Proxy and
-Console-managed GitHub access. For private repositories or writes,
+Console-managed GitHub access. For private access or writes, finish step 4,
 [register the App and assign repositories](../repository-credentials.md#register-the-app),
 then save and deploy the Agent's repository selections. See
 [Driver setup](../integrations/drivers.md#configure-managed-credential-delivery)

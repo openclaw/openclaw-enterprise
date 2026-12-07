@@ -1,7 +1,7 @@
 ---
 created: "2026-09-21"
-updated: 2026-12-06
-last_updated_session: authoring-run/badd0f9e-3798-45cf-ab70-2a1d4c42d9e0
+updated: 2026-12-07
+last_updated_session: authoring-run/ab266f13-2550-49df-a5cf-7f739ffc9d81
 ---
 
 # OpenShell Sandbox provisioning flow
@@ -137,11 +137,11 @@ persisted policies (maximum 1 MiB) before adding them to generated rules.
 Cleanup verifies cluster, project and volume ownership.
 See [startup network policy](../guides/deploy/local-sandbox-network-policy.md).
 
-`writeInstallation` selects the Console-managed GitHub Backend and Repo Driver
-for fresh local OpenShell installs. The guided setup scopes Codex package rules
-without changing Git settings. Kubernetes and EKS use
-`docs/snippets/openshell-quickstart/kubernetes/installation.jq`. All start
-without an App key or repository grants.
+`writeInstallation` selects the GitHub Backend and Repo Driver only for the
+Kubernetes-only profile, where `authenticatedOpenShell()` enables mutual TLS.
+Compose omits both. The Kubernetes and EKS guides use
+`docs/snippets/openshell-quickstart/kubernetes/installation.jq`.
+Operators supply App keys and grants.
 
 At revision admission, the OpenShell Driver adds an inspected GitHub read rule
 unless the operator disables it or supplies a conflicting rule. Saved revisions
@@ -407,6 +407,8 @@ setup, retry and restart under setgid parents. It excludes Kubernetes and model 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 08:18: Gate managed GitHub setup on Gateway authentication. (authoring-run/ab266f13-2550-49df-a5cf-7f739ffc9d81 - 3a72aa1ae)
 
 - 2026-12-06 03:01: Trace local GitHub setup and public Git reads at admission. (authoring-run/badd0f9e-3798-45cf-ab70-2a1d4c42d9e0 - 410ca7c18)
 

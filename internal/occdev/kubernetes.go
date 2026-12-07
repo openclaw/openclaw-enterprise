@@ -505,13 +505,16 @@ func writeInstallation(s *developmentState, reference string, openShell *openShe
 		config["drivers"].(map[string]any)["credential_proxy"] = map[string]string{
 			"id": openShellSandboxID, "implementation": "openshell",
 		}
-		// Console assignments supply GitHub credentials only after App registration.
-		const repo = "repository-credentials"
-		config["backend"] = []any{
-			openShellBackendConfiguration(s),
-			map[string]any{"id": "github-primary", "type": "github", "configuration": map[string]any{}, "drivers": map[string]string{"repo": repo}},
+		backends := []any{openShellBackendConfiguration(s)}
+		// Managed GitHub credentials require an authenticated Gateway. Public Git reads do not.
+		if s.authenticatedOpenShell() {
+			const repo = "repository-credentials"
+			backends = append(backends, map[string]any{
+				"id": "github-primary", "type": "github", "configuration": map[string]any{}, "drivers": map[string]string{"repo": repo},
+			})
+			config["repository"] = map[string]any{"id": repo, "configuration": map[string]int{"sessionDurationSeconds": 600}}
 		}
-		config["repository"] = map[string]any{"id": repo, "configuration": map[string]int{"sessionDurationSeconds": 600}}
+		config["backend"] = backends
 	}
 	data, err := yaml.Marshal(config)
 	if err != nil {
