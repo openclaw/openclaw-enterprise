@@ -960,6 +960,7 @@ export class PostgresHumanAuthentication {
     >,
     audit?: {
       readonly provider: string;
+      readonly providerId?: string;
       readonly subject: string;
       readonly attemptId: string;
     },
@@ -975,6 +976,7 @@ export class PostgresHumanAuthentication {
       audit !== undefined &&
       (!/^[a-z][a-z0-9-]{0,39}$/.test(audit.provider) ||
         !proof.providerId.startsWith(`${audit.provider}:`) ||
+        (audit.providerId !== undefined && audit.providerId !== proof.providerId) ||
         audit.subject !== proof.subject ||
         audit.subject.length === 0 ||
         audit.subject.length > 255 ||
@@ -1785,7 +1787,7 @@ export class PostgresHumanAuthentication {
       readonly subject?: string;
       readonly userId?: string;
     },
-    audit?: { readonly attemptId: string },
+    audit?: { readonly attemptId: string; readonly providerId?: string },
     requestId?: string,
   ): Promise<void> {
     const subject = identity?.subject;
@@ -1801,6 +1803,9 @@ export class PostgresHumanAuthentication {
       (provider !== undefined && !["google", "oidc"].includes(provider)) ||
       (audit !== undefined &&
         (provider === undefined || !/^[A-Za-z0-9_-]{43}$/.test(audit.attemptId))) ||
+      (audit?.providerId !== undefined &&
+        (!audit.providerId.startsWith(provider + ":") ||
+          !this.externalProviderIds.includes(audit.providerId))) ||
       (subject !== undefined &&
         (provider === undefined || !/^[\x21-\x7E]{1,255}$/.test(subject))) ||
       (userId !== undefined && (reason !== "ACCOUNT_DISABLED" || !userId)) ||

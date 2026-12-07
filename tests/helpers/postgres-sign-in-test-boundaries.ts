@@ -128,6 +128,26 @@ export async function injectLocalhost(
   return response(await injectRequest(app, method, url, options));
 }
 
+export async function attachOidc(
+  app: SignInApp,
+  headers: Record<string, string>,
+  userId: string,
+  subject: string,
+  provider?: { key: string; expectedIssuer: string; expectedClientId: string },
+) {
+  const { version } = await readAccount(app, headers, userId);
+  const path = "/api/auth/accounts/" + userId + "/providers/oidc";
+  const identity = { subject, expectedVersion: version };
+  if (provider === undefined) {
+    return injectLocalhost(app, "POST", path, { headers, body: identity });
+  }
+  const { key, expectedIssuer, expectedClientId } = provider;
+  return injectLocalhost(app, "POST", path + "/" + key, {
+    headers,
+    body: { ...identity, expectedIssuer, expectedClientId },
+  });
+}
+
 export async function passwordSignIn(
   app: App,
   origin: string,
