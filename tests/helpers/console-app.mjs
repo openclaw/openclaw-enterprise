@@ -705,15 +705,20 @@ export async function createConsoleAppFixture(t, options = {}) {
   /**
    * @param {string} method
    * @param {string} path
-   * @param {{session?: RequestSession | null | undefined, headers?: Record<string, string>, body?: unknown}} [options]
+   * @param {{session?: RequestSession | null | undefined, headers?: Record<string, string>, body?: unknown, timeout?: number}} [options]
    */
-  async function request(method, path, { session = adminSession, headers = {}, body } = {}) {
+  async function request(
+    method,
+    path,
+    { session = adminSession, headers = {}, body, timeout } = {},
+  ) {
     const result = await rawRequest(method, path, {
       headers:
         session === null
           ? headers
           : authenticatedHeaders(session, { origin: new URL(authBaseURL).origin, ...headers }),
       body,
+      ...(timeout === undefined ? {} : { timeout }),
     });
     const payload = result.response.status === 204 ? {} : parseJson(result);
     return {
