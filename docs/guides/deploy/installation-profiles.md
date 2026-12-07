@@ -206,20 +206,24 @@ Rendering does not resolve provider addresses or create a provider allowlist.
 
 ### External sign-in and trusted proxies
 
-Activation of Google or OIDC sign-in is one-way, so keep the selected provider in
-later renders. `controlPlane.google: {}` uses the chart's Secret defaults.
-`controlPlane.oidc` requires `issuer`, `authorizationUrl`, `tokenUrl` and `jwksUrl`;
-see [OIDC setup](oidc-sign-in.md). Both require an HTTPS Console origin and the
-existing `recoveryUserId`. Google disables native access; OIDC supports it. To use host-only exchange,
-set `controlPlane.agentNativeAdminSessionMode: "host-only-exchange"` and use
-same-site HTTPS Console and Agent domains.
+Google and [OIDC](oidc-sign-in.md) require an HTTPS Console origin and the
+existing `recoveryUserId`. After activation, you can
+[remove an OIDC provider](oidc-operations.md#manage-multiple-oidc-providers)
+if another external provider remains configured. To remove the last provider,
+[return to password-only sign-in](auth-maintenance.md#deactivate-external-sign-in)
+with all writers stopped.
 
-For Keycloak, start with the [production profile example](oidc-keycloak.md#render-the-production-profile).
+- `controlPlane.google: {}` uses the default Secret. Google disables native access.
+- For OIDC, set `issuer`, `authorizationUrl`, `tokenUrl`, `jwksUrl` and optional
+  [`enrollment`](../../reference/authentication/team-enrollment.md) together.
+  Choose one location for all provider settings. Use `controlPlane.oidc` or
+  [`controlPlane.oidc.providers.<key>`](../../reference/settings/oidc.md#multiple-oidc-providers).
+  Each named entry requires its own `secretName`.
+- For host-only exchange, use OIDC without Google, same-site HTTPS Console and
+  Agent domains, and `controlPlane.agentNativeAdminSessionMode: "host-only-exchange"`.
 
-Use `controlPlane.oidc.enrollment` for the
-[enrollment policy](../../reference/authentication/team-enrollment.md), including
-admission, initial Role and Group selection. `controlPlane.github` is rejected;
-existing installations must follow the [upgrade instructions](oidc-upgrade.md).
+See the [Keycloak example](oidc-keycloak.md#render-the-production-profile).
+Replace retired `controlPlane.github` using the [upgrade instructions](oidc-upgrade.md).
 Follow [external sign-in activation](production-installation.md#enable-external-browser-sign-in)
 before enabling the provider. Confirm existing users' attachments before selecting
 `passwordSignIn: "recovery-only"`.
@@ -231,8 +235,9 @@ through a shared proxy address. A source-preserving load balancer needs no prese
 
 Client-ID and client-secret Secret keys must differ; an omitted key counts as
 the chart default (`client-id` or `client-secret`).
-Each credential Secret is dedicated: `bootstrapCredentialsSecretName`, a sign-in
-`secretName` (default `occ-google-login` or `occ-oidc-login`),
+Each credential Secret is dedicated: `bootstrapCredentialsSecretName`, each sign-in
+`secretName` (defaults are `occ-google-login` for Google and `occ-oidc-login`
+for unnamed OIDC),
 `gatewayApiKeySecretName`, `databaseCa.secretName` (which may equal
 `repository.publicCaSecretName`), the ChatGPT admin Secret (with
 `codex.managedServiceAccounts`) and each repository Secret must differ from
@@ -242,7 +247,8 @@ short release names) and root CA (`occ-gateway-<hash>-root`) Secrets the chart
 generates, and, with `controlPlane.loggingCollector.enabled`, from
 `occ-otel-collector-config` and `occ-otel-collector-exporter`.
 
-`google` and `oidc` accept `secretName`, `clientIdKey`, and `clientSecretKey`. OIDC also accepts `tokenAuth`, `displayName` and `enrollment`.
+Providers accept `secretName`, `clientIdKey` and `clientSecretKey`. OIDC also
+accepts `tokenAuth` and `displayName`.
 `trustedProxy` accepts `clientAddressHeader`, required for the `generic` preset.
 Preflight refuses `x-occ-client-ip`, `cookie`, `forwarded`, `authorization`, `host`,
 `origin`, and `x-api-key`; use a header that carries plain client addresses, such as
@@ -294,8 +300,8 @@ cannot set either field. A broker restart can interrupt sessions.
 
 ## Render files
 
-Run the renderer from the repository root with Node.js satisfying `engines.node` in the release checkout's `package.json`. With native
-admin, run `pnpm install` first: the public suffix check uses the API's list.
+Use Node.js matching `engines.node` in the release's `package.json`.
+Run `pnpm install` at the repository root before rendering any profile.
 
 ```sh
 node scripts/render-installation-profile.ts \

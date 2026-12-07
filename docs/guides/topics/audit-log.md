@@ -219,7 +219,8 @@ Using approved database access, inspect recent sign-in outcomes:
 ```sql
 SELECT occurred_at, outcome,
        details -> '__occAuditMetadata' ->> 'reasonCode' AS reason,
-       details ->> 'provider' AS provider, details ->> 'subject' AS subject,
+       details ->> 'provider' AS provider, details ->> 'providerId' AS provider_id,
+       details ->> 'subject' AS subject,
        details ->> 'attemptId' AS attempt_id
 FROM occ.audit_events
 WHERE action = 'authentication.login'
@@ -228,11 +229,12 @@ WHERE action = 'authentication.login'
 ORDER BY occurred_at DESC;
 ```
 
-Failures before identity verification omit `subject`. To trace one attempt, the
-user can share only `attemptId` from `/api/auth/providers/oidc/start` or
-`/api/auth/providers/google/start` (never authorization URLs, callbacks,
-cookies, or codes). Unmatched callbacks have no audit row, and `attemptId` does
-not correlate separate attempts.
+For named OIDC providers, use `provider_id` to distinguish identical subjects
+from different issuer and client pairs. Older records may omit it. Failures
+before identity verification omit `subject`. To trace one attempt, ask for
+only the `attemptId` from the provider's start response. Keep authorization
+URLs, callbacks, cookies and codes private. Unmatched callbacks have no audit
+row. Each attempt has its own ID.
 
 ## Read an Agent’s audit events
 

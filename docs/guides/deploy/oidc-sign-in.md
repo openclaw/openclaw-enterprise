@@ -1,8 +1,8 @@
 # Enable OIDC sign-in
 
-Generic OpenID Connect (OIDC) lets people sign in through one configured identity
-provider (IdP). For an existing OCE account, attach the person's exact IdP identity
-explicitly. To create new accounts at first login, configure
+Generic OpenID Connect (OIDC) lets people sign in through one or more configured
+identity providers (IdPs). For an existing OCE account, attach the person's exact IdP
+identity explicitly. To create new accounts at first login, configure
 [OIDC enrollment](../../reference/authentication/team-enrollment.md) with an
 admission rule and initial access. Neither path links accounts by email.
 For existing direct GitHub installations, follow the [upgrade procedure](oidc-upgrade.md).
@@ -12,7 +12,8 @@ It uses the same guarded
 as Google: exact `Origin` checks, PKCE (`S256`), one-use state, the
 `__Host-` browser-binding cookie, the shared admission limits, eight-hour sessions, and
 the `attemptId`, login receipt and one-use result exchange. You can enable OIDC alone or
-together with Google. One issuer is supported per Installation.
+together with Google, using either one top-level provider or up to eight named providers
+under `auth.oidc.providers.<key>`.
 
 ## Requirements
 
@@ -32,20 +33,25 @@ together with Google. One issuer is supported per Installation.
 
 ## Register the client
 
-Create a confidential web client (authorization code flow, no implicit grant) with one
-redirect URI: `OCC_AUTH_BASE_URL` followed by `/api/auth/providers/oidc/callback`, for
-example `https://occ.example.com/api/auth/providers/oidc/callback`. The controller
-sends PKCE and a nonce. It requests `openid`, adding `email`, `profile` and
+Create a confidential web client for each provider. Use the authorization code
+flow and disable the implicit grant. Append the correct callback path to
+`OCC_AUTH_BASE_URL` and register that exact redirect URI.
+
+- For a single provider under `auth.oidc`, use `/api/auth/providers/oidc/callback`.
+  At most one named provider can keep this path with `legacyCallback: true`.
+- For each other [named provider](#multiple-oidc-providers), use
+  `/api/auth/providers/oidc/<key>/callback`. For example, register
+  `https://occ.example.com/api/auth/providers/oidc/staff/callback` for `staff`.
+
+The controller sends PKCE and a nonce. It requests `openid`, adding `email`, `profile` and
 configured additional scopes when enrollment is enabled. Save the client ID and secret to protected files.
 
 For first-login account creation, configure the IdP to include a standard `email`
 and the admission group claim in its signed ID token. A single group may be a
-string; multiple groups use an array of strings. Set
-`auth.oidc.enrollment.createAccount.requireVerifiedEmail: false` only when your
-policy permits creating accounts with unverified email. The default is `true`.
-The same field works in `controlPlane.oidc.enrollment` for installation profiles
-and in the `OCC_AUTH_OIDC_ENROLLMENT` JSON object. See the
-[enrollment policy](../../reference/authentication/team-enrollment.md) for claim
+string; multiple groups use an array of strings. In that provider's
+`enrollment` settings, set `createAccount.requireVerifiedEmail: false` only when
+your policy permits accounts with unverified email. The default is `true`.
+See the [enrollment policy](../../reference/authentication/team-enrollment.md) for claim
 validation, initial access and collision handling.
 
 Copy four values from the IdP's discovery document
@@ -70,8 +76,10 @@ The `issuer` value must equal the ID token's `iss` exactly, trailing slash inclu
 
 ## Configure the chart
 
-Create a dedicated Secret, distinct from every other Secret the chart reads, including
-the Google one:
+The example configures one provider. For [named providers](#multiple-oidc-providers),
+repeat the Secret command with each provider's name, keys and files. Use a
+dedicated Secret distinct from every other Secret the chart reads, including
+the Google Secret.
 
 ```bash
 kubectl -n openclaw-system create secret generic occ-oidc-login \
@@ -79,7 +87,7 @@ kubectl -n openclaw-system create secret generic occ-oidc-login \
   --from-file=client-secret=/secure/occ/oidc-client-secret
 ```
 
-Then set these values:
+For the single provider, set these values:
 
 ```yaml
 auth:
@@ -125,6 +133,19 @@ Enable it with the same stopped maintenance as
 anyone who can reach the Console can read the label and the IdP's authorization URL, as
 they could by starting a sign-in; neither is secret, but choose a label you are content to
 publish.
+
+## Multiple OIDC providers
+
+To offer up to eight IdPs, configure `auth.oidc.providers.<key>` instead of the
+top-level single-provider fields (`auth.oidc.enabled: true` and any shared
+`caSecretName`/`caSecretKey` stay under `auth.oidc`). Each provider requires its own
+dedicated `secretName`, a distinct `(issuer, clientId)` pair, and a distinct
+label after ignoring case and collapsing repeated spaces (including “Google” when enabled).
+[Register each client](#register-the-client) with its exact callback.
+Attach subjects to a named provider with
+`POST /api/auth/accounts/:userId/providers/oidc/:providerKey`. See
+[OIDC controller settings](../../reference/settings/oidc.md#multiple-oidc-providers)
+and [single-to-multi-provider upgrade](oidc-upgrade.md#upgrade-from-single-provider-to-multiple-oidc-providers).
 
 ## Trust a private IdP CA
 
@@ -271,25 +292,50 @@ OCE identifies an IdP account only by the ID token's `sub` claim for this issuer
 
 As a human Installation administrator, [sign in as a human administrator](../../reference/authentication/service-api-keys.md#sign-in-as-a-human-administrator)
 so `OCC_URL`, `OCC_ORIGIN` and `OCC_SESSION_COOKIE_JAR` are set, and set `USER_ID` to the
-account's `id`. Read the account version, then attach:
+account's `id`. Set `SUBJECT` to the person's exact `sub`.
+
+For a **named provider**, use its key even if it keeps the legacy callback. Verify
+the subject, issuer and client ID together in the IdP. Set `ISSUER` and
+`CLIENT_ID` to those exact values, including any trailing slash in the issuer.
+Never send the client secret. This example uses the key `partner`.
+
+```bash
+PROVIDER=oidc/partner
+IDENTITY="$(jq -n --arg subject "$SUBJECT" --arg issuer "$ISSUER" \
+  --arg client "$CLIENT_ID" \
+  '{subject: $subject, expectedIssuer: $issuer, expectedClientId: $client}')"
+```
+
+For **flat single-provider configuration**, use the following settings instead.
+Keep configuration stable until attachment completes. This route targets the
+current legacy provider, including a named provider with `legacyCallback: true`,
+without checking issuer or client ID.
+
+```bash
+PROVIDER=oidc
+IDENTITY="$(jq -n --arg subject "$SUBJECT" '{subject: $subject}')"
+```
+
+Read the account version and attach the identity.
 
 ```bash
 VERSION="$(curl --fail-with-body --silent --show-error \
   --cookie "$OCC_SESSION_COOKIE_JAR" -H "Origin: $OCC_ORIGIN" \
   "$OCC_URL/api/auth/accounts/$USER_ID" | jq -er .data.version)" &&
-jq -n --arg subject '<sub>' --argjson version "$VERSION" \
-  '{subject: $subject, expectedVersion: $version}' |
+jq --argjson version "$VERSION" '. + {expectedVersion: $version}' <<<"$IDENTITY" |
   curl --fail-with-body --silent --show-error \
     --cookie "$OCC_SESSION_COOKIE_JAR" -H "Origin: $OCC_ORIGIN" \
     -H 'Content-Type: application/json' --data-binary @- \
-    "$OCC_URL/api/auth/accounts/$USER_ID/providers/oidc"
+    "$OCC_URL/api/auth/accounts/$USER_ID/providers/$PROVIDER"
 ```
 
 The subject is 1–255 printable ASCII characters without spaces. The call returns `409`
-when OIDC is off, the version is stale, the account is disabled, or another account
+when the named provider no longer matches, OIDC is off, the version is stale,
+the account is disabled, or another account
 holds the subject ("The external identity is already assigned."). Attachment advances
 the account version and ends the account's sessions. The method's `providerId` starts
-with `oidc:`.
+with `oidc:`. If the provider changed, verify the subject again under the intended
+issuer and client before preparing a new request.
 
 Before detaching an identity, have the person start a new session on the same
 account with a sign-in method they will keep. If they cannot sign in, stop.
