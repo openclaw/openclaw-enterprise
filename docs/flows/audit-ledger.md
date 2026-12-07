@@ -210,6 +210,13 @@ page, OCC commits `openclaw.audit.agent.read` (actor, Agent, request ID, window,
 projection version, count). Cursors are encrypted, bound to session, Agent, and
 window, and expire after 15 minutes.
 
+For both the timeline and a linked message, PostgreSQL selects eligible events
+in the authorized transaction. `packages/occ/src/state/postgres-agent-audit.ts:postgresRuntimeEvidenceStore`
+reads the selected runtime details from those same rows by Agent scope and event ID.
+`projectAgentAuditRows` checks that each result matches the selected ID and action
+in order, including the extra row used for pagination, then projects the public fields.
+A failed check withholds the result. If the initial link check fails, OCC does not contact the Gateway.
+
 ### 7. A Gateway reports work for one revision
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:ensureGatewayRuntimeAudit`
@@ -385,6 +392,8 @@ do not issue those receipts.
 
 - 2026-12-07 01:01: Check observations against the producing revision. (authoring-run/55871333-f519-40bb-863c-3be5fa894e52 - 0659012cf623ce6e12f79c509bb432c2b230215d)
 - 2026-12-07 00:50: Check retained Gateway collection before enrollment. (authoring-run/42bd9bcb-762e-411f-b064-345b30a84c53 - ef2966ddb11c03f1c75105e097a6cfe09aeefa68)
+- 2026-12-04 10:30: Trace the PostgreSQL runtime evidence read for pages and linked messages. (authoring-run/19a661a6-7191-4460-9b04-08ac601c7ee0 - 00cd8bbeae5478bd83f457bfc6479e2ea328af3f)
+
 - 2026-12-04 04:42: Distinguish Repository broker receipts from retired Proxy records. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb7aac940e796b84c6c0ed609d96cb7834)
 - 2026-12-04 00:00: Trace how Compute saves the tool delivery mode and how the Gateway applies it. (authoring-run/d7206df1-e117-40a9-9e0e-a912eef46184 - c101f83e19a9090acb3a157198d588c2918aaef3)
 - 2026-12-03: Trace tool admission, approvals, linked tool content, single-spool deduplication, OpenShell network enrollment, and send-receipt authorization. (authoring-run/3aa6a9c1-7c85-46e2-b8f5-c6a60134905f)

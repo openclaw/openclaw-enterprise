@@ -4689,6 +4689,13 @@ export function createAgentDetailRepositoryScenarios(
       "Reset, remove example/application, and select example/handbook. Save succeeds with inherited Read-only access.",
     ],
   } satisfies AgentDetailScenario;
+  const repositorySaveConflict = {
+    path: "/namespaces/ns_00000000-0000-4000-8000-000000000001/agents/agt_00000000-0000-4000-8000-000000000001",
+    method: "PATCH",
+    status: 409,
+    code: "RESOURCE_CONFLICT",
+    once: true,
+  };
   const staleGitHubAccountClear = {
     ...repositoryEditor,
     name: "Reload after a stale GitHub account Clear",
@@ -4702,12 +4709,8 @@ export function createAgentDetailRepositoryScenarios(
     repositoryAssignmentVersion: "a".repeat(32),
     rules: [
       {
-        path: "/namespaces/ns_00000000-0000-4000-8000-000000000001/agents/agt_00000000-0000-4000-8000-000000000001",
-        method: "PATCH",
-        status: 409,
-        code: "RESOURCE_CONFLICT",
+        ...repositorySaveConflict,
         details: [{ path: "/expectedRepositoryAssignmentVersion", code: "INVALID_VALUE" }],
-        once: true,
       },
     ],
     description:
@@ -4755,5 +4758,18 @@ export function createAgentDetailRepositoryScenarios(
     repositoryCollaboratorReadOnly,
     staleGitHubAccountClear,
     staleRepositorySelection,
+    repositoryApprovalConflict: {
+      ...staleGitHubAccountClear,
+      name: "Review GitHub choices after a refused save",
+      rules: [repositorySaveConflict],
+      description:
+        "The first repository save conflicts with the saved state. The response does not identify an assignment change.",
+      steps: [
+        "Select Website (acme/site) and save repository access. Check that the selection stays visible and the message explains Cancel.",
+        "Select Cancel. Check that the account stays assigned and Website is no longer selected.",
+        "Select Website again and save. Check for Repository access saved.",
+      ],
+      gap: "The preview simulates the refusal and keeps the same choices. The Controller-backed browser test changes the GitHub approval.",
+    } satisfies AgentDetailScenario,
   };
 }
