@@ -1322,7 +1322,15 @@ export async function allowAgentAuditRead(
     });
   }
   await grant("read_audit");
-  return { readAudit, readMessage, grantContent: () => grant("read_audit_content") };
+  const readResponse = (suffix: string) =>
+    api("GET", path + suffix, undefined, { response: "envelope" });
+  return {
+    readAudit,
+    readMessage,
+    readResponse,
+    principalId,
+    grantContent: () => grant("read_audit_content"),
+  };
 }
 
 type AuditReader = Awaited<ReturnType<typeof allowAgentAuditRead>>;
@@ -2037,6 +2045,7 @@ export async function checkLinkedChat(
   revisionId: string,
   reader: AuditReader,
   runtimeSource: "codex" | "openclaw",
+  { checkGrant = true } = {},
 ) {
   const gateway = await readyGateway(stack, agent.id, revisionId);
   const sessionKey = `agent:main:message-${randomUUID()}`;
@@ -2071,11 +2080,11 @@ export async function checkLinkedChat(
     reader,
     first.turn,
     { messageId: ids.first, text: first.text },
-    { checkGrant: true },
+    { checkGrant },
   );
   await assertAgentAuditMessage(reader, second.turn, { messageId: ids.second, text: second.text });
   log(`${agent.label}: both audit messages matched their chats after the content grant`);
-  return first;
+  return { ...first, second };
 }
 
 const codexWorkspaceFile = "USER.md";

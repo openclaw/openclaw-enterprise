@@ -7,6 +7,11 @@ on:
       - main
   merge_group:
   workflow_dispatch:
+    inputs:
+      first_agent_smoke_local_parquet:
+        description: Also test local Parquet publication and recovery in First Agent Smoke
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -593,6 +598,8 @@ jobs:
         run: node scripts/ci/first-agent-smoke.ts images
       - name: Install, deploy, chat, stop and start
         id: smoke
+        env:
+          OCC_FIRST_AGENT_SMOKE_LOCAL_PARQUET: ${{ github.event_name == 'workflow_dispatch' && inputs.first_agent_smoke_local_parquet && '1' || '0' }}
         run: node scripts/ci/first-agent-smoke.ts run
       - name: Verify First Agent Smoke retirement notices
         if: ${{ !cancelled() && (steps.smoke.outcome == 'success' || steps.smoke.outcome == 'failure') }}

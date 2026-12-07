@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  AGENT_AUDIT_PAGE_LIMIT,
   AGENT_HTTP_CHAT_AUDIT_ACTIONS,
   AGENT_LIFECYCLE_AUDIT_ACTIONS,
   RUNTIME_AUDIT_ACTIONS,
@@ -10,7 +11,19 @@ import {
 } from "@openclaw-enterprise/contracts";
 
 import { PersistedStateInvalidError } from "../errors.ts";
-import type { AgentScope, RuntimeEvidence, RuntimeEvidenceStore } from "../ports/agent-audit.ts";
+import type {
+  AgentAuditMaterialization,
+  AgentAuditRead,
+  AgentScope,
+  RuntimeEvidence,
+  RuntimeEvidenceStore,
+} from "../ports/agent-audit.ts";
+import {
+  localRuntimeEvidenceStore,
+  sha256,
+  unavailable,
+  type RuntimeBinding,
+} from "./local-runtime-evidence.ts";
 
 function sqlStringList(actions: readonly string[]): string {
   return actions.map((action) => `'${action}'`).join(", ");
@@ -34,7 +47,7 @@ const pageWindow = `namespace_id = $1
 const pageOrder = "ORDER BY occurred_at DESC, id DESC LIMIT $7";
 const evidenceColumns =
   "id, occurred_at, kind, action, outcome, actor_id, details, resource_kind, resource_id";
-const publicColumns = `id, to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "occurredAt",
+const publicColumns = `id, occurred_at AS sort_time, to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "occurredAt",
          kind, action, outcome, actor_id AS "actorId",
          details->'__occAuditMetadata'->>'requestId' AS "requestId"`;
 
@@ -42,21 +55,12 @@ const publicColumns = `id, to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T
 // link nor the transcript alone establishes which action was reviewed. Apply
 // this check before listing a link and again when opening it. The partial
 // audit_events_auto_review_idx index narrows each lookup to the Agent and review.
-const eligibleReasonLink = `(
-    candidate.action <> 'openclaw.runtime.tool_content.linked'
-    OR candidate.details->>'contentKind' = 'arguments'
-    OR (candidate.details->>'contentKind' = 'classifierReason' AND (
-      SELECT count(*) = 1 AND bool_and(
-        verdict.occurred_at <= statement_timestamp()
-        AND candidate.details->>'reviewStatus' = CASE verdict.details->>'decision'
-          WHEN 'allow-once' THEN 'approved'
-          WHEN 'deny' THEN 'denied'
-          WHEN 'expired' THEN 'timed_out'
-          WHEN 'cancelled' THEN 'aborted'
-        END
-      )
+const verdictJoin = `LEFT JOIN LATERAL (
+      SELECT min(verdict.id) AS verdict_id
       FROM occ.audit_events AS verdict
-      WHERE verdict.namespace_id = candidate.namespace_id
+      WHERE candidate.action = 'openclaw.runtime.tool_content.linked'
+        AND candidate.details->>'contentKind' = 'classifierReason'
+        AND verdict.namespace_id = candidate.namespace_id
         AND verdict.resource_kind = 'agent' AND verdict.resource_id = candidate.resource_id
         AND verdict.kind = 'runtime_activity'
         AND verdict.action = 'openclaw.runtime.approval.resolved'
@@ -69,7 +73,21 @@ const eligibleReasonLink = `(
         AND verdict.details->>'turnId' = candidate.details->>'turnId'
         AND verdict.details->>'toolCallId' = candidate.details->>'toolCallId'
         AND verdict.details->>'toolName' = candidate.details->>'toolName'
-    ) AND NOT EXISTS (
+      HAVING count(*) = 1 AND bool_and(
+        verdict.occurred_at <= statement_timestamp()
+        AND candidate.details->>'reviewStatus' = CASE verdict.details->>'decision'
+          WHEN 'allow-once' THEN 'approved'
+          WHEN 'deny' THEN 'denied'
+          WHEN 'expired' THEN 'timed_out'
+          WHEN 'cancelled' THEN 'aborted'
+        END
+      )
+    ) AS review ON true`;
+
+const eligibleReasonLink = `(
+    candidate.action <> 'openclaw.runtime.tool_content.linked'
+    OR candidate.details->>'contentKind' = 'arguments'
+    OR (review.verdict_id IS NOT NULL AND NOT EXISTS (
       SELECT 1 FROM occ.audit_events AS other
       WHERE other.namespace_id = candidate.namespace_id
         AND other.resource_kind = 'agent' AND other.resource_id = candidate.resource_id
@@ -88,10 +106,56 @@ const eligibleReasonLink = `(
     ))
   )`;
 
+// Join only the bounded selection. A binding must remain visible even when its
+// batch is retired or damaged, so it can never turn back into an SQL-only row.
+function evidenceJoin(alias: "candidate" | "page" | "support") {
+  return `LEFT JOIN LATERAL (
+    SELECT binding.event_id AS bound_id, jsonb_build_object(
+      'batch', binding.batch_id, 'record', binding.record_sha256, 'source', binding.source_sha256,
+      'currentSource', encode(sha256(convert_to(${alias}.details::text, 'UTF8')), 'hex'),
+      'installationId', batch.installation_id, 'namespaceId', batch.namespace_id, 'agentId', batch.agent_id,
+      'segment', batch.segment_sha256, 'membership', batch.membership_sha256, 'retired', batch.retired
+    ) AS binding
+    FROM occ.runtime_evidence_bindings binding
+    LEFT JOIN occ.runtime_evidence_batches batch ON batch.id = binding.batch_id
+    WHERE binding.event_id = ${alias}.id
+  ) AS evidence ON true`;
+}
+
+// Allow one maximum page of additional published records. Keep them separate
+// from pagination and disclosure counts, but in the same statement snapshot.
+const maxSupportingEvents = AGENT_AUDIT_PAGE_LIMIT;
+
+function withSupportingEvidence(selection: string) {
+  return `WITH selected AS (${selection}), required AS (
+      SELECT verdict_id AS id FROM selected
+      UNION
+      SELECT jsonb_array_elements_text(correlation->'bound') FROM selected
+    ), extra AS (
+      SELECT support.id, support.kind, support.action, evidence.binding, true AS supporting
+      FROM required JOIN occ.audit_events AS support ON support.id = required.id
+      ${evidenceJoin("support")}
+      WHERE support.namespace_id = $1 AND support.resource_kind = 'agent' AND support.resource_id = $2
+        AND support.kind = 'runtime_activity' AND evidence.bound_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM selected WHERE selected.id = support.id)
+      LIMIT ${maxSupportingEvents + 1}
+    )
+    SELECT event FROM (
+      SELECT to_jsonb(selected) - 'sort_time' AS event, sort_time, id FROM selected
+      UNION ALL
+      SELECT to_jsonb(extra), NULL, id FROM extra
+    ) AS records
+    ORDER BY sort_time DESC NULLS LAST, id DESC`;
+}
+
 // The reader checks the active revision after it verifies both Agent audit grants.
-export const SELECT_LINKED_AUDIT_MESSAGE = `
-  SELECT ${publicColumns}, details AS "runtimeDetails"
+export const SELECT_LINKED_AUDIT_MESSAGE = withSupportingEvidence(`
+  SELECT ${publicColumns}, verdict_id, NULL::jsonb AS correlation,
+         details->>'agentRevisionId' AS "linkedRevisionId",
+         CASE WHEN evidence.bound_id IS NULL THEN details END AS "runtimeDetails", evidence.binding
   FROM occ.audit_events AS candidate
+  ${verdictJoin}
+  ${evidenceJoin("candidate")}
   WHERE namespace_id = $1 AND resource_kind = 'agent' AND resource_id = $2 AND id = $3
     AND ${eligibleReasonLink}
     AND kind = 'runtime_activity'
@@ -99,12 +163,12 @@ export const SELECT_LINKED_AUDIT_MESSAGE = `
     AND ((action IN ('openclaw.runtime.turn.started', 'openclaw.runtime.turn.completed')
           AND details ? 'messageId')
       OR (action = 'openclaw.runtime.tool_content.linked' AND details ? 'transcriptMessageId'))
-`;
+`);
 
 // Bound each source in page order before merging it with the other sources, then
 // run correlated lookups only for the final page rows.
-export const SELECT_AGENT_AUDIT = `
-  SELECT ${publicColumns},
+export const SELECT_AGENT_AUDIT = withSupportingEvidence(`
+  SELECT ${publicColumns}, verdict_id,
          details->>'operationId' AS "operationId",
          details->>'workId' AS "workId", details->>'attemptId' AS "attemptId",
          details->>'workState' AS "workState",
@@ -118,21 +182,33 @@ export const SELECT_AGENT_AUDIT = `
            AND details->>'finishedAt' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$'
            AND pg_input_is_valid(details->>'startedAt', 'timestamp with time zone')
            AND pg_input_is_valid(details->>'finishedAt', 'timestamp with time zone') THEN (
-           SELECT CASE WHEN count(DISTINCT ROW(turn.details->>'sessionId', turn.details->>'turnId')) = 1
-             THEN min(turn.details->>'turnId') END
-           FROM occ.audit_events AS turn
-           WHERE turn.namespace_id = $1 AND turn.resource_kind = 'agent' AND turn.resource_id = $2
-             AND turn.kind = 'runtime_activity'
-             AND turn.action IN ('openclaw.runtime.turn.started', 'openclaw.runtime.turn.completed')
-             AND turn.details->>'agentRevisionId' = page.details->>'revisionId'
-             AND turn.details->>'sessionId' IS NOT NULL
-             AND turn.occurred_at BETWEEN (page.details->>'startedAt')::timestamptz - interval '5 seconds'
-                                      AND (page.details->>'finishedAt')::timestamptz + interval '5 seconds'
-             AND turn.occurred_at <= statement_timestamp()
-             AND encode(sha256(convert_to('audit-chat-completion-v1:' || (turn.details->>'turnId'), 'UTF8')), 'hex')
-               = page.details->>'completionIdHash'
-         ) END AS "turnId",
-         CASE WHEN kind = 'runtime_activity' THEN details END AS "runtimeDetails",
+           WITH matches AS (
+             SELECT turn.details->>'sessionId' AS session_id, turn.details->>'turnId' AS turn_id,
+                    binding.event_id AS bound_id
+             FROM occ.audit_events AS turn
+             LEFT JOIN occ.runtime_evidence_bindings AS binding ON binding.event_id = turn.id
+             WHERE turn.namespace_id = $1 AND turn.resource_kind = 'agent' AND turn.resource_id = $2
+               AND turn.kind = 'runtime_activity'
+               AND turn.action IN ('openclaw.runtime.turn.started', 'openclaw.runtime.turn.completed')
+               AND turn.details->>'agentRevisionId' = page.details->>'revisionId'
+               AND turn.details->>'sessionId' IS NOT NULL
+               AND turn.occurred_at BETWEEN (page.details->>'startedAt')::timestamptz - interval '5 seconds'
+                                        AND (page.details->>'finishedAt')::timestamptz + interval '5 seconds'
+               AND turn.occurred_at <= statement_timestamp()
+               AND encode(sha256(convert_to('audit-chat-completion-v1:' || (turn.details->>'turnId'), 'UTF8')), 'hex')
+                 = page.details->>'completionIdHash'
+           )
+           -- Count every session before limiting bound IDs. At most $7 IDs
+           -- can already be on the page. Keep one more to detect overflow.
+           SELECT CASE WHEN count(DISTINCT ROW(session_id, turn_id)) = 1 THEN
+             jsonb_build_object(
+               'turnId', CASE WHEN count(bound_id) = 0 THEN min(turn_id) END,
+               'bound', ARRAY(SELECT bound_id FROM matches WHERE bound_id IS NOT NULL
+                              ORDER BY bound_id LIMIT $7::bigint + ${maxSupportingEvents + 1})
+             ) END
+           FROM matches
+         ) END AS correlation,
+         CASE WHEN kind = 'runtime_activity' AND evidence.bound_id IS NULL THEN details END AS "runtimeDetails", evidence.binding,
          agent_lifecycle AS "agentLifecycle",
          CASE WHEN agent_lifecycle AND resource_kind = 'agent_revision' THEN resource_id
            WHEN agent_lifecycle AND action IN ('openclaw.agents.provision.checkpoint',
@@ -145,7 +221,7 @@ export const SELECT_AGENT_AUDIT = `
                                                   'openclaw.agents.provision.failure')
            THEN details->>'phase' END AS "provisioningPhase"
   FROM (
-    (SELECT ${evidenceColumns}, false AS agent_lifecycle
+    (SELECT ${evidenceColumns}, false AS agent_lifecycle, NULL::text AS verdict_id
       FROM occ.audit_events
       WHERE ${pageWindow}
         AND (CASE WHEN resource_kind = 'agent' THEN resource_id ELSE details->>'agentId' END) = $2
@@ -158,21 +234,22 @@ export const SELECT_AGENT_AUDIT = `
                 AND details->>'attemptId' IS NOT NULL))))
       ${pageOrder})
     UNION ALL
-    (SELECT ${evidenceColumns}, false AS agent_lifecycle
+    (SELECT ${evidenceColumns}, false AS agent_lifecycle, verdict_id
       FROM occ.audit_events AS candidate
+      ${verdictJoin}
       WHERE ${pageWindow}
         AND resource_kind = 'agent' AND kind = 'runtime_activity' AND resource_id = $2
         AND action IN (${runtimeActionSql})
         AND ${eligibleReasonLink}
       ${pageOrder})
     UNION ALL
-    (SELECT ${evidenceColumns}, false AS agent_lifecycle
+    (SELECT ${evidenceColumns}, false AS agent_lifecycle, NULL::text AS verdict_id
       FROM occ.audit_events
       WHERE ${pageWindow} AND resource_kind = 'agent' AND resource_id = $2
         AND kind = 'mutation' AND action IN (${httpChatActionSql})
       ${pageOrder})
     UNION ALL
-    (SELECT ${evidenceColumns}, true AS agent_lifecycle
+    (SELECT ${evidenceColumns}, true AS agent_lifecycle, NULL::text AS verdict_id
       FROM occ.audit_events
       WHERE ${pageWindow} AND resource_kind = 'agent' AND resource_id = $2
         AND ${lifecyclePredicate}
@@ -181,7 +258,7 @@ export const SELECT_AGENT_AUDIT = `
     (SELECT lifecycle.*
       FROM occ.agent_revisions AS revision
       CROSS JOIN LATERAL (
-        SELECT ${evidenceColumns}, true AS agent_lifecycle
+        SELECT ${evidenceColumns}, true AS agent_lifecycle, NULL::text AS verdict_id
         FROM occ.audit_events
         WHERE ${pageWindow} AND resource_kind = 'agent_revision' AND resource_id = revision.id
           AND ${lifecyclePredicate}
@@ -191,8 +268,8 @@ export const SELECT_AGENT_AUDIT = `
       ORDER BY lifecycle.occurred_at DESC, lifecycle.id DESC LIMIT $7)
     ${pageOrder}
   ) AS page
-  ORDER BY page.occurred_at DESC, page.id DESC
-`;
+  ${evidenceJoin("page")}
+`);
 
 type ControlPlaneEntry = Exclude<
   AgentAuditEntry,
@@ -264,6 +341,153 @@ export function postgresRuntimeEvidenceStore(
       }
       return eventIds.map((id) => records.get(id) ?? invalidEvidence());
     },
+  };
+}
+
+function selectedBinding(scope: AgentScope, row: Record<string, unknown>): RuntimeBinding {
+  const value = row.binding;
+  if (value === null || typeof value !== "object") {
+    return unavailable();
+  }
+  const b = value as Record<string, unknown>;
+  if (
+    row.kind !== "runtime_activity" ||
+    typeof row.id !== "string" ||
+    typeof row.action !== "string" ||
+    b.installationId !== scope.installationId ||
+    b.namespaceId !== scope.namespaceId ||
+    b.agentId !== scope.agentId ||
+    b.retired !== false ||
+    typeof b.source !== "string" ||
+    b.currentSource !== b.source ||
+    typeof b.segment !== "string" ||
+    typeof b.membership !== "string" ||
+    typeof b.record !== "string"
+  ) {
+    return unavailable();
+  }
+  return {
+    id: row.id,
+    action: row.action,
+    record: b.record,
+    segment: b.segment,
+    membership: b.membership,
+  };
+}
+
+function correlatedTurn(
+  row: Record<string, unknown>,
+  records: ReadonlyMap<string, RuntimeEvidence>,
+) {
+  const correlation = row.correlation;
+  if (correlation === null) {
+    return undefined;
+  }
+  if (
+    typeof correlation !== "object" ||
+    !("bound" in correlation) ||
+    !Array.isArray(correlation.bound)
+  ) {
+    return unavailable();
+  }
+  if (correlation.bound.length === 0) {
+    return "turnId" in correlation ? correlation.turnId : unavailable();
+  }
+  let turnId: string | undefined;
+  let sessionId: string | undefined;
+  for (const id of correlation.bound) {
+    const record = records.get(id);
+    if (
+      record?.details === undefined ||
+      (record.action !== "openclaw.runtime.turn.started" &&
+        record.action !== "openclaw.runtime.turn.completed") ||
+      record.details.agentRevisionId !== row.chatRevisionId ||
+      typeof record.details.turnId !== "string" ||
+      typeof record.details.sessionId !== "string" ||
+      (turnId !== undefined && turnId !== record.details.turnId) ||
+      (sessionId !== undefined && sessionId !== record.details.sessionId)
+    ) {
+      return unavailable();
+    }
+    turnId = record.details.turnId;
+    sessionId = record.details.sessionId;
+  }
+  if (sha256(`audit-chat-completion-v1:${turnId}`) !== row.completionIdHash) {
+    return unavailable();
+  }
+  return turnId;
+}
+
+export async function selectRuntimeEvidence(
+  scope: AgentScope,
+  rows: readonly Record<string, unknown>[],
+  directory: string | undefined,
+  materialized?: AgentAuditMaterialization,
+): Promise<AgentAuditRead<AgentAuditEntry[]>> {
+  const selected = rows.filter((row) => row.supporting !== true);
+  if (rows.length - selected.length > maxSupportingEvents) {
+    return unavailable();
+  }
+  // Recheck the ordered page, lookahead, enrichment and every binding,
+  // including the verdict behind a link after the Gateway responds.
+  const identity = sha256(JSON.stringify([scope, rows]));
+  if (materialized !== undefined && materialized.identity !== identity) {
+    return unavailable();
+  }
+  const bindings = rows
+    .filter((row) => row.binding !== null)
+    .map((row) => selectedBinding(scope, row));
+  if (bindings.length > 0 && materialized === undefined) {
+    if (directory === undefined) {
+      return unavailable();
+    }
+    const store = localRuntimeEvidenceStore(directory, scope, bindings);
+    return {
+      kind: "load",
+      load: async () => ({
+        identity,
+        records: await store.read(
+          scope,
+          bindings.map((b) => b.id),
+        ),
+      }),
+    };
+  }
+  const records = materialized?.records ?? [];
+  if (records.length !== bindings.length) {
+    return unavailable();
+  }
+  // SQL owns link eligibility. The publisher binds the source digest used by
+  // that decision to the projected record digest checked by the file reader.
+  const verified = new Map<string, RuntimeEvidence>();
+  for (const [index, binding] of bindings.entries()) {
+    const record = records[index];
+    if (
+      record === undefined ||
+      record.id !== binding.id ||
+      record.action !== binding.action ||
+      projectRuntimeAgentAuditDetails(record.action, record.details) === undefined
+    ) {
+      return unavailable();
+    }
+    verified.set(record.id, record);
+  }
+  const resolved = selected.map((row) => ({
+    ...row,
+    turnId: correlatedTurn(row, verified),
+    runtimeDetails:
+      row.binding === null
+        ? row.runtimeDetails
+        : (verified.get(row.id as string) ?? unavailable()).details,
+  }));
+  return {
+    kind: "ready",
+    identity,
+    value: await projectAgentAuditRows(
+      scope,
+      resolved,
+      postgresRuntimeEvidenceStore(scope, resolved),
+    ),
   };
 }
 

@@ -69,10 +69,10 @@ export function postgresAgentAuditState(
       }),
     holdResource: (unit, installationId, namespaceId, agentId) =>
       state.holdAgentAuditResource(unit, installationId, namespaceId, agentId),
-    list: (unit, namespaceId, agentId, selection) =>
-      state.listAgentAuditInTransaction(unit, namespaceId, agentId, selection),
-    findMessageLink: (unit, namespaceId, agentId, auditEventId) =>
-      state.findAgentAuditMessageLink(unit, namespaceId, agentId, auditEventId),
+    list: (unit, namespaceId, agentId, selection, materialized) =>
+      state.listAgentAuditInTransaction(unit, namespaceId, agentId, selection, materialized),
+    findMessageLink: (unit, namespaceId, agentId, auditEventId, materialized) =>
+      state.findAgentAuditMessageLink(unit, namespaceId, agentId, auditEventId, materialized),
   };
 }
 

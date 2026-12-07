@@ -61,6 +61,10 @@ import {
   publicReadTurn,
   type RetirementNotices,
 } from "./first-agent-smoke/reader.ts";
+import {
+  createEvidenceClaim,
+  proveLocalRuntimeEvidence,
+} from "./first-agent-smoke/runtime-evidence.ts";
 import { observeChannelProxyWorkspaceReads } from "./first-agent-smoke/workspace-reads.ts";
 
 export {
@@ -137,6 +141,11 @@ async function readSmokeImageEnvironment(): Promise<NodeJS.ProcessEnv> {
 }
 
 async function smoke() {
+  const option = process.env.OCC_FIRST_AGENT_SMOKE_LOCAL_PARQUET;
+  if (option !== undefined && option !== "0" && option !== "1") {
+    throw new Error("OCC_FIRST_AGENT_SMOKE_LOCAL_PARQUET must be 0 or 1");
+  }
+  const localEvidence = option === "1";
   const images = await readSmokeImageEnvironment();
   const modelDirectory = images.OCC_FIRST_AGENT_SMOKE_MODEL_DIRECTORY;
   if (!modelDirectory) {
@@ -219,7 +228,8 @@ async function smoke() {
       ),
     );
     const reader = await smokeStep("install-reader", async () => {
-      const installedReader = await configureSmokeInstallation(stack);
+      const claim = localEvidence ? await createEvidenceClaim(stack) : undefined;
+      const installedReader = await configureSmokeInstallation(stack, claim);
       // Gateway audit ingestion is available only on the chart's private listener.
       const ordinaryAudit = await fetch(new URL("/internal/runtime-audit", stack.origin), {
         method: "POST",
@@ -376,6 +386,11 @@ async function smoke() {
       await expectPersistedRuntimeAudit(stack, embeddedRevision, await readEmbeddedAudit());
     });
     assert.deepEqual(await apiProcess(stack), servingApi, "the API restarted during enrollment");
+    if (localEvidence) {
+      await step("publish and read local runtime evidence", () =>
+        proveLocalRuntimeEvidence(stack, embedded.agent, embeddedRevision, embeddedReader),
+      );
+    }
     const controlWorkspace = `<!-- First Agent Smoke channel proxy control ${randomUUID()} -->\n`;
     const controlWorkspaceDuringMove = `<!-- First Agent Smoke during peer move ${randomUUID()} -->\n`;
     await step("write and read the control Agent's workspace before channel setup", () =>

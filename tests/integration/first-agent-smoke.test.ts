@@ -2096,6 +2096,24 @@ process.exit(71);`,
   }
 });
 
+test("a misspelled local evidence option cannot silently skip the installed proof", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "first-agent-evidence-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const script = fileURLToPath(new URL("../../scripts/ci/first-agent-smoke.ts", import.meta.url));
+  const child = spawnSync(process.execPath, [script, "run"], {
+    encoding: "utf8",
+    env: {
+      PATH: directory,
+      OCC_FIRST_AGENT_SMOKE_DIRECTORY: directory,
+      OCC_FIRST_AGENT_SMOKE_LOCAL_PARQUET: "true",
+    },
+    timeout: 10_000,
+  });
+  assert.ifError(child.error);
+  assert.equal(child.status, 1);
+  assert.match(child.stderr, /OCC_FIRST_AGENT_SMOKE_LOCAL_PARQUET must be 0 or 1/);
+});
+
 test("chat proof accepts the deterministic assistant answer", () => {
   for (const content of [chatNonce, ` \t${chatNonce}\r\n`]) {
     assertChatReply({ ...validChatReply, content }, chatNonce, "embedded");

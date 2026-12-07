@@ -1887,6 +1887,7 @@ test(
       [120, "preConfigurationCredentialSources"],
       [121, "preGitHubAssignmentVersion"],
       [122, "preStrandsBoxGitHubRepositoryReads"],
+      [123, "preRuntimeEvidence"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3647,6 +3648,7 @@ test(
       [120, "preConfigurationCredentialSources"],
       [121, "preGitHubAssignmentVersion"],
       [122, "preStrandsBoxGitHubRepositoryReads"],
+      [123, "preRuntimeEvidence"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6540,6 +6542,7 @@ test(
       [120, "preConfigurationCredentialSources"],
       [121, "preGitHubAssignmentVersion"],
       [122, "preStrandsBoxGitHubRepositoryReads"],
+      [123, "preRuntimeEvidence"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6708,6 +6711,7 @@ test(
       [120, "preConfigurationCredentialSources"],
       [121, "preGitHubAssignmentVersion"],
       [122, "preStrandsBoxGitHubRepositoryReads"],
+      [123, "preRuntimeEvidence"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7378,6 +7382,7 @@ test(
       [120, "preConfigurationCredentialSources"],
       [121, "preGitHubAssignmentVersion"],
       [122, "preStrandsBoxGitHubRepositoryReads"],
+      [123, "preRuntimeEvidence"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7410,6 +7415,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [123, "CREATE TRIGGER"],
                 [122, "CREATE FUNCTION"],
                 [121, "CREATE FUNCTION"],
                 // Fail after 0123 replaces the binding validator so rollback must restore it.
@@ -7587,6 +7593,10 @@ test(
             SELECT 1 FROM pg_constraint WHERE conrelid='occ.agent_revisions'::regclass
             AND conname='agent_revisions_repository_policy_reader_version'
           ) THEN RETURN; END IF;`;
+        } else if (history === "preRuntimeEvidence") {
+          // Reject the final trigger after the binding guard and batch function exist.
+          failAt =
+            "IF to_regprocedure('occ.guard_runtime_evidence_batch()') IS NULL THEN RETURN; END IF;";
         } else if (prefix >= 58) {
           failAt =
             "IF to_regclass('occ.credential_delivery_reductions') IS NULL THEN RETURN; END IF;";

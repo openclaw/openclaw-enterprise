@@ -63,6 +63,7 @@ type SharedApiSettings = HumanLoginConfiguration & {
   readonly nativeAdmin: NativeAdminAccessConfig;
   readonly agentRuntimeLogsEnabled: boolean;
   readonly controlPlaneAuditEnabled: boolean;
+  readonly localRuntimeEvidenceDirectory?: string;
 };
 
 type ApiSettings = SharedApiSettings &
@@ -340,6 +341,9 @@ function configuration(env: ApiEnvironment): ApiSettings {
     nativeAdmin,
     agentRuntimeLogsEnabled,
     controlPlaneAuditEnabled: auditEnabled,
+    ...(env.OCC_LOCAL_RUNTIME_EVIDENCE_DIRECTORY === undefined
+      ? {}
+      : { localRuntimeEvidenceDirectory: env.OCC_LOCAL_RUNTIME_EVIDENCE_DIRECTORY }),
   };
   if (listener.mode === "production") {
     return Object.freeze({

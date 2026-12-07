@@ -1621,6 +1621,56 @@ export const auditEvents = occSchema.table(
   ],
 );
 
+export const runtimeEvidenceBatches = occSchema.table(
+  "runtime_evidence_batches",
+  {
+    id: uuid("id").primaryKey(),
+    installationId: text("installation_id")
+      .notNull()
+      .references(() => installation.id),
+    namespaceId: text("namespace_id").notNull(),
+    agentId: text("agent_id").notNull(),
+    segmentSha256: text("segment_sha256").notNull(),
+    membershipSha256: text("membership_sha256").notNull(),
+    retired: boolean("retired").notNull().default(false),
+  },
+  (table) => [
+    check(
+      "runtime_evidence_batches_segment_sha256_check",
+      sql`${table.segmentSha256} ~ '^[a-f0-9]{64}$'`,
+    ),
+    check(
+      "runtime_evidence_batches_membership_sha256_check",
+      sql`${table.membershipSha256} ~ '^[a-f0-9]{64}$'`,
+    ),
+  ],
+);
+
+export const runtimeEvidenceBindings = occSchema.table(
+  "runtime_evidence_bindings",
+  {
+    eventId: text("event_id")
+      .primaryKey()
+      .references(() => auditEvents.id),
+    batchId: uuid("batch_id")
+      .notNull()
+      .references(() => runtimeEvidenceBatches.id),
+    sourceSha256: text("source_sha256").notNull(),
+    recordSha256: text("record_sha256").notNull(),
+  },
+  (table) => [
+    index("runtime_evidence_bindings_batch").on(table.batchId),
+    check(
+      "runtime_evidence_bindings_source_sha256_check",
+      sql`${table.sourceSha256} ~ '^[a-f0-9]{64}$'`,
+    ),
+    check(
+      "runtime_evidence_bindings_record_sha256_check",
+      sql`${table.recordSha256} ~ '^[a-f0-9]{64}$'`,
+    ),
+  ],
+);
+
 export const controllerWork = occSchema.table(
   "controller_work",
   {

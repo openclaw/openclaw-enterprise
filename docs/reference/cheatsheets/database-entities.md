@@ -526,6 +526,29 @@ See the [audit guide](../../guides/topics/audit-log.md).
 - `outcome`
 - `details`
 
+### `runtime_evidence_batches`
+
+Identifies one [local publication](../../guides/topics/local-runtime-evidence.md),
+its Agent, file and membership digests, and whether the operator retired it.
+
+- `id`
+- `installation_id`
+- `namespace_id`
+- `agent_id`
+- `segment_sha256`
+- `membership_sha256`
+- `retired`
+
+### `runtime_evidence_bindings`
+
+Binds each published audit event to one batch and the digests of its SQL source
+and its published record. The binding remains after retirement.
+
+- `event_id`
+- `batch_id`
+- `source_sha256`
+- `record_sha256`
+
 ### `gateway_runtime_audit_grants`
 
 Identifies the Agent revision and Harness for each Gateway audit credential.

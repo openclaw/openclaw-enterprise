@@ -316,6 +316,101 @@ test("the single audit switch configures private Gateway HTTPS and scopes audit 
   );
 });
 
+test(
+  "only the API reads the existing evidence volume and only the one-off publisher can write",
+  tooling,
+  async () => {
+    const name = "openclaw-runtime-evidence-publisher";
+    const directory = "/var/lib/openclaw/runtime-evidence";
+    const variable = "OCC_LOCAL_RUNTIME_EVIDENCE_DIRECTORY";
+    const setting = "controlPlaneAudit.localRuntimeEvidenceClaim";
+    const renderEvidence = async (overrides) =>
+      resources((await renderProductionChart(overrides)).stdout);
+    for (const enabled of [false, true]) {
+      const objects = await renderEvidence({
+        "controlPlaneAudit.enabled": "true",
+        "database.caSecretName": "database-ca",
+        ...(enabled ? { [setting]: "evidence-data" } : {}),
+      });
+      for (const component of ["api", "worker"]) {
+        const pod = findResource(objects, "Deployment", `openclaw-enterprise-${component}`).spec
+          .template.spec;
+        const container = pod.containers.find((item) => item.name === component);
+        const volume = pod.volumes.find((v) => v.name === "runtime-evidence");
+        const mount = container.volumeMounts.find((v) => v.name === "runtime-evidence");
+        const env = container.env.find((item) => item.name === variable);
+        if (enabled && component === "api") {
+          assert.deepEqual(volume.persistentVolumeClaim, {
+            claimName: "evidence-data",
+            readOnly: true,
+          });
+          assert.equal(mount.mountPath, directory);
+          assert.equal(mount.readOnly, true);
+          assert.equal(env.value, directory);
+        } else {
+          assert.equal(volume, undefined);
+          assert.equal(mount, undefined);
+          assert.equal(env, undefined);
+        }
+      }
+      const template = findResource(objects, "PodTemplate", name);
+      const policy = findResource(objects, "NetworkPolicy", name);
+      assert.equal(Boolean(template), enabled);
+      assert.equal(Boolean(policy), enabled);
+      if (!enabled) {
+        continue;
+      }
+      const pod = template.template.spec;
+      const [container] = pod.containers;
+      assert.equal(pod.restartPolicy, "Never");
+      assert.equal(pod.automountServiceAccountToken, false);
+      assert.equal(pod.securityContext.runAsUser, 1000);
+      assert.equal(container.securityContext.readOnlyRootFilesystem, true);
+      assert.deepEqual(container.command, ["node", "scripts/publish-runtime-evidence.ts"]);
+      assert.equal(container.image, values["images.controller"]);
+      assert.equal(container.env.find((e) => e.name === variable).value, directory);
+      assert.equal(
+        container.env.find((e) => e.name === "OCC_MIGRATION_DATABASE_URL").valueFrom.secretKeyRef
+          .key,
+        "migration-url",
+      );
+      assert.deepEqual(
+        pod.volumes.find((v) => v.name === "runtime-evidence").persistentVolumeClaim,
+        { claimName: "evidence-data" },
+      );
+      const mount = container.volumeMounts.find((v) => v.name === "runtime-evidence");
+      assert.equal(mount.mountPath, directory);
+      assert.notEqual(mount.readOnly, true);
+      assert.equal(
+        pod.volumes.find((v) => v.name === "database-ca").secret.secretName,
+        "database-ca",
+      );
+      assert.equal(container.volumeMounts.find((v) => v.name === "database-ca").readOnly, true);
+      const labels = policy.spec.podSelector.matchLabels;
+      for (const [key, value] of Object.entries(labels)) {
+        assert.equal(template.template.metadata.labels[key], value);
+      }
+      assert.deepEqual(policy.spec.egress.at(-1), {
+        to: [{ ipBlock: { cidr: "10.45.0.12/32" } }],
+        ports: [{ protocol: "TCP", port: 5432 }],
+      });
+    }
+    await assert.rejects(
+      renderEvidence({ [setting]: "../claim" }),
+      /must be a Kubernetes resource name/,
+    );
+    await assert.rejects(renderEvidence({ [setting]: "true" }), /must be a string/);
+    await assert.rejects(
+      renderEvidence({
+        [setting]: "evidence-data",
+        "database.caSecretName": "database-ca",
+        "database.caMountPath": directory,
+      }),
+      /must be distinct/,
+    );
+  },
+);
+
 test("console themes mount only on the API and restart it when the checksum changes", async () => {
   const defaults = await resources((await renderProductionChart()).stdout);
   const themed = await resources(

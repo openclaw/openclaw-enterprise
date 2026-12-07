@@ -25,6 +25,18 @@ export interface AgentAuditSelection {
   readonly after?: { readonly occurredAt: string; readonly id: string };
 }
 
+/** A request-local result loaded after leaving both the transaction and session queue. */
+export interface AgentAuditMaterialization {
+  readonly identity: string;
+  readonly records: readonly RuntimeEvidence[];
+}
+
+export type AgentAuditRead<T, Pending extends object = object> =
+  | { readonly kind: "ready"; readonly identity: string; readonly value: T }
+  | ({ readonly kind: "load"; readonly load: () => Promise<AgentAuditMaterialization> } & Pending);
+
+export type WithAuditSession = <T>(work: () => Promise<T>) => Promise<T>;
+
 /** Holds current resource and authorization state through the disclosure commit. */
 export interface AgentAuditState<Unit> {
   supportsAuthorization(
@@ -44,11 +56,13 @@ export interface AgentAuditState<Unit> {
     namespaceId: string,
     agentId: string,
     selection: AgentAuditSelection,
-  ): Promise<readonly AgentAuditEntry[]>;
+    materialized?: AgentAuditMaterialization,
+  ): Promise<AgentAuditRead<readonly AgentAuditEntry[]>>;
   findMessageLink(
     unit: Unit,
     namespaceId: string,
     agentId: string,
     auditEventId: string,
-  ): Promise<AgentAuditMessageLink | undefined>;
+    materialized?: AgentAuditMaterialization,
+  ): Promise<AgentAuditRead<AgentAuditMessageLink | undefined, { readonly revisionId: string }>>;
 }

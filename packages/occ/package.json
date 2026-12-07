@@ -23,6 +23,8 @@
     "@openclaw-enterprise/iam": "workspace:*",
     "@openclaw-enterprise/utils": "workspace:*",
     "drizzle-orm": "0.45.4",
+    "hyparquet": "1.33.2",
+    "hyparquet-writer": "0.18.1",
     "pg": "8.23.1",
     "pg-connection-string": "2.14.1"
   }
