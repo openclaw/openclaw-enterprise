@@ -101,8 +101,9 @@ First Agent grants the Agent permission to use the selected Source. Embedded
 OpenClaw and plain Kubernetes Codex receive a static key directly. Both paths
 require `--development` each time First Agent deploys because tools can read
 the key. First Agent checks the choice before asking for or replacing the key.
-It can inspect an existing deployment without that flag. Codex with OpenShell
-uses Credential Proxy.
+On retry, it can resume an accepted deployment without that flag. If it needs
+a new deployment, it checks the flag before restoring a grant or transport
+credential. Codex with OpenShell uses Credential Proxy.
 
 Use the [Local Setup guide](../guides/deploy/local-setup.md) for the supported
 profiles and [deployment recovery](../guides/operate/local-setup-troubleshooting.md#first-agent-deployment-fails)

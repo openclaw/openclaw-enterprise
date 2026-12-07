@@ -73,7 +73,9 @@ the console. Use the operator workflow for those Agents.
 | **Operator-managed credentials** | Use credentials configured by the runtime operator.                                                              |
 | **ChatGPT service account**      | Select an already issued account in the Namespace.                                                               |
 
-The Installation's selected delivery profile determines compatibility. A managed Proxy requires its matching model preset or supported OAuth login. The older interceptor accepts only a plain static API key Source. Direct Codex supports static API keys and imported `codex-pat` Sources when the operator has enabled development deployments. Embedded OpenClaw accepts static Sources, including approved static Template Sources, with development enabled; it does not accept PATs or renewable credentials. Its Gateway and tools can read the key directly, and Template routes do not restrict that use.
+The selected delivery profile determines compatibility. A managed Proxy requires its matching model preset or supported OAuth login. The older interceptor accepts only a plain static API key Source.
+
+For direct Codex and Embedded OpenClaw, select [Development mode](../../reference/agents/deployment.md#development-mode) each time you deploy. Direct Codex supports static API keys and imported `codex-pat` Sources. Embedded OpenClaw accepts static API keys, including approved static Template Sources. It rejects PATs and renewable credentials. Its Gateway and tools can read the key directly, so Template routes cannot restrict its use.
 
 Source `read` permits discovery. Saving an existing binding requires Agent `update`, Configuration `read`, exact Source `operate`, and any other existing bound-resource authority checked by the API. A known Source reference does not require metadata discovery. **Save authentication source** saves the canonical Source binding for a future deployment and preserves unrelated Source bindings. Source updates require a redeployment.
 

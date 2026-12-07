@@ -3084,6 +3084,7 @@ exec "$0.fixture" "$@"
   }
 
   for (const [scenario, name, denyAdmission] of [
+    ["embedded", "an oversized Configuration cannot hide an Embedded deployment before Stop"],
     [
       "worker-only",
       "an oversized draft still lets a conflicting policy refuse the channel one-off before Stop",
@@ -3286,6 +3287,7 @@ exec "$0.fixture" "$@"
           },
           spec: { policyTypes: ["Egress"], podSelector, egress },
         });
+        const executionMode = scenario === "embedded" ? "embedded" : "dedicated";
         const inventory = restartInventory();
         const [tenant] = inventory.namespaces;
         const proxyHostname = "openclaw-enterprise-slack-proxy.system.svc";
@@ -3294,6 +3296,7 @@ exec "$0.fixture" "$@"
           agent: true,
           controllerOnly: true,
           channelTransition: true,
+          agentExecutionMode: executionMode,
           ...(workerLog && {
             preflightResults: { worker: { phase: "Succeeded", log: workerLog } },
           }),
@@ -3314,7 +3317,7 @@ exec "$0.fixture" "$@"
           inventoryNamespaces: [
             {
               ...tenant,
-              agents: tenant!.agents.map((agent) => ({ ...agent, executionMode: "dedicated" })),
+              agents: tenant!.agents.map((agent) => ({ ...agent, executionMode })),
             },
           ],
           chart: {
@@ -3350,9 +3353,9 @@ exec "$0.fixture" "$@"
           },
           configurationValues: {
             cfg_agt_test: {
-              channels,
-              // The conflict case exceeds the API draft budget with unrelated settings.
-              ...(conflict && {
+              ...(executionMode === "dedicated" && { channels }),
+              // Exceed the Configuration budget without dropping the deployment check.
+              ...((conflict || scenario === "embedded") && {
                 plugins: {
                   entries: {
                     knowledge: { config: { note: randomBytes(1100 * 1024).toString("base64") } },
@@ -3518,7 +3521,11 @@ exec "$0.fixture" "$@"
                 agentId: "agt_test",
                 name: "Mail triage",
                 configurationId: "cfg_agt_test",
-                workload: { executionMode: "dedicated", harnessAuth: null, repositoryAccess: null },
+                workload: {
+                  executionMode,
+                  harnessAuth: { method: "credential_source" },
+                  repositoryAccess: null,
+                },
               },
             ],
             configurations: { cfg_agt_test: { channels } },
@@ -3565,6 +3572,16 @@ exec "$0.fixture" "$@"
             f.executionReads.filter((path) => path.endsWith("/networkpolicies")),
             [],
           );
+        }
+        if (scenario === "embedded") {
+          assert.match(failure.stderr, /Configuration values do not fit/);
+          assert.match(
+            failure.stderr,
+            /Agent agt_test .*Embedded Agents share the Gateway.*deploy it manually with --development/,
+          );
+          assert.deepEqual(f.stopRequests, []);
+          await assertStoppedBeforeWriters(f);
+          return;
         }
         if (scenario === "worker-patch-denied") {
           assert.deepEqual(f.stopRequests, []);
@@ -3923,34 +3940,6 @@ exec "$0.fixture" "$@"
     const state = await f.state();
     assert.equal(state.dispatches, 1);
     assert.deepEqual(requireRecoveryPreflight(state).secrets, {});
-  });
-
-  test("an oversized Configuration cannot hide an Embedded deployment before Stop", async (t) => {
-    if (skipWithoutHelm(t, realHelm)) {
-      return;
-    }
-    const f = await fixture(t, {
-      agentExecutionMode: "embedded",
-      chart: { installation: (installation) => installation },
-      agent: true,
-      configurationValues: {
-        cfg_agt_test: {
-          plugins: {
-            entries: {
-              knowledge: { config: { note: randomBytes(1100 * 1024).toString("base64") } },
-            },
-          },
-        },
-      },
-    });
-    const failure = await runForFailure(f.run);
-    assert.match(failure.stderr, /Configuration values do not fit/);
-    assert.match(
-      failure.stderr,
-      /Agent agt_test .*Embedded Agents share the Gateway.*deploy it manually with --development/,
-    );
-    assert.deepEqual(f.stopRequests, []);
-    await assertStoppedBeforeWriters(f);
   });
 
   registerUpgradePreflightDraftBudgetTest(repository);

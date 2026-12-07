@@ -480,8 +480,13 @@ export function registerFirstAgentDeploymentCases({
             /synthetic-model-key|replacement-model-key/,
           );
           await unlink(credentialFile);
+          // Retrying this replacement needs a fresh deployment. Refuse before
+          // restoring a grant the operator has since removed.
+          binding = undefined;
           assert.match(await runFirstAgentAsync(env), /rerun with --development/);
+          assert.equal(binding, undefined);
           assert.match(await runFirstAgentAsync(env, "--development"), refused);
+          assert.ok(binding);
           assert.deepEqual(unexpected, []);
           return;
         }

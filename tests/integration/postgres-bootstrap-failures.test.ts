@@ -643,6 +643,7 @@ test(
       `/namespaces/${namespaceId}/agents/${agentId}/deploy`,
       apiKey,
       202,
+      { development: true },
     );
     assert.ok(isConfigurationDocument(revision.configuration));
     assert.equal(admittedLoggingLevel(revision.configuration), "warn");

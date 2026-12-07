@@ -809,9 +809,10 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
       controller,
       agent,
       agentExecutionMode,
-      ...(agentExecutionMode === "dedicated" && {
-        revisionPods: [runtimePod(), runtimePod({ containerName: "agent" })],
-      }),
+      ...(agent &&
+        agentExecutionMode === "dedicated" && {
+          revisionPods: [runtimePod(), runtimePod({ containerName: "agent" })],
+        }),
       workerPlacement,
       simulatePair,
       capabilityReplies,
