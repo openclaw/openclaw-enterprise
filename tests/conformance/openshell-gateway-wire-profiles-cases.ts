@@ -8,6 +8,7 @@ import {
   type WireRequest,
 } from "./openshell-gateway-wire-fixture.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
+import { OpenShellGatewayFailure } from "../../apps/controller/src/backends/openshell/gateway-errors.ts";
 
 export function registerProfilesCases(): void {
   test("OpenShell client serializes v0.1.5 credential providers, profiles, and attachment status", async () => {
@@ -323,6 +324,107 @@ export function registerProfilesCases(): void {
     } finally {
       client.close();
       server.forceShutdown();
+    }
+  });
+
+  test("OpenShell client lists a Workspace's providers across pages", async () => {
+    const requests: WireRequest<"ListProviders">[] = [];
+    const server = new grpc.Server();
+    addWireService(server, {
+      ListProviders(call, callback) {
+        requests.push(call.request);
+        callback(
+          null,
+          call.request.page_token === ""
+            ? {
+                providers: [{ metadata: { name: "first-source" }, type: "openai" }],
+                next_page_token: "page-2",
+              }
+            : { providers: [{ metadata: { name: "second-source" }, type: "git" }] },
+        );
+      },
+    });
+    const port = await bindWireServer(server);
+    const client = new GrpcOpenShellGatewayClient({ endpoint: `127.0.0.1:${port}` });
+    try {
+      const providers = await client.listProviders("tenant-workspace", AbortSignal.timeout(5_000));
+      assert.deepEqual(
+        providers.map(({ name, type }) => ({ name, type })),
+        [
+          { name: "first-source", type: "openai" },
+          { name: "second-source", type: "git" },
+        ],
+      );
+      assert.deepEqual(
+        requests.map(({ workspace_scope, page_size, page_token }) => [
+          workspace_scope?.workspace,
+          page_size,
+          page_token,
+        ]),
+        [
+          ["tenant-workspace", 100, ""],
+          ["tenant-workspace", 100, "page-2"],
+        ],
+      );
+    } finally {
+      client.close();
+      await shutdownWireServer(server);
+    }
+  });
+
+  // Source retirement and namespace teardown page these lists. A peer that repeats
+  // or pads next_page_token must fail the call instead of paging until abort.
+  test("OpenShell client rejects a repeated or padded provider inventory page", async () => {
+    const cases = [
+      { rpc: "ListProviders", token: "again", calls: 2 },
+      { rpc: "ListProviders", token: " again", calls: 1 },
+      { rpc: "ListProviderProfiles", token: "again", calls: 2 },
+      { rpc: "ListProviderProfiles", token: " again", calls: 1 },
+    ] as const;
+    for (const item of cases) {
+      const requests: string[] = [];
+      const server = new grpc.Server();
+      addWireService(
+        server,
+        item.rpc === "ListProviders"
+          ? {
+              ListProviders(call, callback) {
+                requests.push(call.request.page_token ?? "");
+                callback(null, {
+                  providers: [{ metadata: { name: "oce-source" }, type: "openai" }],
+                  next_page_token: item.token,
+                });
+              },
+            }
+          : {
+              ListProviderProfiles(call, callback) {
+                requests.push(call.request.page_token ?? "");
+                callback(null, {
+                  profiles: [{ id: "oce-openai" }],
+                  next_page_token: item.token,
+                });
+              },
+            },
+      );
+      const port = await bindWireServer(server);
+      const client = new GrpcOpenShellGatewayClient({ endpoint: `127.0.0.1:${port}` });
+      const started = Date.now();
+      try {
+        const pending =
+          item.rpc === "ListProviders"
+            ? client.listProviders("tenant-workspace", AbortSignal.timeout(2_000))
+            : client.listProviderProfiles("tenant-workspace", AbortSignal.timeout(2_000));
+        await assert.rejects(pending, (error: unknown) => {
+          assert.ok(error instanceof OpenShellGatewayFailure, String(error));
+          assert.equal(error.message, `OpenShell ${item.rpc} returned an invalid page.`);
+          return true;
+        });
+        assert.ok(Date.now() - started < 1_500);
+        assert.equal(requests.length, item.calls);
+      } finally {
+        client.close();
+        await shutdownWireServer(server);
+      }
     }
   });
 }

@@ -1009,6 +1009,25 @@ function nonempty(value: unknown, description: string): string {
   return value;
 }
 
+type OpenShellInventoryListMethod = "ListSandboxes" | "ListProviderProfiles" | "ListProviders";
+
+// A missing token ends the list. A padded or repeated token would otherwise
+// keep the caller in this loop until its AbortSignal fires.
+function inventoryPageToken(
+  method: OpenShellInventoryListMethod,
+  token: unknown,
+  seen: Set<string>,
+): string {
+  const next = token ?? "";
+  if (typeof next !== "string" || (next !== "" && (next.trim() !== next || seen.has(next)))) {
+    throw new OpenShellGatewayFailure(`OpenShell ${method} returned an invalid page.`);
+  }
+  if (next !== "") {
+    seen.add(next);
+  }
+  return next;
+}
+
 function deadline(timeoutMs: number): Date {
   return new Date(Date.now() + timeoutMs);
 }
@@ -2172,14 +2191,10 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
         signal,
       );
       const page = response.sandboxes ?? [];
-      const next = response.next_page_token ?? "";
-      if (
-        !Array.isArray(page) ||
-        typeof next !== "string" ||
-        (next !== "" && (next.trim() !== next || tokens.has(next)))
-      ) {
+      if (!Array.isArray(page)) {
         throw new OpenShellGatewayFailure("OpenShell ListSandboxes returned an invalid page.");
       }
+      const next = inventoryPageToken("ListSandboxes", response.next_page_token, tokens);
       for (const value of page) {
         const sandbox = sandboxResponse(
           { sandbox: value },
@@ -2200,9 +2215,6 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
         ids.add(sandbox.id);
         names.add(sandbox.name);
         sandboxes.push(sandbox);
-      }
-      if (next) {
-        tokens.add(next);
       }
       pageToken = next;
     } while (pageToken);
@@ -2451,6 +2463,7 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
     signal: AbortSignal,
   ): Promise<readonly OpenShellStoredProviderProfile[]> {
     const profiles: OpenShellStoredProviderProfile[] = [];
+    const tokens = new Set<string>();
     let pageToken = "";
     do {
       const response = await this.unary(
@@ -2467,7 +2480,7 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
         }
         profiles.push(storedProviderProfile(profile, profile.id));
       }
-      pageToken = typeof response.next_page_token === "string" ? response.next_page_token : "";
+      pageToken = inventoryPageToken("ListProviderProfiles", response.next_page_token, tokens);
     } while (pageToken.length > 0);
     return Object.freeze(profiles);
   }
@@ -2597,6 +2610,7 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
     signal: AbortSignal,
   ): Promise<readonly OpenShellProviderResponse[]> {
     const providers: OpenShellProviderResponse[] = [];
+    const tokens = new Set<string>();
     let pageToken = "";
     do {
       const response = await this.unary(
@@ -2607,7 +2621,7 @@ export class GrpcOpenShellGatewayClient implements OpenShellGatewayClient {
       for (const provider of Array.isArray(response.providers) ? response.providers : []) {
         providers.push(providerResponse(provider, "ListProviders"));
       }
-      pageToken = typeof response.next_page_token === "string" ? response.next_page_token : "";
+      pageToken = inventoryPageToken("ListProviders", response.next_page_token, tokens);
     } while (pageToken.length > 0);
     return Object.freeze(providers);
   }

@@ -29,6 +29,7 @@ service OpenShell {
       returns (GetSandboxProviderStatusResponse);
   rpc CreateProvider(CreateProviderRequest) returns (ProviderResponse);
   rpc GetProvider(GetProviderRequest) returns (ProviderResponse);
+  rpc ListProviders(ListProvidersRequest) returns (ListProvidersResponse);
   rpc GetProviderProfile(GetProviderProfileRequest) returns (ProviderProfileResponse);
   rpc UpdateProvider(UpdateProviderRequest) returns (ProviderResponse);
   rpc DetachSandboxProvider(DetachSandboxProviderRequest)
@@ -598,6 +599,17 @@ message ProviderResponse {
 message GetProviderRequest {
   WorkspaceSelector workspace_scope = 2;
   string name = 1;
+}
+
+message ListProvidersRequest {
+  int32 page_size = 1;
+  string page_token = 2;
+  WorkspaceSelector workspace_scope = 3;
+}
+
+message ListProvidersResponse {
+  repeated Provider providers = 1;
+  string next_page_token = 2;
 }
 
 message GetProviderProfileRequest {
