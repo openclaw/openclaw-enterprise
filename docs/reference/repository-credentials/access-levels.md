@@ -253,48 +253,37 @@ grant to remove the rule.
 
 ### GitHub Actions download egress
 
-OCC admits the `github-actions-downloads-v1` bundle by default when the GitHub
-App Source and Namespace repository registry grant `actions: read` or
-`actions: write` and the Namespace and Agent API limits both permit access on
-the same verified repository.
+OCC admits storage access when the GitHub App Source and Namespace registry
+permit Actions read or write, and Namespace and Agent API limits allow the same
+verified repository. Deployment enrollment requests only Actions read. The repository
+integration declares generic GET-only [deployment grants](../drivers/sandbox.md#optional-network-policy-operations).
+OCC freezes the approved policy in the Agent revision, separately from ordinary
+Agent additions and credential injection. Overlap with any injected host, port
+and path fails admission. Operators do not add these hosts to the Agent ceiling.
 
-Finding runs and jobs and obtaining a signed download URL require authenticated
-GitHub API access. The bundle permits `GET` on any path on 141 exact hosts on
-TCP port 443, without injecting GitHub credentials. It does not check for a
-preceding redirect or bind the request to a run or repository. GitHub and its
-storage service authorize the download. The hosts are
-`results-receiver.actions.githubusercontent.com` and Azure Blob result shards
+Finding runs, jobs and signed URLs requires separate authenticated GitHub API
+access. Storage grants permit GET on any path of 141 exact hosts at TCP 443:
+`results-receiver.actions.githubusercontent.com` and
 `productionresultssa{0..19, 30..49, 100..199}.blob.core.windows.net`.
+They require no preceding redirect and do not bind a request to a run or
+repository. GitHub and its storage service authorize the download.
 
-Admission verifies that uncredentialed bundle hosts are disjoint from every
-credentialed `(host, port, path)` route before saving the revision, preventing
-credential injection on redirect targets. Operators do not copy these 141 hosts
-into `sandboxNetworkPolicyCeiling`.
+[OpenShell](../drivers/openshell-sandbox.md#integration-deployment-grants) uses
+`/usr/local/bin/gh`, inspected HTTP and explicit HEAD denial. Use verified HTTPS:
+[OpenShell #6138](https://github.com/ai-openshell/openshell/pull/6138) tracks
+plaintext HTTP accepted on inspected port 443. Set
+`policy.deploymentNetworkGrants: false` to disable new admission.
 
-- **OpenShell:** Compiles the 141 hosts into one grouped L7 `GET`-only
-  `oce-staged-http-*` rule for `/usr/local/bin/gh` with automatic TLS inspection,
-  explicit `HEAD` denial, and no `credential_binding`. The rule stays absent from
-  idle policy and is removed when the `repository` binding is withdrawn. Use
-  verified HTTPS. [OpenShell #6138](https://github.com/ai-openshell/openshell/pull/6138)
-  tracks strict transport enforcement because inspected routes can also accept
-  plaintext HTTP on port 443. Set `policy.repositoryActionsDownloads: false` to
-  opt out for new revisions. Saved grants can survive this setting. Recovery
-  still checks current Source and Namespace permissions and requires the
-  Namespace and Agent limits to allow the same verified repository. See
-  [OpenShell SandboxDriver](../drivers/openshell-sandbox.md#github-actions-download-egress).
-- **Strands Box:** For the stock launcher, `policy.network.egressMode` defaults
-  to `public-https-443` (with built-in RFC1918, CGNAT, loopback, link-local,
-  metadata, and IPv6-private exclusions plus optional `policy.network.excludedCidrs`
-  for non-RFC1918 cluster ranges), so eligible `actions: read` or `actions: write`
-  Sources admit the 141 hosts by default under `subject: "agent"` as one grouped
-  Cedar `GET`-only rule with zero `[egress.*]` credential blocks when
-  `allowRepositoryAccess: true` is configured. Set `allowActionsDownloads: false`
-  to opt out for new revisions. Recovery can retain a saved grant in
-  `public-https-443` mode while the Source and Namespace still grant Actions
-  access and the Namespace and Agent limits allow the same verified repository.
-  Set `policy.network.egressMode: pinned-endpoints` to restore static-IP L3/L4
-  pinning and omit Actions downloads. See
-  [In-Pod Strands Box](../drivers/strands-box.md#opt-in-github-repository-access).
+[Stock Strands Box](../drivers/strands-box.md) uses the whole-Agent subject,
+GET-only Cedar rules and no credential blocks. It requires
+`allowRepositoryAccess: true` and `public-https-443` mode. Set
+`allowActionsDownloads: false` to disable new admission; `pinned-endpoints`
+disables downloads entirely.
+
+Rules remain absent while idle and are removed with the repository binding,
+including Stop. Admission-only opt-outs preserve saved grants during recovery
+while Source, Namespace and Agent authority still covers the same repository.
+Recovery never expands the saved hosts or subject.
 
 <a id="api-limits"></a>
 <a id="preview-namespace-limits"></a>

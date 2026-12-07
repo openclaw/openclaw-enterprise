@@ -1,4 +1,8 @@
 import {
+  sandboxDeploymentNetworkRequests,
+  type SandboxDeploymentNetworkGrant,
+} from "@openclaw-enterprise/contracts";
+import {
   isGitHubIssueCreationRequest,
   isGitHubRepositoryReadRequest,
 } from "../../repo/github/access/registry.ts";
@@ -9,7 +13,6 @@ import {
   isNativeStagedRepositoryRevision,
   bindingUsesHeader,
   injectionRequestMatch,
-  uncredentialedEgressDisjointFromCredentials,
   validateDeploymentPolicy,
   validRequestPath,
   type CredentialInjectionRule,
@@ -20,7 +23,6 @@ import {
 import type { StrandsBoxOptions } from "./driver.ts";
 import { SandboxRevisionUnsupportedError } from "@openclaw-enterprise/occ";
 import { isDeepStrictEqual } from "node:util";
-import { GITHUB_ACTIONS_DOWNLOAD_HOSTS } from "../../repo/github/actions-downloads.ts";
 import {
   PLUGIN_RUNTIME_CODEX_CONFIG,
   PLUGIN_RUNTIME_CODEX_CONFIG_ENVIRONMENT,
@@ -229,26 +231,13 @@ export const STOCK_RESPONSES_MATCH = immutableCopy({
 } satisfies DeploymentRequestMatch);
 
 export interface StockPolicyCapabilities {
+  readonly deploymentGrants?: readonly SandboxDeploymentNetworkGrant[] | undefined;
   readonly endpoints?: StrandsBoxOptions["policy"]["network"]["endpoints"];
   readonly allowRepositoryAccess?: boolean;
   /** Receives the reason for the refusals an Agent's owner can act on. */
   readonly explain?: (reason: string) => void;
   readonly allowActionsDownloads?: boolean;
   readonly egressMode?: StrandsBoxOptions["policy"]["network"]["egressMode"];
-}
-
-function isValidActionsDownloadMatch(match: DeploymentRequestMatch): boolean {
-  return (
-    match.subject === "agent" &&
-    match.binary === undefined &&
-    GITHUB_ACTIONS_DOWNLOAD_HOSTS.has(match.host) &&
-    match.ports.length === 1 &&
-    match.ports[0]!.from === 443 &&
-    match.ports[0]!.to === 443 &&
-    match.requestPolicy?.type === "http" &&
-    match.requestPolicy.method === "GET" &&
-    match.requestPolicy.path === "/**"
-  );
 }
 
 function isAgentHttpMatch(
@@ -390,10 +379,12 @@ export function supportsStockPolicy(
   ) {
     return false;
   }
-  const allowedHosts = allowRepositoryAccess ? REPOSITORY_HOSTS : new Set([OPENAI_RESPONSES.host]);
+  const deploymentRequests = sandboxDeploymentNetworkRequests(capabilities.deploymentGrants ?? []);
+  const isDeploymentMatch = (request: DeploymentRequestMatch) =>
+    deploymentRequests.some((allowed) => isDeepStrictEqual(allowed, request));
   const isAllowedNetworkMatch = (match: DeploymentRequestMatch): boolean =>
     isAgentHttpMatch(match, endpoints) ||
-    (allowActionsDownloads && repositories.length === 1 && isValidActionsDownloadMatch(match));
+    (allowActionsDownloads && repositories.length === 1 && isDeploymentMatch(match));
   if (
     policy.networkAccessPolicy.allowed.length === 0 ||
     !policy.networkAccessPolicy.allowed.every(isAllowedNetworkMatch)
@@ -499,7 +490,12 @@ export function supportsStockPolicy(
   );
   if (
     publicRoutes.length > 0 &&
-    (!repository || !publicRoutes.every((match) => isValidRepositoryMetadataMatch(match) || (allowActionsDownloads && isValidActionsDownloadMatch(match))))
+    (!repository ||
+      !publicRoutes.every(
+        (match) =>
+          isValidRepositoryMetadataMatch(match) ||
+          (allowActionsDownloads && isDeploymentMatch(match)),
+      ))
   ) {
     return false;
   }
@@ -658,6 +654,9 @@ export function validateStockRevision(
       version: sandboxPolicy.version,
       defaults: {},
       additions: [],
+      ...(sandboxPolicy.deploymentGrants?.length && {
+        deploymentGrants: sandboxPolicy.deploymentGrants,
+      }),
       ...(hasRepository && sandboxPolicy.repositoryNetworkPolicy !== undefined
         ? { repositoryNetworkPolicy: sandboxPolicy.repositoryNetworkPolicy }
         : {}),
@@ -666,6 +665,7 @@ export function validateStockRevision(
     policy.driver.id !== sandboxDriverId ||
     policy.driver.implementation !== "strands-box" ||
     !supportsStockPolicy(policy, {
+      deploymentGrants: sandboxPolicy.deploymentGrants,
       endpoints,
       allowRepositoryAccess,
       ...(egressMode !== undefined && { egressMode }),

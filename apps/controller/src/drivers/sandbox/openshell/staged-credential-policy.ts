@@ -1,12 +1,12 @@
 import {
   validRequestPath,
+  validateSandboxDeploymentNetworkGrants,
   type AgentRevision,
   type SandboxPolicySnapshot,
 } from "@openclaw-enterprise/contracts";
 import { SandboxNetworkPolicyConflictError } from "@openclaw-enterprise/occ";
 import { asRecord, sha256Hex } from "@openclaw-enterprise/utils";
 
-import { GITHUB_ACTIONS_DOWNLOAD_HOSTS } from "../../repo/github/actions-downloads.ts";
 import {
   compileOpenShellCredentialPolicy,
   credentialPolicyFailure,
@@ -50,11 +50,7 @@ export function stagedCredentialPolicies(
   snapshot: SandboxPolicySnapshot,
   activeBindingRefs?: ReadonlySet<string>,
   nativeSourceOwner = false,
-): {
-  readonly idle: Readonly<Record<string, unknown>>;
-  readonly admitted: Readonly<Record<string, unknown>>;
-  readonly repositoryPublicRuleNames: ReadonlySet<string>;
-} {
+) {
   const deployment = revision.credentialDeployment;
   if (!deployment) {
     credentialPolicyFailure();
@@ -141,6 +137,7 @@ export function stagedCredentialPolicies(
   const idleNetworks = { ...trusted, ...desiredDefaults, ...additions };
   const admitted: Record<string, unknown> = { ...idleNetworks };
   const repositoryPublicRuleNames = new Set<string>();
+  const deploymentRuleBindings = new Map<string, string>();
   const repositoryMetadata = (revision.sandboxPolicy?.repositoryNetworkPolicy?.grants ?? []).map(
     ({ repository }) => openShellRepositoryMetadataRequest(repository),
   );
@@ -178,37 +175,42 @@ export function stagedCredentialPolicies(
     }
     metadataRoutes.add(route);
   }
-  const hasRepositoryBinding = deployment.bindings.some(
-    ({ consumer, bindingRef }) => consumer.kind === "repository" && bindingRef === "repository",
-  );
-  const actionsDownloadRoutes = new Set<OpenShellPublicRoute>();
-  if (hasRepositoryBinding) {
-    for (const route of publicRoutes) {
-      if (metadataRoutes.has(route)) {
-        continue;
-      }
-      if (
-        route.binary === "/usr/local/bin/gh" &&
-        GITHUB_ACTIONS_DOWNLOAD_HOSTS.has(route.host.toLowerCase()) &&
-        route.port === 443 &&
-        route.path === "/**" &&
-        route.rules.length === 1 &&
-        route.rules[0]?.allow.method === "GET" &&
-        route.rules[0].allow.path === "/**"
-      ) {
+  const deploymentRoutes = new Map<OpenShellPublicRoute, string>();
+  validateSandboxDeploymentNetworkGrants(snapshot.deploymentGrants ?? []);
+  for (const grant of snapshot.deploymentGrants ?? []) {
+    if (
+      grant.subject !== undefined ||
+      !deployment.bindings.some(({ bindingRef }) => bindingRef === grant.bindingRef)
+    ) {
+      credentialPolicyFailure();
+    }
+    for (const range of grant.ports) {
+      for (let port = range.from; port <= range.to; port += 1) {
+        const route = publicRoutes.find(
+          (candidate) =>
+            candidate.binary === grant.binary &&
+            candidate.host === grant.host &&
+            candidate.port === port &&
+            candidate.path === grant.requestPolicy.path &&
+            candidate.rules.length === 1 &&
+            candidate.rules[0]?.allow.method === grant.requestPolicy.method,
+        );
         if (
+          !route ||
+          metadataRoutes.has(route) ||
+          deploymentRoutes.has(route) ||
           openShellNetworkRouteMayOverlap(idleNetworks, route) ||
           publicRoutes.some(
             (other) =>
               other !== route &&
-              other.host.toLowerCase() === route.host.toLowerCase() &&
-              other.port === route.port &&
+              other.host === route.host &&
+              other.port === port &&
               openShellCredentialPathsOverlap(other.path, route.path),
           )
         ) {
           credentialPolicyFailure();
         }
-        actionsDownloadRoutes.add(route);
+        deploymentRoutes.set(route, grant.bindingRef);
       }
     }
   }
@@ -219,7 +221,7 @@ export function stagedCredentialPolicies(
   const groupedPublicRoutes = new Map<
     string,
     {
-      readonly repositoryScoped: boolean;
+      readonly bindingRef: string;
       readonly binary: string;
       readonly port: number;
       readonly path: string;
@@ -242,13 +244,14 @@ export function stagedCredentialPolicies(
     }
     const isPublic = !("provider" in route);
     const metadata = isPublic && metadataRoutes.has(route);
-    if (isPublic && actionsDownloadRoutes.has(route)) {
-      if (activeBindingRefs !== undefined && !activeBindingRefs.has("repository")) {
+    if (isPublic && deploymentRoutes.has(route)) {
+      const bindingRef = deploymentRoutes.get(route)!;
+      if (activeBindingRefs !== undefined && !activeBindingRefs.has(bindingRef)) {
         continue;
       }
       const denyRules = publicRouteDenyRules(route);
       const groupKey = JSON.stringify([
-        true,
+        bindingRef,
         route.binary,
         route.port,
         route.path,
@@ -258,7 +261,7 @@ export function stagedCredentialPolicies(
       let group = groupedPublicRoutes.get(groupKey);
       if (!group) {
         group = {
-          repositoryScoped: true,
+          bindingRef,
           binary: route.binary,
           port: route.port,
           path: route.path,
@@ -358,7 +361,7 @@ export function stagedCredentialPolicies(
       name = `${OPEN_SHELL_STAGED_HTTP_RULE_PREFIX}${sha256Hex(
         JSON.stringify([
           "public-group",
-          group.repositoryScoped,
+          group.bindingRef,
           group.binary,
           group.port,
           group.path,
@@ -385,7 +388,8 @@ export function stagedCredentialPolicies(
         ...(group.denyRules.length > 0 ? { deny_rules: group.denyRules } : {}),
       })),
     };
-    if (group.repositoryScoped) {
+    deploymentRuleBindings.set(name, group.bindingRef);
+    if (group.bindingRef === "repository") {
       repositoryPublicRuleNames.add(name);
     }
   }
@@ -393,6 +397,7 @@ export function stagedCredentialPolicies(
     idle: { ...policy, network_policies: idleNetworks },
     admitted: { ...policy, network_policies: admitted },
     repositoryPublicRuleNames,
+    deploymentRuleBindings,
   };
 }
 
@@ -402,7 +407,7 @@ export function reduceStagedCredentialPolicy(
   current: Readonly<Record<string, unknown>>,
   routes: readonly OpenShellCredentialRoute[],
   bindingRef: string,
-  repositoryPublicRuleNames: ReadonlySet<string> = new Set(),
+  deploymentRuleBindings: ReadonlyMap<string, string> = new Map(),
 ) {
   const networks = asRecord(admitted.network_policies);
   const loaded = asRecord(current.network_policies);
@@ -463,13 +468,12 @@ export function reduceStagedCredentialPolicy(
     }
   }
   const selected = routes.filter((route) => route.binding.bindingRef === bindingRef);
-  const withdrawingRepository = selected.some(({ binding }) => binding.consumer.kind === "repository");
-  const retainingRepository = retained.some(({ binding }) => binding.consumer.kind === "repository");
-  for (const name of repositoryPublicRuleNames) {
-    if (!retainingRepository && !Object.hasOwn(loaded, name)) {
+  const retainedBindings = new Set(retained.map(({ binding }) => binding.bindingRef));
+  for (const [name, owner] of deploymentRuleBindings) {
+    if (!retainedBindings.has(owner) && !Object.hasOwn(loaded, name)) {
       delete expected[name];
     }
-    if (withdrawingRepository || !Object.hasOwn(loaded, name)) {
+    if (owner === bindingRef || !Object.hasOwn(loaded, name)) {
       delete remaining[name];
     }
   }
@@ -488,7 +492,10 @@ export function reduceStagedCredentialPolicy(
         openShellNetworksOverlappingCredentialPath(policies, route.path),
         route,
       ),
-    ) || (withdrawingRepository && [...repositoryPublicRuleNames].some((name) => Object.hasOwn(policies, name)));
+    ) ||
+    [...deploymentRuleBindings].some(
+      ([name, owner]) => owner === bindingRef && Object.hasOwn(policies, name),
+    );
   if (overlapsSelected(remaining)) {
     throw new SandboxNetworkPolicyConflictError(
       "The reduced Sandbox policy still permits the selected credential path.",

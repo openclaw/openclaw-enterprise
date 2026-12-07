@@ -1,3 +1,4 @@
+import { validateSandboxDeploymentNetworkGrants } from "@openclaw-enterprise/contracts";
 import { gatewayRoutingHostname } from "../../compute/kubernetes/gateway-routing-hostname.ts";
 import { managedNamespaceName } from "../../compute/kubernetes/namespace-name.ts";
 import type {
@@ -25,7 +26,15 @@ import { networkPolicySpecToJson, networkPolicyToSdk } from "../../kubernetes/ne
 import type { KubernetesAuthentication } from "../../kubernetes/authentication.ts";
 import { requireWorkspaceSetupConfiguration } from "../../compute/workspace-setup-runtime.ts";
 import { withComputeAbortSignal } from "../../compute/operation-context.ts";
-import { compileStockPolicy, defaultStrandsBoxNetworkEgressMode, effectiveStrandsBoxNetworkEgressMode, type StrandsBoxNetworkEgressMode, validateStockRevision, validStockConfiguration, validStrandsBoxNetworkMode } from "./model.ts";
+import {
+  compileStockPolicy,
+  defaultStrandsBoxNetworkEgressMode,
+  effectiveStrandsBoxNetworkEgressMode,
+  type StrandsBoxNetworkEgressMode,
+  validateStockRevision,
+  validStockConfiguration,
+  validStrandsBoxNetworkMode,
+} from "./model.ts";
 import {
   strandsBoxEndpointEgress,
   strandsBoxGatewayEgress,
@@ -615,7 +624,22 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     this.authentication = immutableCopy(selection.authentication);
     if (this.agentResponsesGrant) {
       this.networkPolicy = Object.freeze({ wildcards: false, portRanges: false, live: false });
-      this.admitNetworkPolicy = (additions, version, defaults = {}) => {
+      this.admitNetworkPolicy = (additions, version, defaults = {}, scope) => {
+        const deploymentGrants = scope?.deploymentGrants ?? [];
+        validateSandboxDeploymentNetworkGrants(deploymentGrants);
+        if (
+          deploymentGrants.length &&
+          (this.networkEgressMode !== "public-https-443" ||
+            deploymentGrants.some(
+              (grant) =>
+                grant.subject !== "agent" ||
+                grant.ports.some(({ from, to }) => from !== 443 || to !== 443),
+            ))
+        ) {
+          throw new Error(
+            "Strands Box deployment grants require whole-Agent HTTPS access in public-https-443 mode.",
+          );
+        }
         if (
           additions.length ||
           Object.keys(defaults).length ||
@@ -630,18 +654,20 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
           version,
           defaults,
           additions,
+          ...(deploymentGrants.length && { deploymentGrants }),
         });
       };
       if (this.agentResponsesGrant.allowRepositoryAccess) {
         this.admitRepositoryNetworkPolicy = (
           policy: RepositoryNetworkPolicy,
           network: SandboxPolicySnapshot,
+          scope,
         ) => {
           if (
             !Array.isArray(policy.grants) ||
             !isDeepStrictEqual(
               network,
-              this.admitNetworkPolicy!(network.additions, network.version),
+              this.admitNetworkPolicy!(network.additions, network.version, undefined, scope),
             )
           ) {
             throw new Error(

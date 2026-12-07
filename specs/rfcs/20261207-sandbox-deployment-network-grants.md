@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Not implemented
+implementation_status: Implemented
 author: freeqaz-openai
 ---
 
@@ -30,7 +30,7 @@ The current Sandbox grant carries Layer 4 destinations. It cannot express GET-on
 
 The repository integration declares the versioned storage inventory as generic network grants with HTTP GET constraints. It owns GitHub eligibility, configured opt-outs and the executable or whole-Agent subject. No Sandbox imports that inventory to decide whether a route is authorized.
 
-Add an optional deployment-grant input to `admitNetworkPolicy` and a corresponding approved result in the Sandbox snapshot. A deployment grant reuses the existing grant fields and typed HTTP restriction and identifies its owning credential binding. Ordinary additions stay in their current parameter and schema. Validate deployment grants separately with at most 256 exact destinations, unique IDs and mandatory request constraints. OCC alone supplies this input after verified integration admission. The SandboxPolicy API cannot supply it.
+Add an optional deployment-grant input to `admitNetworkPolicy` and a corresponding approved result in the Sandbox snapshot. A deployment grant reuses the existing grant fields and typed HTTP restriction and identifies its owning credential binding. Ordinary additions stay in their current parameter and schema. Validate deployment grants separately with at most 256 grants to exact hosts, unique IDs and mandatory request constraints. OCC alone supplies this input after verified integration admission. The SandboxPolicy API cannot supply it.
 
 The selected Driver explicitly validates the subject, host, ports and HTTP constraint. OCC refuses missing support, ignored inputs and expanded results. Protected execution still refuses ordinary Agent additions. An explicit deployment grant must also satisfy the selected execution mode's qualification; its presence does not bypass that check.
 
@@ -69,4 +69,8 @@ Replace the parallel GitHub-specific egress bundle model with generic grants and
 
 ## Delivery and verification
 
-Submit this proposal in #7304 before implementing the contract extension. Update the existing policy flow and Sandbox reference with the implementation. Preserve the PR author's Strands Box work while keeping its separate default-policy decision visible. Report validation against the final commit, with missing native runtime or database proof identified separately.
+The proposal was submitted in [#7304](https://github.com/openclaw/openclaw-enterprise/pull/7304) before the contract implementation. OCC now submits generic grants through the selected Sandbox, records them in the immutable revision, and rechecks authority during recovery. See the [current contract](../../docs/reference/drivers/sandbox.md#optional-network-policy-operations) and [policy flow](../../docs/flows/agent-sandbox-policy.md).
+
+Verification covers 167 OpenShell and Box conformance checks, five isolated PostgreSQL API/Worker admission scenarios, and 63 PostgreSQL restore checks, without skips. The API cases use signed synthetic GitHub issuance. Their Worker check stubs Compute and proves saved-policy authorization, not provisioning or model execution. Existing driver references and the policy flow remain together as coherent configuration and lifecycle topics; documentation length checks pass.
+
+**Remaining verification:** AC-3's live native request enforcement and a real retained-cluster upgrade were not rerun for this revision. Policy rendering and simulated provider tests do not establish those outcomes. The separate Box network-default decision remains under the Actions proposal.

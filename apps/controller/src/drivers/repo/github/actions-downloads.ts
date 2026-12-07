@@ -1,6 +1,6 @@
-import type { UncredentialedEgressBundle } from "@openclaw-enterprise/contracts";
+import type { SandboxDeploymentNetworkGrant } from "@openclaw-enterprise/contracts";
 
-// Changing this host inventory requires a new bundle ID; retain prior declarations for frozen revisions.
+// Each revision freezes its admitted inventory; updates must not expand saved grants.
 const STORAGE_SHARD_RANGES = [
   [0, 19],
   [30, 49],
@@ -19,19 +19,20 @@ const destinations = Object.freeze(
   ].map((host) => Object.freeze({ host, port: 443 })),
 );
 
-/** Sandbox-agnostic declaration of GitHub Actions log and artifact download hosts (HTTPS GET-only). */
-export const GITHUB_ACTIONS_DOWNLOADS_V1: UncredentialedEgressBundle = Object.freeze({
-  id: "github-actions-downloads-v1",
-  purpose: "repository:actions-downloads",
-  clientRole: "github-cli",
-  requestPolicy: Object.freeze({
-    type: "http",
-    methods: Object.freeze(["GET"] as const),
-    path: "/**",
-  }),
-  destinations,
-});
-
 export const GITHUB_ACTIONS_DOWNLOAD_HOSTS: ReadonlySet<string> = new Set(
-  GITHUB_ACTIONS_DOWNLOADS_V1.destinations.map(({ host }) => host),
+  destinations.map(({ host }) => host),
 );
+
+export function githubActionsDownloadGrants(
+  subject: "binary" | "agent",
+): readonly SandboxDeploymentNetworkGrant[] {
+  return destinations.map(({ host, port }, index) => ({
+    id: `github-actions-download-${index}`,
+    binary: subject === "agent" ? "/**" : "/usr/local/bin/gh",
+    ...(subject === "agent" && { subject }),
+    host,
+    ports: [{ from: port, to: port }],
+    bindingRef: "repository",
+    requestPolicy: { type: "http", method: "GET", path: "/**" },
+  }));
+}

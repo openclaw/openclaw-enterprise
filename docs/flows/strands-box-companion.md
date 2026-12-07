@@ -1,7 +1,7 @@
 ---
 created: "2026-11-18"
 updated: "2026-12-07"
-last_updated_session: "authoring-run/a4a1615f-ddd8-45f0-bfa9-65a8fefdbc49"
+last_updated_session: "authoring-run/984eb01d-63a7-45ea-9d52-3e414c304022"
 ---
 
 # Run the Strands Box companion
@@ -274,6 +274,8 @@ Inspect revision and Pod status. Keep bearer headers and Secret values out of lo
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 20:50: Describe public HTTPS and pinned endpoint policy adoption. (authoring-run/984eb01d-63a7-45ea-9d52-3e414c304022 - ff701c434235464ccc64ddc28a54793bab8bec8a)
 
 - 2026-12-07 08:22: Shorten the default transport explanation and preserve earlier changes in the linked history. (authoring-run/a4a1615f-ddd8-45f0-bfa9-65a8fefdbc49 - 7779ccb03dd46b8ec15e11a22c136ccad964b015)
 - 2026-12-06 10:49: Document EKS stock Box installation and unbind after API-only bind. (authoring-run/f4b4d980-9513-4f58-a713-51830953c7f7 - 78554224a32d0471a84da89a17207f330bc34773)

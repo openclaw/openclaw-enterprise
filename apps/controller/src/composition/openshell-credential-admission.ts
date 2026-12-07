@@ -11,7 +11,6 @@ import {
   type GitHubAppInstallationCredentialSource,
   type RepositoryNetworkGrant,
   type RepositoryNetworkPolicyCeiling,
-  projectUncredentialedEgressBundle,
   type SandboxDriver,
 } from "@openclaw-enterprise/contracts";
 import {
@@ -30,7 +29,7 @@ import {
   repositoryGitRestOperations,
   restrictRepositoryPullRequestCreation,
 } from "../drivers/repo/access/delivery.ts";
-import { GITHUB_ACTIONS_DOWNLOADS_V1 } from "../drivers/repo/github/actions-downloads.ts";
+import { githubActionsDownloadGrants } from "../drivers/repo/github/actions-downloads.ts";
 import {
   githubCredentialRule,
   githubPullRequestCreationRequest,
@@ -215,7 +214,20 @@ export function prepareOpenShellRepositorySource(
       return undefined;
     }
     const issues = selected.createIssues && requested.every(({ access }) => access === "write");
+    const actions =
+      (selected.permissions.actions === "read" || selected.permissions.actions === "write") &&
+      access.repositories.some((selection) =>
+        registry.repositories.some(
+          (repository) =>
+            repository.repositoryRef === selection.repositoryRef &&
+            repository.namespaces.some(
+              (policy) =>
+                policy.namespaceId === namespaceId && policy.apiLimits?.default !== "none",
+            ),
+        ),
+      );
     const permissions = {
+      ...(actions && { actions: "read" }),
       ...(registry.repositoryReads && { issues: "read", pull_requests: "read" }),
       ...(issues && { issues: "write" }),
       metadata: "read",
@@ -410,12 +422,10 @@ export function admitOpenShellRepositoryCredentials(
     const actionsDownloadsEnabled =
       input.enforceAdmissionOptOut === false ||
       !(input.sandbox instanceof OpenShellSandboxDriver) ||
-      input.sandbox.repositoryActionsDownloadsEnabled;
-    const uncredentialedNetworkRequests =
+      input.sandbox.deploymentNetworkGrantsEnabled;
+    const deploymentNetworkGrants =
       eligibility.actionsDownloadsEligible && actionsDownloadsEnabled
-        ? projectUncredentialedEgressBundle(GITHUB_ACTIONS_DOWNLOADS_V1, {
-            binary: "/usr/local/bin/gh",
-          })
+        ? githubActionsDownloadGrants("binary")
         : [];
     return {
       credentialRequests: [
@@ -427,7 +437,7 @@ export function admitOpenShellRepositoryCredentials(
         ...eligibility.reads,
       ].map(githubCredentialRule),
       publicNetworkRequests,
-      ...(uncredentialedNetworkRequests.length > 0 && { uncredentialedNetworkRequests }),
+      ...(deploymentNetworkGrants.length > 0 && { deploymentNetworkGrants }),
     };
   } catch {
     return undefined;

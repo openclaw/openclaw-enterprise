@@ -47,13 +47,11 @@ import {
   supportsStockPolicy,
   validStockConfiguration,
 } from "../../apps/controller/src/drivers/sandbox/strands-box/model.ts";
-import { GITHUB_ACTIONS_DOWNLOADS_V1 } from "../../apps/controller/src/drivers/repo/github/actions-downloads.ts";
-import { supportsStrandsBoxCredentialDeployment } from "../../apps/controller/src/composition/strands-box-credential-admission.ts";
-import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box.ts";
+import { githubActionsDownloadGrants } from "../../apps/controller/src/drivers/repo/github/actions-downloads.ts";
 import {
   STOCK_RESPONSES_MATCH,
   stockModelDelivery,
-  supportsStockPolicy,
+  validateStockRevision,
 } from "../../apps/controller/src/drivers/sandbox/strands-box/model.ts";
 import {
   STRANDS_BOX_PUBLIC_HTTPS_443_IPV4_EXCEPT,
@@ -64,7 +62,7 @@ import {
   strandsBoxResources,
   strandsBoxResourceInputs,
 } from "../../apps/controller/src/drivers/sandbox/strands-box/resources.ts";
-import { projectUncredentialedEgressBundle } from "../../packages/contracts/src/uncredentialed-egress.ts";
+import { sandboxDeploymentNetworkRequests } from "../../packages/contracts/src/sandbox-deployment-network.ts";
 import {
   StrandsBoxSandboxDriver,
   validateConfiguration,
@@ -3520,9 +3518,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
     },
   ]);
 
-  const actionsMatches = projectUncredentialedEgressBundle(GITHUB_ACTIONS_DOWNLOADS_V1, {
-    subject: "agent",
-  });
+  const actionsMatches = sandboxDeploymentNetworkRequests(githubActionsDownloadGrants("agent"));
   const gitReadMatch = {
     subject: "agent" as const,
     host: "github.com",
@@ -3538,24 +3534,33 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
         bindingRef: "model",
         sourceRef: { kind: "credential_source" as const, namespaceId: "ns-1", id: "source-1" },
         consumer: { kind: "model" as const, providerId: "openai" },
-        projection: { environment: "OPENAI_API_KEY", presentation: "bearer" as const },
+        projection: { environment: "OPENAI_API_KEY" },
       },
       {
         bindingRef: "repository",
         sourceRef: { kind: "credential_source" as const, namespaceId: "ns-1", id: "repo-1" },
         consumer: { kind: "repository" as const },
-        projection: { environment: "GITHUB_TOKEN", presentation: "github_repository" as const },
+        projection: { environment: "GITHUB_TOKEN" },
       },
     ],
     injectionPolicies: [
-      { bindingRef: "model", allowedRequests: [STOCK_RESPONSES_MATCH] },
-      { bindingRef: "repository", allowedRequests: [gitReadMatch] },
+      {
+        bindingRef: "model",
+        allowedRequests: [
+          { ...STOCK_RESPONSES_MATCH, presentation: { header: "authorization" as const } },
+        ],
+      },
+      {
+        bindingRef: "repository",
+        allowedRequests: [{ ...gitReadMatch, presentation: { header: "authorization" as const } }],
+      },
     ],
   };
 
   // Admitted by default (egressMode omitted or public-https-443), refused under pinned-endpoints or explicit opt-out.
   assert.equal(
     supportsStockPolicy(policy, {
+      deploymentGrants: githubActionsDownloadGrants("agent"),
       endpoints: stockWithRepo.policy.network.endpoints,
       allowRepositoryAccess: true,
     }),
@@ -3563,6 +3568,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
   );
   assert.equal(
     supportsStockPolicy(policy, {
+      deploymentGrants: githubActionsDownloadGrants("agent"),
       endpoints: stockWithRepo.policy.network.endpoints,
       allowRepositoryAccess: true,
       egressMode: "public-https-443",
@@ -3571,6 +3577,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
   );
   assert.equal(
     supportsStockPolicy(policy, {
+      deploymentGrants: githubActionsDownloadGrants("agent"),
       endpoints: stockWithRepo.policy.network.endpoints,
       allowRepositoryAccess: true,
       egressMode: "pinned-endpoints",
@@ -3579,6 +3586,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
   );
   assert.equal(
     supportsStockPolicy(policy, {
+      deploymentGrants: githubActionsDownloadGrants("agent"),
       endpoints: stockWithRepo.policy.network.endpoints,
       allowRepositoryAccess: true,
       egressMode: "public-https-443",
@@ -3605,6 +3613,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
         },
       },
       {
+        deploymentGrants: githubActionsDownloadGrants("agent"),
         endpoints: stockWithRepo.policy.network.endpoints,
         allowRepositoryAccess: true,
         egressMode: "public-https-443",
@@ -3693,13 +3702,15 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
         consumer: { kind: "repository" as const },
         projection: {
           environment: "GITHUB_TOKEN",
-          presentation: "github_repository" as const,
         },
       },
     ],
     injectionPolicies: [
       stagedDeployment.injectionPolicies[0]!,
-      { bindingRef: "repository", allowedRequests: [gitReadMatch] },
+      {
+        bindingRef: "repository",
+        allowedRequests: [{ ...gitReadMatch, presentation: { header: "authorization" as const } }],
+      },
     ],
     networkAccessPolicy: {
       allowed: [{ ...route, subject: "agent" as const }, gitReadMatch, ...actionsMatches],
@@ -3712,6 +3723,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
     revision: {
       ...staged.revision,
       sandboxPolicy: {
+        deploymentGrants: githubActionsDownloadGrants("agent"),
         ...staged.revision.sandboxPolicy!,
         repositoryNetworkPolicy: admitRepositoryNetworkPolicy(
           [{ repository: "acme/app", access: "read" }],
@@ -3766,6 +3778,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
       sandbox: optedOutDriver,
       proxy: optedOutProxy,
       policy: savedPolicy,
+      deploymentGrants: githubActionsDownloadGrants("agent"),
     }),
     false,
   );
@@ -3774,6 +3787,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
       sandbox: optedOutDriver,
       proxy: optedOutProxy,
       policy: savedPolicy,
+      deploymentGrants: githubActionsDownloadGrants("agent"),
       enforceAdmissionOptOut: false,
     }),
     true,

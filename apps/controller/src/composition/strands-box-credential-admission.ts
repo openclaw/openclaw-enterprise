@@ -1,7 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import {
   isCanonicalRepositoryGrantList,
-  projectUncredentialedEgressBundle,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
   type AgentRevision,
   type DeploymentRequestMatch,
@@ -19,7 +18,7 @@ import {
 } from "../drivers/repo/github/access/registry.ts";
 import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box/driver.ts";
 import { gitOperationsForGrant } from "../drivers/sandbox/strands-box/config.ts";
-import { GITHUB_ACTIONS_DOWNLOADS_V1 } from "../drivers/repo/github/actions-downloads.ts";
+import { githubActionsDownloadGrants } from "../drivers/repo/github/actions-downloads.ts";
 import {
   STOCK_RESPONSES_MATCH,
   supportsStockPolicy,
@@ -121,14 +120,14 @@ export function admitStrandsBoxRepositoryCredentials(
       sandbox.agentResponsesGrant.allowRepositoryAccess &&
       sandbox.networkEgressMode === "public-https-443" &&
       (input.enforceAdmissionOptOut === false || sandbox.agentResponsesGrant.allowActionsDownloads);
-    const uncredentialedNetworkRequests =
+    const deploymentNetworkGrants =
       eligibility.actionsDownloadsEligible && actionsDownloadsEnabled
-        ? projectUncredentialedEgressBundle(GITHUB_ACTIONS_DOWNLOADS_V1, { subject: "agent" })
+        ? githubActionsDownloadGrants("agent")
         : [];
     return {
       credentialRequests: [...gitRequests, ...apiRequests].map(githubCredentialRule),
       publicNetworkRequests,
-      ...(uncredentialedNetworkRequests.length > 0 && { uncredentialedNetworkRequests }),
+      ...(deploymentNetworkGrants.length > 0 && { deploymentNetworkGrants }),
     };
   } catch {
     return undefined;
@@ -240,6 +239,7 @@ export function supportsStrandsBoxPair({
   policy,
   explain,
   enforceAdmissionOptOut,
+  deploymentGrants,
 }: {
   sandbox: StrandsBoxSandboxDriver;
   proxy: StrandsBoxCredentialProxyDriver;
@@ -247,6 +247,7 @@ export function supportsStrandsBoxPair({
   policy: DeploymentSupportInput["policy"];
   explain?: DeploymentSupportInput["explain"];
   enforceAdmissionOptOut?: boolean;
+  deploymentGrants?: DeploymentSupportInput["deploymentGrants"];
 }): boolean {
   const model = policy.bindings.find(({ consumer }) => consumer.kind === "model");
   const allowActionsDownloads =
@@ -264,6 +265,7 @@ export function supportsStrandsBoxPair({
       allowRepositoryAccess: grant.allowRepositoryAccess,
       ...(explain ? { explain } : {}),
       allowActionsDownloads,
+      deploymentGrants,
       egressMode: sandbox.networkEgressMode,
     })
   );

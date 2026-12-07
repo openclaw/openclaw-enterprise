@@ -26,7 +26,7 @@ providerHarness:
 Before deployment, check `/opt/oce/runtime/provenance.json` in the Gateway
 image. Verify that `source` is `https://github.com/openclaw/openclaw` and
 `commit` matches the controller checkout’s `deploy/runtime/openclaw-source.json`.
-Check the image directly. Gateway readiness alone does not verify its provenance.
+Gateway readiness does not verify image provenance.
 Pin the image by digest and use it as the base for the companion image.
 
 The first Gateway issues workspace-node setup. The trusted file node reports
@@ -257,31 +257,15 @@ are proposed.
 - **Read issues and pull requests.** With that endpoint and [both read permissions](../repository-credentials/access-levels.md#reading-private-issues-and-pull-requests), any process in the Agent revision can read by repository name or ID. Box rejects paths containing `%`, `;`, or `//`. After `/issues/` or `/pulls/`, it also rejects `..` or `.+` followed by another dot. These checks ignore the query string.
 - **Issue creation.** With that endpoint, [Console-managed access](../repository-credentials/access-levels.md#console-managed-access) through OCC TokenService can also let any process in the Agent revision file issues (`POST /repos/{owner}/{repo}/issues`). The reviewed selection must permit issue creation. The App and Source must allow Issues write, and every repository on the token must have Write access.
 - **No repository access.** Omit `allowRepositoryAccess` and leave `repositoryNetworkPolicyCeiling` empty.
-- **Direct API Sources.** Attach `static` or configured `manual` OAuth Sources in `agent.credentialSources` with safe placeholder names, list each DNS host on port `443` in `policy.network.endpoints` (no IPv4 literals or wildcards), and make sure no path covers another binding's path or a public route on the same host, including `github.com`/`api.github.com` (prefer Repository Access for repository workflows); sibling paths such as `/v1/reports/**` and `/v1/reports-archive/**` do not overlap. Box admits `/usr/bin/curl` only with direct API or repository bindings and serves each over `credsd://api_<N>` (`secret-sources = true`), never the launcher environment. Static keys omit `expires_at` and `-refresh` (verified via `materialProof`); OAuth hot-reloads via `-refresh`. Adding endpoints stops refresh on running revisions until redeploy.
+- **Direct API Sources.** Bind `static` or configured `manual` OAuth Sources through `agent.credentialSources`. Use safe placeholder names and exact DNS endpoints on port 443; reject overlapping binding or public paths, including GitHub routes. Sibling prefixes such as `/v1/reports/**` and `/v1/reports-archive/**` remain disjoint. Box permits `/usr/bin/curl` with direct or repository bindings and serves credentials over `credsd://api_<N>` (`secret-sources = true`), outside the launcher environment. Static material omits expiry and refresh; OAuth hot-reloads through `-refresh`. Adding endpoints stops refresh until redeployment.
 - **Node seccomp profile.** Regenerate [stock node profiles](../../../deploy/runtime/strands-box/profiles/README.md) with `seccomp.py`; stock requires the private PID namespace and `0x1026` remount for `git`, `gh` and `curl`.
-- **Public HTTPS egress mode and Actions downloads:** For the stock launcher,
-  `policy.network.egressMode` defaults to `public-https-443` (requiring all
-  configured endpoints on port `443`), which renders Kubernetes `NetworkPolicy`
-  TCP `443` egress to `0.0.0.0/0` and `::/0` excluding built-in RFC1918, CGNAT,
-  loopback, link-local/metadata, documentation, and reserved IPv4/IPv6 ranges.
-  Supply optional non-empty canonical `policy.network.excludedCidrs` when your
-  cluster uses non-RFC1918 Pod, Service, or Node ranges (such as `11.64.0.0/16`).
-  Box Cedar policy remains the exact hostname and HTTP method allowlist. With
-  `allowRepositoryAccess: true`, eligible `actions: read` or `actions: write`
-  Sources automatically admit the 141-host
-  [GitHub Actions download bundle](../repository-credentials/access-levels.md#github-actions-download-egress)
-  as one grouped Cedar `GET`-only rule with zero `[egress.*]` credential blocks;
-  set `allowActionsDownloads: false` on the grant to opt out for new revisions
-  (already-saved revisions retain their frozen download grants while their
-  Source and Namespace `actions` permissions remain approved). For stricter L3/L4
-  IP pinning (which disables Actions downloads and forbids `excludedCidrs`), set
-  `policy.network.egressMode: pinned-endpoints` (the default for the non-stock
-  receiver).
-- **Node seccomp profile.** Follow the [stock node profile instructions](../../../deploy/runtime/strands-box/profiles/README.md)
-  to regenerate the profile from the node's RuntimeDefault with `seccomp.py`.
-  The stock launcher needs the private PID namespace as well as the `0x1026`
-  remount for admitted tools such as `git`, `gh` and `curl`. The receiver's
-  profile generator omits the PID namespace rule.
+- **Network mode.** Stock uses `policy.network.egressMode: public-https-443`:
+  TCP 443, excluding private, reserved and metadata ranges. Add canonical
+  `policy.network.excludedCidrs` for uncovered cluster ranges. Cedar enforces hosts
+  and methods. `pinned-endpoints` (receiver default) forbids `excludedCidrs`
+  and disables downloads. [Downloads](../repository-credentials/access-levels.md#github-actions-download-egress)
+  require `allowRepositoryAccess: true`; `allowActionsDownloads: false` disables
+  new admission.
 
 #### Rotation and retirement limits
 

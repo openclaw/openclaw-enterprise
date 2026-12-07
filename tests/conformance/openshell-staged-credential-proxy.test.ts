@@ -1,4 +1,11 @@
-import { GITHUB_ACTIONS_DOWNLOADS_V1, GITHUB_ACTIONS_DOWNLOAD_HOSTS } from "../../apps/controller/src/drivers/repo/github/actions-downloads.ts";
+import { defaultDeploymentSandboxPolicy } from "../../packages/occ/src/sandbox-policy-admission.ts";
+import {
+  injectionRequestMatch,
+  sandboxDeploymentNetworkRequests,
+} from "../../packages/contracts/src/index.ts";
+import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
+import { OpenShellSandboxConfigurationFailure } from "../../apps/controller/src/drivers/sandbox/openshell/errors.ts";
+import { githubActionsDownloadGrants } from "../../apps/controller/src/drivers/repo/github/actions-downloads.ts";
 import assert from "node:assert/strict";
 import { ComputeCleanupFailedError } from "../../apps/controller/src/drivers/compute/cleanup-failure.ts";
 import { randomUUID } from "node:crypto";
@@ -41,11 +48,6 @@ import {
 import { isNativeStagedRepositoryRevision } from "../../packages/contracts/src/credential-deployment.ts";
 import { isAllowedDirectCredentialEnvironment } from "../../packages/contracts/src/secret-bindings.ts";
 import { admitRepositoryNetworkPolicy } from "../../packages/contracts/src/repository-network-policy.ts";
-import {
-  projectUncredentialedEgressBundle,
-  uncredentialedEgressDisjointFromCredentials,
-  validateUncredentialedEgressBundle,
-} from "../../packages/contracts/src/uncredentialed-egress.ts";
 import { managedGoogleInstall } from "../../apps/controller/src/drivers/plugin/google-workspace/install.ts";
 import {
   CodexPluginDriver,
@@ -7082,126 +7084,9 @@ test("staged OpenShell Proxy preserves typed resolver authorization and authorit
   }
 });
 
-test("uncredentialed egress bundle contract validates GITHUB_ACTIONS_DOWNLOADS_V1 and enforces credential disjointness", () => {
-  validateUncredentialedEgressBundle(GITHUB_ACTIONS_DOWNLOADS_V1);
-  assert.equal(GITHUB_ACTIONS_DOWNLOADS_V1.id, "github-actions-downloads-v1");
-  assert.equal(GITHUB_ACTIONS_DOWNLOADS_V1.purpose, "repository:actions-downloads");
-  assert.equal(GITHUB_ACTIONS_DOWNLOADS_V1.clientRole, "github-cli");
-  assert.deepEqual(GITHUB_ACTIONS_DOWNLOADS_V1.requestPolicy, {
-    type: "http",
-    methods: ["GET"],
-    path: "/**",
-  });
-  const expectedHosts = [
-    "results-receiver.actions.githubusercontent.com",
-    ...Array.from({ length: 20 }, (_, i) => `productionresultssa${i}.blob.core.windows.net`),
-    ...Array.from({ length: 20 }, (_, i) => `productionresultssa${30 + i}.blob.core.windows.net`),
-    ...Array.from({ length: 100 }, (_, i) => `productionresultssa${100 + i}.blob.core.windows.net`),
-  ];
-  assert.equal(expectedHosts.length, 141);
-  assert.deepEqual(
-    GITHUB_ACTIONS_DOWNLOADS_V1.destinations.map(({ host }) => host),
-    expectedHosts,
-  );
-  assert.equal(GITHUB_ACTIONS_DOWNLOAD_HOSTS.size, 141);
-  assert.ok(GITHUB_ACTIONS_DOWNLOADS_V1.destinations.every(({ port }) => port === 443));
-
-  for (const invalid of [
-    null,
-    { ...GITHUB_ACTIONS_DOWNLOADS_V1, id: "Bad_ID" },
-    { ...GITHUB_ACTIONS_DOWNLOADS_V1, purpose: "  " },
-    { ...GITHUB_ACTIONS_DOWNLOADS_V1, clientRole: "curl" },
-    {
-      ...GITHUB_ACTIONS_DOWNLOADS_V1,
-      requestPolicy: { type: "http", methods: ["POST"], path: "/**" },
-    },
-    {
-      ...GITHUB_ACTIONS_DOWNLOADS_V1,
-      requestPolicy: { type: "http", methods: ["GET", "GET"], path: "/**" },
-    },
-    {
-      ...GITHUB_ACTIONS_DOWNLOADS_V1,
-      requestPolicy: { type: "http", methods: ["GET"], path: "/../escape" },
-    },
-    { ...GITHUB_ACTIONS_DOWNLOADS_V1, destinations: [] },
-    {
-      ...GITHUB_ACTIONS_DOWNLOADS_V1,
-      destinations: [{ host: "*.blob.core.windows.net", port: 443 }],
-    },
-    { ...GITHUB_ACTIONS_DOWNLOADS_V1, destinations: [{ host: "192.0.2.1", port: 443 }] },
-    { ...GITHUB_ACTIONS_DOWNLOADS_V1, destinations: [{ host: "foo.123", port: 443 }] },
-    {
-      ...GITHUB_ACTIONS_DOWNLOADS_V1,
-      destinations: [{ host: "Results-Receiver.actions.githubusercontent.com", port: 443 }],
-    },
-    {
-      ...GITHUB_ACTIONS_DOWNLOADS_V1,
-      destinations: [
-        { host: "results-receiver.actions.githubusercontent.com", port: 443 },
-        { host: "results-receiver.actions.githubusercontent.com", port: 443 },
-      ],
-    },
-    {
-      ...GITHUB_ACTIONS_DOWNLOADS_V1,
-      destinations: [{ host: "results-receiver.actions.githubusercontent.com", port: 8443 }],
-    },
-    {
-      ...GITHUB_ACTIONS_DOWNLOADS_V1,
-      destinations: Array.from({ length: 257 }, (_, i) => ({
-        host: `shard-${i}.example.test`,
-        port: 443,
-      })),
-    },
-  ]) {
-    assert.throws(() => validateUncredentialedEgressBundle(invalid), {
-      name: "Error",
-      message: /uncredentialed egress/i,
-    });
-  }
-
-  const ghProjected = projectUncredentialedEgressBundle(GITHUB_ACTIONS_DOWNLOADS_V1, {
-    binary: "/usr/local/bin/gh",
-  });
-  const agentProjected = projectUncredentialedEgressBundle(GITHUB_ACTIONS_DOWNLOADS_V1, {
-    subject: "agent",
-  });
-  assert.equal(ghProjected.length, 141);
-  assert.equal(agentProjected.length, 141);
-  assert.deepEqual(ghProjected[0], {
-    binary: "/usr/local/bin/gh",
-    host: "results-receiver.actions.githubusercontent.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: { type: "http", method: "GET", path: "/**" },
-  });
-  assert.deepEqual(agentProjected[0], {
-    subject: "agent",
-    host: "results-receiver.actions.githubusercontent.com",
-    ports: [{ from: 443, to: 443 }],
-    requestPolicy: { type: "http", method: "GET", path: "/**" },
-  });
-
-  const modelInjection = [{ bindingRef: "model", allowedRequests: [request] }];
-  assert.equal(uncredentialedEgressDisjointFromCredentials(ghProjected, modelInjection), true);
-  // Overlap on (host, port, path) must fail closed even when HTTP method and binary differ.
-  assert.equal(
-    uncredentialedEgressDisjointFromCredentials(
-      [
-        {
-          binary: "/usr/local/bin/gh",
-          host: "api.openai.com",
-          ports: [{ from: 443, to: 443 }],
-          requestPolicy: { type: "http", method: "GET", path: "/**" },
-        },
-      ],
-      modelInjection,
-    ),
-    false,
-  );
-});
-
 test("OpenShell admits GitHub Actions downloads by default for actions:read, groups them into one GET-only rule, supports opt-out, and removes them on repository withdrawal", async (t) => {
   const f = await fixture(t);
-  const makeSandbox = (repositoryActionsDownloads?: boolean) =>
+  const makeSandbox = (deploymentNetworkGrants?: boolean) =>
     new OpenShellSandboxDriver(
       {
         gateway: {},
@@ -7225,13 +7110,45 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
               ],
             },
           ],
-          ...(repositoryActionsDownloads === undefined ? {} : { repositoryActionsDownloads }),
+          ...(deploymentNetworkGrants === undefined ? {} : { deploymentNetworkGrants }),
         },
       },
       { id: "sandbox", backend: f.backend },
     );
   const defaultSandbox = makeSandbox();
   const optOutSandbox = makeSandbox(false);
+  const deploymentGrants = githubActionsDownloadGrants("binary");
+  assert.throws(() => defaultDeploymentSandboxPolicy(undefined, 1, { deploymentGrants }), {
+    name: "ResourceStateConflictError",
+  });
+  const ordinary = Array.from({ length: 32 }, (_, index) => ({
+    id: `ordinary-${index}`,
+    binary: "/usr/bin/curl",
+    host: `ordinary-${index}.example.test`,
+    ports: [{ from: 443, to: 443 }],
+  }));
+  const admittedNetwork = defaultSandbox.admitNetworkPolicy(ordinary, 1, undefined, {
+    deploymentGrants,
+  });
+  assert.equal(admittedNetwork.additions.length, 32);
+  assert.equal(admittedNetwork.deploymentGrants?.length, 141);
+  assert.throws(
+    () =>
+      defaultSandbox.admitNetworkPolicy(
+        [...ordinary, { ...ordinary[0]!, id: "ordinary-32" }],
+        1,
+        undefined,
+        { deploymentGrants },
+      ),
+    { name: "ConfigurationValidationError" },
+  );
+  assert.throws(
+    () =>
+      defaultSandbox.admitNetworkPolicy([], 1, undefined, {
+        deploymentGrants: githubActionsDownloadGrants("agent"),
+      }),
+    { name: "Error", message: "OpenShell deployment grants require an executable subject." },
+  );
 
   const makeRegistry = (permissions: Record<string, string>): GitHubRepositoryRegistry => ({
     version: 1,
@@ -7265,7 +7182,7 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
     type: "github-app-installation",
     ownerCapability: "token_service",
     tokenServiceInstanceId: "tokens",
-    clientId: "client-1",
+    credentialClientId: "client-1",
     state: "ready",
     createdAt: "2026-11-20T00:00:00Z",
     scope: {
@@ -7295,7 +7212,7 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
     sandbox: defaultSandbox,
   });
   assert.ok(withoutActions);
-  assert.equal(withoutActions.uncredentialedNetworkRequests, undefined);
+  assert.equal(withoutActions.deploymentNetworkGrants, undefined);
 
   // With actions: read, all 141 hosts are admitted by default (without sandboxNetworkPolicyCeiling).
   const actionsPerms = { metadata: "read", contents: "read", actions: "read" };
@@ -7314,7 +7231,7 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
     sandbox: defaultSandbox,
   });
   assert.ok(withActions);
-  assert.equal(withActions.uncredentialedNetworkRequests?.length, 141);
+  assert.equal(withActions.deploymentNetworkGrants?.length, 141);
 
   // A Namespace and an Agent must both permit the same repository. In particular,
   // allowing the Namespace on one and the Agent on another must not enable storage.
@@ -7357,7 +7274,7 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
     });
     assert.ok(result);
     assert.ok(result.credentialRequests.length > 0);
-    return result.uncredentialedNetworkRequests?.length ?? 0;
+    return result.deploymentNetworkGrants?.length ?? 0;
   };
   assert.deepEqual(
     {
@@ -7379,7 +7296,7 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
     sandbox: optOutSandbox,
   });
   assert.ok(optedOut);
-  assert.equal(optedOut.uncredentialedNetworkRequests, undefined);
+  assert.equal(optedOut.deploymentNetworkGrants, undefined);
 
   // Saved-revision recovery (enforceAdmissionOptOut: false) preserves frozen download hosts while
   // Source + Namespace actions:read remain granted, and still revokes them if actions:read is removed.
@@ -7393,7 +7310,7 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
     enforceAdmissionOptOut: false,
   });
   assert.ok(recoveredUnderOptOut);
-  assert.equal(recoveredUnderOptOut.uncredentialedNetworkRequests?.length, 141);
+  assert.equal(recoveredUnderOptOut.deploymentNetworkGrants?.length, 141);
   const revokedActionsRecovery = admitOpenShellRepositoryCredentials(noActionsReg, {
     namespaceId: namespace.id,
     source: makeSource(noActionsPerms),
@@ -7404,22 +7321,22 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
     enforceAdmissionOptOut: false,
   });
   assert.ok(revokedActionsRecovery);
-  assert.equal(revokedActionsRecovery.uncredentialedNetworkRequests, undefined);
+  assert.equal(revokedActionsRecovery.deploymentNetworkGrants, undefined);
 
   // OpenShell compiles all 141 hosts into ONE grouped oce-staged-http-* rule (GET-only + HEAD deny, omitted tls, no credential_binding).
   const repoBinding = {
     bindingRef: "repository",
     sourceRef: { kind: "credential_source" as const, id: "cs_repo", namespaceId: namespace.id },
     consumer: { kind: "repository" as const },
-    projection: { environment: "GITHUB_TOKEN", presentation: "github_repository" as const },
+    projection: { environment: "GITHUB_TOKEN" },
   };
   const deployment = {
     ...f.context.revision.credentialDeployment!,
     networkAccessPolicy: {
       allowed: [
         request,
-        ...withActions.credentialRequests,
-        ...withActions.uncredentialedNetworkRequests!,
+        ...withActions.credentialRequests.map(injectionRequestMatch),
+        ...sandboxDeploymentNetworkRequests(withActions.deploymentNetworkGrants!),
       ],
     },
     bindings: [binding, repoBinding],
@@ -7435,6 +7352,7 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
     version: 1,
     defaults: baselineDefaults,
     additions: [],
+    deploymentGrants: withActions.deploymentNetworkGrants!,
     repositoryNetworkPolicy: admitRepositoryNetworkPolicy(grants, ceiling)!,
   };
   const repoRevision = {
@@ -7502,6 +7420,7 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
 
   // Live proxy withdrawal of "repository" removes both repo credential routes AND the grouped Actions download rule!
   async function configureActions(target: typeof f) {
+    target.sourceVersions.set(repoBinding.sourceRef.id, "gh-v1");
     const context = { ...target.context, revision: repoRevision };
     target.sandbox.spec.policy = structuredClone(deployedPolicies.idle) as Wire;
     target.state.policyStatus = {

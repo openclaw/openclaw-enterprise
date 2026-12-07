@@ -1,3 +1,4 @@
+import { sandboxDeploymentNetworkRequests } from "@openclaw-enterprise/contracts";
 import { isNativeStagedRepositoryRevision } from "@openclaw-enterprise/contracts";
 import {
   admitStrandsBoxRepositoryCredentials,
@@ -12,7 +13,6 @@ import {
 import { StrandsBoxSandboxDriver } from "./drivers/sandbox/strands-box/driver.ts";
 import { OpenShellTokenServiceDriver } from "./drivers/token-service/openshell/driver.ts";
 import { OCCTokenServiceDriver } from "./drivers/token-service/occ/driver.ts";
-import { GITHUB_ACTIONS_DOWNLOAD_HOSTS } from "./drivers/repo/github/actions-downloads.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { NamespaceLifecycleEvidence, PersistedNamespace } from "@openclaw-enterprise/occ";
 import {
@@ -7038,6 +7038,7 @@ export class ControllerWorker {
         !this.sandbox ||
         !this.credentialDeploymentProxy ||
         !supportsStrandsBoxCredentialDeployment({
+          deploymentGrants: revision.sandboxPolicy?.deploymentGrants,
           sandbox: this.sandbox,
           proxy: this.credentialDeploymentProxy,
           policy,
@@ -7157,18 +7158,23 @@ export class ControllerWorker {
         this.sandbox instanceof StrandsBoxSandboxDriver
           ? admitStrandsBoxRepositoryCredentials
           : admitOpenShellRepositoryCredentials;
-      const admittedRepository = (
-        live
-          ? live.admit(repositoryInput)
-          : configured(this.tokenServiceDrivers?.repositoryRegistry, repositoryInput)
-      );
+      const admittedRepository = live
+        ? live.admit(repositoryInput)
+        : configured(this.tokenServiceDrivers?.repositoryRegistry, repositoryInput);
       const matches = admittedRepository?.credentialRequests;
-      const savedActionsDownloads = policy.networkAccessPolicy.allowed.filter((request) =>
-        GITHUB_ACTIONS_DOWNLOAD_HOSTS.has(request.host.toLowerCase()),
+      const savedActionsDownloads = sandboxDeploymentNetworkRequests(
+        revision.sandboxPolicy?.deploymentGrants ?? [],
       );
-      const approvedActionsDownloads = admittedRepository?.uncredentialedNetworkRequests ?? [];
+      const approvedActionsDownloads = sandboxDeploymentNetworkRequests(
+        admittedRepository?.deploymentNetworkGrants ?? [],
+      );
 
-      if (!stagedRepositoryRequestsApproved(policy, repositoryBinding.bindingRef, matches) || !savedActionsDownloads.every((saved) => approvedActionsDownloads.some((allowed) => isDeepStrictEqual(saved, allowed)))) {
+      if (
+        !stagedRepositoryRequestsApproved(policy, repositoryBinding.bindingRef, matches) ||
+        !savedActionsDownloads.every((saved) =>
+          approvedActionsDownloads.some((allowed) => isDeepStrictEqual(saved, allowed)),
+        )
+      ) {
         throw new DependencyUnavailableError("The staged Repository policy is no longer approved.");
       }
     }

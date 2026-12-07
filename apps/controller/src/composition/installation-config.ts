@@ -300,13 +300,13 @@ export function installationControllerOptions(
       }
     },
     agentModelGrant: strandsBoxAgentModelGrant,
-    supportsCredentialDeployment: ({ sandbox, proxy, policy, explain }) => {
+    supportsCredentialDeployment: ({ sandbox, proxy, policy, explain, deploymentGrants }) => {
       if (!pair || sandbox !== pair.sandbox || proxy !== pair.proxy) {
         return false;
       }
       return pair.kind === "openshell"
         ? supportsOpenShellCredentialDeployment({ ...pair, policy })
-        : supportsStrandsBoxPair({ ...pair, policy, explain });
+        : supportsStrandsBoxPair({ ...pair, policy, explain, deploymentGrants });
     },
     driverConfigurations: installationDriverConfigurations(installation),
     sandboxNetworkPolicyCeiling: installation?.sandboxNetworkPolicyCeiling ?? [],
@@ -379,10 +379,10 @@ export interface InstallationRuntimeDrivers {
 // new admissions honor the toggle.
 function openShellRegistrationConfiguration(configuration: Readonly<Record<string, unknown>>) {
   const policy = asRecord(configuration.policy);
-  if (!policy || !Object.hasOwn(policy, "repositoryActionsDownloads")) {
+  if (!policy || !Object.hasOwn(policy, "deploymentNetworkGrants")) {
     return configuration;
   }
-  const { repositoryActionsDownloads: _optOut, ...restPolicy } = policy;
+  const { deploymentNetworkGrants: _optOut, ...restPolicy } = policy;
   return { ...configuration, policy: restPolicy };
 }
 
@@ -1625,9 +1625,12 @@ async function composeInstallationConfiguration(
         }
         const proxy = new StrandsBoxCredentialProxyDriver(driver);
         nativeCredentialDelivery = { kind: "strands-box", sandbox: driver, proxy, grant };
-        sandboxRegistration = new InstalledDriver(sandbox, {
-          capabilities: { sandbox: driver, credential_proxy: proxy },
-        });
+        sandboxRegistration = new InstalledDriver(
+          { ...sandbox, configuration: strandsBoxRegistrationConfiguration(sandbox.configuration) },
+          {
+            capabilities: { sandbox: driver, credential_proxy: proxy },
+          },
+        );
         credentialDeliveryRegistration = sandboxRegistration;
       }
       return driver;
@@ -1669,7 +1672,10 @@ async function composeInstallationConfiguration(
         sandbox: driver,
       });
       nativeCredentialDelivery = { kind: "openshell", sandbox: driver, proxy };
-      const configuration = { sandbox: sandbox.configuration, backend: openShellBackend };
+      const configuration = {
+        sandbox: openShellRegistrationConfiguration(sandbox.configuration),
+        backend: openShellBackend,
+      };
       const shared = proxy.id === driver.id;
       credentialDeliveryRegistration = new InstalledDriver(
         { id: proxy.id, implementation: proxy.implementation, configuration },

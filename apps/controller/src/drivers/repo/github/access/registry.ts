@@ -1037,6 +1037,7 @@ function narrowGitHubRepositorySourcePermissions(
   permissions: Readonly<Record<string, string>>,
   createIssues: boolean,
   repositoryReads: boolean,
+  actionsDownloads: boolean,
 ): Readonly<Record<string, string>> {
   const contents = permissions.contents;
   const workflows = contents === "write" && permissions.workflows === "write" ? "write" : undefined;
@@ -1044,8 +1045,15 @@ function narrowGitHubRepositorySourcePermissions(
     contents === "write" &&
     permissions.pull_requests === "write" &&
     selected.some(({ policy }) => scopedRestPermissions(policy)?.createPullRequests === true);
+  // Storage downloads need Actions read on the same Namespace-approved repository.
+  // The Sandbox and repository operation policy still gate every request independently.
+  const actions =
+    actionsDownloads &&
+    (permissions.actions === "read" || permissions.actions === "write") &&
+    selected.some(({ policy }) => policy.apiLimits?.default !== "none");
   return canonicalPermissions({
     metadata: "read",
+    ...(actions && { actions: "read" }),
     ...(contents !== undefined && { contents }),
     ...(workflows !== undefined && { workflows }),
     ...(repositoryReads && { issues: "read", pull_requests: "read" }),
@@ -1161,6 +1169,7 @@ export function resolveGitHubRepositorySourceScope(
   namespaceId: string,
   selection: readonly string[] | GitHubAppRepositorySelection["repositories"],
   deployment = false,
+  actionsDownloads = false,
 ) {
   if (!selection.length || selection.length > 16) {
     throw new Error("invalid-selected-repository-set");
@@ -1194,6 +1203,7 @@ export function resolveGitHubRepositorySourceScope(
       permissions,
       deployment && createIssues,
       deployment && registry.repositoryReads === true,
+      actionsDownloads,
     ),
   };
 }

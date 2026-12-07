@@ -538,13 +538,6 @@ export function compileOpenShellCredentialPolicy(
       continue;
     }
     for (const route of stagedRoutes) {
-      const hostOverlaps =
-        route.host.toLowerCase() === grant.host.toLowerCase() ||
-        (!("binding" in route) &&
-          openShellNetworkRouteMayOverlap(
-            { grant: { endpoints: [{ host: grant.host, ports: [route.port] }] } },
-            route,
-          ));
       if (
         !openShellHostMayOverlap(grant.host, route.host) ||
         !grant.ports.some(({ from, to }) => from <= route.port && route.port <= to)

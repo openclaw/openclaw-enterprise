@@ -33,7 +33,6 @@ import { failureAfterCleanup } from "../../compute/cleanup-failure.ts";
 import { reduceStagedCredentialPolicy } from "../../sandbox/openshell/staged-credential-policy.ts";
 import type { OpenShellSandboxDriver } from "../../sandbox/openshell/driver.ts";
 import { OpenShellSandboxConfigurationFailure } from "../../sandbox/openshell/errors.ts";
-import { GITHUB_ACTIONS_DOWNLOAD_HOSTS } from "../../repo/github/actions-downloads.ts";
 import {
   compileOpenShellCredentialPolicy,
   openShellBindingProviderName,
@@ -1318,8 +1317,8 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     const remaining = { ...networks };
     // Signed downloads have no Provider. Retire their exact admitted group with the Repository.
     if (
-      context.revision.credentialDeployment?.networkAccessPolicy.allowed.some(({ host }) =>
-        GITHUB_ACTIONS_DOWNLOAD_HOSTS.has(host.toLowerCase()),
+      context.revision.sandboxPolicy?.deploymentGrants?.some(
+        ({ bindingRef }) => bindingRef === "repository",
       ) &&
       routes.some(
         (route) => route.binding.consumer.kind === "repository" && providers.has(route.provider),
@@ -1348,7 +1347,10 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
             const host = asRecord(entry)?.host;
             return (
               typeof host !== "string" ||
-              openShellNetworkRouteMayOverlap(remaining, { host, port: 443 })
+              !Array.isArray(asRecord(entry)?.ports) ||
+              (asRecord(entry)!.ports as number[]).some((port) =>
+                openShellNetworkRouteMayOverlap(remaining, { host, port }),
+              )
             );
           })
         ) {
@@ -1405,7 +1407,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     if (!client.getPolicyStatus || !client.updatePolicy || !client.getSandboxConfig) {
       throw new DependencyUnavailableError("The combined credential policy cannot be reduced.");
     }
-    const { combined: admitted, repositoryPublicRuleNames } = this.repositoryPolicies(
+    const { combined: admitted, deploymentRuleBindings } = this.repositoryPolicies(
       context,
       target.sandbox,
       routes,
@@ -1427,7 +1429,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       current.policy,
       routes,
       bindingRef,
-      repositoryPublicRuleNames,
+      deploymentRuleBindings,
     );
     if (!sameOpenShellPolicy(current.policy, reduced)) {
       if (!target.sandbox.resourceVersion) {

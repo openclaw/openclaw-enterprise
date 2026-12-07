@@ -550,7 +550,13 @@ export function compileStockRoutes(
   for (const slot of orderedSlots) {
     if (slot.kind === "single") {
       policies.push(
-        interceptedEndpoint(endpointIndex++, slot.host, slot.port, slot.requests, !!repositoryReads?.length).policy,
+        interceptedEndpoint(
+          endpointIndex++,
+          slot.host,
+          slot.port,
+          slot.requests,
+          !!repositoryReads?.length,
+        ).policy,
       );
       continue;
     }
