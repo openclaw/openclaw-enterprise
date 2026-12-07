@@ -1213,6 +1213,9 @@ func ordinaryDeployFailure(notices io.Writer, namespace, agentID string, err err
 		return err
 	}
 	fmt.Fprintln(notices, "Deployment outcome is unconfirmed. Do not retry yet. Another deploy can create a second revision.")
+	if unconfirmed != nil && unconfirmed.RequestID != "" {
+		fmt.Fprintf(notices, "Agent audit lookup hint (request ID %s)\nIf you trust this OCC reply, ask an authorized reader to check the deployment event. A missing event does not make retrying safe.\n", unconfirmed.RequestID)
+	}
 	fmt.Fprintf(notices, "Keep the same connection options and use these read-only commands, replacing REVISION_ID with the matching revision ID.\n  occ --namespace %s agent revisions %s\n  occ --namespace %s agent deployment-status %s REVISION_ID\n", namespace, agentID, namespace, agentID)
 	fmt.Fprintln(notices, "Your request may still commit, permissions may hide its revision, or another caller may deploy concurrently. Leave the outcome unresolved if you cannot identify your revision.")
 	return err

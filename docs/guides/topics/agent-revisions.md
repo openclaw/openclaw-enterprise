@@ -81,6 +81,16 @@ The commands below also use `jq`.
    administrator to inspect the result. Do not retry while the outcome is
    uncertain. A second accepted request creates another version.
 
+   For some HTTP 503 errors, the CLI shows a request ID when the response
+   header and the error agree. Use this hint only if you trust that OCC sent
+   this reply for your request. A human who can
+   [read this Agent’s audit events](audit-log.md#read-an-agents-audit-events)
+   can check the pages for that time. Look for one successful
+   `openclaw.agents.deploy` lifecycle event with the expected actor and
+   matching `requestId`. Each page has its own request ID. Use the event’s
+   `agentRevisionId` in step 4. A missing or ambiguous match leaves the
+   outcome unresolved. Never deploy again to obtain a request ID.
+
 4. Check the Agent revision ID you saved in step 3.
 
    ```bash

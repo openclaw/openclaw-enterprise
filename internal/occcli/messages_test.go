@@ -327,6 +327,69 @@ func TestOrdinaryDeployHTTPFailure(t *testing.T) {
 	}
 }
 
+func TestOrdinaryDeployAuditLookup(t *testing.T) {
+	const id = "req_11111111-1111-4111-8111-111111111111"
+	const other = "req_22222222-2222-4222-8222-222222222222"
+	const contentType = "application/json; charset=utf-8"
+	const problem = `"error":{"code":"DEPENDENCY_UNAVAILABLE","message":"A required platform dependency is unavailable."}`
+	const field = `"requestId":"` + id + `"`
+	const body = `{` + problem + `,"meta":{` + field + `}}`
+	for _, test := range []struct {
+		name        string
+		status      int
+		contentType string
+		ids         []string
+		body        string
+		wantHint    bool
+	}{
+		{"matching reply", 503, contentType, []string{id}, body, true},
+		{"no header", 503, contentType, nil, body, false},
+		{"no metadata", 503, contentType, []string{id}, `{` + problem + `}`, false},
+		{"different request", 503, contentType, []string{other}, body, false},
+		{"duplicate header", 503, contentType, []string{id, id}, body, false},
+		{"conflicting trailer", 503, contentType, []string{id}, body, false},
+		{"duplicate member", 503, contentType, []string{id}, `{` + problem + `,"meta":{` + field + `,"request\u0049d":"` + id + `"}}`, false},
+		{"invalid ID", 503, contentType, []string{"private-value"}, strings.Replace(body, id, "private-value", 1), false},
+		{"unexpected metadata", 503, contentType, []string{id}, strings.Replace(body, field, field+`,"extra":"private-value"`, 1), false},
+		{"conflicting success", 503, contentType, []string{id}, `{"data":{},` + body[1:], false},
+		{"unexpected details", 503, contentType, []string{id}, strings.Replace(body, problem, problem[:len(problem)-1]+`,"details":null}`, 1), false},
+		{"truncated", 503, contentType, []string{id}, body[:len(body)-1], false},
+		{"gateway page", 503, "text/html", []string{id}, body, false},
+		{"other error", 503, contentType, []string{id}, strings.Replace(body, "DEPENDENCY_UNAVAILABLE", "NOT_IMPLEMENTED", 1), false},
+		{"other status", 502, contentType, []string{id}, body, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var calls atomic.Int32
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.Method != http.MethodPost || r.URL.RequestURI() != "/namespaces/"+testNamespaceID+"/agents/"+testAgentID+"/deploy" {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.RequestURI())
+				}
+				w.Header().Set("Content-Type", test.contentType)
+				for _, value := range test.ids {
+					w.Header().Add("X-Request-ID", value)
+				}
+				w.WriteHeader(test.status)
+				_, _ = io.WriteString(w, test.body)
+				if test.name == "conflicting trailer" {
+					w.(http.Flusher).Flush()
+					w.Header().Set(http.TrailerPrefix+"X-Request-ID", other)
+				}
+			})
+			out, notices, err := runOCCAgainst(t, handler, "--ca-bundle=", "--namespace", testNamespaceID, "agent", "deploy", testAgentID, "-o", "json")
+			if err == nil || out != "" || calls.Load() != 1 {
+				t.Fatalf("stdout = %q, error = %v, requests = %d", out, err, calls.Load())
+			}
+			assertOrdinaryDeployRecovery(t, notices)
+			if strings.Contains(notices, "audit lookup hint") != test.wantHint ||
+				strings.Contains(notices, id) != test.wantHint ||
+				strings.Contains(notices, other) || strings.Contains(notices+err.Error(), "private-value") {
+				t.Errorf("unexpected lookup guidance: %q, %v", notices, err)
+			}
+		})
+	}
+}
+
 func TestOrdinaryDeployRejectsUnconfirmedRevision(t *testing.T) {
 	post := "POST /namespaces/" + testNamespaceID + "/agents/" + testAgentID + "/deploy"
 	const id = `"id":"` + testRevision1ID + `"`
