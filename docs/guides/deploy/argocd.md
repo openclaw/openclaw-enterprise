@@ -47,13 +47,13 @@ Define `k` even if you reuse a dependency. Set `APPS` to the directory with your
 
 ```bash
 k=(kubectl --kubeconfig "${KUBECONFIG:?}" --context "${CONTEXT:?}")
-"${k[@]}" get namespace agent-sandbox-system oce-system -o name
 "${k[@]}" create -f "${APPS:?}/project.yaml"
 ```
 
 For a new Sandbox installation, run the full sync.
 
 ```bash
+"${k[@]}" get namespace agent-sandbox-system -o name
 "${k[@]}" apply -f "$APPS/agent-sandbox.yaml"
 argocd app sync agent-sandbox
 argocd app wait agent-sandbox --operation --sync --health --timeout 600
@@ -72,7 +72,7 @@ Match the synced revision to the Application's pinned commit. The controller mai
 
 ## Sync OpenShell
 
-Provision a stable Secret named `openshell-kek` in `oce-system` through your secret manager. Its `key-encryption-key` field must contain the **base64 text of 32 random bytes** after Kubernetes decodes the field. Back it up with the Gateway database. The stock chart can generate a different key on each offline render. The example references the external key through `server.credentialStorage.existingSecret`.
+Provision a stable Secret named `openshell-kek` in `oce-system` through your secret manager. Its `key-encryption-key` field must contain the **single-line standard base64 text of 32 random bytes** after Kubernetes decodes the field. Back it up with the Gateway database. The stock chart can generate a different key on each offline render. The example references the external key through `server.credentialStorage.existingSecret`.
 
 If the Secret manager supplies a protected file instead of creating the Kubernetes Secret, create it once. The file must hold that same base64 text without a trailing newline. Never replace an existing key during setup.
 
@@ -84,8 +84,10 @@ If the Secret manager supplies a protected file instead of creating the Kubernet
 Check the reference and sync.
 
 ```bash
-"${k[@]}" -n oce-system get secret openshell-kek -o jsonpath='{.data.key-encryption-key}' |
-  base64 -d | tr -d '\r\n' | base64 -d | wc -c | grep -qx 32
+"${k[@]}" -n oce-system get secret openshell-kek -o json |
+  jq -e '(.data["key-encryption-key"] // "") | @base64d |
+    gsub("\\A\\s+|\\s+\\z"; "") |
+    test("\\A[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=?\\z")' >/dev/null
 "${k[@]}" apply -f "$APPS/openshell-gateway.yaml"
 argocd app sync openshell-gateway
 argocd app wait openshell-gateway --operation --sync --health --timeout 600
