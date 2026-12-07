@@ -22,7 +22,7 @@ import {
   CHART_RUNTIME_AUDIT_TLS_DIRECTORY,
   OpenShellAuditPoolSizeError,
   chartRuntimeAudit,
-  controlPlaneAuditEnabled,
+  apiAuditSettings,
 } from "./composition/control-plane-audit.ts";
 import {
   loadInstallationConfiguration,
@@ -63,6 +63,7 @@ type SharedApiSettings = HumanLoginConfiguration & {
   readonly nativeAdmin: NativeAdminAccessConfig;
   readonly agentRuntimeLogsEnabled: boolean;
   readonly controlPlaneAuditEnabled: boolean;
+  readonly requireDisclosureReceipt: boolean;
 };
 
 type ApiSettings = SharedApiSettings &
@@ -272,7 +273,7 @@ function configuration(env: ApiEnvironment): ApiSettings {
   }
 
   const nativeAdminEnabled = optionalBooleanEnvironment(env, "OCC_AGENT_NATIVE_ADMIN_ENABLED");
-  const auditEnabled = controlPlaneAuditEnabled(mode, env.OCC_CONTROL_PLANE_AUDIT_ENABLED);
+  const audit = apiAuditSettings(mode, env);
   // Default on: the routes are IAM-gated and audited; the chart value turns them off.
   const agentRuntimeLogsEnabled =
     env.OCC_AGENT_RUNTIME_LOGS_ENABLED === undefined ||
@@ -339,7 +340,7 @@ function configuration(env: ApiEnvironment): ApiSettings {
     ...(gatewayApiKeyPath === undefined ? {} : { gatewayApiKeyPath }),
     nativeAdmin,
     agentRuntimeLogsEnabled,
-    controlPlaneAuditEnabled: auditEnabled,
+    ...audit,
   };
   if (listener.mode === "production") {
     return Object.freeze({

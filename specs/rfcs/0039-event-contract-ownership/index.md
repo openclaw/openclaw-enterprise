@@ -144,13 +144,17 @@ image, a missing trusted signal and a qualified producer through the reader.
 
 ### 3. Reuse State and PostgreSQL
 
-State owns durable metadata and protected content in the existing PostgreSQL
-deployment. OCC and runtime producers deliver observations in bounded background
-queues. Except for strict tool receipts, no audit-only wait, insert, quota, or failed disclosure record may stop,
-roll back, or change an otherwise permitted operation. Authorization, approval,
-claim ownership, effect receipts, duplicate-execution prevention, and required
-business state remain authoritative and can still refuse work. A database outage
-can stop work that needs the database for its own purpose.
+State stores metadata and protected content in PostgreSQL. OCC and runtime
+producers use bounded queues. Background failures cannot block permitted work.
+Authorization, approval, claims, effect receipts, duplicate prevention and
+required business State can still block it.
+
+The installation Job commits one bootstrap event with the first administrator
+grants, initial Namespace and queued work, even with optional audit off. If the
+Job loses the reply, the receipt still identifies the committed grant until
+metadata expiry. Locks, quota or write failures can
+prevent installation. Preserve earlier authentication writes for
+[reconciliation](../../../docs/reference/authentication/service-api-keys.md#recover-an-incomplete-bootstrap).
 
 This revises the M1–M3 rules for new operations. Historical transactional
 records keep their original meaning. In `async` and `require_ack`, the managed MCP policy queues
@@ -158,12 +162,9 @@ records keep their original meaning. In `async` and `require_ack`, the managed M
 required human approval. Use the same attempt ID for authorization, strict
 admission when required, start and completion. Only the policy owner can
 report authorization. That observation proves neither admission nor execution.
-API and chat admission records describe observed authorization or relay admission,
-not a durable prerequisite. An OCC HTTP submission is an observation at the relay,
-not proof that a runtime turn started. Output observed by a completed relay is not
-proof of downstream delivery. Attach protected relay content to those existing
-observations with explicit provenance. State changes and evidence no longer commit
-together.
+API and chat admission observations cannot guarantee durable admission, runtime
+execution or downstream delivery. Attach protected relay
+content to these observations with explicit provenance.
 
 Worker recovery currently consults reconciliation audit rows to decide whether a
 candidate or predecessor still needs cleanup and whether a recovery was already
@@ -225,11 +226,16 @@ including from content and free-text metadata. Capture attachment details only;
 exclude file bytes and access links, including inside bounded serialized content.
 
 IAM owns exact-resource metadata, content and export permissions. Administrative
-or ordinary Agent access does not implicitly grant conversation access. Queue an observation of authorized disclosure; failure to save that observation
-must not deny the permitted read. An opaque content reference must be resolved only
-under its exact Namespace, Agent and event scope, with current metadata and content
-grants checked before disclosure. Content responses must not be cached. This RFC does not broaden
-RFC-0013's administrative view or supersede its History/access restrictions.
+and ordinary Agent access confer no conversation access. Resolve content only
+under the exact Namespace, Agent and event with both current grants. Do not
+cache responses or broaden RFC-0013 History access.
+
+Queue disclosure observations by default. If the operator enables
+[`controlPlaneAudit.requireDisclosureReceipt`](../../../docs/reference/settings/production.md#control-plane-audit),
+commit one access record in the final authority transaction for each Agent
+audit page (even empty), linked message or protected item. Record authorization
+without copying content. Withhold data on write failure or uncertain commit.
+In either mode reauthorize after Gateway I/O. A receipt cannot prove delivery.
 
 Every storing milestone must define basic retention, capacity, deletion and
 access rules before enablement. State owns enforcement. M4 must define bounded retention and capacity, exact-resource

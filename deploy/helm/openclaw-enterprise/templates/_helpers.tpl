@@ -108,6 +108,7 @@ true
 {{- if .Values.repositoryCredentials.delivery -}}{{- fail "repositoryCredentials.delivery is retired; select the independent broker with repositoryCredentials.enabled" -}}{{- end -}}
 {{- if hasKey .Values "workspaceFiles" -}}{{- fail "workspaceFiles is retired; configure private Envoy Gateway routing under gatewayRouting" -}}{{- end -}}
 {{- if or (not (kindIs "map" .Values.controlPlaneAudit)) (not (kindIs "bool" .Values.controlPlaneAudit.enabled)) -}}{{- fail "controlPlaneAudit.enabled must be a boolean" -}}{{- end -}}
+{{- if and (hasKey .Values.controlPlaneAudit "requireDisclosureReceipt") (not (kindIs "bool" .Values.controlPlaneAudit.requireDisclosureReceipt)) -}}{{- fail "controlPlaneAudit.requireDisclosureReceipt must be a boolean" -}}{{- end -}}
 {{- if hasKey .Values.controlPlaneAudit "toolDelivery" -}}
 {{- if not (has .Values.controlPlaneAudit.toolDelivery (list "none" "async" "require_ack")) -}}{{- fail "controlPlaneAudit.toolDelivery must be none, async, or require_ack" -}}{{- end -}}
 {{- if not (and .Values.controlPlaneAudit.enabled .Values.gatewayRouting.enabled) -}}{{- fail "controlPlaneAudit.toolDelivery requires controlPlaneAudit.enabled and gatewayRouting.enabled" -}}{{- end -}}

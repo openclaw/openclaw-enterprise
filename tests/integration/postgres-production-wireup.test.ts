@@ -19,6 +19,7 @@ import {
 import { join } from "node:path";
 import test from "node:test";
 import { createServer } from "node:net";
+import { apiAuditSettings } from "../../apps/controller/src/composition/control-plane-audit.ts";
 import { startApi } from "../../apps/controller/src/api-startup.ts";
 import { listen } from "../helpers/listen.ts";
 import { setEnvironment } from "../helpers/environment.ts";
@@ -1404,6 +1405,20 @@ test(
         "Only the dedicated disposable production fixture may lock the ledger.",
         databaseUrl,
       );
+      const iamPath = `/namespaces/${defaultNamespaceId}/iam`;
+      const agentId = recordId(defaultAgent.data);
+      const role = await request("POST", `${iamPath}/roles`, {
+        permissions: [{ action: "read_audit", resourceKind: "agent" }],
+      });
+      assert.equal(role.status, 201);
+      const grant = await request("POST", `${iamPath}/access-bindings`, {
+        subjectKind: "identity",
+        subjectId: recordId(row(identity)),
+        roleId: recordId(role.data),
+        resourceKind: "agent",
+        resourceId: agentId,
+      });
+      assert.equal(grant.status, 201);
       for (const [mode, recording] of [
         ["production", "default"],
         ["production", "opt-in"],
@@ -1419,7 +1434,15 @@ test(
               authSecret,
               authBaseURL,
               nativeAdmin,
-              ...(recording === "default" ? {} : { controlPlaneAuditEnabled: true }),
+              ...apiAuditSettings(
+                mode,
+                recording === "default"
+                  ? {}
+                  : {
+                      OCC_CONTROL_PLANE_AUDIT_ENABLED: "true",
+                      OCC_CONTROL_PLANE_AUDIT_REQUIRE_DISCLOSURE_RECEIPT: "true",
+                    },
+              ),
               poolMax: 1,
             };
             const isolated =
@@ -1436,6 +1459,16 @@ test(
                     allowed ? { headers: authenticatedHeaders(session) } : {},
                   ),
                 );
+              const auditPage = () =>
+                transport.fetchThroughLoopback(
+                  new Request(
+                    `${authBaseURL}/namespaces/${defaultNamespaceId}/agents/${agentId}/audit-events`,
+                    { headers: authenticatedHeaders(session) },
+                  ),
+                );
+              if (recording !== "default") {
+                assert.equal((await auditPage()).status, 200);
+              }
               const { ids, namespaceId } = await withPool(migrationUrl, async (migrator: Pool) => {
                 const lock = await migrator.connect();
                 try {
@@ -1473,6 +1506,13 @@ test(
                     "audit INSERT blocked behind our ledger lock",
                     { queryLike: "INSERT INTO occ.audit_events%" },
                   );
+                  // Both API compositions must enforce the receipt setting. The
+                  // same lock leaves ordinary reads and mutations available.
+                  if (recording !== "default") {
+                    const blocked = await auditPage();
+                    assert.equal(blocked.status, 503);
+                    assert.equal(record(await blocked.json()).data, undefined);
+                  }
                   // The only business connection must remain usable even while the writer waits.
                   const [denied, ...permitted] = await within(
                     Promise.all([read(false), read(), read(), read()]),

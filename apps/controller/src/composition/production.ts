@@ -86,6 +86,7 @@ export interface ProductionConfig {
   /** Default: enabled. `false` makes both runtime routes answer 501. */
   readonly agentRuntimeLogsEnabled?: boolean;
   readonly controlPlaneAuditEnabled?: boolean;
+  readonly requireDisclosureReceipt?: boolean;
   /** Receives each composition phase's wall-clock duration, in order, for the startup log. */
   readonly onStartupPhase?: (phase: ProductionStartupPhase, durationMs: number) => void;
 }
@@ -246,7 +247,9 @@ export async function composeProduction(
         gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(config.drivers),
         namespaceLifecycleBindings: config.drivers.namespaceLifecycleBindings,
         state,
-        ...(auditEnabled ? { agentAuditState: postgresAgentAuditState(state) } : {}),
+        ...(auditEnabled
+          ? { agentAuditState: postgresAgentAuditState(state, config.requireDisclosureReceipt) }
+          : {}),
         recordOperations: true,
         backends: installation.backend,
         defaultPresets: config.drivers.defaultPresets ?? [],

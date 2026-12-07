@@ -342,7 +342,8 @@ export async function bootstrapInstallation({
         const defaultNamespace = await controller.createNamespace(authorization.principal.id, {
           name: BOOTSTRAP_DEFAULT_NAMESPACE_NAME,
         });
-        await unit.audit.append({
+        // Keep the original grant identifiable even if the Job loses the COMMIT reply.
+        await state.appendAuditReceipt(unit, {
           id: `aud_${randomUUID()}`,
           installationId: installation.id,
           occurredAt: new Date().toISOString(),

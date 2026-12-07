@@ -1484,8 +1484,10 @@ PYTHON
 }
 
 acknowledge_preflight_check() {
-  acknowledge_preflight "$@" ||
-    die "preflight create acknowledged, but local identity evidence could not be confirmed; no OCC writer was stopped."
+  acknowledge_preflight "$@" && return 0
+  local observation="preflight create acknowledged"
+  [[ "$1" != *-pod ]] || observation="preflight child Pod observed"
+  die "$observation, but local identity evidence could not be confirmed (preflight-$1-identity.json). This check did not stop any OCC writers. Verify the API and Worker state and keep previously stopped writers offline. Preserve the original evidence directory and any sibling journals. Confirm cleanup of temporary preflight resources before continuing."
 }
 source scripts/lib/upgrade-preflight-cleanup.sh
 if ((migration_apply_only == 0)); then
@@ -4371,6 +4373,8 @@ jq -e --arg recovered "$recovered_revision" --slurpfile submission "$evidence_di
   die "$final_helm_refusal"
 "${kube[@]}" get deployments,statefulsets,pods,persistentvolumeclaims --all-namespaces \
   --output json >"$evidence_dir/after-workloads.json"
+python3 scripts/upgrade-deployment-identity.py completion "$evidence_dir" "$namespace" "$release" ||
+  die "could not verify OCC writers in the final workload inventory; completion was not recorded."
 # Record the terminal state only after every required check and evidence read.
 # A lost final console message must not permit another run after the window closes.
 (

@@ -105,7 +105,8 @@
         "concurrent development bootstraps reject the loser and reload the committed winner",
         "production bootstrap preserves committed credentials when COMMIT acknowledgement is lost",
         "invalid bootstrap credential inputs create no authentication or Installation state",
-        "known bootstrap failures preserve created artifacts and report safe diagnostics",
+        "a rejected Installation insert rolls back the grant and preserves credentials",
+        "a rejected bootstrap receipt insert rolls back the grant and preserves credentials",
         "production and development bootstrap refuse an Installation name outside the Name rule before creating anything",
         "API and worker startup refuse a stored Installation name outside the Name rule",
         "development bootstrap preserves credentials when COMMIT acknowledgement is lost"
@@ -380,7 +381,7 @@
     {
       "path": "tests/integration/postgres-agent-audit-read.test.ts",
       "expectedTests": [
-        "Agent audit pages require an exact current grant and independently deliver disclosures"
+        "Agent audit reads require exact grants and honor the Installation disclosure policy"
       ]
     },
     {

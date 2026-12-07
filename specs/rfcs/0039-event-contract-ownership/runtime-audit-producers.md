@@ -129,7 +129,7 @@ delivery. OCC accepts identical copies as one record and rejects a different
 record with the same ID. A missing turn result leaves the outcome unknown.
 
 Return runtime records through the Agent audit API. Keep the exact Agent grant
-check and queue a disclosure observation independently for each page. The payload
+check and apply the [disclosure policy](index.md#4-protect-content-separately) to every page. The payload
 contains event metadata. The parent RFC defines the separate work for
 protected prompt and response storage.
 

@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-07"
-last_updated_session: "authoring-run/5d099188-5c89-4f28-ae27-ca45f29dc858"
+last_updated_session: "authoring-run/d0f71047-0f29-47f6-9de9-e440c3a6a331"
 ---
 
 # Audit ledger flow
@@ -47,14 +47,21 @@ graph TD
   Read["Evidence read"] --> Grant{"Exact audit permissions?"}
   Grant -->|No| Deny
   Grant -->|Yes| Disclose["Read scoped evidence and recheck authority"]
-  Disclose --> Result
-  Disclose --> Observation
+  Disclose --> Required{"Require disclosure receipt?"}
+  Required -->|No| Confirm{"Read commit confirmed?"}
+  Confirm -->|Yes| Observation
+  Confirm -->|Yes| Result
+  Confirm -->|No| Withhold["Withhold evidence"]
+  Required -->|Yes| AccessReceipt{"Access row and read commit confirmed?"}
+  AccessReceipt -->|Yes| Result
+  AccessReceipt -->|No| Withhold
+  Disclose -->|Read fails| Withhold
   classDef storage fill:#EDF2F7,stroke:#879AB0,color:#25364A,stroke-width:1px
   classDef operation fill:#EBF3F0,stroke:#7F9D93,color:#2B4038,stroke-width:1px
   classDef gate fill:#F7F1E5,stroke:#B3A078,color:#514532,stroke-width:1px
   class Ledger,Buffer storage
   class Request,Effect,Observation,Writer,Retry,Health,Gap,Read,Disclose,Result operation
-  class Auth,Grant,Deny,Strict,Receipt gate
+  class Auth,Grant,Deny,Strict,Receipt,Required,Confirm,AccessReceipt gate
 ```
 
 ## Execution Trace
@@ -71,10 +78,16 @@ handlers and attempts a bounded delivery drain; `queued` does not mean durable.
 
 `packages/occ/src/state/postgres-state.ts:stageAudit` snapshots bounded metadata
 in memory. A definite business rollback discards staged events; acknowledged
-COMMIT releases them to `BackgroundAuditDelivery`. Audit failures never roll
-back the mutation. Unknown business COMMIT outcomes remain unknown and must not
+COMMIT releases them to `BackgroundAuditDelivery`. Delivery failure leaves
+that mutation intact. Unknown business COMMIT outcomes remain unknown and must not
 be automatically replayed. `AuditEventFactory` sanitizes event details and
 rejects invalid actor or scope data.
+
+The [installation Job](local-password-authentication.md) writes one required
+`bootstrap` success event with `PostgresPlatformState.appendAuditReceipt` on
+the grant transaction. An insert failure rolls back the grant even when optional
+audit collection is off. A lost reply leaves the Job uncertain. If PostgreSQL
+committed, the row is already present. The Job never queues a second copy.
 
 ### 3. An independent writer persists available evidence
 
@@ -118,11 +131,26 @@ Earlier Namespace observations keep their original scope.
 ### 5. Evidence reads retain exact authorization
 
 `packages/occ/src/agent-audit-reader.ts:createAgentAuditReader` checks direct `read_audit` on the exact
-Agent under State/IAM authority. Linked message reads also require direct
-`read_audit_content`, recheck the active revision and session, and return only
-permitted fields. Disclosure observations are queued independently. Failure of
-the authorization or resource transaction itself still prevents disclosure.
-Cursors remain encrypted and scoped to session, Agent, and window.
+Agent under State/IAM authority. Linked messages and saved content also require
+direct `read_audit_content`. OCC checks saved content locally. For linked messages
+it releases locks during Gateway I/O, then repeats authorization and checks the
+link and running revision in a new transaction.
+
+`apps/controller/src/composition/control-plane-audit.ts:postgresAgentAuditState`
+selects [disclosure delivery](../reference/settings/production.md#control-plane-audit).
+By default the final transaction stages one access observation, including for
+an empty page. When a receipt is required, it inserts that same metadata
+directly with `appendAuditReceipt` and skips the queue. A failed insert withholds
+the response. In both modes OCC checks the session again and waits for confirmed
+commit before returning data. Cursors remain encrypted and scoped to session,
+Agent and window.
+
+For both the timeline and a linked message, PostgreSQL selects eligible events
+in the authorized transaction. `packages/occ/src/state/postgres-agent-audit.ts:postgresRuntimeEvidenceStore`
+reads the selected runtime details from those same rows by Agent scope and event ID.
+`projectAgentAuditRows` checks that each result matches the selected ID and action
+in order, including the extra row used for pagination, then projects the public fields.
+A failed check withholds the result. If the initial link check fails, OCC does not contact the Gateway.
 
 ### 6. Runtime producers deliver observations in the background
 
@@ -220,11 +248,23 @@ the native Credential Proxy does not issue those receipts.
 
 ## Changelog
 
+- 2026-12-07 07:47: Distinguish tool admission from disclosure and bootstrap receipts. (authoring-run/d0f71047-0f29-47f6-9de9-e440c3a6a331 - dfbf02a135b84d685eac53f857b4b02d5d07066c)
+
+- 2026-12-07 07:36: Trace the shared runtime evidence check before projection and disclosure. (authoring-run/d7f2918e-bc0a-4eb5-b5ef-e67a8dddd0a5 - 34c34bf04c86f15510eeb5079e286eda12d5d01a)
+
+- 2026-12-07 07:19: Trace optional committed disclosure receipts and the final session check. (authoring-run/206cc5bf-d260-4a96-91fd-6a9a6e4e77aa - c67c79197c5626faacff8b3406c2d3ea7bc16636)
+
+- 2026-12-07 07:03: Distinguish the installation Job receipt from queued observations. (authoring-run/9cbb228a-acab-4a28-ad08-a8ddd2ad56bc - d735ffa5f945dc2ce6e5c049e30437c483746ee5)
+
 - 2026-12-07 03:12: Trace strict dispatch, revision checks and protected capture. (authoring-run/5d099188-5c89-4f28-ae27-ca45f29dc858 - 9ab198812abed302284c8be8ffcad68519869578)
 
 - 2026-12-07 01:01: Check observations against the producing revision. (authoring-run/55871333-f519-40bb-863c-3be5fa894e52 - 0659012cf623ce6e12f79c509bb432c2b230215d)
 
 - 2026-12-07 00:50: Check retained Gateway collection before enrollment. (authoring-run/42bd9bcb-762e-411f-b064-345b30a84c53 - ef2966ddb11c03f1c75105e097a6cfe09aeefa68)
+
+- 2026-12-04 10:30: Trace the PostgreSQL runtime evidence read for pages and linked messages. (authoring-run/19a661a6-7191-4460-9b04-08ac601c7ee0 - 00cd8bbeae5478bd83f457bfc6479e2ea328af3f)
+
+- 2026-12-04 04:42: Distinguish Repository broker receipts from retired Proxy records. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb7aac940e796b84c6c0ed609d96cb7834)
 
 - 2026-12-04 00:00: Trace how Compute saves the tool delivery mode and how the Gateway applies it. (authoring-run/d7206df1-e117-40a9-9e0e-a912eef46184 - c101f83e19a9090acb3a157198d588c2918aaef3)
 

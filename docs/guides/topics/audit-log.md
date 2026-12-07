@@ -20,8 +20,9 @@ records `actorServiceKeyId` on the resource event.
 After bootstrap, Control Plane audit queues `openclaw.api.request.admitted`
 when a covered handler is admitted and `openclaw.api.request.result` when it selects
 standard responses (including invalid, unauthenticated, account, service-key,
-sign-in, recovery, and native administration routes; bootstrap records its
-result after saving the Installation).
+sign-in, recovery, and native administration routes). The
+[installation Job](../../reference/authentication.md#installation-and-account-ownership)
+saves its bootstrap receipt with the first administrator grants.
 [HTTP chat](../../reference/agent-http-chat.md#kubernetes-configuration-and-audit)
 queues `openclaw.agents.chat.*` for PostgreSQL; relayed responses skip
 the API result hook.
@@ -33,8 +34,8 @@ Secret, ServiceAccount, or CredentialSource record the returned ID and
 Namespace; admission, lists, and failed reads identify the Installation.
 Request records omit bodies and raw URLs.
 
-OCC delivers API observations asynchronously. A full, unavailable, or delayed writer cannot
-block an otherwise permitted request or change its selected response. Independent
+OCC delivers these API observations asynchronously. A stalled writer cannot
+change the selected response. Independent
 `audit.delivery_health` diagnostics report delays and known losses. A process
 crash can lose buffered observations without an exact count. For
 `http.commit_outcome_unknown`, inspect the resource and work State before
@@ -201,8 +202,8 @@ SELECT occ.audit_metadata_used_bytes() AS used_bytes,
 audit stops at 90 % (`gateway_runtime_audit_headroom`). At that point OCC
 cannot acknowledge strict admission. The Gateway refuses covered calls
 under `require_ack`. The queue retries observations within its limits.
-OCC reports delays or losses. Send receipts, evidence reads and worker
-claims can continue.
+OCC reports delays or losses. Send receipts and worker claims can continue.
+A full ledger can block fresh installation and reads that require a receipt.
 
 Encrypted content has a separate quota. OCC keeps unexpired content and
 its metadata. Deleting expired rows might leave PostgreSQL files at their
@@ -263,11 +264,17 @@ runtime turn is saved.
 
 Set `limit` from 1 to 100 (default 50). Pass `nextCursor` as `cursor` within
 15 minutes using the same session and Agent; OCC keeps the original time window.
-OCC checks authority before returning evidence. Disclosure records for pages
-(including empty pages), linked messages and captured content can arrive later
-or be lost even when the read succeeds. While Control Plane
-audit is off, the list returns `501`; stored history is readable again when
-audit is on.
+While Control Plane audit is off, the list returns `501`. Both recording modes
+require current authority and a confirmed read transaction.
+
+By default, OCC queues access records for pages (even empty ones), linked
+messages and captured content. A record can arrive late or be lost.
+With [required receipts](../../reference/settings/production.md#control-plane-audit),
+OCC commits one access record before releasing data. A failed write or uncertain
+commit returns `503` without data. The record can still exist after a lost reply
+or disconnect. It identifies the reader and authorized selection, omits the body
+and cannot prove delivery. Metadata retention applies. This setting does not
+change capture, normal chat, runtime logs or tool execution.
 
 ### Read captured content
 
@@ -337,7 +344,7 @@ the completion. `messageLink` is `linked`, `input_hidden`, `input_blocked`,
 | `403`  | Check both direct grants on this Agent.                                                                                                                                                         |
 | `404`  | `revision_unavailable`: event's revision cannot serve the lookup. `message_unavailable`: history cannot return eligible turn text (≤ 64 KiB) or permitted tool fields. Neither proves deletion. |
 | `501`  | Installation must use Native IAM, PostgreSQL, and Control Plane audit with managed Gateway routing.                                                                                             |
-| `503`  | Gateway lookup or the authorized read transaction failed. Retry later.                                                                                                                          |
+| `503`  | Gateway lookup, the read transaction or a required receipt failed. A lost reply can leave a committed receipt.                                                                                  |
 
 ## Access and limitations
 

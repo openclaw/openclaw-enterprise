@@ -340,7 +340,7 @@ export function createAgentAuditReader({
       }
       const { result, disclosure } = await read(state, unit, await check());
       if (disclosure !== undefined) {
-        await unit.audit.append(disclosure);
+        await state.recordDisclosure(unit, disclosure);
       }
       await holdSession(unit);
       return result;

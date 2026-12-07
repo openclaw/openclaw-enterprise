@@ -146,3 +146,6 @@ override; workspace writes retain their fixed operation budget.
 PostgreSQL development enables [Control Plane audit](../../guides/topics/audit-log.md)
 by default. Set `OCC_CONTROL_PLANE_AUDIT_ENABLED=false` on both the API and worker
 to switch off the additional request and work records and the Agent audit API.
+Set `OCC_CONTROL_PLANE_AUDIT_REQUIRE_DISCLOSURE_RECEIPT=true` on the API or
+before Compose startup to require [disclosure receipts](../../guides/topics/audit-log.md#read-an-agents-audit-events).
+The default is `false`.

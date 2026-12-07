@@ -42,7 +42,15 @@ import {
   type AuditEvent,
   type ComputeDriver,
 } from "../../packages/contracts/src/index.ts";
-import { DependencyUnavailableError, PostgresPlatformState } from "../../packages/occ/src/index.ts";
+import {
+  DependencyUnavailableError,
+  PersistedStateInvalidError,
+  PostgresPlatformState,
+} from "../../packages/occ/src/index.ts";
+import {
+  postgresRuntimeEvidenceStore,
+  projectAgentAuditRows,
+} from "../../packages/occ/src/state/postgres-agent-audit.ts";
 import managedMcpPolicyPlugin from "../../deploy/runtime/managed-mcp-policy/index.mjs";
 import { subscribeDedicatedCalls } from "../../deploy/runtime/managed-runtime-audit/dedicated.mjs";
 import { registerManagedMcpAudit } from "../../deploy/runtime/managed-runtime-audit/managed-mcp.ts";
@@ -75,6 +83,40 @@ function resource(id = "agent-a"): AuditEventInput["resource"] {
     namespaceId: "namespace-a",
   };
 }
+
+test("projection 6 checks the selected runtime evidence before returning generic fields", async () => {
+  const scope = {
+    installationId: `ins_${randomUUID()}`,
+    namespaceId: `ns_${randomUUID()}`,
+    agentId: `agt_${randomUUID()}`,
+  };
+  const selected = {
+    id: `aud_${randomUUID()}`,
+    occurredAt: new Date().toISOString(),
+    kind: "runtime_activity",
+    action: "agent.message.received",
+    schemaVersion: "2",
+    outcome: "success",
+    source: "occ",
+    content: [],
+  };
+  const agentRevisionId = `rev_${randomUUID()}`;
+  const row = { ...selected, runtimeDetails: { agentRevisionId } };
+  const store = postgresRuntimeEvidenceStore(scope, [row]);
+
+  // A valid inline payload must not hide an action mismatch in the evidence store.
+  const mismatched = postgresRuntimeEvidenceStore(scope, [
+    { ...row, action: "openclaw.runtime.turn.started" },
+  ]);
+  await assert.rejects(projectAgentAuditRows(scope, [row], mismatched), PersistedStateInvalidError);
+  await assert.rejects(
+    projectAgentAuditRows({ ...scope, agentId: `agt_${randomUUID()}` }, [row], store),
+    PersistedStateInvalidError,
+  );
+  const [event] = await projectAgentAuditRows(scope, [selected], store);
+  assert.ok(event?.event === "agent_activity");
+  assert.deepEqual(event.details, { agentRevisionId });
+});
 
 test("platform mutations create attributable, scoped, immutable audit evidence", async () => {
   const sink = new InMemoryAuditSink();

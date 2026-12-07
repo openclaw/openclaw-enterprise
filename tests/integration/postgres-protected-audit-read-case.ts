@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import type { TestContext } from "node:test";
 import pg from "pg";
+import type { CheckDisclosure } from "./postgres-agent-audit-disclosure-case.ts";
 import { auditContentCipher } from "../../packages/audit/src/index.ts";
 import type { AgentAuditPage } from "../../packages/contracts/src/index.ts";
 import type { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
@@ -9,10 +11,12 @@ import { waitUntil } from "../helpers/wait-for.ts";
 type Fixture = Awaited<ReturnType<typeof createPostgresAgentApp>>;
 
 export async function checkProtectedReads(
+  t: TestContext,
   fixture: Fixture,
   target: Awaited<ReturnType<Fixture["deployAgent"]>>,
   authSecret: string,
   migrationUrl: string,
+  checkDisclosure: CheckDisclosure,
 ) {
   const { pool, state, controller, inject, principal, app } = fixture;
   const { namespace, agent, revision } = target;
@@ -132,6 +136,16 @@ export async function checkProtectedReads(
     "a real event and reference cannot be read under a different permitted Agent",
   );
   assert.equal(wrongTarget.body.includes("private protected message"), false);
+  const expectDenied = await checkDisclosure(t, {
+    namespaceId: namespace.id,
+    agentId: agent.id,
+    path: contentPath,
+    action: "audit.content.read",
+    permission: "read_audit_content",
+    details: { auditEventId: id, ref },
+    data: { content: "private protected message" },
+    privateText: "private protected message",
+  });
   const migrator = new pg.Client({ connectionString: migrationUrl });
   await migrator.connect();
   let readRequestId: string;
@@ -159,6 +173,7 @@ export async function checkProtectedReads(
       403,
       "signed-in caller without the current content grant stays denied during outage",
     );
+    await expectDenied();
     await migrator.query("COMMIT");
   } finally {
     await migrator.query("ROLLBACK").catch(() => {});

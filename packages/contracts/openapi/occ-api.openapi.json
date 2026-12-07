@@ -27561,7 +27561,7 @@
     },
     "/namespaces/{namespaceId}/agents/{agentId}/audit-events": {
       "get": {
-        "description": "Requires a human session with a direct read_audit grant on the requested Agent. Returns selected lifecycle, HTTP chat, runtime, API read, and worker records for a 24-hour period. Use end on the first page to select a past period.",
+        "description": "Requires a human session with a direct read_audit grant on the requested Agent. Returns selected lifecycle, HTTP chat, runtime, API read, and worker records for a 24-hour period. Use end on the first page to select a past period. If the Installation requires disclosure receipts, OCC commits an access record before returning any page, including an empty one.",
         "operationId": "listAgentAuditEvents",
         "parameters": [
           {
@@ -30244,7 +30244,7 @@
     },
     "/namespaces/{namespaceId}/agents/{agentId}/audit-events/{auditEventId}/content/{ref}": {
       "get": {
-        "description": "Requires a human session with direct read_audit and read_audit_content grants on the exact Agent. OCC checks the event, content reference, current authorization and retention state, then stages a disclosure observation.",
+        "description": "Requires a human session with direct read_audit and read_audit_content grants on the exact Agent. OCC checks the event, content reference, current authorization and retention state. If required, OCC commits an access record before releasing content.",
         "operationId": "getAgentAuditEventContent",
         "parameters": [
           {
@@ -30534,7 +30534,7 @@
     },
     "/namespaces/{namespaceId}/agents/{agentId}/audit-events/{auditEventId}/message": {
       "get": {
-        "description": "Requires a human session with direct read_audit and read_audit_content grants on the requested Agent. Returns a saved user message, selected tool arguments, or a review explanation from the active revision. OCC checks the event link and stages disclosure before it returns the content.",
+        "description": "Requires a human session with direct read_audit and read_audit_content grants on the requested Agent. Returns a saved user message, selected tool arguments, or a review explanation from the active revision. OCC rechecks authority and the event link after lookup. If required, it commits an access record before releasing content.",
         "operationId": "getAgentAuditEventMessage",
         "parameters": [
           {

@@ -30,8 +30,10 @@ its authority survives human account deletion.
 
 Fresh bootstrap also creates the initial [`default` Namespace](namespaces.md#initial-namespace)
 under the bootstrap Principal's ordinary Namespace creation permission.
-Installation, IAM, Namespace and queued work commit together. Provisioning runs
-later. A lost commit reply can leave a saved Installation without a [bootstrap event](../flows/audit-ledger.md).
+Installation, grants, Namespace, work and one [bootstrap event](../flows/audit-ledger.md)
+commit together even with audit off. Provisioning runs later. On failure,
+[reconcile the attempt](authentication/service-api-keys.md#recover-an-incomplete-bootstrap).
+Credentials can survive rollback.
 
 Fresh development and production initialization require
 `OCC_BOOTSTRAP_ADMIN_PASSWORD_INPUT_FILE` and `OCC_BOOTSTRAP_SERVICE_KEY_INPUT_FILE`:

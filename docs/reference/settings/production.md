@@ -131,10 +131,15 @@ Audit is off by default. Set Helm `controlPlaneAudit.enabled: true` or
 Restrict API access. [Check ledger capacity](../../guides/topics/audit-log.md)
 before enablement. Rejected requests can fill the ledger.
 
-With managed routing and audit enabled, Helm sets `OCC_CHART_RUNTIME_AUDIT` on
-the API and worker. It supplies the private listener and optional tool delivery
-mode. Deploy or redeploy Agents to apply changes. See
-[Agent runtime audit](../../guides/topics/audit-log.md#agent-runtime-activity).
+To require [disclosure receipts](../../guides/topics/audit-log.md#read-an-agents-audit-events),
+use Helm `--set controlPlaneAudit.requireDisclosureReceipt=true` or set
+`OCC_CONTROL_PLANE_AUDIT_REQUIRE_DISCLOSURE_RECEIPT=true` on every API replica.
+Default `false`. On upgrade, explicitly set `true` to keep requiring receipts
+for pages and linked messages. Wait for every replica to update.
+
+With routing and audit enabled, Helm configures the private listener and optional
+tool delivery mode through `OCC_CHART_RUNTIME_AUDIT` on API and worker.
+[Redeploy Agents](../../guides/topics/audit-log.md#agent-runtime-activity) for runtime changes.
 
 For managed Gateways, `controlPlaneAudit.toolDelivery` accepts `require_ack`
 (default), `async`, or `none`. Upgrade the runtime before opting in. See
