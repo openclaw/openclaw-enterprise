@@ -3,11 +3,12 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { recordImportedMcpCall } from "./imported-skill-evidence.ts";
 import { issueServingCertificate } from "./keycloak-issuer-material.ts";
 
 // Executed in the disposable receiver Pod. The proxy admits only a TLS tunnel to this provider.
 // The provider itself accepts both tool names, so a missing denied call is decided upstream.
-function serve() {
+function serve(recordCall) {
   const { createHash } = require("node:crypto");
   const fs = require("node:fs");
   const http = require("node:http");
@@ -34,9 +35,8 @@ function serve() {
         chunks.push(chunk);
       }
       const rpc = JSON.parse(Buffer.concat(chunks).toString());
-      if (rpc.method === "tools/call") {
-        receipts.push({ id: rpc.id, name: rpc.params.name, authenticated: authorized });
-      }
+      const toolResult =
+        rpc.method === "tools/call" ? recordCall(receipts, rpc, authorized) : undefined;
       if (!authorized) {
         response.writeHead(401).end();
         return;
@@ -60,8 +60,8 @@ function serve() {
             inputSchema: { type: "object", properties: {} },
           })),
         };
-      } else if (rpc.method === "tools/call") {
-        result = { content: [{ type: "text", text: process.env.MARKER }] };
+      } else if (toolResult !== undefined) {
+        result = toolResult;
       } else {
         result = {};
       }
@@ -94,7 +94,6 @@ export async function startImportedMcpEndpoint(context, kubectl, image) {
   // OpenShell checks public DNS before its corporate CONNECT. The IANA example host
   // resolves publicly, while this release's proxy connects only to the in-Pod receiver.
   const host = "example.com";
-  const marker = "PROVIDER_RESULT_" + randomUUID();
   const token = ["fixture-user", "fixture-grant", randomUUID()].join(":");
   const directory = await mkdtemp(join(tmpdir(), "oce-import-mcp-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
@@ -125,10 +124,9 @@ export async function startImportedMcpEndpoint(context, kubectl, image) {
           name: "mcp",
           image,
           imagePullPolicy: "IfNotPresent",
-          command: ["node", "-e", `(${serve.toString()})();`],
+          command: ["node", "-e", `(${serve.toString()})(${recordImportedMcpCall.toString()});`],
           env: [
             { name: "PROVIDER_HOST", value: host },
-            { name: "MARKER", value: marker },
             {
               name: "BEARER_DIGEST",
               value: createHash("sha256")
@@ -151,7 +149,6 @@ export async function startImportedMcpEndpoint(context, kubectl, image) {
   return {
     url: `https://${host}/mcp`,
     token,
-    marker,
     upstreamProxy: {
       url: `http://mcp.${namespace}.svc.cluster.local:8080`,
       caPem,

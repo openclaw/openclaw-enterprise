@@ -252,9 +252,7 @@ configuration reads and writable native-admin copies.
 
 Canonical Configuration, OCC Secret and managed account credential sources live
 in the shared tenant namespace in a single cluster, or the control-cluster
-storage target with the two-cluster profile. For admitted Namespace Secret bindings, dedicated Gateways reference the canonical Secret directly; Compute verifies its scope and UID. Slack instead requires static Credential Source bindings, which Compute stages separately for each revision.
-
-See [Gateway startup credentials](gateway-credentials.md) for static Source delivery and cleanup.
+storage target with the two-cluster profile. For [Gateway bindings](gateway-credentials.md), Compute stages static Credential Source values in a separate Secret for each revision. Embedded OpenClaw shares its Gateway Pod with the Harness.
 
 New credentials use `transport-<agent-hash>` (configured prefix) with only
 `app-server-token`, and `gateway-password-<agent-hash>` with only
@@ -294,7 +292,7 @@ creates missing per-Agent transport and Gateway password Secrets, generating
 AgentRevision through the selected Driver. It derives their names internally,
 checks Namespace and Agent ownership, and creates missing whole Secrets without
 replacing existing values.
-Backend-managed credentials and Configuration Secret bindings retain
+Backend-managed credentials and Configuration Source bindings retain
 their separate provisioning paths.
 
 The controller API service account needs `list` permission for Deployments in

@@ -40,13 +40,13 @@ which require successful CI for their source.
 The [smoke script](../../../scripts/ci/first-agent-smoke.ts) owns these checks;
 it does not use a suite manifest.
 
-| Setup and action                                                                   | Expected outcome                                                                                                                                                                          | Source                                                                              |
+| Setup and action                                                                   | Expected outcome                                                                                                                                                                          | Test source                                                                         |
 | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
 | Build the checkout images and run Kubernetes-only Local Setup.                     | Installation becomes available with the selected images.                                                                                                                                  | Smoke script: `buildImages` and `startLocalSetup`.                                  |
-| Create an embedded OpenClaw Agent and a dedicated Codex Agent; send chat requests. | Both Agents return the expected simulated-provider response.                                                                                                                              | [First-Agent helper](../../../scripts/first-agent.ts) and smoke script: `chatTurn`. |
+| Create an embedded OpenClaw Agent and a dedicated Codex Agent; send chat requests. | Both Agents return the expected simulated-provider response. The audit API shows runtime turn and model events and linked messages.                                                       | [First-Agent helper](../../../scripts/first-agent.ts) and smoke script: `chatTurn`. |
 | Read gateway logs and dedicated Agent logs through the CLI.                        | `occ agent logs` returns nonempty logs for the selected sources.                                                                                                                          | Smoke script: `readLogs`.                                                           |
 | Withdraw public Git reader access and deploy a revision without that access.       | The old workload and policy are removed and open connections close. The retired revision and the successor without reader access make no further reads; the control Agent retains access. | Smoke script: `proveRetirement`.                                                    |
-| Write and read Codex `USER.md`, then stop and start both Agents.                   | Stopped Pods terminate and new revisions start. Before another write, the Codex file matches the saved edit. A new edit also reads back exactly, and both Agents can chat.                | `checkCodexWorkspaceFile`, `stopAgent`, `deployAgent`, and `chatTurn`.              |
+| Write and read Codex `USER.md`, then stop and start both Agents.                   | Stopped Pods terminate, runtime audit grants are revoked, and new revisions start. Saved edits persist across restart, new edits read back, and new revisions record chat audit events.   | `checkCodexWorkspaceFile`, `stopAgent`, `deployAgent`, and `chatTurn`.              |
 | Move Agent A's channel proxy while sampling A and checking Agent B's workspace.    | B returns the expected marker before and after deployment. If timing permits, a new B-only edit saves and reads back exactly.                                                             | Smoke script: `observeChannelProxyWorkspaceReads`.                                  |
 
 <a id="run-it"></a>
@@ -68,8 +68,11 @@ node scripts/ci/first-agent-smoke.ts images
 node scripts/ci/first-agent-smoke.ts run
 ```
 
-The second command builds images; `run` requires those build results. Do not
-substitute a production cluster for the script's disposable installation.
+The second command builds images and saves the selection in `images.json` in
+the smoke work directory. `run` uses that selection as a whole, including the
+provider image. It reads image settings from the environment only when the file
+is absent. Do not substitute a production cluster for the script's disposable
+installation.
 
 Image build commands have a 40-minute budget. The protected prepared-Git job
 allows 120 minutes for image builds and its installed proof; the ordinary
@@ -78,13 +81,33 @@ not expected durations.
 
 ### Local isolation
 
-Keep the same directory and slot for `images` and `run`. Only a distinct slot
-isolates host-wide names; changing the directory alone does not.
+Run on the Linux host that owns the k3d bridge. The three test proxies bind
+only to its IPv4 gateway address. Isolate the host from other clients that
+can reach that address.
+
+Keep the same directory and slot for `images` and `run`. Use distinct slots
+to isolate host-wide names.
 
 | Setting                           | Default                                                       | Purpose                                                                                                       |
 | --------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
 | `OCC_FIRST_AGENT_SMOKE_DIRECTORY` | `$RUNNER_TEMP/first-agent-smoke`, or `/tmp/first-agent-smoke` | Images, certificates, and Local Setup state.                                                                  |
 | `OCC_FIRST_AGENT_SMOKE_SLOT`      | `0`                                                           | `0`–`31`; selects distinct cluster, registry, and model names, port, and subnet. Also vary development ports. |
+
+### Find the registry after a failed image build
+
+The image command prints a unique owner label before asking Docker to start
+the registry. It also prints the path where Docker writes the container ID.
+If the command fails before it writes `images.json`, use the printed
+`docker ps -a --no-trunc --filter label=...` command on the same Docker daemon.
+A lost create reply can leave a container even when the ID file is empty or missing.
+
+The build step waits for its parallel commands before reporting failure. If a
+client lost its connection, check that the daemon has finished the original
+work. Keep the registry while an installer still needs it. Once it is unused,
+match the unique label to a single container and check the full ID against
+the ID file when available. Remove that container with
+`docker rm --force --volumes <full-container-id>`. If the identities disagree,
+leave the container in place. A later run can reuse the same slot name.
 
 ## Results and limits
 
@@ -124,19 +147,20 @@ attempt can queue the work again. Subtracting the two times does not tell you
 how long the retry waited in the queue. Neither signal proves the Agent can
 serve requests.
 
-If a channel proxy deployment is slow, find its `wait` time in the log. Look
-for `sampled gateway Pod intervals` with the same deployment label. The three
-intervals cover creation to scheduling, scheduling to Gateway container start,
-and container start to the latest time the Pod became Ready. Values are in
-milliseconds. The Pod timestamps have whole-second precision and can come from
-different clocks. The test reads the selected Pod after deployment and omits
-intervals it cannot measure. A failed deployment can have no sample. The
-intervals exclude work before Pod creation and can extend past the deployment
-wait if readiness changed again.
+Compare each deployment's `wait` with `sampled gateway Pod intervals` (milliseconds)
+between creation, scheduling, Gateway container start and the latest Ready transition.
+The script samples after deployment. Failure can leave no sample. Readiness can
+change after the wait.
 
-To see where the time before Gateway creation went, compare three log fields
-for the same deployment. Each measures milliseconds since PostgreSQL recorded
-the Agent revision.
+For `channel-proxy-move-deploy-a`, `sampled gateway startup` splits the last
+interval at the log timestamp of `native-spawn`. The wrapper emits this marker
+before it tries to launch the Gateway. Pod times have whole-second precision.
+Only `gatewayWrapperToSpawnMarkerMs` starts at wrapper initialization.
+The script skips timestamped responses over 64 KiB. It requires one complete
+marker from the same running container. Rotation can hide earlier entries.
+The container log cannot authenticate the process that wrote the marker.
+
+These offsets start when PostgreSQL records the Agent revision.
 
 | Field                               | Event                                                    |
 | ----------------------------------- | -------------------------------------------------------- |
@@ -144,97 +168,125 @@ the Agent revision.
 | `revisionToHarnessPodLatestReadyMs` | The Harness Pod last became Ready, if it is still Ready. |
 | `revisionToPodCreationMs`           | Kubernetes created the sampled Gateway Pod.              |
 
-For example, if the Harness Pod appeared at 2 seconds, became Ready at 18 seconds,
-and the Gateway Pod appeared at 20 seconds, look first at Harness startup. The
-Gateway can also appear first. The test reports Harness timings only when one
-live Harness Pod matches the Agent and revision in the same Pod list.
+If the Harness appears at 2 seconds, becomes Ready at 18 and the Gateway
+appears at 20, check Harness startup first. Either Pod can appear first.
+Harness timings require one live match in the Pod list.
 
-When available, `sampled gateway configuration snapshot offsets` splits
-`revisionToPodCreationMs` at the creation timestamp of the immutable ConfigMap
-found at the name referenced by the Ready Gateway's volume when sampled. If
-`revisionToGatewayConfigMapCreationMs` is long, investigate controller queueing,
-the dedicated predecessor sweep, retries, or earlier preparation. If
-`gatewayConfigMapToPodCreationMs` is long, investigate remaining preparation,
-channel policy reconciliation, workload creation, or retries. The timestamp
-does not prove a phase start or historical object identity; the snapshot can be
-reused or recreated. Neither interval measures stop or channel duration. The
-test makes one optional named lookup after deployment where applicable.
-`kubectl` can receive the whole object internally, but the command outputs
-selected fields and the test logs only timings.
+`sampled gateway configuration snapshot offsets` splits `revisionToPodCreationMs`
+at the creation time of the immutable ConfigMap that the Ready Gateway
+references. Check the longer interval first.
 
-Two existing deployments show how long the same Codex Agent takes before channels
-are configured. `reader-successor` deploys after the test has withdrawn public
-reader access and removed the old Harness Pod. `codex-after-stop` starts the
-Agent alongside an embedded Agent after both were stopped. Each samples the
-same configuration and Pod timestamps as the channel deployments. The optional
-metadata read happens during the reader retirement or post-start chat check,
-outside the deployment wait. Neither sample adds an artifact phase. The starting
-states differ, so subtracting the timings cannot isolate the cost of channels.
+- `revisionToGatewayConfigMapCreationMs` can include controller queueing, predecessor
+  cleanup, preparation, or retries.
+- `gatewayConfigMapToPodCreationMs` can include remaining preparation, channel
+  policy reconciliation, workload creation, or retries.
 
-Either Pod can be a replacement. Timestamps come from different clocks, and
-Pod timestamps have whole-second precision. These samples cannot establish
-which component waited for another or how long users lost access. The test omits
-missing or invalid values and offsets outside 0–60 minutes.
+For a controlling ReplicaSet created between the ConfigMap and Pod, compare
+`gatewayConfigMapToReplicaSetCreationMs` and `gatewayReplicaSetToPodCreationMs`.
+A matching Deployment adds
+`gatewayConfigMapToDeploymentCreationMs` and
+`gatewayDeploymentToReplicaSetCreationMs`. Optional timing reads share two
+seconds and omit failed or out-of-order measurements.
 
-Find the `workspace reads` lines for `channel-proxy-initial-deploy` and
-`channel-proxy-move-deploy`. They sample Agent A's saved `USER.md` through the
-workspace API while A and B deploy together, then while A alone moves from an
-HTTP to an HTTPS proxy. Each phase requires a matching baseline before deployment.
-`baselineConfirmed=1` records that check. The `duringConfirmed`, `duringUnconfirmed`,
-and `duringMismatch` counts classify reads started during deployment. Confirmed
-reads match the saved edit. A transport error or unsuccessful HTTP status leaves the
-read unconfirmed. A malformed success response or the wrong file name or content
-counts as a mismatch. After a successful deployment, the script tries
-up to three reads, retrying unconfirmed results, and reports `afterConfirmed`,
-`afterUnconfirmed`, and `afterMismatch`. Any sampled mismatch or failure to confirm
-a post-check fails the phase. A failed baseline stops the phase before its summary.
-A deployment failure skips post-checks and can still print a summary.
+Compare `gatewayConfigMapToDeploymentCreationMs` as running Agent A adds an
+HTTP proxy, moves to HTTPS, then clears it. After each Deployment sample, the
+script reads that revision's Worker log if time remains. The tail can miss passes.
+`channelPrepareMs` shows the longest sampled preparation and includes
+`channelWaitInstalledMs` from that pass when available.
 
-`firstUnconfirmedReadCompletedMs` records when the first unconfirmed read completed,
-in milliseconds from the observation start after the baseline.
-`firstConfirmedAfterUnconfirmedReadCompletedMs` records when the first later
-confirmed read completed, including a post-check. Either field is `-1` when its
-observation is absent. Reads run sequentially with a two-second delay between
-samples during deployment, and an in-flight read can finish after deployment.
-The phases also use different proxy configurations and deployment concurrency.
-These samples cannot identify the cause of a failed read, establish continuous
-availability, or determine exact downtime.
+For the move and clear, PostgreSQL timestamps revision creation and marks
+the predecessor as stopping. `revisionToPredecessorStoppingRecordMs` gives
+the difference when the sample contains one distinct valid stop time and
+no conflicting values. These timings cannot establish Pod removal time or
+workspace downtime.
 
-For `channel-proxy-move-deploy`, the `peer file check` line checks Agent B
-while Agent A changes its proxy. The script requires B's original `USER.md`
-marker before deployment. When an A read is unconfirmed and the deployment is
-still running, it starts one B read and continues sampling A.
-`during=confirmed-inside-action` means B returned its exact marker before the
-deployment ended. `during=confirmed-late` means the matching response arrived later. `during=not-attempted` means no A
-read triggered the sample. An unconfirmed or mismatched B read fails the phase.
-`peerReadCompletedMs` is the response completion offset from the observation
-start, or `-1` if no read was attempted.
+Only `channel-proxy-move-deploy-a` also samples the Harness workspace-node log.
 
-If B's read is confirmed before the deployment ends, the script sends one PUT
-to save a new B-only marker, then reads it back. The separate `peer save check`
-line reports `save` and `peerSaveCompletedMs`.
+- `revisionToEarliestSampledHelloMs`: revision creation to earliest sampled connection.
+- `lastSampled503ToHelloMs`: last sampled 503 WebSocket upgrade to that connection (omitted without a preceding 503).
 
-- `confirmed-inside-action` means the PUT and matching readback completed before
-  A's deployment ended.
-- `confirmed-late` means both succeeded, but the readback completed after the
-  deployment ended.
-- `not-attempted` means no eligible B response arrived before the deployment
-  ended. The missed window does not fail the phase and provides no save evidence.
-- `failed` means the PUT or exact readback could not be confirmed. The phase
-  fails even if a later read finds the new marker. The script does not retry the
-  PUT because the write might have taken effect. An HTTP 421 response also
-  fails the check without resending the PUT.
+For a dedicated Kubernetes replacement, `predecessorHarnessStopMs` reports the
+longest sampled stop of the predecessor Harness (after Gateway removal, before
+credential removal or channel retirement). When the Worker reports pass timings,
+the sample also shows the passes with the longest `predecessorGatewayRemovalMs`
+and `predecessorChannelRetireMs` (first pass wins ties; shared pass prints once,
+keeping each pass's timings together, omitting missing or invalid values while
+preserving zero; `stop yielded` means that pass did not finish the stop).
+Compare `reader-successor` with `codex-after-stop` cautiously because different
+starting states prevent isolating channel cost. Clocks can differ. The script
+omits missing or invalid offsets and those outside 0–60 minutes.
 
-`peerSaveCompletedMs` records when the save check completed, using the same
-observation clock, or `-1` if no save was attempted. After a successful
-deployment, B must return the new marker if a save was attempted, or its original
-marker otherwise. A deployment failure skips this post-check and remains the
-primary error. A can recover before B's read or save completes. These samples
-do not establish continuous availability or an exact overlap with A's
-unconfirmed read.
-
-For tests with real model providers and browser interaction, use [QA Matrix Advisory](qa-advisory.md).
+For real model providers and browser checks, use [QA Matrix Advisory](qa-advisory.md).
 A skipped job does not verify the installed Agent workflow.
+
+### Investigate workspace interruptions
+
+`workspace reads` checks A's saved `USER.md` during joint deployment
+(`channel-proxy-initial-deploy`) and A's HTTP-to-HTTPS move
+(`channel-proxy-move-deploy`). The sampler waits two seconds between reads.
+Both phases require `baselineConfirmed=1` and a fresh match afterward.
+Only unconfirmed reads get retries (three attempts total after deployment).
+Malformed successes and incorrect names or contents fail the phase.
+
+- `during` and `after` group matches, unconfirmed reads and mismatches by
+  start time. For unconfirmed reads,
+  `workspace unconfirmed HTTP status` counts received statuses, even for
+  unreadable bodies. Missing statuses count as `unknown`. For 409, check
+  the active revision. For 503, check workspace dependencies.
+- `firstUnconfirmedReadCompletedMs` and `firstConfirmedAfterUnconfirmedReadCompletedMs`
+  measure completion from the start of sampling. Their difference cannot
+  establish downtime. Missing times use `-1`.
+- The first unconfirmed read that **finishes** during the move starts
+  `peer file check` and one extra Gateway lookup.
+  If B's read matches before deployment ends, `peer save check` writes once
+  and verifies the edit. Check `peerReadCompletedMs` and `peerSaveCompletedMs`
+  on A's clock for late results. A skipped save reports `not-attempted`. B must
+  match before and after deployment. Failed checks fail the phase. The
+  deployment error takes precedence.
+
+Compare the `Gateway EndpointSlices` samples before and after the move.
+For the extra lookup, `completion=late` means it finished after deployment.
+Each lookup uses A's Service label in the previous Gateway's Kubernetes namespace.
+
+- `state=unknown` includes incomplete lists and failures (limits of two
+  seconds and 64 KiB). An empty list differs from a slice without endpoints.
+- `readyNonTerminating` counts entries, including duplicates. Missing or
+  null fields default to ready and nonterminating. Check the unset counts.
+
+These optional observations do not affect the verdict or identify which
+backend, if any, served a request.
+
+### Audit results
+
+First Agent Smoke exercises live runtime audit for embedded OpenClaw and
+dedicated Codex using the simulated model provider, and confirms that the
+ordinary API listener returns HTTP `404` for `/internal/runtime-audit`.
+
+- **Runtime audit and persistence.** Each Agent records turn lifecycle and
+  model observations in the Agent audit API and PostgreSQL (`occ.audit_events`).
+- **Message access.** Direct `read_audit` permits event listing, while message
+  lookup returns HTTP `403` until the reader also holds `read_audit_content`.
+  Linked `chat.send` messages match history (including hashed long keys), and
+  Codex checks the resulting `openclaw.audit.agent.message.read` disclosure
+  record.
+- **HTTP chat.** Sending identical text twice to `POST /agents/{agentId}/chat`
+  produces one session, two turns, and distinct linked messages. Two inputs in
+  one embedded OpenClaw request omit the message link and return HTTP `404` on
+  message lookup.
+- **Tool calls.** Embedded OpenClaw reads a workspace file (`proveEmbeddedFileToolAudit`).
+  The reader already granted both `read_audit` and `read_audit_content` during
+  `embedded-audit` opens the linked `arguments` path without exposing the file
+  contents or user prompt (`403` enforcement for a `read_audit`-only reader is
+  checked in `embedded-audit` for turn messages and in
+  `tests/integration/postgres-agent-audit-read.test.ts` for linked tool content).
+  The event list omits the path and file contents. An admitted read of a missing
+  file reports failure. If PostgreSQL refuses admission, the tool cannot return
+  the file contents. Dedicated Codex reads a public repository. For both tools,
+  match the request, admission and result by turn, call and attempt ID.
+- **Stop and start.** Stopping both Agents revokes their runtime audit grants.
+  Starting new revisions records fresh runtime audit events on the new
+  revisions, and message lookup for the superseded Codex revision returns HTTP
+  `404`.
 
 ## Files
 

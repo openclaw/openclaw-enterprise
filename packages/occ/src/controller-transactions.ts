@@ -29,6 +29,7 @@ export function createControllerTransactions({
   installation,
 }: ControllerTransactionDependencies) {
   const transaction = new AsyncLocalStorage<TransactionScope>();
+  const readScope = new AsyncLocalStorage<PlatformReadView>();
 
   async function transact<T>(
     work: (state: PlatformUnitOfWork) => Promise<T>,
@@ -94,7 +95,19 @@ export function createControllerTransactions({
 
   async function read<T>(work: (state: PlatformReadView) => Promise<T>): Promise<T> {
     const active = transaction.getStore();
-    return active ? work(active.state) : platformState.read(work);
+    if (active) {
+      return work(active.state);
+    }
+    const shared = readScope.getStore();
+    return shared ? work(shared) : platformState.read(work);
+  }
+
+  /** Hold one read unit for `work`: nested reads reuse its connection and policy snapshot. */
+  async function readSnapshot<T>(work: () => Promise<T>): Promise<T> {
+    if (hasContext() || readScope.getStore() !== undefined) {
+      return work();
+    }
+    return platformState.read(async (state) => readScope.run(state, work));
   }
 
   function requireIndependentMutation(operation: string): void {
@@ -108,7 +121,7 @@ export function createControllerTransactions({
     return transaction.getStore() !== undefined;
   }
 
-  return { transact, registerRollback, read, hasContext, requireIndependentMutation };
+  return { transact, registerRollback, read, readSnapshot, hasContext, requireIndependentMutation };
 }
 
 export type ControllerTransactions = ReturnType<typeof createControllerTransactions>;

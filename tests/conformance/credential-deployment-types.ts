@@ -75,5 +75,5 @@ const _network: NetworkAccessPolicy = {
 };
 const _injection: CredentialInjectionPolicy = {
   bindingRef: "work-calendar",
-  allowedRequests: [calendar],
+  allowedRequests: [{ ...calendar, presentation: { header: "authorization" } }],
 };

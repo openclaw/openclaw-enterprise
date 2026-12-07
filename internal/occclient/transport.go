@@ -278,7 +278,7 @@ func (client *Client) executeQuery(
 	defer response.Body.Close()
 	responseBody, err := io.ReadAll(response.Body)
 	if err != nil {
-		return 0, nil, nil, fmt.Errorf("failed to read the OCC response: %w", err)
+		return response.StatusCode, response.Header, nil, fmt.Errorf("failed to read the OCC response: %w", err)
 	}
 	header := response.Header
 	if location, err := response.Location(); err == nil {
@@ -401,7 +401,7 @@ func dialCause(dial *net.OpError) string {
 	}
 }
 
-func (client *Client) apiError(status int, header http.Header, body []byte) error {
+func (client *Client) apiError(status int, header http.Header, body []byte) *APIError {
 	result := &APIError{Status: status, ServiceKeyNamespace: client.serviceKey.namespace, serviceKeyFile: client.serviceKey.file}
 	var envelope errorEnvelope
 	if err := json.Unmarshal(body, &envelope); err == nil && envelope.Error.Code != "" {

@@ -45,12 +45,16 @@ Compute uses `plugins install --no-enable`, refreshes the native registry, and
 checks the plugin ID, package name, version, integrity, and resolved source path
 before applying the selected policy. A runtime without `--no-enable` cannot
 prepare the package. Identity or integrity failure prevents Gateway startup.
+Deploy matching controller and runtime images for Dedicated OpenClaw. If a
+retained Sandbox has a different worker startup command, stop the Agent and
+deploy a new revision. This also applies to Agents without Google.
+
 Dedicated OpenClaw reads bundled material from the controller and runtime images.
 It resolves imported releases from the Agent’s Namespace by digest. Compute prepares the Google skill and worker CLI, or the Slack
 worker MCP server and selected tool filter. TokenService resolves each admitted
 Source and the selected Proxy supplies its credential under the Sandbox policy.
-Delivery through a running Plugin Agent still requires qualification. See
-[Credential Sources](../credential-sources.md).
+See [Credential Sources](../credential-sources.md) and the
+[Dedicated Agent Gmail checks](../../testing/plugins.md#verify-google-workspace-delivery).
 
 Kubernetes stores the native OpenClaw installation registry in the Agent-owned
 state database and serializes Gateway replacement. A confirmed embedded native
@@ -113,6 +117,44 @@ accepts a static bearer or OAuth Source whose Template permits the MCP request
 to `https://mcp.slack.com/mcp`. Loading tools requires Source authorization
 and API connectivity to the MCP server. See [Connection Templates](../connection-templates.md)
 and [Agent Source grants](../credential-sources.md#bind-a-source-to-an-agent).
+
+### Google Workspace requests
+
+Select a Google OAuth Source in the Plugin account slot. Either OCC or OpenShell
+TokenService can hold the grant. OCC admits the intersection of reviewed Plugin
+requests and the current Connection Template, subject to the deployment policy.
+The Dedicated OpenClaw worker passes the selected account's placeholder to
+`gog`. The OpenShell Credential Proxy supplies the bearer. Public API discovery
+has separate network access without credential injection.
+
+OpenShell checks the executable, host, port, HTTP method and canonical path.
+An executable rule also covers descendants. Equivalent path spellings can
+normalize to the same request. A GET-only credential route explicitly denies
+HEAD.
+
+For Gmail, the Plugin requests GET on
+`gmail.googleapis.com:443/gmail/v1/users/me/messages/**`. The Template
+determines how much of that request OCC admits.
+
+| Template GET path                                            | Credentialed reads                                               |
+| ------------------------------------------------------------ | ---------------------------------------------------------------- |
+| `/gmail/v1/users/me/messages`                                | List only                                                        |
+| `/gmail/v1/users/me/messages/<id>` with a literal message ID | That message only                                                |
+| `/gmail/v1/users/me/messages/**` or a covering subtree       | List, messages by ID, attachments and any future GET descendants |
+
+An existing broad Template can enable these reads on the next deployment.
+Running revisions keep their saved requests. Other methods still need their own
+reviewed and authorized routes. Other Google operations require a literal path
+after the Plugin substitutes Gmail user `me`.
+
+Authorize the **whole operation**. Google enforces the token's permissions.
+OpenShell does not check Google query parameters, headers or bodies against
+the operation map. A CLI flag cannot restrict what another call can request.
+For example, a full Gmail message can contain MIME attachments. A write
+endpoint could accept different payloads or a method override. Port 443 alone
+cannot require TLS on OpenShell 0.1.11. Use verified HTTPS clients. Leave the
+account disconnected if you need stricter controls. See
+[setup and verification](../../guides/topics/openclaw-plugins.md#deploy-and-verify).
 
 ## Limits
 

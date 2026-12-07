@@ -12,8 +12,8 @@ import {
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import { podTemplate, resourceRecord } from "../helpers/kubernetes-rendered-resources.ts";
 
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell.ts";
-import { OpenShellGateway } from "../../apps/controller/src/backends/openshell.ts";
+import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
+import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { routedRevision, tenant } from "../helpers/kubernetes-routed-scenarios.mjs";
 
 const nodeName = "workspace-node-111111111111-222222222222";
@@ -129,7 +129,7 @@ const scratchCompute: Parameters<typeof checkPinnedScratchAdmission>[0] = (bindi
       id: "scratch-openshell",
       backend: {
         id: "openshell",
-        drivers: { sandbox: "scratch-openshell", credential_gateway: "openshell-credentials" },
+        drivers: { sandbox: "scratch-openshell" },
         client: new OpenShellGateway({ serviceName: "openshell-gateway" }, {}),
       },
     },

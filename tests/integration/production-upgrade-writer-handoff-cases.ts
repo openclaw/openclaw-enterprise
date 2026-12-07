@@ -55,6 +55,8 @@ import {
 } from "../helpers/upgrade-doctor-observations.ts";
 
 const doctorPod = createDoctorPodFixture(runtime);
+const workspaceReminder =
+  /keep workspace writes paused.*replacement Gateway.*matches your saved copy/i;
 
 function readUpgradeFailure(error: unknown) {
   assert.ok(error instanceof Error);
@@ -496,7 +498,15 @@ exec "$real_python" "$@"
       const failure = readUpgradeFailure(error);
       return failure.code === 3 && /separate database deployment/.test(failure.stderr);
     });
+    // The operator completes the separate migration before resuming Helm.
     const stopped = await f.state();
+    stopped.preflightResults = {
+      "--check-for-installation": {
+        phase: "Succeeded",
+        log: '{"event":"migration.checked-for-installation","history":"completed"}\n',
+      },
+    };
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(stopped));
     assert.deepEqual([stopped.api, stopped.worker], [0, 0]);
     assert.equal(stopped.helmSubmissions ?? 0, 0);
     assert.equal(existsSync(join(f.evidence, "helm-started")), false);
@@ -706,6 +716,18 @@ exec "$real_python" "$@"
       await preflights(),
       await f.events(),
     ];
+    // A rejected submission can outlive the operator's manual history check.
+    // The default migration response reports a supported but incomplete history.
+    await writeFile(stateFile, JSON.stringify({ ...rejected, preflightResults: null }));
+    const savedSettings = await settings();
+    await assert.rejects(f.run(...resume), { code: 1, stderr: /pending migrations/ });
+    assert.equal((await f.state()).helmSubmissions, 1);
+    assert.deepEqual(await settings(), savedSettings);
+    assert.deepEqual(await readFile(helmIntent), originalHelmIntent);
+    await writeFile(
+      stateFile,
+      JSON.stringify({ ...(await f.state()), preflightResults: stopped.preflightResults }),
+    );
     const beforeRetry = await retryEffects();
 
     // Manual migration has no sibling journal to reject a missing handoff.
@@ -769,6 +791,7 @@ exec "$real_python" "$@"
       { kind = "Deployment", replicas = 1, namespace = "system", release = "oce" } = {},
     ) {
       return {
+        apiVersion: "apps/v1",
         kind,
         metadata: { namespace, name: "extra" },
         spec: {
@@ -801,16 +824,16 @@ exec "$real_python" "$@"
       assert.equal(existsSync(join(f.evidence, "helm-started")), false);
     }
     const f = await fixture(t);
-    const own = writer("api");
-    own.metadata.name = "openclaw-enterprise-api";
+    const other = writer("api", { namespace: "elsewhere" });
+    other.metadata.name = "openclaw-enterprise-api";
     await writeFile(
       join(f.directory, "state.json"),
       JSON.stringify({
         ...(await f.state()),
         workloadInventory: [
-          own,
-          writer("worker", { replicas: 0 }),
+          other,
           writer("api", { namespace: "elsewhere" }),
+          writer("worker", { replicas: 0 }),
           writer("api", { release: "other" }),
           writer("collector"),
         ],
@@ -961,6 +984,23 @@ exec "$real_python" "$@"
     const failure = await expectUpgradeFailure(f.run(), "API replicas must gate Worker shutdown");
     const state = await f.state();
     assert.deepEqual([state.api, state.worker, state.version], [1, 1, 1]);
+    assert.deepEqual(await f.events(), ["scale-api"]);
+    assert.equal(existsSync(join(f.evidence, "helm-started")), false);
+    assert.match(failure.stderr, /Could not confirm zero replicas for the original API Deployment/);
+  });
+
+  test("a replacement API Deployment at zero replicas leaves the Worker running", async (t) => {
+    const f = await fixture(t);
+    await f.failNext("replace-api-after-scale");
+    const failure = await expectUpgradeFailure(f.run(), "API identity must gate Worker shutdown");
+    const state = await f.state();
+    assert.deepEqual([state.api, state.worker, state.version], [0, 1, 1]);
+    const apiUid = async (file: string) => {
+      const deployment: unknown = JSON.parse(await f.readEvidence(file));
+      return field(field(deployment, "metadata"), "uid");
+    };
+    assert.equal(await apiUid("observed-api-deployment.json"), "api-deployment-uid");
+    assert.equal(await apiUid("quiescence-api-deployment.json"), "replacement-api-uid");
     assert.deepEqual(await f.events(), ["scale-api"]);
     assert.equal(existsSync(join(f.evidence, "helm-started")), false);
     assert.match(failure.stderr, /Could not confirm zero replicas for the original API Deployment/);
@@ -1555,20 +1595,35 @@ exec "$real_python" "$@"
     const running = JSON.stringify({ ...identity, status: "running" });
     assert.equal(await readFile(snapshot, "utf8"), running);
 
-    // A successful CLI can also return an invalid state. Shell output capture
-    // strips trailing newlines, so compare the state inside the JSON document.
-    await writeFile(
-      join(f.directory, "state.json"),
-      JSON.stringify({
-        ...(await f.state()),
-        deploymentStatusResponses: {
-          rev_new: { stdout: JSON.stringify({ ...identity, status: "succeeded\n" }) },
-        },
-      }),
-    );
-    await assert.rejects(f.run("--resume"), /invalid deployment status/);
-    assert.equal(await readFile(snapshot, "utf8"), running);
-    assert.equal(existsSync(join(f.evidence, "completed")), false);
+    const reply = async (status: object) => {
+      await writeFile(
+        join(f.directory, "state.json"),
+        JSON.stringify({
+          ...(await f.state()),
+          deploymentStatusResponses: { rev_new: { stdout: JSON.stringify(status) } },
+        }),
+      );
+    };
+    const succeeded = { ...identity, status: "succeeded" };
+    for (const invalid of [
+      // Shell output capture strips trailing newlines. Check the state inside JSON.
+      { ...identity, status: "succeeded\n" },
+      { ...succeeded, namespaceId: "ns_other" },
+      { ...succeeded, agentId: "agt_other" },
+      { ...succeeded, deploymentId: "rev_other" },
+      { status: "succeeded" },
+    ]) {
+      await reply(invalid);
+      await assert.rejects(f.run("--resume"), /invalid deployment status/);
+      assert.equal(await readFile(snapshot, "utf8"), running);
+      assert.equal(existsSync(join(f.evidence, "completed")), false);
+    }
+
+    await reply(succeeded);
+    await f.run("--resume");
+    assert.equal(await readFile(snapshot, "utf8"), JSON.stringify(succeeded));
+    assert.equal(existsSync(join(f.evidence, "completed")), true);
+    assert.equal((await f.state()).dispatches, 1);
   });
 
   registerAcceptedAgentDeployNoticeTest(fixture);
@@ -2039,6 +2094,32 @@ exec "$real_python" "$@"
     },
   );
 
+  test("a Worker that loses availability during Doctor blocks completion until resume", async (t) => {
+    const f = await fixture(t, { agent: true });
+    // The Agent stays healthy and the Worker still requests one replica. Kubernetes
+    // can omit availableReplicas when the only Worker Pod becomes unavailable.
+    await updateDoctorFixtureState(f, { afterDoctor: { unavailableWriter: "worker" } });
+    const failure = await expectUpgradeFailure(f.run(), "the upgrade must stay resumable");
+    assert.match(failure.stderr, /openclaw-enterprise-worker.*after-workloads\.json.*resume/u);
+    assert.doesNotMatch(failure.stdout, /Upgraded/u);
+    assert.equal(existsSync(join(f.evidence, "completed")), false);
+    const rollout: unknown = JSON.parse(await f.readEvidence("after-worker-deployment.json"));
+    assert.equal(field(field(rollout, "status"), "availableReplicas"), 1);
+    const final: unknown = JSON.parse(await f.readEvidence("after-workloads.json"));
+    const worker = list(field(final, "items"), "final workloads").find(
+      (item) => field(field(item, "metadata"), "name") === "openclaw-enterprise-worker",
+    );
+    assert.equal(field(field(worker, "spec"), "replicas"), 1);
+    assert.equal(field(field(worker, "status"), "availableReplicas"), undefined);
+
+    await updateDoctorFixtureState(f, { unavailableWriter: null });
+    await f.run("--resume");
+    assert.ok(existsSync(join(f.evidence, "completed")));
+    const state = await f.state();
+    assert.equal(state.helmSubmissions, 1);
+    assert.equal(state.dispatches, 1);
+  });
+
   // Doctor passing proves nothing about a gateway that Kubernetes then evicted, replaced
   // or restarted (finding 2736: node memory pressure evicted a gateway after its Doctor
   // passed, and the upgrade still reported success). Each case changes the gateway right
@@ -2220,7 +2301,8 @@ exec "$real_python" "$@"
       inventoryNamespaces: [embeddedDoctorNamespace("agt_a", "agt_b", "agt_c")],
     });
     await updateDoctorFixtureState(f, { doctorSpanMs: 500 });
-    await f.run();
+    const { stderr } = await f.run();
+    assert.equal(stderr.split("\n").filter((line) => workspaceReminder.test(line)).length, 1);
     assert.deepEqual(
       (await f.events()).filter((event) => /^(gateway-memory|doctor)/.test(event)),
       Array.from({ length: 3 }, () => [
@@ -2273,10 +2355,12 @@ exec "$real_python" "$@"
       failure.stderr,
       /OpenClaw Doctor ran out of its 384 MiB heap in Agent agt_test's gateway\. Repeat the command with --resume and a larger --doctor-heap-mib/,
     );
+    assert.doesNotMatch(failure.stderr, workspaceReminder);
     assert.deepEqual(await doctorEvents(f), ["gateway-memory missing", doctorCommand(384)]);
     // 1100 MiB is short of one read's 1408 MiB at a 768 MiB cap, so two reads are needed.
     await scriptGatewayMemory(f, [1100, 1100]);
-    await f.run("--resume", "--doctor-heap-mib", "768");
+    const resumed = await f.run("--resume", "--doctor-heap-mib", "768");
+    assert.match(resumed.stderr, workspaceReminder);
     assert.equal((await f.state()).dispatches, 1);
     assert.deepEqual((await doctorEvents(f)).slice(2), [
       "gateway-memory 1100",

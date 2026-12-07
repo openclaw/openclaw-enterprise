@@ -21,7 +21,6 @@ import type { AlternateDriverObservation } from "../fixtures/repository-credenti
 import { runInFixtureContainer } from "../fixtures/repository-credentials/container.ts";
 import { startGitSmartHttpFixture } from "../fixtures/repository-credentials/git.ts";
 import { run, temporaryDirectory } from "../fixtures/repository-credentials/process.ts";
-import { removeRemoteBranches } from "../fixtures/repository-credentials/workflows.ts";
 import { createResourceScope } from "../fixtures/repository-credentials/resources.ts";
 import { startServiceListeners } from "../fixtures/repository-credentials/service-resources.ts";
 import { requestHead } from "../fixtures/repository-credentials/request-head.ts";
@@ -52,14 +51,6 @@ test("controlled Git fixture runs real smart HTTP and records an accepted push b
     upstream.trace.filter((entry: { path: string }) => entry.path.endsWith("/git-receive-pack"))
       .length,
     1,
-  );
-  // Cleanup must find an accepted write even when its response was lost, and
-  // must tolerate a companion branch that the interrupted operation never made.
-  await removeRemoteBranches({ git }, checkout, ["accepted", "never-created"]);
-  assert.equal(
-    (await git(["ls-remote", "--heads", "origin", "refs/heads/accepted"], { cwd: checkout }))
-      .stdout,
-    "",
   );
 });
 

@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import { driverOperation } from "./driver-operation.ts";
-import { PROTECTED_SOURCE_TIMEOUT_MS } from "./credential-source-drivers.ts";
+import { CHANNEL_SOURCE_RESOLUTION_TIMEOUT_MS } from "./channel-secret-bindings.ts";
 import { deploymentSandboxPolicy } from "./sandbox-policy.ts";
 import type {
   ChannelCredentialReader,
@@ -18,11 +18,7 @@ import type {
 } from "@openclaw-enterprise/contracts";
 import type { ControllerAuthority } from "./controller-authority.ts";
 import type { ControllerTransactions } from "./controller-transactions.ts";
-import {
-  exactConfiguration,
-  requireDedicatedGatewaySources,
-  storedSecretBindings,
-} from "./configuration-operations.ts";
+import { exactConfiguration, storedSecretBindings } from "./configuration-operations.ts";
 import { enabledChannelEntries } from "./channel-secret-bindings.ts";
 import { configurationSettingMessage, keyedSettingPath } from "./environment-references.ts";
 import {
@@ -84,10 +80,10 @@ interface DeploymentChannelDependencies {
     | "ownsChannelDriverSet"
     | "channelDriver"
   >;
-  readonly selectedCompute: () => ComputeDriver | undefined;
-  readonly ownedTokenServiceDriver: (instanceId: string) => TokenServiceDriver;
-  readonly gatewayStartupSourceDelivery:
-    ((compute: ComputeDriver, owner: TokenServiceDriver) => boolean) | undefined;
+  readonly requireGatewaySourceDelivery: (instanceId: string) => {
+    owner: TokenServiceDriver;
+    compute: ComputeDriver;
+  };
   readonly configurationDriver: () => ConfigurationDriver;
   readonly requireBundledChannelBindings: (
     values: OpenClawConfigurationDocument,
@@ -126,10 +122,11 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
     if (agent === undefined) {
       throw new ScopeViolationError("The Agent does not belong to the exact Namespace.");
     }
-    requireDedicatedGatewaySources(
-      deployment.prepared.configuration.secretBindings,
-      agent.executionMode,
-    );
+    if (agent.executionMode !== "dedicated") {
+      throw new ResourceStateConflictError(
+        "Channel Source bindings require a dedicated Agent workload.",
+      );
+    }
     const configuration = await state.configurations.findConfiguration(
       deployment.target.namespaceId,
       agent.configurationId,
@@ -238,20 +235,6 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
       }
       return current;
     };
-    const qualify = (instanceId: string) => {
-      const owner = dependencies.ownedTokenServiceDriver(instanceId);
-      const compute = dependencies.selectedCompute();
-      if (
-        compute === undefined ||
-        dependencies.gatewayStartupSourceDelivery?.(compute, owner) !== true
-      ) {
-        throw new ResourceStateConflictError(
-          "The selected Compute and TokenService do not support Gateway Source delivery.",
-        );
-      }
-      return { compute, owner };
-    };
-
     await authorizeUse();
     await authorizeOperate();
     const selected = readySource(
@@ -260,10 +243,12 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
         return find(state);
       }),
     );
-    const { owner, compute } = qualify(selected.tokenServiceInstanceId);
+    const { owner, compute } = dependencies.requireGatewaySourceDelivery(
+      selected.tokenServiceInstanceId,
+    );
     const currentSource = (current: Readonly<StoredCredentialSource> | undefined) => {
       const active = readySource(current);
-      const qualified = qualify(active.tokenServiceInstanceId);
+      const qualified = dependencies.requireGatewaySourceDelivery(active.tokenServiceInstanceId);
       if (
         active.tokenServiceInstanceId !== selected.tokenServiceInstanceId ||
         qualified.owner !== owner ||
@@ -279,7 +264,7 @@ export function createDeploymentChannelChecks(dependencies: DeploymentChannelDep
             () =>
               owner.resolveCredential(
                 { sourceRef: source, tokenServiceInstanceId: selected.tokenServiceInstanceId },
-                AbortSignal.timeout(PROTECTED_SOURCE_TIMEOUT_MS),
+                AbortSignal.timeout(CHANNEL_SOURCE_RESOLUTION_TIMEOUT_MS),
               ),
             "TokenService",
           ),

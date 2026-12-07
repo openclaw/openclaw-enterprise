@@ -7,6 +7,7 @@ import {
   pathCovered,
   portsCovered,
   validateMatches,
+  validateInjectionRules,
 } from "./deployment-request-match.ts";
 import { isIP } from "node:net";
 import { isDeepStrictEqual } from "node:util";
@@ -14,9 +15,13 @@ import { publicCaBundle } from "@openclaw-enterprise/utils";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 import type { ErrorDetail } from "./api/common.ts";
-import type { ConnectionEndpoint } from "./connection-templates.ts";
+import {
+  isDirectCredentialSourceRequest,
+  type ConnectionEndpoint,
+} from "./connection-templates.ts";
 import type {
   CredentialInjectionPolicy,
+  CredentialInjectionRule,
   CredentialProxyRouting,
   DeploymentCredentialBinding,
   DeploymentRequestMatch,
@@ -142,7 +147,7 @@ export interface CredentialInjectionCapabilities {
   /** Qualifies the complete request and presentation for the binding identified by the placeholder. */
   readonly supportsBindingRequest: (
     binding: DeploymentCredentialBinding,
-    match: DeploymentRequestMatch,
+    match: CredentialInjectionRule,
     deployment: DeploymentPolicy,
   ) => boolean;
 }
@@ -211,28 +216,21 @@ function sourceCoversRequest(
       (endpoint) =>
         endpoint?.host === rule.host &&
         Number.isInteger(endpoint.port) &&
-        (endpoint.method === null ||
-          (policy?.type === "http" && endpoint.method === policy.method)) &&
+        (endpoint.method === null
+          ? endpoint.methods === undefined ||
+            (policy?.type === "http" && endpoint.methods.some((method) => method === policy.method))
+          : policy?.type === "http" && endpoint.method === policy.method) &&
         pathCovered(path, endpoint.path),
     )
     .map(({ port }) => ({ from: port, to: port }));
   return portsCovered(rule.ports, approvedPorts);
 }
 
-const reviewedPresentations = {
-  plugin: ["bearer"],
-  model: ["bearer", "x-api-key"],
-  repository: ["repository_git", "github_installation", "github_repository"],
-} satisfies Record<
-  DeploymentCredentialBinding["consumer"]["kind"],
-  readonly DeploymentCredentialBinding["projection"]["presentation"][]
->;
-
 export interface CredentialBindingAuthority {
   /** Preserve each static destination's HTTP method. Use null only for source endpoints without a method restriction. */
   readonly destinations: readonly (ConnectionEndpoint & { readonly method: string | null })[];
   /** Reviewed requests for the named Plugin connection or admitted model/repository profile. */
-  readonly allowedRequests: readonly DeploymentRequestMatch[];
+  readonly allowedRequests: readonly CredentialInjectionRule[];
   readonly projection: DeploymentCredentialBinding["projection"];
 }
 
@@ -268,6 +266,7 @@ export function validateDeploymentPolicy(
     { binding: DeploymentCredentialBinding; authority: CredentialBindingAuthority }
   >();
   const environments = new Set<string>();
+  const credentialSourceConsumers = new Set<string>();
   for (const [index, binding] of policy.bindings.entries()) {
     const path = `/bindings/${index}`;
     if (
@@ -287,20 +286,17 @@ export function validateDeploymentPolicy(
       return [invalid(path, "Each binding needs a distinct environment variable.")];
     }
     const consumer = binding.consumer;
-    const kind = consumer?.kind;
     if (
-      !Object.hasOwn(reviewedPresentations, kind) ||
-      !reviewedPresentations[kind].some(
-        (presentation) => presentation === projection.presentation,
-      ) ||
-      Object.keys(projection).some((key) => key !== "environment" && key !== "presentation")
+      !["plugin", "credential_source", "model", "repository"].includes(consumer?.kind) ||
+      Object.keys(projection).some((key) => key !== "environment") ||
+      (consumer.kind === "credential_source" &&
+        (typeof consumer.sourceId !== "string" ||
+          !consumer.sourceId.length ||
+          consumer.sourceId !== binding.sourceRef?.id ||
+          Object.keys(consumer).some((key) => key !== "kind" && key !== "sourceId") ||
+          credentialSourceConsumers.has(consumer.sourceId)))
     ) {
-      return [
-        invalid(
-          path,
-          "The reviewed credential presentation is missing or incompatible with the consumer.",
-        ),
-      ];
+      return [invalid(path, "The binding needs a supported consumer and credential environment.")];
     }
     const { bindingRef, sourceRef } = binding;
     let authority: CredentialBindingAuthority | undefined;
@@ -316,7 +312,7 @@ export function validateDeploymentPolicy(
       !authority.destinations.length ||
       !Array.isArray(authority.allowedRequests) ||
       !authority.allowedRequests.length ||
-      validateMatches(authority.allowedRequests, path).length
+      validateInjectionRules(authority.allowedRequests, path).length
     ) {
       return [
         invalid(
@@ -327,6 +323,9 @@ export function validateDeploymentPolicy(
     }
     unmatchedBindings.set(bindingRef, { binding, authority });
     environments.add(projection.environment);
+    if (consumer.kind === "credential_source") {
+      credentialSourceConsumers.add(consumer.sourceId);
+    }
   }
   const details = deploymentNetworkAccessDetails(
     networkAccessPolicy,
@@ -371,21 +370,31 @@ export function validateDeploymentPolicy(
         ),
       ];
     }
-    const allowedRequests: readonly DeploymentRequestMatch[] = injectionPolicy.allowedRequests;
-    const issues = validateMatches(allowedRequests, path + "/allowedRequests");
+    const allowedRequests = injectionPolicy.allowedRequests;
+    const issues = validateInjectionRules(allowedRequests, path + "/allowedRequests");
     if (issues.length) {
       return issues;
     }
     for (const [i, rule] of allowedRequests.entries()) {
       const pointer = `${path}/allowedRequests/${i}`;
+      const sameHeader = (other: CredentialInjectionRule) =>
+        other.presentation.header.toLowerCase() === rule.presentation.header.toLowerCase();
       if (
         !sourceCoversRequest(authority.destinations, rule) ||
-        !requestCovered(rule, authority.allowedRequests)
+        !requestCovered(rule, authority.allowedRequests.filter(sameHeader))
       ) {
         return [
           invalid(
             pointer,
             "The request exceeds the source destinations or reviewed requests for this binding.",
+          ),
+        ];
+      }
+      if (binding.consumer.kind === "credential_source" && !isDirectCredentialSourceRequest(rule)) {
+        return [
+          invalid(
+            pointer,
+            "A direct credential Source request needs a DNS host, port 443 and a standard HTTP method.",
           ),
         ];
       }
@@ -400,7 +409,7 @@ export function validateDeploymentPolicy(
       if (
         (rule.subject === "agent" && proxy.supportsAgentSubject !== true) ||
         !supported(() => proxy.supportsBindingRequest(binding, rule, policy)) ||
-        !safelyComposed(rule, allowedRequests, networkAccessPolicy, proxy)
+        !safelyComposed(rule, allowedRequests.filter(sameHeader), networkAccessPolicy, proxy)
       ) {
         return [
           invalid(

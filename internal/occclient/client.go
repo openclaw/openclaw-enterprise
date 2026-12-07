@@ -3,6 +3,7 @@ package occclient
 import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -370,6 +371,39 @@ func (client *Client) ProvisionAgentRuntimeCredentials(namespaceID, agentID stri
 	)
 }
 
+// ErrInvalidDeploymentResponse means OCC reported success but did not identify
+// a revision of the requested Agent. The deployment may still have committed.
+var ErrInvalidDeploymentResponse = errors.New("OCC returned an invalid deployment response")
+
+// UnconfirmedDeployError retains the HTTP response and any read failure when
+// OCC may have created a revision. A server delay alone cannot make a retry safe.
+type UnconfirmedDeployError struct {
+	response *APIError
+	readErr  error
+}
+
+func (err *UnconfirmedDeployError) Unwrap() []error {
+	if err.readErr != nil {
+		return []error{err.response, err.readErr}
+	}
+	return []error{err.response}
+}
+
+func (err *UnconfirmedDeployError) Error() string {
+	var message string
+	if err.readErr != nil {
+		message = fmt.Sprintf("Could not read the deployment response (HTTP %d).", err.response.Status)
+	} else {
+		display := *err.response
+		display.RetryAfter = 0
+		message = display.Error()
+	}
+	if delay := err.response.RetryAfter; delay > 0 {
+		message += fmt.Sprintf("\nThe server reported a Retry-After delay of %ds.", delay/time.Second)
+	}
+	return message
+}
+
 // DeployAgent deploys an Agent and creates an immutable revision. Without
 // overrides it sends no body, which OCC treats as no overrides; servers that
 // predate Harness overrides refuse any body.
@@ -378,11 +412,28 @@ func (client *Client) DeployAgent(namespaceID, agentID string, overrides map[str
 	if len(overrides) > 0 {
 		body = map[string]any{"harnessOverrides": overrides}
 	}
-	return client.send(
+	status, header, responseBody, err := client.execute(
 		http.MethodPost,
 		[]string{"namespaces", namespaceID, "agents", agentID, "deploy"},
 		body,
 	)
+	success := status >= http.StatusOK && status < http.StatusMultipleChoices
+	if status == http.StatusRequestTimeout || status/100 == 5 || (success && err != nil) {
+		return nil, &UnconfirmedDeployError{response: client.apiError(status, header, responseBody), readErr: err}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !success {
+		return nil, client.apiError(status, header, responseBody)
+	}
+	data, err := decodeResponseData(status, responseBody)
+	revision, _ := data.(map[string]any)
+	id, _ := revision["id"].(string)
+	if err != nil || !IsTypedID(id, "rev_") || revision["namespaceId"] != namespaceID || revision["agentId"] != agentID {
+		return nil, fmt.Errorf("%w (HTTP %d)", ErrInvalidDeploymentResponse, status)
+	}
+	return revision, nil
 }
 
 // FirstDeploymentIntent identifies the reviewed saved Configuration and one caller intent.
