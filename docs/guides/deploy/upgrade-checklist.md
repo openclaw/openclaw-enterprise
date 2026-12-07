@@ -47,12 +47,13 @@ have no supported in-place upgrade command.
 - [ ] Upgrade the controller first if it supports the deployed runtime.
       Otherwise, follow the release-specific sequence.
 - [ ] [Check operator access](#check-operator-access) while the incumbent serves traffic.
-- [ ] Freeze other Helm changes. Pause and settle Agent deployments.
-      Freeze draft edits for runtime releases. Disable automatic restarts and
-      OCC autoscalers. Stop other database writers through recovery.
-- [ ] Pause [GitHub assignment automation](../repository-credentials.md#assign-repositories).
-      [Settle pending saves](#stop-and-recover-safely). After upgrading, reload
-      affected Console tabs. Review queued edits before resuming.
+- [ ] [Pause and settle](#stop-and-recover-safely) Agent deployments and
+      [repository access saves](../repository-credentials.md#assign-repositories)
+      (manual and automated). Record pending edits. After recovery, editors
+      reload Console tabs. Review queued edits before resuming.
+- [ ] Freeze drafts for runtime upgrades.
+- [ ] Stop other Helm and database writes through recovery.
+      Disable OCC autoscalers and automatic restarts.
 
 ### Check operator access
 
