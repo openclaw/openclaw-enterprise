@@ -6,6 +6,7 @@ import { basename, dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { stagedCreateTimeout } from "../../scripts/ci/k3d-preparation-diagnostics.ts";
+import { assertLane, lanePrepare } from "../../scripts/ci/prepare-inputs.ts";
 import { defaultK3sImage } from "../../scripts/ci/prepare.ts";
 import { prepareGatewayRouting } from "../../scripts/ci/routing.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
@@ -90,7 +91,7 @@ export function registerFixtureBuildDeadlineCases() {
       const version = stage === "fixture-engine-version";
       const buildBudgetMs = 8_000;
       const reserveMs = 2_000;
-      const lane = "k3d-fixture-network";
+      const lane = "k3d-fixture-configuration";
       const commands = await fixtureImageCommands(t, "success", lane, {
         OPENCLAW_CI_K3D_IMAGE_CHECK_TIMEOUT_MS: version ? "3000" : "30000",
         OPENCLAW_CI_COMMAND_KILL_GRACE_MS: version ? "3000" : "100",
@@ -399,7 +400,7 @@ export function registerFixtureBuildDeadlineCases() {
   );
 
   test("fixture preparation refuses an exhausted image budget before probing Docker", async (t) => {
-    const commands = await fixtureImageCommands(t, "success", "k3d-fixture-network", {
+    const commands = await fixtureImageCommands(t, "success", "k3d-fixture-configuration", {
       CI_RUNNER_DEADLINE_MS: String(Date.now()),
     });
     const result = await commands.prepare();
@@ -415,7 +416,7 @@ export function registerFixtureBuildDeadlineCases() {
 
   for (const timeout of ["Infinity", "2147483648"]) {
     test(`fixture preparation rejects unsupported command timeout ${timeout}`, async (t) => {
-      const commands = await fixtureImageCommands(t, "success", "k3d-fixture-network", {
+      const commands = await fixtureImageCommands(t, "success", "k3d-fixture-configuration", {
         OPENCLAW_CI_K3D_IMAGE_CHECK_TIMEOUT_MS: timeout,
         CI_RUNNER_DEADLINE_MS: "invalid",
       });
@@ -473,7 +474,43 @@ async function slackHelmPreparation(t: TestContext) {
   return commands;
 }
 
+// Reuse the two successful cluster preparations below to exercise file setup
+// both with and without PostgreSQL.
+async function checkFixtureFile(commands: ImageCommands, file: string, postgres: boolean) {
+  const result = await commands.prepareFile(file);
+  assert.equal(result.status, 0, result.stderr);
+  const names = asRecord(JSON.parse(result.stdout))?.envNames;
+  assert.ok(Array.isArray(names));
+  for (const name of [
+    "OCC_TEST_KUBERNETES_KUBECONFIG",
+    "OCC_TEST_KUBERNETES_CONTEXT",
+    "OCC_TEST_KUBERNETES_IMAGE",
+    proxyCidrsKey,
+  ]) {
+    assert.ok(names.includes(name), name);
+  }
+  assert.equal(names.includes("OCC_TEST_DATABASE_URL"), postgres);
+  const calls = await commands.commands();
+  const composed = calls.some(({ args }) => args[0] === "compose");
+  const queried = calls.some(({ command }) => command === "postgres");
+  const migrated = calls.some(({ args }) => args.includes("db:migrate"));
+  assert.equal(composed, postgres, "Compose server");
+  assert.equal(queried, postgres, "PostgreSQL queries");
+  assert.equal(migrated, postgres, "template migration");
+}
+
 export function registerClusterBootstrapCases() {
+  test("only the Configuration and State fixtures provision PostgreSQL", () => {
+    for (const [lane, postgres] of [
+      ["k3d-fixture-network", false],
+      ["k3d-fixture-plugins", false],
+      ["k3d-fixture-configuration", true],
+      ["k3d-fixture-state", true],
+    ] as const) {
+      assert.equal(lanePrepare(assertLane(lane)).postgres, postgres, lane);
+    }
+  });
+
   test("Slack Helm file preparation publishes only the local Pod route IPv4 host", async (t) => {
     const commands = await slackHelmPreparation(t);
     const result = await commands.prepare(["--file", slackHelmFile], {
@@ -881,16 +918,18 @@ export function registerClusterCreateCases() {
       )
       .map(({ stage, status }) => `${stage}:${status}`);
     assert.deepEqual(stages, ["k3d-node-image:passed", "k3d-create:passed"]);
+    await checkFixtureFile(commands, "tests/integration/kubernetes-compute-real.test.ts", true);
     await commands.cleanupSuccessfully();
   });
 
   test("k3d preparation pulls no K3s node image the engine already holds", async (t) => {
-    const commands = await fixtureImageCommands(t, "success");
+    const commands = await fixtureImageCommands(t, "success", "k3d-fixture-network");
     const result = await commands.prepare();
     assert.equal(result.status, 0, result.stderr);
     const calls = (await commands.commands()).map(({ args }) => args.join(" "));
     assert.ok(calls.includes(`image inspect --format {{json .RepoDigests}} ${defaultK3sImage}`));
     assert.equal(calls.includes(`pull ${defaultK3sImage}`), false);
+    await checkFixtureFile(commands, "tests/integration/production-network-access.test.ts", false);
     await commands.cleanupSuccessfully();
   });
 
@@ -1138,6 +1177,56 @@ export function registerClusterImageImportCases() {
       }
       await commands.cleanupSuccessfully();
     });
+  });
+
+  test("k3d preparation requires Kubernetes 1.36 only for the declared stock tenant suite", async (t) => {
+    const stockLane = "k3d-fixture-plugins";
+    const ordinaryLane = "k3d-fixture-configuration";
+    const inheritedImage = `registry.example/k3s:v1.36.7-k3s1@sha256:${digest}`;
+
+    for (const { lane, version, expectedError } of [
+      { lane: stockLane, version: "v1.36.7+k3s1" },
+      { lane: stockLane, version: "v1.35.8+k3s1", expectedError: /Kubernetes 1\.36\.x/ },
+      { lane: stockLane, version: "v1.37.0+k3s1", expectedError: /Kubernetes 1\.36\.x/ },
+      { lane: stockLane, version: "v1.36.invalid", expectedError: /Kubernetes 1\.36\.x/ },
+      { lane: ordinaryLane, version: "v1.36.7+k3s1", expectedError: /Kubernetes 1\.35\.x/ },
+    ]) {
+      await t.test(`${lane} with ${version}`, async (caseTest) => {
+        // Neither an inherited feature flag nor the image tag can widen the ordinary version gate.
+        const commands = await fixtureImageCommands(caseTest, "success", lane, {
+          CI_FIXTURE_KUBERNETES_SERVER_VERSION: version,
+          OCC_TEST_KUBERNETES_STOCK_TENANT: "1",
+          OPENCLAW_CI_K3S_IMAGE: inheritedImage,
+        });
+        const result = await commands.prepare();
+        const state = await commands.readState();
+        const cluster = state.resources.find(({ kind }) => kind === "k3d-cluster");
+        assert.ok(cluster, result.stderr || "expected the k3d cluster cleanup receipt");
+        if (lane === stockLane) {
+          assert.ok(
+            typeof cluster.nodeImage === "string",
+            "expected the pinned stock tenant image",
+          );
+          assert.match(
+            cluster.nodeImage,
+            /^docker\.io\/rancher\/k3s:v1\.36\.7-k3s1@sha256:[a-f0-9]{64}$/,
+          );
+        } else {
+          assert.equal(cluster.nodeImage, inheritedImage);
+        }
+        if (expectedError) {
+          assert.equal(result.status, 1, result.stderr);
+          assertStderrMatch(result.stderr, expectedError);
+          assert.equal(cluster.kubernetesVersion, undefined);
+          assert.equal(state.env, undefined);
+        } else {
+          assert.equal(result.status, 0, result.stderr);
+          assert.equal(cluster.kubernetesVersion, version);
+          assert.ok(state.env?.OCC_TEST_KUBERNETES_CONTEXT);
+        }
+        await commands.cleanupSuccessfully();
+      });
+    }
   });
 
   // K3s installs the Gateway API CRDs with Traefik, and routing waits up to 180 s for each one.
