@@ -6,12 +6,164 @@ import { setImmediate } from "node:timers/promises";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
 
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
-import type { AgentRevision } from "../../packages/contracts/src/index.ts";
+import { AuditCaptureObserver } from "../../packages/occ/src/audit-capture-observer.ts";
+import { ProtectedChatOutput } from "../../apps/controller/src/http/protected-chat-output.ts";
+import type { AuditEvent, AgentRevision } from "../../packages/contracts/src/index.ts";
 import { authenticatedHeaders } from "../helpers/auth-session.ts";
 import { createConsoleAppFixture, memberRole } from "../helpers/console-app.mjs";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { listen } from "../helpers/listen.ts";
 import { waitUntil, within } from "../helpers/wait-for.ts";
+
+test("HTTP capture keeps a committed Namespace policy when an older lookup finishes later", async (t) => {
+  const stale = { version: "before", enabled: false };
+  const pending = Promise.withResolvers<typeof stale>();
+  const received: AuditEvent[] = [];
+  let started = false;
+  const options = {
+    load: () => {
+      started = true;
+      return pending.promise;
+    },
+    startup: async () => {
+      throw new Error("unexpected installation lookup");
+    },
+    deliver: (event: AuditEvent) => {
+      received.push(event);
+    },
+    loss: () => {},
+    failure: () => {},
+  };
+  const observer = new AuditCaptureObserver(options);
+  t.after(() => observer.close());
+  const namespaceId = `ns_${randomUUID()}`;
+  const request: AuditEvent = {
+    id: `aud_${randomUUID()}`,
+    namespaceId,
+    installationId: `ins_${randomUUID()}`,
+    resource: { kind: "agent", id: `agt_${randomUUID()}`, namespaceId },
+    kind: "runtime_activity",
+    action: "agent.message.received",
+    outcome: "success",
+    actorId: "unresolved",
+    occurredAt: new Date().toISOString(),
+  };
+  const secret = randomUUID();
+  const observe = () =>
+    observer.observe(request, [{ kind: "message_input", value: "short test prompt" }], secret);
+  observe();
+  assert.ok(started, "the older lookup must be pending");
+  observer.rememberNamespace(namespaceId, {
+    version: "after",
+    enabled: true,
+    maxItemBytes: 1024,
+    capacityBytes: 8192,
+    contentRetentionDays: 1,
+  });
+  // An outstanding response may still arrive even after the lookup is cancelled.
+  pending.resolve(stale);
+  await setImmediate();
+  observe();
+  const item = received.at(-1)?.content?.[0];
+  assert.equal(item?.capturePolicyVersion, "after");
+  assert.equal(item?.status, "captured");
+});
+
+test("HTTP capture does not present a text choice alone as a complete mixed-choice stream", () => {
+  const capture = new ProtectedChatOutput(4096);
+  const choices = [
+    { index: 0, delta: { content: "first answer" } },
+    { index: 1, delta: { tool_calls: [{ index: 0, function: { name: "lookup" } }] } },
+  ];
+  capture.push(Buffer.from(`data: ${JSON.stringify({ choices })}\n\ndata: [DONE]\n\n`));
+  const result = capture.finish(true);
+  assert.ok(
+    !result.available || ("partial" in result && result.partial === true),
+    "a choice without observable text must be marked partial or unavailable",
+  );
+});
+
+test("recent Namespaces outside a 1024-override prefix remain warm across sparse traffic", async (t) => {
+  const installation = {
+    version: "install",
+    policy: {
+      enabled: true,
+      allowNamespaceOverride: true,
+      allowAuditDeletion: false,
+      contentRetentionDays: 1,
+      maxItemBytes: 1024,
+      capacityBytes: 8192,
+    } as const,
+  };
+  const inherited = {
+    version: "install",
+    enabled: true,
+    contentRetentionDays: 1,
+    maxItemBytes: 1024,
+    capacityBytes: 8192,
+  };
+  const outside = { ...inherited, version: "install.override-1025" };
+  const prefix = Array.from({ length: 1024 }, (_, i) => ({
+    id: `prefix-${i}`,
+    policy: { ...inherited, version: `install.override-${i}` },
+  }));
+  const seen: AuditEvent[] = [];
+  const recentRequests: string[][] = [];
+  const observer = new AuditCaptureObserver({
+    load: async (_i: string, id: string) => (id === "outside" ? outside : inherited),
+    startup: async (_i: string, _signal: AbortSignal, ids: readonly string[]) => {
+      recentRequests.push([...ids]);
+      return {
+        installation,
+        namespaces: prefix,
+        completeOverrides: false,
+        recentNamespaces: ids.map((id) => ({ id, policy: id === "outside" ? outside : inherited })),
+      };
+    },
+    deliver: (event: AuditEvent) => seen.push(event),
+    loss: () => {},
+    failure: () => {},
+  });
+  t.after(() => observer.close());
+  await observer.start("ins_test");
+  const observe = (id: string) =>
+    observer.observe(
+      {
+        id: `aud_${randomUUID()}`,
+        actorId: "unresolved",
+        installationId: "ins_test",
+        namespaceId: id,
+        occurredAt: new Date().toISOString(),
+        kind: "runtime_activity",
+        action: "agent.message.received",
+        resource: { kind: "agent", id: "agt_test", namespaceId: id },
+        outcome: "success",
+      },
+      [{ kind: "message_input", value: "hello" }],
+      "s".repeat(32),
+    );
+  observe("outside");
+  observe("inheriting");
+  await setImmediate();
+  observe("outside");
+  observe("inheriting");
+  assert.deepEqual(
+    seen.slice(-2).map((e) => e.content?.[0]?.status),
+    ["captured", "captured"],
+  );
+  await waitUntil(
+    "periodic refresh includes recent Namespaces",
+    () => recentRequests.some((ids) => ids.includes("outside") && ids.includes("inheriting")),
+    { timeoutMs: 2500 },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 3100));
+  observe("outside");
+  observe("inheriting");
+  assert.deepEqual(
+    seen.slice(-2).map((e) => e.content?.[0]?.status),
+    ["captured", "captured"],
+  );
+});
 
 // Real Fastify, authentication and native IAM admission. No runtime completion is simulated.
 test("HTTP chat authenticates and authorizes the exact Agent before reporting unavailable revisions", async (t) => {
@@ -183,16 +335,15 @@ async function streamingChatFixture(
     return { ...selected, url: url.href };
   });
 
-  const post = (signal?: AbortSignal) =>
-    f.fetch(
-      new Request(new URL(path, f.origin), {
-        method: "POST",
-        headers: authenticatedHeaders(session, { "content-type": "application/json" }),
-        body: JSON.stringify({ messages: [{ role: "user", content: "Hello" }], stream: true }),
-        signal: signal ?? null,
-      }),
-    );
-  return { f, agent, revision, post };
+  const makeRequest = (signal?: AbortSignal) =>
+    new Request(new URL(path, f.origin), {
+      method: "POST",
+      headers: authenticatedHeaders(session, { "content-type": "application/json" }),
+      body: JSON.stringify({ messages: [{ role: "user", content: "Hello" }], stream: true }),
+      signal: signal ?? null,
+    });
+  const post = () => f.fetch(makeRequest());
+  return { f, agent, revision, makeRequest, post };
 }
 
 test("an audit outage permits authorized HTTP chat and still denies a signed-in reader", async (t) => {
@@ -233,7 +384,7 @@ test("an audit outage permits authorized HTTP chat and still denies a signed-in 
 
 test("HTTP chat records the reason for interruption during the final permission check", async (t) => {
   let forwarded = false;
-  const { f, agent, revision, post } = await streamingChatFixture(t, () => {
+  const { f, agent, revision, makeRequest } = await streamingChatFixture(t, () => {
     forwarded = true;
     return 'data: {"id":"completion-1"}\n\ndata: [DONE]\n\n';
   });
@@ -278,8 +429,15 @@ test("HTTP chat records the reason for interruption during the final permission 
       }
 
       const client = new AbortController();
-      t.after(() => client.abort());
-      const result = post(client.signal);
+      const request = makeRequest(client.signal);
+      // Node weakly references the Request's abort controller. Keep the Request
+      // alive through both the explicit disconnect and cleanup.
+      const abort = () => {
+        client.abort();
+        assert.equal(request.signal.aborted, true);
+      };
+      t.after(abort);
+      const result = f.fetch(request);
       const interrupted = assert.rejects(result, {
         code: scenario === "disconnect" ? "ABORT_ERR" : "ECONNRESET",
       });
@@ -291,7 +449,7 @@ test("HTTP chat records the reason for interruption during the final permission 
         "waiting for the final IAM check",
       );
       if (scenario === "disconnect") {
-        client.abort();
+        abort();
       } else if (scenario === "revocation") {
         // Native IAM must see the revoked grant before it answers.
         const role = memberRole(f, "chat-member");

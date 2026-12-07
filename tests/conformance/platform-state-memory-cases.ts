@@ -306,7 +306,10 @@ export async function completeAgentDeletion(): Promise<void> {
     const [event] = events;
     assert.ok(event);
     assert.equal(event.actorId, "unresolved");
-    assert.deepEqual(event.actor, { unresolved: true });
+    assert.equal(event.actor?.unresolved, true);
+    assert.equal(event.source, "occ");
+    assert.equal(event.schemaVersion, 2);
+    assert.equal(new Date(event.occurredAt).toISOString(), event.occurredAt);
     assert.equal(event.outcome, "success");
     assert.deepEqual(event.resource, {
       kind: "agent",
@@ -320,6 +323,7 @@ export async function completeAgentDeletion(): Promise<void> {
       requestedByActorId: actorId,
       deletedAt: event.occurredAt,
       auditDisposition: "keep",
+      accessBindingsRemoved: removed.map(({ namespaceId: _scope, ...binding }) => binding),
     });
   });
   assert.deepEqual(

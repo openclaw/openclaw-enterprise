@@ -1,7 +1,7 @@
 ---
 created: 2026-10-15
-updated: "2026-12-03"
-last_updated_session: "authoring-run/90ae7158-257c-416f-9617-c3d64a444480"
+updated: "2026-12-07"
+last_updated_session: "authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667"
 ---
 
 # Agent sandbox policy flow
@@ -64,8 +64,8 @@ Installation ceiling and Sandbox wildcard and range support. Preview writes noth
 Validation names failed fields and checks. Stale or denied requests retain resource errors.
 `internal/occclient/transport.go:APIError.Error` prints up to 32 escaped details without Unicode controls.
 
-Model admission uses saved grants or derives exact first-deployment preset
-requests when the Installation ceiling allows the stock executable. Revisions
+On OpenShell, model admission derives the preset or Template requests for every process
+(`/**`); the Installation ceiling does not gate them. Revisions
 store separate network and injection policies. [Source status](../reference/credential-sources.md#implementation-status)
 
 `packages/occ/src/sandbox-policy.ts:updateAgentSandboxPolicy` requires Agent
@@ -89,8 +89,8 @@ enforces `GET /repos/{owner}/{repository}` for each covered grant. The Worker
 retains this public rule during Git Source withdrawal.
 [Public repository metadata](../reference/repository-credentials/access-levels.md#public-repository-metadata)
 
-`apps/controller/src/http/sandbox-policy.ts` audits the approved additions
-and version in the save transaction. The only facet is `networking`.
+`apps/controller/src/http/sandbox-policy.ts` stages an observation of the approved
+additions and version in the save transaction. The only facet is `networking`.
 `TEMPORARY_API_WILL_BREAK_IN_FUTURE_setAgentSandboxPolicyEditing` requires
 Installation and Agent administration. New Agents start with editing disabled.
 
@@ -153,7 +153,7 @@ same lifecycle owners and rechecks current authority, ceiling, Driver identity,
 and Compute placement. Shared definition and provider admission are rerun before
 provider effects. One pass records the provider CAS version; a later pass
 can mutate with that fixed version and operation ID. Provider reads and effects
-are bounded by the claim lease. Database and audit failures roll back the pass.
+are bounded by the claim lease. A database transaction failure rolls back the pass.
 
 `apps/controller/src/drivers/sandbox/openshell/driver.ts` verifies exact provider
 ownership, preserves the Sandbox's static policy and generated access, and uses
@@ -167,8 +167,8 @@ only for a loaded active match, and a changed resource version with a nonmatch f
 that read rolls back so the next worker recovers the claim; other outcomes retry within limits;
 exhausted abandoned claims become unconfirmed failures. The worker calls
 `failAbandonedSandboxPolicies` inside the same `transactWithQueue` that recovers
-exhausted work, so queue failure, application failure, and audit either all commit
-or remain recoverable after interruption. A failed live request does
+exhausted work, so the queue and application failures commit together or
+remain recoverable after interruption. [Audit delivery](audit-ledger.md) follows commit. A failed live request does
 not deploy another revision. Last confirmed live evidence is retained separately.
 
 ### 4. Read contextual evidence
@@ -262,6 +262,8 @@ counters, controls and empty rows.
 ## Manual Notes
 
 ## Changelog
+
+- 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
 
 - 2026-12-03 19:38: Check retained OpenShell policies on return. (authoring-run/90ae7158-257c-416f-9617-c3d64a444480 - 81652bb359db300f0fbe213d94cbfcad501e5e39)
 

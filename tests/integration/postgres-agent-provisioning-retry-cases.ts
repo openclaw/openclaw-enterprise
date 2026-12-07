@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import pg from "pg";
+import { AgentAuditResponse } from "../../packages/contracts/src/api/agent-audit.ts";
 import {
   AgentProvisioningResponse,
   AgentProvisioningStatusResponse,
@@ -11,7 +12,6 @@ import {
   SecretDetailResponse,
   ServiceAccountResponse,
 } from "../../packages/contracts/src/api/resources.ts";
-import type { SecretWire } from "../../packages/contracts/src/index.ts";
 import type { AgentProvisioningRecord, ControllerWorkState } from "../../packages/occ/src/index.ts";
 import {
   type Fixture,
@@ -31,6 +31,7 @@ import {
   agentDefaults,
   authAccountResponse,
   createFixture,
+  grantProvisioningAuditRead,
   createProvisioningConfigurationDriver,
   createProvisioningSecrets,
   identifier,
@@ -241,18 +242,15 @@ export function registerRetryCases() {
       assert.equal(retried.data.phase, "admitted");
 
       const workId = admitted.data.provisioning.workId;
-      const requeued = await waitFor(
-        "the admission and retry audit entries for the provisioning job",
-        async () => {
-          const result = await fixture.pool.query<{ request_id: string | null }>(
-            `SELECT details->'__occAuditMetadata'->>'requestId' AS request_id
-             FROM occ.audit_events WHERE action = 'openclaw.controller_work.queued'
-               AND details->>'workId' = $1 ORDER BY occurred_at, id`,
-            [workId],
-          );
-          return result.rows.length >= 2 ? result : undefined;
-        },
-      );
+      const requeued = await waitFor("both provisioning requests", async () => {
+        const observed = await fixture.pool.query<{ request_id: string | null }>(
+          `SELECT details->'__occAuditMetadata'->>'requestId' AS request_id
+         FROM occ.audit_events WHERE action = 'openclaw.controller_work.queued'
+           AND details->>'workId' = $1 ORDER BY occurred_at, id`,
+          [workId],
+        );
+        return observed.rows.length >= 2 ? observed : undefined;
+      });
       assert.deepEqual(requeued.rows, [
         { request_id: admitted.body.meta.requestId },
         { request_id: retried.body.meta.requestId },
@@ -273,25 +271,22 @@ export function registerRetryCases() {
       fixture.cancelProvisioningAtTeardown(namespace.id, succeeded.agentId);
 
       // Success names the persisted Agent and the worker claim that closed provisioning.
-      const evidence = await waitFor(
-        "the completed provisioning audit entry and its worker claim",
-        async () => {
-          const result = await fixture.pool.query<{
-            resource_kind: string | null;
-            resource_id: string | null;
-            work_state: string | null;
-          }>(
-            `SELECT result.resource_kind, result.resource_id, result.details->>'workState' AS work_state
-             FROM occ.audit_events AS result
-             JOIN occ.audit_events AS claim ON claim.id = result.details->>'attemptId'
-             WHERE result.action = 'openclaw.controller_work.completed'
-               AND result.details->>'workId' = $1 AND claim.details->>'workId' = $1
-               AND claim.action = 'openclaw.controller_work.claimed'`,
-            [workId],
-          );
-          return result.rows.length >= 1 ? result : undefined;
-        },
-      );
+      const evidence = await waitFor("completed provisioning linked to its claim", async () => {
+        const observed = await fixture.pool.query<{
+          resource_kind: string | null;
+          resource_id: string | null;
+          work_state: string | null;
+        }>(
+          `SELECT result.resource_kind, result.resource_id, result.details->>'workState' AS work_state
+         FROM occ.audit_events AS result
+         JOIN occ.audit_events AS claim ON claim.id = result.details->>'attemptId'
+         WHERE result.action = 'openclaw.controller_work.completed'
+           AND result.details->>'workId' = $1 AND claim.details->>'workId' = $1
+           AND claim.action = 'openclaw.controller_work.claimed'`,
+          [workId],
+        );
+        return observed.rows.length >= 1 ? observed : undefined;
+      });
       assert.deepEqual(evidence.rows, [
         { resource_kind: "agent", resource_id: succeeded.agentId, work_state: "succeeded" },
       ]);
@@ -416,14 +411,9 @@ export function registerNameAndSecretCases() {
       assert.equal(refused.status, 409, JSON.stringify(refused.body));
       assert.equal(provisioningError(refused).code, "RESOURCE_CONFLICT");
       assert.equal(provisioningError(refused).message, AGENT_NAME_CONFLICT);
-      // The name check comes last, as in the preflight and Agent create: a taken name with a
-      // Secret binding that names no Secret gets the binding's refusal, so a rename does not
-      // uncover a second refusal.
+      // Resolve the Harness key before checking the name so renaming does not hide a missing key.
       const unboundBody = provisioningBody(namespace.id, secrets, { name });
-      unboundBody.configuration.secretBindings.EXTERNAL_SERVICE_TOKEN.source = secretRef(
-        namespace.id,
-        `sec_${randomUUID()}`,
-      );
+      unboundBody.harnessAuth.source = secretRef(namespace.id, `sec_${randomUUID()}`);
       const unbound = await fixture.request("POST", provisionPath, { body: unboundBody });
       assert.equal(unbound.status, 404, JSON.stringify(unbound.body));
       assert.equal(provisioningError(unbound).code, "NOT_FOUND");
@@ -545,7 +535,7 @@ export function registerNameAndSecretCases() {
   );
 
   test(
-    "pending provisioning blocks deleting its Secrets; a failed plan's retry names the deleted one",
+    "pending provisioning holds the Harness Secret and a failed retry names the deleted key",
     { ...requiresPostgres, timeout: 60_000 },
     async (context) => {
       const configurationDriver = createProvisioningConfigurationDriver({
@@ -571,29 +561,25 @@ export function registerNameAndSecretCases() {
       const namespace = await fixture.bootstrapNamespace();
       const secrets = await createProvisioningSecrets(fixture, namespace.id);
       const admitted = await requestAcceptedProvisioning(fixture, namespace.id, secrets);
-      const secretPath = (secret: SecretWire) => `/namespaces/${namespace.id}/secrets/${secret.id}`;
+      const secretPath = `/namespaces/${namespace.id}/secrets/${secrets.modelKey.id}`;
 
-      // Queued: no Configuration or Agent names these Secrets yet, only the accepted plan. Its
-      // actor, who holds the grants a status read checks, sees the request as a consumer.
+      // The accepted plan is the only consumer until provisioning creates its Agent.
       const { workId } = admitted.data.provisioning;
-      for (const secret of [secrets.externalServiceToken, secrets.modelKey]) {
-        const refused = await fixture.request("DELETE", secretPath(secret));
-        assert.equal(refused.status, 409, JSON.stringify(refused.body));
-        assert.equal(
-          provisioningError(refused).message,
-          `The Secret is still referenced by pending Agent provisioning request ${workId}. Remove those references, or let provisioning finish, first.`,
-        );
-        const read = await fixture.requestChecked(SecretDetailResponse, "GET", secretPath(secret));
-        assert.equal(read.status, 200, JSON.stringify(read.body));
-        assert.deepEqual(read.data.consumers, {
-          agents: [],
-          configurations: [],
-          credentialSources: [],
-          provisioningRequests: [workId],
-          unreadable: 0,
-          truncated: false,
-        });
-      }
+      const refused = await fixture.request("DELETE", secretPath);
+      assert.equal(refused.status, 409, JSON.stringify(refused.body));
+      assert.equal(
+        provisioningError(refused).message,
+        `The Secret is still referenced by pending Agent provisioning request ${workId}. Remove those references, or let provisioning finish, first.`,
+      );
+      const read = await fixture.requestChecked(SecretDetailResponse, "GET", secretPath);
+      assert.equal(read.status, 200, JSON.stringify(read.body));
+      assert.deepEqual(read.data.consumers, {
+        agents: [],
+        credentialSources: [],
+        provisioningRequests: [workId],
+        unreadable: 0,
+        truncated: false,
+      });
 
       await fixture.startWorker();
       const failed = await waitFor(
@@ -612,13 +598,13 @@ export function registerNameAndSecretCases() {
       assert.equal(failed.phase, "admitted");
 
       // A failed plan has no owner that would ever remove it, so it does not block deletion.
-      const deleted = await fixture.request("DELETE", secretPath(secrets.externalServiceToken));
+      const deleted = await fixture.request("DELETE", secretPath);
       assert.equal(deleted.status, 204, JSON.stringify(deleted.body));
 
       // The plan can never run again: reading or retrying it names the deleted Secret
       // instead of answering 404 for a job that exists.
       configurationOutage = false;
-      const gone = `Secret ${secrets.externalServiceToken.id}, which this provisioning request uses, was deleted. Submit a new Agent provisioning request.`;
+      const gone = `Secret ${secrets.modelKey.id}, which this provisioning request uses, was deleted. Submit a new Agent provisioning request.`;
       for (const [method, path] of [
         ["GET", admitted.data.provisioning.url],
         ["POST", `${admitted.data.provisioning.url}/retry`],
@@ -646,7 +632,7 @@ export function registerNameAndSecretCases() {
       const fixture = await createFixture(context);
       const namespace = await fixture.bootstrapNamespace();
       const secrets = await createProvisioningSecrets(fixture, namespace.id);
-      // No worker runs, so the request stays queued and keeps referencing both Secrets.
+      // No worker runs, so the request stays queued and retains the Harness Secret.
       const admitted = await requestAcceptedProvisioning(fixture, namespace.id, secrets);
       const { workId } = admitted.data.provisioning;
       const secretPath = `/namespaces/${namespace.id}/secrets/${secrets.modelKey.id}`;
@@ -676,7 +662,6 @@ export function registerNameAndSecretCases() {
       assert.equal(read.status, 200, JSON.stringify(read.body));
       assert.deepEqual(read.data.consumers, {
         agents: [],
-        configurations: [],
         credentialSources: [],
         provisioningRequests: [],
         unreadable: 1,
@@ -703,7 +688,7 @@ export function registerNameAndSecretCases() {
       const fixture = await createFixture(context);
       const namespace = await fixture.bootstrapNamespace();
       const secrets = await createProvisioningSecrets(fixture, namespace.id);
-      // No worker runs, so administrator A's request stays queued and keeps referencing both Secrets.
+      // No worker runs, so administrator A's request stays queued and retains the Harness Secret.
       const admitted = await requestAcceptedProvisioning(fixture, namespace.id, secrets);
       const { workId } = admitted.data.provisioning;
 
@@ -765,7 +750,6 @@ export function registerNameAndSecretCases() {
       assert.equal(read.status, 200, JSON.stringify(read.body));
       assert.deepEqual(read.data.consumers, {
         agents: [],
-        configurations: [],
         credentialSources: [],
         provisioningRequests: [],
         unreadable: 1,
@@ -889,73 +873,6 @@ export function registerConfigurationAndAccountCases() {
         assert.equal(provisioningError(answered).message, gone);
       }
       assert.deepEqual(await workState(), failedWork, "a refused retry queues nothing");
-    },
-  );
-
-  test(
-    "a pending provisioning request is named as a Secret consumer only while its actor may read its ServiceAccount",
-    { ...requiresPostgres, timeout: 60_000 },
-    async (context) => {
-      const fixture = await createFixture(context);
-      const namespace = await fixture.bootstrapNamespace();
-      const secrets = await createProvisioningSecrets(fixture, namespace.id);
-      const created = await fixture.requestChecked(
-        ServiceAccountResponse,
-        "POST",
-        `/namespaces/${namespace.id}/service-accounts`,
-        {
-          body: { name: `consumer-account-${randomUUID().slice(0, 8)}` },
-        },
-      );
-      assert.equal(created.status, 201, JSON.stringify(created.body));
-      const account = created.data;
-      // Admission needs a Backend-issued account, which this fixture cannot issue, so the plan is
-      // stored directly (as above). No worker runs: it stays queued and keeps referencing its Secrets.
-      const actorId = await fixture.administratorPrincipalId();
-      const body = provisioningBody(namespace.id, secrets);
-      const workId = `agent-provisioning:${randomUUID().replaceAll("-", "")}`;
-      await fixture.state.transact((unit) =>
-        unit.provisioning.create({
-          workId,
-          namespaceId: namespace.id,
-          actorId,
-          requestId: body.requestId,
-          requestFingerprint: "0".repeat(64),
-          plan: {
-            name: body.name,
-            configuration: body.configuration,
-            harnessAuth: {
-              method: "codex_pat",
-              source: { kind: "service_account", namespaceId: account.namespaceId, id: account.id },
-            },
-            executionMode: body.executionMode,
-            gatewayManagedMode: true,
-            drivers: {
-              compute: fixture.computeDriver.id,
-              configuration: fixture.configurationDriver.id,
-              iam: "native-iam",
-            },
-          },
-        }),
-      );
-      const secretPath = `/namespaces/${namespace.id}/secrets/${secrets.externalServiceToken.id}`;
-      const consumers = async () => {
-        const read = await fixture.requestChecked(SecretDetailResponse, "GET", secretPath);
-        assert.equal(read.status, 200, JSON.stringify(read.body));
-        return read.data.consumers;
-      };
-      assert.deepEqual((await consumers()).provisioningRequests, [workId]);
-
-      // The status read checks the plan's account read; once denied, the request is only counted.
-      await fixture.pool.query<Record<string, unknown>>(
-        `INSERT INTO occ.iam_restrictions (id, namespace_id, action, resource_kind, resource_id)
-         VALUES ($1, $2, 'read', 'service_account', $3)`,
-        [`restriction_${randomUUID()}`, namespace.id, account.id],
-      );
-      const hidden = await consumers();
-      assert.deepEqual(hidden.provisioningRequests, []);
-      assert.equal(hidden.unreadable, 1);
-      assert.doesNotMatch(JSON.stringify(hidden), new RegExp(workId));
     },
   );
 
@@ -1186,13 +1103,11 @@ export function registerConfigurationAndAccountCases() {
           [200, 204, 404].includes(configuration.status),
           JSON.stringify(configuration.body),
         );
-        for (const secret of Object.values(secrets)) {
-          const removed = await fixture.request(
-            "DELETE",
-            `/namespaces/${namespace.id}/secrets/${secret.id}`,
-          );
-          assert.ok([200, 204].includes(removed.status), JSON.stringify(removed.body));
-        }
+        const removed = await fixture.request(
+          "DELETE",
+          `/namespaces/${namespace.id}/secrets/${secrets.modelKey.id}`,
+        );
+        assert.ok([200, 204].includes(removed.status), JSON.stringify(removed.body));
 
         const deleted = await fixture.requestChecked(
           NamespaceResponse,
@@ -1396,6 +1311,57 @@ export function registerRetainedPlanCase() {
         [namespace.id, failed.agentId],
       );
       assert.equal(revisions.rowCount, 1);
+
+      // A claim before Agent creation belongs to the Namespace. Once the checkpoint
+      // names the Agent, its failed attempt and the retry belong on that Agent alone.
+      const workId = admitted.data.provisioning.workId;
+      const attempts = await waitFor("provisioning claim and settlement records", async () => {
+        const { rows } = await fixture.pool.query<{
+          id: string;
+          resource_kind: string;
+          resource_id: string;
+          action: string;
+          attempt_id: string;
+        }>(
+          `SELECT id, resource_kind, resource_id, action, details->>'attemptId' AS attempt_id
+           FROM occ.audit_events WHERE details->>'workId' = $1
+             AND action IN ('openclaw.controller_work.claimed', 'reconcile', 'openclaw.controller_work.completed')
+           ORDER BY occurred_at, id`,
+          [workId],
+        );
+        const first = rows.find((row) => row.action === "openclaw.controller_work.claimed");
+        const failure = rows.find((row) => row.action === "reconcile");
+        const completed = rows.find((row) => row.action === "openclaw.controller_work.completed");
+        const retry = rows.find((row) => row.id === completed?.attempt_id);
+        return first && failure && retry && completed
+          ? { first, failure, retry, completed }
+          : undefined;
+      });
+      assert.equal(attempts.first.resource_kind, "namespace");
+      assert.equal(attempts.first.resource_id, namespace.id);
+      assert.notEqual(attempts.retry.id, attempts.first.id);
+
+      await grantProvisioningAuditRead(fixture, namespace.id, [succeeded.agentId, other.data.id]);
+      const read = async (agentId: string) => {
+        const audit = await fixture.requestChecked(
+          AgentAuditResponse,
+          "GET",
+          `/namespaces/${namespace.id}/agents/${agentId}/audit-events`,
+        );
+        assert.equal(audit.status, 200);
+        return audit.data.events;
+      };
+      const own = await read(succeeded.agentId);
+      const peer = await read(other.data.id);
+      assert.ok(!own.some(({ id }) => id === attempts.first.id));
+      for (const [record, event] of [
+        [attempts.retry, "work_claimed"],
+        [attempts.failure, "work_result"],
+        [attempts.completed, "work_completed"],
+      ] as const) {
+        assert.equal(own.find(({ id }) => id === record.id)?.event, event);
+        assert.ok(!peer.some(({ id }) => id === record.id));
+      }
     },
   );
 }

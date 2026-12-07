@@ -59,15 +59,19 @@ For Gmail list access only, use a manual Google OAuth Template with
 `/gmail/v1/users/me/messages`. To also read messages by ID, use
 `/gmail/v1/users/me/messages/**`. This permits all GET descendants, including
 attachments. Set the method to `GET` explicitly. Omitting methods can also
-admit writes such as sending a message. With OpenShell TokenService, configure
-[operator access for confidential OAuth](../../reference/credential-sources/openshell.md#supply-the-gateway-credentials)
-before you register a Client and connect the account.
+admit writes such as sending a message. For a confidential Client with OpenShell
+TokenService, configure [operator access](../../reference/credential-sources/openshell.md#supply-the-gateway-credentials)
+before registration and enable Secret reveal for code exchange.
 Review [what the proxy enforces](../../reference/drivers/openclaw-plugin.md#google-workspace-requests)
 before granting access.
 
 Google Workspace executes `gog` on the dedicated worker. Slack connects to its reviewed MCP endpoint. Neither Plugin needs its account's real token in Gateway configuration.
 
 ## Select MCP tools
+
+With OpenShell TokenService, [configure operator access](../../reference/credential-sources/openshell.md#supply-the-gateway-credentials)
+so OCC can read the Provider token to list tools. This applies even to public
+Clients. Listing tools needs no Workspace Secret reveal.
 
 1. In the Slack Plugin, select **Load tools**. OCE authenticates to the reviewed MCP server using the selected Source.
 2. Select the upstream tools the Agent may use. The picker omits names that the reviewed Plugin cannot deploy. Tools are not selected automatically.

@@ -57,7 +57,9 @@ import {
 } from "../../packages/occ/src/index.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 import { productionBootstrapEnvironment } from "../helpers/bootstrap-installation.mjs";
-import { waitUntil } from "../helpers/wait-for.ts";
+import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
+import { disposableMigrationUrl, withPool } from "../helpers/postgres-database.mjs";
+import { waitFor, waitUntil, within } from "../helpers/wait-for.ts";
 import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 
 const databaseUrl = process.env.OCC_PRODUCTION_WIREUP_DATABASE_URL;
@@ -273,17 +275,19 @@ function withCredentialDeliveryRegistration(
       assert.fail("Shutdown does not remove deployments.");
     },
   };
+  const registration = new InstalledDriver(selection, {
+    capabilities: { sandbox, credential_proxy: proxy },
+    close,
+  });
   return {
     ...runtime,
     installation: {
       ...runtime.installation,
-      drivers: { ...runtime.installation.drivers, sandbox: selection },
+      drivers: { ...runtime.installation.drivers, sandbox: selection, credential_proxy: selection },
     },
     sandboxDriver: sandbox,
-    credentialDeliveryRegistration: new InstalledDriver(selection, {
-      capabilities: { sandbox, credential_proxy: proxy },
-      close,
-    }),
+    sandboxRegistration: registration,
+    credentialDeliveryRegistration: registration,
   };
 }
 
@@ -647,7 +651,7 @@ test(
           );
           const closePool: (this: Pool) => Promise<void> = Pool.prototype.end;
           const observePool = t.mock.method(Pool.prototype, "end", function (this: Pool) {
-            events.push("pool");
+            events.push(this.options.max === 1 ? "audit pool" : "application pool");
             return closePool.call(this);
           });
           const config = {
@@ -685,8 +689,8 @@ test(
             } else {
               await assert.rejects(build, (error) => error === startup);
             }
-            assert.deepEqual(events, ["driver", "pool"]);
-            assert.equal(observePool.mock.callCount(), 1);
+            assert.deepEqual(events, ["driver", "audit pool", "application pool"]);
+            assert.equal(observePool.mock.callCount(), 2);
           } finally {
             observePool.mock.restore();
           }
@@ -1297,22 +1301,8 @@ test(
       assert.equal(createdAccount.status, 201);
       const accountPath = `${accountsPath}/${recordId(createdAccount.data)}`;
       assert.deepEqual((await request("GET", accountPath)).data, createdAccount.data);
-      const credential = {
-        kind: "api_key",
-        secretRef: { name: "production-model-source", key: "provider-api-key" },
-      };
-      const updatedAccount = await request("PATCH", `${accountPath}/credential`, credential);
-      assert.equal(updatedAccount.status, 200);
-      assert.deepEqual(updatedAccount.data, {
-        ...record(createdAccount.data),
-        credential: { kind: credential.kind },
-      });
-      const visibleAccount = await request("GET", accountPath);
-      assert.deepEqual(visibleAccount, updatedAccount);
-      for (const response of [updatedAccount, visibleAccount]) {
-        assert.equal(JSON.stringify(response).includes(credential.secretRef.name), false);
-        assert.equal(JSON.stringify(response).includes(credential.secretRef.key), false);
-      }
+      // The administrator passes both issuance grants. This installation has no issuer.
+      assert.equal((await request("POST", `${accountPath}/credentials`, {})).status, 409);
       assert.equal((await request("DELETE", accountPath)).status, 204);
       assert.equal((await request("GET", accountPath)).status, 404);
       const serviceNamespace = await requestWithBootstrapKey("/namespaces", {
@@ -1382,13 +1372,17 @@ test(
       assert.equal(recordId(optedInBody.data), defaultNamespaceId);
       const requestId = optedIn.headers.get("x-request-id");
       assert.ok(requestId);
-      const optedInAudit = await pool.query(
-        `SELECT action, resource_kind, resource_id
+      const observer = pool;
+      const optedInAudit = await waitFor("opted-in request records", async () => {
+        const observed = await observer.query(
+          `SELECT action, resource_kind, resource_id
          FROM occ.audit_events
          WHERE kind = 'api_request' AND details->'__occAuditMetadata'->>'requestId' = $1
          ORDER BY occurred_at, id`,
-        [requestId],
-      );
+          [requestId],
+        );
+        return observed.rows.length >= 2 ? observed : undefined;
+      });
       assert.deepEqual(optedInAudit.rows, [
         {
           action: "openclaw.api.request.admitted",
@@ -1401,6 +1395,135 @@ test(
           resource_id: defaultNamespaceId,
         },
       ]);
+
+      const migrationUrl = disposableMigrationUrl(
+        process.env.OCC_PRODUCTION_WIREUP_MIGRATION_DATABASE_URL,
+        /^\/openclaw_ci_postgres_production_wireup_production_[a-f0-9]{12}$/,
+        "Only the dedicated disposable production fixture may lock the ledger.",
+        databaseUrl,
+      );
+      for (const [mode, recording] of [
+        ["production", "default"],
+        ["production", "opt-in"],
+        ["development", "opt-in"],
+      ] as const) {
+        await t.test(
+          `${mode} (${recording}) permits mutations and concurrent reads while audit inserts are locked`,
+          async () => {
+            const drivers = await productionDrivers();
+            const config = {
+              host: "127.0.0.1" as const,
+              databaseUrl,
+              authSecret,
+              authBaseURL,
+              nativeAdmin,
+              ...(recording === "default" ? {} : { controlPlaneAuditEnabled: true }),
+              poolMax: 1,
+            };
+            const isolated =
+              mode === "production"
+                ? await composeProduction({ ...config, mode, drivers })
+                : await composePostgresDevelopment({ ...config, mode }, drivers);
+            try {
+              const origin = await isolated.listen({ port: 0, host: "127.0.0.1" });
+              const transport = createConsoleFixtureTransport(authBaseURL, origin);
+              const read = (allowed = true) =>
+                transport.fetchThroughLoopback(
+                  new Request(
+                    `${authBaseURL}/installation`,
+                    allowed ? { headers: authenticatedHeaders(session) } : {},
+                  ),
+                );
+              const { ids, namespaceId } = await withPool(migrationUrl, async (migrator: Pool) => {
+                const lock = await migrator.connect();
+                try {
+                  await lock.query("BEGIN");
+                  await lock.query("LOCK TABLE occ.audit_events IN SHARE MODE");
+                  const holder = (await lock.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+                  const created = await within(
+                    transport.fetchThroughLoopback(
+                      new Request(`${authBaseURL}/namespaces`, {
+                        method: "POST",
+                        headers: {
+                          ...authenticatedHeaders(session),
+                          "content-type": "application/json",
+                        },
+                        body: JSON.stringify({ name: `Locked writer ${randomUUID()}` }),
+                      }),
+                    ),
+                    "Namespace creation under ledger lock",
+                  );
+                  assert.equal(created.status, 201);
+                  const namespaceId = recordId(record(await created.json()).data);
+                  assert.equal(
+                    (
+                      await observer.query("SELECT id FROM occ.namespaces WHERE id=$1", [
+                        namespaceId,
+                      ])
+                    ).rowCount,
+                    1,
+                  );
+                  const first = await within(read(), "first permitted read");
+                  assert.equal(first.status, 200);
+                  await waitForLockWaiter(
+                    observer,
+                    holder,
+                    "audit INSERT blocked behind our ledger lock",
+                    { queryLike: "INSERT INTO occ.audit_events%" },
+                  );
+                  // The only business connection must remain usable even while the writer waits.
+                  const [denied, ...permitted] = await within(
+                    Promise.all([read(false), read(), read(), read()]),
+                    "concurrent reads with locked audit table",
+                  );
+                  assert.equal(denied.status, 401);
+                  const ids: string[] = [];
+                  for (const response of [first, ...permitted]) {
+                    assert.equal(response.status, 200);
+                    await assertBootstrapInstallationResponse(response);
+                    const id = response.headers.get("x-request-id");
+                    assert.ok(id);
+                    ids.push(id);
+                  }
+                  return { ids, namespaceId };
+                } finally {
+                  try {
+                    await lock.query("ROLLBACK");
+                  } finally {
+                    lock.release();
+                  }
+                }
+              });
+              await waitUntil("creation recorded after unlock", async () => {
+                const rows = await observer.query(
+                  "SELECT id FROM occ.audit_events WHERE action='openclaw.namespaces.create' AND resource_id=$1 AND outcome='success'",
+                  [namespaceId],
+                );
+                return rows.rowCount === 1;
+              });
+              if (recording === "default") {
+                // The default still records mutations without optional HTTP observations.
+                return;
+              }
+              await waitUntil("locked requests recorded after recovery", async () => {
+                const result = await observer.query(
+                  `SELECT details->'__occAuditMetadata'->>'requestId' AS id
+                FROM occ.audit_events WHERE action = 'openclaw.api.request.result'
+                  AND details->'__occAuditMetadata'->>'requestId' = ANY($1::text[])`,
+                  [ids],
+                );
+                if (result.rows.length < ids.length) {
+                  return false;
+                }
+                assert.deepEqual(result.rows.map(({ id }) => id).sort(), [...ids].sort());
+                return true;
+              });
+            } finally {
+              await isolated.close();
+            }
+          },
+        );
+      }
     } finally {
       if (app !== undefined) {
         await app.close();

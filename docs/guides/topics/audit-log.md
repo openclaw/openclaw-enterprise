@@ -64,6 +64,9 @@ was already audited). Explicit retries can reuse the work ID. If a result
 commit loses confirmation, `worker.error` reports `COMMIT_OUTCOME_UNKNOWN`;
 check the job before retrying.
 
+Provisioning begins in the Namespace. After the checkpoint identifies an Agent,
+subsequent work observations appear on that Agent’s timeline.
+
 ### Agent runtime activity
 
 Enable [Control Plane audit](../../reference/settings/production.md#control-plane-audit)
@@ -160,23 +163,25 @@ the specific event, delivery is unconfirmed.
 
 ### Agent runtime logs
 
-Before returning [container logs](agent-logs.md), OCC commits
+For [container logs](agent-logs.md), OCC attempts to record
 `openclaw.agents.runtime_logs.view` or `openclaw.agents.runtime_logs.download`
-(failure withholds output). Follow polls reuse the view until the Pod changes.
+before the read. Delivery can fail without blocking an authorized read.
+Follow polls reuse the view until the Pod changes.
 Both `access` events name the permission (`read_logs` or `administer`), version,
 source, Pod, container, previous-instance flag, line count, and view ID, without
 log text.
 
 ## Manage audit storage
 
-OCC retains audit rows after resource deletion. The application role can only
-insert rows; it cannot update, delete, or truncate them.
+OCC retains audit rows after resource deletion. The application role cannot
+directly update, delete, or truncate ledger rows. An explicitly configured
+metadata retention policy permits bounded privileged expiry; without that policy,
+metadata remains indefinitely, preserving the installation's existing behavior.
 
-PostgreSQL limits each Control Plane request, HTTP chat, work, disclosure, and
-runtime event to 8 KiB of JSON. By default, PostgreSQL stops new records of
-these types at 1 GiB of total `occ.audit_events` table and index size (other
-event types can still grow the table, and concurrent writes can push usage
-slightly past the limit). Gateway runtime events stop earlier at 90 % of the
+PostgreSQL limits each metadata event to 8 KiB of JSON. By default, PostgreSQL
+stops new metadata at 1 GiB of combined ledger and content-descriptor table and
+index size. Concurrent writes can push usage slightly past the limit. Gateway
+runtime events and content descriptors stop earlier at 90 % of the
 limit (`gateway_runtime_audit_headroom`) so control-plane events retain
 headroom; [OpenShell network decisions](openshell-audit.md) stop at 75 % of
 the limit. The Gateway [retries](#recover-delayed-runtime-events) its events.
@@ -184,18 +189,21 @@ the limit. The Gateway [retries](#recover-delayed-runtime-events) its events.
 Check capacity before enabling Control Plane audit and while it runs:
 
 ```sql
-SELECT pg_total_relation_size('occ.audit_events') AS used_bytes,
+SELECT occ.audit_metadata_used_bytes() AS used_bytes,
        occ.control_plane_audit_max_bytes() AS max_bytes,
        occ.control_plane_audit_capacity_available() AS accepts_new_events;
 ```
 
 `accepts_new_events` checks the 100 % limit (`max_bytes`), whereas Gateway
 runtime audit stops at 90 % of `max_bytes` (`gateway_runtime_audit_headroom`).
-At 90 %, OCC cannot acknowledge the records required for `require_ack`, so
-covered tools refuse dispatch. In `async` and `none`, policy and approval
-still apply and tools do not wait for that receipt. The Gateway retries queued
-observations within its bounds. OCC reports delayed or missing records.
-Send receipts, evidence reads, and worker claims keep their own checks.
+Encrypted content has a separate explicit quota. Expiry never removes unexpired
+content to make room, and metadata expiry skips events whose content is still
+within retention. Deleting rows does not necessarily shrink PostgreSQL relation
+files; normal vacuum and disk monitoring remain necessary, and backups follow
+their own lifecycle.
+Capacity limits apply to evidence writers. When a tier is full, the Gateway
+queue retries within its bounds and OCC reports delayed or missing records;
+permitted Agent work, send receipts, evidence reads, and worker claims continue.
 OCC does not delete evidence before its retention deadline to make room. Preserve
 existing rows and monitor database free disk space separately. A database
 administrator can provision space, raise `occ.control_plane_audit_max_bytes`
@@ -208,8 +216,8 @@ If an Agent draft save loses its response, read the Agent to compare edited
 fields. A match confirms current state, not which writer saved it. Give your
 platform operator the time, caller, Namespace and Agent IDs, and original
 request ID (each request gets its own ID). Using approved database access, the
-operator can check `openclaw.agents.update` for that actor and Agent, which OCC
-commits in the same transaction as the edit.
+operator can check `openclaw.agents.update` for that actor and Agent. A missing
+observation cannot rule out a committed edit.
 
 ## Investigate an external sign-in
 
@@ -251,10 +259,28 @@ runtime turn is saved.
 
 Set `limit` from 1 to 100 (default 50). Pass `nextCursor` as `cursor` within
 15 minutes using the same session and Agent; OCC keeps the original time window.
-OCC commits a disclosure record before returning every page (including empty
-pages) and returns `503` without data if that write fails. While Control Plane
+OCC checks authority before returning evidence. Disclosure records for pages
+(including empty pages), linked messages and captured content can arrive later
+or be lost even when the read succeeds. While Control Plane
 audit is off, the list returns `501`; stored history is readable again when
 audit is on.
+
+### Read captured content
+
+Capture defaults off. Check the [Installation policy](../../reference/api.md#get-installationauditcapturepolicy)
+and the [effective Namespace policy](../../reference/api.md#get-namespacesnamespaceidauditcapturepolicy).
+With direct `read_audit` and `read_audit_content` grants, request the event page
+with `projectionVersion=6`. Use the event ID and a descriptor’s `ref` to
+[read the encrypted record](../../reference/api.md#get-namespacesnamespaceidagentsagentidauditeventsauditeventidcontentref).
+OCC decrypts it for the authorized response. A descriptor can remain after expiry.
+
+Treat the result as sensitive. Filters remove recognized credentials and limit
+attachment details, but arbitrary text can still contain secrets.
+
+A Gateway revision keeps its original conversation access while its
+original ConfigMap remains in place. If Compute must recreate the ConfigMap,
+it applies the current default unless the submitted hooks disable access.
+Deploy a new revision to use the current default with a new ConfigMap.
 
 <a id="open-the-message-for-a-turn"></a>
 
@@ -277,8 +303,7 @@ GET /namespaces/{namespaceId}/agents/{agentId}/audit-events/{auditEventId}/messa
 The [response](../../reference/api.md#get-namespacesnamespaceidagentsagentidauditeventsauditeventidmessage)
 returns the audit event in `data.event` and, for a turn event, linked user text
 in `data.message.text` (untruncated, up to 64 KiB). OCC fetches the record from
-the Gateway on demand and stores only the message ID and disclosure record in
-PostgreSQL.
+the Gateway on demand. Separately enabled capture can retain encrypted content.
 
 For a `tool_content.linked` event, the same request returns
 `data.message.arguments` or `data.message.classifierReason`. The event list
@@ -308,12 +333,16 @@ the completion. `messageLink` is `linked`, `input_hidden`, `input_blocked`,
 | `403`  | Check both direct grants on this Agent.                                                                                                                                                         |
 | `404`  | `revision_unavailable`: event's revision cannot serve the lookup. `message_unavailable`: history cannot return eligible turn text (≤ 64 KiB) or permitted tool fields. Neither proves deletion. |
 | `501`  | Installation must use Native IAM, PostgreSQL, and Control Plane audit with managed Gateway routing.                                                                                             |
-| `503`  | Gateway lookup or disclosure commit failed. Retry later.                                                                                                                                        |
+| `503`  | Gateway lookup or the authorized read transaction failed. Retry later.                                                                                                                          |
 
 ## Access and limitations
 
-Console audit browsing, automatic retention, expiry, purge, archive, and export
-are outside the current workflow. For events outside the Agent audit API, use
+When Installation policy allows it, a human with a direct `delete_audit` grant can
+[request deletion](../../reference/api.md#post-namespacesnamespaceidagentsagentidauditdeletion)
+for a deleted Agent. Check the [job status](../../reference/api.md#get-namespacesnamespaceidagentsagentidauditdeletion)
+before treating deletion as complete. Backups have their own lifecycle.
+
+For events outside the Agent audit API, use
 your organization's approved PostgreSQL access with the approximate time,
 Namespace, resource ID, and request ID.
 

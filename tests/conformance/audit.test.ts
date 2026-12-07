@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
-import { chmod, copyFile, mkdir, rename, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, writeFile } from "node:fs/promises";
 import { createServer as createHttpsServer } from "node:https";
 import { registerHooks } from "node:module";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
+import { Check } from "typebox/value";
 import { pathToFileURL } from "node:url";
 import { readAgentAuditMessage } from "../../apps/controller/src/gateway/audit-message-client.ts";
 import { auditMessageRoute } from "../../apps/controller/src/gateway/audit-message-route.ts";
+import { prepareRuntimeAuditContent } from "../../packages/audit/src/protected-content.ts";
 import {
   createOpenShellAuditDecoder,
   OpenShellAuditBatchError,
@@ -18,6 +20,9 @@ import {
   AuditEventFactory,
   AuditWriteFailure,
   BackgroundAuditDelivery,
+  auditContentCipher,
+  effectiveCapturePolicy,
+  validateInstallationAuditCapturePolicy,
   InMemoryAuditSink,
   createRuntimeAuditReplaySigner,
   normalizeRuntimeToolName,
@@ -31,6 +36,8 @@ import {
 } from "../../packages/audit/src/index.ts";
 import {
   AGENT_AUDIT_MESSAGE_BYTES,
+  AuditContentDescriptorSchema,
+  InstallationAuditCapturePolicySchema,
   type AgentRevision,
   type AuditEvent,
   type ComputeDriver,
@@ -47,8 +54,10 @@ import {
   type GuardianEvent,
 } from "../../deploy/runtime/managed-runtime-audit/tools.ts";
 import { startAuditTranscriptPeer } from "../helpers/audit-transcript-peer.ts";
+import { createTranscriptCapture } from "../../deploy/runtime/managed-runtime-audit/transcript-observations.mjs";
 import { selfSigned } from "../helpers/certificates.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
+import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import { waitFor, waitUntil, within } from "../helpers/wait-for.ts";
 
 // Production callers create an event with the factory, then append it to the sink.
@@ -712,7 +721,18 @@ async function runtimeAuditSinkFixture(
   respond: (
     path: string | undefined,
     body: Record<string, unknown>,
-  ) => number | { status: number; headers?: Record<string, string> } | Promise<number | null>,
+  ) =>
+    | number
+    | {
+        status: number;
+        headers?: Record<string, string>;
+        dropResponse?: boolean;
+        holdResponse?: boolean;
+      },
+  capturePolicy: { version: string; enabled: boolean; maxItemBytes?: number } = {
+    version: "off",
+    enabled: false,
+  },
 ) {
   // Dispose in reverse acquisition order, including when setup or an earlier close fails.
   const cleanup = new AsyncDisposableStack();
@@ -734,13 +754,21 @@ async function runtimeAuditSinkFixture(
     (request, response) => {
       const chunks: Buffer[] = [];
       request.on("data", (chunk: Buffer) => chunks.push(chunk));
-      request.on("end", async () => {
+      request.on("end", () => {
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
-        const reply = await respond(request.url, body);
-        if (reply === null) {
-          response.destroy();
-        } else if (typeof reply === "number") {
+        if (request.url === "/internal/runtime-audit/capture-policy") {
+          response
+            .writeHead(200, { "content-type": "application/json" })
+            .end(JSON.stringify(capturePolicy));
+          return;
+        }
+        const reply = respond(request.url, body);
+        if (typeof reply === "number") {
           response.writeHead(reply).end();
+        } else if (reply.holdResponse) {
+          return;
+        } else if (reply.dropResponse) {
+          response.destroy();
         } else {
           response.writeHead(reply.status, reply.headers).end();
         }
@@ -785,7 +813,6 @@ async function runtimeAuditSinkFixture(
   return {
     endpointUrl,
     queueDirectory,
-    paths,
     openRevisionSink,
     queue: runtimeAuditQueue(queueDirectory, endpointUrl),
   };
@@ -1095,20 +1122,427 @@ test("runtime audit sink honors HTTP 429 Retry-After clamping and hashes empty r
   await sink.close();
 });
 
+test("an unqualified result cannot be assigned when a tool call has two native attempts", async () => {
+  const links: unknown[] = [];
+  for (const timing of ["before", "after", "late"]) {
+    const completed: unknown[] = [];
+    const unavailable: unknown[] = [];
+    const tracker = createToolAudit({
+      source: "openclaw",
+      revisionId: "rev_tool_retry",
+      emit(row) {
+        if (row.action === "openclaw.runtime.tool_attempt.completed") {
+          completed.push(row.attemptId);
+        }
+      },
+      capture(row, items) {
+        if (items.some((item) => item.kind === "tool_result" && item.available === false)) {
+          unavailable.push(row.attemptId);
+        }
+      },
+      emitWithContent(row, items) {
+        links.push({
+          action: row.action,
+          attemptId: row.attemptId,
+          toolCallId: row.toolCallId,
+          value: items[0]?.value,
+        });
+      },
+    });
+    const scope = { sessionId: randomUUID(), runId: randomUUID(), toolCallId: randomUUID() };
+    const tool = { toolName: "read", toolCallId: scope.toolCallId };
+    const first = randomUUID();
+    const second = randomUUID();
+    const native = (attemptId: string, outcome?: "succeeded" | "failed") =>
+      tracker.observeNativeTool({
+        ...scope,
+        stream: "exec_audit",
+        ts: Date.now(),
+        data: {
+          phase: outcome ? "attempt_completed" : "attempt_started",
+          name: "read",
+          toolCallId: scope.toolCallId,
+          attemptId,
+          ...(outcome ? { outcome } : {}),
+        },
+      });
+    const result = () => tracker.afterToolCall({ ...tool, result: "retry result" }, scope);
+    assert.equal(await tracker.beforeToolCall(tool, scope), undefined);
+    native(first);
+    native(first, "failed");
+    if (timing === "late") {
+      result();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    native(second);
+    if (timing === "before") {
+      result();
+    }
+    native(second, "succeeded");
+    if (timing === "after") {
+      result();
+    }
+    assert.deepEqual(completed, [first, second]);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(
+      unavailable,
+      [first, second],
+      "both attempts retain an honest unavailable descriptor",
+    );
+    assert.deepEqual(links.at(-1), {
+      action: "agent.tool_call.result_observed",
+      attemptId: undefined,
+      toolCallId: scope.toolCallId,
+      value: "retry result",
+    });
+  }
+  assert.equal(links.length, 3, "each result is observed once at call granularity");
+});
+
+test("transcript capture fences reopened runs and excludes ambiguous linked input", () => {
+  const held = new Map<string, unknown>();
+  const emitted: { event: Record<string, unknown>; items: unknown }[] = [];
+  let drops = 0;
+  const capture = createTranscriptCapture({
+    prepareCapture(items: unknown) {
+      const id = randomUUID();
+      held.set(id, items);
+      return { id };
+    },
+    discardCapture(handle: { id: string }) {
+      held.delete(handle.id);
+    },
+    emitPrepared(event: Record<string, unknown>, handle: { id: string }) {
+      emitted.push({ event, items: held.get(handle.id) });
+      held.delete(handle.id);
+    },
+    reportCaptureDrop() {
+      drops++;
+    },
+  });
+  const sessionId = randomUUID();
+  const runId = randomUUID();
+  const reply = (id: string) =>
+    capture.update({
+      target: { sessionId },
+      runId,
+      messageId: id,
+      message: { role: "assistant", stopReason: "stop", content: id, __openclaw: { runId } },
+    });
+  capture.start(sessionId, runId);
+  reply("failed-generation");
+  capture.settle(sessionId, runId, "failed", "unknown");
+  capture.start(sessionId, runId);
+  capture.input(sessionId, runId, "ambiguous-user", { content: "must not publish" });
+  capture.invalidateInput(sessionId, runId);
+  reply("successful-generation");
+  capture.settle(sessionId, runId, "succeeded", "multiple_inputs");
+  capture.start(sessionId, runId);
+  reply("failed-after-success");
+  capture.settle(sessionId, runId, "failed", "unknown");
+  assert.deepEqual(
+    emitted.map(({ event }) => [event.action, event.messageId]),
+    [["agent.message.saved", "successful-generation"]],
+  );
+  assert.equal(held.size, 0);
+  const beforeEviction = drops;
+  for (let i = 0; i < 65; i++) {
+    capture.input(sessionId, randomUUID(), `question-${i}`, { content: "bounded" });
+  }
+  assert.equal(held.size, 64);
+  assert.equal(drops, beforeEviction + 1, "forced eviction reports the lost question");
+  capture.close();
+});
+
+test("runtime delivery removes credential values and private attachment locations", async (t) => {
+  const maxItemBytes = 4096;
+  const credentialUrl = (password: string) =>
+    syntheticCredentialUrl({ username: "alice", password, host: "example.test" });
+  const report = new URL("https://example.test/report");
+  report.searchParams.set("access_token", "private-oauth");
+  const deliveries: Record<string, unknown>[] = [];
+  const { openRevisionSink } = await runtimeAuditSinkFixture(
+    t,
+    (path, body) => {
+      if (path === "/internal/runtime-audit/content") {
+        deliveries.push(body);
+        return 202;
+      }
+      return 204;
+    },
+    { version: randomUUID(), enabled: true, maxItemBytes },
+  );
+  const sink = await openRevisionSink("rev_filtered", randomBytes(32).toString("base64url"));
+  await waitUntil("runtime capture policy", () => sink.captureStatus()?.enabled === true);
+  const transcript = createTranscriptCapture(sink);
+  const sessionId = randomUUID();
+  const runId = randomUUID();
+  transcript.start(sessionId, runId);
+  transcript.input(sessionId, runId, "question", {
+    content: [
+      {
+        type: "text",
+        text: 'Cookie: id=private-first; session=private-second\r\npassword="private \\"quoted\\" private-tail" visible',
+      },
+      {
+        type: "text",
+        text: JSON.stringify({
+          line: JSON.stringify("password='head\\' private-tail'"),
+          // Filtering the embedded assignment first used to erase @ and expose the prefix.
+          link: "before " + credentialUrl("private-prefix-token='tail'") + " after",
+          "API Key": "private-api",
+          report: `see ${report} for details`,
+          byUrl: {
+            "https://example.test/report?token=private-key": 1,
+            [report.href]: 3,
+            public: 2,
+          },
+          attachment: { filename: "sample.bin", file: [65, 66, 67, 68], size: 4 },
+        }),
+      },
+      { type: "file", filename: "report.pdf", mimeType: "application/pdf" },
+      {
+        type: "file",
+        filename: "/private-dir/report.pdf",
+        mimeType: "https://example.test/private-type",
+      },
+    ],
+  });
+  transcript.settle(sessionId, runId, "succeeded", "linked");
+  await waitUntil("filtered transcript delivery", () => deliveries.length === 1);
+  const wire = JSON.stringify(deliveries[0]?.items);
+  assert.match(wire, /visible/u);
+  assert.match(wire, /report\.pdf/u);
+  assert.match(wire, /application\/pdf/u);
+  assert.match(wire, /"filename":"sample\.bin"/u);
+  assert.match(wire, /"size":4/u);
+  assert.match(wire, /"file":\[\]/u);
+  transcript.close();
+
+  // The header shrinks enough to fit a leaked password. Cut inside it, before @,
+  // and immediately after @, when the filter still cannot see the host.
+  const tail = "\nvisible " + credentialUrl("private-password");
+  for (const offset of [-2, 0, 1]) {
+    const value = "Cookie: ".padEnd(maxItemBytes - tail.indexOf("@") - offset, "x") + tail;
+    sink.capture({ action: "agent.tool_call.result_observed", eventId: randomUUID() }, [
+      { kind: "tool_result", value },
+    ]);
+  }
+  await waitUntil("bounded tool deliveries", () => deliveries.length === 4);
+  assert.doesNotMatch(JSON.stringify(deliveries), /private|quoted/u);
+  assert.match(wire, /before \[REDACTED\] after/u);
+  assert.match(wire, /"API Key":"\[REDACTED\]"/u);
+  assert.match(wire, /see \[REDACTED\] for details/u);
+  assert.match(wire, /"byUrl":\{"public":2\}/u);
+  for (const delivery of deliveries.slice(1)) {
+    const item = JSON.stringify(delivery.items);
+    assert.match(item, /visible/u);
+    assert.match(item, /"partial":true/u);
+    assert.match(item, /"redacted":true/u);
+  }
+  await sink.close();
+});
+
+test("an actively owned encrypted question survives a long turn under the runtime queue bounds", async (t) => {
+  const deliveries: Record<string, unknown>[] = [];
+  const { openRevisionSink } = await runtimeAuditSinkFixture(
+    t,
+    (path, body) => {
+      if (path === "/internal/runtime-audit/content") {
+        deliveries.push(body);
+        return 202;
+      }
+      return 204;
+    },
+    { version: randomUUID(), enabled: true, maxItemBytes: 4096 },
+  );
+  const sink = await openRevisionSink("rev_long_turn", randomBytes(32).toString("base64url"));
+  await waitUntil("initial runtime policy", () => sink.captureStatus()?.enabled === true);
+  const transcript = createTranscriptCapture(sink);
+  const sessionId = randomUUID();
+  const runId = randomUUID();
+  transcript.start(sessionId, runId);
+  transcript.input(sessionId, runId, "question", { content: "long turn question" });
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  t.mock.timers.tick(31_000);
+  const ticker = setInterval(() => t.mock.timers.tick(100), 100);
+  t.after(() => clearInterval(ticker));
+  assert.equal(sink.captureStatus(), undefined);
+  await waitUntil(
+    "policy refresh after thirty seconds",
+    () => sink.captureStatus()?.enabled === true,
+    { timeoutMs: 8_000 },
+  );
+  transcript.settle(sessionId, runId, "succeeded", "linked");
+  await waitUntil("held question delivery", () => deliveries.length === 1);
+  assert.deepEqual((deliveries[0]?.items as { kind: string; value: string }[])[0], {
+    kind: "message_input",
+    value: "long turn question",
+  });
+  clearInterval(ticker);
+  t.mock.timers.reset();
+  transcript.close();
+  await sink.close();
+});
+
+test("runtime shutdown retries the same gap batch after its HTTPS acknowledgement is lost", async (t) => {
+  const batches: Record<string, unknown>[] = [];
+  const { openRevisionSink } = await runtimeAuditSinkFixture(
+    t,
+    (path, body) => {
+      if (path === "/internal/runtime-audit/content-gap") {
+        batches.push(body);
+        return batches.length === 1 ? { status: 204, dropResponse: true } : 204;
+      }
+      return 204;
+    },
+    { version: randomUUID(), enabled: true, maxItemBytes: 4096 },
+  );
+  const sink = await openRevisionSink("rev_shutdown_gap", randomBytes(32).toString("base64url"));
+  await waitUntil("initial runtime policy", () => sink.captureStatus()?.enabled === true);
+  assert.ok(sink.prepareCapture([{ kind: "message_input", value: "never leave in a gap" }], true));
+  const began = performance.now();
+  await sink.close();
+  assert.ok(performance.now() - began < 2000);
+  assert.equal(batches.length, 2);
+  assert.deepEqual(batches[0], batches[1]);
+  assert.equal(batches[0]?.count, 1);
+  assert.equal(batches[0]?.disposition, "lost");
+  assert.match(String(batches[0]?.batchId), /^[a-f0-9-]{36}$/u);
+  assert.doesNotMatch(JSON.stringify(batches), /never leave in a gap/u);
+});
+
+test("a singleton runtime-side content outage reports only its scoped event identity", async (t) => {
+  const batches: Record<string, unknown>[] = [];
+  let contentRequests = 0;
+  const { openRevisionSink } = await runtimeAuditSinkFixture(
+    t,
+    (path, body) => {
+      if (path === "/internal/runtime-audit/content") {
+        contentRequests++;
+        return 503;
+      }
+      if (path === "/internal/runtime-audit/content-gap") {
+        batches.push(body);
+      }
+      return 204;
+    },
+    { version: randomUUID(), enabled: true, maxItemBytes: 4096 },
+  );
+  const sink = await openRevisionSink("rev_content_outage", randomBytes(32).toString("base64url"));
+  await waitUntil("initial runtime policy", () => sink.captureStatus()?.enabled === true);
+  const eventId = randomUUID();
+  sink.capture({ action: "openclaw.runtime.tool_call.requested", eventId }, [
+    { kind: "tool_arguments", value: { path: "/tmp/sensitive" } },
+  ]);
+  await waitUntil("first failed content request", () => contentRequests === 1);
+  await sink.close();
+  assert.equal(contentRequests, 3);
+  assert.equal(batches.length, 1);
+  assert.equal(batches[0]?.eventId, eventId);
+  assert.equal(batches[0]?.count, 1);
+  assert.doesNotMatch(JSON.stringify(batches), /sensitive/u);
+});
+
+test("lost HTTPS acknowledgements and interrupted in-flight shutdown report unconfirmed content", async (t) => {
+  for (const interrupted of [false, true]) {
+    const saved = new Set<string>();
+    const batches: Record<string, unknown>[] = [];
+    let requests = 0;
+    const { openRevisionSink } = await runtimeAuditSinkFixture(
+      t,
+      (path, body) => {
+        if (path === "/internal/runtime-audit/content") {
+          requests++;
+          saved.add(String((body.event as { eventId: string }).eventId));
+          return interrupted
+            ? { status: 202, holdResponse: true }
+            : { status: 202, dropResponse: true };
+        }
+        if (path === "/internal/runtime-audit/content-gap") {
+          batches.push(body);
+        }
+        return 204;
+      },
+      { version: randomUUID(), enabled: true, maxItemBytes: 4096 },
+    );
+    const sink = await openRevisionSink(
+      `rev_uncertain_${interrupted}`,
+      randomBytes(32).toString("base64url"),
+    );
+    await waitUntil("initial policy", () => sink.captureStatus()?.enabled === true);
+    const eventId = randomUUID();
+    sink.capture({ action: "openclaw.runtime.tool_call.requested", eventId }, [
+      { kind: "tool_arguments", value: "saved once" },
+    ]);
+    await waitUntil("receiver acceptance without acknowledgement", () => requests >= 1);
+    await sink.close();
+    assert.equal(saved.size, 1);
+    assert.equal(requests, interrupted ? 1 : 3);
+    assert.equal(batches.length, 1);
+    assert.equal(batches[0]?.eventId, eventId);
+    assert.equal(batches[0]?.disposition, "unconfirmed");
+    assert.equal(batches[0]?.count, 1);
+  }
+});
+
+test("runtime preparation keeps a short prompt when model history exceeds the serialized budget", () => {
+  const item = prepareRuntimeAuditContent(
+    "model_request",
+    { prompt: "short prompt", historyMessages: ["x".repeat(100000)] },
+    128,
+  );
+  assert.ok(item);
+  assert.equal((item.value as { prompt: string }).prompt, "short prompt");
+  assert.equal(item.partial, true);
+  assert.ok(Buffer.byteLength(JSON.stringify(item.value)) <= 128);
+});
+
+test("a full protected runtime queue rejects content before traversing model history", async (t) => {
+  const { openRevisionSink } = await runtimeAuditSinkFixture(t, () => 503, {
+    version: randomUUID(),
+    enabled: true,
+    maxItemBytes: 4096,
+  });
+  const sink = await openRevisionSink("rev_queue_preflight", randomBytes(32).toString("base64url"));
+  await waitUntil("runtime capture policy", () => sink.captureStatus()?.enabled === true);
+  const handles = [];
+  for (let i = 0; i < 64; i++) {
+    const handle = sink.prepareCapture([{ kind: "tool_result", value: "small" }]);
+    assert.ok(handle);
+    handles.push(handle);
+  }
+  let traversals = 0;
+  const history = new Proxy(
+    { text: "x".repeat(100000) },
+    {
+      ownKeys(target) {
+        traversals++;
+        return Reflect.ownKeys(target);
+      },
+    },
+  );
+  assert.equal(
+    sink.prepareCapture([{ kind: "tool_result", value: { prompt: "short", history } }]),
+    undefined,
+  );
+  assert.equal(traversals, 0);
+  for (const handle of handles) {
+    sink.discardCapture(handle);
+  }
+  await sink.close();
+});
+
 test("tool audit tracks 8 distinct human approvals, scopes beforeToolCall, clamps timestamps, and guards guardian inputs", async () => {
   const emitted: Record<string, unknown>[] = [];
-  const required: Record<string, unknown>[] = [];
   const sink = {
     source: "openclaw",
     revisionId: "rev_tools_unit",
     emit(event: Record<string, unknown>) {
       emitted.push(event);
     },
-    async requireRecord(event: Record<string, unknown>) {
-      required.push(event);
-    },
   };
-  const tools = createToolAudit(sink, undefined, undefined, undefined, (runId) =>
+  const tools = createToolAudit(sink, undefined, undefined, (runId) =>
     runId === "run_resolved" ? "ses_from_run" : undefined,
   );
   const { recordApproval } = tools;
@@ -1154,22 +1588,16 @@ test("tool audit tracks 8 distinct human approvals, scopes beforeToolCall, clamp
     Array.from({ length: 8 }, (_, i) => `apr_${i}`),
   );
 
-  // beforeToolCall ignores background callers without turn IDs, fails closed on incomplete turn IDs,
+  // beforeToolCall ignores background callers and incomplete observation scopes,
   // resolves sessionFor(runId), and accepts long/space session IDs (hashed by sink.mjs).
   assert.equal(await tools.beforeToolCall({ toolName: "read", toolCallId: "bg" }, {}), undefined);
   assert.equal(
-    (
-      await tools.beforeToolCall(
-        { toolName: "read", toolCallId: "c_no_sess" },
-        { runId: "unknown" },
-      )
-    )?.block,
-    true,
+    await tools.beforeToolCall({ toolName: "read", toolCallId: "c_no_sess" }, { runId: "unknown" }),
+    undefined,
   );
   assert.equal(
-    (await tools.beforeToolCall({ toolName: "read" }, { sessionId: "ses_1", runId: "run_1" }))
-      ?.block,
-    true,
+    await tools.beforeToolCall({ toolName: "read" }, { sessionId: "ses_1", runId: "run_1" }),
+    undefined,
   );
   assert.equal(
     await tools.beforeToolCall(
@@ -1179,7 +1607,7 @@ test("tool audit tracks 8 distinct human approvals, scopes beforeToolCall, clamp
     undefined,
   );
   assert.ok(
-    required.some((row) => row.toolCallId === "c_resolved" && row.sessionId === "ses_from_run"),
+    emitted.some((row) => row.toolCallId === "c_resolved" && row.sessionId === "ses_from_run"),
   );
   const longSpaceSession = `session with spaces ${"x".repeat(280)}`;
   assert.equal(
@@ -1190,7 +1618,7 @@ test("tool audit tracks 8 distinct human approvals, scopes beforeToolCall, clamp
     undefined,
   );
   assert.ok(
-    required.some((row) => row.toolCallId === "c_long_sess" && row.sessionId === longSpaceSession),
+    emitted.some((row) => row.toolCallId === "c_long_sess" && row.sessionId === longSpaceSession),
   );
 
   // Guardian subscription ignores missing data and clamps NaN, pre-2020, and far-future timestamps.
@@ -1482,536 +1910,6 @@ test("OpenShell OTLP decoder handles valid wire records and rejects adversarial 
   );
 });
 
-type Delivery = "none" | "async" | "require_ack";
-type BeforeTool = (
-  event: Record<string, unknown>,
-  context: Record<string, unknown>,
-) => Promise<{ block?: boolean } | undefined> | undefined;
-
-// Redirect only the image's fixed mount paths and SDK subscriptions. The two
-// packaged plugins read the real binding and use the real SQLite/HTTPS sender.
-async function registeredDelivery(
-  t: TestContext,
-  delivery: Delivery | undefined,
-  paths: Awaited<ReturnType<typeof runtimeAuditSinkFixture>>["paths"],
-  plugins?: Record<string, unknown>,
-) {
-  const bindingPath = join(paths.queueDirectory, "..", "tool-delivery.json");
-  if (delivery !== undefined) {
-    await writeFile(
-      bindingPath,
-      JSON.stringify({ toolDelivery: delivery, source: "openclaw", revisionId: "rev_delivery" }),
-    );
-  }
-  const toModule = (source: string) => `data:text/javascript,${encodeURIComponent(source)}`;
-  const sdk = toModule(`
-    export const id = ${JSON.stringify(randomUUID())};
-    export let signal;
-    export const cancelWith = value => { signal = value; };
-    export const isAgentLifecycleYieldedWaiting = () => false;
-    export const resolveAgentRunLifecycleTerminalFacts = () => ({ reason: "completed" });
-    export const onInternalDiagnosticEvent = () => () => {};
-    export const formatDiagnosticTraceparent = () => undefined;
-    export const getPluginRuntimeGatewayRequestScope = () => ({ signal });
-  `);
-  const sinkUrl = new URL("../../deploy/runtime/managed-runtime-audit/sink.mjs", import.meta.url)
-    .href;
-  const sink = toModule(`
-    import { createAuditSink, hasAuditDestination } from ${JSON.stringify(sinkUrl)};
-    const paths = ${JSON.stringify(paths)};
-    function create() { return createAuditSink(paths); }
-    function exists() { return hasAuditDestination(paths.destinationFile); }
-    export { create as createAuditSink, exists as hasAuditDestination };
-  `);
-  const fs = toModule(`
-    import { readFileSync as read } from "node:fs";
-    export const readFileSync = (path, ...args) => read(path === "/etc/openclaw-runtime-audit/tool-delivery.json" ? ${JSON.stringify(bindingPath)} : path, ...args);
-  `);
-  const bindingUrl =
-    new URL("../../deploy/runtime/managed-runtime-audit/tool-delivery.ts", import.meta.url).href +
-    "?fixture=" +
-    randomUUID();
-  const hooks = registerHooks({
-    resolve(specifier, context, nextResolve) {
-      if (specifier.startsWith("openclaw/plugin-sdk/")) {
-        return { url: sdk, shortCircuit: true };
-      }
-      if (
-        specifier === "./sink.mjs" &&
-        context.parentURL?.includes("managed-runtime-audit/index.mjs")
-      ) {
-        return { url: sink, shortCircuit: true };
-      }
-      if (specifier === "./tool-delivery.ts" && context.parentURL?.includes("/index.mjs")) {
-        return { url: bindingUrl, shortCircuit: true };
-      }
-      if (specifier === "node:fs" && context.parentURL === bindingUrl) {
-        return { url: fs, shortCircuit: true };
-      }
-      return nextResolve(specifier, context);
-    },
-  });
-  t.after(() => hooks.deregister());
-  const { default: audit } = await import(
-    `../../deploy/runtime/managed-runtime-audit/index.mjs?case=${randomUUID()}`
-  );
-  const { default: mcp } = await import(
-    `../../deploy/runtime/managed-mcp-policy/index.mjs?case=${randomUUID()}`
-  );
-  const { cancelWith } = (await import(sdk)) as { cancelWith(signal?: AbortSignal): void };
-  const config = {
-    plugins: plugins ?? {
-      entries: {
-        "oce-runtime-audit": { enabled: true },
-        "oce-managed-mcp-policy": {
-          enabled: true,
-          config: { servers: { srv: { ask: "ask", allow: "allow" } } },
-        },
-      },
-    },
-  };
-  let before!: BeforeTool;
-  let session!: (event: { sessionId: string }) => void;
-  let native!: (event: Record<string, unknown>) => void;
-  let lifecycle!: typeof native;
-  let model!: typeof native;
-  let transcript!: typeof native;
-  let service!: { start(context?: { config: typeof config }): void; stop(): Promise<void> };
-  audit.register({
-    registrationMode: "full",
-    config,
-    runtime: {
-      events: {
-        onSessionTranscriptUpdate(handler: typeof native) {
-          transcript = handler;
-          return () => {};
-        },
-      },
-    },
-    agent: {
-      events: {
-        registerAgentEventSubscription(sub: { streams: string[]; handle: typeof native }) {
-          if (sub.streams.includes("lifecycle")) {
-            lifecycle = sub.handle;
-          }
-          if (sub.streams.includes("exec_audit")) {
-            native = sub.handle;
-          }
-        },
-      },
-    },
-    registerService(value: typeof service) {
-      service = value;
-    },
-    on(name: string, handler: typeof before & typeof session & typeof native) {
-      if (name === "model_call_started") {
-        model = handler;
-      }
-      if (name === "before_tool_call") {
-        before = handler;
-      }
-      if (name === "session_start") {
-        session = handler;
-      }
-    },
-  });
-  t.after(() => service.stop());
-  type Policy = {
-    handle(ctx: Record<string, unknown>): Promise<{ ok: boolean; code?: string }>;
-    allowLocalMcpTool(ctx: Record<string, unknown>): boolean;
-  };
-  let policy!: Policy;
-  mcp.register({
-    config,
-    registerNodeInvokePolicy(value: Policy) {
-      policy = value;
-    },
-  });
-  const counts = { calls: 0, prompts: 0 };
-  const pluginConfig = { nodeId: "node", servers: { srv: { ask: "ask", allow: "allow" } } };
-  assert.equal(
-    policy.allowLocalMcpTool({ nodeId: "node", server: "srv", tool: "allow", pluginConfig }),
-    false,
-  );
-  const invoke = (
-    tool: string,
-    decision: string | null = "allow-once",
-    duringReview?: () => void,
-  ) =>
-    policy.handle({
-      nodeId: "node",
-      params: { server: "srv", tool },
-      pluginConfig,
-      approvals:
-        decision === null
-          ? undefined
-          : {
-              async request() {
-                counts.prompts++;
-                duringReview?.();
-                return { decision };
-              },
-            },
-      async invokeNode() {
-        counts.calls++;
-        return { ok: true, payload: { content: [] } };
-      },
-    });
-  const scope = { sessionId: "session", runId: "run" };
-  const call = (attemptId: string, abortSignal?: AbortSignal) =>
-    before({ toolName: "read", toolCallId: "call", attemptId }, { ...scope, abortSignal });
-  const observeTurn = () => {
-    session({ sessionId: scope.sessionId });
-    lifecycle({ ...scope, ts: Date.now(), data: { phase: "start" } });
-    model({ ...scope, callId: "model", model: "gpt-4.1", provider: "openai" });
-  };
-  const observeArguments = () =>
-    transcript({
-      target: { sessionId: scope.sessionId },
-      messageId: "assistant",
-      runId: scope.runId,
-      message: {
-        role: "assistant",
-        __openclaw: { runId: scope.runId },
-        content: [{ type: "toolCall", id: "call", name: "read", arguments: { path: "README.md" } }],
-      },
-    });
-  return {
-    service,
-    observeTurn,
-    observeArguments,
-    native,
-    counts,
-    call,
-    invoke,
-    cancelWith,
-    before,
-  };
-}
-
-test("registered Gateway and MCP preserve policy, attempts and cancellation with no recorder or destination", async (t) => {
-  for (const mode of ["require_ack", "async", "none"] as const) {
-    await t.test(mode, async (t) => {
-      const { paths } = await runtimeAuditSinkFixture(t, () => 204);
-      const { service, counts, call, invoke, cancelWith } = await registeredDelivery(
-        t,
-        mode,
-        paths,
-      );
-      const strict = mode === "require_ack";
-      for (const phase of ["before", "missing", "stopped"]) {
-        if (phase === "missing") {
-          service.start();
-        }
-        if (phase === "stopped") {
-          await service.stop();
-        }
-        assert.equal((await call(phase))?.block === true, strict);
-        assert.equal((await call(phase))?.block, true);
-        assert.equal((await call(phase + "-cancel", AbortSignal.abort()))?.block, true);
-        assert.equal((await invoke("disabled")).code, "MCP_TOOL_DISABLED");
-        if (strict) {
-          assert.equal((await invoke("ask")).code, "AUDIT_UNAVAILABLE");
-          assert.deepEqual(counts, { calls: 0, prompts: 0 });
-          continue;
-        }
-        const previous = { ...counts };
-        assert.equal((await invoke("ask", null)).code, "APPROVAL_UNAVAILABLE");
-        assert.equal((await invoke("ask", "deny")).code, "APPROVAL_DENIED");
-        assert.equal((await invoke("ask")).ok, true);
-        assert.equal((await invoke("allow")).ok, true);
-        const abort = new AbortController();
-        cancelWith(abort.signal);
-        await assert.rejects(
-          invoke("ask", "allow-once", () => abort.abort()),
-          { name: "AbortError" },
-        );
-        await assert.rejects(invoke("allow"), { name: "AbortError" });
-        await assert.rejects(invoke("ask"), { name: "AbortError" });
-        cancelWith();
-        assert.deepEqual(counts, { calls: previous.calls + 2, prompts: previous.prompts + 3 });
-      }
-      if (mode !== "none") {
-        // A failing local observation cannot replace policy or change a strict receipt.
-        const previous = { ...counts };
-        const unregister = registerManagedMcpAudit(
-          {
-            emit() {
-              throw new Error("local recorder unavailable");
-            },
-            async requireRecord() {
-              throw new Error("strict receipt unavailable");
-            },
-          },
-          () => undefined,
-          () => undefined,
-          mode,
-        );
-        try {
-          assert.equal((await invoke("disabled")).code, "MCP_TOOL_DISABLED");
-          if (mode === "async") {
-            assert.equal((await invoke("ask", "deny")).code, "APPROVAL_DENIED");
-            assert.equal((await invoke("ask")).ok, true);
-            assert.deepEqual(counts, { calls: previous.calls + 1, prompts: previous.prompts + 2 });
-          } else {
-            await assert.rejects(invoke("allow"), /could not record/);
-            assert.deepEqual(counts, previous);
-          }
-        } finally {
-          unregister();
-        }
-      }
-      // A change in recorder availability does not forget the first native attempt.
-      assert.equal((await call("before"))?.block, true);
-    });
-  }
-});
-
-test("strict Gateway retains native attempt identity across service reload and recorder loss", async (t) => {
-  for (const delivery of [undefined, "require_ack"] as const) {
-    await t.test(delivery ?? "omitted", async (t) => {
-      const { paths, openRevisionSink } = await runtimeAuditSinkFixture(t, () => 204);
-      const initial = await openRevisionSink("rev_delivery", randomBytes(32).toString("base64url"));
-      await initial.close();
-      const managed = { enabled: true, config: { servers: { srv: { ask: "ask" } } } };
-      const entries = { "oce-runtime-audit": { enabled: true }, "oce-managed-mcp-policy": managed };
-      const { service, call, before } = await registeredDelivery(t, delivery, paths, { entries });
-      const mcpWithoutCallId = () =>
-        before({ toolName: "srv_ask" }, { sessionId: "session", runId: "run" });
-      service.start();
-      assert.equal(await call("original"), undefined);
-      assert.equal(await mcpWithoutCallId(), undefined);
-      await service.stop();
-      assert.equal((await call("stopped"))?.block, true);
-      const reloaded = { ...entries, "oce-managed-mcp-policy": { ...managed, enabled: false } };
-      service.start({ config: { plugins: { entries: reloaded } } });
-      assert.equal(
-        (await mcpWithoutCallId())?.block,
-        true,
-        "the reloaded policy no longer owns this tool",
-      );
-      assert.equal((await call("original"))?.block, true);
-      assert.equal(await call("different"), undefined);
-      await service.stop();
-      await rename(paths.destinationFile, paths.destinationFile + ".held");
-      service.start();
-      assert.equal((await call("unavailable"))?.block, true);
-      await service.stop();
-      await rename(paths.destinationFile + ".held", paths.destinationFile);
-      service.start();
-      assert.equal((await call("different"))?.block, true);
-      assert.equal(await call("after-recovery"), undefined);
-      await service.stop();
-      const next = await openRevisionSink("rev_next", randomBytes(32).toString("base64url"));
-      await next.close();
-      if (delivery === undefined) {
-        service.start();
-        assert.equal(await call("original"), undefined, "a different revision owns its attempts");
-      } else {
-        assert.throws(() => service.start(), /does not match the deployed revision/);
-        assert.equal((await call("wrong-revision"))?.block, true);
-      }
-    });
-  }
-});
-
-test("tool delivery with the HTTPS receipt withheld preserves effects and evidence", async (t) => {
-  for (const mode of ["require_ack", "async", "none"] as const) {
-    await t.test(mode, async (t) => {
-      const rows: Record<string, unknown>[] = [];
-      const held = Promise.withResolvers<void>();
-      const release = Promise.withResolvers<void>();
-      const { paths, queue, openRevisionSink } = await runtimeAuditSinkFixture(
-        t,
-        async (_path, row) => {
-          rows.push(row);
-          if (mode !== "require_ack" || row.action === "openclaw.runtime.tool_attempt.admitted") {
-            held.resolve();
-            await release.promise;
-          }
-          // The strict sender cannot distinguish a lost reply after receipt from a failed write.
-          if (mode === "require_ack" && row.action === "openclaw.runtime.tool_attempt.admitted") {
-            return null;
-          }
-          return 204;
-        },
-      );
-      t.after(() => release.resolve());
-      const initial = await openRevisionSink("rev_delivery", randomBytes(32).toString("base64url"));
-      await initial.close();
-      const { service, observeTurn, observeArguments, native, call, invoke, counts } =
-        await registeredDelivery(t, mode, paths);
-      service.start();
-      let allowed = 0;
-      const run = async () => {
-        if (!(await call("attempt"))?.block) {
-          allowed++;
-          for (const phase of ["attempt_started", "attempt_completed"]) {
-            native({
-              sessionId: "session",
-              runId: "run",
-              data: {
-                name: "read",
-                toolCallId: "call",
-                attemptId: "attempt",
-                phase,
-                outcome: "succeeded",
-              },
-            });
-          }
-        }
-      };
-      if (mode !== "require_ack") {
-        observeTurn();
-        observeArguments();
-      }
-      const gateway = run();
-      const mcp = invoke("ask");
-      await within(held.promise, "no request reached the collector");
-      assert.equal((await call("attempt"))?.block, true);
-      if (mode === "require_ack") {
-        assert.equal(allowed, 0);
-        assert.equal(counts.calls, 0);
-        release.resolve();
-        await Promise.all([gateway, assert.rejects(mcp, /could not record/)]);
-        assert.equal(allowed, 0);
-        assert.equal(counts.calls, 0);
-      } else {
-        await within(Promise.all([gateway, mcp]), "eligible tools waited for the held receipt");
-        assert.equal(allowed, 1);
-        assert.deepEqual(counts, { calls: 1, prompts: 1 });
-        const queued = queue.readRows().map(({ eventId }) => eventId);
-        assert.equal(rows.length, 1);
-        assert.equal(rows[0]?.action, "openclaw.runtime.session.started");
-        release.resolve();
-        await waitUntil(
-          "the exact queued observations to drain",
-          () => queue.readRows().length === 0,
-        );
-        assert.deepEqual(
-          rows.map((row) => row.eventId),
-          queued,
-        );
-        assert.equal(
-          rows.some((row) => row.action === "openclaw.runtime.tool_attempt.admitted"),
-          false,
-        );
-        const turnActions = [
-          "openclaw.runtime.session.started",
-          "openclaw.runtime.turn.started",
-          "openclaw.runtime.model_call.started",
-        ];
-        if (mode === "none") {
-          assert.deepEqual(
-            rows.map((row) => row.action),
-            turnActions,
-          );
-        } else {
-          assert.deepEqual(
-            rows.slice(0, 3).map((row) => row.action),
-            turnActions,
-          );
-          assert.ok(rows.some((row) => row.action === "openclaw.runtime.tool_content.linked"));
-          assert.deepEqual(
-            rows.filter((row) => row.observedBy === "managed_mcp").map((row) => row.action),
-            [
-              "openclaw.runtime.tool_call.requested",
-              "openclaw.runtime.policy.decided",
-              "openclaw.runtime.approval.requested",
-              "openclaw.runtime.approval.resolved",
-              "agent.tool_attempt.authorized",
-              "openclaw.runtime.tool_attempt.started",
-              "openclaw.runtime.tool_attempt.completed",
-            ],
-          );
-          const managedAttempts = rows.filter(
-            (row) => row.observedBy === "managed_mcp" && row.attemptId !== undefined,
-          );
-          assert.equal(managedAttempts.length, 3);
-          assert.equal(new Set(managedAttempts.map((row) => row.attemptId)).size, 1);
-          assert.ok(
-            rows.some((row) => row.policy === "gateway_tool_audit" && row.decision === "allow"),
-          );
-          assert.deepEqual(
-            rows
-              .filter(
-                (row) =>
-                  row.observedBy === "runtime" && String(row.action).includes("tool_attempt."),
-              )
-              .map((row) => row.action),
-            ["openclaw.runtime.tool_attempt.started", "openclaw.runtime.tool_attempt.completed"],
-          );
-        }
-        assert.equal(counts.calls, 1);
-      }
-    });
-  }
-});
-
-test("a full async queue reports a gap without retrying or refusing the tool", async (t) => {
-  const held = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  const { paths, queue, openRevisionSink } = await runtimeAuditSinkFixture(t, async () => {
-    held.resolve();
-    await release.promise;
-    return 503;
-  });
-  t.after(() => release.resolve());
-  const token = randomBytes(32).toString("base64url");
-  const initial = await openRevisionSink("rev_delivery", token);
-  await initial.close();
-  queue.forRevision("rev_delivery", token).seedRows("full", 256);
-  const warnings: string[] = [];
-  const capture = (warning: Error) => {
-    warnings.push(warning.message);
-  };
-  process.on("warning", capture);
-  t.after(() => {
-    process.off("warning", capture);
-  });
-  const { service, call, invoke, counts } = await registeredDelivery(t, "async", paths);
-  service.start();
-  await within(held.promise, "expected the full queue to start draining");
-  assert.equal(await call("attempt"), undefined);
-  assert.equal((await invoke("ask")).ok, true);
-  assert.deepEqual(counts, { calls: 1, prompts: 1 });
-  assert.equal(queue.readRows().length, 256);
-  await waitUntil("a visible gap warning", () =>
-    warnings.some((message) => message.includes("record is missing")),
-  );
-  release.resolve();
-});
-
-test("a successor replays the original async tool events without invoking the node again", async (t) => {
-  const replayed: Record<string, unknown>[] = [];
-  const { paths, queue, openRevisionSink } = await runtimeAuditSinkFixture(t, (path, row) => {
-    if (path?.endsWith("/replay")) {
-      replayed.push(JSON.parse(String(row.body)) as Record<string, unknown>);
-      return 204;
-    }
-    return 503;
-  });
-  const initial = await openRevisionSink("rev_delivery", randomBytes(32).toString("base64url"));
-  await initial.close();
-  const { service, invoke, counts } = await registeredDelivery(t, "async", paths);
-  service.start();
-  assert.equal((await invoke("allow")).ok, true);
-  await service.stop();
-  const original = queue.readRows().map((row) => row.eventId);
-  assert.equal(original.length, 5);
-  await openRevisionSink("rev_successor", randomBytes(32).toString("base64url"));
-  await waitUntil(
-    "signed replay of the original tool records",
-    () => queue.readRows().length === 0,
-  );
-  assert.deepEqual(
-    replayed.map((row) => row.eventId),
-    original,
-  );
-  assert.equal(replayed.filter((row) => row.action === "agent.tool_attempt.authorized").length, 1);
-  assert.deepEqual(counts, { calls: 1, prompts: 0 });
-});
-
 test("managed MCP policy covers allow, deny, thrown invoke, outcomes, fail-closed missing ctx.config, and plugins.allow exclusion", async (t) => {
   type Policy = {
     allowLocalMcpTool(input: Record<string, unknown>): boolean;
@@ -2033,7 +1931,7 @@ test("managed MCP policy covers allow, deny, thrown invoke, outcomes, fail-close
     servers: { srv: { ok_tool: "allow", blocked_tool: "deny" } },
   };
 
-  // Without a registered recorder, missing ctx.config must still fail closed when api.config enables audit.
+  // A missing or failing recorder cannot change the actual managed-tool policy.
   const failClosedPolicy = registerPolicy(auditEnabled);
   assert.equal(
     failClosedPolicy.allowLocalMcpTool({
@@ -2044,28 +1942,59 @@ test("managed MCP policy covers allow, deny, thrown invoke, outcomes, fail-close
     }),
     false,
   );
+  let effects = 0;
   assert.deepEqual(
     await failClosedPolicy.handle({
       nodeId: "node-1",
       params: { server: "srv", tool: "ok_tool" },
       pluginConfig,
-      invokeNode: async () => assert.fail("must not invoke when audit recorder is absent"),
+      invokeNode: async () => {
+        effects += 1;
+        return { ok: true, payload: { content: [] } };
+      },
     }),
     {
-      ok: false,
-      code: "AUDIT_UNAVAILABLE",
-      message: "The managed tool audit recorder is unavailable.",
+      ok: true,
+      payload: { content: [] },
     },
   );
+  const stopFailedRecorder = registerManagedMcpAudit(
+    {
+      emit() {
+        throw new Error("writer unavailable");
+      },
+    },
+    () => undefined,
+    () => undefined,
+  );
+  const outageAllow = await failClosedPolicy.handle({
+    nodeId: "node-1",
+    params: { server: "srv", tool: "ok_tool" },
+    pluginConfig,
+    invokeNode: async () => {
+      effects += 1;
+      return { ok: true, payload: { content: [] } };
+    },
+  });
+  assert.equal(outageAllow.ok, true);
+  const outageDeny = await failClosedPolicy.handle({
+    nodeId: "node-1",
+    params: { server: "srv", tool: "blocked_tool" },
+    pluginConfig,
+    invokeNode: async () => {
+      effects += 1;
+      return { ok: true };
+    },
+  });
+  assert.equal(outageDeny.code, "MCP_TOOL_DISABLED");
+  assert.equal(effects, 2);
+  stopFailedRecorder();
 
   // With recorder active, cover allow (succeeded, isError -> failed, missing content -> unknown, throw -> unknown) and deny.
   const events: Record<string, unknown>[] = [];
   const sink = {
     source: "openclaw",
     emit(event: Record<string, unknown>) {
-      events.push(event);
-    },
-    async requireRecord(event: Record<string, unknown>) {
       events.push(event);
     },
   };
@@ -2134,43 +2063,161 @@ test("managed MCP policy covers allow, deny, thrown invoke, outcomes, fail-close
     "unknown",
   );
 
-  const { openRevisionSink, paths } = await runtimeAuditSinkFixture(t, () => 204);
-  const initSink = await openRevisionSink("rev_mcp_allow", randomBytes(32).toString("base64url"));
+  // In managed-runtime-audit/index.mjs, managedMcpToolNames respects plugins.allow and excludes "deny" mode.
+  const emptyMod = `data:text/javascript,${encodeURIComponent(
+    "export const isAgentLifecycleYieldedWaiting = () => false; " +
+      "export const resolveAgentRunLifecycleTerminalFacts = () => ({ reason: 'completed' }); " +
+      "export const onInternalDiagnosticEvent = () => () => {}; " +
+      "export const formatDiagnosticTraceparent = () => undefined; " +
+      "export const getPluginRuntimeGatewayRequestScope = () => undefined;",
+  )}`;
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier.startsWith("openclaw/plugin-sdk/")) {
+        return { url: emptyMod, shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  t.after(() => hooks.deregister());
+  const { default: runtimeAuditPlugin } =
+    await import("../../deploy/runtime/managed-runtime-audit/index.mjs");
+  const { openRevisionSink, endpointUrl, queueDirectory } = await runtimeAuditSinkFixture(
+    t,
+    () => 204,
+  );
+  const setupToken = randomBytes(32).toString("base64url");
+  const initSink = await openRevisionSink("rev_mcp_allow", setupToken);
   await initSink.close();
-  const runBeforeHook = async (allow: string[], toolName: string) => {
-    const { service, before } = await registeredDelivery(t, undefined, paths, {
-      allow,
-      entries: {
-        "oce-runtime-audit": { enabled: true },
-        "oce-managed-mcp-policy": { enabled: true, config: pluginConfig },
+  const rootDir = join(queueDirectory, "..");
+  // Exercise plugins.allow exclusion & deny exclusion via createService when before_tool_call runs.
+  const runBeforeHook = async (
+    allow: string[] | undefined,
+    toolName: string,
+    failure?: "throw" | "missing",
+  ) => {
+    const destPath = join(rootDir, "destination.json");
+    assert.ok(destPath);
+    let beforeHook!: (
+      event: Record<string, unknown>,
+      ctx: Record<string, unknown>,
+    ) => Promise<unknown>;
+    let service!: { start(): void; stop(): Promise<void> };
+    let lifecycleHook!: (event: Record<string, unknown>) => void;
+    const sinkModuleUrl = new URL(
+      "../../deploy/runtime/managed-runtime-audit/sink.mjs",
+      import.meta.url,
+    ).href;
+    const sinkOverride = `data:text/javascript,${encodeURIComponent(`
+      import { createAuditDelivery } from ${JSON.stringify(sinkModuleUrl)};
+      import { readFileSync } from "node:fs";
+      export const hasAuditDestination = () => true;
+      export const createAuditSink = () => ${
+        failure === "throw"
+          ? '(() => { throw new Error("queue unavailable"); })()'
+          : failure === "missing"
+            ? "undefined"
+            : `createAuditDelivery(
+        { url: ${JSON.stringify(endpointUrl)}, source: "openclaw", revisionId: "rev_mcp_allow" },
+        readFileSync(${JSON.stringify(join(rootDir, "ca.pem"))}),
+        ${JSON.stringify(setupToken)},
+        ${JSON.stringify(queueDirectory)},
+      )`
+      };
+    `)}`;
+    const sinkHook = registerHooks({
+      resolve(specifier, context, nextResolve) {
+        if (specifier === "./sink.mjs" && context.parentURL?.includes("managed-runtime-audit")) {
+          return { url: sinkOverride, shortCircuit: true };
+        }
+        return nextResolve(specifier, context);
       },
     });
-    service.start();
     try {
-      // Missing toolCallId fails closed only when the tool is not managed by MCP.
-      return await before({ toolName }, { sessionId: "s1", runId: "r1" });
+      const { default: freshPlugin } = await import(
+        `../../deploy/runtime/managed-runtime-audit/index.mjs?case=${randomUUID()}`
+      );
+      freshPlugin.register({
+        registrationMode: "full",
+        config: {
+          plugins: {
+            ...(allow ? { allow } : {}),
+            entries: {
+              "oce-runtime-audit": { enabled: true },
+              "oce-managed-mcp-policy": { enabled: true, config: pluginConfig },
+            },
+          },
+        },
+        runtime: { events: { onSessionTranscriptUpdate: () => () => {} } },
+        agent: {
+          events: {
+            registerAgentEventSubscription(subscription: {
+              id: string;
+              handle: typeof lifecycleHook;
+            }) {
+              if (subscription.id === "oce-runtime-audit") {
+                lifecycleHook = subscription.handle;
+              }
+            },
+          },
+        },
+        registerService(svc: typeof service) {
+          service = svc;
+        },
+        on(name: string, fn: typeof beforeHook) {
+          if (name === "before_tool_call") {
+            beforeHook = fn;
+          }
+        },
+      });
+      service.start();
+      try {
+        if (failure) {
+          const scope = { sessionId: "s1", runId: "r1" };
+          const attempt = { toolName, toolCallId: "call1", attemptId: "attempt1" };
+          assert.equal(await beforeHook(attempt, scope), undefined);
+          assert.deepEqual(await beforeHook(attempt, scope), {
+            block: true,
+            blockReason: "Duplicate tool attempt.",
+          });
+          assert.equal(await beforeHook({ ...attempt, attemptId: "attempt2" }, scope), undefined);
+          lifecycleHook({ sessionId: "s2", runId: "r2", ts: Date.now(), data: { phase: "start" } });
+          const runOnly = { runId: "r2" };
+          const attributed = { toolName, toolCallId: "call2", attemptId: "attempt3" };
+          assert.equal(await beforeHook(attributed, runOnly), undefined);
+          assert.deepEqual(await beforeHook(attributed, runOnly), {
+            block: true,
+            blockReason: "Duplicate tool attempt.",
+          });
+          assert.equal(
+            await beforeHook({ ...attributed, attemptId: "attempt4" }, runOnly),
+            undefined,
+          );
+          return;
+        }
+        // Missing observation identity cannot block a call; enforcement remains with tool policy.
+        return await beforeHook({ toolName }, { sessionId: "s1", runId: "r1" });
+      } finally {
+        await service.stop();
+      }
     } finally {
-      await service.stop();
+      sinkHook.deregister();
     }
   };
+  assert.ok(runtimeAuditPlugin.id === "oce-runtime-audit");
   // When allowed via plugins.allow, "allow" tool skips gateway before_tool_call, "deny" tool does NOT skip.
   assert.equal(
     await runBeforeHook(["oce-runtime-audit", "oce-managed-mcp-policy"], "srv_ok_tool"),
     undefined,
   );
   assert.equal(
-    (
-      (await runBeforeHook(["oce-runtime-audit", "oce-managed-mcp-policy"], "srv_blocked_tool")) as
-        { block?: boolean } | undefined
-    )?.block,
-    true,
+    await runBeforeHook(["oce-runtime-audit", "oce-managed-mcp-policy"], "srv_blocked_tool"),
+    undefined,
   );
   // When oce-managed-mcp-policy is excluded from plugins.allow, even "allow" tool is NOT skipped.
-  assert.equal(
-    ((await runBeforeHook(["oce-runtime-audit"], "srv_ok_tool")) as { block?: boolean } | undefined)
-      ?.block,
-    true,
-  );
+  assert.equal(await runBeforeHook(["oce-runtime-audit"], "srv_ok_tool"), undefined);
+  await runBeforeHook(["oce-runtime-audit"], "exec", "throw");
+  await runBeforeHook(["oce-runtime-audit"], "exec", "missing");
 });
 
 test("openclaw attempt subscriber tracks all three model APIs, suppresses ambiguous traceparents, and emits once per request", async (t) => {
@@ -2583,7 +2630,9 @@ test("audit shutdown bounds an active writer and never retries after closure", a
   let rejectWrite: ((error: Error) => void) | undefined;
   let attempts = 0;
   let aborted = false;
+  const dispositions: Array<[string, string]> = [];
   const queue = new BackgroundAuditDelivery({
+    onDisposition: (event, outcome) => dispositions.push([event.id, outcome]),
     maxEvents: 2,
     retryDelayMs: 5,
     write: async (_event, signal) => {
@@ -2608,23 +2657,32 @@ test("audit shutdown bounds an active writer and never retries after closure", a
   rejectWrite?.(new Error("late rejection"));
   await new Promise((resolve) => setTimeout(resolve, 30));
   assert.equal(attempts, 1);
+  queue.enqueue(deliveryEvent("after-close"));
+  assert.deepEqual(dispositions, [
+    ["overflow", "lost"],
+    ["active", "unconfirmed"],
+    ["queued", "lost"],
+    ["after-close", "lost"],
+  ]);
 });
 
 test("audit gaps distinguish rejected writes from uncertain acknowledgements and reset incident details", async () => {
   const written: AuditEvent[] = [];
+  const uncertainId = `aud_${randomUUID()}`;
+  const aggregatedIds = new Set([`aud_${randomUUID()}`, `aud_${randomUUID()}`]);
   const queue = new BackgroundAuditDelivery({
     maxAttempts: 1,
     write: async (event) => {
-      if (event.id === "uncertain") {
+      if (event.id === uncertainId) {
         throw new AuditWriteFailure("AUDIT_COMMIT_UNCONFIRMED", "unconfirmed");
       }
-      if (event.id === "rejected") {
+      if (event.id === "rejected" || aggregatedIds.has(event.id)) {
         throw new AuditWriteFailure("AUDIT_CAPACITY_EXCEEDED", "rejected");
       }
       written.push(event);
     },
   });
-  queue.enqueue(deliveryEvent("uncertain"));
+  queue.enqueue(deliveryEvent(uncertainId));
   await waitFor("unconfirmed audit write", () =>
     queue.health().unconfirmedEvents === 1 ? true : undefined,
   );
@@ -2646,12 +2704,27 @@ test("audit gaps distinguish rejected writes from uncertain acknowledgements and
   assert.equal(first?.details?.unconfirmedEventCount, 1);
   assert.equal(first?.details?.lostEventCount, undefined);
   assert.equal(first?.details?.countAccuracy, "unknown");
+  assert.equal(first?.details?.affectedEventId, uncertainId);
   assert.deepEqual(first?.details?.reasonCodes, ["AUDIT_COMMIT_UNCONFIRMED"]);
   assert.equal(second?.details?.lostEventCount, 1);
   assert.equal(second?.details?.unconfirmedEventCount, undefined);
   assert.equal(second?.details?.countAccuracy, "exact");
+  assert.equal(second?.details?.affectedEventId, undefined, "arbitrary IDs must not be disclosed");
   assert.deepEqual(second?.details?.reasonCodes, ["AUDIT_CAPACITY_EXCEEDED"]);
   assert.ok(String(second?.details?.firstObservedAt) >= String(first?.details?.lastObservedAt));
+  for (const id of aggregatedIds) {
+    queue.enqueue(deliveryEvent(id));
+  }
+  await waitFor("two rejected writes", () => (queue.health().lostEvents === 3 ? true : undefined));
+  queue.enqueue(deliveryEvent("recovery-3"));
+  await waitFor("aggregate incident", () =>
+    written.filter((e) => e.action === "audit.collection_gap.observed").length === 3
+      ? true
+      : undefined,
+  );
+  const aggregate = written.filter((e) => e.action === "audit.collection_gap.observed")[2];
+  assert.equal(aggregate?.details?.lostEventCount, 2);
+  assert.equal(aggregate?.details?.affectedEventId, undefined);
   await queue.close();
 });
 
@@ -2672,7 +2745,7 @@ test("a gap with a lost acknowledgement reuses the original evidence ID and payl
   queue.recordLoss("AUDIT_QUEUE_FULL");
   queue.enqueue(deliveryEvent("recovery-first"));
   await waitFor("gap acknowledgement loss", () =>
-    gaps.length === 1 && queue.health().queuedEvents === 0 ? true : undefined,
+    gaps.length === 1 && queue.health().queuedEvents === 1 ? true : undefined,
   );
   queue.enqueue(deliveryEvent("recovery-again"));
   await waitFor("gap redelivery", () => (gaps.length === 2 ? true : undefined));
@@ -2683,6 +2756,84 @@ test("a gap with a lost acknowledgement reuses the original evidence ID and payl
   );
   assert.equal(gaps[0]?.details?.lostEventCount, 1);
   await queue.close();
+});
+
+test("gap-only failures back off independently while healthy events continue", async () => {
+  const gaps: AuditEvent[] = [];
+  const gapTimes: number[] = [];
+  const healthy: string[] = [];
+  let rejectGaps = true;
+  const queue = new BackgroundAuditDelivery({
+    retryDelayMs: 200,
+    write: async (event) => {
+      if (event.action === "audit.collection_gap.observed") {
+        gaps.push(event);
+        gapTimes.push(Date.now());
+        if (rejectGaps) {
+          throw new AuditWriteFailure("AUDIT_CAPACITY_EXCEEDED", "rejected");
+        }
+      } else {
+        healthy.push(event.id);
+      }
+    },
+  });
+  queue.recordLoss("AUDIT_QUEUE_FULL");
+  queue.enqueue(deliveryEvent("first"));
+  await waitFor("first failed gap", () => (gaps.length === 1 ? true : undefined));
+  for (let i = 0; i < 64; i++) {
+    queue.enqueue(deliveryEvent(`healthy-${i}`));
+  }
+  await waitFor("healthy rows delivered", () => (healthy.length === 65 ? true : undefined));
+  assert.ok(gaps.length <= 2, "gap retries must remain bounded while healthy rows proceed");
+  if (gapTimes.length > 1) {
+    assert.ok(gapTimes[1]! - gapTimes[0]! >= 190, "healthy rows cannot bypass gap backoff");
+  }
+  rejectGaps = false;
+  const attemptsBeforeRecovery = gaps.length;
+  await waitFor("gap timer recovery", () =>
+    gaps.length > attemptsBeforeRecovery ? true : undefined,
+  );
+  assert.deepEqual(gaps.at(-1), gaps[0]);
+  await queue.close();
+});
+
+test("oversized sealed sidecars preserve metadata without serializing content", async () => {
+  const written: AuditEvent[] = [];
+  const queue = new BackgroundAuditDelivery({
+    maxBytes: 4096,
+    write: async (event) => {
+      written.push(event);
+    },
+  });
+  const descriptor = (kind: "message_input" | "tool_result") => ({
+    kind,
+    status: "captured" as const,
+    capturePolicyVersion: "v1",
+    ref: randomUUID(),
+  });
+  const descriptors = [descriptor("message_input"), descriptor("tool_result")];
+  const sidecars = descriptors.map((item) => ({
+    descriptor: item,
+    keyId: "key",
+    sealed: "A".repeat(8_000_000),
+    expiresAt: "2030-01-01T00:00:00.000Z",
+    mediaType: "text/plain" as const,
+    toJSON() {
+      throw new Error("oversized sidecar must not be serialized");
+    },
+  }));
+  queue.enqueue({ ...deliveryEvent("content-overflow"), content: descriptors }, sidecars);
+  await queue.close();
+  assert.deepEqual(
+    written.find((event) => event.id === "content-overflow")?.content,
+    descriptors.map(({ kind, capturePolicyVersion }) => ({
+      kind,
+      capturePolicyVersion,
+      status: "unavailable",
+    })),
+  );
+  assert.equal(queue.health().lostContentItems, 2);
+  assert.equal(queue.health().lostEvents, 0);
 });
 
 test("transaction-local audit overflow follows rollback, unknown commit, and confirmed commit", async () => {
@@ -2728,4 +2879,343 @@ test("transaction-local audit overflow follows rollback, unknown commit, and con
     "a confirmed commit establishes the dropped observation",
   );
   await state.close();
+});
+
+test("protected audit content descriptors and opt-in policy require explicit, coherent state", () => {
+  const policy = { enabled: false, allowNamespaceOverride: false, allowAuditDeletion: false };
+  assert.equal(Check(InstallationAuditCapturePolicySchema, policy), true);
+  assert.equal(Check(InstallationAuditCapturePolicySchema, { ...policy, enabled: true }), false);
+  assert.equal(
+    Check(InstallationAuditCapturePolicySchema, {
+      ...policy,
+      enabled: true,
+      contentRetentionDays: 7,
+      maxItemBytes: 65536,
+      capacityBytes: 1048576,
+    }),
+    true,
+  );
+  assert.equal(
+    Check(InstallationAuditCapturePolicySchema, { ...policy, prompts: true }),
+    false,
+    "content kinds cannot be enabled independently",
+  );
+  const descriptor = { kind: "tool_result", capturePolicyVersion: "policy-1", status: "captured" };
+  assert.equal(Check(AuditContentDescriptorSchema, descriptor), false);
+  assert.equal(Check(AuditContentDescriptorSchema, { ...descriptor, ref: randomUUID() }), true);
+  assert.equal(Check(AuditContentDescriptorSchema, { ...descriptor, status: "disabled" }), true);
+  assert.equal(
+    Check(AuditContentDescriptorSchema, { ...descriptor, status: "disabled", ref: randomUUID() }),
+    false,
+  );
+});
+
+test("protected content stays off by default, respects the Installation ceiling, and seals credential-filtered content to its exact scope", () => {
+  const cipher = auditContentCipher("test-only-secret-for-protected-audit-content-12345");
+  const scope = {
+    installationId: "ins_a",
+    namespaceId: "ns_a",
+    agentId: "agt_a",
+    eventId: "aud_a",
+  };
+  const off = effectiveCapturePolicy();
+  assert.deepEqual(cipher.protect(scope, "message_input", "private prompt", off), {
+    descriptor: { kind: "message_input", status: "disabled", capturePolicyVersion: "off" },
+  });
+  const installation = {
+    version: "install-1",
+    policy: {
+      enabled: true as const,
+      allowNamespaceOverride: true,
+      allowAuditDeletion: false,
+      contentRetentionDays: 3,
+      maxItemBytes: 1024,
+      capacityBytes: 4096,
+    },
+  };
+  assert.equal(
+    effectiveCapturePolicy(installation, { version: "ns-1", policy: { enabled: false } }).enabled,
+    false,
+  );
+  assert.equal(
+    effectiveCapturePolicy(
+      {
+        version: "off-1",
+        policy: { enabled: false, allowNamespaceOverride: true, allowAuditDeletion: false },
+      },
+      { version: "ns-1", policy: { enabled: true } },
+    ).enabled,
+    false,
+  );
+  const policy = effectiveCapturePolicy(installation);
+  const protectedResult = cipher.protect(
+    scope,
+    "tool_result",
+    { output: "hello", authorization: "Bearer abcdefghijklmnop", password: "test-secret" },
+    policy,
+    new Date("2026-01-01T00:00:00Z"),
+  );
+  assert.equal(protectedResult.descriptor.status, "redacted");
+  assert.ok(protectedResult.payload);
+  assert.equal(JSON.stringify(protectedResult).includes("test-secret"), false);
+  assert.equal(protectedResult.payload.expiresAt, "2026-01-04T00:00:00.000Z");
+  assert.deepEqual(JSON.parse(cipher.open(scope, protectedResult.payload)), {
+    output: "hello",
+    authorization: "[REDACTED]",
+    password: "[REDACTED]",
+  });
+  assert.throws(() => cipher.open({ ...scope, agentId: "agt_other" }, protectedResult.payload!), {
+    message: /authenticate data|bad decrypt/iu,
+  });
+  const attachment = cipher.protect(
+    scope,
+    "attachment_details",
+    {
+      filename: "document.pdf",
+      size: 10,
+      downloadUrl: "https://secret.example/token",
+      bytes: "binary",
+    },
+    policy,
+  );
+  assert.ok(attachment.payload);
+  assert.deepEqual(JSON.parse(cipher.open(scope, attachment.payload)), {
+    filename: "document.pdf",
+    size: 10,
+  });
+  const tiny = { ...policy, maxItemBytes: 5 };
+  const truncated = cipher.protect(scope, "message_output", "hi 🌻 there", tiny);
+  assert.equal(truncated.descriptor.status, "truncated");
+  assert.ok(truncated.payload);
+  assert.equal(cipher.open(scope, truncated.payload), "hi ");
+});
+
+test("protected text removes complete headers and quoted secrets even at the capture boundary", () => {
+  // A header inside a quoted value must not consume the closing delimiter
+  // and expose the next assignment. Escaped quotes can arrive as serialized text.
+  const adjacent = 'password="Cookie: private-cookie"\ntoken="private first private-tail" visible';
+  const quoted = 'password="private first private-tail"';
+  for (const value of [
+    adjacent,
+    'password="token=head" private-tail"',
+    'Cookie: password="private first\nprivate-tail"',
+    JSON.stringify(quoted),
+    JSON.stringify(JSON.stringify(quoted)),
+    JSON.stringify("password='head\\' private-tail'"),
+    "password='head'' private-tail'",
+    "password='head'\\'' private-tail'",
+    "password=head' private-tail'",
+    "\"pass\\u0077ord=\\n'head private-tail'\"",
+    'log {"token":"head \\" private-tail"}',
+    "log " + JSON.stringify({ value: "password='head\\' private-tail'" }),
+  ]) {
+    const item = prepareRuntimeAuditContent("message_input", value, 4096);
+    assert.ok(item?.redacted);
+    assert.doesNotMatch(String(item.value), /private/u);
+    if (value === adjacent) {
+      assert.match(String(item.value), /visible/u);
+    }
+  }
+  const input = [
+    "keep this line",
+    "sEt-CoOkIe: session=private-cookie; Path=/private-path",
+    "\tprivate-folded",
+    "Authorization: Custom private-auth",
+    "authorization=Bearer private-bearer",
+    "https://example.test/private-url?token=private-query",
+    "ReFrEsH_ToKeN=private-refresh ID-Token: private-id clientSecret='private value'",
+    "Access Key=private-access Private_Key=private-signing",
+    "password='private first; private last' keep this suffix",
+    'token="private first\nprivate continuation that crosses the budget"',
+  ].join("\n");
+  const budget = input.indexOf(" that crosses");
+  const prepared = prepareRuntimeAuditContent("message_input", input, budget);
+  assert.ok(prepared?.partial && prepared.redacted);
+  assert.match(String(prepared.value), /keep this line/u);
+  assert.match(String(prepared.value), /Access Key=\[REDACTED\] Private_Key=\[REDACTED\]/u);
+  assert.match(String(prepared.value), /keep this suffix/u);
+  assert.doesNotMatch(String(prepared.value), /private/u);
+});
+
+test("protected maps omit sensitive keys without overwriting ordinary entries", () => {
+  const value = {
+    "[REDACTED]": "keep",
+    '"pass\\u0077ord=private-value"': "omit",
+    "https://example.test/report?sig=private-key": "omit",
+  };
+  const item = prepareRuntimeAuditContent("tool_result", value, 4096);
+  assert.ok(item?.redacted);
+  assert.ok(item.value && typeof item.value === "object");
+  assert.deepEqual(Object.entries(item.value), [["[REDACTED]", "keep"]]);
+});
+
+test("nested attachments expose details only across message, model, and tool content", () => {
+  const cipher = auditContentCipher("test-only-secret-for-protected-audit-content-12345");
+  const scope = {
+    installationId: "ins_a",
+    namespaceId: "ns_a",
+    agentId: "agt_a",
+    eventId: "aud_nested",
+  };
+  const policy = {
+    version: "v1",
+    enabled: true,
+    contentRetentionDays: 1,
+    maxItemBytes: 4096,
+    capacityBytes: 8192,
+  };
+  const value = {
+    messages: [
+      {
+        content: [
+          { type: "text", text: "hello" },
+          {
+            type: "input_image",
+            filename: "photo.png",
+            image_url: { url: "https://example.test/private" },
+            data: "attachment-bytes",
+          },
+          { nested: { file_data: "untyped-file-bytes", image_url: "https://example.test/image" } },
+        ],
+        attachments: [
+          {
+            filename: "report.pdf",
+            size: 14,
+            downloadUrl: "https://example.test/download",
+            bytes: "raw-file-bytes",
+            file: [65, true, { filename: "page.pdf", sizeBytes: 0 }],
+            metadata: { mimeType: "application/pdf", count: 1, signedUrl: "signed-link" },
+          },
+          { filename: "/private-path/report.pdf", size: "private-size", count: -1 },
+          { file_name: "C:\\private-path\\report.pdf", type: "https://example.test/private-type" },
+          { name: "https://example.test/download", mime_type: "private-type" },
+        ],
+      },
+    ],
+  };
+  for (const kind of ["message_input", "model_request", "tool_arguments", "tool_result"] as const) {
+    const result = cipher.protect(scope, kind, value, policy);
+    assert.equal(result.descriptor.status, "redacted");
+    assert.ok(result.payload);
+    const opened = cipher.open(scope, result.payload);
+    assert.deepEqual(JSON.parse(opened).messages[0].attachments, [
+      {
+        filename: "report.pdf",
+        size: 14,
+        file: [{ filename: "page.pdf", sizeBytes: 0 }],
+        metadata: { mimeType: "application/pdf", count: 1 },
+      },
+      {},
+      {},
+      {},
+    ]);
+    assert.ok(opened.includes("photo.png"));
+    for (const forbidden of [
+      "attachment-bytes",
+      "private-path",
+      "private-size",
+      "private-type",
+      "raw-file-bytes",
+      "untyped-file-bytes",
+      "https://",
+      "signed-link",
+      "image_url",
+      "downloadUrl",
+    ]) {
+      assert.equal(opened.includes(forbidden), false, forbidden);
+    }
+    const serialized = cipher.protect(scope, kind, JSON.stringify(value), policy);
+    assert.ok(serialized.payload);
+    assert.deepEqual(JSON.parse(cipher.open(scope, serialized.payload)), JSON.parse(opened));
+    const doubleEncoded = cipher.protect(
+      scope,
+      kind,
+      JSON.stringify(JSON.stringify(value)),
+      policy,
+    );
+    assert.ok(doubleEncoded.payload);
+    assert.deepEqual(JSON.parse(cipher.open(scope, doubleEncoded.payload)), JSON.parse(opened));
+    for (const spaced of [
+      " ".repeat(256) + JSON.stringify(value),
+      JSON.stringify(" ".repeat(256) + JSON.stringify(value)),
+      " ".repeat(128) + JSON.stringify(" ".repeat(128) + JSON.stringify(value)),
+    ]) {
+      const normalized = cipher.protect(scope, kind, spaced, policy);
+      assert.ok(normalized.payload);
+      assert.deepEqual(JSON.parse(cipher.open(scope, normalized.payload)), JSON.parse(opened));
+    }
+  }
+  const quoted = cipher.protect(scope, "message_input", '"hello"', policy);
+  assert.equal(quoted.descriptor.status, "captured");
+  assert.ok(quoted.payload);
+  assert.equal(cipher.open(scope, quoted.payload), '"hello"');
+  const oversized = cipher.protect(
+    scope,
+    "tool_arguments",
+    '{"attachments":[{"data":"' + "x".repeat(5000) + '"}]}',
+    policy,
+  );
+  assert.equal(oversized.descriptor.status, "truncated");
+  assert.ok(oversized.payload);
+  assert.equal(cipher.open(scope, oversized.payload).includes("xxxxx"), false);
+});
+
+test("retention respects supported ISO timestamps and oversized inputs are bounded before traversal", () => {
+  const now = new Date("9999-01-01T00:00:00.000Z");
+  const policy = {
+    enabled: true as const,
+    allowNamespaceOverride: false,
+    allowAuditDeletion: false,
+    contentRetentionDays: 364,
+    maxItemBytes: 128,
+    capacityBytes: 1024,
+  };
+  validateInstallationAuditCapturePolicy(policy, now);
+  assert.throws(
+    () => validateInstallationAuditCapturePolicy({ ...policy, contentRetentionDays: 365 }, now),
+    RangeError,
+  );
+  assert.equal(
+    Check(InstallationAuditCapturePolicySchema, { ...policy, contentRetentionDays: 2147483647 }),
+    false,
+  );
+  const cipher = auditContentCipher("test-only-secret-for-protected-audit-content-12345");
+  const scope = {
+    installationId: "ins_a",
+    namespaceId: "ns_a",
+    agentId: "agt_a",
+    eventId: "aud_boundary",
+  };
+  const unsupported = cipher.protect(
+    scope,
+    "message_input",
+    "hello",
+    { version: "v1", ...policy, contentRetentionDays: 365 },
+    now,
+  );
+  assert.equal(unsupported.descriptor.status, "unavailable");
+  const huge = cipher.protect(scope, "message_output", "x".repeat(10_000_000), {
+    version: "v1",
+    ...policy,
+  });
+  assert.equal(huge.descriptor.status, "truncated");
+  assert.ok(huge.payload);
+  assert.ok(Buffer.byteLength(cipher.open(scope, huge.payload)) <= 128);
+  let evaluated = false;
+  const input = Object.defineProperty({ filename: "safe.txt" }, "data", {
+    enumerable: true,
+    get() {
+      evaluated = true;
+      throw new Error("must not traverse");
+    },
+  });
+  const attachment = cipher.protect(
+    scope,
+    "tool_result",
+    { attachments: [input] },
+    { version: "v1", ...policy },
+  );
+  assert.equal(evaluated, false);
+  assert.ok(attachment.payload);
+  assert.equal(cipher.open(scope, attachment.payload).includes("safe.txt"), true);
 });

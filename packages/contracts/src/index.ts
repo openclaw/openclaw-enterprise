@@ -1,6 +1,7 @@
 import type { Static } from "typebox";
 
 import type { RuntimeAuditSource } from "./runtime-audit.ts";
+import type { AuditContentDescriptor } from "./audit-content.ts";
 import type { AgentNetworkProxy } from "./agent-network-proxy.ts";
 import type { HarnessAuthBindingSchema } from "./api/common.ts";
 import type { ConnectionEndpoint } from "./connection-templates.ts";
@@ -39,8 +40,6 @@ export type {
   ExecutionAdmission,
   StaticEgressSource,
   CredentialReadLifetime,
-  CredentialInputRead,
-  VersionedSecretValue,
   EgressExecution,
   InferenceGrant,
   EgressBinding,
@@ -407,6 +406,7 @@ export interface InstallationCapabilities {
    */
   readonly openclaw?: {
     readonly executionModes: readonly HarnessExecutionMode[];
+    readonly embeddedModelSources?: true;
     readonly settingRefusals?: { readonly dedicated?: string };
     readonly sandboxDriverUnavailable?: true;
   };
@@ -549,7 +549,6 @@ export interface SecretMetadata extends SecretIdentity {
  */
 export interface SecretConsumers {
   readonly agents: readonly string[];
-  readonly configurations: readonly string[];
   readonly credentialSources: readonly string[];
   readonly provisioningRequests: readonly string[];
   readonly unreadable: number;
@@ -561,7 +560,7 @@ export interface SecretDetail extends SecretMetadata {
 }
 
 export interface SecretBinding {
-  readonly source: SecretReference | CredentialSourceReference;
+  readonly source: CredentialSourceReference;
   readonly delivery?: { readonly type: "env" };
 }
 
@@ -1344,21 +1343,11 @@ export interface ConfigurationReference extends Scope {
   readonly namespaceId: string;
 }
 
-export type ServiceAccountCredential =
-  | {
-      readonly kind: "access_token";
-      readonly sourceId: string;
-    }
-  | {
-      readonly kind: "api_key" | "oauth_access_token";
-      readonly secretRef: { readonly name: string; readonly key: string };
-    };
-
 export interface ServiceAccount extends Scope {
   readonly id: string;
   readonly namespaceId: string;
   readonly name: string;
-  readonly credential?: ServiceAccountCredential;
+  readonly credentialSourceId?: string;
 }
 
 export type AgentDesiredRuntimeState = "running" | "stopped";
@@ -1464,6 +1453,8 @@ export interface RevisionHarnessDescriptor extends HarnessDescriptor {
 export interface AgentRevision extends Scope {
   /** Gateway channel proxy selection saved for this deployment. */
   readonly networkProxy?: AgentNetworkProxy;
+  /** Private selected owner for this revision's upstream proxy Source. */
+  readonly networkProxyTokenServiceInstanceId?: string;
   readonly executionAdmission: ExecutionAdmission;
   readonly egressPlan?: ProxyPlan;
   /** Immutable staged credential and network authority for this revision's selected Proxy. */
@@ -1497,7 +1488,6 @@ export interface AgentRevision extends Scope {
   };
   readonly sandboxDriverId?: string;
   readonly sandboxPolicy?: SandboxPolicySnapshot;
-  readonly secretDriverId?: string;
   readonly secretBindings?: SecretBindings;
   /** Private selected owner for this revision's Gateway Source bindings. */
   readonly gatewayTokenServiceInstanceId?: string;
@@ -1617,6 +1607,7 @@ export const PERMISSION_ACTIONS = Object.freeze([
   "read_audit",
   "publish_plugins",
   "read_audit_content",
+  "delete_audit",
 ] as const);
 
 export type PermissionAction = (typeof PERMISSION_ACTIONS)[number];
@@ -1649,6 +1640,7 @@ export const SUPPORTED_PERMISSION_ACTIONS: Readonly<
     "manage_policy",
     "read_audit",
     "read_audit_content",
+    "delete_audit",
   ] as const),
   agent_revision: Object.freeze(["read"] as const),
 });
@@ -1829,15 +1821,39 @@ export interface AuditEvent extends Scope {
   readonly reasonCode?: string;
   readonly outcome: AuditOutcome;
   readonly details?: Readonly<Record<string, unknown>>;
+  /** Descriptors only; protected payloads are stored and authorized separately. */
+  readonly content?: readonly AuditContentDescriptor[];
 }
+
+export {
+  AGENT_AUDIT_ACTIONS,
+  AUDIT_CONTENT_KINDS,
+  MAX_AUDIT_CONTENT_RETENTION_DAYS,
+  AuditContentDescriptorSchema,
+  InstallationAuditCapturePolicySchema,
+  NamespaceAuditCapturePolicySchema,
+} from "./audit-content.ts";
+export type {
+  AgentAuditAction,
+  AuditContentDescriptor,
+  AuditContentKind,
+  InstallationAuditCapturePolicy,
+  NamespaceAuditCapturePolicy,
+  ModelObservationUnit,
+} from "./audit-content.ts";
 
 export {
   RUNTIME_AUDIT_ACTIONS,
   RUNTIME_AUDIT_MESSAGE_LINK_VALUES,
   RuntimeAuditObservationSchema,
+  GatewayRuntimeObservationSchema,
   projectRuntimeAgentAuditDetails,
 } from "./runtime-audit.ts";
-export type { RuntimeAuditObservation, RuntimeAuditSource } from "./runtime-audit.ts";
+export type {
+  RuntimeAuditObservation,
+  RuntimeAuditSource,
+  GatewayRuntimeObservation,
+} from "./runtime-audit.ts";
 
 export { DRIVER_CAPABILITIES, isDriverCapability } from "./drivers/index.ts";
 export type {
@@ -1865,7 +1881,7 @@ export type {
   IAMConfiguredPolicyChanges,
 } from "./drivers/iam/index.ts";
 export type { ServiceAccountDriver } from "./drivers/service-account/index.ts";
-export type { PrivateSecretRef, PrivateSecretStore, SecretDriver } from "./drivers/secret/index.ts";
+export type { PrivateSecretRef, SecretDriver } from "./drivers/secret/index.ts";
 export type {
   CredentialSourceAttachment,
   ExternalChatgptAuth,
@@ -1965,6 +1981,10 @@ export * from "./api/common.ts";
 export {
   AGENT_AUDIT_PAGE_LIMIT,
   AGENT_AUDIT_PROJECTION_VERSION,
+  AGENT_AUDIT_LATEST_PROJECTION_VERSION,
+  projectGenericAgentAuditDetails,
+  AgentAuditContentResponse,
+  AgentAuditDeletionResponse,
   AGENT_HTTP_CHAT_AUDIT_ACTIONS,
   AGENT_LIFECYCLE_AUDIT_ACTIONS,
   projectAgentHttpChatAuditDetails,
@@ -2005,6 +2025,7 @@ export * from "./api/resources.ts";
 export * from "./api/routes.ts";
 
 export {
+  embeddedModelSourceAuth,
   normalizeHarnessAuthBinding,
   harnessAuthBindingFromSnapshot,
   isSecretHarnessAuth,
@@ -2020,7 +2041,7 @@ export type {
   PresetLaunchSettings,
   PresetVariable,
 } from "./presets.ts";
-export { normalizePresetTemplate } from "./presets.ts";
+export { normalizePresetTemplate, validateInstallationPresetTemplate } from "./presets.ts";
 export {
   PRESET_JSON_MAX_BYTES,
   PresetValidationError,

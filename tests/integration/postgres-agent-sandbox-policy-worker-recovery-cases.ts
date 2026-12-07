@@ -34,7 +34,7 @@ import {
 import { createDevelopmentComputeDriver } from "../helpers/development.ts";
 import { databaseUrl, requiresPostgres } from "../helpers/postgres-database.mjs";
 import { expireWorkLease } from "../helpers/postgres-worker-revision-queue.ts";
-import { waitFor } from "../helpers/wait-for.ts";
+import { waitFor, waitUntil } from "../helpers/wait-for.ts";
 
 interface PolicyHttpResponse {
   statusCode: number;
@@ -132,6 +132,12 @@ export function registerSandboxPolicyWorkerRecovery(
         const work = await pool.query<Record<string, unknown>>(
           "SELECT * FROM occ.controller_work WHERE idempotency_key=$1",
           [idempotencyKey],
+        );
+        // Include earlier committed observations in both snapshots, even when
+        // the independent writer trails the policy or work update.
+        await waitUntil(
+          "policy observations to settle",
+          () => state.auditDelivery.health().queuedEvents === 0,
         );
         const audit = await pool.query<{ count: string }>(
           "SELECT count(*) AS count FROM occ.audit_events WHERE namespace_id=$1",

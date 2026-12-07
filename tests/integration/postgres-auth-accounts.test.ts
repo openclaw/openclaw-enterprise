@@ -503,18 +503,22 @@ test(
         session,
         body: payload,
       });
-      await waitFor("the account provisioning INSERT to wait on its blocker", async () => {
-        const { rows } = await observerPool.query<{ pid: number }>(
-          `SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND usename=current_user
+      const backendPid = await waitFor(
+        "the account provisioning INSERT to wait on its blocker",
+        async () => {
+          const { rows } = await observerPool.query<{ pid: number }>(
+            `SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND usename=current_user
            AND state='active' AND wait_event_type='Lock' AND position(lower($1) in lower(query))>0
            AND $2::int=ANY(pg_blocking_pids(pid))`,
-          ['INSERT INTO occ."user"', blockerPid],
-        );
-        return rows[0]?.pid;
-      });
+            ['INSERT INTO occ."user"', blockerPid],
+          );
+          return rows[0]?.pid;
+        },
+      );
       // Drop the real provisioning COMMIT reply only after the account writer has
       // reached its transaction. PostgreSQL still commits all account records.
-      proxy.arm();
+      // A background audit COMMIT on another connection must not consume the fault.
+      proxy.arm({ backendPid });
       await blocker.query("COMMIT");
       unknown = await creation;
     } finally {

@@ -11,7 +11,6 @@ interface ChartRuntimeAudit {
   readonly release: string;
   readonly endpoint: string;
   readonly listenerPort: number;
-  readonly toolDelivery?: "none" | "async" | "require_ack";
 }
 
 export const CHART_RUNTIME_AUDIT_CA_PATH = "/etc/openclaw/runtime-audit-ca/ca.crt";
@@ -28,16 +27,10 @@ export function chartRuntimeAudit(value: string | undefined): ChartRuntimeAudit 
   const helmReleaseName = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/;
   try {
     const parsed: unknown = JSON.parse(value);
-    if (parsed === null || typeof parsed !== "object") {
-      throw new Error("Invalid runtime audit configuration.");
-    }
-    const toolDelivery = "toolDelivery" in parsed ? parsed.toolDelivery : undefined;
     if (
-      Object.keys(parsed).length === (toolDelivery === undefined ? 4 : 5) &&
-      (toolDelivery === undefined ||
-        toolDelivery === "none" ||
-        toolDelivery === "async" ||
-        toolDelivery === "require_ack") &&
+      parsed !== null &&
+      typeof parsed === "object" &&
+      Object.keys(parsed).length === 4 &&
       "namespace" in parsed &&
       typeof parsed.namespace === "string" &&
       dnsLabel.test(parsed.namespace) &&
@@ -55,7 +48,6 @@ export function chartRuntimeAudit(value: string | undefined): ChartRuntimeAudit 
         release: parsed.release,
         endpoint: `https://openclaw-enterprise-runtime-audit.${parsed.namespace}.svc:${parsed.servicePort}/internal/runtime-audit`,
         listenerPort: parsed.listenerPort,
-        ...(toolDelivery !== undefined && { toolDelivery }),
       };
     }
   } catch {
@@ -68,6 +60,30 @@ export function postgresAgentAuditState(
   state: PostgresPlatformState,
 ): AgentAuditState<PlatformUnitOfWork> {
   return {
+    deliveryHealth: () => state.auditDelivery.health(),
+    metadataRetention: (unit, installationId) =>
+      state.auditPolicy(unit).metadataRetention(installationId),
+    storageUsage: (unit, installationId) => state.auditPolicy(unit).storageUsage(installationId),
+    reportPolicyObservationFailure: (outcome) =>
+      outcome === "lost"
+        ? state.auditDelivery.recordLoss("AUDIT_POLICY_OBSERVATION_INVALID")
+        : state.auditDelivery.recordUnconfirmed("AUDIT_POLICY_OBSERVATION_UNCONFIRMED"),
+    observeContent: (event, items, secret) => state.captureObserver.observe(event, items, secret),
+    reportContentObservationFailure: () =>
+      state.auditDelivery.recordContentLoss("AUDIT_CONTENT_UNAVAILABLE"),
+    captureMaximum: (namespaceId) => state.captureObserver.maximum(namespaceId),
+    prewarm: async (installationId) => {
+      state.startAuditLifecycle();
+      await state.captureObserver.start(installationId);
+    },
+    stopRefresh: () => {
+      state.captureObserver.stop();
+      state.stopAuditLifecycle();
+    },
+    wakeLifecycle: () => state.wakeAuditLifecycle(),
+    rememberInstallation: (record) => state.captureObserver.rememberInstallation(record),
+    rememberNamespace: (namespaceId, policy) =>
+      state.captureObserver.rememberNamespace(namespaceId, policy),
     supportsAuthorization: (current, driver, authorize) =>
       current === state && NativeIAMDriver.usesStateForAuthorization(driver, authorize, state),
     transact: (installationId, work) =>
@@ -75,12 +91,33 @@ export function postgresAgentAuditState(
         await state.boundAgentAuditTransaction(unit);
         return work(unit);
       }),
-    holdResource: (unit, installationId, namespaceId, agentId) =>
-      state.holdAgentAuditResource(unit, installationId, namespaceId, agentId),
+    holdNamespace: (unit, namespaceId) => state.auditPolicy(unit).holdNamespace(namespaceId),
+    installationPolicy: (unit, installationId) =>
+      state.auditPolicy(unit).installation(installationId),
+    saveInstallationPolicy: (unit, installationId, actorId, policy) =>
+      state.auditPolicy(unit).saveInstallation(installationId, actorId, policy),
+    namespacePolicy: (unit, installationId, namespaceId) =>
+      state.auditPolicy(unit).namespace(installationId, namespaceId),
+    saveNamespacePolicy: (unit, installationId, namespaceId, actorId, policy) =>
+      state.auditPolicy(unit).saveNamespace(installationId, namespaceId, actorId, policy),
+    holdResource: (unit, installationId, namespaceId, agentId, mode) =>
+      state.holdAgentAuditResource(unit, installationId, namespaceId, agentId, mode),
+    historyCoverage: (unit, namespaceId, agentId) =>
+      state.agentAuditHistoryCoverage(unit, namespaceId, agentId),
+    deletedAgent: (unit, namespaceId, agentId) =>
+      state.findDeletedAgentAudit(unit, namespaceId, agentId),
+    deletedAgents: (unit, namespaceId, after, limit) =>
+      state.listDeletedAgentAudit(unit, namespaceId, after, limit),
     list: (unit, namespaceId, agentId, selection) =>
       state.listAgentAuditInTransaction(unit, namespaceId, agentId, selection),
+    findContent: (unit, namespaceId, agentId, auditEventId, ref) =>
+      state.findAgentAuditContent(unit, namespaceId, agentId, auditEventId, ref),
     findMessageLink: (unit, namespaceId, agentId, auditEventId) =>
       state.findAgentAuditMessageLink(unit, namespaceId, agentId, auditEventId),
+    requestDeletion: (unit, namespaceId, agentId, actorId) =>
+      state.requestAgentAuditDeletion(unit, namespaceId, agentId, actorId),
+    deletionStatus: (unit, namespaceId, agentId) =>
+      state.agentAuditDeletionStatus(unit, namespaceId, agentId),
   };
 }
 

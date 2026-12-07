@@ -1,16 +1,26 @@
 import { GIT_SOURCE_GRACE_MS } from "../ports/credential-sources.ts";
+import { createHash } from "node:crypto";
 import { CredentialDeliveryReductions } from "./credential-delivery-reductions.ts";
 import {
   AuditEventFactory,
   AuditWriteFailure,
   BackgroundAuditDelivery,
+  auditContentCipher,
+  effectiveCapturePolicy,
+  redactAuditDetails,
   type BackgroundAuditDeliveryOptions,
+  type SealedAuditContent,
 } from "@openclaw-enterprise/audit";
-import type { PreparedTokenCurrentProof } from "@openclaw-enterprise/contracts";
+import { AuditCaptureObserver, type CaptureItem } from "../audit-capture-observer.ts";
+import { appendProtectedAuditContent } from "./postgres-audit-content.ts";
+import { postgresAuditPolicy } from "./postgres-audit-policy.ts";
+import type { AuditContentKind, PreparedTokenCurrentProof } from "@openclaw-enterprise/contracts";
 import {
   isCanonicalRepositoryNetworkPolicy,
   assertExecutionAdmission,
   projectRuntimeAgentAuditDetails,
+  projectGenericAgentAuditDetails,
+  projectAgentHttpChatAuditDetails,
   CONFIGURED_IAM_ID_PREFIXES,
   CONTROLLER_WORK_AUDIT_ACTIONS,
   isAgentAuditMessageLink,
@@ -42,9 +52,16 @@ import {
   credentialWithdrawalOperationId,
   credentialWithdrawalWorkKey,
 } from "../controller-work.ts";
-import { REPOSITORY_CLEANUP_KEY_SEPARATOR } from "../repository-withdrawal.ts";
+import {
+  REPOSITORY_CLEANUP_KEY_SEPARATOR,
+  repositoryCleanupRevisionId,
+} from "../repository-withdrawal.ts";
 import type { PresetRepository } from "../ports/presets.ts";
-import type { AgentAuditSelection } from "../ports/agent-audit.ts";
+import type {
+  AgentAuditSelection,
+  DeletedAgentAuditRecord,
+  DeletedAgentPosition,
+} from "../ports/agent-audit.ts";
 import { RepositoryTransactionLifetime } from "../ports/transaction.ts";
 import { bindRepository } from "../ports/repository-factory.ts";
 import { bindPlatformUnitOfWork } from "../ports/platform-unit-of-work.ts";
@@ -95,7 +112,6 @@ import type {
   Secret,
   SecretBindings,
   ServiceAccount,
-  ServiceAccountCredential,
   ServicePrincipal,
 } from "@openclaw-enterprise/contracts";
 import {
@@ -190,6 +206,7 @@ import {
   asWork,
   PostgresWorkQueue,
   repositoryCleanupSql,
+  type AgentDeletionResultRow,
   type PostgresQueryClient,
   type PostgresWorkQueueOptions,
   type WorkAuditObservation,
@@ -404,8 +421,6 @@ const TRANSACTION_BEGIN = {
 const PERMISSION_ACTIONS = new Set<string>(PLATFORM_PERMISSION_ACTIONS);
 const RESOURCE_KINDS = new Set<string>(PLATFORM_RESOURCE_KINDS);
 const AUDIT_METADATA_KEY = "__occAuditMetadata";
-const SECRET_IDENTIFIER =
-  /^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const CREDENTIAL_SOURCE_IDENTIFIER =
   /^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const TOKEN_SERVICE_INSTANCE_IDENTIFIER =
@@ -654,16 +669,16 @@ function agentFromRow(row: PostgresRow, metadata = agentMetadataFromRow(row)): R
 
 function networkProxyFromRow(row: PostgresRow): Agent["networkProxy"] {
   const url = optionalText(row, "network_proxy_url");
-  const credentialSecretId = optionalText(row, "network_proxy_secret_id");
+  const credentialSourceId = optionalText(row, "network_proxy_credential_source_id");
   if (url === undefined) {
-    if (credentialSecretId !== undefined) {
+    if (credentialSourceId !== undefined) {
       throw new Error("Invalid persisted Network proxy selection.");
     }
     return undefined;
   }
   const selection = normalizeAgentNetworkProxy({
     url,
-    ...(credentialSecretId === undefined ? {} : { credentialSecretId }),
+    ...(credentialSourceId === undefined ? {} : { credentialSourceId }),
   });
   if (selection.url !== url) {
     throw new Error("Invalid persisted Network proxy selection.");
@@ -721,12 +736,12 @@ function agentForBrowsingFromRow(row: PostgresRow): Readonly<AgentRead> {
 }
 
 function serviceAccountFromRow(row: PostgresRow): Readonly<ServiceAccount> {
-  const credential = row.credential as ServiceAccountCredential | null;
+  const credentialSourceId = optionalText(row, "credential_source_id");
   return immutableCopy({
     id: text(row, "id"),
     namespaceId: text(row, "namespace_id"),
     name: text(row, "name"),
-    ...(credential === null ? {} : { credential }),
+    ...(credentialSourceId === undefined ? {} : { credentialSourceId }),
   });
 }
 
@@ -1008,7 +1023,7 @@ function executionAdmissionFromRow(
   policy: RepositoryNetworkPolicy | undefined,
   revision: Pick<
     AgentRevision,
-    "egressPlan" | "credentialDeployment" | "harnessAuth" | "credentialSources"
+    "egressPlan" | "credentialDeployment" | "harness" | "harnessAuth" | "credentialSources"
   >,
 ): AgentRevision["executionAdmission"] {
   try {
@@ -1053,7 +1068,6 @@ function revisionFromRow(
     credential_deployment?: AgentRevision["credentialDeployment"];
     egress_plan?: AgentRevision["egressPlan"];
     execution_admission: StoredExecutionAdmission;
-    secret_driver_id?: AgentRevision["secretDriverId"];
     secret_bindings?: AgentRevision["secretBindings"];
     gateway_token_service_instance_id?: AgentRevision["gatewayTokenServiceInstanceId"];
     plugins?: AgentRevision["plugins"];
@@ -1067,6 +1081,7 @@ function revisionFromRow(
     admitted.execution_admission,
     admitted.sandbox_policy?.repositoryNetworkPolicy,
     {
+      harness: admitted.harness,
       harnessAuth,
       ...(admitted.egress_plan === undefined ? {} : { egressPlan: admitted.egress_plan }),
       ...(admitted.credential_deployment === undefined
@@ -1130,9 +1145,7 @@ function revisionFromRow(
       : configurationRead("secretBindings", () =>
           secretBindingsFromJson(admitted.secret_bindings, metadata.namespaceId),
         );
-  const hasGatewaySource = Object.values(secretBindings ?? {}).some(
-    ({ source }) => source.kind === "credential_source",
-  );
+  const hasGatewaySource = Object.keys(secretBindings ?? {}).length > 0;
   if (
     hasGatewaySource !== (admitted.gateway_token_service_instance_id !== undefined) ||
     (admitted.gateway_token_service_instance_id !== undefined &&
@@ -1168,6 +1181,10 @@ function revisionFromRow(
   }
   const networkProxy = configurationRead("networkProxy", () => networkProxyFromRow(row));
   const networkProxyAdmission = optionalText(row, "network_proxy_admission");
+  const networkProxyTokenServiceInstanceId = optionalText(
+    row,
+    "network_proxy_token_service_instance_id",
+  );
   return immutableCopy({
     ...metadata,
     configurationId: admitted.configuration_id,
@@ -1176,6 +1193,9 @@ function revisionFromRow(
     configuration: admitted.draft_spec,
     gatewayManagedMode: boolean(row, "gateway_managed_mode"),
     ...(networkProxy === undefined ? {} : { networkProxy }),
+    ...(networkProxyTokenServiceInstanceId === undefined
+      ? {}
+      : { networkProxyTokenServiceInstanceId }),
     harness: admitted.harness,
     compute: {
       ...admitted.compute,
@@ -1185,9 +1205,6 @@ function revisionFromRow(
     ...(admitted.sandbox_driver_id === undefined
       ? {}
       : { sandboxDriverId: admitted.sandbox_driver_id }),
-    ...(admitted.secret_driver_id === undefined
-      ? {}
-      : { secretDriverId: admitted.secret_driver_id }),
     ...(secretBindings === undefined ? {} : { secretBindings }),
     ...(admitted.gateway_token_service_instance_id === undefined
       ? {}
@@ -1243,8 +1260,7 @@ function secretBindingsFromJson(value: unknown, namespaceId: string): SecretBind
     throw new PersistedStateInvalidError("Persisted Secret bindings are invalid.");
   }
   for (const { source } of Object.values(normalized)) {
-    const identifier = source.kind === "secret" ? SECRET_IDENTIFIER : CREDENTIAL_SOURCE_IDENTIFIER;
-    if (source.namespaceId !== namespaceId || !identifier.test(source.id)) {
+    if (source.namespaceId !== namespaceId || !CREDENTIAL_SOURCE_IDENTIFIER.test(source.id)) {
       throw new PersistedStateInvalidError(
         "Persisted Secret bindings reference invalid resources.",
       );
@@ -1276,25 +1292,9 @@ function serializeSecretBindings(
   return normalized === undefined ? null : JSON.stringify(normalized);
 }
 
-function referencedBindingIds(
-  namespaceId: string,
-  bindings: SecretBindings | undefined,
-  kind: "secret" | "credential_source",
-): readonly string[] {
-  const normalized =
-    bindings === undefined ? undefined : secretBindingsFromState(bindings, namespaceId);
-  if (normalized === undefined) {
-    return Object.freeze([]);
-  }
-  return Object.freeze(
-    Array.from(
-      new Set(
-        Object.values(normalized)
-          .filter(({ source }) => source.kind === kind)
-          .map(({ source }) => source.id),
-      ),
-    ),
-  );
+function referencedBindingIds(namespaceId: string, bindings?: SecretBindings): readonly string[] {
+  const normalized = bindings && secretBindingsFromState(bindings, namespaceId);
+  return [...new Set(Object.values(normalized ?? {}).map(({ source }) => source.id))];
 }
 
 /**
@@ -1526,9 +1526,19 @@ async function appendAuditRow(
           [values[0], ...values.slice(2)],
         );
     if (sameEvent.rowCount !== 1) {
+      const purged = await client.query(
+        `SELECT 1 FROM occ.deleted_agents d WHERE d.agent_id=occ.audit_agent_owner($1,$2,$3,$4::jsonb)
+          AND d.namespace_id=$1 AND d.audit_disposition IN ('delete_requested','deleted')
+          AND NOT EXISTS (SELECT 1 FROM occ.audit_events WHERE id=$5)`,
+        [event.namespaceId ?? null, event.resource.kind, event.resource.id, values[9], event.id],
+      );
+      if (purged.rowCount === 1) {
+        return false;
+      }
       throw new ResourceConflictError("The audit event ID already identifies different evidence.");
     }
   }
+  return true;
 }
 
 const SANDBOX_UUID_PATTERN = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
@@ -1616,9 +1626,8 @@ async function appendAuditRows(client: PostgresQueryClient, events: readonly Aud
          id, occurred_at, kind, actor_id, action, namespace_id,
          resource_kind, resource_id, outcome, details
        )
-       JOIN occ.audit_events AS existing
-         ON existing.id = incoming.id
-        AND existing.occurred_at = incoming.occurred_at
+       LEFT JOIN occ.audit_events AS existing ON existing.id = incoming.id
+       WHERE (existing.id IS NOT NULL AND existing.occurred_at = incoming.occurred_at
         AND existing.kind = incoming.kind
         AND existing.actor_id = incoming.actor_id
         AND existing.action = incoming.action
@@ -1626,7 +1635,10 @@ async function appendAuditRows(client: PostgresQueryClient, events: readonly Aud
         AND existing.resource_kind = incoming.resource_kind
         AND existing.resource_id = incoming.resource_id
         AND existing.outcome = incoming.outcome
-        AND existing.details IS NOT DISTINCT FROM incoming.details`,
+        AND existing.details IS NOT DISTINCT FROM incoming.details)
+       OR (existing.id IS NULL AND EXISTS (SELECT 1 FROM occ.deleted_agents d
+          WHERE d.namespace_id=incoming.namespace_id AND d.audit_disposition IN ('delete_requested','deleted')
+            AND d.agent_id=occ.audit_agent_owner(incoming.namespace_id,incoming.resource_kind,incoming.resource_id,incoming.details)))`,
       values,
     );
     const matched = Number(decodeQueryRows(sameEvents)[0]?.matched ?? 0);
@@ -1985,6 +1997,140 @@ interface GatewayRuntimeReplayScope {
 }
 
 export class PostgresPlatformState implements PlatformStateStore {
+  private lifecycleTimer: ReturnType<typeof setTimeout> | undefined;
+  private lifecycleActive: AbortController | undefined;
+  private lifecycleWakePending = false;
+  private lifecycleUsers = 0;
+
+  startAuditLifecycle(): void {
+    this.lifecycleUsers++;
+    this.wakeAuditLifecycle();
+  }
+  stopAuditLifecycle(): void {
+    this.lifecycleUsers = Math.max(0, this.lifecycleUsers - 1);
+    if (this.lifecycleUsers === 0) {
+      clearTimeout(this.lifecycleTimer);
+      this.lifecycleTimer = undefined;
+      this.lifecycleActive?.abort();
+    }
+  }
+  wakeAuditLifecycle(): void {
+    if (!this.lifecycleUsers) {
+      return;
+    }
+    if (this.lifecycleActive) {
+      this.lifecycleWakePending = true;
+      return;
+    }
+    clearTimeout(this.lifecycleTimer);
+    this.lifecycleTimer = setTimeout(() => void this.auditLifecycleBatch(), 0);
+    this.lifecycleTimer.unref?.();
+  }
+  private async auditLifecycleBatch(): Promise<void> {
+    if (!this.lifecycleUsers || this.lifecycleActive) {
+      return;
+    }
+    this.lifecycleTimer = undefined;
+    const controller = new AbortController();
+    this.lifecycleActive = controller;
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(1500)]);
+    let client: PostgresClient | undefined;
+    let released = false;
+    let broken = false;
+    let more = false;
+    const release = (discard: boolean) => {
+      if (client && !released) {
+        released = true;
+        client.release(discard);
+      }
+    };
+    const onError = () => {
+      broken = true;
+    };
+    const onAbort = () => {
+      broken = true;
+      release(true);
+    };
+    try {
+      client = await checkoutAuditClient(this.auditPool, signal);
+      client.on?.("error", onError);
+      signal.addEventListener("abort", onAbort, { once: true });
+      if (signal.aborted) {
+        throw new Error("Audit lifecycle stopped");
+      }
+      const transaction = async (run: () => Promise<void>) => {
+        try {
+          await client!.query("BEGIN");
+          await capLocalTimeoutsMs(
+            (s, p) => client!.query(s, p),
+            [
+              ["statement_timeout", 500],
+              ["lock_timeout", 100],
+            ],
+          );
+          await run();
+          await client!.query("COMMIT");
+        } catch (error) {
+          if (!released && !broken) {
+            try {
+              await client!.query("ROLLBACK");
+            } catch {
+              broken = true;
+            }
+          }
+          if (!controller.signal.aborted) {
+            this.auditDelivery.recordFailure("AUDIT_LIFECYCLE_UNAVAILABLE");
+          }
+          if (broken || signal.aborted) {
+            throw error;
+          }
+        }
+      };
+      // Expiry must commit independently of a blocked purge, and vice versa.
+      await transaction(async () => {
+        const expired = await client!.query(
+          "SELECT occ.expire_audit_content(100) AS content, occ.expire_audit_metadata(100) AS metadata",
+        );
+        const row = expired.rows[0] as { content?: unknown; metadata?: unknown } | undefined;
+        more ||= Number(row?.content ?? 0) >= 100 || Number(row?.metadata ?? 0) >= 100;
+      });
+      let purgeFailed = false;
+      await transaction(async () => {
+        const result = await client!.query("SELECT occ.purge_agent_audit_batch(100) AS removed");
+        purgeFailed = Number((result.rows[0] as { removed?: unknown } | undefined)?.removed) === -2;
+        const pending = await client!.query(
+          "SELECT EXISTS (SELECT 1 FROM occ.agent_audit_deletion_jobs WHERE completed_at IS NULL AND blocked_reason IS NULL) AS pending",
+        );
+        more ||= (pending.rows[0] as { pending?: boolean } | undefined)?.pending === true;
+      });
+      if (purgeFailed) {
+        this.auditDelivery.recordFailure("AUDIT_LIFECYCLE_UNAVAILABLE");
+      }
+    } catch {
+      if (client && !released && !broken) {
+        try {
+          await client.query("ROLLBACK");
+        } catch {
+          broken = true;
+        }
+      }
+      if (!controller.signal.aborted) {
+        this.auditDelivery.recordFailure("AUDIT_LIFECYCLE_UNAVAILABLE");
+      }
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+      release(broken);
+      client?.removeListener?.("error", onError);
+      this.lifecycleActive = undefined;
+      if (this.lifecycleUsers) {
+        const delay = this.lifecycleWakePending ? 0 : more ? 250 : 30_000;
+        this.lifecycleWakePending = false;
+        this.lifecycleTimer = setTimeout(() => void this.auditLifecycleBatch(), delay);
+        this.lifecycleTimer.unref?.();
+      }
+    }
+  }
+  readonly captureObserver: AuditCaptureObserver;
   readonly auditSink: PlatformAuditSink;
   readonly auditDelivery: BackgroundAuditDelivery;
   private readonly pool: PostgresPool;
@@ -2008,9 +2154,14 @@ export class PostgresPlatformState implements PlatformStateStore {
     this.queueOptions = Object.freeze({ ...(options.workQueue ?? {}) });
     this.bootstrapNativeIAM = options.bootstrapNativeIAM;
     const auditWriteTimeoutMs = options.auditWriteTimeoutMs;
+    const uncertainContentWrites = new Set<string>();
     this.auditDelivery = new BackgroundAuditDelivery({
       ...options.auditDelivery,
-      write: async (event, signal) => {
+      onDisposition: (event, outcome) => {
+        uncertainContentWrites.delete(event.id);
+        options.auditDelivery?.onDisposition?.(event, outcome);
+      },
+      write: async (event, signal, content, replayRefs) => {
         let client: PostgresClient;
         try {
           client = await checkoutAuditClient(this.auditPool, signal);
@@ -2020,6 +2171,7 @@ export class PostgresPlatformState implements PlatformStateStore {
         let discard = false;
         let released = false;
         let committing = false;
+        let lostContent = 0;
         let transportError: Error | undefined;
         const release = (destroy: boolean) => {
           if (!released) {
@@ -2056,38 +2208,41 @@ export class PostgresPlatformState implements PlatformStateStore {
           if (installation.rowCount !== 1 || event.resource.namespaceId !== event.namespaceId) {
             throw new ScopeViolationError("The audit event scope does not match.");
           }
-          let evidence = event;
-          if (event.action === "agent.deletion.completed" && event.resource.kind === "agent") {
-            const found = await client.query(
-              "SELECT deleted_at, deleted_by_actor_id, audit_disposition FROM occ.deleted_agents WHERE namespace_id=$1 AND agent_id=$2",
-              [event.namespaceId, event.resource.id],
+          const evidence = event;
+          const retained = await appendAuditRow(client, evidence);
+          if (content?.length || evidence.content?.length) {
+            // A quota wait must yield its shared capture-policy locks well before
+            // an administrator's policy transaction deadline. Retry only evidence.
+            await capLocalTimeoutsMs(
+              (statement, parameters) => client.query(statement, parameters),
+              [["lock_timeout", 100]],
             );
-            const tombstone = found.rows[0] as
-              | { deleted_at: Date; deleted_by_actor_id: string; audit_disposition: string }
-              | undefined;
-            if (tombstone === undefined) {
-              throw new ScopeViolationError("The finalized Agent tombstone is unavailable.");
-            }
-            evidence = {
-              ...event,
-              details: {
-                ...event.details,
-                deletedAt: tombstone.deleted_at.toISOString(),
-                requestedByActorId: tombstone.deleted_by_actor_id,
-                auditDisposition: tombstone.audit_disposition,
-              },
-            };
           }
-          await appendAuditRow(client, evidence);
+          lostContent = retained
+            ? await appendProtectedAuditContent(
+                client,
+                evidence,
+                content,
+                uncertainContentWrites.has(event.id),
+                replayRefs,
+              )
+            : 0;
           committing = true;
           const committed = await client.query("COMMIT");
           if ((committed as { command?: unknown }).command !== "COMMIT") {
             throw new Error("Audit commit was not acknowledged");
           }
           committing = false;
+          uncertainContentWrites.delete(event.id);
+          for (let i = 0; i < lostContent; i++) {
+            this.auditDelivery.recordContentLoss("AUDIT_CONTENT_UNAVAILABLE");
+          }
         } catch (error) {
           const uncertain =
             committing && (transportError !== undefined || commitOutcomeUnknown(error));
+          if (uncertain && lostContent > 0) {
+            uncertainContentWrites.add(event.id);
+          }
           discard ||= transportError !== undefined || queryAbandonedByClient(error) || committing;
           if (!discard && !released) {
             try {
@@ -2115,6 +2270,332 @@ export class PostgresPlatformState implements PlatformStateStore {
       },
     });
     this.auditSink = { append: async (event) => this.auditDelivery.enqueue(event) };
+    this.captureObserver = new AuditCaptureObserver({
+      load: (installationId, namespaceId, signal) =>
+        this.loadEffectiveCapturePolicy(installationId, namespaceId, signal),
+      startup: (installationId, signal, recentNamespaceIds) =>
+        this.loadCaptureStartup(installationId, signal, recentNamespaceIds),
+      failure: (reason) => this.auditDelivery.recordFailure(reason),
+      deliver: (event, content) => {
+        if (
+          event.kind === "runtime_activity" &&
+          (event.source === "openclaw" || event.source === "codex") &&
+          projectRuntimeAgentAuditDetails(event.action, event.details)
+        ) {
+          this.auditDelivery.enqueue(event, content);
+        } else if (
+          event.action === "openclaw.agents.chat.admitted" ||
+          event.action === "openclaw.agents.chat.completed" ||
+          event.action === "openclaw.agents.chat.failed" ||
+          event.action === "openclaw.agents.chat.interrupted"
+        ) {
+          const details = event.details ?? {};
+          if (
+            event.kind !== "mutation" ||
+            event.source !== "occ" ||
+            !projectAgentHttpChatAuditDetails(
+              event.action,
+              details.revisionId,
+              details.messageCount,
+              details.completionIdHash,
+              undefined,
+            )
+          ) {
+            this.auditDelivery.recordLoss("AUDIT_EVENT_INVALID");
+            return;
+          }
+          this.auditDelivery.enqueue(event, content);
+        } else {
+          this.observeProtectedAudit(event, content);
+        }
+      },
+      loss: (reason) => this.auditDelivery.recordContentLoss(reason),
+    });
+  }
+
+  private async loadEffectiveCapturePolicy(
+    installationId: string,
+    namespaceId: string,
+    cancel: AbortSignal,
+  ) {
+    const signal = AbortSignal.any([cancel, AbortSignal.timeout(2000)]);
+    const client = await checkoutAuditClient(this.auditPool, signal);
+    let released = false;
+    let broken = false;
+    const release = (discard: boolean) => {
+      if (!released) {
+        released = true;
+        client.release(discard);
+      }
+    };
+    const onError = () => {
+      broken = true;
+    };
+    const onAbort = () => {
+      broken = true;
+      release(true);
+    };
+    client.on?.("error", onError);
+    signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      if (signal.aborted) {
+        onAbort();
+        throw new Error("Audit policy lookup expired");
+      }
+      const result = await client.query(
+        `SELECT i.version,i.enabled,i.allow_namespace_override,i.allow_audit_deletion,
+        i.content_retention_days,i.max_item_bytes,i.capacity_bytes,n.version AS namespace_version,n.enabled AS namespace_enabled
+        FROM occ.installation_audit_capture_policy i LEFT JOIN occ.namespace_audit_capture_policy n
+          ON n.installation_id=i.installation_id AND n.namespace_id=$2 WHERE i.installation_id=$1`,
+        [installationId, namespaceId],
+      );
+      const row = result.rows[0] as Record<string, unknown> | undefined;
+      if (!row) {
+        return effectiveCapturePolicy();
+      }
+      const controls = {
+        allowNamespaceOverride: row.allow_namespace_override === true,
+        allowAuditDeletion: row.allow_audit_deletion === true,
+      };
+      const policy: import("@openclaw-enterprise/contracts").InstallationAuditCapturePolicy =
+        row.enabled === true
+          ? {
+              enabled: true,
+              ...controls,
+              contentRetentionDays: Number(row.content_retention_days),
+              maxItemBytes: Number(row.max_item_bytes),
+              capacityBytes: Number(row.capacity_bytes),
+            }
+          : { enabled: false, ...controls };
+      return effectiveCapturePolicy(
+        { version: String(row.version), policy },
+        typeof row.namespace_version === "string"
+          ? { version: row.namespace_version, policy: { enabled: row.namespace_enabled === true } }
+          : undefined,
+      );
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+      release(broken);
+      client.removeListener?.("error", onError);
+    }
+  }
+
+  private async loadCaptureStartup(
+    installationId: string,
+    signal: AbortSignal,
+    recentNamespaceIds: readonly string[],
+  ): Promise<import("../audit-capture-observer.ts").CaptureStartupSnapshot> {
+    const client = await checkoutAuditClient(this.auditPool, signal);
+    let released = false;
+    let broken = false;
+    const release = (discard: boolean) => {
+      if (!released) {
+        released = true;
+        client.release(discard);
+      }
+    };
+    const onError = () => {
+      broken = true;
+    };
+    const onAbort = () => {
+      broken = true;
+      release(true);
+    };
+    client.on?.("error", onError);
+    signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      if (signal.aborted) {
+        onAbort();
+        throw new Error("Audit policy startup expired");
+      }
+      const result = await client.query(
+        `SELECT p.version,p.enabled,p.allow_namespace_override,p.allow_audit_deletion,
+        p.content_retention_days,p.max_item_bytes,p.capacity_bytes,o.namespace_id,
+        o.version AS namespace_version,o.enabled AS namespace_enabled,o.recent
+        FROM occ.installation i LEFT JOIN occ.installation_audit_capture_policy p ON p.installation_id=i.id
+        LEFT JOIN LATERAL (
+          (SELECT namespace_id,version,enabled,false AS recent FROM occ.namespace_audit_capture_policy
+            WHERE installation_id=i.id AND p.allow_namespace_override ORDER BY namespace_id LIMIT 1025)
+          UNION ALL
+          SELECT requested.namespace_id,override.version,override.enabled,true AS recent
+          FROM unnest($2::text[]) AS requested(namespace_id)
+          LEFT JOIN occ.namespace_audit_capture_policy override ON override.installation_id=i.id AND override.namespace_id=requested.namespace_id AND p.allow_namespace_override
+        ) o ON true
+        WHERE i.id=$1`,
+        [installationId, recentNamespaceIds.slice(0, 256)],
+      );
+      const first = result.rows[0] as Record<string, unknown> | undefined;
+      if (!first) {
+        throw new Error("The Installation is unavailable");
+      }
+      const controls = {
+        allowNamespaceOverride: first.allow_namespace_override === true,
+        allowAuditDeletion: first.allow_audit_deletion === true,
+      };
+      const policy: import("@openclaw-enterprise/contracts").InstallationAuditCapturePolicy =
+        first.enabled === true
+          ? {
+              enabled: true,
+              ...controls,
+              contentRetentionDays: Number(first.content_retention_days),
+              maxItemBytes: Number(first.max_item_bytes),
+              capacityBytes: Number(first.capacity_bytes),
+            }
+          : { enabled: false, ...controls };
+      const installation = {
+        version: typeof first.version === "string" ? first.version : "off",
+        policy,
+      };
+      const selected = (result.rows as Record<string, unknown>[]).flatMap((row) =>
+        typeof row.namespace_id === "string"
+          ? [
+              {
+                id: row.namespace_id,
+                recent: row.recent === true,
+                policy: effectiveCapturePolicy(
+                  installation,
+                  typeof row.namespace_version === "string"
+                    ? {
+                        version: row.namespace_version,
+                        policy: { enabled: row.namespace_enabled === true },
+                      }
+                    : undefined,
+                ),
+              },
+            ]
+          : [],
+      );
+      return {
+        installation,
+        namespaces: selected.filter((item) => !item.recent).slice(0, 1024),
+        recentNamespaces: selected.filter((item) => item.recent),
+        completeOverrides: selected.filter((item) => !item.recent).length <= 1024,
+      };
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+      release(broken);
+      client.removeListener?.("error", onError);
+    }
+  }
+
+  /** Metadata and sealed sidecars are bounded and delivered independently of work. */
+  observeProtectedAudit(event: AuditEvent, content: readonly SealedAuditContent[]): void {
+    const source = event.source ?? "occ";
+    const metadata = projectGenericAgentAuditDetails(
+      event.action,
+      source,
+      event.details ?? {},
+      event.content ?? [],
+    );
+    if ((event.schemaVersion !== undefined && event.schemaVersion !== 2) || !metadata) {
+      this.auditDelivery.recordLoss("AUDIT_EVENT_INVALID");
+      return;
+    }
+    // Only traverse the bounded metadata projection, then remove fields that no longer
+    // satisfy their typed contract after credential redaction.
+    const redacted = projectGenericAgentAuditDetails(
+      event.action,
+      source,
+      redactAuditDetails(metadata.details),
+      event.content ?? [],
+    );
+    this.auditDelivery.enqueue(
+      { ...event, schemaVersion: 2, source, details: redacted?.details ?? {} },
+      content,
+    );
+  }
+
+  /** Called after the finalizer's business transaction commits. Observation failures cannot undo deletion. */
+  observeAgentDeletionCompletion(
+    installationId: string,
+    claim: {
+      namespaceId: string;
+      agentId?: string;
+      actorId: string;
+      attemptCount: number;
+      auditAttemptId?: string;
+      idempotencyKey: string;
+    },
+    rows: readonly AgentDeletionResultRow[],
+  ): void {
+    try {
+      const tombstone = rows.find((row) => row.deleted_at !== null);
+      if (
+        !tombstone ||
+        !claim.agentId ||
+        !tombstone.deleted_by_actor_id ||
+        !tombstone.audit_disposition
+      ) {
+        throw new Error("Deletion result has no tombstone");
+      }
+      const removedBindings = rows.filter((row) => row.binding_id !== null);
+      const removedRestrictions = rows.filter((row) => row.restriction_id !== null);
+      const truncated = removedBindings.length > 256 || removedRestrictions.length > 256;
+      this.auditDelivery.enqueue({
+        id: `aud_${crypto.randomUUID()}`,
+        occurredAt: tombstone.deleted_at!.toISOString(),
+        schemaVersion: 2,
+        source: "occ",
+        installationId,
+        namespaceId: claim.namespaceId,
+        actorId: "unresolved",
+        actor: { unresolved: true },
+        kind: "mutation",
+        action: "agent.deletion.completed",
+        resource: { kind: "agent", id: claim.agentId, namespaceId: claim.namespaceId },
+        outcome: "success",
+        details: {
+          deletedAgentId: claim.agentId,
+          requestedByActorId: tombstone.deleted_by_actor_id,
+          deletedAt: tombstone.deleted_at!.toISOString(),
+          auditDisposition: tombstone.audit_disposition,
+          reasonCode: "AGENT_DELETED",
+          attemptCount: claim.attemptCount,
+          ...(claim.auditAttemptId ? { attemptId: claim.auditAttemptId } : {}),
+          workId: claim.idempotencyKey,
+          ...(removedBindings.length
+            ? {
+                accessBindingsRemoved: removedBindings.slice(0, 256).map((row) => ({
+                  id: row.binding_id,
+                  subjectKind: row.identity_subject_id ? "identity" : "group",
+                  subjectId: row.identity_subject_id ?? row.group_subject_id,
+                  roleId: row.role_id,
+                  ...(row.binding_resource_kind ? { resourceKind: row.binding_resource_kind } : {}),
+                  ...(row.binding_resource_id ? { resourceId: row.binding_resource_id } : {}),
+                })),
+              }
+            : {}),
+          ...(removedRestrictions.length
+            ? {
+                restrictionsRemoved: removedRestrictions.slice(0, 256).map((row) => ({
+                  id: row.restriction_id,
+                  ...(row.restriction_namespace_id
+                    ? { namespaceId: row.restriction_namespace_id }
+                    : {}),
+                  action: row.restriction_action,
+                  resourceKind: row.restriction_resource_kind,
+                  ...(row.restriction_resource_id
+                    ? { resourceId: row.restriction_resource_id }
+                    : {}),
+                  effect: row.restriction_effect,
+                })),
+              }
+            : {}),
+          ...(truncated
+            ? {
+                coverage: "partial",
+                removedBindingCount: removedBindings.length,
+                removedRestrictionCount: removedRestrictions.length,
+              }
+            : {}),
+        },
+      });
+      if (truncated) {
+        this.auditDelivery.recordLoss("AUDIT_EVENT_TRUNCATED");
+      }
+    } catch {
+      this.auditDelivery.recordLoss("AUDIT_EVENT_INVALID");
+    }
   }
 
   setBootstrapNativeIAM(state: PersistedNativeIAMState): void {
@@ -2431,6 +2912,7 @@ export class PostgresPlatformState implements PlatformStateStore {
 
   async close(): Promise<void> {
     const deadline = Date.now() + 1_000;
+    this.captureObserver.close();
     await this.auditDelivery.close(Math.max(0, deadline - Date.now()));
     if (this.auditPool !== this.pool) {
       try {
@@ -2764,14 +3246,18 @@ export class PostgresPlatformState implements PlatformStateStore {
     );
   }
 
-  async appendGatewayRuntimeAudit(
+  private async withGatewayRuntimeAuditGrant<T>(
     tokenDigest: string,
-    build: (installationId: string, grant: GatewayRuntimeAuditGrant) => AuditEvent,
-  ): Promise<boolean> {
+    work: (
+      unit: PlatformUnitOfWork,
+      installationId: string,
+      grant: GatewayRuntimeAuditGrant,
+    ) => Promise<T>,
+  ): Promise<T | undefined> {
     return this.transactReadCommitted(async (unit) => {
       await this.boundAgentAuditTransaction(unit);
       if (!(await this.lockGatewayRuntimeAuditAgent(unit, tokenDigest))) {
-        return false;
+        return undefined;
       }
       // Hold the credential through COMMIT. A revoked credential must not authorize a later append.
       const result = await this.queryInTransaction(
@@ -2789,11 +3275,193 @@ export class PostgresPlatformState implements PlatformStateStore {
       );
       const row = decodeQueryRows(result)[0];
       if (row === undefined) {
-        return false;
+        return undefined;
       }
-      await this.appendRuntimeAuditEvidence(unit, row, build);
-      return true;
+      const installation = await unit.installations.getInstallation();
+      if (!installation) {
+        throw new ScopeViolationError("A runtime audit event requires an Installation.");
+      }
+      return work(unit, installation.id, {
+        namespaceId: text(row, "namespace_id"),
+        agentId: text(row, "agent_id"),
+        agentRevisionId: text(row, "revision_id"),
+        runtimeSource: text(row, "runtime_source") as GatewayRuntimeAuditGrant["runtimeSource"],
+      });
     });
+  }
+
+  async appendGatewayRuntimeAudit(
+    tokenDigest: string,
+    build: (installationId: string, grant: GatewayRuntimeAuditGrant) => AuditEvent,
+  ): Promise<boolean> {
+    return (
+      (await this.withGatewayRuntimeAuditGrant(tokenDigest, async (unit, installationId, grant) => {
+        await this.appendRuntimeAuditRowInTransaction(unit, build(installationId, grant));
+        return true;
+      })) === true
+    );
+  }
+
+  async gatewayRuntimeCapturePolicy(tokenDigest: string, source: string | undefined) {
+    return this.withGatewayRuntimeAuditGrant(tokenDigest, async (unit, installationId, grant) => {
+      if (source !== grant.runtimeSource) {
+        return undefined;
+      }
+      const policy = this.auditPolicy(unit);
+      const installation = await policy.installation(installationId);
+      const namespace = installation.policy.allowNamespaceOverride
+        ? await policy.namespace(installationId, grant.namespaceId)
+        : undefined;
+      return effectiveCapturePolicy(installation, namespace);
+    });
+  }
+
+  async reportGatewayRuntimeCaptureGap(
+    tokenDigest: string,
+    validate: (
+      grant: GatewayRuntimeAuditGrant,
+      installationId: string,
+    ) => {
+      batchId: string;
+      occurredAt: string;
+      count: number;
+      disposition: "lost" | "unconfirmed";
+      affectedEventId?: string;
+    },
+  ): Promise<boolean> {
+    const accepted = await this.withGatewayRuntimeAuditGrant(
+      tokenDigest,
+      async (unit, installationId, grant) => {
+        const batch = validate(grant, installationId);
+        const digest = createHash("sha256")
+          .update(
+            JSON.stringify([
+              "runtime-content-gap",
+              installationId,
+              grant.agentRevisionId,
+              grant.runtimeSource,
+              batch.batchId,
+            ]),
+          )
+          .digest("hex");
+        const variant = ((Number.parseInt(digest[16]!, 16) & 3) | 8).toString(16);
+        const id = `aud_${digest.slice(0, 8)}-${digest.slice(8, 12)}-4${digest.slice(13, 16)}-${variant}${digest.slice(17, 20)}-${digest.slice(20, 32)}`;
+        await this.queryInTransaction(
+          unit,
+          "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+          [id],
+        );
+        const prior = await this.queryInTransaction(
+          unit,
+          "SELECT id FROM occ.audit_events WHERE id=$1",
+          [id],
+        );
+        const event = new AuditEventFactory({
+          clock: () => batch.occurredAt,
+          idGenerator: () => id,
+        }).create({
+          installationId,
+          actor: { unresolved: true },
+          kind: "runtime_activity",
+          source: grant.runtimeSource,
+          schemaVersion: 2,
+          resource: { kind: "installation", id: installationId },
+          action: "audit.collection_gap.observed",
+          outcome: "failure",
+          details: {
+            affectedSource: grant.runtimeSource,
+            agentRevisionId: grant.agentRevisionId,
+            batchId: batch.batchId,
+            ...(batch.disposition === "lost"
+              ? { lostContentItemCount: batch.count }
+              : { unconfirmedContentItemCount: batch.count }),
+            ...(batch.affectedEventId ? { affectedEventId: batch.affectedEventId } : {}),
+            countAccuracy: batch.disposition === "lost" ? "exact" : "unknown",
+            coverage: "partial",
+            firstObservedAt: batch.occurredAt,
+            lastObservedAt: batch.occurredAt,
+            reasonCode: "AUDIT_RUNTIME_CONTENT_GAP",
+          },
+        });
+        await this.appendRuntimeAuditRowInTransaction(unit, event);
+        return {
+          count: batch.count,
+          disposition: batch.disposition,
+          inserted: decodeQueryRows(prior).length === 0,
+        };
+      },
+    );
+    if (accepted === undefined) {
+      return false;
+    }
+    if (accepted.inserted) {
+      this.auditDelivery.recordPersistedContentOutcome(
+        "AUDIT_RUNTIME_CONTENT_GAP",
+        accepted.count,
+        accepted.disposition,
+      );
+    }
+    return true;
+  }
+
+  async appendGatewayRuntimeCapture(
+    tokenDigest: string,
+    secret: string,
+    build: (
+      installationId: string,
+      grant: GatewayRuntimeAuditGrant,
+    ) => { event: AuditEvent; version: string; items: readonly CaptureItem[] },
+  ): Promise<boolean> {
+    const authorized = await this.withGatewayRuntimeAuditGrant(
+      tokenDigest,
+      async (unit, installationId, grant) => {
+        const observation = build(installationId, grant);
+        const selected = this.auditPolicy(unit);
+        const installation = await selected.installation(installationId);
+        const namespace = installation.policy.allowNamespaceOverride
+          ? await selected.namespace(installationId, grant.namespaceId)
+          : undefined;
+        return { ...observation, policy: effectiveCapturePolicy(installation, namespace) };
+      },
+    );
+    if (!authorized) {
+      return false;
+    }
+    if (authorized.policy.version !== authorized.version) {
+      const cipher = auditContentCipher(secret);
+      const scope = {
+        installationId: authorized.event.installationId,
+        namespaceId: authorized.event.namespaceId!,
+        agentId: authorized.event.resource.id,
+        eventId: authorized.event.id,
+      };
+      const replayRefs = authorized.items.map((item, ordinal) =>
+        item.value === undefined || item.available === false
+          ? null
+          : cipher.runtimeReference(scope, item.kind, authorized.version, ordinal, item),
+      );
+      this.auditDelivery.enqueue(
+        {
+          ...authorized.event,
+          content: authorized.items.map((item) => ({
+            kind: item.kind,
+            status: "unavailable" as const,
+            capturePolicyVersion: authorized.version,
+          })),
+        },
+        undefined,
+        replayRefs,
+      );
+    } else {
+      this.captureObserver.observeWithPolicy(
+        authorized.event,
+        authorized.items,
+        secret,
+        authorized.policy,
+        true,
+      );
+    }
+    return true;
   }
 
   async appendGatewayRuntimeAuditReplay(
@@ -2989,6 +3657,12 @@ export class PostgresPlatformState implements PlatformStateStore {
     return context.lifetime.run(() => context.client.query(statement, parameters));
   }
 
+  auditPolicy(unit: PlatformUnitOfWork) {
+    return postgresAuditPolicy((statement, values) =>
+      this.queryInTransaction(unit, statement, values),
+    );
+  }
+
   /** Reuse the original client for auth persistence within this unit's lifetime. */
   withAuthDatabase<T>(
     unit: PlatformUnitOfWork,
@@ -3018,6 +3692,7 @@ export class PostgresPlatformState implements PlatformStateStore {
     installationId: string,
     namespaceId: string,
     agentId: string,
+    mode: "evidence" | "purge_request" | "purge_status",
   ): Promise<boolean> {
     const namespace = await this.queryInTransaction(
       unit,
@@ -3028,17 +3703,139 @@ export class PostgresPlatformState implements PlatformStateStore {
     if (namespace.rowCount !== 1) {
       return false;
     }
-    const agent = await this.queryInTransaction(
-      unit,
-      `SELECT id FROM occ.agents
+    const agent =
+      mode === "evidence"
+        ? await this.queryInTransaction(
+            unit,
+            `SELECT id FROM occ.agents
         WHERE namespace_id = $1 AND id = $2 AND status = 'active' FOR SHARE NOWAIT`,
-      [namespaceId, agentId],
-    );
+            [namespaceId, agentId],
+          )
+        : { rowCount: 0, rows: [] };
     if (agent.rowCount !== 1) {
-      return false;
+      const deleted = await this.queryInTransaction(
+        unit,
+        "SELECT occ.hold_deleted_agent_audit($1,$2,$3) AS held",
+        [namespaceId, agentId, mode],
+      );
+      if ((deleted.rows[0] as { held?: boolean } | undefined)?.held !== true) {
+        return false;
+      }
     }
     await this.queryInTransaction(unit, "SELECT occ.hold_agent_audit_policy($1)", [installationId]);
     return true;
+  }
+
+  async agentAuditHistoryCoverage(
+    unit: PlatformUnitOfWork,
+    namespaceId: string,
+    agentId: string,
+  ): Promise<"complete" | "legacy_incomplete" | undefined> {
+    const result = await this.queryInTransaction(
+      unit,
+      "SELECT audit_history_coverage FROM occ.deleted_agents WHERE namespace_id=$1 AND agent_id=$2",
+      [namespaceId, agentId],
+    );
+    const coverage = (result.rows[0] as { audit_history_coverage?: unknown } | undefined)
+      ?.audit_history_coverage;
+    return coverage === "complete" || coverage === "legacy_incomplete" ? coverage : undefined;
+  }
+
+  private deletedAgentRecord(row: PostgresRow): DeletedAgentAuditRecord {
+    const disposition = text(row, "audit_disposition");
+    const coverage = text(row, "audit_history_coverage");
+    if (
+      !["keep", "delete_requested", "deleted"].includes(disposition) ||
+      !["complete", "legacy_incomplete"].includes(coverage)
+    ) {
+      throw new PersistedStateInvalidError("The deleted Agent has invalid audit lifecycle state.");
+    }
+    return {
+      agentId: text(row, "agent_id"),
+      namespaceId: text(row, "namespace_id"),
+      name: text(row, "name"),
+      deletedByActorId: text(row, "deleted_by_actor_id"),
+      deletedAt: timestamp(row, "deleted_at"),
+      auditDisposition: disposition as DeletedAgentAuditRecord["auditDisposition"],
+      auditHistoryCoverage: coverage as DeletedAgentAuditRecord["auditHistoryCoverage"],
+    };
+  }
+
+  async findDeletedAgentAudit(unit: PlatformUnitOfWork, namespaceId: string, agentId: string) {
+    const result = await this.queryInTransaction(
+      unit,
+      "SELECT agent_id,namespace_id,name,deleted_by_actor_id,deleted_at,audit_disposition,audit_history_coverage FROM occ.deleted_agents WHERE namespace_id=$1 AND agent_id=$2",
+      [namespaceId, agentId],
+    );
+    return result.rows[0] ? this.deletedAgentRecord(result.rows[0] as PostgresRow) : undefined;
+  }
+
+  async listDeletedAgentAudit(
+    unit: PlatformUnitOfWork,
+    namespaceId: string,
+    after: DeletedAgentPosition | undefined,
+    limit: number,
+  ) {
+    const result = await this.queryInTransaction(
+      unit,
+      `SELECT agent_id,namespace_id,name,deleted_by_actor_id,deleted_at,audit_disposition,audit_history_coverage,
+              to_char(deleted_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time
+         FROM occ.deleted_agents WHERE namespace_id=$1
+          AND ($2::timestamptz IS NULL OR deleted_at < $2::timestamptz OR (deleted_at=$2::timestamptz AND agent_id>$3))
+        ORDER BY deleted_at DESC,agent_id ASC LIMIT $4`,
+      [namespaceId, after?.deletedAt ?? null, after?.agentId ?? null, limit],
+    );
+    return result.rows.map((value) => {
+      const row = value as PostgresRow;
+      const record = this.deletedAgentRecord(row);
+      return { record, position: { deletedAt: text(row, "cursor_time"), agentId: record.agentId } };
+    });
+  }
+
+  private deletionJob(row: PostgresRow) {
+    return {
+      agentId: text(row, "agent_id"),
+      namespaceId: text(row, "namespace_id"),
+      requestedBy: text(row, "requested_by"),
+      policyVersion: text(row, "policy_version"),
+      requestedAt: timestamp(row, "requested_at"),
+      completedAt: row.completed_at == null ? null : timestamp(row, "completed_at"),
+      blockedReason:
+        row.blocked_reason === "LEGACY_HISTORY_INCOMPLETE"
+          ? ("LEGACY_HISTORY_INCOMPLETE" as const)
+          : null,
+      previouslyReportedCompletedAt:
+        row.previously_reported_completed_at == null
+          ? null
+          : timestamp(row, "previously_reported_completed_at"),
+    };
+  }
+  async requestAgentAuditDeletion(
+    unit: PlatformUnitOfWork,
+    namespaceId: string,
+    agentId: string,
+    actorId: string,
+  ) {
+    const result = await this.queryInTransaction(
+      unit,
+      `WITH prior AS MATERIALIZED (
+         SELECT EXISTS (SELECT 1 FROM occ.agent_audit_deletion_jobs WHERE namespace_id=$1 AND agent_id=$2) AS existed
+       ), requested AS MATERIALIZED (
+         SELECT occ.request_agent_audit_deletion($1,$2,$3) AS job, NOT existed AS created FROM prior
+       ) SELECT (job).*, created FROM requested`,
+      [namespaceId, agentId, actorId],
+    );
+    const row = decodeQueryRows(result)[0]!;
+    return { job: this.deletionJob(row), created: row.created === true };
+  }
+  async agentAuditDeletionStatus(unit: PlatformUnitOfWork, namespaceId: string, agentId: string) {
+    const result = await this.queryInTransaction(
+      unit,
+      "SELECT * FROM occ.agent_audit_deletion_jobs WHERE namespace_id=$1 AND agent_id=$2",
+      [namespaceId, agentId],
+    );
+    const row = decodeQueryRows(result)[0];
+    return row ? this.deletionJob(row) : undefined;
   }
 
   async listAgentAuditInTransaction(
@@ -3055,8 +3852,56 @@ export class PostgresPlatformState implements PlatformStateStore {
       selection.after?.occurredAt ?? null,
       selection.after?.id ?? null,
       selection.limit + 1,
+      selection.projectionVersion ?? 5,
     ]);
     return decodeQueryRows(result).map(projectAgentAuditRow);
+  }
+
+  async findAgentAuditContent(
+    unit: PlatformUnitOfWork,
+    namespaceId: string,
+    agentId: string,
+    auditEventId: string,
+    ref: string,
+  ): Promise<SealedAuditContent | undefined> {
+    const result = await this.queryInTransaction(
+      unit,
+      `SELECT d.kind,d.original_status,d.policy_version,d.ref,d.expires_at,p.key_id,p.media_type,p.sealed
+      FROM occ.audit_content_descriptors d JOIN occ.audit_events e ON e.id=d.event_id
+      JOIN occ.audit_content_payloads p ON p.ref=d.ref
+      WHERE d.namespace_id=$1 AND d.agent_id=$2 AND d.event_id=$3 AND d.ref=$4::uuid
+        AND e.namespace_id=$1 AND e.resource_kind='agent' AND e.resource_id=$2
+        AND p.installation_id=(SELECT id FROM occ.installation)
+        AND d.removed_at IS NULL AND d.expires_at > clock_timestamp()`,
+      [namespaceId, agentId, auditEventId, ref],
+    );
+    const row = result.rows[0] as
+      | {
+          kind: AuditContentKind;
+          original_status: "captured" | "truncated" | "redacted";
+          policy_version: string;
+          ref: string;
+          expires_at: Date;
+          key_id: string;
+          media_type: "text/plain" | "application/json";
+          sealed: Buffer;
+        }
+      | undefined;
+    if (!row) {
+      return undefined;
+    }
+    return {
+      descriptor: {
+        kind: row.kind,
+        status: row.original_status,
+        capturePolicyVersion: row.policy_version,
+        ref: row.ref,
+      },
+      keyId: row.key_id,
+      mediaType: row.media_type,
+      sealed: row.sealed.toString("base64"),
+      expiresAt: row.expires_at.toISOString(),
+    };
   }
 
   async findAgentAuditMessageLink(
@@ -3193,11 +4038,13 @@ export class PostgresPlatformState implements PlatformStateStore {
         return;
       }
       const { work, action, reasonCode, outcome } = observation;
+      const agentId = work.agentId ?? observation.provisioningAgentId;
+      const revisionId = work.revisionId ?? repositoryCleanupRevisionId(work);
       const resource =
-        work.revisionId !== undefined
-          ? { kind: "agent_revision" as const, id: work.revisionId, namespaceId: work.namespaceId }
-          : work.agentId !== undefined
-            ? { kind: "agent" as const, id: work.agentId, namespaceId: work.namespaceId }
+        revisionId !== undefined
+          ? { kind: "agent_revision" as const, id: revisionId, namespaceId: work.namespaceId }
+          : agentId !== undefined
+            ? { kind: "agent" as const, id: agentId, namespaceId: work.namespaceId }
             : { kind: "namespace" as const, id: work.namespaceId, namespaceId: work.namespaceId };
       const created = receiptAuditFactory.create({
         installationId,
@@ -3212,7 +4059,7 @@ export class PostgresPlatformState implements PlatformStateStore {
           reasonCode,
           attemptCount: work.attemptCount,
           workId: work.idempotencyKey,
-          ...(work.agentId === undefined ? {} : { agentId: work.agentId }),
+          ...(agentId === undefined ? {} : { agentId }),
           ...(work.auditAttemptId === undefined || action === CONTROLLER_WORK_AUDIT_ACTIONS.queued
             ? {}
             : { attemptId: work.auditAttemptId, workState: work.state }),
@@ -3411,6 +4258,9 @@ export class PostgresPlatformState implements PlatformStateStore {
       committing = false;
       started = false;
       result = committedResult;
+      if (context.installationLoaded) {
+        this.knownInstallationId = context.installation?.id;
+      }
       committedAuditEvents = context.auditEvents;
     } catch (error) {
       discard ||= committing || transportError !== undefined || abandoned;
@@ -3632,6 +4482,12 @@ export class PostgresPlatformState implements PlatformStateStore {
           [sessionId, userId],
         );
         return session.rowCount === 1;
+      },
+      holdCredentialProxyAdmission: async () => {
+        const installation = await this.requireInitialized(context);
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+          `occ:credential-proxy-admission:${installation.id}`,
+        ]);
       },
       holdIAMConfiguration: async (mode) => {
         // A transaction-scoped advisory lock: no row stands for the whole configuration.
@@ -3998,21 +4854,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       bindings: SecretBindings | undefined,
       gatewayTokenServiceInstanceId?: string,
     ): Promise<void> => {
-      const secretIds = referencedBindingIds(namespaceId, bindings, "secret");
-      if (secretIds.length > 0) {
-        const found = decodeQueryRows(
-          await client.query(
-            `SELECT id FROM occ.secrets
-               WHERE namespace_id = $1 AND id = ANY($2::text[])
-               ORDER BY id`,
-            [namespaceId, secretIds],
-          ),
-        );
-        if (found.length !== secretIds.length) {
-          throw new ScopeViolationError("Secret bindings reference unavailable Secret metadata.");
-        }
-      }
-      const sourceIds = referencedBindingIds(namespaceId, bindings, "credential_source");
+      const sourceIds = referencedBindingIds(namespaceId, bindings);
       if (sourceIds.length > 0) {
         const found = decodeQueryRows(
           await client.query(
@@ -4191,79 +5033,30 @@ export class PostgresPlatformState implements PlatformStateStore {
                  FROM occ.credential_source_secrets
                  WHERE namespace_id = $1 AND secret_id = $2
                  UNION
-                 SELECT 'configuration', c.id
-                 FROM occ.configurations AS c,
-                      jsonb_each(COALESCE(c.secret_bindings, '{}'::jsonb)) AS binding(env, value)
-                 WHERE c.namespace_id = $1
-                   AND binding.value #>> '{source,kind}' = 'secret'
-                   AND binding.value #>> '{source,namespaceId}' = $1
-                   AND binding.value #>> '{source,id}' = $2
-                 UNION
-                 SELECT 'agent', a.id
-                 FROM occ.agents AS a
-                 JOIN occ.agent_revisions AS r
-                   ON r.namespace_id = a.namespace_id
-                  AND r.agent_id = a.id
-                  AND r.id = a.active_revision_id,
-                      jsonb_each(COALESCE(r.admitted_spec->'secret_bindings', '{}'::jsonb))
-                        AS binding(env, value)
-                 WHERE a.namespace_id = $1
-                   AND binding.value #>> '{source,kind}' = 'secret'
-                   AND binding.value #>> '{source,namespaceId}' = $1
-                   AND binding.value #>> '{source,id}' = $2
-                 UNION
-                 SELECT 'agent', w.agent_id
-                 FROM occ.controller_work AS w
-                 JOIN occ.agent_revisions AS r
-                   ON r.namespace_id = w.namespace_id
-                  AND r.agent_id = w.agent_id
-                  AND r.id = w.revision_id,
-                      jsonb_each(COALESCE(r.admitted_spec->'secret_bindings', '{}'::jsonb))
-                        AS binding(env, value)
-                 WHERE w.namespace_id = $1
-                   AND w.state IN ('queued', 'claimed')
-                   AND binding.value #>> '{source,kind}' = 'secret'
-                   AND binding.value #>> '{source,namespaceId}' = $1
-                   AND binding.value #>> '{source,id}' = $2
-                 UNION
                  SELECT 'agent', id FROM occ.agents
-                 WHERE namespace_id = $1 AND (harness_auth_secret_id = $2 OR network_proxy_secret_id = $2)
+                 WHERE namespace_id = $1 AND harness_auth_secret_id = $2
                  UNION
                  SELECT 'agent', a.id FROM occ.agents AS a
                  JOIN occ.agent_revisions AS r ON r.namespace_id = a.namespace_id
                    AND r.agent_id = a.id AND r.id = a.active_revision_id
                  WHERE a.namespace_id = $1
-                   AND ((r.admitted_spec #>> '{harness_auth,source,kind}' = 'secret'
-                         AND r.admitted_spec #>> '{harness_auth,source,id}' = $2)
-                        OR r.network_proxy_secret_id = $2)
+                   AND r.admitted_spec #>> '{harness_auth,source,kind}' = 'secret'
+                   AND r.admitted_spec #>> '{harness_auth,source,id}' = $2
                  UNION
                  SELECT 'agent', w.agent_id FROM occ.controller_work AS w
                  JOIN occ.agent_revisions AS r ON r.namespace_id = w.namespace_id
                    AND r.agent_id = w.agent_id AND r.id = w.revision_id
                  WHERE w.namespace_id = $1 AND w.state IN ('queued', 'claimed')
-                   AND ((r.admitted_spec #>> '{harness_auth,source,kind}' = 'secret'
-                         AND r.admitted_spec #>> '{harness_auth,source,id}' = $2)
-                        OR r.network_proxy_secret_id = $2)
+                   AND r.admitted_spec #>> '{harness_auth,source,kind}' = 'secret'
+                   AND r.admitted_spec #>> '{harness_auth,source,id}' = $2
                  UNION
                  -- A queued or running guided provisioning plan creates its Configuration and
                  -- Agent from these references later. A failed plan does not block: nothing
                  -- removes it, and reading or retrying it then names the deleted Secret.
                  SELECT 'provisioning_request', p.work_id FROM occ.agent_provisioning_work AS p
                  WHERE p.namespace_id = $1 AND p.status IN ('queued', 'running')
-                   AND (
-                     EXISTS (
-                       SELECT 1
-                       FROM jsonb_each(
-                         COALESCE(p.plan #> '{configuration,secretBindings}', '{}'::jsonb)
-                       ) AS binding(env, value)
-                       WHERE binding.value #>> '{source,kind}' = 'secret'
-                         AND binding.value #>> '{source,namespaceId}' = $1
-                         AND binding.value #>> '{source,id}' = $2
-                     ) OR (
-                       p.plan #>> '{harnessAuth,source,kind}' = 'secret'
-                       AND p.plan #>> '{harnessAuth,source,id}' = $2
-                     ) OR p.plan #>> '{networkProxy,credentialSecretId}' = $2
-                   )
+                   AND p.plan #>> '{harnessAuth,source,kind}' = 'secret'
+                   AND p.plan #>> '{harnessAuth,source,id}' = $2
                ) AS reference
                WHERE EXISTS (
                  SELECT 1 FROM occ.secrets AS s
@@ -4316,7 +5109,7 @@ export class PostgresPlatformState implements PlatformStateStore {
     ): Promise<Readonly<ServiceAccount> | undefined> => {
       const found = decodeQueryRows(
         await client.query(
-          `SELECT s.id, s.namespace_id, s.name, s.credential
+          `SELECT s.id, s.namespace_id, s.name, s.credential_source_id
              FROM occ.service_accounts AS s
              JOIN occ.namespaces AS n ON n.id = s.namespace_id AND n.deleted_at IS NULL
              WHERE s.namespace_id = $1 AND s.id = $2${lock ? " FOR UPDATE OF s" : ""}`,
@@ -4805,6 +5598,7 @@ export class PostgresPlatformState implements PlatformStateStore {
                  WHERE w.namespace_id = $1 AND w.state IN ('queued', 'claimed')
                    AND ((r.admitted_spec #>> '{harness_auth,method}' = 'credential_source'
                          AND r.admitted_spec #>> '{harness_auth,sourceId}' = $2)
+                     OR r.network_proxy_credential_source_id = $2
                      OR r.admitted_spec->'credential_sources' @> jsonb_build_array(
                           jsonb_build_object('sourceId', $2::text))
                      OR EXISTS (
@@ -4822,7 +5616,7 @@ export class PostgresPlatformState implements PlatformStateStore {
                    AND binding.value #>> '{source,id}' = $2
                ) OR EXISTS (
                  SELECT 1 FROM occ.agents
-                 WHERE namespace_id = $1 AND harness_auth_credential_source_id = $2
+                 WHERE namespace_id = $1 AND (harness_auth_credential_source_id = $2 OR network_proxy_credential_source_id = $2)
                ) OR EXISTS (
                  SELECT 1 FROM occ.agent_credential_sources
                  WHERE namespace_id = $1 AND credential_source_id = $2
@@ -4833,6 +5627,7 @@ export class PostgresPlatformState implements PlatformStateStore {
                  WHERE a.namespace_id = $1
                    AND ((r.admitted_spec #>> '{harness_auth,method}' = 'credential_source'
                          AND r.admitted_spec #>> '{harness_auth,sourceId}' = $2)
+                     OR r.network_proxy_credential_source_id = $2
                      OR r.admitted_spec->'credential_sources' @> jsonb_build_array(
                           jsonb_build_object('sourceId', $2::text))
                      OR EXISTS (
@@ -4850,12 +5645,12 @@ export class PostgresPlatformState implements PlatformStateStore {
                  JOIN occ.agent_revisions AS predecessor ON predecessor.namespace_id = a.namespace_id
                    AND predecessor.agent_id = a.id AND predecessor.revision_number < active.revision_number
                  WHERE a.namespace_id = $1
-                   AND EXISTS (
+                   AND (predecessor.network_proxy_credential_source_id = $2 OR EXISTS (
                      SELECT 1 FROM jsonb_each(COALESCE(predecessor.admitted_spec->'secret_bindings', '{}'::jsonb)) AS binding(env, value)
                      WHERE binding.value #>> '{source,kind}' = 'credential_source'
                        AND binding.value #>> '{source,namespaceId}' = $1
                        AND binding.value #>> '{source,id}' = $2
-                   )
+                   ))
                    AND NOT EXISTS (
                      SELECT 1 FROM occ.agent_revisions AS retired_by
                      JOIN occ.controller_work AS completed ON completed.namespace_id = retired_by.namespace_id
@@ -4874,6 +5669,7 @@ export class PostgresPlatformState implements PlatformStateStore {
                  WHERE p.namespace_id = $1 AND p.status IN ('queued', 'running')
                    AND ((p.plan #>> '{harnessAuth,method}' = 'credential_source'
                          AND p.plan #>> '{harnessAuth,sourceId}' = $2)
+                     OR p.plan #>> '{networkProxy,credentialSourceId}' = $2
                      OR EXISTS (
                        SELECT 1 FROM jsonb_each(COALESCE(p.plan #> '{configuration,secretBindings}', '{}'::jsonb)) AS binding(env, value)
                        WHERE binding.value #>> '{source,kind}' = 'credential_source'
@@ -4918,7 +5714,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       findServiceAccountByCredentialSource: async (namespaceId, sourceId) => {
         const found = decodeQueryRows(
           await client.query(
-            `SELECT s.id, s.namespace_id, s.name, s.credential
+            `SELECT s.id, s.namespace_id, s.name, s.credential_source_id
                FROM occ.service_accounts AS s
                JOIN occ.namespaces AS n ON n.id = s.namespace_id AND n.deleted_at IS NULL
               WHERE s.namespace_id = $1 AND s.credential_source_id = $2`,
@@ -4931,7 +5727,7 @@ export class PostgresPlatformState implements PlatformStateStore {
         Object.freeze(
           decodeQueryRows(
             await client.query(
-              `SELECT s.id, s.namespace_id, s.name, s.credential
+              `SELECT s.id, s.namespace_id, s.name, s.credential_source_id
                  FROM occ.service_accounts AS s
                  JOIN occ.namespaces AS n ON n.id = s.namespace_id AND n.deleted_at IS NULL
                  WHERE s.namespace_id = $1
@@ -4973,27 +5769,22 @@ export class PostgresPlatformState implements PlatformStateStore {
         }
         await client.query(
           `INSERT INTO occ.service_accounts
-           (id, namespace_id, name, credential)
-           VALUES ($1, $2, $3, $4::jsonb)`,
-          [
-            account.id,
-            account.namespaceId,
-            account.name,
-            account.credential === undefined ? null : JSON.stringify(account.credential),
-          ],
+           (id, namespace_id, name, credential_source_id)
+           VALUES ($1, $2, $3, $4)`,
+          [account.id, account.namespaceId, account.name, account.credentialSourceId ?? null],
         );
         return immutableCopy(account);
       },
-      updateCredential: async (namespaceId, serviceAccountId, credential) => {
+      setCredentialSource: async (namespaceId, serviceAccountId, credentialSourceId) => {
         const updated = decodeQueryRows(
           await client.query(
             `UPDATE occ.service_accounts AS s
-               SET credential = $3::jsonb
+               SET credential_source_id = $3
                FROM occ.namespaces AS n
                WHERE s.namespace_id = $1 AND s.id = $2
                  AND n.id = s.namespace_id AND n.deleted_at IS NULL
-               RETURNING s.id, s.namespace_id, s.name, s.credential`,
-            [namespaceId, serviceAccountId, JSON.stringify(credential)],
+               RETURNING s.id, s.namespace_id, s.name, s.credential_source_id`,
+            [namespaceId, serviceAccountId, credentialSourceId],
           ),
         )[0];
         return updated === undefined ? undefined : serviceAccountFromRow(updated);
@@ -5090,7 +5881,7 @@ export class PostgresPlatformState implements PlatformStateStore {
         await client.query(
           `SELECT a.id, a.namespace_id, a.name, a.configuration_id, a.execution_mode,
                     a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources,
-                    a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_secret_id
+                    a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_credential_source_id
              FROM occ.agents AS a
              JOIN occ.namespaces AS n ON n.id = a.namespace_id AND n.deleted_at IS NULL
              WHERE a.namespace_id = $1 AND a.id = $2${lock ? " FOR UPDATE OF a" : ""}`,
@@ -5160,7 +5951,7 @@ export class PostgresPlatformState implements PlatformStateStore {
         await client.query(
           `SELECT a.id, a.namespace_id, a.name, a.configuration_id, a.execution_mode,
                       a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources,
-                      a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_secret_id
+                      a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_credential_source_id
                FROM occ.agents AS a
                JOIN occ.namespaces AS n ON n.id = a.namespace_id AND n.deleted_at IS NULL
                WHERE a.namespace_id = $1 ORDER BY a.created_at, a.id`,
@@ -5255,6 +6046,13 @@ export class PostgresPlatformState implements PlatformStateStore {
         const row = await findAgentRow(namespaceId, agentId);
         return row === undefined ? undefined : agentFromRow(row);
       },
+      hasDeletedAgent: async (namespaceId, agentId) =>
+        (
+          await client.query(
+            "SELECT 1 FROM occ.deleted_agents WHERE namespace_id=$1 AND agent_id=$2",
+            [namespaceId, agentId],
+          )
+        ).rowCount === 1,
       findAgentForBrowsing: async (namespaceId, agentId) => {
         const row = await findAgentRow(namespaceId, agentId);
         return row === undefined ? undefined : agentForBrowsingFromRow(row);
@@ -5342,7 +6140,7 @@ export class PostgresPlatformState implements PlatformStateStore {
            (id, namespace_id, name, configuration_id, backend_id, execution_mode,
              service_principal_id, harness_auth, active_revision_id, created_at, plugins,
              plugin_approvers, repository_access, credential_sources, gateway_managed_mode, plugin_driver,
-             network_proxy_url, network_proxy_secret_id)
+             network_proxy_url, network_proxy_credential_source_id)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11::jsonb, $12::jsonb,
                     $13::jsonb, $14::jsonb, $15, $16::jsonb, $17, $18)`,
           [
@@ -5363,7 +6161,7 @@ export class PostgresPlatformState implements PlatformStateStore {
             saved.gatewayManagedMode,
             saved.pluginDriver === undefined ? null : JSON.stringify(saved.pluginDriver),
             saved.networkProxy?.url ?? null,
-            saved.networkProxy?.credentialSecretId ?? null,
+            saved.networkProxy?.credentialSourceId ?? null,
           ],
         );
         await client.query(
@@ -5416,13 +6214,13 @@ export class PostgresPlatformState implements PlatformStateStore {
                    gateway_managed_mode = COALESCE($17::boolean, a.gateway_managed_mode),
                    plugin_driver = CASE WHEN $18::boolean THEN $19::jsonb ELSE a.plugin_driver END,
                    network_proxy_url = CASE WHEN $20::boolean THEN $21::text ELSE a.network_proxy_url END,
-                   network_proxy_secret_id = CASE WHEN $20::boolean THEN $22::text ELSE a.network_proxy_secret_id END
+                   network_proxy_credential_source_id = CASE WHEN $20::boolean THEN $22::text ELSE a.network_proxy_credential_source_id END
                FROM occ.namespaces AS n
                WHERE a.namespace_id = $1 AND a.id = $2
                  AND n.id = a.namespace_id AND n.deleted_at IS NULL
                  RETURNING a.id, a.namespace_id, a.name, a.configuration_id, a.execution_mode,
                           a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources,
-                          a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_secret_id`,
+                          a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_credential_source_id`,
             [
               namespaceId,
               agentId,
@@ -5449,7 +6247,7 @@ export class PostgresPlatformState implements PlatformStateStore {
               pluginDriver == null ? null : JSON.stringify(pluginDriver),
               networkProxy !== undefined,
               networkProxy?.url ?? null,
-              networkProxy?.credentialSecretId ?? null,
+              networkProxy?.credentialSourceId ?? null,
             ],
           ),
         )[0];
@@ -5470,7 +6268,7 @@ export class PostgresPlatformState implements PlatformStateStore {
                   AND n.id = a.namespace_id AND n.deleted_at IS NULL
                   RETURNING a.id, a.namespace_id, a.name, a.configuration_id, a.execution_mode,
                           a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources,
-                          a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_secret_id`,
+                          a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_credential_source_id`,
             [namespaceId, agentId, expectedRevisionId ?? null, candidateRevisionId],
           ),
         )[0];
@@ -5485,7 +6283,7 @@ export class PostgresPlatformState implements PlatformStateStore {
                  AND n.id = a.namespace_id AND n.deleted_at IS NULL
                 RETURNING a.id, a.namespace_id, a.name, a.configuration_id, a.execution_mode,
                          a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources,
-                         a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_secret_id`,
+                         a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_credential_source_id`,
             [namespaceId, agentId, expectedRevisionId],
           ),
         )[0];
@@ -5502,7 +6300,7 @@ export class PostgresPlatformState implements PlatformStateStore {
                  AND n.id = a.namespace_id AND n.deleted_at IS NULL
                 RETURNING a.id, a.namespace_id, a.name, a.configuration_id, a.execution_mode,
                          a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources,
-                         a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_secret_id`,
+                         a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_credential_source_id`,
             [namespaceId, agentId, expectedStates, next],
           ),
         )[0];
@@ -5522,7 +6320,7 @@ export class PostgresPlatformState implements PlatformStateStore {
                  AND n.id = a.namespace_id AND n.deleted_at IS NULL
                RETURNING a.id, a.namespace_id, a.name, a.configuration_id, a.execution_mode,
                          a.backend_id, a.plugins, a.plugin_driver, a.plugin_approvers, a.repository_access, a.service_principal_id, a.harness_auth, a.credential_sources,
-                         a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_secret_id`,
+                         a.active_revision_id, a.desired_runtime_state, a.status, a.created_at, a.sandbox_policy_editing, a.gateway_managed_mode, a.network_proxy_url, a.network_proxy_credential_source_id`,
             [namespaceId, agentId, expectedStatuses, next],
           ),
         )[0];
@@ -5538,7 +6336,8 @@ export class PostgresPlatformState implements PlatformStateStore {
       const found = decodeQueryRows(
         await client.query(
           `SELECT r.id, r.namespace_id, r.agent_id, r.revision_number, r.backend_id,
-                      r.admitted_spec, r.gateway_managed_mode, r.network_proxy_url, r.network_proxy_secret_id, r.network_proxy_admission,
+                      r.admitted_spec, r.gateway_managed_mode, r.network_proxy_url, r.network_proxy_credential_source_id, r.network_proxy_admission,
+                      r.network_proxy_token_service_instance_id,
                       r.admitted_at, a.service_principal_id
                FROM occ.agent_revisions AS r
                JOIN occ.agents AS a ON a.namespace_id = r.namespace_id AND a.id = r.agent_id
@@ -5557,7 +6356,8 @@ export class PostgresPlatformState implements PlatformStateStore {
       const found = decodeQueryRows(
         await client.query(
           `SELECT r.id, r.namespace_id, r.agent_id, r.revision_number, r.backend_id,
-                      r.admitted_spec, r.gateway_managed_mode, r.network_proxy_url, r.network_proxy_secret_id, r.network_proxy_admission,
+                      r.admitted_spec, r.gateway_managed_mode, r.network_proxy_url, r.network_proxy_credential_source_id, r.network_proxy_admission,
+                      r.network_proxy_token_service_instance_id,
                       r.admitted_at, a.service_principal_id
                FROM occ.agent_revisions AS r
                JOIN occ.agents AS a ON a.namespace_id = r.namespace_id AND a.id = r.agent_id
@@ -5610,6 +6410,42 @@ export class PostgresPlatformState implements PlatformStateStore {
         Object.freeze(
           (await listRevisionRows(namespaceId, agentId)).map(revisionForBrowsingFromRow),
         ),
+      hasConflictingCredentialProxyRevision: async (selection, source) => {
+        const sourceBinding =
+          source === undefined
+            ? null
+            : JSON.stringify({
+                bindings: [
+                  {
+                    sourceRef: {
+                      kind: source.kind,
+                      id: source.id,
+                      namespaceId: source.namespaceId,
+                    },
+                  },
+                ],
+              });
+        const found = await client.query(
+          `SELECT EXISTS (
+             SELECT 1
+             FROM occ.agent_revisions AS r
+             WHERE r.admitted_spec ? 'credential_deployment'
+               AND ($1::text IS NULL OR
+                 (r.admitted_spec #>> '{credential_deployment,driver,id}',
+                  r.admitted_spec #>> '{credential_deployment,driver,implementation}')
+                   IS DISTINCT FROM ($1::text, $2::text))
+               AND ($3::text IS NULL OR (r.namespace_id = $3 AND
+                 (r.admitted_spec->'credential_deployment') @> $4::jsonb))
+           ) AS present`,
+          [
+            selection?.id ?? null,
+            selection?.implementation ?? null,
+            source?.namespaceId ?? null,
+            sourceBinding,
+          ],
+        );
+        return decodeQueryRows(found)[0]?.present === true;
+      },
       listRevisionMetadata: async (namespaceId, agentId) =>
         Object.freeze(
           decodeQueryRows(
@@ -5631,10 +6467,10 @@ export class PostgresPlatformState implements PlatformStateStore {
         const found = decodeQueryRows(
           await client.query(
             `SELECT p.id, p.namespace_id, p.agent_id, p.revision_number, p.backend_id,
-                      p.admitted_at, p.network_proxy_url, p.network_proxy_secret_id, s.configuration_id, s.configuration_generation, s.harness
+                      p.admitted_at, p.network_proxy_url, p.network_proxy_credential_source_id, s.configuration_id, s.configuration_generation, s.harness
                FROM (
                  SELECT r.id, r.namespace_id, r.agent_id, r.revision_number, r.backend_id,
-                        r.admitted_at, r.admitted_spec, r.network_proxy_url, r.network_proxy_secret_id
+                        r.admitted_at, r.admitted_spec, r.network_proxy_url, r.network_proxy_credential_source_id
                  FROM occ.agent_revisions AS r
                  JOIN occ.agents AS a ON a.namespace_id = r.namespace_id AND a.id = r.agent_id
                  JOIN occ.namespaces AS n ON n.id = r.namespace_id AND n.deleted_at IS NULL
@@ -5797,8 +6633,8 @@ export class PostgresPlatformState implements PlatformStateStore {
         const admitted = await client.query(
           `INSERT INTO occ.agent_revisions
            (id, namespace_id, agent_id, revision_number, backend_id, admitted_spec, gateway_managed_mode, admitted_at, first_deployment_digest,
-            network_proxy_url, network_proxy_secret_id, network_proxy_admission)
-           VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, clock_timestamp(), $8, $9, $10, $11)
+            network_proxy_url, network_proxy_credential_source_id, network_proxy_admission, network_proxy_token_service_instance_id)
+           VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, clock_timestamp(), $8, $9, $10, $11, $12)
            RETURNING admitted_at`,
           [
             revision.id,
@@ -5819,9 +6655,6 @@ export class PostgresPlatformState implements PlatformStateStore {
               ...(revision.sandboxDriverId === undefined
                 ? {}
                 : { sandbox_driver_id: revision.sandboxDriverId }),
-              ...(revision.secretDriverId === undefined
-                ? {}
-                : { secret_driver_id: revision.secretDriverId }),
               ...(secretBindings === undefined ? {} : { secret_bindings: secretBindings }),
               ...(revision.gatewayTokenServiceInstanceId === undefined
                 ? {}
@@ -5858,8 +6691,9 @@ export class PostgresPlatformState implements PlatformStateStore {
             revision.gatewayManagedMode,
             firstDeploymentDigest ?? null,
             revision.networkProxy?.url ?? null,
-            revision.networkProxy?.credentialSecretId ?? null,
+            revision.networkProxy?.credentialSourceId ?? null,
             networkProxyAdmission ?? null,
+            revision.networkProxyTokenServiceInstanceId ?? null,
           ],
         );
         const [stamped] = decodeQueryRows(admitted);
@@ -6106,10 +6940,32 @@ export class PostgresPlatformState implements PlatformStateStore {
           );
         }
         if (!(await lockTarget(namespace.id, binding.resourceKind, binding.resourceId))) {
-          throw new IAMPolicyValidationError(
-            "/resourceId",
-            "The IAM AccessBinding target does not exist in this Namespace or is being deleted.",
-          );
+          const deleted =
+            binding.resourceKind === "agent" &&
+            (
+              await client.query("SELECT occ.hold_deleted_agent($1,$2) AS held", [
+                namespace.id,
+                binding.resourceId,
+              ])
+            ).rows.some((row) => (row as { held?: boolean }).held === true);
+          if (!deleted) {
+            throw new IAMPolicyValidationError(
+              "/resourceId",
+              "The IAM AccessBinding target does not exist in this Namespace or is being deleted.",
+            );
+          }
+          if (
+            role.permissions.some(
+              (permission) =>
+                permission.resourceKind !== "agent" ||
+                !["read_audit", "read_audit_content", "delete_audit"].includes(permission.action),
+            )
+          ) {
+            throw new IAMPolicyValidationError(
+              "/roleId",
+              "A deleted Agent binding can grant only audit permissions.",
+            );
+          }
         }
         await client.query(
           `INSERT INTO occ.iam_access_bindings
@@ -6674,7 +7530,8 @@ export class PostgresPlatformState implements PlatformStateStore {
             if (work.auditAttemptId !== undefined) {
               this.observeWorkAudit(
                 {
-                  work: { ...work, agentId: updated[0].agent_id as string },
+                  work,
+                  provisioningAgentId: updated[0].agent_id as string,
                   action: CONTROLLER_WORK_AUDIT_ACTIONS.completed,
                   reasonCode: "PROVISIONING_HANDOFF",
                   outcome: "success",

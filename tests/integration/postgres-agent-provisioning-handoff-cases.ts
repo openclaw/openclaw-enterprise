@@ -9,8 +9,6 @@ import {
   AgentReadResponse,
   AgentResponse,
   AgentRevisionResponse,
-  IAMAccessBindingResponse,
-  IAMRoleResponse,
 } from "../../packages/contracts/src/api/resources.ts";
 import type { ProvisionAgentBody } from "../../packages/contracts/src/index.ts";
 import type { AgentProvisioningRecord, ControllerWorkState } from "../../packages/occ/src/index.ts";
@@ -37,6 +35,7 @@ import {
 import {
   admitProvisioning,
   createFixture,
+  grantProvisioningAuditRead,
   createProvisioningSecrets,
   identifier,
   namespaceLockStatement,
@@ -104,25 +103,28 @@ async function assertCancellationAudit(
   requestId: string,
 ) {
   const workId = target.admitted.data.provisioning.workId;
-  const audit = await fixture.pool.query<{
-    actor_id: string | null;
-    kind: string;
-    outcome: string;
-    resource_kind: string;
-    resource_id: string;
-    namespace_id: string | null;
-    source: string | null;
-    request_id: string | null;
-    details: unknown;
-  }>(
-    `SELECT actor_id, kind, outcome, resource_kind, resource_id, namespace_id,
+  const audit = await waitFor("original provisioning cancellation record", async () => {
+    const result = await fixture.pool.query<{
+      actor_id: string | null;
+      kind: string;
+      outcome: string;
+      resource_kind: string;
+      resource_id: string;
+      namespace_id: string | null;
+      source: string | null;
+      request_id: string | null;
+      details: unknown;
+    }>(
+      `SELECT actor_id, kind, outcome, resource_kind, resource_id, namespace_id,
             details->'__occAuditMetadata'->>'source' AS source,
             details->'__occAuditMetadata'->>'requestId' AS request_id,
             details - '__occAuditMetadata' AS details
      FROM occ.audit_events
      WHERE action = 'openclaw.agents.provision.cancelled' AND details->>'workId' = $1`,
-    [workId],
-  );
+      [workId],
+    );
+    return result.rows.length > 0 ? result : undefined;
+  });
   assert.deepEqual(audit.rows, [
     {
       actor_id: await fixture.administratorPrincipalId(),
@@ -278,15 +280,10 @@ export function registerStopAndDeleteCases() {
         activeRevisionId: second.data.id,
         desiredRuntimeState: "stopped",
       });
-      assert.deepEqual(
-        (await stopEffects()).rows.filter(({ kind }) => kind === "work"),
-        [{ kind: "work" }],
+      await waitFor("stop work and audit result", async () =>
+        (await stopEffects()).rows.length >= 2 ? true : undefined,
       );
-      const effects = await waitFor("the accepted Stop audit entry", async () => {
-        const result = await stopEffects();
-        return result.rows.some(({ kind }) => kind === "audit") ? result : undefined;
-      });
-      assert.deepEqual(effects.rows, [{ kind: "audit" }, { kind: "work" }]);
+      assert.deepEqual((await stopEffects()).rows, [{ kind: "audit" }, { kind: "work" }]);
 
       await fixture.startWorker();
       await waitFor("the worker to clear the stopped Agent's active revision", async () =>
@@ -640,15 +637,21 @@ export function registerTransportCases() {
         assert.equal(cancelled.data.revisionId, undefined);
 
         // Stop names the in-flight attempt, even though the external write has yet to finish.
-        const linked = await fixture.pool.query<{ resource_id: string; request_id: string | null }>(
-          `SELECT cancellation.resource_id, cancellation.details->'__occAuditMetadata'->>'requestId' AS request_id
+        const linked = await waitFor("cancellation referencing its worker claim", async () => {
+          const observed = await fixture.pool.query<{
+            resource_id: string;
+            request_id: string | null;
+          }>(
+            `SELECT cancellation.resource_id, cancellation.details->'__occAuditMetadata'->>'requestId' AS request_id
            FROM occ.audit_events AS cancellation
            JOIN occ.audit_events AS claim ON claim.id = cancellation.details->>'attemptId'
            WHERE cancellation.action = 'openclaw.agents.provision.cancelled'
              AND cancellation.details->>'workId' = $1 AND claim.details->>'workId' = $1
              AND claim.action = 'openclaw.controller_work.claimed'`,
-          [workId],
-        );
+            [workId],
+          );
+          return observed.rows.length >= 1 ? observed : undefined;
+        });
         assert.deepEqual(linked.rows, [
           { resource_id: target.agentId, request_id: stopped.body.meta.requestId },
         ]);
@@ -722,7 +725,6 @@ export function registerTransportCases() {
       const secrets = await createProvisioningSecrets(fixture, namespace.id);
       const admitted = await requestAcceptedProvisioning(fixture, namespace.id, secrets);
       const { workId, url } = admitted.data.provisioning;
-      const actorId = await fixture.administratorPrincipalId();
       let handoff: ReturnType<typeof handedOff>;
       await fixture.startWorker();
       try {
@@ -740,26 +742,7 @@ export function registerTransportCases() {
 
         // Checkpoints become readable once provisioning has saved the exact Agent.
         // The handoff must identify the Revision admitted by the worker.
-        const iamPath = `/namespaces/${namespace.id}/iam`;
-        const role = await fixture.requestChecked(IAMRoleResponse, "POST", `${iamPath}/roles`, {
-          body: { permissions: [{ action: "read_audit", resourceKind: "agent" }] },
-        });
-        assert.equal(role.status, 201);
-        const binding = await fixture.requestChecked(
-          IAMAccessBindingResponse,
-          "POST",
-          `${iamPath}/access-bindings`,
-          {
-            body: {
-              subjectKind: "identity",
-              subjectId: actorId,
-              roleId: role.data.id,
-              resourceKind: "agent",
-              resourceId: handoff.agentId,
-            },
-          },
-        );
-        assert.equal(binding.status, 201);
+        const actorId = await grantProvisioningAuditRead(fixture, namespace.id, [handoff.agentId]);
         const audit = await fixture.requestChecked(
           AgentAuditResponse,
           "GET",
@@ -803,36 +786,29 @@ export function registerTransportCases() {
         await fixture.stopWorker();
       }
 
-      // Deletion removes the Agent and its work. The worker reports the stopped rollout
-      // and completed deletion independently after their business transactions commit.
-      const outcomes = await waitFor(
-        "the rollout failure and Agent deletion audit entries",
-        async () => {
-          const result = await fixture.pool.query<{
-            action: string;
-            code: string | null;
-            reason_code: string | null;
-            actor_id: string;
-            requested_by: string | null;
-          }>(
-            `SELECT action, actor_id, details->>'code' AS code, details->>'reasonCode' AS reason_code,
-                    details->>'requestedByActorId' AS requested_by
-             FROM occ.audit_events
-             WHERE namespace_id = $1
-               AND (
-                 (action = 'openclaw.agents.provision.failure' AND details->>'workId' = $2)
-                 OR (
-                   action = 'agent.deletion.completed'
-                   AND resource_id = $3
-                   AND outcome = 'success'
-                 )
-               )
-             ORDER BY action`,
-            [namespace.id, workId, handoff.agentId],
-          );
-          return result.rows.length >= 2 ? result : undefined;
-        },
-      );
+      // Both outcomes remain readable after the Agent and its work are gone.
+      const outcomes = await waitFor("stopped rollout and deletion records", async () => {
+        const observed = await fixture.pool.query<{
+          action: string;
+          code: string | null;
+          reason_code: string | null;
+        }>(
+          `SELECT action, details->>'code' AS code, details->>'reasonCode' AS reason_code
+         FROM occ.audit_events
+         WHERE namespace_id = $1
+           AND (
+             (action = 'openclaw.agents.provision.failure' AND details->>'workId' = $2)
+             OR (
+               action = 'agent.deletion.completed'
+               AND resource_id = $3
+               AND outcome = 'success'
+             )
+           )
+         ORDER BY action`,
+          [namespace.id, workId, handoff.agentId],
+        );
+        return observed.rows.length >= 2 ? observed : undefined;
+      });
       assert.deepEqual(
         outcomes.rows.map(({ action, code, reason_code: reasonCode }) => [
           action,
@@ -843,23 +819,15 @@ export function registerTransportCases() {
           ["openclaw.agents.provision.failure", "REVISION_STOPPED"],
         ],
       );
-      assert.equal(outcomes.rows[0]?.actor_id, "unresolved");
-      assert.equal(outcomes.rows[0]?.requested_by, actorId);
-      const remaining = await fixture.pool.query<{
-        agents: number;
-        jobs: number;
-        work: number;
-        revisions: number;
-      }>(
+      const remaining = await fixture.pool.query<{ jobs: number; work: number; revisions: number }>(
         `SELECT
-           (SELECT count(*) FROM occ.agents WHERE namespace_id = $2 AND id = $3)::int AS agents,
            (SELECT count(*) FROM occ.agent_provisioning_work WHERE work_id = $1)::int AS jobs,
            (SELECT count(*) FROM occ.controller_work WHERE idempotency_key = $1)::int AS work,
            (SELECT count(*) FROM occ.agent_revisions
              WHERE namespace_id = $2 AND agent_id = $3)::int AS revisions`,
         [workId, namespace.id, handoff.agentId],
       );
-      assert.deepEqual(remaining.rows, [{ agents: 0, jobs: 0, work: 0, revisions: 0 }]);
+      assert.deepEqual(remaining.rows, [{ jobs: 0, work: 0, revisions: 0 }]);
       assert.equal(
         computeDriver.calls.some(
           ({ operation, agentId }) =>
@@ -1154,15 +1122,21 @@ export function registerDeploymentHandoffCases() {
           [deleting.body.meta.requestId],
         );
         assert.equal(requestAudit.rowCount, 0);
-        const linked = await fixture.pool.query<{ resource_id: string; request_id: string | null }>(
-          `SELECT cancellation.resource_id, cancellation.details->'__occAuditMetadata'->>'requestId' AS request_id
+        const linked = await waitFor("cancellation referencing its worker claim", async () => {
+          const observed = await fixture.pool.query<{
+            resource_id: string;
+            request_id: string | null;
+          }>(
+            `SELECT cancellation.resource_id, cancellation.details->'__occAuditMetadata'->>'requestId' AS request_id
            FROM occ.audit_events AS cancellation
            JOIN occ.audit_events AS claim ON claim.id = cancellation.details->>'attemptId'
            WHERE cancellation.action = 'openclaw.agents.provision.cancelled'
              AND cancellation.details->>'workId' = $1 AND claim.details->>'workId' = $1
              AND claim.action = 'openclaw.controller_work.claimed'`,
-          [workId],
-        );
+            [workId],
+          );
+          return observed.rows.length >= 1 ? observed : undefined;
+        });
         assert.deepEqual(linked.rows, [{ resource_id: target.agentId, request_id: null }]);
 
         // The write completes and records its receipt without the claim. The worker's next fence

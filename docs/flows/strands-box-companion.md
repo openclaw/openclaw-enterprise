@@ -1,7 +1,7 @@
 ---
 created: "2026-11-18"
-updated: "2026-12-03"
-last_updated_session: "authoring-run/4611a532-4905-48ed-9509-769ac8105948"
+updated: "2026-12-06"
+last_updated_session: "authoring-run/44368e55-3c0c-4437-b2bc-ff8b1448e9e0"
 ---
 
 # Run the Strands Box companion
@@ -58,19 +58,14 @@ On both listeners, the supervisor closes a connection if its TLS handshake has n
 ## Stock launcher
 
 The [opt-in preview](../reference/drivers/strands-box.md#stock-launcher-preview)
-uses the unmodified Box v0.3.3 release for Linux ARM64 (`arm64`) or Linux x86-64
-(`amd64`). Box v0.3.3 on Linux requires `EXPERIMENTAL_LINUX_SUPPORT=TRUE`, which
-both OCE launchers (`stock-launch.mjs` and `outer.mjs`) set when starting Box.
-Kubernetes supplies the provider key to the trusted launcher, which passes it to
-Box. The Agent and its children run inside Box in the same container. They must
-be unable to read the key from either process. The workspace node connects to
-the Gateway. The Agent has no Gateway tunnel. Its model traffic goes through Box
-to OpenAI.
+uses unmodified Box v0.3.3. Both launchers set `EXPERIMENTAL_LINUX_SUPPORT=TRUE`.
+Kubernetes supplies the model key to the trusted launcher, which passes it to Box.
+The Agent and its children run inside Box in the same container. They must be
+unable to read the key from either process. The workspace node connects to the
+Gateway. The Agent has no Gateway tunnel and reaches OpenAI through Box.
 
-Download the matching release distribution (`box-v0.3.3-linux-arm64.tar.gz` or
-`box-v0.3.3-linux-x86_64.tar.gz`) from the
-[Box v0.3.3 release](https://github.com/strands-agents/box/releases/tag/v0.3.3).
-Verify the archive and each extracted file against these SHA-256 digests before building.
+Verify the [Linux archive](https://github.com/strands-agents/box/releases/tag/v0.3.3)
+and extracted binaries before building.
 
 | Architecture | Artifact                         | SHA-256                                                            |
 | ------------ | -------------------------------- | ------------------------------------------------------------------ |
@@ -128,18 +123,23 @@ policy must remain in force for the full lifetime of the exemption.
    exemption before removing the guard. Deleting the policy or binding first
    removes protection even with `failurePolicy: Fail`.
 
-Box starts the workload in private Linux namespaces. The launcher replaces
-present sensitive procfs entries with empty mounts. Startup checks the masks
-and enforced profiles. No application sandbox is required. The listener waits
-up to 180 seconds for its pinned certificate receipt. A mismatch prevents
-Box from starting. The launcher then has 60 seconds to connect over the
-private socket for Harness frames. Loss of supervision ends the
-workload. If the [stock launcher](../../deploy/runtime/strands-box/stock-launch.mjs)
-receives `SIGTERM` or `SIGINT` during the version check, it stops the probe
-and waits for it to exit. If it is waiting for the control socket, it cancels
-the connection. In both cases it exits without launching Box. After launch,
-it forwards shutdown to Box.
-The key remains a startup snapshot.
+Box uses private Linux namespaces. The launcher masks sensitive procfs entries
+with empty mounts. Startup checks masks and profile enforcement. No application
+sandbox is required. The model key stays fixed after startup.
+
+The [supervisor](../../deploy/runtime/strands-box/outer.mjs) registers `SIGTERM`
+and `SIGINT` handlers before [waiting for the launcher](../../deploy/runtime/strands-box/stock-launch-transport.mjs).
+It allows 180 seconds for the pinned certificate receipt. A mismatch blocks
+launch. The launcher then has 60 seconds to connect to the private Harness socket.
+
+During either wait, these signals cancel receipt polling or
+close the listener and clear its timer. The supervisor closes any accepted
+socket and exits with status 0 without starting the Harness.
+
+On either signal, the [launcher](../../deploy/runtime/strands-box/stock-launch.mjs)
+stops the version probe and awaits its exit, or cancels its connection attempt.
+In either case it skips Box startup. After launch it forwards shutdown to Box.
+Loss of supervision ends the workload.
 
 ### Managed Source startup
 
@@ -165,25 +165,37 @@ confirms Pod and credential removal before settling withdrawal.
 
 ### Git renewal after release
 
-TokenService saves the replacement before the Proxy writes the refresh Secret.
-The Worker checks custody before and after reading it. Version, value and effective
-expiry must match. The local issuer checks the clock before serving the token.
+TokenService saves replacements before the Proxy updates the refresh Secret.
+Worker custody checks bracket the read and compare version, value and expiry.
+The local issuer checks expiry before use. Pending delivery or concurrent rotation
+allows retry next pass. Pending defers DNS refresh, retains the revision and
+grants no access. Persistent mismatches fail. Stop and withdrawal are unchanged.
 
-If delivery was pending or the version changed during the read, the Worker retries
-a stale version on the next pass. Pending delays DNS refresh without retiring the
-revision or granting access. Persistent mismatches fail. Stop and withdrawal are unchanged.
+Before writing `-refresh`, [`assertRenewalAuthorized`](../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts)
+runs `renewalAuthorizer` ([`installTokenServiceDriver`](../../apps/controller/src/composition/token-service.ts)),
+verifying driver selection, active revision state, binding snapshots, Git routes, and
+revision-wide pending credential or finite repository withdrawals. Live IAM
+`credential_source:operate` is checked only for the pushed Source, so losing `operate`
+on an unrelated Source does not block another Source's renewal without a pending withdrawal.
 
-A released OAuth Source has no Git delivery version. If custody's renewal push has not reached
-the Pod or was refused, the projection reads `pending` until the Pod's token expires, then fails
-with `CREDENTIAL_SOURCE_VERSION_CHANGED`.
+After launcher release, an unexpired OAuth token awaiting delivery is `pending`.
+A refresh entry matching custody can still report `ready`, while the daemon checks
+expiry on use. The Proxy rereads the Secret once only when the observed token has
+expired and custody reports a different version. Only a different, unexpired entry
+for that Source defers `CREDENTIAL_SOURCE_VERSION_CHANGED`; it stays `pending`
+until a later pass verifies the replacement against custody before reporting `ready`.
+An absent first Secret can be pending; an existing Secret without `tokens.json` fails.
 
-After release, [`credsd`](../../deploy/runtime/strands-box/stock-credsd.mjs)
-reads `-refresh` on each rotating token lookup. Git and draft requests share
-per-Source state. After rotation, expiry or a missing or malformed projection
-returns `REAUTH_REQUIRED`. The process rejects previously superseded versions,
-but cannot order unseen versions or revoke cached tokens. Each rotating answer carries
-an `expires_at` at most 30 seconds ahead, never past the token's expiry. Box's next request
-after that asks again and picks up a renewal only if it has reached the Pod.
+[`credsd`](../../deploy/runtime/strands-box/stock-credsd.mjs) closes the socket if
+buffered bytes plus the incoming chunk exceed 64 KiB. It checks before splitting
+lines and decoding UTF-8. Initial and refreshed tokens must contain 1–4096
+printable ASCII characters without spaces and must not start with `strands_box_`.
+
+Each rotating lookup reads `-refresh`. Git and draft requests share Source state.
+After rotation, expired, missing or malformed projections return `REAUTH_REQUIRED`.
+The daemon rejects superseded versions but cannot order unseen versions or revoke
+cached tokens. It caps `expires_at` at 30 seconds or token expiry, whichever comes
+first. Box can pick up a projected replacement on its next lookup.
 
 ## Kubernetes startup convergence
 
@@ -246,7 +258,16 @@ Configure branch and repository rules at the Git host.
 
 ## Debugging and Verification
 
-Run `node --test tests/conformance/strands-box-transport.test.ts` for channel limits, proxy handling and shutdown. When startup stalls, check for a refused native handshake, a failed child, or missing projected files. An HTTP 401 on the native listener indicates missing or invalid transport credentials. Inspect revision and Pod status without logging bearer headers or Secret values.
+Check transport, cancellation and framing.
+
+```sh
+node --test tests/conformance/strands-box-transport.test.ts \
+  tests/conformance/strands-box-runtime-guards.test.ts
+```
+
+For stalled startup, check the native handshake, child exit and projected files.
+HTTP 401 on the native listener indicates invalid or missing transport credentials.
+Inspect revision and Pod status. Keep bearer headers and Secret values out of logs.
 
 ## Related docs
 
@@ -259,10 +280,7 @@ Run `node --test tests/conformance/strands-box-transport.test.ts` for channel li
 
 ## Changelog
 
+- 2026-12-06 01:22: Explain startup cancellation and credential limits (authoring-run/44368e55-3c0c-4437-b2bc-ff8b1448e9e0 - db47e03a14009e9f130e3c21e6282731c7176f23)
 - 2026-12-03 07:05: Describe optional GitHub API admission for Git deployments (authoring-run/4611a532-4905-48ed-9509-769ac8105948 - 17858f33e3071486ef9fc085c7736e7902e80925)
-- 2026-12-02 20:17: Check delivered Git expiry (authoring-run/9614d062-2950-409f-8b71-d6dc3fb707e8 - f1f0096ab7498bf3a6ae6cab55125dfdd2287a0c)
-- 2026-12-02 17:03: Describe pending released Git renewal (authoring-run/d95052f1-1270-486b-b938-34029670ec4a - b5c26f8d26c2dec47212f9f8407ebac1de3d285a)
-- 2026-12-02 15:01: Clarify first-release expiry, retry deadline and recovery (authoring-run/69b6e918-d8b7-4c03-a3c4-d54aed51827d - 5cb1b70e3e5205e5abcf3ca5a1c453d11e4893c3)
-- 2026-12-02 14:53: Document the accompanying first-release Git expiry check (authoring-run/6bb8a2c5-444d-4c56-aa0d-b738d8ace8b2 - 648c7aee186fbe7774a599994815e8bb10c00e38)
 
 Earlier entries are preserved in [Strands Box companion documentation history](strands-box-companion/history.md).

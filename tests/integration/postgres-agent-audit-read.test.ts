@@ -15,6 +15,13 @@ import { grantAgentSecretOperate } from "../helpers/postgres-harness-auth.ts";
 import { readAllAuditEvents } from "../helpers/runtime-audit-harness.ts";
 import { waitUntil } from "../helpers/wait-for.ts";
 import { checkClassifierReads } from "./postgres-agent-audit-content-case.ts";
+import { checkProtectedReads } from "./postgres-protected-audit-read-case.ts";
+import { checkMixedAuditHistory } from "./postgres-audit-mixed-history-case.ts";
+import { checkAuditCapturePolicy } from "./postgres-audit-policy-case.ts";
+import { checkProtectedHttpChat } from "./postgres-protected-http-chat-case.ts";
+import { checkDeletedAgentAudit } from "./postgres-deleted-agent-audit-case.ts";
+import { checkPurgeFairness } from "./postgres-audit-purge-fairness-case.ts";
+import { checkRuntimeProtectedContent } from "./postgres-runtime-protected-content-case.ts";
 import { checkGatewayAudit } from "./postgres-agent-audit-gateway-case.ts";
 import { openShellAuditHeaders } from "./postgres-agent-audit-sandbox-case.ts";
 
@@ -554,6 +561,33 @@ test(
         assert.equal(removed.statusCode, 204, removed.body);
         assert.equal((await read()).statusCode, 403);
         assert.equal((await readTool()).statusCode, 403);
+      },
+    );
+    await t.test(
+      "capture policy stays off until explicitly bounded and respects current authority",
+      async () => checkAuditCapturePolicy(fixture, other, authSecret, verifiedMigrationUrl),
+    );
+    await t.test(
+      "runtime tool hooks deliver protected same-event content without blocking execution",
+      async (child) => checkRuntimeProtectedContent(child, fixture, verifiedMigrationUrl),
+    );
+    await t.test(
+      "protected content uses exact current grants and survives an audit outage",
+      async () => checkProtectedReads(fixture, other, authSecret, verifiedMigrationUrl),
+    );
+    await t.test(
+      "legacy and v2 policy and tool evidence coexist without breaking v5 pages",
+      async () => checkMixedAuditHistory(fixture, other, authSecret),
+    );
+    await t.test(
+      "protected HTTP relay observations preserve v5 and never gate chat",
+      async (child) => checkProtectedHttpChat(child, fixture, other, verifiedMigrationUrl),
+    );
+    await t.test(
+      "deleted Agent audit retains scope and denies without restoring operational grants",
+      async () => {
+        await checkDeletedAgentAudit(fixture, verifiedMigrationUrl, databaseUrl!);
+        await checkPurgeFairness(fixture, verifiedMigrationUrl);
       },
     );
   },

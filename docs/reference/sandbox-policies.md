@@ -99,9 +99,8 @@ make it exact or remove it. OpenShell also rejects IPv4 literals and path overla
 emits explicit `HEAD` `deny_rules` whenever `GET` is allowed without `HEAD`, and keeps
 `repository` routes on disjoint paths. Upgrading needs no action: an existing exact addition
 for a direct host keeps working and can be removed. The OpenShell compile accepts
-`binary: "/**"` on every credentialed route except Plugin routes; until model routes render it
-themselves, a model route gets it only when an Installation ceiling entry and a saved Agent
-rule both name `/**` for the model host. OCC does not check a Template host against the
+`binary: "/**"` on every credentialed route except Plugin routes, and admission renders model
+routes with it. OCC does not check a Template host against the
 Workspace node enrollment rule, the one rule it adds to a staged OpenShell Sandbox outside the
 Sandbox policy, so do not create a Template for the Installation's Workspace route host. Users cannot submit
 arbitrary provider policy YAML, alter defaults, share policies, or change their
@@ -136,9 +135,9 @@ clear the application record.
 `pending` means enforcement is unconfirmed. `applied` requires the provider's
 complete desired policy to match the admitted candidate and its active, loaded
 version to match. `failed` includes an unconfirmed outcome: the provider may have
-accepted a request before a connection or worker was lost. Exhausted stale work,
-its failed application, and audit evidence commit in one transaction; interruption
-rolls back all three so a later worker can retry recovery. Refresh, inspect, and
+accepted a request before a connection or worker was lost. The worker commits exhausted stale work and
+its failed application together. Rollback leaves both recoverable.
+[Audit delivery](../flows/audit-ledger.md) follows confirmed commit. Refresh, inspect, and
 retry explicitly. Failure never triggers automatic redeployment.
 
 For a `failed` application, the Console explains the `reason`.

@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: 2026-12-04
-last_updated_session: authoring-run/18a7d0d5-08cf-47fa-af92-bd8c2224f38c
+updated: "2026-12-07"
+last_updated_session: "authoring-run/acd0bb2a-c66f-410e-a2c3-0b867b34cf80"
 ---
 
 # Audit ledger flow
@@ -10,8 +10,8 @@ last_updated_session: authoring-run/18a7d0d5-08cf-47fa-af92-bd8c2224f38c
 
 OCC records control-plane and runtime observations in PostgreSQL. Permission,
 claim, approval, and business-state checks determine whether work may proceed.
-Most observations can be delayed or lost. With `require_ack`, a covered tool
-also needs OCC to acknowledge its required records before dispatch.
+Audit delivery runs independently and may be delayed or lost. Historical events
+that describe durable admission retain their original meaning.
 
 ## Entry Points
 
@@ -27,13 +27,9 @@ also needs OCC to acknowledge its required records before dispatch.
 graph TD
   Request["Request or worker dispatch"] --> Auth{"Authorized and business checks pass?"}
   Auth -->|No| Deny["Deny the action"]
-  Auth -->|Yes| Strict{"Covered tool with require_ack?"}
-  Strict -->|Yes| Ack{"OCC acknowledged required records?"}
-  Ack -->|No| Deny
-  Ack -->|Yes| Effect["Perform the business action once"]
-  Strict -->|No| Effect
-  Deny -->|When collected| Observation["Construct bounded audit observation"]
-  Effect -->|When collected| Observation
+  Auth -->|Yes| Effect["Perform the business action once"]
+  Deny --> Observation["Construct bounded audit observation"]
+  Effect --> Observation
   Effect --> Result["Return the business result"]
   Observation --> Buffer["Bounded process queue or Gateway spool"]
   Buffer --> Writer["Independent PostgreSQL writer"]
@@ -54,7 +50,7 @@ graph TD
   classDef gate fill:#F7F1E5,stroke:#B3A078,color:#514532,stroke-width:1px
   class Ledger,Buffer storage
   class Request,Effect,Observation,Writer,Retry,Health,Gap,Read,Disclose,Result operation
-  class Auth,Grant,Deny,Strict,Ack gate
+  class Auth,Grant,Deny gate
 ```
 
 ## Execution Trace
@@ -64,11 +60,8 @@ graph TD
 `apps/controller/src/index.ts:requestAuditHooks` queues request admission and
 selected-result observations. `createFastifyApp` wraps sinks in bounded delivery
 so a failed or stalled sink cannot change the selected response. HTTP chat
-queues its own admission and terminal observations. During shutdown, active
-handlers hand off their results before the API gives each delivery queue up to
-one second to drain. State and its writer close afterward. A `queued` result
-can still be lost. The delivery health report distinguishes queued events lost
-at the deadline from writes whose outcome remains unconfirmed.
+queues its own admission and terminal observations. Shutdown waits for active
+handlers and attempts a bounded delivery drain; `queued` does not mean durable.
 
 ### 2. State stages mutation observations separately from business rows
 
@@ -85,10 +78,23 @@ rejects invalid actor or scope data.
 queued events and bytes, retries only the same event ID, reports failure and
 loss independently, and attempts a gap record after recovery. The API and
 worker compositions use a separate one-connection pool for audit writes.
-`appendAuditRow` checks scope, capacity, and duplicate identity. Business
-transactions run independently of this writer. Covered strict tool calls use
-the direct receipt path below. A crash can lose in-memory events. Health counts
-only losses the process observed.
+`appendAuditRow` checks scope, capacity, and duplicate identity. Those checks
+apply to the writer, never to permission for the originating action. A process
+crash can lose in-memory events; health counts only losses the process observed.
+A gap for exactly one lost or unconfirmed event may name its validated opaque
+audit event ID. Aggregate gaps and arbitrary identifiers never expose that field.
+
+`packages/occ/src/audit-capture-observer.ts:AuditCaptureObserver` refreshes
+bounded Installation and Namespace snapshots in the background. It separately
+refreshes recently used Namespaces outside the startup prefix, and treats an
+unknown or expired policy as unavailable. The writer rechecks the effective
+policy version; a matching committed descriptor completes an exact replay even
+if the policy changed after the first commit. If a quota rejection committed but
+its acknowledgement was lost, the delivery retry reconciles the unavailable
+descriptor and reports that content loss once. Runtime sidecars carry an opaque
+keyed reference bound to the exact input and ordinal. On a policy-version
+change, the writer checks a committed descriptor before inserting an unavailable
+disposition or recording loss; concurrent retries serialize at that descriptor.
 
 ### 4. Worker safety depends on work State
 
@@ -99,6 +105,11 @@ and settlement observations share an attempt ID when available. No audit insert
 is part of the business statement, and a full ledger cannot keep work queued or
 cause an effect to run again. `controller_work_progress` holds the facts
 revision recovery needs even when evidence cannot be recorded.
+
+Provisioning starts in the Namespace. Each work transition reads the Agent ID
+from the checkpoint for that work ID, Namespace and actor. Once the checkpoint
+names an Agent, that Agent’s timeline includes subsequent claims and results.
+Earlier Namespace observations keep their original scope.
 
 ### 5. Evidence reads retain exact authorization
 
@@ -111,6 +122,33 @@ Cursors remain encrypted and scoped to session, Agent, and window.
 
 ### 6. Runtime producers deliver observations in the background
 
+Kubernetes Compute enables conversation access for the audit plugin on new
+Gateway configurations unless the submitted hooks explicitly disable it.
+When preparing the same revision again, Compute also accepts the exact audited
+ConfigMap it rendered before adding that default. It leaves those bytes intact.
+Deploy a new revision to pick up the default. See
+`apps/controller/src/drivers/compute/kubernetes/index.ts:gatewayAuditPluginDocument`.
+
+The runtime and OCC share the bounded filter in
+`packages/audit/src/protected-content.ts:sanitize`.
+The filter checks decoded text for credentials, including Cookie and
+Set-Cookie headers and signed links. It finds overlapping matches before
+it replaces any text. It uses the same credential names for fields, text
+assignments and URL queries. For example, it keeps the field name `API Key`
+and replaces its value. It hides a URL with an `access_token` parameter.
+If a map key contains a recognized credential or encodes a JSON string,
+object or array, the filter omits the entry.
+
+The filter can discard extra text when the byte limit or ambiguous quoting
+hides a boundary. OCC checks the runtime output again. If a string starts
+with `[REDACTED]`, OCC can treat it as an invalid JSON array and discard
+the rest of the string even when it fits.
+
+For recognized attachments it keeps selected display names, media types,
+counts and sizes. It drops paths, URLs and payloads, including arrays of
+file bytes. Secrets in ordinary prose or unrecognized encodings can survive.
+Treat captured content as sensitive.
+
 `deploy/runtime/managed-runtime-audit/sink.mjs:createAuditDelivery` stores signed
 metadata observations in the bounded Gateway SQLite spool and retries private
 HTTPS delivery. The receiver authenticates revision scope before committing;
@@ -118,48 +156,42 @@ its 204 confirms evidence persistence. Gateway and OpenShell capacity tiers
 still return retryable failures to their evidence producers. OpenShell network
 policy enforcement remains independent of this receiver.
 
+`hook-observations.mjs:observeChannelHook` reports only channel facts supplied by
+the public hooks. Telegram `edited_message` and `edited_channel_post` updates
+produce an edit observation; an explicit `success: false` produces a failed
+send observation. Neither outcome establishes downstream delivery. Protected
+content uses the effective capture policy and separate encrypted delivery.
+`capture-delivery.mjs:createRuntimeCaptureDelivery` retries each content-loss report with an immutable revision-scoped batch ID. `PostgresPlatformState.reportGatewayRuntimeCaptureGap` commits one idempotent gap row before updating independent delivery health; retries cannot count the same batch twice. Partial or unavailable runtime content counts as a loss only on the first committed descriptor, including when queue pressure substitutes an unavailable sidecar. A downgraded runtime replay keeps the original opaque reference so a previously committed capture remains authoritative. Local discards are known losses; an in-flight or retried HTTPS write without an acknowledgement is unconfirmed, even if its receiver may have saved it. Shutdown drains protected and metadata delivery concurrently within a deadline, then reports discarded content without placing text in the gap report.
+
+`transcript-observations.mjs:createTranscriptCapture` observes linked committed
+user rows only with conversation access. It projects visible text blocks and
+approved attachment details, excluding reasoning and unknown fields. It seals
+input and reply candidates in a bounded volatile buffer. The active owner keeps
+its encrypted question past the generic held-item timeout; forced eviction
+reports loss and never extends the item or byte bounds. Terminal linkage must
+still be unique before input publication; a reopened run resets settlement. The
+recorder emits `agent.message.saved` only after the execution owner confirms
+success for the same run. It never reports a saved reply as channel delivery.
+
 ### 7. Tool and send owners preserve their actual authority
 
-For new managed Gateways, Kubernetes Compute saves the collection choice in
-`admitRevision`. Without collection, it omits the plugin and its transport.
-With collection, preparation requires the managed target even when tool delivery
-defaults to strict. Legacy admissions without a saved choice still follow the
-target available at preparation. Only an explicit `controlPlaneAudit.toolDelivery`
-adds the read-only `tool-delivery.json` mount and plugin compatibility key. Both
-plugins read the revision's mode and identity independently of the destination,
-key, and queue. An Agent configuration cannot select the mode. Without the
-file, a managed audited revision keeps the existing `require_ack` behavior.
-In `async`, the Gateway and managed MCP enqueue request and decision records
-and report execution as observed. They never queue `tool_attempt.admitted`
-or repeat an action to recover a record. In `none`, they keep native attempt
-checks and actual approvals but omit tool records. Session, turn, and model
-observations continue through the same sink.
+`deploy/runtime/managed-mcp-policy/index.mjs:mode` checks managed-tool policy and any
+required human approval, then invokes the node once. The recorder emits
+`agent.tool_attempt.authorized` only at that policy owner; started and completed
+remain distinct observations. `tools.ts` keeps the known-duplicate attempt
+guard while missing observation scope or failed delivery cannot block a new
+call. The public result hook provides a call ID but no native attempt ID, so
+`tools.ts:afterToolCall` records `agent.tool_call.result_observed` at call scope.
+Late native attempts cannot receive that output. Legacy
+`openclaw.runtime.tool_attempt.admitted` records remain readable.
 
-With `require_ack`, Gateway-gated calls (`before_tool_call` in embedded OpenClaw, dedicated Codex,
-and Gateway-hosted dedicated OpenClaw tools) wait for synchronous
-`tool_attempt.admitted` via `sink.requireRecord`; managed MCP calls also require
-synchronous request, policy, `approval.requested`, and `allow-once`
-`approval.resolved` writes. Failure refuses dispatch, and replay cannot release
-a tool. Dedicated OpenClaw Sandbox tools are only observed asynchronously
-(`runtime`). Revision, session, turn, and `toolCallId` (`local-` UUID when
-managed MCP lacks a verified native ID) identify calls; attempts use `attemptId`
-and reviews use `approvalId`. Codex Guardian (folded into `tools.ts`) watches
-`command`, `applyPatch`, and `mcpToolCall` targets with
-`reviewTrigger: "unavailable"`.
-
-`deploy/runtime/managed-mcp-policy/index.mjs:mode` checks the tool policy.
-After any required approval, `managed-mcp.ts:registerManagedMcpAudit` queues
-`agent.tool_attempt.authorized` in both collecting modes. Only the managed
-policy owns this observation. Authorization, strict admission when required,
-start and completion share one attempt ID. A missing strict receipt stops
-dispatch even if the policy granted permission. Neither replaying evidence nor
-retrying delivery invokes the tool. The native duplicate guard applies in all modes.
-
-`PreparedRepositoryGitStore` keeps durable send receipts and its business
-fences. After a confirmed receipt transition it attempts a `repository_send`
+`PreparedRepositoryGitStore` keeps durable Repository broker send receipts and their
+business fences. After a confirmed receipt transition it attempts a `repository_send`
 observation separately. Evidence failure cannot revoke a permitted receipt or
-trigger a second send. The retired Proxy used `egress_send` receipts. Native
-Credential Proxy requests do not issue those receipts.
+trigger a second send. Earlier `egress_send` records came from the retired Proxy;
+the native Credential Proxy does not issue those receipts.
+
+`OpenClawController.installationAuditDeliveryHealth` and `installationAuditRetentionPolicy` check current Installation administration and human session authority. The health endpoint returns only this controller process's writer State, including confirmed and unconfirmed content counts; it does not aggregate other controllers or workers or wait for audit delivery. The retention endpoint reads the current metadata and new-content settings without deleting evidence. `installationAuditStorageStatus` separately measures PostgreSQL event/descriptor relation sizes, the effective metadata budget and writer thresholds, and logical encrypted usage against capture policy; it does not run on process health reads. `OpenClawController.getDeletedAgent` and `listDeletedAgents` read durable deletion tombstones independently of audit delivery. Discovery requires Namespace read and filters each row through its current exact `read_audit` decision; the single lookup checks the same Agent grant and retained denies. Neither exposes protected content.
 
 ## Debugging and Verification
 
@@ -180,10 +212,46 @@ Credential Proxy requests do not issue those receipts.
 
 ## Changelog
 
-- 2026-12-04 10:59: Describe request handoff, bounded delivery and State close order. (authoring-run/18a7d0d5-08cf-47fa-af92-bd8c2224f38c - 0a95ab0ab9c8e5b63dd46682ecc277355084ac52)
-- 2026-12-04 10:24: Distinguish managed permission, strict admission, and observed execution by revision. (authoring-run/c113faa7-031f-4311-a90e-e55f163cd8f1 - 62a6d5542668e2b27ca7ecb9ede98c541187fa88)
-- 2026-12-04 00:00: Trace how Compute saves the tool delivery mode and how the Gateway applies it. (authoring-run/d7206df1-e117-40a9-9e0e-a912eef46184 - c101f83e19a9090acb3a157198d588c2918aaef3)
-- 2026-12-04 04:42: Distinguish Repository broker receipts from retired Proxy records. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb7aac940e796b84c6c0ed609d96cb7834)
+- 2026-12-07 02:26: Explain credential names and when OCC can omit text after a redaction marker. (authoring-run/acd0bb2a-c66f-410e-a2c3-0b867b34cf80 - 700ad54a8f31db3756d4bf54cbbdbc7b301a9a40)
+
+- 2026-12-07 01:57: Explain how the filter handles overlapping credentials, byte limits and sensitive keys. (authoring-run/087cc9f0-96c4-4e98-aa4b-4366d1b5b549 - 187920d33cf76892fbe683f5e63c4ab1d0806fb6)
+
+- 2026-12-07 01:13: Describe how the accompanying filter handles quoted credentials and attachment arrays. (authoring-run/2eb07838-ea4c-4da6-a624-9b4b0534bff3 - e2ad8f1f7edcb4d6dbb4bf42a24f412040f5bb30)
+
+- 2026-12-07 00:05: Explain conversation access on existing Gateway revisions. (authoring-run/153ce16c-b9c6-48d3-8791-9cadbb0ac8c1 - 021cd4548a5005758edb3e3e757cb3fb02d2b10d)
+
+- 2026-12-07 00:00: Describe the shared capture filter and its limits. (authoring-run/2ca48483-c3b6-4379-8493-d0cb96a1dd10 - 9c43f8868d1d96ba8581ad3651b9747f44cc75e9)
+
+- 2026-12-06 23:52: Trace provisioning scope at the work transition. (authoring-run/b6a74686-be02-492e-8270-a933d36b5a92 - f3e0dc5f6a466d5537930569d6d7acc3bfc9f14e)
+
+- 2026-12-04 15:21: Trace tombstone discovery and independent storage usage measurements. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - 31ac589e)
+
+- 2026-12-04 14:59: Trace the process-scoped audit health reader. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - 53094509)
+
+- 2026-12-04 14:53: Distinguish local content drops from unconfirmed transport outcomes and avoid counting pressure fallback twice. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - 2574c6fd)
+
+- 2026-12-04 14:35: Trace idempotent runtime gap batches and bounded shutdown reporting. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - 1f687265)
+
+- 2026-12-04 14:24: Retain actively owned questions for long turns under fixed queue bounds. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - 186fd069)
+
+- 2026-12-04 14:20: Reconcile exact runtime HTTPS replay across a policy change. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - 4e7f30e9)
+
+- 2026-12-04 14:12: Fence transcript generations, defer linked input, and project visible content only. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - 414a3237)
+
+- 2026-12-04 14:07: Reconcile content loss after an uncertain writer COMMIT. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - 643191f9)
+
+- 2026-12-04 14:02: Attribute singleton delivery gaps to validated opaque event IDs. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - 3eaab4a8)
+
+- 2026-12-04 13:55: Trace committed user messages and saved assistant replies. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - 8480427c)
+
+- 2026-12-04 13:46: Record unqualified tool output at call scope. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - b7f58ae8)
+
+- 2026-12-04 13:40: Trace verified channel edits and failed sends. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - ed786fa9)
+
+- 2026-12-04 13:34: Trace bounded policy snapshots and committed descriptor replay. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - 2c6107fa)
+
+- 2026-12-04: Preserve the distinction between Repository broker receipts and retired Proxy records. (authoring-run/f14f1bda-ca7b-471f-bd5c-73dc32ff6832 - 645f15fb)
+
 - 2026-12-03 16:26: Trace independent asynchronous delivery, worker recovery State, exact disclosure authorization, tool policy, and receipt observations. (authoring-run/01a23d5a-b944-7c70-a8af-5ec3986cf649 - ed4ef832)
 
 - 2026-12-03: Trace tool admission, approvals, linked tool content, single-spool deduplication, OpenShell network enrollment, and send-receipt authorization. (authoring-run/3aa6a9c1-7c85-46e2-b8f5-c6a60134905f)

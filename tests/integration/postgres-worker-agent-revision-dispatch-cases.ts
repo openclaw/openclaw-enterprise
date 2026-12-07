@@ -34,6 +34,7 @@ interface DispatchFixture {
   installation: RevisionFixture["installation"];
   namespace: RevisionFixture["namespace"];
   observerPool: RevisionFixture["observerPool"];
+  waitForAudit: RevisionFixture["waitForAudit"];
   productionHarness: RevisionFixture["productionHarness"];
   requestStop: RevisionFixture["requestStop"];
   start: RevisionFixture["start"];
@@ -385,6 +386,7 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
         [previous.id, `agent_revision:${previous.id}:repository_cleanup:retire:%`],
       );
       assert.equal(cleanup.rowCount, 1);
+      await fixture.waitForAudit();
       const supersession = await fixture.observerPool.query(
         `SELECT details->>'activeRevisionId' AS successor FROM occ.audit_events
          WHERE resource_id = $1 AND action = 'openclaw.agents.lifecycle.supersede'`,
@@ -666,6 +668,7 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
         assert.equal((await fixture.currentAgent(control))?.activeRevisionId, ordinary.id);
 
         // Audit the denied authorization itself, not merely the enclosing deploy action.
+        await fixture.waitForAudit();
         const denied = await fixture.observerPool.query<{ authorization: unknown }>(
           `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
            FROM occ.audit_events WHERE namespace_id = $1 AND kind = 'authorization_denial'`,
@@ -810,13 +813,13 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
             {
               id: allowedRevision.id,
               operationContext: {
-                secretEnvironment: [],
                 harnessAuth: { ...harnessAuth, backendRef: source.backendRef },
               },
             },
           ],
           "only the independently authorized binding reaches Compute, outside gateway environment projections",
         );
+        await fixture.waitForAudit();
         const denied = await fixture.observerPool.query<{ authorization: unknown }>(
           `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
          FROM occ.audit_events WHERE namespace_id = $1 AND kind = 'authorization_denial'`,
@@ -871,6 +874,7 @@ export function registerRevisionDispatchCases({ revisionTest, setup }: DispatchF
       const current = await fixture.currentAgent(owner);
       assert.ok(current, "the Agent is still stored");
       assert.equal(current.activeRevisionId, undefined);
+      await fixture.waitForAudit();
       const work = await fixture.observerPool.query<{ reason_code: string | null }>(
         "SELECT details->>'reasonCode' AS reason_code FROM occ.audit_events WHERE resource_id = $1 AND action = 'reconcile' AND outcome = 'failure'",
         [candidate.id],

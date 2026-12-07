@@ -1081,13 +1081,16 @@ async function withdrawRepositoryBinding(
   const replayResult = object(replay);
   assert.equal(replayResult.status, 200, JSON.stringify(replayResult.error));
   // Only the request that queued withdrawal is linked to this job.
-  const events = await pool.query<Record<string, unknown>>(
-    `SELECT details->'__occAuditMetadata'->>'requestId' AS request_id, actor_id,
+  const events = await waitFor("original withdrawal queue record", async () => {
+    const result = await pool.query<Record<string, unknown>>(
+      `SELECT details->'__occAuditMetadata'->>'requestId' AS request_id, actor_id,
             resource_kind, resource_id, namespace_id, details->>'agentId' AS agent_id
      FROM occ.audit_events WHERE action = 'openclaw.controller_work.queued'
        AND details->>'workId' = $1`,
-    [workId],
-  );
+      [workId],
+    );
+    return result.rows.length > 0 ? result : undefined;
+  });
   assert.deepEqual(events.rows, [
     {
       request_id: requestId,
@@ -1350,6 +1353,7 @@ for (const mode of [
       withdraw,
       admitReplacement,
       pool,
+      state,
       agent,
       revision,
     } = await fixture<Broker>(t, {
@@ -1411,29 +1415,39 @@ for (const mode of [
     assert.equal(gh.issuesOfTokens.length, 1);
 
     if (mode === "audit unavailable") {
-      // Reject only the audit insert after the owner has claimed the draft allowance.
-      // Rollback must release the claim and withhold the request from GitHub.
       const migrator = new pg.Client({ connectionString: auditMigrationUrl });
       await migrator.connect();
       try {
         await migrator.query(`ALTER TABLE occ.audit_events ADD CONSTRAINT reject_repo_audit
           CHECK (details->>'policy' IS DISTINCT FROM 'repository_send') NOT VALID`);
         try {
-          assert.ok((await send()).status >= 400);
-          assert.equal(observed().length, 0);
-          const claim = await pool.query(
+          const first = await send();
+          assert.equal(first.status, 201, first.text);
+          const receipt = jsonObject(first.text);
+          const committed = await pool.query(
             "SELECT receipt_id FROM occ.prepared_repository_draft_pulls WHERE operation_id=$1",
             [operationId],
           );
-          assert.equal(claim.rowCount, 0);
+          assert.equal(committed.rowCount, 1);
+          assert.ok(committed.rows[0].receipt_id);
+          await waitFor("repository audit writer to encounter the live outage", () =>
+            state.auditDelivery.health().failedDeliveries > 0 ? true : undefined,
+          );
+          const replay = await send();
+          assert.equal(replay.status, 201, replay.text);
+          assert.deepEqual(jsonObject(replay.text), receipt);
+          assert.equal(observed().length, 1, "receipt replay must not repeat the provider effect");
+          const afterReplay = await pool.query(
+            "SELECT receipt_id FROM occ.prepared_repository_draft_pulls WHERE operation_id=$1",
+            [operationId],
+          );
+          assert.equal(afterReplay.rows[0].receipt_id, committed.rows[0].receipt_id);
         } finally {
           await migrator.query("ALTER TABLE occ.audit_events DROP CONSTRAINT reject_repo_audit");
         }
       } finally {
         await migrator.end();
       }
-      assert.equal((await send()).status, 201);
-      assert.equal(observed().length, 1);
       return;
     }
 
@@ -1574,12 +1588,15 @@ for (const mode of [
     }
     // A retry reads the same receipt, including when the provider reply was lost.
     // The policy decision proves authorization and links to that receipt's independent result.
-    const { rows } = await pool.query(
-      `SELECT a.details - '__occAuditMetadata' AS details, a.outcome, r.receipt_id FROM occ.audit_events a
+    const { rows } = await waitFor("draft authorization and receipt", async () => {
+      const result = await pool.query(
+        `SELECT a.details - '__occAuditMetadata' AS details, a.outcome, r.receipt_id FROM occ.audit_events a
        LEFT JOIN occ.prepared_repository_draft_pulls r ON r.operation_id::text = a.details->>'operationId'
        WHERE a.resource_id=$1 AND a.action='openclaw.runtime.policy.decided' AND a.details->>'operationId'=$2`,
-      [agent.id, operationId],
-    );
+        [agent.id, operationId],
+      );
+      return result.rows.length > 0 ? result : undefined;
+    });
     assert.equal(rows.length, 1);
     assert.ok(rows[0].receipt_id);
     assert.equal(rows[0].outcome, "success");

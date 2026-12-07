@@ -342,10 +342,16 @@ an independent plan can build on the existing architecture without a new RFC.
 Keep verification in the owning document or its supporting pages, not a separate
 reports area. Keep completed and superseded records in place.
 
-RFC entry points require `status` and the original PR author's GitHub login in
-`author` YAML frontmatter. Companion notes link to
-their parent through `rfc` frontmatter instead of duplicating its decision
-status. Follow the specification process for historical status uncertainty.
+RFC entry points require `status`, `implementation_status`, and the original
+PR author's GitHub login in `author` YAML frontmatter. Companion notes link to
+their parent through `rfc` frontmatter.
+
+When you implement an RFC, update its `implementation_status`, the matching
+[RFC index](specs/README.md) row and the totals in the same PR. Link the
+implementation and current reference. Even if the status stays partial,
+name the missing behavior and update the active plan or link the follow-up PR.
+Record verification gaps separately. Preserve the RFC's decision `status`
+unless the decision itself changes.
 
 Implementation specifications are point-in-time records. When a later spec
 changes or supersedes an implementation described by an earlier spec, document

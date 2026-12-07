@@ -1,4 +1,5 @@
 import {
+  ANY_EXECUTABLE,
   bindingUsesHeader,
   isNativeStagedRepositoryRevision,
 } from "@openclaw-enterprise/contracts";
@@ -3669,7 +3670,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     const repositoryPolicy = context.revision.sandboxPolicy?.repositoryNetworkPolicy;
     const stagedRepository =
       isNativeStagedRepositoryRevision(context.revision) &&
-      context.revision.credentialDeployment?.proxyDriverId === this.id;
+      context.revision.sandboxDriverId === this.id;
     if (repositoryPolicy !== undefined && !stagedRepository) {
       throw new SandboxRevisionUnsupportedError(
         "SANDBOX_HARNESS_UNSUPPORTED",
@@ -4739,6 +4740,9 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       ]);
     }
     qualifyOpenShellCodexArtifactRules(defaults, names);
+    if (consumer === ANY_EXECUTABLE) {
+      return defaults;
+    }
     for (const name of names) {
       const rule = defaults[name]!;
       const binaries = rule.binaries.filter(({ path }) => path === consumer);
@@ -4829,7 +4833,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       snapshot.implementation !== this.implementation ||
       context.revision.executionAdmission.version !== 8 ||
       context.revision.executionAdmission.mode !== "standalone" ||
-      deployment?.proxyDriverId !== this.id ||
+      !deployment ||
       !binding
     ) {
       throw new OpenShellSandboxConfigurationFailure(

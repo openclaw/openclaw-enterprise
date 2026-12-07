@@ -1,12 +1,15 @@
 import { createHash } from "node:crypto";
 import {
   AGENT_HTTP_CHAT_AUDIT_ACTIONS,
+  AGENT_AUDIT_ACTIONS,
+  projectGenericAgentAuditDetails,
   AGENT_LIFECYCLE_AUDIT_ACTIONS,
   RUNTIME_AUDIT_ACTIONS,
   projectAgentHttpChatAuditDetails,
   projectAgentLifecycleAuditDetails,
   projectRuntimeAgentAuditDetails,
   type AgentAuditEntry,
+  type AuditContentDescriptor,
 } from "@openclaw-enterprise/contracts";
 
 import { PersistedStateInvalidError } from "../errors.ts";
@@ -15,6 +18,7 @@ function sqlStringList(actions: readonly string[]): string {
   return actions.map((action) => `'${action}'`).join(", ");
 }
 
+const genericActionSql = sqlStringList(AGENT_AUDIT_ACTIONS);
 const runtimeActionSql = sqlStringList(RUNTIME_AUDIT_ACTIONS);
 const httpChatActionSql = sqlStringList(AGENT_HTTP_CHAT_AUDIT_ACTIONS);
 const agentLifecycleActionSql = sqlStringList(AGENT_LIFECYCLE_AUDIT_ACTIONS.agent);
@@ -104,6 +108,18 @@ export const SELECT_LINKED_AUDIT_MESSAGE = `
 // run correlated lookups only for the final page rows.
 export const SELECT_AGENT_AUDIT = `
   SELECT ${publicColumns},
+         details->'__occAuditMetadata'->>'schemaVersion' AS "schemaVersion",
+         details->'__occAuditMetadata'->>'source' AS "source",
+         CASE WHEN $8::integer=6 AND (action IN (${genericActionSql}) OR action IN (${httpChatActionSql}) OR action IN (${runtimeActionSql})) THEN (
+           SELECT coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
+             'kind', d.kind, 'capturePolicyVersion', d.policy_version,
+             'status', CASE WHEN d.removal_reason = 'deleted' THEN 'unavailable'
+               WHEN d.removal_reason = 'expired' OR d.expires_at <= statement_timestamp() THEN 'expired'
+               ELSE d.original_status END,
+             'ref', CASE WHEN d.removed_at IS NULL AND (d.expires_at IS NULL OR d.expires_at > statement_timestamp()) THEN d.ref::text END
+           )) ORDER BY d.ordinal), '[]'::jsonb)
+           FROM occ.audit_content_descriptors d WHERE d.event_id=page.id AND d.namespace_id=$1 AND d.agent_id=$2
+         ) END AS "content",
          details->>'operationId' AS "operationId",
          details->>'workId' AS "workId", details->>'attemptId' AS "attemptId",
          details->>'workState' AS "workState",
@@ -131,14 +147,14 @@ export const SELECT_AGENT_AUDIT = `
              AND encode(sha256(convert_to('audit-chat-completion-v1:' || (turn.details->>'turnId'), 'UTF8')), 'hex')
                = page.details->>'completionIdHash'
          ) END AS "turnId",
-         CASE WHEN kind = 'runtime_activity' THEN details END AS "runtimeDetails",
+         CASE WHEN kind = 'runtime_activity' OR action IN (${genericActionSql}) THEN details END AS "runtimeDetails",
          agent_lifecycle AS "agentLifecycle",
          CASE WHEN agent_lifecycle AND resource_kind = 'agent_revision' THEN resource_id
            WHEN agent_lifecycle AND action IN ('openclaw.agents.provision.checkpoint',
                                                'openclaw.agents.provision.failure') THEN (
-             SELECT revision.id FROM occ.agent_revisions AS revision
-             WHERE revision.namespace_id = $1 AND revision.agent_id = $2
-               AND revision.id = page.details->>'revisionId'
+             SELECT revision.id FROM (SELECT id FROM occ.agent_revisions WHERE namespace_id=$1 AND agent_id=$2
+               UNION ALL SELECT revision_id AS id FROM occ.deleted_agent_revisions WHERE namespace_id=$1 AND agent_id=$2) revision
+             WHERE revision.id = page.details->>'revisionId'
            ) END AS "agentRevisionId",
          CASE WHEN agent_lifecycle AND action IN ('openclaw.agents.provision.checkpoint',
                                                   'openclaw.agents.provision.failure')
@@ -162,7 +178,16 @@ export const SELECT_AGENT_AUDIT = `
       WHERE ${pageWindow}
         AND resource_kind = 'agent' AND kind = 'runtime_activity' AND resource_id = $2
         AND action IN (${runtimeActionSql})
+        AND (action <> 'agent.tool_attempt.authorized' OR details ? 'runtimeSource')
         AND ${eligibleReasonLink}
+      ${pageOrder})
+    UNION ALL
+    (SELECT ${evidenceColumns}, false AS agent_lifecycle
+      FROM occ.audit_events
+      WHERE $8::integer=6 AND ${pageWindow} AND resource_kind='agent' AND resource_id=$2
+        AND kind IN ('runtime_activity','mutation') AND action IN (${genericActionSql})
+        AND details->'__occAuditMetadata'->>'schemaVersion'='2'
+        AND (action <> 'agent.tool_attempt.authorized' OR NOT (details ? 'runtimeSource'))
       ${pageOrder})
     UNION ALL
     (SELECT ${evidenceColumns}, false AS agent_lifecycle
@@ -178,7 +203,8 @@ export const SELECT_AGENT_AUDIT = `
       ${pageOrder})
     UNION ALL
     (SELECT lifecycle.*
-      FROM occ.agent_revisions AS revision
+      FROM (SELECT id FROM occ.agent_revisions WHERE namespace_id=$1 AND agent_id=$2
+            UNION ALL SELECT revision_id AS id FROM occ.deleted_agent_revisions WHERE namespace_id=$1 AND agent_id=$2) AS revision
       CROSS JOIN LATERAL (
         SELECT ${evidenceColumns}, true AS agent_lifecycle
         FROM occ.audit_events
@@ -186,7 +212,6 @@ export const SELECT_AGENT_AUDIT = `
           AND ${lifecyclePredicate}
         ${pageOrder}
       ) AS lifecycle
-      WHERE revision.namespace_id = $1 AND revision.agent_id = $2
       ORDER BY lifecycle.occurred_at DESC, lifecycle.id DESC LIMIT $7)
     ${pageOrder}
   ) AS page
@@ -195,7 +220,7 @@ export const SELECT_AGENT_AUDIT = `
 
 type ControlPlaneEntry = Exclude<
   AgentAuditEntry,
-  { event: "agent_lifecycle" | "runtime_activity" | "http_chat" }
+  { event: "agent_lifecycle" | "runtime_activity" | "http_chat" | "agent_activity" }
 >;
 type ControlPlaneEvent = ControlPlaneEntry["event"];
 const events = new Map<string, ControlPlaneEvent>([
@@ -236,12 +261,55 @@ export function projectAgentAuditRow(row: Record<string, unknown>): AgentAuditEn
       ? { requestId: row.requestId }
       : {}),
   };
+  if (
+    typeof row.action === "string" &&
+    AGENT_AUDIT_ACTIONS.includes(row.action as (typeof AGENT_AUDIT_ACTIONS)[number]) &&
+    row.schemaVersion === "2" &&
+    !(
+      row.action === "agent.tool_attempt.authorized" &&
+      typeof (row.runtimeDetails as Record<string, unknown> | undefined)?.runtimeSource === "string"
+    )
+  ) {
+    const generic = projectGenericAgentAuditDetails(
+      row.action,
+      row.source,
+      row.runtimeDetails ?? {},
+      row.content ?? [],
+    );
+    if (!generic) {
+      throw new PersistedStateInvalidError("Persisted generic Agent audit event is invalid.");
+    }
+    return { ...common, ...generic };
+  }
   if (row.kind === "runtime_activity") {
     const runtime = projectRuntimeAgentAuditDetails(row.action, row.runtimeDetails);
     if (runtime === undefined) {
       throw new PersistedStateInvalidError("Persisted runtime audit event is invalid.");
     }
-    return { ...common, ...runtime };
+    if (
+      Array.isArray(row.content) &&
+      (row.action === "openclaw.runtime.tool_call.requested" ||
+        row.action === "openclaw.runtime.tool_attempt.completed")
+    ) {
+      const action = row.action.replace("openclaw.runtime.", "agent.");
+      const generic = projectGenericAgentAuditDetails(
+        action,
+        row.source ?? runtime.details.runtimeSource,
+        runtime.details,
+        row.content,
+      );
+      if (!generic) {
+        throw new PersistedStateInvalidError("Persisted protected runtime audit event is invalid.");
+      }
+      return { ...common, ...generic };
+    }
+    return {
+      ...common,
+      ...runtime,
+      ...(Array.isArray(row.content) && row.content.length
+        ? { content: row.content as AuditContentDescriptor[] }
+        : {}),
+    };
   }
   if (row.agentLifecycle === true) {
     const lifecycle = projectAgentLifecycleAuditDetails(
@@ -262,6 +330,7 @@ export function projectAgentAuditRow(row: Record<string, unknown>): AgentAuditEn
       row.messageCount,
       row.completionIdHash,
       row.turnId,
+      row.content,
     );
     if (chat === undefined) {
       throw new PersistedStateInvalidError("Persisted HTTP chat audit event is invalid.");

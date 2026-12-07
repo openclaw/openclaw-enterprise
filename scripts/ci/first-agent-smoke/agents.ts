@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { isIP } from "node:net";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { defaultAgentModel } from "../../../apps/controller/src/console/agents/starter-model.mts";
-import type { AgentAuditPage } from "../../../packages/contracts/src/index.ts";
+import type { AgentAuditPage, AuditContentKind } from "../../../packages/contracts/src/index.ts";
 import { createHarnessConfiguration } from "../../../tests/helpers/harness-configuration.ts";
 import { mountsGatewayRevision } from "../../first-agent-model.ts";
+import { record } from "../records.ts";
 import {
   channelProxyDeploymentStep,
   isChannelProxyDeployment,
@@ -30,7 +32,8 @@ import {
   podList,
   signInConsole,
   wireField,
-  withRefusedToolWrite,
+  withDelayedToolAudit,
+  delayedArgumentDisposition,
   type KubernetesAccess,
   type LocalSetup,
   type SmokeStack,
@@ -131,6 +134,11 @@ function deploymentWaitObserver(
   };
 }
 
+interface DeploymentSignals {
+  signal?: AbortSignal | undefined;
+  stopPolling?: AbortSignal | undefined;
+}
+
 // A deployment must settle at succeeded with its revision active; a failed
 // status fails the smoke at once. Serving is proven separately by a model turn.
 export async function waitForDeployment(
@@ -138,10 +146,10 @@ export async function waitForDeployment(
   agentId: string,
   revisionId: string | undefined,
   label: string,
-  options: Parameters<typeof waitFor>[3] & {
-    context?: ChannelProxyDeployment;
-    signal?: AbortSignal;
-  } = {},
+  options: Parameters<typeof waitFor>[3] &
+    DeploymentSignals & {
+      context?: ChannelProxyDeployment | undefined;
+    } = {},
 ) {
   const signal = options.signal;
   const observe = deploymentWaitObserver(options.context, options.now);
@@ -158,6 +166,7 @@ export async function waitForDeployment(
       if (
         !eligible ||
         signal?.aborted ||
+        options.stopPolling?.aborted ||
         !(socket instanceof Error) ||
         !("code" in socket) ||
         socket.code !== "UND_ERR_SOCKET" ||
@@ -178,6 +187,9 @@ export async function waitForDeployment(
   await waitFor(
     `${label} revision ${revisionId}`,
     async (hasTime) => {
+      // A peer failure stops the next poll. Keep submitted writes and current reads
+      // on their existing deadlines, including the client's default GET timeout.
+      options.stopPolling?.throwIfAborted();
       const deploymentRead = read(`${base}/deployments/${revisionId}`, hasTime);
       const terminalCheck = deploymentRead.then((deployment) => {
         if (deployment != null && wireField(deployment, "status") === "failed") {
@@ -308,21 +320,24 @@ function logPodTiming(
   }
 }
 
+function runningContainer(pod: Pod, role: "agent" | "gateway") {
+  const statuses = pod.status?.containerStatuses;
+  const matches = Array.isArray(statuses) ? statuses.filter((c) => c?.name === role) : [];
+  const container = matches.length === 1 ? matches[0] : undefined;
+  return container?.restartCount === 0 &&
+    container.lastState?.terminated == null &&
+    container.state?.waiting == null &&
+    container.state?.terminated == null &&
+    container.state?.running
+    ? container
+    : undefined;
+}
+
 function logGatewayPodIntervals(pod: Pod, context: GatewayTimingContext) {
   const created = kubernetesTimestamp(pod.metadata.creationTimestamp);
   const scheduled = podConditionTimestamp(pod, "PodScheduled");
-  const containerStatuses = pod.status?.containerStatuses;
-  const gateways = Array.isArray(containerStatuses)
-    ? containerStatuses.filter((container) => container?.name === "gateway")
-    : [];
-  const gateway = gateways.length === 1 ? gateways[0] : undefined;
-  const started =
-    gateway?.restartCount === 0 &&
-    gateway.lastState?.terminated == null &&
-    gateway.state?.waiting == null &&
-    gateway.state?.terminated == null
-      ? kubernetesTimestamp(gateway.state?.running?.startedAt)
-      : undefined;
+  const gateway = runningContainer(pod, "gateway");
+  const started = kubernetesTimestamp(gateway?.state?.running?.startedAt);
   const ready = gateway?.ready === true ? podConditionTimestamp(pod, "Ready") : undefined;
 
   // Ready is the latest recorded transition in this sample. These intervals do
@@ -412,7 +427,7 @@ async function gatewayTimingFields(
 }
 
 async function gatewayTimingOutput(
-  sample: GatewayTimingSample,
+  sample: { stack: Pick<KubernetesAccess, "context" | "kubeconfig">; deadline: number },
   args: string[],
   maxBytes: number,
 ): Promise<string | undefined> {
@@ -466,6 +481,87 @@ async function gatewayTimingOutput(
       stop();
     }
   }).catch(() => undefined);
+}
+
+export async function sampleGatewayEndpoints(
+  stack: Pick<KubernetesAccess, "context" | "kubeconfig">,
+  namespace: string,
+  agentId: string,
+) {
+  try {
+    const service = `gateway-${idHash(agentId)}`;
+    if (!validTimingTarget(namespace, service)) {
+      return "state=unknown";
+    }
+    const label = "kubernetes.io/service-name";
+    // Read the API list directly so kubectl cannot flatten away pagination metadata.
+    const path = `/apis/discovery.k8s.io/v1/namespaces/${namespace}/endpointslices`;
+    const selector = encodeURIComponent(`${label}=${service}`);
+    const output = await gatewayTimingOutput(
+      { stack, deadline: performance.now() + gatewayTimingBudgetMs },
+      ["get", "--raw", `${path}?labelSelector=${selector}`],
+      64 * 1024,
+    );
+    if (!output) {
+      return "state=unknown";
+    }
+    const list = record(JSON.parse(output));
+    const metadata = record(list.metadata);
+    assert.equal(list.apiVersion, "discovery.k8s.io/v1");
+    assert.equal(list.kind, "EndpointSliceList");
+    assert.ok(metadata.continue === undefined || metadata.continue === "");
+    assert.ok(metadata.remainingItemCount === undefined || metadata.remainingItemCount === 0);
+    assert.ok(Array.isArray(list.items));
+    const names = new Set<string>();
+    let endpoints = 0;
+    let readyNonTerminating = 0;
+    let readyUnset = 0;
+    let terminating = 0;
+    let terminatingUnset = 0;
+    for (const item of list.items) {
+      const slice = record(item);
+      assert.ok(slice.kind === undefined || slice.kind === "EndpointSlice");
+      assert.ok(slice.apiVersion === undefined || slice.apiVersion === list.apiVersion);
+      const meta = record(slice.metadata);
+      assert.equal(meta.namespace, namespace);
+      assert.equal(record(meta.labels)[label], service);
+      assert.ok(typeof meta.name === "string" && validTimingTarget(namespace, meta.name));
+      assert.ok(!names.has(meta.name));
+      names.add(meta.name);
+      assert.ok(slice.addressType === "IPv4" || slice.addressType === "IPv6");
+      const family: 4 | 6 = slice.addressType === "IPv4" ? 4 : 6;
+      // Kubernetes can serialize an empty slice's endpoints as null.
+      const entries = slice.endpoints === null ? [] : slice.endpoints;
+      assert.ok(Array.isArray(entries));
+      for (const entry of entries) {
+        const endpoint = record(entry);
+        const addresses = endpoint.addresses;
+        assert.ok(Array.isArray(addresses) && addresses.length > 0);
+        assert.ok(
+          addresses.every((address) => typeof address === "string" && isIP(address) === family),
+        );
+        const { ready, terminating: ending } = record(
+          endpoint.conditions === undefined ? {} : endpoint.conditions,
+        );
+        assert.ok(ready == null || typeof ready === "boolean");
+        assert.ok(ending == null || typeof ending === "boolean");
+        endpoints++;
+        // Keep the unset counts visible even when applying the discovery/v1 defaults.
+        readyNonTerminating += Number(ready !== false && ending !== true);
+        readyUnset += Number(ready == null);
+        terminating += Number(ending === true);
+        terminatingUnset += Number(ending == null);
+      }
+    }
+    return (
+      `state=listed slices=${names.size} endpoints=${endpoints} ` +
+      `readyNonTerminating=${readyNonTerminating} readyUnset=${readyUnset} ` +
+      `terminating=${terminating} terminatingUnset=${terminatingUnset}`
+    );
+  } catch {
+    // Never report partial counts, Kubernetes objects or parser errors.
+    return "state=unknown";
+  }
 }
 
 async function gatewayConfigMapCreatedAt(
@@ -694,27 +790,30 @@ async function logWorkerTimings(
   }
 }
 
-async function logNodeConnection(sample: GatewayTimingSample, pod: Pod, revisionCreated: number) {
-  const { name, namespace, labels, deletionTimestamp } = pod.metadata;
-  const uid = wireField(pod.metadata, "uid");
-  const agents = pod.status?.containerStatuses?.filter((c) => c.name === "agent");
-  const agent = agents?.length === 1 ? agents[0] : undefined;
-  const container = agent && wireField(agent, "containerID");
-  const startedAt = agent?.state?.running?.startedAt;
+async function readContainerLog(
+  sample: GatewayTimingSample,
+  pod: Pod,
+  role: "agent" | "gateway",
+  revisionCreated: number,
+) {
+  const { name, namespace, labels, deletionTimestamp, uid } = pod.metadata;
+  const status = runningContainer(pod, role);
+  const container = status?.containerID;
+  const startedAt = status?.state?.running?.startedAt;
   const started = kubernetesTimestamp(startedAt);
+  // For the Gateway, also bind the latest Ready transition to an unchanged Pod snapshot.
+  const version = wireField(pod.metadata, "resourceVersion");
   if (
     !validTimingTarget(namespace, name) ||
     deletionTimestamp != null ||
     !labels ||
     typeof uid !== "string" ||
-    !uid ||
+    !uid.trim() ||
     typeof container !== "string" ||
-    !container ||
+    !container.trim() ||
     pod.status?.phase !== "Running" ||
-    agent?.restartCount !== 0 ||
-    agent.lastState?.terminated != null ||
-    agent.state?.waiting != null ||
-    agent.state?.terminated != null ||
+    (role === "gateway" &&
+      (status?.ready !== true || typeof version !== "string" || !version.trim())) ||
     started === undefined ||
     // The kubelet drops milliseconds. Compare whole seconds here and check
     // the precise log timestamp against the revision below.
@@ -731,9 +830,10 @@ async function logNodeConnection(sample: GatewayTimingSample, pod: Pod, revision
       "-n",
       namespace,
       "-c",
-      "agent",
+      role,
       "--timestamps",
-      "--tail=64",
+      // The Gateway marker is near the beginning. Keep the byte cap on both reads.
+      ...(role === "agent" ? ["--tail=64"] : []),
       `--limit-bytes=${maxBytes + 1}`,
     ],
     maxBytes,
@@ -746,7 +846,10 @@ async function logNodeConnection(sample: GatewayTimingSample, pod: Pod, revision
     { ...sample, namespace },
     "pod",
     name,
-    'jsonpath={.metadata.name}{"\\t"}{.metadata.namespace}{"\\t"}{.metadata.uid}{"\\t"}{.metadata.deletionTimestamp}{"\\t"}{.metadata.labels.openclaw\\.dev/agent}{"\\t"}{.metadata.labels.openclaw\\.dev/revision}{"\\t"}{.metadata.labels.openclaw\\.dev/workload-role}{"\\t"}{.status.phase}{range .status.containerStatuses[?(@.name=="agent")]}{"\\t"}{.containerID}{"\\t"}{.restartCount}{"\\t"}{.state.running.startedAt}{end}',
+    'jsonpath={.metadata.name}{"\\t"}{.metadata.namespace}{"\\t"}{.metadata.uid}{"\\t"}{.metadata.deletionTimestamp}' +
+      '{"\\t"}{.metadata.labels.openclaw\\.dev/agent}{"\\t"}{.metadata.labels.openclaw\\.dev/revision}{"\\t"}{.metadata.labels.openclaw\\.dev/workload-role}{"\\t"}{.status.phase}' +
+      (role === "gateway" ? '{"\\t"}{.metadata.resourceVersion}' : "") +
+      `{range .status.containerStatuses[?(@.name=="${role}")]}{"\\t"}{.containerID}{"\\t"}{.restartCount}{"\\t"}{.state.running.startedAt}{end}`,
   );
   const expected = [
     name,
@@ -755,8 +858,9 @@ async function logNodeConnection(sample: GatewayTimingSample, pod: Pod, revision
     "",
     labels["openclaw.dev/agent"],
     labels["openclaw.dev/revision"],
-    "agent",
+    role,
     "Running",
+    ...(role === "gateway" ? [version] : []),
     container,
     "0",
     startedAt,
@@ -768,7 +872,15 @@ async function logNodeConnection(sample: GatewayTimingSample, pod: Pod, revision
   ) {
     return;
   }
-  const timing = nodeConnectionIntervals(output, started, revisionCreated);
+  return { output, started };
+}
+
+async function logNodeConnection(sample: GatewayTimingSample, pod: Pod, revisionCreated: number) {
+  const result = await readContainerLog(sample, pod, "agent", revisionCreated);
+  if (!result) {
+    return;
+  }
+  const timing = nodeConnectionIntervals(result.output, result.started, revisionCreated);
   if (!timing || performance.now() >= sample.deadline) {
     return;
   }
@@ -778,27 +890,36 @@ async function logNodeConnection(sample: GatewayTimingSample, pod: Pod, revision
   ]);
 }
 
-function nodeConnectionIntervals(output: string, started: number, revisionCreated: number) {
+function logOffsetNs(timestamp: string, origin: number) {
+  const match = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?Z$/u.exec(timestamp);
+  if (!match) {
+    return undefined;
+  }
+  const second = kubernetesTimestamp(`${match[1]}Z`);
+  if (second === undefined) {
+    return undefined;
+  }
   // Nanosecond offsets within the one-hour sample fit exactly in a JS number.
+  const ns = (second - origin) * 1_000_000 + Number((match[2] ?? "").padEnd(9, "0"));
+  return podInterval(0, ns / 1_000_000) === undefined ? undefined : ns;
+}
+
+function nodeConnectionIntervals(output: string, started: number, revisionCreated: number) {
   let hello: number | undefined;
   const refusals: number[] = [];
   for (const line of output.split("\n").slice(0, -1)) {
     const match =
-      /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?Z node host gateway (connected: |connect failed: gateway rejected websocket upgrade \(HTTP 503\)(?::|$))/u.exec(
+      /^(\S+) node host gateway (connected: |connect failed: gateway rejected websocket upgrade \(HTTP 503\)(?::|$))/u.exec(
         line,
       );
     if (!match) {
       continue;
     }
-    const second = kubernetesTimestamp(`${match[1]}Z`);
-    if (second === undefined || second < started) {
+    const ns = logOffsetNs(match[1]!, revisionCreated);
+    if (ns === undefined || ns < (started - revisionCreated) * 1_000_000) {
       continue;
     }
-    const ns = (second - revisionCreated) * 1_000_000 + Number((match[2] ?? "").padEnd(9, "0"));
-    if (podInterval(0, ns / 1_000_000) === undefined) {
-      continue;
-    }
-    if (match[3] === "connected: ") {
+    if (match[2] === "connected: ") {
       hello = Math.min(hello ?? ns, ns);
     } else {
       refusals.push(ns);
@@ -817,6 +938,61 @@ function nodeConnectionIntervals(output: string, started: number, revisionCreate
     helloMs: Math.floor(hello / 1_000_000),
     since503Ms: last503 === undefined ? undefined : Math.floor((hello - last503) / 1_000_000),
   };
+}
+
+async function logGatewayStartup(sample: GatewayTimingSample, pod: Pod, revisionCreated: number) {
+  const ready = podConditionTimestamp(pod, "Ready");
+  const created = kubernetesTimestamp(pod.metadata.creationTimestamp);
+  if (
+    ready === undefined ||
+    created === undefined ||
+    created < Math.floor(revisionCreated / 1000) * 1000
+  ) {
+    return;
+  }
+  const result = await readContainerLog(sample, pod, "gateway", revisionCreated);
+  if (!result) {
+    return;
+  }
+  const { output, started } = result;
+  const total = podInterval(started, ready);
+  // A native respawn can reuse the container.
+  if (
+    total === undefined ||
+    started < created ||
+    !output.endsWith("\n") ||
+    output.includes("gateway-respawn")
+  ) {
+    return;
+  }
+  const markers = output.split("\n").filter((line) => line.includes("native-spawn"));
+  // Match the wrapper's exact JSON line, including both copies of its elapsed
+  // time. The log timestamp locates the marker relative to the container start.
+  const marker =
+    markers.length === 1 &&
+    /^(\S+) \{"event":"runtime\.startup_phase","container":"gateway","phase":"native-spawn","outcome":"ok","ms":(0|[1-9]\d*),"sinceStartMs":\2\}$/u.exec(
+      markers[0]!,
+    );
+  if (!marker) {
+    return;
+  }
+  const ns = logOffsetNs(marker[1]!, started);
+  const wrapperMs = Number(marker[2]);
+  if (
+    ns === undefined ||
+    ns > total * 1_000_000 ||
+    ns < (revisionCreated - started) * 1_000_000 ||
+    wrapperMs * 1_000_000 > ns ||
+    performance.now() >= sample.deadline
+  ) {
+    return;
+  }
+  const before = Math.floor(ns / 1_000_000);
+  logPodTiming("channel-proxy-move-deploy-a", "sampled gateway startup", [
+    ["gatewayStartToSpawnMarkerMs", before],
+    ["spawnMarkerToLatestPodReadyMs", total - before],
+    ["gatewayWrapperToSpawnMarkerMs", wrapperMs],
+  ]);
 }
 
 async function logGatewayDeploymentOffsets(
@@ -843,7 +1019,11 @@ async function logGatewayDeploymentOffsets(
       ["gatewayConfigMapToDeploymentCreationMs", before],
       ["gatewayDeploymentToReplicaSetCreationMs", after],
     ]);
-    if (context === "channel-proxy-move-deploy-a") {
+    if (
+      context === "channel-proxy-initial-deploy-a" ||
+      context === "channel-proxy-move-deploy-a" ||
+      context === "channel-proxy-clear-deploy-a"
+    ) {
       await logWorkerTimings(sample, context, agentId, revisionId);
     }
   }
@@ -941,10 +1121,12 @@ export async function readyGateway(
         if (
           context === "channel-proxy-move-deploy-a" &&
           matchesRevision &&
-          harness &&
           revisionCreated !== undefined
         ) {
-          await logNodeConnection(sample, harness, revisionCreated);
+          if (harness) {
+            await logNodeConnection(sample, harness, revisionCreated);
+          }
+          await logGatewayStartup(sample, gateway, revisionCreated);
         }
       } catch {
         // An unavailable sample must not change the readiness result.
@@ -1068,19 +1250,31 @@ export async function allowAgentAuditRead(
   const base = `/namespaces/${stack.namespaceId}`;
   const api = await signInConsole(stack, reader);
   const path = `${base}/agents/${agent.id}/audit-events`;
-  const readAudit = async (signal?: AbortSignal, cursor?: string): Promise<AgentAuditPage> => {
+  const readAudit = async (
+    signal?: AbortSignal,
+    cursor?: string,
+    projectionVersion?: 6,
+  ): Promise<AgentAuditPage> => {
+    const projection = projectionVersion ? "&projectionVersion=6" : "";
     if (cursor !== undefined) {
-      return (await api("GET", `${path}?cursor=${encodeURIComponent(cursor)}`, undefined, {
-        signal,
-      })) as AgentAuditPage;
+      return (await api(
+        "GET",
+        `${path}?cursor=${encodeURIComponent(cursor)}${projection}`,
+        undefined,
+        {
+          signal,
+        },
+      )) as AgentAuditPage;
     }
-    const first = (await api("GET", `${path}?limit=100`, undefined, { signal })) as AgentAuditPage;
+    const first = (await api("GET", `${path}?limit=100${projection}`, undefined, {
+      signal,
+    })) as AgentAuditPage;
     const events = [...first.events];
     let nextCursor = first.nextCursor;
     for (let pageIndex = 1; nextCursor && pageIndex < 5; pageIndex += 1) {
       const next = (await api(
         "GET",
-        `${path}?cursor=${encodeURIComponent(nextCursor)}`,
+        `${path}?cursor=${encodeURIComponent(nextCursor)}${projection}`,
         undefined,
         { signal },
       )) as AgentAuditPage;
@@ -1109,7 +1303,31 @@ export async function allowAgentAuditRead(
     });
   }
   await grant("read_audit");
-  return { readAudit, readMessage, grantContent: () => grant("read_audit_content") };
+  return {
+    readAudit,
+    readMessage,
+    grantContent: () => grant("read_audit_content"),
+    readContent: (id: string, ref: string) => api("GET", `${path}/${id}/content/${ref}`),
+    // Only the disposable CI installation opts in, after proving the default behavior.
+    async withCapture(run: () => Promise<void>) {
+      const policyPath = "/installation/audit-capture-policy";
+      const previous = wireField(await administrator("GET", policyPath), "policy");
+      assert.equal(wireField(previous, "enabled"), false);
+      try {
+        await administrator("PUT", policyPath, {
+          enabled: true,
+          allowNamespaceOverride: false,
+          allowAuditDeletion: false,
+          contentRetentionDays: 1,
+          maxItemBytes: 65536,
+          capacityBytes: 64 * 1024 * 1024,
+        });
+        await run();
+      } finally {
+        await administrator("PUT", policyPath, previous);
+      }
+    },
+  };
 }
 
 type AuditReader = Awaited<ReturnType<typeof allowAgentAuditRead>>;
@@ -1157,8 +1375,128 @@ async function assertHttpChatAudit(
     "HTTP result lost its completion hash",
   );
   assert.equal(events.completed.turnId, input.turnId, "HTTP result linked the wrong turn");
+  return { admitted: events.admitted.id, completed: events.completed.id };
 }
 
+async function assertRetainedChat(
+  reader: AuditReader,
+  ids: Awaited<ReturnType<typeof assertHttpChatAudit>>,
+  inputs: string[],
+  reply: string,
+) {
+  const page = await reader.readAudit(undefined, undefined, 6);
+  assert.equal(page.projectionVersion, 6);
+  assert.ok(!JSON.stringify(page.events).includes(reply), "HTTP audit metadata exposed chat text");
+  async function content(id: string, kind: "message_output" | "http_message_list") {
+    const event = page.events.find((entry) => entry.id === id);
+    assert.ok(event && "content" in event, `missing saved HTTP event for ${kind}`);
+    assert.equal(wireField(event, "provenance"), "occ_http_relay");
+    assert.ok(event.content);
+    const descriptors = event.content.filter((item) => item.kind === kind);
+    assert.equal(descriptors.length, 1, `missing or duplicate ${kind}`);
+    const descriptor = descriptors[0];
+    assert.ok(descriptor?.status === "captured", `did not capture ${kind}`);
+    const saved = await reader.readContent(id, descriptor.ref);
+    const body = wireField(saved, "content");
+    assert.ok(typeof body === "string", `missing protected ${kind}`);
+    return body;
+  }
+  const messages: unknown = JSON.parse(await content(ids.admitted, "http_message_list"));
+  assert.ok(
+    Array.isArray(messages) && messages.length === inputs.length,
+    "wrong saved message count",
+  );
+  for (const [i, input] of inputs.entries()) {
+    assert.equal(wireField(messages[i], "role"), "user");
+    assert.ok(wireField(messages[i], "content") === input, "saved HTTP prompt differs");
+  }
+  assert.ok((await content(ids.completed, "message_output")) === reply, "saved HTTP reply differs");
+}
+
+async function assertSavedRuntime(
+  reader: AuditReader,
+  revisionId: string,
+  turnId: string,
+  expected: readonly [kind: AuditContentKind, marker: string, eventIdOrAction: string][],
+  toolCallId?: string,
+) {
+  const selects = (event: { id: string; action: string }, key: string) =>
+    event.id === key || event.action === key;
+  const events = await waitFor(
+    "runtime content descriptors for one turn",
+    async () => {
+      const page = await reader.readAudit(undefined, undefined, 6);
+      const records = page.events
+        .filter((e) => e.event === "agent_activity")
+        .filter(
+          (e) =>
+            e.details.agentRevisionId === revisionId &&
+            e.details.turnId === turnId &&
+            (!toolCallId || e.details.toolCallId === toolCallId),
+        );
+      const state = records.map((e) => ({
+        action: e.action,
+        source: e.source,
+        items: e.content.map(({ kind, status }) => ({ kind, status })),
+      }));
+      return {
+        done: expected.every(([kind, , key]) =>
+          records.some(
+            (e) => selects(e, key) && e.content.some((d) => d.kind === kind && "ref" in d && d.ref),
+          ),
+        ),
+        value: records,
+        state,
+      };
+    },
+    minute,
+  );
+  assert.ok(events);
+  const metadata = JSON.stringify(events);
+  for (const [kind, marker, key] of expected) {
+    assert.ok(!metadata.includes(marker), `private ${kind} appeared in runtime audit metadata`);
+    let matched = false;
+    for (const event of events.filter((e) => selects(e, key))) {
+      for (const item of event.content) {
+        if (item.kind !== kind || !("ref" in item) || !item.ref) {
+          continue;
+        }
+        if (kind === "model_request" || kind === "model_response") {
+          assert.equal(event.details.observationUnit, "turn");
+          assert.equal(event.details.attemptId, undefined, "a turn hook invented a model attempt");
+        }
+        if (kind === "tool_result") {
+          assert.equal(event.details.provenance, "after_tool_call_hook");
+          assert.equal(
+            event.details.attemptId,
+            undefined,
+            "a call-only hook invented a tool attempt",
+          );
+        }
+        const saved = await reader.readContent(event.id, item.ref);
+        assert.deepEqual(wireField(saved, "descriptor"), item);
+        const value = wireField(saved, "content");
+        if (typeof value === "string" && value.includes(marker)) {
+          matched = true;
+        }
+      }
+    }
+    assert.ok(matched, `none of the saved ${kind} items contained the expected test value`);
+  }
+  return events;
+}
+
+async function assertSavedModelTurn(
+  reader: AuditReader,
+  revisionId: string,
+  turnId: string,
+  nonce: string,
+) {
+  await assertSavedRuntime(reader, revisionId, turnId, [
+    ["model_request", nonce, "agent.model_input.observed"],
+    ["model_response", nonce, "agent.model_response.observed"],
+  ]);
+}
 export async function assertAgentTurnAudit(
   readAudit: () => Promise<AgentAuditPage>,
   {
@@ -1290,7 +1628,7 @@ export async function assertAgentToolAudit(
     runtimeSource: "openclaw" | "codex";
     toolName: string;
     previousIds: ReadonlySet<string>;
-    expected: "admitted-success" | "admitted-failure" | "admission-refused" | "async-success";
+    expected: "succeeded" | "failed";
     requireArgumentLink?: boolean;
   },
 ) {
@@ -1326,69 +1664,6 @@ export async function assertAgentToolAudit(
         if (!completedTurn) {
           return false;
         }
-        const admitted = events.find(
-          (event) =>
-            event.action === "openclaw.runtime.tool_attempt.admitted" &&
-            event.details.observedBy === "gateway_hook" &&
-            event.details.sessionId === sessionId &&
-            event.details.turnId === turnId &&
-            event.details.toolCallId === toolCallId &&
-            event.details.toolName === toolName,
-        );
-        if (expected === "admission-refused") {
-          const ran = events.some(
-            (event) =>
-              (event.action === "openclaw.runtime.tool_attempt.started" ||
-                event.action === "openclaw.runtime.tool_attempt.completed") &&
-              event.details.sessionId === sessionId &&
-              event.details.turnId === turnId &&
-              event.details.toolCallId === toolCallId,
-          );
-          return (
-            admitted === undefined &&
-            !ran &&
-            events.some(
-              (event) =>
-                event.action === "openclaw.runtime.policy.decided" &&
-                event.outcome === "denied" &&
-                event.details.policy === "gateway_tool_audit" &&
-                event.details.decision === "deny" &&
-                event.details.sessionId === sessionId &&
-                event.details.turnId === turnId &&
-                event.details.toolCallId === toolCallId,
-            )
-          );
-        }
-        const observed = events.filter(
-          (event) =>
-            (event.action === "openclaw.runtime.tool_attempt.started" ||
-              event.action === "openclaw.runtime.tool_attempt.completed") &&
-            event.details.observedBy === "runtime" &&
-            event.details.sessionId === sessionId &&
-            event.details.turnId === turnId &&
-            event.details.toolCallId === toolCallId &&
-            event.details.toolName === toolName,
-        );
-        const starts = observed.filter(
-          (event) => event.action === "openclaw.runtime.tool_attempt.started",
-        );
-        const completions = observed.filter(
-          (event) => event.action === "openclaw.runtime.tool_attempt.completed",
-        );
-        if (expected === "async-success") {
-          assert.equal(admitted, undefined, "async tool delivery must not claim central admission");
-          assert.ok(
-            starts.length <= 1 && completions.length <= 1,
-            "expected one observed native attempt and its completion",
-          );
-        }
-        const attempt = expected === "async-success" ? starts[0] : admitted;
-        if (
-          attempt?.action !== "openclaw.runtime.tool_attempt.admitted" &&
-          attempt?.action !== "openclaw.runtime.tool_attempt.started"
-        ) {
-          return false;
-        }
         // Transcript notification and execution completion are independent.
         // Match the same request across both records before the protected read.
         if (
@@ -1405,10 +1680,40 @@ export async function assertAgentToolAudit(
         ) {
           return false;
         }
-        return completions.some(
+        const attempts = events.filter(
           (event) =>
-            event.details.attemptId === attempt.details.attemptId &&
-            event.details.outcome === (expected === "admitted-failure" ? "failed" : "succeeded"),
+            event.action === "openclaw.runtime.tool_attempt.completed" &&
+            event.details.observedBy === "runtime" &&
+            event.details.sessionId === sessionId &&
+            event.details.turnId === turnId &&
+            event.details.toolCallId === toolCallId &&
+            event.details.toolName === toolName,
+        );
+        if (attempts.length !== 1) {
+          return false;
+        }
+        const completed = attempts[0]!;
+        if (
+          completed.action !== "openclaw.runtime.tool_attempt.completed" ||
+          !completed.details.attemptId
+        ) {
+          return false;
+        }
+        // Some runtimes report only completion. If a start was observed it must identify this attempt.
+        const starts = events.filter(
+          (event) =>
+            event.action === "openclaw.runtime.tool_attempt.started" &&
+            event.details.sessionId === sessionId &&
+            event.details.turnId === turnId &&
+            event.details.toolCallId === toolCallId,
+        );
+        return (
+          starts.every(
+            (event) =>
+              event.action === "openclaw.runtime.tool_attempt.started" &&
+              event.details.attemptId === completed.details.attemptId &&
+              event.details.toolName === toolName,
+          ) && completed.details.outcome === expected
         );
       });
       return {
@@ -1490,11 +1795,15 @@ export async function proveEmbeddedFileToolAudit(
   stack: SmokeStack,
   agent: SmokeAgent,
   revisionId: string,
-  { readAudit, readMessage }: AuditReader,
-  scenarios: readonly (
-    "admitted-success" | "admitted-failure" | "admission-refused" | "async-success"
-  )[] = ["admitted-success", "admitted-failure", "admission-refused"],
+  reader: AuditReader,
+  scenarios: readonly ("succeeded" | "failed" | "audit-delayed")[] = [
+    "succeeded",
+    "failed",
+    "audit-delayed",
+  ],
+  capture = false,
 ) {
+  const { readAudit, readMessage } = reader;
   const gateway = await readyGateway(stack, agent.id, revisionId);
   // OpenClaw refuses to start another turn when an initialized workspace
   // becomes empty. Keep one harmless file until the disposable cluster is
@@ -1516,37 +1825,31 @@ export async function proveEmbeddedFileToolAudit(
     try {
       // The missing file must reach the read tool. A refusal before dispatch
       // cannot prove that we record errors from an admitted attempt.
-      if (scenario !== "admitted-failure") {
+      if (scenario !== "failed") {
         await fixture(false);
       }
       const send = () => gatewayChat(stack, gateway, `Read the workspace test file for ${nonce}`);
-      let reply;
-      if (scenario === "admission-refused") {
-        reply = await withRefusedToolWrite(stack, revisionId, "tool_attempt.admitted", send);
-      } else if (scenario === "async-success") {
-        reply = await withRefusedToolWrite(stack, revisionId, "tool_call.requested", send);
-      } else {
-        reply = await send();
-      }
+      const reply =
+        scenario === "audit-delayed"
+          ? await withDelayedToolAudit(stack, revisionId, send)
+          : await send();
       assert.ok(
         wireField(reply, "content") !== "AUDIT_READ_TOOL_MISSING",
         "embedded: model did not receive the read tool on this revision",
       );
-      const expectedReply = {
-        "admitted-success": marker,
-        "async-success": marker,
-        "admitted-failure": "AUDIT_READ_FILE_MISSING",
-        "admission-refused": "AUDIT_READ_BLOCKED",
-      };
-      assertChatReply(reply, expectedReply[scenario], agent.label);
+      assertChatReply(
+        reply,
+        scenario === "failed" ? "AUDIT_READ_FILE_MISSING" : marker,
+        agent.label,
+      );
       const events = await assertAgentToolAudit(readAudit, {
         label: agent.label,
         revisionId,
         runtimeSource: "openclaw",
         toolName: "read",
         previousIds,
-        expected: scenario,
-        requireArgumentLink: scenario !== "admission-refused",
+        expected: scenario === "failed" ? "failed" : "succeeded",
+        requireArgumentLink: true,
       });
       const visible = JSON.stringify(events);
       for (const privateValue of [nonce, file, marker]) {
@@ -1555,35 +1858,70 @@ export async function proveEmbeddedFileToolAudit(
           "file-tool audit disclosed private turn content",
         );
       }
-      if (scenario !== "admission-refused") {
-        // The fixture asks for the unique filename. The stored link must open
-        // its path without exposing the file contents or the user's prompt.
-        const links = events.filter(
-          (event) =>
-            event.action === "openclaw.runtime.tool_content.linked" &&
-            event.details.toolName === "read" &&
-            event.details.contentKind === "arguments",
+      // The fixture asks for the unique filename. The stored link must open
+      // its path without exposing the file contents or the user's prompt.
+      const links = events.filter(
+        (event) =>
+          event.action === "openclaw.runtime.tool_content.linked" &&
+          event.details.toolName === "read" &&
+          event.details.contentKind === "arguments",
+      );
+      assert.equal(links.length, 1, "expected one saved file request for this turn");
+      const link = links[0]!;
+      if (capture && scenario !== "failed") {
+        assert.ok(link.action === "openclaw.runtime.tool_content.linked" && link.details.turnId);
+        const request = events.find(
+          (e) =>
+            e.action === "openclaw.runtime.tool_call.requested" &&
+            e.details.toolCallId === link.details.toolCallId,
         );
-        assert.equal(links.length, 1, "expected one saved file request for this turn");
-        const link = links[0]!;
-        const content = await readMessage(link.id);
-        assert.deepEqual(wireField(content, "event"), link);
-        const message = wireField(content, "message");
-        assert.equal(wireField(message, "role"), "assistant");
-        assert.deepEqual(wireField(message, "arguments"), { path: file });
-        const returned = JSON.stringify(content);
-        assert.ok(
-          !returned.includes(marker) && !returned.includes(nonce),
-          "the protected file request disclosed the file output or original prompt",
+        const result = events.find(
+          (e) =>
+            e.action === "openclaw.runtime.tool_attempt.completed" &&
+            e.details.toolCallId === link.details.toolCallId,
+        );
+        assert.ok(request && result);
+        const disposition =
+          scenario === "audit-delayed"
+            ? await delayedArgumentDisposition(stack, request.id)
+            : "saved";
+        assert.ok(disposition === "saved" || disposition === "reported");
+        const expected: [AuditContentKind, string, string][] = [
+          ["tool_result", marker, "agent.tool_call.result_observed"],
+        ];
+        if (disposition === "saved") {
+          expected.push(["tool_arguments", file, request.id]);
+        }
+        await assertSavedRuntime(
+          reader,
+          revisionId,
+          link.details.turnId,
+          expected,
+          link.details.toolCallId,
+        );
+        log(
+          disposition === "saved"
+            ? `${agent.label}: saved tool arguments and result matched the ${scenario} read`
+            : `${agent.label}: recovered tool metadata and result, with a gap naming the affected request`,
         );
       }
+      const content = await readMessage(link.id);
+      assert.deepEqual(wireField(content, "event"), link);
+      const message = wireField(content, "message");
+      assert.equal(wireField(message, "role"), "assistant");
+      assert.deepEqual(wireField(message, "arguments"), { path: file });
+      const returned = JSON.stringify(content);
+      assert.ok(
+        !returned.includes(marker) && !returned.includes(nonce),
+        "the protected file request disclosed the file output or original prompt",
+      );
     } finally {
-      if (scenario !== "admitted-failure") {
+      if (scenario !== "failed") {
         await fixture(true);
       }
     }
   }
-  log(`${agent.label}: verified file tool audit for ${scenarios.join(", ")}`);
+  log(`Verified file tool scenarios for ${agent.label} (${scenarios.join(", ")}).`);
 }
 
 export async function assertAgentAuditMessage(
@@ -1624,19 +1962,21 @@ export async function chatCodexWithAudit(
   stack: SmokeStack,
   agent: SmokeAgent,
   revision: string | SubmittedAgentRevision,
-  readAudit: () => Promise<AgentAuditPage>,
+  reader: AuditReader,
   context?: "codex-after-stop",
 ) {
   const revisionId = typeof revision === "string" ? revision : revision.id;
-  const previousIds = new Set((await readAudit()).events.map(({ id }) => id));
+  const previousIds = new Set((await reader.readAudit()).events.map(({ id }) => id));
   const nonce = await chatTurn(stack, agent, revision, context);
-  await assertAgentTurnAudit(readAudit, {
+  const turn = await assertAgentTurnAudit(reader.readAudit, {
     label: agent.label,
     revisionId,
     runtimeSource: "codex",
     ...codexResponse(nonce),
     previousIds,
   });
+  await assertSavedModelTurn(reader, revisionId, turn.details.turnId, nonce);
+  log(`${agent.label}: saved model turn input and answer matched`);
 }
 
 async function gatewayRpc(
@@ -1674,13 +2014,22 @@ async function savedUserMessageIds(
   assert.equal(users.length, 2, "expected two saved user messages");
   function id(message: unknown) {
     const value = wireField(wireField(message, "__openclaw"), "id");
-    assert.ok(typeof value === "string" && value.length > 0, "missing saved user message ID");
+    assert.ok(typeof value === "string" && value.length > 0, "missing saved message ID");
     return value;
   }
   const first = id(users[0]);
   const second = id(users[1]);
   assert.notEqual(first, second);
-  return { first, second };
+  const afterSecond = messages.slice(messages.indexOf(users[1]) + 1);
+  return {
+    first,
+    second,
+    secondReplyId() {
+      const replies = afterSecond.filter((message) => wireField(message, "role") === "assistant");
+      assert.equal(replies.length, 1, "expected one saved assistant reply after the second input");
+      return id(replies[0]);
+    },
+  };
 }
 
 function openHttpChat(stack: KubernetesAccess & Pick<LocalSetup, "api">, agent: SmokeAgent) {
@@ -1726,7 +2075,9 @@ function openHttpChat(stack: KubernetesAccess & Pick<LocalSetup, "api">, agent: 
     assertAssistantReply(reply, nonce, agent.label);
     const turnId = wireField(result, "id");
     assert.ok(typeof turnId === "string" && turnId.length > 0);
-    return { turnId, requestId, nonce, text };
+    const output = wireField(reply, "content");
+    assert.ok(typeof output === "string");
+    return { turnId, requestId, nonce, text, output };
   }
   async function respondStream(prefixInputs: readonly string[] = []) {
     const { nonce, text } = nextPrompt();
@@ -1782,6 +2133,7 @@ export async function checkHttpTurnAudit(
   revisionId: string,
   reader: AuditReader,
   runtime: SmokeRuntime,
+  options: { capture?: boolean } = {},
 ) {
   const gateway = await readyGateway(stack, agent.id, revisionId);
   const chat = openHttpChat(stack, agent);
@@ -1812,25 +2164,29 @@ export async function checkHttpTurnAudit(
   const ids = await httpMessageIds(stack, gateway, sessionId);
   await assertAgentAuditMessage(reader, first, { messageId: ids.first, text: firstTurn.text });
   await assertAgentAuditMessage(reader, second, { messageId: ids.second, text: secondTurn.text });
-  await assertHttpChatAudit(reader, { ...secondTurn, revisionId, messageCount: 1 });
+  const saved = await assertHttpChatAudit(reader, { ...secondTurn, revisionId, messageCount: 1 });
   log(`${agent.label}: OCC HTTP turn events matched the saved user messages`);
 
+  const prefix = runtime === "codex" ? [] : ["An earlier user message."];
+  const streamed = await chat.respondStream(prefix);
   if (runtime === "codex") {
-    const streamed = await chat.respondStream();
     const turn = await readTurn(streamed.nonce, streamed.turnId);
     assert.equal(turn.details.sessionId, sessionId);
-    await assertHttpChatAudit(reader, { ...streamed, revisionId, messageCount: 1 });
   } else {
     // An HTTP turn can have a reply even when it has no single original user message.
-    const streamed = await chat.respondStream(["An earlier user message."]);
     const combined = await readTurn(streamed.nonce, streamed.turnId);
     assert.equal(combined.details.messageId, undefined);
     assert.equal(combined.details.messageLink, "unknown");
     await assert.rejects(reader.readMessage(combined.id), /HTTP 404$/);
-    await assertHttpChatAudit(reader, { ...streamed, revisionId, messageCount: 2 });
   }
 
-  // The audit row remains, but a deleted chat can no longer return its text.
+  const savedStream = await assertHttpChatAudit(reader, {
+    ...streamed,
+    revisionId,
+    messageCount: prefix.length + 1,
+  });
+
+  // The old message route follows the live session. Saved audit content has independent retention.
   const session = await gatewayRpc(stack, gateway, "sessions.resolve", { sessionId });
   const key = wireField(session, "key");
   assert.ok(typeof key === "string" && key.length > 0);
@@ -1838,6 +2194,29 @@ export async function checkHttpTurnAudit(
   await assert.rejects(reader.readMessage(second.id), (error: unknown) =>
     error instanceof Error ? wireField(error, "reason") === "message_unavailable" : false,
   );
+  if (options.capture) {
+    await assertSavedModelTurn(reader, revisionId, secondTurn.turnId, secondTurn.nonce);
+    log(`${agent.label}: saved model turn input and answer survived live session deletion`);
+    await assertRetainedChat(reader, saved, [secondTurn.text], secondTurn.output);
+    await assertRetainedChat(reader, savedStream, [...prefix, streamed.text], streamed.nonce);
+    log(`${agent.label}: saved HTTP prompts and replies survived live session deletion`);
+    const committed = await assertSavedRuntime(reader, revisionId, secondTurn.turnId, [
+      ["message_input", secondTurn.nonce, "agent.message.received"],
+      ["message_output", secondTurn.nonce, "agent.message.saved"],
+    ]);
+    for (const [action, provenance, messageId] of [
+      ["agent.message.received", "committed_user_message", ids.second],
+      ["agent.message.saved", "committed_assistant_reply", ids.secondReplyId()],
+    ]) {
+      const facts = committed.filter((event) => event.action === action);
+      assert.equal(facts.length, 1, `expected one ${action} for the second turn`);
+      assert.equal(facts[0]?.details.provenance, provenance);
+      assert.equal(facts[0]?.details.messageId, messageId);
+    }
+    log(
+      `${agent.label}: saved conversation input and reply matched distinct committed history IDs`,
+    );
+  }
 }
 
 export async function checkLinkedChat(
@@ -1897,10 +2276,13 @@ export async function readCodexWorkspaceFile(
   stack: Pick<SmokeStack, "api" | "namespaceId">,
   agent: Pick<SmokeAgent, "id">,
   content: string,
+  onStatus?: (status: number) => void,
 ): Promise<"confirmed" | "unconfirmed" | "mismatch" | "malformed"> {
   let file: unknown;
   try {
-    file = await stack.api("GET", codexWorkspaceFilePath(stack.namespaceId, agent.id));
+    file = await stack.api("GET", codexWorkspaceFilePath(stack.namespaceId, agent.id), undefined, {
+      onStatus,
+    });
   } catch (error) {
     return error instanceof MalformedSuccessfulApiReplyError ? "malformed" : "unconfirmed";
   }
@@ -2063,14 +2445,14 @@ export async function deployAgent(
   timing?: ChannelProxyDeploymentTiming,
   signal?: AbortSignal,
 ): Promise<string> {
-  return (await deployAgentRevision(stack, agent, timing, signal)).id;
+  return (await deployAgentRevision(stack, agent, timing, { signal })).id;
 }
 
 export async function deployAgentRevision(
   stack: SmokeStack,
   agent: SmokeAgent,
   timing?: ChannelProxyDeploymentTiming,
-  signal?: AbortSignal,
+  { signal, stopPolling }: DeploymentSignals = {},
 ): Promise<SubmittedAgentRevision> {
   const measure = channelProxyDeploymentStep(timing);
   const revision = await measure("submit", async () => {
@@ -2079,7 +2461,7 @@ export async function deployAgentRevision(
     assert.match(id ?? "", /^rev_/, `${agent.label}: deploy returned no revision`);
     return { id: id!, createdAt: wireField(revision, "createdAt") };
   });
-  const options = { ...(timing ? { context: timing.context } : {}), ...(signal ? { signal } : {}) };
+  const options = { context: timing?.context, signal, stopPolling };
   await measure("wait", () =>
     waitForDeployment(stack, agent.id, revision.id, agent.label, options),
   );

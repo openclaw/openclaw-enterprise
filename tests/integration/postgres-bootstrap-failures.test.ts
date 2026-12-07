@@ -378,7 +378,8 @@ async function bootstrapWithLostCommitAcknowledgement(environment: BootstrapEnvi
   assert.match(stringField(attempt, "servicePrincipalId"), /^spn_[0-9a-f-]{36}$/);
   assert.deepEqual(await rowCounts(), {
     installations: 1,
-    bootstrap_audits: 1,
+    // A lost business commit acknowledgement cannot certify a successful bootstrap.
+    bootstrap_audits: 0,
     principals: 1,
     service_principals: 1,
     bindings: 2,

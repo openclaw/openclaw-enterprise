@@ -146,6 +146,7 @@ test("the Collector exports every OCC API and worker event the docs name", async
     state: "gap",
     reasonCode: "AUDIT_WRITER_UNAVAILABLE",
     lostEvents: 2,
+    unconfirmedContentItems: 1,
     queuedEvents: -1,
     content: "private",
     arbitrary: "private",
@@ -154,6 +155,7 @@ test("the Collector exports every OCC API and worker event the docs name", async
   assert.equal(record.state, "gap");
   assert.equal(record.reasonCode, "AUDIT_WRITER_UNAVAILABLE");
   assert.equal(record.lostEvents, 2);
+  assert.equal(record.unconfirmedContentItems, 1);
   assert.equal(record.queuedEvents, undefined);
   assert.equal(record.content, undefined);
   assert.equal(record.arbitrary, undefined);

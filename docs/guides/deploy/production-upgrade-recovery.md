@@ -47,18 +47,22 @@ unknown creates. Use the original, hash-matching checkout to run
 `--cleanup-preflight` for historical `migration-preflight-resume.*` attempts.
 
 For `--verify-agent`, keep `agent-continuity.json` and review
-`agent-continuity-after*.json`. Restore readiness of the recorded revision and
-workload roles, then resume with the same selection. Resume skips successful
-Helm work. A replacement revision requires separate recovery and verification.
+`agent-continuity-after*.json`. Restore readiness for the recorded revision
+and workload roles. Resume with the same selection. Recover and verify
+replacement revisions separately.
 
 Settle outstanding operations. Review `native-command-failures.tsv` and
-`quiescence-<component>-preview.err`. Privately back up journals,
-`quiescence-<component>-patch.json` and `current-<component>-deployment.json`
-before retrying. Compare both Deployments. Saved requests cannot prove acceptance.
+`quiescence-<component>-preview.err`. Before retrying, privately back up journals,
+`quiescence-<component>-patch.json`, `current-<component>-deployment.json`,
+`observed-api-deployment.json` and `quiescence-api-deployment.json` if present.
+Requests cannot prove acceptance.
+
+Compare both Deployments with the evidence. Reconcile API UID changes first.
+`--resume` rereads both Deployments and can stop the Worker if the replacement
+requests zero replicas.
 
 At zero Worker replicas, further shutdown requires this attempt's
-`worker-stop-confirmed.json`. Only restore an authentic private copy.
-Live state and handoff records cannot reconstruct it.
+`worker-stop-confirmed.json`. Never reconstruct it. Restore only an authentic private copy.
 
 After handoff or possible SQL or Helm submission, keep both writers stopped.
 Restarting either invalidates the handoff. Consult the release and database owners.
@@ -67,9 +71,11 @@ Restarting either invalidates the handoff. Consult the release and database owne
 
 Before handoff or submission, the release owner can restore compatible writers
 under exclusive maintenance. Check Helm, the mounted Installation Secret,
-database history and outstanding work. If only the API stopped, use one JSON Patch.
-Test the original UID, verified resource version and zero replicas before restoring
-the recorded count. Verify inventory access before resuming.
+database history and outstanding work.
+
+If only the API stopped, use one JSON Patch. Test the original UID, verified
+resource version and zero replicas before restoring the recorded count.
+Verify inventory access before resuming.
 
 Preserve `channel-agent-operations.json`. A Stop marked `sending` blocks resume.
 Reconcile Agent state, revisions and audit records. Resolve permission or admission denials.
@@ -111,16 +117,18 @@ If uncertain, do not switch.
 If migration history is unsupported, [verify a compatible recovery point](upgrade-baseline.md#record-the-database).
 Before reopening traffic, confirm all accepted writes survived.
 
-After an unknown Agent dispatch, requests in the same batch may still finish.
-Before resuming, inspect the Agent's revision history, status and audit records.
-A read showing the earlier revision cannot establish rejection. If you cannot
-confirm an accepted revision, or the journal is incomplete, preserve all records
-and contact the release owner. The helper cannot resume those attempts.
+After an interrupted Agent deploy, let the batch settle. Compare the dispatch
+journal with [revision history](../topics/agent-revisions.md), deployment status
+and audit records. Permissions can hide a revision. Even one new revision with
+the expected Configuration can belong to another request using the same service
+key.
 
-If you can attribute a revision to the interrupted request, set
-`OCC_NAMESPACE`, `OCC_AGENT` and `REVISION_ID` to the confirmed IDs. Set
-`DISPATCH_PREFIX` to the private evidence path `dispatch/<namespace>--<agent>`.
-Keep the intent, errors and partial responses.
+If the journal is incomplete or you cannot identify your revision, preserve
+the evidence and contact the release owner. Do not redeploy or resume.
+
+For a confirmed match, keep intent, errors and partial responses. Set
+`OCC_NAMESPACE`, `OCC_AGENT` and `REVISION_ID`. Set `DISPATCH_PREFIX` to
+`dispatch/<namespace>--<agent>` under the private evidence directory.
 
 ```bash
 umask 077

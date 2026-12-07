@@ -37,10 +37,12 @@ import { assertOAuthTemplateUpgrade } from "../helpers/oauth-template-upgrade.ts
 import {
   adminEmail,
   adminPassword,
+  createConfiguration,
   request,
   startController,
 } from "../helpers/postgres-platform-state.ts";
 import { ensureDevelopmentBootstrap } from "../helpers/bootstrap-installation.mjs";
+import { withPool } from "../helpers/postgres-database.mjs";
 import {
   catalogDigest,
   initialSchemaState,
@@ -1039,6 +1041,17 @@ async function runHistoryCommand(db, mode = "development", flag, refusal, instal
     if (code === 1 && output.includes('"code":"MIGRATION_HISTORY_PENDING"')) {
       return { ok: false, code: "MIGRATION_HISTORY_PENDING" };
     }
+    for (const reason of [
+      "MIGRATION_LEGACY_PROXY_REFERENCES",
+      "MIGRATION_LEGACY_CONFIGURATION_BINDINGS",
+    ]) {
+      if (code === 1 && output.includes(`"code":"${reason}"`)) {
+        if (refusal !== undefined) {
+          assert.match(output, refusal);
+        }
+        return { ok: false, code: reason };
+      }
+    }
     if (code === 1 && output.includes('"code":"MIGRATION_CREDENTIAL_CUTOVER_BLOCKED"')) {
       assert.ok(stdout === "", "A blocked credential cutover must not report migration success.");
       assert.ok(
@@ -1281,7 +1294,7 @@ async function assertCompletedHistory(
   );
   assert.deepEqual(
     (
-      await db.migrator.query(`SELECT p.oid::pg_catalog.regprocedure::text AS identity,
+      await db.migrator.query(`SELECT p.oid::pg_catalog.regprocedure::text COLLATE "C" AS identity,
       pg_catalog.pg_get_userbyid(p.proowner) AS owner,p.proconfig,
       pg_catalog.has_function_privilege('occ_app',p.oid,'EXECUTE') AS app_execute,
       pg_catalog.has_function_privilege('public',p.oid,'EXECUTE') AS public_execute
@@ -1289,16 +1302,25 @@ async function assertCompletedHistory(
     WHERE n.nspname='occ' AND p.prosecdef ORDER BY identity`)
     ).rows,
     [
+      ["occ.audit_content_release_capacity()", false],
+      ["occ.audit_content_reserve_capacity()", false],
       // The app records a standing execution; only the Agent lifecycle trigger can close it.
       ["occ.close_repository_standing_execution()", false],
       ["occ.create_agent_sandbox_policy()", false, "search_path=pg_catalog, occ"],
+      ["occ.expire_audit_content(integer)", true],
+      ["occ.expire_audit_metadata(integer)", true],
       ["occ.finalize_agent_deletion(text,text,text,uuid)", true],
+      ["occ.finalize_agent_deletion_result(text,text,text,uuid)", true],
       ["occ.hold_account_administration_policy(text)", true],
       ["occ.hold_agent_audit_policy(text)", true],
+      ["occ.hold_deleted_agent(text,text)", true],
+      ["occ.hold_deleted_agent_audit(text,text,text)", true],
       ["occ.narrow_prepared_github_family(text,jsonb,jsonb)", true],
+      ["occ.purge_agent_audit_batch(integer)", true],
       ["occ.purge_namespace_plugin_releases(text)", true],
       ["occ.record_repository_standing_execution(text,text,text,text,text)", true],
       ["occ.remove_sandbox_policy_access()", false, "search_path=pg_catalog, occ"],
+      ["occ.request_agent_audit_deletion(text,text,text)", true],
       ["occ.retry_failed_agent_deletion(text,text,text,text)", true],
       ["occ.retry_failed_namespace_deletion(text,text,text)", true],
       // The Agent trigger keeps the credential-source join table exact; occ_app cannot write it.
@@ -1570,14 +1592,21 @@ const legacyExecutionAdmission = { version: 2, mode: "unprotected" };
 // the unprotected decision it was admitted under. Existing revisions have no first-deployment
 // recovery binding; every other stored field stays identical.
 function upgradedCanonicalData(data) {
+  // Agent drafts and admitted revisions both replace the old proxy Secret reference.
+  function upgradedProxy({ network_proxy_secret_id: _old, ...value }) {
+    return {
+      ...value,
+      network_proxy_url: value.network_proxy_url ?? null,
+      network_proxy_credential_source_id: value.network_proxy_credential_source_id ?? null,
+    };
+  }
+
   return {
     ...data,
     agents: data.agents.map(({ value }) => {
       const current = {
-        ...value,
+        ...upgradedProxy(value),
         predecessor_replacement: value.predecessor_replacement ?? null,
-        network_proxy_url: value.network_proxy_url ?? null,
-        network_proxy_secret_id: value.network_proxy_secret_id ?? null,
       };
       delete current.restart_generation;
       delete current.restart_domain;
@@ -1585,10 +1614,10 @@ function upgradedCanonicalData(data) {
     }),
     agent_revisions: data.agent_revisions.map(({ value }) => ({
       value: {
-        ...value,
-        network_proxy_url: value.network_proxy_url ?? null,
-        network_proxy_secret_id: value.network_proxy_secret_id ?? null,
+        ...upgradedProxy(value),
         network_proxy_admission: value.network_proxy_admission ?? null,
+        network_proxy_token_service_instance_id:
+          value.network_proxy_token_service_instance_id ?? null,
         first_deployment_digest: null,
         admitted_spec: Object.hasOwn(value.admitted_spec, "execution_admission")
           ? withRequestHeaders(value.admitted_spec)
@@ -1859,7 +1888,17 @@ test(
       [112, "preGitHubSourceLifecycle"],
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
-      [115, "preAsyncAuditWorkProgress"],
+      [115, "preGitHubIssueCreation"],
+      [116, "preGitHubRepositoryReads"],
+      [117, "preUpstreamProxyCredentialSources"],
+      [118, "preServiceAccountSource"],
+      [119, "preEmbeddedModelCredentialSources"],
+      [120, "preConfigurationCredentialSources"],
+      [121, "preGitHubAssignmentVersion"],
+      [122, "preAsyncAuditWorkProgress"],
+      [123, "preProtectedAuditContent"],
+      [124, "preDeletedAgentAudit"],
+      [125, "preAuditPurgeLifecycle"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2044,6 +2083,312 @@ registerPostgresMigrationTransactionCommandCases({
   historySnapshot,
   assertCompletedHistory,
 });
+
+/** @param {Awaited<ReturnType<typeof historyDatabase>>} db */
+async function seedCredentialMigration(db) {
+  const { agentDefaults, secretRef } = await import("./postgres-agent-provisioning-setup.ts");
+  const namespaceId = `ns_${randomUUID()}`;
+  const { agent, revision } = await seedCanonicalAgent(db, namespaceId, {
+    executionAdmission: true,
+    harnessSettings: true,
+  });
+  const secretId = `sec_${randomUUID()}`;
+  const modelId = `sec_${randomUUID()}`;
+  await db.app.query(
+    `INSERT INTO occ.secrets
+      (id,namespace_id,name,driver_id,backend_namespace_name,backend_name,backend_key,backend_uid,created_at)
+     VALUES ($1,$2,'Fixture token','secrets','fixture','fixture-token','value',$3,now()),
+            ($4,$2,'Model key','secrets','fixture','model-key','value',$5,now())`,
+    [secretId, namespaceId, randomUUID(), modelId, randomUUID()],
+  );
+  const values = { agents: { defaults: agentDefaults() } };
+  const harnessAuth = { method: "api_key", source: secretRef(namespaceId, modelId) };
+  return { namespaceId, agent, revision, secretId, values, harnessAuth };
+}
+
+/**
+ * @param {Awaited<ReturnType<typeof historyDatabase>>} db
+ * @param {string} namespaceId
+ * @param {object} configuration
+ * @param {object} harnessAuth
+ * @param {object} [networkProxy]
+ */
+async function queueCredentialMigration(db, namespaceId, configuration, harnessAuth, networkProxy) {
+  const { requestId } = await import("./postgres-agent-provisioning-setup.ts");
+  const workId = `agent-provisioning:${randomUUID().replaceAll("-", "")}`;
+  await new PostgresWorkQueue(db.app).enqueue({
+    kind: "provisioning",
+    idempotencyKey: workId,
+    namespaceId,
+    actorId: "migration-fixture",
+  });
+  await db.app.query(
+    `INSERT INTO occ.agent_provisioning_work
+      (work_id,namespace_id,actor_id,request_id,request_fingerprint,
+       status,completed_phase,plan,progress,created_at,updated_at)
+     VALUES ($1,$2,'migration-fixture',$3,$4,'queued','admitted',$5,'{}',now(),now())`,
+    [
+      workId,
+      namespaceId,
+      requestId(),
+      "0".repeat(64),
+      {
+        name: "Queued Agent",
+        configuration,
+        harnessAuth,
+        executionMode: "dedicated",
+        gatewayManagedMode: true,
+        ...(networkProxy && { networkProxy }),
+        drivers: { compute: "kubernetes", configuration: "configuration", iam: "native-iam" },
+      },
+    ],
+  );
+}
+
+/** @param {Awaited<ReturnType<typeof historyDatabase>>} db */
+async function assertLegacyConfigurationRefusal(db) {
+  const before = await historyReceipts(db.migrator);
+  assert.deepEqual(
+    await runHistoryCommand(
+      db,
+      "production",
+      "--check",
+      /Configuration drafts.*pending provisioning.*retained revision/,
+    ),
+    { ok: false, code: "MIGRATION_LEGACY_CONFIGURATION_BINDINGS" },
+  );
+  // SQL must refuse independently if a writer adds a binding after preflight.
+  assert.deepEqual(
+    await runHistoryMigration(db, "production", undefined, undefined, (error) => {
+      assert.match((error?.cause ?? error)?.message ?? "", /Retire Configuration Secret bindings/);
+    }),
+    { ok: false, code: "MIGRATION_FAILED" },
+  );
+  assert.deepEqual(await historyReceipts(db.migrator), before);
+}
+
+test(
+  "Configuration migration rejects legacy revision and provisioning bindings and preserves Source bindings",
+  requiresHistoryPostgres,
+  async (context) => {
+    const fixture = await migrationHistoryFixture();
+    for (const owner of ["queued", "revision", "source"]) {
+      const db = await historyDatabase(context, fixture, `configuration_${owner}`, { prefix: 120 });
+      const { namespaceId, revision, secretId, values, harnessAuth } =
+        await seedCredentialMigration(db);
+      const draft = { ...values, cron: { webhookToken: "${WEBHOOK_TOKEN}" } };
+      const old = { WEBHOOK_TOKEN: { source: { kind: "secret", namespaceId, id: secretId } } };
+      if (owner === "queued") {
+        // Provisioning can hold a binding before the Configuration exists.
+        await queueCredentialMigration(
+          db,
+          namespaceId,
+          { kind: "agent", values: draft, secretBindings: old },
+          harnessAuth,
+        );
+        await assertLegacyConfigurationRefusal(db);
+
+        // A Worker can start its first write before any Configuration exists.
+        const { PostgresPlatformState } =
+          await import("../../packages/occ/src/state/postgres-state.ts");
+        const claim = await new PostgresWorkQueue(db.app).claim();
+        assert.ok(claim);
+        const pool = new pg.Pool({ connectionString: db.applicationUrl, max: 1 });
+        try {
+          const running = await new PostgresPlatformState(pool).transact((state) =>
+            state.provisioning.beginEffect(claim, {
+              kind: "configuration",
+              targetId: `cfg_${randomUUID()}`,
+            }),
+          );
+          assert.equal(running.status, "running");
+          await assertLegacyConfigurationRefusal(db);
+        } finally {
+          await pool.end();
+        }
+        continue;
+      }
+      const setBindings = (bindings) =>
+        db.app.query(
+          "UPDATE occ.configurations SET secret_bindings=$1,generation=generation+1 WHERE namespace_id=$2",
+          [bindings, namespaceId],
+        );
+      const admit = (binding, number = 2) =>
+        db.app.query(
+          `INSERT INTO occ.agent_revisions(id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at)
+           SELECT $1,namespace_id,agent_id,$2,admitted_spec || $3::jsonb,now()
+           FROM occ.agent_revisions WHERE id=$4`,
+          [
+            `rev_${randomUUID()}`,
+            number,
+            {
+              configuration_generation: 2,
+              draft_spec: draft,
+              compute: { id: "kubernetes", implementation: "kubernetes" },
+              harness_auth: { ...harnessAuth, secretDriverId: "secrets" },
+              ...binding,
+            },
+            revision,
+          ],
+        );
+      if (owner === "revision") {
+        // Editing a draft leaves its admitted revision intact.
+        await setBindings(old);
+        await admit({ secret_driver_id: "secrets", secret_bindings: old });
+        await setBindings(null);
+        await assertLegacyConfigurationRefusal(db);
+        continue;
+      }
+      // A Gateway Source and a separate Harness Secret can share one revision.
+      const installationId = `ins_${randomUUID()}`;
+      const sourceId = `cs_${randomUUID()}`;
+      const instanceId = randomUUID();
+      await db.app.query(
+        "INSERT INTO occ.installation(id,name,created_at) VALUES($1,'Binding fixture',now())",
+        [installationId],
+      );
+      await db.app.query(
+        "INSERT INTO occ.token_service_instances(installation_id,id,driver_id,store_identity) VALUES($1,$2,'occ','fixture')",
+        [installationId, instanceId],
+      );
+      await db.app.query(
+        `INSERT INTO occ.credential_sources
+          (id,namespace_id,name,type,config,owner_capability,state,created_at,token_service_instance_id)
+         VALUES ($1,$2,'Webhook','static','{}','token_service','ready',now(),$3)`,
+        [sourceId, namespaceId, instanceId],
+      );
+      const current = {
+        WEBHOOK_TOKEN: { source: { kind: "credential_source", namespaceId, id: sourceId } },
+      };
+      const binding = { gateway_token_service_instance_id: instanceId, secret_bindings: current };
+      await setBindings(current);
+      await admit(binding);
+      const before = await canonicalData(db);
+      assert.deepEqual(await runHistoryMigration(db, "production"), {
+        ok: true,
+        history: "preConfigurationCredentialSources",
+      });
+      assert.deepEqual(await canonicalData(db), before);
+      await assert.rejects(setBindings(old), {
+        code: "23514",
+        constraint: "configurations_secret_bindings_valid",
+      });
+      await assert.rejects(admit({ ...binding, secret_driver_id: "secrets" }, 3), {
+        code: "23514",
+        constraint: "agent_revisions_admitted_snapshot",
+      });
+    }
+  },
+);
+
+test(
+  "Upstream proxy Source migration refuses a legacy authenticated selection without changing it",
+  requiresHistoryPostgres,
+  async (context) => {
+    const fixture = await migrationHistoryFixture();
+    const proxyUrl = "https://proxy.example:8443";
+
+    // Isolate each blocker. A saved draft would otherwise mask missing checks for
+    // a previous revision or a provisioning request that has no Agent yet.
+    for (const owner of ["draft", "revision", "queued"]) {
+      const db = await historyDatabase(context, fixture, `proxy_${owner}`, { prefix: 117 });
+      const { namespaceId, agent, revision, secretId, values, harnessAuth } =
+        await seedCredentialMigration(db);
+      if (owner === "draft") {
+        await db.app.query(
+          "UPDATE occ.agents SET network_proxy_url=$2, network_proxy_secret_id=$3 WHERE id=$1",
+          [agent, proxyUrl, secretId],
+        );
+      } else if (owner === "revision") {
+        // Clearing the draft after deployment leaves the admitted proxy on the immutable revision.
+        await db.app.query(
+          `INSERT INTO occ.agent_revisions
+            (id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at,
+             network_proxy_url,network_proxy_secret_id,network_proxy_admission)
+           SELECT $1,namespace_id,agent_id,2,admitted_spec || $2::jsonb,now(),$3,$4,$5
+           FROM occ.agent_revisions WHERE id=$6`,
+          [
+            `rev_${randomUUID()}`,
+            {
+              draft_spec: values,
+              compute: { id: "kubernetes", implementation: "kubernetes" },
+              harness_auth: { ...harnessAuth, secretDriverId: "secrets" },
+              secret_driver_id: "secrets",
+            },
+            proxyUrl,
+            secretId,
+            JSON.stringify({
+              version: 1,
+              url: proxyUrl,
+              hostname: "proxy.example",
+              port: 8443,
+              addresses: ["192.168.10.20"],
+              gatewayUid: randomUUID(),
+              trust: null,
+            }),
+            revision,
+          ],
+        );
+      } else {
+        await queueCredentialMigration(db, namespaceId, { kind: "agent", values }, harnessAuth, {
+          url: proxyUrl,
+          credentialSecretId: secretId,
+        });
+      }
+
+      const snapshot = async () => ({
+        data: await canonicalData(db),
+        plans: (await db.app.query("SELECT * FROM occ.agent_provisioning_work")).rows,
+        receipts: await historyReceipts(db.migrator),
+      });
+      const before = await snapshot();
+      // The upgrade's read-only check must catch each blocker before any Agent Stops.
+      assert.deepEqual(
+        await runHistoryCommand(
+          db,
+          "production",
+          "--check",
+          /Delete an Agent only if a retained revision/,
+        ),
+        { ok: false, code: "MIGRATION_LEGACY_PROXY_REFERENCES" },
+        owner,
+      );
+      assert.deepEqual(await snapshot(), before);
+      assert.deepEqual(
+        await runHistoryMigration(db, "production", undefined, undefined, (error) => {
+          const cause = error?.cause ?? error;
+          assert.match(
+            cause?.message ?? "",
+            /Legacy authenticated Network proxy selections require retirement/,
+          );
+        }),
+        { ok: false, code: "MIGRATION_FAILED" },
+        owner,
+      );
+      assert.deepEqual(await snapshot(), before);
+
+      if (owner === "draft") {
+        // A deliberately saved unauthenticated selection still carries its configured upstream URL.
+        await db.app.query("UPDATE occ.agents SET network_proxy_secret_id=NULL WHERE id=$1", [
+          agent,
+        ]);
+        assert.deepEqual(await runHistoryMigration(db, "production"), {
+          ok: true,
+          history: "preUpstreamProxyCredentialSources",
+        });
+        assert.deepEqual(
+          (
+            await db.app.query(
+              "SELECT network_proxy_url, network_proxy_credential_source_id FROM occ.agents WHERE id=$1",
+              [agent],
+            )
+          ).rows,
+          [{ network_proxy_url: proxyUrl, network_proxy_credential_source_id: null }],
+        );
+      }
+    }
+  },
+);
 
 test(
   "Canonical repository policy migration preserves stock TokenService metadata and revision egress",
@@ -2662,11 +3007,7 @@ async function assertStrandsBoxAgentGitHubPrUpgrade(
   await upgrade(policyVersion);
 
   // Verify all existing pre-0103 rows still load through OCC.
-  const application = new URL(db.migrationUrl);
-  application.username = "occ_app";
-  application.password = "occ-app-local";
-  const pool = new pg.Pool({ connectionString: application.toString(), max: 1 });
-  try {
+  async function verifyRevisions(pool) {
     const state = new PostgresPlatformState(pool);
     const loadedAgent = await state.read((view) =>
       view.agents.findAgent(namespaceId, original.agent_id),
@@ -2745,9 +3086,8 @@ async function assertStrandsBoxAgentGitHubPrUpgrade(
       currentSpec({ subjectKind: "agent", access: "read", version: readPolicyVersion }),
       6,
     );
-  } finally {
-    await pool.end();
   }
+  await withPool(db.applicationUrl, verifyRevisions, { max: 1 });
 }
 
 async function assertDirectTemplateCredentialSourcesUpgrade(
@@ -3002,11 +3342,7 @@ async function assertDirectTemplateCredentialSourcesUpgrade(
     { old_dropped: true, app_exec: true, public_exec: false },
   );
 
-  const application = new URL(db.migrationUrl);
-  application.username = "occ_app";
-  application.password = "occ-app-local";
-  const pool = new pg.Pool({ connectionString: application.toString(), max: 1 });
-  try {
+  async function verifyCredentialSources(pool) {
     const state = new PostgresPlatformState(pool);
 
     const preRevisions = await state.read((view) =>
@@ -3216,9 +3552,8 @@ async function assertDirectTemplateCredentialSourcesUpgrade(
       path: "/mcp",
     };
     await refused(mcpRequest);
-  } finally {
-    await pool.end();
   }
+  await withPool(db.applicationUrl, verifyCredentialSources, { max: 1 });
 }
 
 test(
@@ -3315,7 +3650,17 @@ test(
       [112, "preGitHubSourceLifecycle"],
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
-      [115, "preAsyncAuditWorkProgress"],
+      [115, "preGitHubIssueCreation"],
+      [116, "preGitHubRepositoryReads"],
+      [117, "preUpstreamProxyCredentialSources"],
+      [118, "preServiceAccountSource"],
+      [119, "preEmbeddedModelCredentialSources"],
+      [120, "preConfigurationCredentialSources"],
+      [121, "preGitHubAssignmentVersion"],
+      [122, "preAsyncAuditWorkProgress"],
+      [123, "preProtectedAuditContent"],
+      [124, "preDeletedAgentAudit"],
+      [125, "preAuditPurgeLifecycle"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -3339,6 +3684,10 @@ test(
           );
           assert.deepEqual(results.map((result) => result.history).sort(), ["completed", "empty"]);
           await assertCompletedHistory(db);
+          assert.deepEqual(await runHistoryCommand(db, "production", "--require-current"), {
+            ok: true,
+            history: "completed",
+          });
           const after = await historySnapshot(db);
           assert.deepEqual(await runHistoryMigration(db), { ok: true, history: "completed" });
           assert.deepEqual(await runHistoryMigration(db, "production"), {
@@ -3409,6 +3758,236 @@ test(
             { resourceKind: "namespace", action: "publish_plugins" },
           ]);
           assert.deepEqual(roles.get(customId), custom);
+        },
+      ),
+    );
+    subtests.push(
+      context.test(
+        "GitHub assignment version migration backfills a registered account for conditional Clear",
+        async (child) => {
+          const db = await historyDatabase(child, fixture, "assignment_version_backfill", {
+            prefix: 121,
+          });
+          await ensureDevelopmentBootstrap(child, {
+            databaseUrl: db.applicationUrl,
+            email: adminEmail,
+            password: adminPassword,
+            authSecret: "postgres-assignment-version-fixture-auth-secret",
+            installationName: "Migration fixture",
+            inProcess: true,
+          });
+          const namespace = `ns_${randomUUID()}`;
+          const { agent } = await seedCanonicalAgent(db, namespace, {
+            computeAdmission: true,
+            executionAdmission: true,
+            harnessSettings: true,
+          });
+          const { configuration_id: configurationId } = (
+            await db.app.query("SELECT configuration_id FROM occ.agents WHERE id = $1", [agent])
+          ).rows[0];
+          const clientId = `ccr_${randomUUID()}`;
+          const approval = {
+            installationId: "67890",
+            accountId: "20001",
+            accountLogin: "acme",
+            accountType: "Organization",
+            permissions: { metadata: "read", contents: "read" },
+            suspended: false,
+            tokenUrl: "https://api.github.com/app/installations/67890/access_tokens",
+          };
+          const grant = {
+            repositoryId: "30001",
+            repository: "acme/site",
+            namespaces: [{ namespaceId: namespace, access: "read" }],
+          };
+          const legacyAssignment = {
+            defaultProfile: "github-repository",
+            githubAppClientId: clientId,
+            githubInstallationId: approval.installationId,
+            repositories: [],
+          };
+          // Even an empty selection needs an approved account and an eligible Namespace grant.
+          const { PostgresPlatformState } =
+            await import("../../packages/occ/src/state/postgres-state.ts");
+          await withPool(db.applicationUrl, async (pool) => {
+            const state = new PostgresPlatformState(pool);
+            await state.transact(async (unit) => {
+              const instance = await unit.installations.selectTokenServiceInstance({
+                id: randomUUID(),
+                driverId: "occ",
+                storeIdentity: randomUUID(),
+              });
+              await unit.credentialClients.create({
+                id: clientId,
+                kind: "github-app",
+                namespaceId: namespace,
+                displayName: "Migration fixture",
+                createdAt: new Date().toISOString(),
+                appId: "12345",
+                tokenServiceInstanceId: instance.id,
+                registrationId: randomUUID(),
+                githubOrigin: "https://api.github.com",
+                installations: [approval],
+                allowedTokenUrls: [approval.tokenUrl],
+              });
+              await unit.credentialClients.setGitHubAssignments(
+                clientId,
+                approval.installationId,
+                grant,
+              );
+              await unit.credentialClients.advanceGitHubPolicy();
+            });
+            await db.app.query(
+              "UPDATE occ.agents SET repository_access = $1::jsonb WHERE namespace_id = $2 AND id = $3",
+              [JSON.stringify(legacyAssignment), namespace, agent],
+            );
+            await state.read(async (view) => {
+              const saved = (await view.agents.findAgent(namespace, agent))?.repositoryAccess;
+              assert.deepEqual(saved, legacyAssignment);
+              const client = await view.credentialClients.find(saved.githubAppClientId);
+              assert.deepEqual(client?.installations, [approval]);
+              const policy = await view.credentialClients.githubPolicy(
+                saved.githubAppClientId,
+                saved.githubInstallationId,
+              );
+              assert.deepEqual(policy.repositories, [grant]);
+            });
+          });
+          // A configured-Git row without githubInstallationId must not receive assignmentVersion.
+          const nonDiscoveredAgent = `agt_${randomUUID()}`;
+          const configuredGit = {
+            defaultProfile: "git-read",
+            repositories: [{ repositoryRef: "service", profile: "git-read" }],
+          };
+          await db.app.query("BEGIN");
+          try {
+            await db.app.query(
+              "INSERT INTO occ.iam_identities(id,namespace_id,agent_id,kind) VALUES($1,$2,$3,'service_principal')",
+              [`service-agent-${nonDiscoveredAgent}`, namespace, nonDiscoveredAgent],
+            );
+            await db.app.query(
+              `INSERT INTO occ.agents
+                 (id,namespace_id,name,configuration_id,execution_mode,service_principal_id,
+                  desired_runtime_state,status,repository_access,created_at)
+               VALUES($1,$2,'Configured Git Agent',$3,'dedicated',$4,'stopped','active',$5::jsonb,now())`,
+              [
+                nonDiscoveredAgent,
+                namespace,
+                configurationId,
+                `service-agent-${nonDiscoveredAgent}`,
+                JSON.stringify(configuredGit),
+              ],
+            );
+            await db.app.query("COMMIT");
+          } catch (error) {
+            await db.app.query("ROLLBACK");
+            throw error;
+          }
+
+          const readAccess = async (id) =>
+            (
+              await db.app.query(
+                "SELECT repository_access FROM occ.agents WHERE namespace_id = $1 AND id = $2",
+                [namespace, id],
+              )
+            ).rows[0].repository_access;
+          // Install the row trigger only after the validator is replaced, inside the migration
+          // transaction. The predecessor catalog must remain admissible before migration.
+          const before = await migrationCatalog(db.migrator);
+          const receipts = await historyReceipts(db.migrator);
+          await historyAdmin(
+            db,
+            db.name,
+            `CREATE FUNCTION public.reject_assignment_backfill() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN RAISE EXCEPTION 'migration rollback fixture' USING ERRCODE='55000'; END $$;
+             CREATE FUNCTION public.guard_assignment_backfill() RETURNS event_trigger LANGUAGE plpgsql AS $$
+             BEGIN
+               IF EXISTS (SELECT 1 FROM pg_event_trigger_ddl_commands()
+                 WHERE objid='occ.repository_access_is_valid(jsonb)'::regprocedure) THEN
+                 CREATE TRIGGER reject_assignment_backfill AFTER UPDATE OF repository_access ON occ.agents
+                   FOR EACH ROW WHEN (NEW.repository_access ? 'assignmentVersion')
+                   EXECUTE FUNCTION public.reject_assignment_backfill();
+               END IF;
+             END $$;
+             CREATE EVENT TRIGGER guard_assignment_backfill ON ddl_command_end WHEN TAG IN ('CREATE FUNCTION')
+             EXECUTE FUNCTION public.guard_assignment_backfill()`,
+          );
+          assert.deepEqual(
+            await runHistoryMigration(
+              db,
+              "production",
+              undefined,
+              undefined,
+              assertInjectedMigrationRollback,
+            ),
+            { ok: false, code: "MIGRATION_FAILED" },
+          );
+          assert.deepEqual(await migrationCatalog(db.migrator), before);
+          assert.deepEqual(await historyReceipts(db.migrator), receipts);
+          assert.deepEqual(await readAccess(agent), legacyAssignment);
+          await historyAdmin(
+            db,
+            db.name,
+            "DROP EVENT TRIGGER guard_assignment_backfill; DROP FUNCTION public.guard_assignment_backfill(); DROP FUNCTION public.reject_assignment_backfill()",
+          );
+          assert.deepEqual(await runHistoryMigration(db, "production"), {
+            ok: true,
+            history: "preGitHubAssignmentVersion",
+          });
+          const upgraded = await readAccess(agent);
+          assert.match(upgraded.assignmentVersion, /^[a-f0-9]{32}$/);
+          const { assignmentVersion: backfilledVersion, ...rest } = upgraded;
+          assert.deepEqual(rest, legacyAssignment);
+          assert.deepEqual(await readAccess(nonDiscoveredAgent), configuredGit);
+
+          // Reapplying migrations must preserve the backfilled version.
+          assert.deepEqual(await runHistoryMigration(db, "production"), {
+            ok: true,
+            history: "completed",
+          });
+          assert.equal((await readAccess(agent)).assignmentVersion, backfilledVersion);
+
+          await child.test("Controller clears the upgraded Agent cleanly", async (httpContext) => {
+            const controller = await startController(httpContext, {
+              databaseUrl: db.applicationUrl,
+            });
+            const config = await createConfiguration(controller, namespace);
+            const agentPath = `/namespaces/${namespace}/agents/${agent}`;
+            const read = await request(controller, "GET", agentPath);
+            assert.equal(read.status, 200, JSON.stringify(read));
+            assert.deepEqual(read.data.repositoryAccess, legacyAssignment);
+            assert.equal(read.data.repositoryAssignmentVersion, backfilledVersion);
+
+            const editing = await request(
+              controller,
+              "PATCH",
+              `${agentPath}/sandbox-policy/networking/editing`,
+              { enabled: false },
+            );
+            assert.equal(editing.status, 200, JSON.stringify(editing));
+            assert.equal(editing.data.repositoryAssignmentVersion, backfilledVersion);
+            assert.deepEqual(editing.data.repositoryAccess, legacyAssignment);
+
+            const clearBody = {
+              configurationId: config.id,
+              repositoryAccess: { defaultProfile: "github-repository", repositories: [] },
+            };
+            const missingVersion = await request(controller, "PATCH", agentPath, clearBody);
+            assert.equal(missingVersion.status, 409, JSON.stringify(missingVersion));
+            assert.equal(missingVersion.error?.code, "RESOURCE_CONFLICT");
+            assert.deepEqual(missingVersion.error.details, [
+              { path: "/expectedRepositoryAssignmentVersion", code: "INVALID_VALUE" },
+            ]);
+
+            const cleared = await request(controller, "PATCH", agentPath, {
+              ...clearBody,
+              expectedRepositoryAssignmentVersion: editing.data.repositoryAssignmentVersion,
+            });
+            assert.equal(cleared.status, 200, JSON.stringify(cleared));
+            assert.equal(cleared.data.repositoryAssignmentVersion, undefined);
+            assert.deepEqual(cleared.data.repositoryAccess, clearBody.repositoryAccess);
+            assert.deepEqual(await readAccess(agent), clearBody.repositoryAccess);
+          });
         },
       ),
     );
@@ -3684,20 +4263,18 @@ test(
             await insert(current, 4);
             const { PostgresPlatformState } =
               await import("../../packages/occ/src/state/postgres-state.ts");
-            const application = new URL(db.migrationUrl);
-            application.username = "occ_app";
-            application.password = "occ-app-local";
-            const pool = new pg.Pool({ connectionString: application.toString(), max: 1 });
-            try {
-              const state = new PostgresPlatformState(pool);
-              const revisions = await state.read((view) =>
-                view.revisions.listRevisions(namespaceId, original.agent_id),
-              );
-              const saved = revisions.find((revision) => revision.revision === 4);
-              assert.deepEqual(saved?.credentialDeployment, current.credential_deployment);
-            } finally {
-              await pool.end();
-            }
+            await withPool(
+              db.applicationUrl,
+              async (pool) => {
+                const state = new PostgresPlatformState(pool);
+                const revisions = await state.read((view) =>
+                  view.revisions.listRevisions(namespaceId, original.agent_id),
+                );
+                const saved = revisions.find((revision) => revision.revision === 4);
+                assert.deepEqual(saved?.credentialDeployment, current.credential_deployment);
+              },
+              { max: 1 },
+            );
             return;
           }
           if (history === "preAgentDeploymentSubjects") {
@@ -4224,6 +4801,83 @@ test(
         history: "preOAuthClientTokenUrls",
       });
     });
+  },
+);
+
+test(
+  "ServiceAccount Source migration preserves issued PATs and retires manual associations",
+  requiresHistoryPostgres,
+  async (context) => {
+    const fixture = await migrationHistoryFixture();
+    const db = await historyDatabase(context, fixture, "service_account_source", { prefix: 118 });
+    const installationId = `ins_${randomUUID()}`;
+    const namespaceId = `ns_${randomUUID()}`;
+    const instanceId = randomUUID();
+    const sourceId = `cs_${randomUUID()}`;
+    const issuedId = `sa_${randomUUID()}`;
+    const manualId = `sa_${randomUUID()}`;
+    await db.app.query(
+      "INSERT INTO occ.installation(id,name,created_at) VALUES($1,'Account fixture',now())",
+      [installationId],
+    );
+    await db.app.query(
+      "INSERT INTO occ.namespaces(id,name,status,created_at) VALUES($1,'Account owner','ready',now())",
+      [namespaceId],
+    );
+    await db.app.query(
+      "INSERT INTO occ.token_service_instances(installation_id,id,driver_id,store_identity) VALUES($1,$2,'occ-token-service','account-store')",
+      [installationId, instanceId],
+    );
+    await db.app.query(
+      `INSERT INTO occ.credential_sources(id,namespace_id,name,type,config,owner_capability,state,created_at,token_service_instance_id) VALUES($1,$2,'Issued Source','static','{"provider_preset":"codex-pat"}','token_service','ready',now(),$3)`,
+      [sourceId, namespaceId, instanceId],
+    );
+    await db.app.query(
+      `INSERT INTO occ.service_accounts(id,namespace_id,name,credential) VALUES($1,$3,'Issued',$4::jsonb),($2,$3,'Manual',$5::jsonb)`,
+      [
+        issuedId,
+        manualId,
+        namespaceId,
+        JSON.stringify({ kind: "access_token", sourceId }),
+        JSON.stringify({ kind: "api_key", secretRef: { name: "manual-provider", key: "value" } }),
+      ],
+    );
+
+    assert.deepEqual(await runHistoryCommand(db, "production"), {
+      ok: true,
+      history: "preServiceAccountSource",
+    });
+    assert.deepEqual(
+      (
+        await db.app.query(
+          "SELECT id,credential_source_id FROM occ.service_accounts WHERE namespace_id=$1 ORDER BY name",
+          [namespaceId],
+        )
+      ).rows,
+      [
+        { id: issuedId, credential_source_id: sourceId },
+        { id: manualId, credential_source_id: null },
+      ],
+    );
+    assert.equal(
+      (await db.app.query("SELECT id FROM occ.credential_sources WHERE id=$1", [sourceId]))
+        .rowCount,
+      1,
+    );
+    // A same-Namespace Source can pass the foreign key and still be ineligible for PAT issuance.
+    const otherId = `cs_${randomUUID()}`;
+    await db.app.query(
+      `INSERT INTO occ.credential_sources(id,namespace_id,name,type,config,owner_capability,state,created_at,token_service_instance_id)
+       VALUES($1,$2,'Model Source','static','{"provider_preset":"openai"}','token_service','ready',now(),$3)`,
+      [otherId, namespaceId, instanceId],
+    );
+    await assert.rejects(
+      db.app.query("UPDATE occ.service_accounts SET credential_source_id=$1 WHERE id=$2", [
+        otherId,
+        manualId,
+      ]),
+      { code: "23514", constraint: "service_accounts_issued_source_valid" },
+    );
   },
 );
 
@@ -4836,7 +5490,7 @@ test(
 );
 
 test(
-  "Credential cutover retires obsolete Gateway bindings and preserves Channel Secrets",
+  "Credential cutover preserves the Channel Secret after its Configuration binding is removed",
   requiresHistoryPostgres,
   async (context) => {
     const fixture = await migrationHistoryFixture();
@@ -4941,6 +5595,12 @@ test(
     );
     const previous = await historyReceipts(db.migrator);
     assert.equal(previous.length, 94);
+    // An upgrade spanning both cutovers must detect the draft before it stops writers.
+    await assertLegacyConfigurationRefusal(db);
+    await db.app.query(
+      "UPDATE occ.configurations SET secret_bindings=NULL, generation=generation+1 WHERE namespace_id=$1",
+      [namespaceId],
+    );
     assert.deepEqual(await runHistoryMigration(db, "production"), {
       ok: true,
       history: "preTokenServiceCredentialSources",
@@ -4991,7 +5651,7 @@ test(
           namespaceId,
         ])
       ).rows,
-      [{ secret_bindings: bindings }],
+      [{ secret_bindings: null }],
     );
   },
 );
@@ -5890,7 +6550,17 @@ test(
       [112, "preGitHubSourceLifecycle"],
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
-      [115, "preAsyncAuditWorkProgress"],
+      [115, "preGitHubIssueCreation"],
+      [116, "preGitHubRepositoryReads"],
+      [117, "preUpstreamProxyCredentialSources"],
+      [118, "preServiceAccountSource"],
+      [119, "preEmbeddedModelCredentialSources"],
+      [120, "preConfigurationCredentialSources"],
+      [121, "preGitHubAssignmentVersion"],
+      [122, "preAsyncAuditWorkProgress"],
+      [123, "preProtectedAuditContent"],
+      [124, "preDeletedAgentAudit"],
+      [125, "preAuditPurgeLifecycle"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6051,7 +6721,17 @@ test(
       [112, "preGitHubSourceLifecycle"],
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
-      [115, "preAsyncAuditWorkProgress"],
+      [115, "preGitHubIssueCreation"],
+      [116, "preGitHubRepositoryReads"],
+      [117, "preUpstreamProxyCredentialSources"],
+      [118, "preServiceAccountSource"],
+      [119, "preEmbeddedModelCredentialSources"],
+      [120, "preConfigurationCredentialSources"],
+      [121, "preGitHubAssignmentVersion"],
+      [122, "preAsyncAuditWorkProgress"],
+      [123, "preProtectedAuditContent"],
+      [124, "preDeletedAgentAudit"],
+      [125, "preAuditPurgeLifecycle"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -6714,7 +7394,17 @@ test(
       [112, "preGitHubSourceLifecycle"],
       [113, "preGitHubDiscovery"],
       [114, "preLegacyProxySourceRetirement"],
-      [115, "preAsyncAuditWorkProgress"],
+      [115, "preGitHubIssueCreation"],
+      [116, "preGitHubRepositoryReads"],
+      [117, "preUpstreamProxyCredentialSources"],
+      [118, "preServiceAccountSource"],
+      [119, "preEmbeddedModelCredentialSources"],
+      [120, "preConfigurationCredentialSources"],
+      [121, "preGitHubAssignmentVersion"],
+      [122, "preAsyncAuditWorkProgress"],
+      [123, "preProtectedAuditContent"],
+      [124, "preDeletedAgentAudit"],
+      [125, "preAuditPurgeLifecycle"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -6747,6 +7437,15 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [125, "CREATE FUNCTION"],
+                [123, "GRANT"],
+                [121, "CREATE FUNCTION"],
+                // Fail after 0123 replaces the binding validator so rollback must restore it.
+                [120, "ALTER TABLE"],
+                [119, "ALTER TABLE"],
+                [118, "CREATE TRIGGER"],
+                [117, "ALTER TABLE"],
+                [116, "CREATE FUNCTION"],
                 [115, "CREATE FUNCTION"],
                 [113, "CREATE TRIGGER"],
                 [112, "CREATE INDEX"],
@@ -6799,13 +7498,41 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preAuditPurgeLifecycle") {
+          failAt =
+            "IF to_regprocedure('occ.hold_deleted_agent_audit(text,text,text)') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preDeletedAgentAudit") {
+          failAt =
+            "IF to_regprocedure('occ.purge_agent_audit_batch(integer)') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preProtectedAuditContent") {
+          failAt =
+            "IF to_regprocedure('occ.expire_audit_content(integer)') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preAsyncAuditWorkProgress") {
+          failAt = "IF to_regclass('occ.deleted_agents') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preEmbeddedModelCredentialSources") {
+          // Abort after replacing the execution check, before validation.
+          failAt = `IF NOT EXISTS (
+            SELECT 1 FROM pg_constraint WHERE conrelid='occ.agent_revisions'::regclass
+              AND conname='agent_revisions_execution_admission' AND NOT convalidated
+          ) THEN RETURN; END IF;`;
+        } else if (history === "preGitHubRepositoryReads") {
+          // Abort the second replacement after the numeric read validator is installed.
+          failAt =
+            "IF position('/pulls/**' IN pg_get_functiondef('occ.standalone_credential_deployment_is_valid(jsonb,text)'::regprocedure)) = 0 THEN RETURN; END IF;";
+        } else if (history === "preGitHubIssueCreation") {
+          // Abort the second replacement, after the new request validator is visible.
+          failAt =
+            "IF position('/issues' IN pg_get_functiondef('occ.standalone_credential_deployment_is_valid(jsonb,text)'::regprocedure)) = 0 THEN RETURN; END IF;";
+        } else if (history === "preUpstreamProxyCredentialSources") {
+          // Abort after 0120 renames the Agent draft column.
+          failAt = `IF NOT EXISTS (
+            SELECT 1 FROM pg_attribute WHERE attrelid='occ.agents'::regclass
+              AND attname='network_proxy_credential_source_id' AND NOT attisdropped
+          ) THEN RETURN; END IF;`;
         } else if (history === "preGitHubDiscovery") {
           // Fail the final revision guard after the approval tables and grants exist.
           failAt =
             "IF to_regprocedure('occ.guard_github_revision_identity()') IS NULL THEN RETURN; END IF;";
-        } else if (history === "preAsyncAuditWorkProgress") {
-          // Abort the final function replacement after the progress and tombstone tables exist.
-          failAt = "IF to_regclass('occ.deleted_agents') IS NULL THEN RETURN; END IF;";
         } else if (history === "preGitHubSourceLifecycle") {
           // Reject the cleanup index after 0113 changes the Source constraints and grants.
           failAt = "";
@@ -7725,3 +8452,570 @@ if (
     },
   );
 }
+
+test(
+  "Legacy deleted Agents cannot claim complete retained-audit deletion after upgrade",
+  requiresHistoryPostgres,
+  async (context) => {
+    const fixture = await migrationHistoryFixture();
+    const db = await historyDatabase(context, fixture, "legacy_deleted", { prefix: 123 });
+    const namespace = await seedCanonicalData(db, {
+      computeAdmission: true,
+      executionAdmission: true,
+      harnessSettings: true,
+    });
+    const { id: agent } = (
+      await db.app.query("SELECT id FROM occ.agents WHERE namespace_id=$1", [namespace])
+    ).rows[0];
+    const { id: revision } = (
+      await db.app.query("SELECT id FROM occ.agent_revisions WHERE agent_id=$1", [agent])
+    ).rows[0];
+    const event = `aud_${randomUUID()}`;
+    const deny = `restriction_${randomUUID()}`;
+    const work = `work-${randomUUID()}`;
+    const claim = randomUUID();
+    await db.app.query(
+      "INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome) VALUES($1,now(),'mutation','fixture','openclaw.agents.deploy',$2,'agent_revision',$3,'success')",
+      [event, namespace, revision],
+    );
+    await db.app.query(
+      "INSERT INTO occ.iam_restrictions(id,namespace_id,action,resource_kind,resource_id) VALUES($1,$2,'read_audit','agent',$3)",
+      [deny, namespace, agent],
+    );
+    await db.app.query(
+      "UPDATE occ.agents SET status='deleting',desired_runtime_state='stopped' WHERE id=$1",
+      [agent],
+    );
+    await db.app.query(
+      "INSERT INTO occ.controller_work(idempotency_key,namespace_id,agent_id,actor_id,agent_target,state,available_at,claim_token,lease_expires_at,created_at,updated_at) VALUES($1,$2,$3,'fixture','deleted','claimed',now(),$4,now()+interval '1 minute',now(),now())",
+      [work, namespace, agent, claim],
+    );
+    assert.equal(
+      (
+        await db.app.query("SELECT occ.finalize_agent_deletion($1,$2,$3,$4) AS deleted", [
+          namespace,
+          agent,
+          work,
+          claim,
+        ])
+      ).rows[0].deleted,
+      true,
+    );
+    assert.equal(
+      (await db.app.query("SELECT 1 FROM occ.iam_restrictions WHERE id=$1", [deny])).rowCount,
+      0,
+    );
+    assert.equal(
+      (await db.app.query("SELECT 1 FROM occ.agent_revisions WHERE id=$1", [revision])).rowCount,
+      0,
+    );
+    await installCanonicalPrefix(db, 126, { from: 123 });
+    assert.equal(
+      (
+        await db.app.query(
+          "SELECT audit_history_coverage FROM occ.deleted_agents WHERE agent_id=$1",
+          [agent],
+        )
+      ).rows[0].audit_history_coverage,
+      "legacy_incomplete",
+    );
+    assert.equal(
+      (await db.app.query("SELECT 1 FROM occ.audit_events WHERE id=$1", [event])).rowCount,
+      1,
+    );
+    const installation = (await db.app.query("SELECT id FROM occ.installation")).rows[0].id;
+    await db.app.query(
+      "INSERT INTO occ.installation_audit_capture_policy(installation_id,version,enabled,allow_namespace_override,allow_audit_deletion,updated_by) VALUES($1,$2,false,false,true,'fixture')",
+      [installation, randomUUID()],
+    );
+    await assert.rejects(
+      db.app.query("SELECT occ.request_agent_audit_deletion($1,$2,'fixture')", [namespace, agent]),
+      { code: "23514" },
+    );
+    assert.equal(
+      (await db.app.query("SELECT 1 FROM occ.agent_audit_deletion_jobs WHERE agent_id=$1", [agent]))
+        .rowCount,
+      0,
+    );
+  },
+);
+
+test(
+  "Protected audit storage enforces opt-in, exact scope, capacity, and bounded expiry",
+  requiresHistoryPostgres,
+  async (context) => {
+    const fixture = await migrationHistoryFixture();
+    const db = await historyDatabase(context, fixture, "protected_content", { prefix: 124 });
+    const namespace = await seedCanonicalData(db, {
+      computeAdmission: true,
+      executionAdmission: true,
+      harnessSettings: true,
+    });
+    const installation = (await db.app.query("SELECT id FROM occ.installation")).rows[0].id;
+    const agent = (
+      await db.app.query("SELECT id FROM occ.agents WHERE namespace_id=$1", [namespace])
+    ).rows[0].id;
+    const event = `aud_${randomUUID()}`;
+    const policyVersion = randomUUID();
+    await db.app.query(
+      "INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome) VALUES($1,now()-interval '3 days','runtime_activity','fixture','agent.message.received',$2,'agent',$3,'success')",
+      [event, namespace, agent],
+    );
+    const addDescriptor = async (ordinal, ref, resource = agent) =>
+      db.app.query(
+        "INSERT INTO occ.audit_content_descriptors(event_id,ordinal,namespace_id,agent_id,kind,original_status,policy_version,ref,expires_at) VALUES($1,$2,$3,$4,'message_input','captured',$6,$5,now()+interval '1 hour')",
+        [event, ordinal, namespace, resource, ref, policyVersion],
+      );
+    const addPayload = async (ref, length = 32) =>
+      db.app.query(
+        "INSERT INTO occ.audit_content_payloads(ref,installation_id,key_id,media_type,sealed) VALUES($1,$2,'key-1','text/plain',$3)",
+        [ref, installation, Buffer.alloc(length)],
+      );
+    const first = randomUUID();
+    await addDescriptor(0, first);
+    await assert.rejects(addPayload(first), { message: /capture disabled/u });
+    await assert.rejects(
+      db.app.query(
+        "INSERT INTO occ.installation_audit_capture_policy(installation_id,version,enabled,allow_namespace_override,allow_audit_deletion,content_retention_days,max_item_bytes,capacity_bytes,updated_by) VALUES($1,$2,true,true,false,2147483647,32,64,'fixture')",
+        [installation, randomUUID()],
+      ),
+      { code: "23514" },
+    );
+    await db.app.query(
+      "INSERT INTO occ.installation_audit_capture_policy(installation_id,version,enabled,allow_namespace_override,allow_audit_deletion,content_retention_days,max_item_bytes,capacity_bytes,updated_by) VALUES($1,$2,true,true,false,1,32,64,'fixture')",
+      [installation, policyVersion],
+    );
+    await addPayload(first);
+    await db.app.query(
+      "INSERT INTO occ.audit_content_payloads(ref,installation_id,key_id,media_type,sealed) VALUES($1,$2,'key-1','text/plain',$3) ON CONFLICT DO NOTHING",
+      [first, installation, Buffer.alloc(32)],
+    );
+    assert.equal(
+      Number(
+        (
+          await db.app.query(
+            "SELECT used_bytes FROM occ.audit_content_usage WHERE installation_id=$1",
+            [installation],
+          )
+        ).rows[0].used_bytes,
+      ),
+      32,
+    );
+    const second = randomUUID();
+    await addDescriptor(1, second);
+    await assert.rejects(addPayload(second, 33), { message: /capacity exceeded/u });
+    const wrong = randomUUID();
+    await addDescriptor(2, wrong, `agt_${randomUUID()}`);
+    await assert.rejects(addPayload(wrong), { message: /scope mismatch/u });
+    await db.migrator.query("BEGIN");
+    let blocked;
+    try {
+      await db.migrator.query(
+        "INSERT INTO occ.namespace_audit_capture_policy(namespace_id,installation_id,version,enabled,updated_by) VALUES($1,$2,$3,false,'fixture')",
+        [namespace, installation, randomUUID()],
+      );
+      blocked = assert.rejects(addPayload(second), { message: /policy or scope mismatch/u });
+      let waiting = false;
+      for (let i = 0; i < 100 && !waiting; i++) {
+        waiting = (
+          await db.migrator.query(
+            "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND NOT granted AND database=(SELECT oid FROM pg_database WHERE datname=current_database())) AS waiting",
+          )
+        ).rows[0].waiting;
+        if (!waiting) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+      }
+      assert.equal(waiting, true, "the first override must serialize against the payload insert");
+      await db.migrator.query("COMMIT");
+      await blocked;
+    } catch (error) {
+      await db.migrator.query("ROLLBACK");
+      throw error;
+    }
+    await db.app.query(
+      "UPDATE occ.namespace_audit_capture_policy SET enabled=true,version=$2 WHERE namespace_id=$1",
+      [namespace, randomUUID()],
+    );
+    await assert.rejects(addPayload(second), { message: /policy or scope mismatch/u });
+    await assert.rejects(
+      db.app.query(
+        "UPDATE occ.installation_audit_capture_policy SET allow_namespace_override=false WHERE installation_id=$1",
+        [installation],
+      ),
+      { message: /new version/u },
+    );
+    await db.app.query(
+      "UPDATE occ.installation_audit_capture_policy SET enabled=false,content_retention_days=NULL,max_item_bytes=NULL,capacity_bytes=NULL,version=$2 WHERE installation_id=$1",
+      [installation, randomUUID()],
+    );
+    await db.app.query(
+      "UPDATE occ.installation_audit_capture_policy SET enabled=true,content_retention_days=1,max_item_bytes=32,capacity_bytes=64,version=$2 WHERE installation_id=$1",
+      [installation, randomUUID()],
+    );
+    await assert.rejects(addPayload(second), { message: /policy or scope mismatch/u });
+    const ordinary = `aud_${randomUUID()}`;
+    const metadataUsed = Number(
+      (await db.app.query("SELECT occ.audit_metadata_used_bytes() AS bytes")).rows[0].bytes,
+    );
+    await db.app.query("SELECT set_config('occ.control_plane_audit_max_bytes',$1,false)", [
+      String(metadataUsed),
+    ]);
+    await assert.rejects(
+      db.app.query(
+        "INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,resource_kind,resource_id,outcome) VALUES($1,now(),'mutation','fixture','ordinary.write','installation',$2,'success')",
+        [ordinary, installation],
+      ),
+      { code: "53400" },
+    );
+    await db.app.query("RESET occ.control_plane_audit_max_bytes");
+    await db.app.query(
+      "INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,resource_kind,resource_id,outcome) VALUES($1,now()-interval '2 days','mutation','fixture','ordinary.write','installation',$2,'success')",
+      [ordinary, installation],
+    );
+    for (let i = 0; i < 2; i++) {
+      await db.app.query(
+        "INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,resource_kind,resource_id,outcome) VALUES($1,now()-interval '2 days','mutation','fixture','ordinary.write','installation',$2,'success')",
+        [`aud_${randomUUID()}`, installation],
+      );
+    }
+    assert.equal(
+      (await db.app.query("SELECT occ.expire_audit_metadata(1) AS count")).rows[0].count,
+      0,
+      "without a policy metadata is retained",
+    );
+    await db.app.query(
+      "INSERT INTO occ.audit_metadata_retention_policy(installation_id,version,retention_days,updated_by) VALUES($1,$2,1,'fixture')",
+      [installation, randomUUID()],
+    );
+    assert.equal(
+      (await db.app.query("SELECT occ.expire_audit_metadata(3) AS count")).rows[0].count,
+      3,
+      "the exact batch count excludes the older event with unexpired content",
+    );
+    assert.equal(
+      (
+        await db.app.query("SELECT count(*)::integer AS count FROM occ.audit_events WHERE id=$1", [
+          event,
+        ])
+      ).rows[0].count,
+      1,
+    );
+    await assert.rejects(
+      db.app.query("DELETE FROM occ.audit_content_payloads WHERE ref=$1", [first]),
+      { code: "42501" },
+    );
+    await db.migrator.query(
+      "UPDATE occ.audit_content_descriptors SET expires_at=now()-interval '1 second' WHERE ref=$1",
+      [first],
+    );
+    assert.equal(
+      (await db.app.query("SELECT occ.expire_audit_content(1) AS count")).rows[0].count,
+      1,
+    );
+    assert.equal(
+      (await db.app.query("SELECT count(*)::integer AS count FROM occ.audit_content_payloads"))
+        .rows[0].count,
+      0,
+    );
+    assert.equal(
+      Number(
+        (
+          await db.app.query(
+            "SELECT used_bytes FROM occ.audit_content_usage WHERE installation_id=$1",
+            [installation],
+          )
+        ).rows[0].used_bytes,
+      ),
+      0,
+    );
+    assert.equal(
+      (
+        await db.app.query(
+          "SELECT removal_reason FROM occ.audit_content_descriptors WHERE ref=$1",
+          [first],
+        )
+      ).rows[0].removal_reason,
+      "expired",
+    );
+    await db.migrator.query(
+      "UPDATE occ.audit_content_descriptors SET expires_at=now()-interval '1 second' WHERE event_id=$1 AND removed_at IS NULL",
+      [event],
+    );
+    await db.app.query("SELECT occ.expire_audit_content(100)");
+    assert.equal(
+      (await db.app.query("SELECT occ.expire_audit_metadata(1) AS count")).rows[0].count,
+      1,
+    );
+    assert.equal(
+      (await db.app.query("SELECT count(*)::integer AS count FROM occ.agents WHERE id=$1", [agent]))
+        .rows[0].count,
+      1,
+      "audit retention cannot remove business State",
+    );
+  },
+);
+
+test(
+  "Protected audit writer commits metadata and sealed content, preserving metadata when content capacity is full",
+  requiresHistoryPostgres,
+  async (context) => {
+    const { PostgresPlatformState } =
+      await import("../../packages/occ/src/state/postgres-state.ts");
+    const { auditContentCipher } = await import("../../packages/audit/src/index.ts");
+    let state;
+    let replayState;
+    let staleState;
+    let raceState;
+    context.after(async () => {
+      await raceState?.auditDelivery.close();
+      await staleState?.auditDelivery.close();
+      await replayState?.auditDelivery.close();
+      await state?.close();
+    });
+    const fixture = await migrationHistoryFixture();
+    const db = await historyDatabase(context, fixture, "protected_writer", { prefix: 124 });
+    const namespaceId = await seedCanonicalData(db, {
+      computeAdmission: true,
+      executionAdmission: true,
+      harnessSettings: true,
+    });
+    const installationId = (await db.app.query("SELECT id FROM occ.installation")).rows[0].id;
+    const agentId = (
+      await db.app.query("SELECT id FROM occ.agents WHERE namespace_id=$1", [namespaceId])
+    ).rows[0].id;
+    const version = randomUUID();
+    await db.app.query(
+      "INSERT INTO occ.installation_audit_capture_policy(installation_id,version,enabled,allow_namespace_override,allow_audit_deletion,content_retention_days,max_item_bytes,capacity_bytes,updated_by) VALUES($1,$2,true,false,false,1,128,160,'fixture')",
+      [installationId, version],
+    );
+    const pool = new pg.Pool({ connectionString: db.applicationUrl });
+    state = new PostgresPlatformState(pool, { auditDelivery: { retryDelayMs: 5 } });
+    const cipher = auditContentCipher("test-only-secret-for-protected-audit-content-12345");
+    const policy = {
+      version,
+      enabled: true,
+      contentRetentionDays: 1,
+      maxItemBytes: 128,
+      capacityBytes: 160,
+    };
+    const observe = (text, expiresAt) => {
+      const id = `aud_${randomUUID()}`;
+      const scope = { installationId, namespaceId, agentId, eventId: id };
+      const protectedContent = cipher.protect(scope, "message_input", text, policy);
+      assert.ok(protectedContent.payload);
+      if (expiresAt) {
+        protectedContent.payload.expiresAt = expiresAt;
+      }
+      const event = {
+        id,
+        installationId,
+        namespaceId,
+        occurredAt: new Date().toISOString(),
+        kind: "runtime_activity",
+        actorId: "fixture",
+        action: "agent.message.received",
+        resource: { kind: "agent", id: agentId, namespaceId },
+        outcome: "success",
+        content: [protectedContent.descriptor],
+      };
+      state.observeProtectedAudit(event, [protectedContent.payload]);
+      return { id, scope, protectedContent, event };
+    };
+    const first = observe("protected prompt", new Date(Date.now() + 1200).toISOString());
+    const second = observe("x".repeat(128));
+    await state.auditDelivery.close(2000);
+    const records = (
+      await db.app.query(
+        "SELECT event.id,descriptor.original_status,descriptor.ref,payload.sealed,payload.key_id,payload.media_type,descriptor.expires_at FROM occ.audit_events event JOIN occ.audit_content_descriptors descriptor ON descriptor.event_id=event.id LEFT JOIN occ.audit_content_payloads payload ON payload.ref=descriptor.ref WHERE event.id=ANY($1)",
+        [[first.id, second.id]],
+      )
+    ).rows;
+    assert.equal(records.length, 2);
+    const captured = records.find((row) => row.id === first.id);
+    const unavailable = records.find((row) => row.id === second.id);
+    assert.equal(captured.original_status, "captured");
+    assert.equal(
+      cipher.open(first.scope, {
+        descriptor: first.protectedContent.descriptor,
+        keyId: captured.key_id,
+        mediaType: captured.media_type,
+        sealed: captured.sealed.toString("base64"),
+        expiresAt: captured.expires_at.toISOString(),
+      }),
+      "protected prompt",
+    );
+    assert.equal(unavailable.original_status, "unavailable");
+    assert.equal(unavailable.ref, null);
+    assert.equal(unavailable.sealed, null);
+    assert.equal(state.auditDelivery.health().lostContentItems, 1);
+    assert.equal(state.auditDelivery.health().lostEvents, 0);
+    const gap = (
+      await db.app.query(
+        "SELECT details FROM occ.audit_events WHERE action='audit.collection_gap.observed' ORDER BY occurred_at DESC LIMIT 1",
+      )
+    ).rows[0];
+    assert.equal(gap.details.lostContentItemCount, 1);
+    const delay = Date.parse(first.protectedContent.payload.expiresAt) - Date.now() + 10;
+    if (delay > 0) {
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+    const { appendProtectedAuditContent } =
+      await import("../../packages/occ/src/state/postgres-audit-content.ts");
+    await db.app.query("BEGIN");
+    let overlapped = false;
+    try {
+      const client = {
+        query: async (statement, parameters) => {
+          const result = await db.app.query(statement, parameters);
+          if (
+            typeof statement === "string" &&
+            statement.includes("SELECT original_status, ref, removed_at")
+          ) {
+            assert.equal(overlapped, false);
+            overlapped = true;
+            assert.equal(
+              (await db.migrator.query("SELECT occ.expire_audit_content(100) AS n")).rows[0].n,
+              1,
+            );
+          }
+          return result;
+        },
+      };
+      assert.equal(
+        await appendProtectedAuditContent(client, first.event, [first.protectedContent.payload]),
+        0,
+      );
+      await db.app.query("COMMIT");
+    } catch (error) {
+      await db.app.query("ROLLBACK");
+      throw error;
+    }
+    assert.equal(
+      overlapped,
+      true,
+      "expiry committed between the replay check and payload insertion",
+    );
+    replayState = new PostgresPlatformState(pool, { auditDelivery: { retryDelayMs: 5 } });
+    replayState.observeProtectedAudit(first.event, [first.protectedContent.payload]);
+    await replayState.auditDelivery.close(2000);
+    assert.equal(replayState.auditDelivery.health().lostContentItems, 0);
+    assert.equal(replayState.auditDelivery.health().lostEvents, 0);
+    assert.equal(
+      (
+        await db.app.query(
+          "SELECT count(*)::int AS n FROM occ.audit_content_payloads WHERE ref=$1",
+          [first.protectedContent.descriptor.ref],
+        )
+      ).rows[0].n,
+      0,
+    );
+    assert.equal(
+      Number(
+        (
+          await db.app.query(
+            "SELECT used_bytes FROM occ.audit_content_usage WHERE installation_id=$1",
+            [installationId],
+          )
+        ).rows[0].used_bytes,
+      ),
+      0,
+    );
+    assert.equal(
+      (
+        await db.app.query(
+          "SELECT removal_reason FROM occ.audit_content_descriptors WHERE ref=$1",
+          [first.protectedContent.descriptor.ref],
+        )
+      ).rows[0].removal_reason,
+      "expired",
+    );
+    const raceId = `aud_${randomUUID()}`;
+    const raceContent = cipher.protect(
+      { installationId, namespaceId, agentId, eventId: raceId },
+      "message_input",
+      "expiry race",
+      policy,
+    );
+    assert.ok(raceContent.payload);
+    raceContent.payload.expiresAt = new Date(Date.now() + 500).toISOString();
+    const raceEvent = { ...first.event, id: raceId, content: [raceContent.descriptor] };
+    raceState = new PostgresPlatformState(pool, { auditDelivery: { retryDelayMs: 5 } });
+    raceState.observeProtectedAudit(raceEvent, [raceContent.payload]);
+    await raceState.auditDelivery.close(2000);
+    const raceDelay = Date.parse(raceContent.payload.expiresAt) - Date.now() + 10;
+    if (raceDelay > 0) {
+      await new Promise((resolve) => setTimeout(resolve, raceDelay));
+    }
+    await db.app.query("BEGIN");
+    let comparedAfterExpiry = false;
+    try {
+      const client = {
+        query: async (statement, parameters) => {
+          const result = await db.app.query(statement, parameters);
+          if (
+            typeof statement === "string" &&
+            statement.includes("INSERT INTO occ.audit_content_payloads")
+          ) {
+            comparedAfterExpiry = true;
+            await db.migrator.query("SET lock_timeout='1s'");
+            assert.equal(
+              (await db.migrator.query("SELECT occ.expire_audit_content(100) AS n")).rows[0].n,
+              1,
+            );
+          }
+          return result;
+        },
+      };
+      assert.equal(await appendProtectedAuditContent(client, raceEvent, [raceContent.payload]), 0);
+      await db.app.query("COMMIT");
+    } catch (error) {
+      await db.app.query("ROLLBACK");
+      throw error;
+    }
+    assert.equal(
+      comparedAfterExpiry,
+      true,
+      "expiry committed after the payload conflict/no-op and before comparison",
+    );
+    assert.equal(
+      Number(
+        (
+          await db.app.query(
+            "SELECT used_bytes FROM occ.audit_content_usage WHERE installation_id=$1",
+            [installationId],
+          )
+        ).rows[0].used_bytes,
+      ),
+      0,
+    );
+    await db.app.query(
+      "UPDATE occ.installation_audit_capture_policy SET version=$2 WHERE installation_id=$1",
+      [installationId, randomUUID()],
+    );
+    const staleId = `aud_${randomUUID()}`;
+    const staleContent = cipher.protect(
+      { installationId, namespaceId, agentId, eventId: staleId },
+      "message_input",
+      "must not be saved",
+      policy,
+    );
+    assert.ok(staleContent.payload);
+    staleState = new PostgresPlatformState(pool, { auditDelivery: { retryDelayMs: 5 } });
+    staleState.observeProtectedAudit(
+      { ...first.event, id: staleId, content: [staleContent.descriptor] },
+      [staleContent.payload],
+    );
+    await staleState.auditDelivery.close(2000);
+    const stale = (
+      await db.app.query(
+        "SELECT e.id,d.original_status,d.ref FROM occ.audit_events e JOIN occ.audit_content_descriptors d ON d.event_id=e.id WHERE e.id=$1",
+        [staleId],
+      )
+    ).rows[0];
+    assert.equal(stale.original_status, "unavailable");
+    assert.equal(stale.ref, null);
+    assert.equal(staleState.auditDelivery.health().lostContentItems, 1);
+    assert.equal(staleState.auditDelivery.health().lostEvents, 0);
+  },
+);

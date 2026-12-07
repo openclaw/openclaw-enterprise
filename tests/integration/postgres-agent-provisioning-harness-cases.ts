@@ -280,13 +280,6 @@ export function registerNativeAdminCases() {
         configuration: {
           ...base.configuration,
           values: { ...base.configuration.values, gateway },
-          secretBindings: {
-            ...base.configuration.secretBindings,
-            EXTERNAL_SERVICE_TOKEN: {
-              ...base.configuration.secretBindings.EXTERNAL_SERVICE_TOKEN,
-              delivery: { type: "env" as const },
-            },
-          },
         },
       };
       const conflict = {
@@ -372,7 +365,6 @@ export function registerNativeAdminCases() {
         required(asRecord(savedGateway.auth)).password,
         body.configuration.values.gateway.auth.password,
       );
-      assert.deepEqual(configuration.data.secretBindings, body.configuration.secretBindings);
       const revisions = await fixture.state.read((view) =>
         view.revisions.listRevisions(namespace.id, status.agentId),
       );

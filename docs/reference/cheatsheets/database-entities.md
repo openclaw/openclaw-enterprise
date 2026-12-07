@@ -48,7 +48,7 @@ Stores Agent drafts, their desired runtime state, and the selected version refer
 - `execution_mode`
 - `gateway_managed_mode`
 - `network_proxy_url`
-- `network_proxy_secret_id`
+- `network_proxy_credential_source_id`
 - `plugins`
 - `plugin_driver` (registered ID and implementation that admitted the saved selections)
 - `plugin_approvers`
@@ -97,7 +97,7 @@ Stores numbered, immutable snapshots of Agent settings accepted for deployment.
 - `backend_id`
 - `gateway_managed_mode`
 - `network_proxy_url`
-- `network_proxy_secret_id`
+- `network_proxy_credential_source_id`, `network_proxy_token_service_instance_id`
 - `network_proxy_admission`: immutable Compute admission for the selected endpoint.
 - `first_deployment_digest`: nullable SHA-256 intent digest, permitted only on revision 1;
   binds the Installation, actor, Namespace, Agent, key, reviewed Configuration tuple, and normalized Harness overrides.
@@ -384,12 +384,12 @@ Records a Source withdrawal from one Agent revision until detachment is confirme
 
 ### `service_accounts`
 
-Stores Namespace service accounts and any credential Secret references.
+Stores Namespace service accounts and their issued TokenService Source associations.
 
 - `id`
 - `namespace_id`
 - `name`
-- `credential`
+- `credential_source_id`
 
 ### `service_account_driver_bindings`
 
@@ -508,7 +508,7 @@ Defines native IAM rules that deny actions on a resource kind or specific resour
 
 ### `audit_events`
 
-Keeps an append-only record of bootstrap, changes to resources, and authorization denials.
+Stores delivered bootstrap, mutation and authorization denial events.
 When Control Plane audit is enabled, it also records covered API requests,
 worker activity, and disclosures of Agent audit records. It stores the session,
 turn, model call, HTTP model attempt, model response, and model error events that registered Gateways report.
@@ -525,6 +525,123 @@ See the [audit guide](../../guides/topics/audit-log.md).
 - `resource_id`
 - `outcome`
 - `details`
+
+### `installation_audit_capture_policy`
+
+Sets the Installation capture limits, Namespace override policy and permission to request deletion.
+
+- `installation_id`
+- `version`
+- `enabled`
+- `allow_namespace_override`
+- `allow_audit_deletion`
+- `content_retention_days`
+- `max_item_bytes`
+- `capacity_bytes`
+- `updated_by`
+- `updated_at`
+
+### `namespace_audit_capture_policy`
+
+Records the Namespace capture override and who changed it.
+
+- `namespace_id`
+- `installation_id`
+- `version`
+- `enabled`
+- `updated_by`
+- `updated_at`
+
+### `audit_metadata_retention_policy`
+
+Sets the Installation retention period for event metadata.
+
+- `installation_id`
+- `version`
+- `retention_days`
+- `updated_by`
+- `updated_at`
+
+### `audit_content_descriptors`
+
+Links an event to each capture outcome and records expiry or removal.
+
+- `event_id`
+- `ordinal`
+- `namespace_id`
+- `agent_id`
+- `kind`
+- `original_status`
+- `policy_version`
+- `ref`
+- `expires_at`
+- `removed_at`
+- `removal_reason`
+
+### `audit_content_payloads`
+
+Stores encrypted content by reference.
+
+- `ref`
+- `installation_id`
+- `key_id`
+- `media_type`
+- `sealed`
+- `stored_bytes`
+
+### `audit_content_usage`
+
+Tracks encrypted bytes charged to the Installation.
+
+- `installation_id`
+- `used_bytes`
+
+### `deleted_agents`
+
+Keeps Agent identity, deletion attribution and the coverage of retained audit history.
+
+- `agent_id`
+- `namespace_id`
+- `name`
+- `deleted_by_actor_id`
+- `deleted_at`
+- `audit_disposition`
+- `audit_history_coverage`
+
+### `deleted_agent_revisions`
+
+Preserves the revision IDs needed to scope retained evidence.
+
+- `namespace_id`
+- `agent_id`
+- `revision_id`
+
+### `agent_audit_deletion_jobs`
+
+Tracks requested audit deletion, retries, blockers and completion.
+
+- `namespace_id`
+- `agent_id`
+- `requested_by`
+- `policy_version`
+- `requested_at`
+- `completed_at`
+- `next_attempt_at`
+- `blocked_reason`
+- `previously_reported_completed_at`
+
+### `controller_work_progress`
+
+Keeps the work outcomes that revision recovery needs independently of audit delivery.
+
+- `id`
+- `work_id`
+- `occurred_at`
+- `reason_code`
+- `outcome`
+- `refusal`
+- `candidate_not_started`
+- `stop_yielded`
 
 ### `gateway_runtime_audit_grants`
 

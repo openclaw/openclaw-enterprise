@@ -15,11 +15,9 @@ import {
   RepositoryOptionSchema,
 } from "@openclaw-enterprise/contracts";
 import {
-  accessBindingsRemovedWithAgent,
   AuditAppendUnavailableError,
   NamespaceNotReadyError,
   RepositoryOptionsUnavailableError,
-  restrictionsRemovedWithAgent,
   type AgentProvisioningProgress,
   type CreateAgentInput,
   type DeployAgentInput,
@@ -46,6 +44,17 @@ interface AgentHandlerOptions {
   readonly rejectDeployment: (request: FastifyRequest, context: RequestContext) => Promise<void>;
 }
 
+export function clientRepositoryAssignment(access: Agent["repositoryAccess"]) {
+  if (access === undefined) {
+    return {};
+  }
+  const { assignmentVersion, ...repositoryAccess } = access;
+  return {
+    repositoryAccess,
+    ...(assignmentVersion === undefined ? {} : { repositoryAssignmentVersion: assignmentVersion }),
+  };
+}
+
 function clientAgent(agent: Readonly<AgentRead>): Record<string, unknown> {
   if ("configurationReadError" in agent) {
     return { ...agent };
@@ -63,7 +72,7 @@ function clientAgent(agent: Readonly<AgentRead>): Record<string, unknown> {
     networkProxy: agent.networkProxy,
     plugins: agent.plugins,
     pluginApprovers: agent.pluginApprovers,
-    repositoryAccess: agent.repositoryAccess,
+    ...clientRepositoryAssignment(agent.repositoryAccess),
     harnessAuth: agent.harnessAuth,
     ...(agent.credentialSources === undefined || agent.credentialSources.length === 0
       ? {}
@@ -124,7 +133,6 @@ function clientRevision(revision: Readonly<AgentRevisionRead>): Record<string, u
     harness: revision.harness,
     compute: { id: revision.compute.id, implementation: revision.compute.implementation },
     sandboxDriverId: revision.sandboxDriverId,
-    secretDriverId: revision.secretDriverId,
     secretBindings: revision.secretBindings,
     plugins: revision.plugins,
     pluginApprovers: revision.pluginApprovers,
@@ -534,25 +542,7 @@ export function createAgentHandlers(options: AgentHandlerOptions) {
       const agentId = params.agentId!;
       const agent = await controller.transact(async (unit) => {
         const deleting = await controller.deleteAgent(context.actorId, namespaceId, agentId);
-        // The deleting Agent refuses new bindings on itself, its AgentRevisions, and its
-        // ServicePrincipal, so these are exactly the AccessBindings that completing the
-        // deletion removes (unless deleted explicitly first).
-        const pending = await accessBindingsRemovedWithAgent(unit, deleting);
-        // The finalizer also deletes the Restrictions on the Agent and its AgentRevisions.
-        const restrictions = await restrictionsRemovedWithAgent(unit, deleting);
-        await unit.audit.append(
-          mutationEvent(
-            { kind: "agent", id: deleting.id, namespaceId },
-            pending.length === 0 && restrictions.length === 0
-              ? undefined
-              : {
-                  ...(pending.length === 0 ? {} : { accessBindingsRemovedOnCompletion: pending }),
-                  ...(restrictions.length === 0
-                    ? {}
-                    : { restrictionsRemovedOnCompletion: restrictions }),
-                },
-          ),
-        );
+        await unit.audit.append(mutationEvent({ kind: "agent", id: deleting.id, namespaceId }));
         return clientAgent(deleting);
       });
       reply.status(202).send({ data: agent, meta: { requestId: request.id } });

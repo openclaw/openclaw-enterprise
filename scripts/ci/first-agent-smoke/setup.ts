@@ -37,7 +37,11 @@ export function createApi(origin: string, key: string) {
     path: string,
     body?: unknown,
     options?:
-      | { signal?: AbortSignal | undefined; response?: never }
+      | {
+          signal?: AbortSignal | undefined;
+          response?: never;
+          onStatus?: ((status: number) => void) | undefined;
+        }
       | { response: "chat" | "chat_stream"; signal: AbortSignal; expectedStatus: number },
   ) => {
     const url = new URL(path, origin);
@@ -72,6 +76,10 @@ export function createApi(origin: string, key: string) {
       const failure = error as Error & { cause?: NodeJS.ErrnoException };
       const cause = failure.cause ? `: ${failure.cause.code ?? ""} ${failure.cause.message}` : "";
       throw new Error(`${method} ${path}: ${failure.message}${cause}`, { cause: error });
+    }
+    // Headers can arrive even when reading or decoding the body fails.
+    if (options?.response === undefined) {
+      options?.onStatus?.(response.status);
     }
     const text = await response.text();
     if (options?.response === "chat_stream") {
@@ -457,23 +465,17 @@ export async function setLocalSetupAudit(
   enabled: boolean,
   options?: RunOptions,
   openShellExporterSecret?: string,
-  toolDelivery?: "async",
 ) {
   // Later Helm upgrades read this file. A command-line override alone lets
   // channel setup reset the audit switch and restart serving Gateways.
   const valuesPath = join(stack.directory, "helm-values.json");
   const values = JSON.parse(await readFile(valuesPath, "utf8")) as {
-    controlPlaneAudit?: {
-      enabled: boolean;
-      openShellExporterSecret?: string;
-      toolDelivery?: "async";
-    };
+    controlPlaneAudit?: { enabled: boolean; openShellExporterSecret?: string };
   };
   values.controlPlaneAudit = {
     ...values.controlPlaneAudit,
     enabled,
     ...(openShellExporterSecret ? { openShellExporterSecret } : {}),
-    ...(toolDelivery && { toolDelivery }),
   };
   await writeFile(valuesPath, JSON.stringify(values), { mode: 0o600 });
   await run(
@@ -567,24 +569,29 @@ function queryRevision(
 const runtimeRows = `FROM occ.audit_events
   WHERE kind = 'runtime_activity' AND details->>'agentRevisionId' = :'revision_id'`;
 
-export async function withRefusedToolWrite<T>(
+export async function withDelayedToolAudit<T>(
   stack: InstalledAuditStack,
   revisionId: string,
-  action: "tool_attempt.admitted" | "tool_call.requested",
   send: () => Promise<T>,
 ) {
-  const constraint = `smoke_tool_${randomUUID().replaceAll("-", "")}`;
+  const name = `smoke_tool_${randomUUID().replaceAll("-", "")}`;
   const query = (sql: string) => queryRevision(stack, revisionId, sql);
-  // Refuse only the selected write for the real file read. Turn and model records remain available.
-  await query(`ALTER TABLE occ.audit_events ADD CONSTRAINT ${constraint} CHECK (NOT (
-    kind = 'runtime_activity' AND details->>'agentRevisionId' = :'revision_id'
-    AND action = 'openclaw.runtime.${action}' AND details->>'toolName' = 'read'
-  )) NOT VALID;`);
+  // Only this disposable revision's file-read observations see a transient lock error.
+  // The real tool must still return its fixture marker while this trigger is installed.
+  await query(`BEGIN;
+    CREATE FUNCTION occ.${name}() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION '${name}' USING ERRCODE = '55P03'; END;
+    $$;
+    CREATE TRIGGER ${name} BEFORE INSERT ON occ.audit_events FOR EACH ROW
+      WHEN (NEW.kind = 'runtime_activity' AND NEW.details->>'agentRevisionId' = :'revision_id'
+        AND NEW.action IN ('openclaw.runtime.tool_call.requested','agent.tool_call.requested')
+        AND NEW.details->>'toolName' = 'read')
+      EXECUTE FUNCTION occ.${name}();
+    COMMIT;`);
   try {
     const reply = await send();
-    // In async mode the tool can finish before the first delivery attempt.
     await waitFor(
-      "PostgreSQL to refuse the selected tool write",
+      "PostgreSQL to reject the file-read observation",
       async () => {
         const { stdout } = await kubectl(stack, [
           "logs",
@@ -595,14 +602,48 @@ export async function withRefusedToolWrite<T>(
           "postgres",
           "--since=5m",
         ]);
-        return { done: stdout.includes(constraint), state: "waiting for the rejected audit write" };
+        // Require the actual error line, not a logged copy of the trigger definition.
+        return {
+          done: stdout
+            .split("\n")
+            .some((line) => line.includes("ERROR:") && line.trimEnd().endsWith(name)),
+        };
       },
       minute,
     );
     return reply;
   } finally {
-    await query(`ALTER TABLE occ.audit_events DROP CONSTRAINT ${constraint};`);
+    await query(
+      `BEGIN; DROP TRIGGER ${name} ON occ.audit_events; DROP FUNCTION occ.${name}(); COMMIT;`,
+    );
   }
+}
+
+// Only the induced outage admits a gap. Require the affected immutable ID;
+// unrelated counters or an empty page cannot explain missing arguments.
+export async function delayedArgumentDisposition(stack: InstalledAuditStack, eventId: string) {
+  assert.match(eventId, /^aud_[0-9a-f-]{36}$/u);
+  const check = () =>
+    queryAudit(
+      stack,
+      { event_id: eventId },
+      `SELECT CASE
+    WHEN EXISTS(SELECT 1 FROM occ.audit_content_descriptors
+      WHERE event_id=:'event_id' AND kind='tool_arguments' AND ref IS NOT NULL)
+      THEN 'saved'
+    WHEN EXISTS(SELECT 1 FROM occ.audit_events WHERE action='audit.collection_gap.observed'
+      AND details->>'affectedEventId'=:'event_id' AND details->>'lostEventCount'='1')
+      THEN 'reported'
+    ELSE 'pending' END;`,
+    );
+  return waitFor(
+    "recovered arguments or an exact loss record after the outage",
+    async () => {
+      const value = await check();
+      return { done: value === "saved" || value === "reported", value };
+    },
+    minute,
+  );
 }
 
 export async function expectPersistedRuntimeAudit(

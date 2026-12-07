@@ -9,21 +9,19 @@ import { subscribeCodexResponses } from "./codex.mjs";
 import { recordDedicatedModel, subscribeDedicatedCalls } from "./dedicated.mjs";
 import { registerManagedMcpAudit } from "./managed-mcp.ts";
 import { subscribeOpenClawAttempts } from "./openclaw.mjs";
-import { createAuditSink, hasAuditDestination } from "./sink.mjs";
+import { createAuditSink } from "./sink.mjs";
+import { observeChannelHook, observeModelHook } from "./hook-observations.mjs";
+import { createTranscriptCapture } from "./transcript-observations.mjs";
 import {
   createToolAudit,
   registerCodexGuardianSubscription,
-  toolAdmissionBudgetMs,
-  toolAdmissionRefused,
   toolAuditStartedMessage,
   toolDiagnosticTypes,
 } from "./tools.ts";
-import { readToolDelivery } from "./tool-delivery.ts";
 import { isoTimestamp, remember } from "./util.mjs";
 
 const id = "oce-runtime-audit";
 const maxTrackedTurns = 4096;
-const toolAdmissionHookTimeoutMs = toolAdmissionBudgetMs + 1_000;
 const terminalOutcomes = {
   completed: "succeeded",
   hard_timeout: "failed",
@@ -37,24 +35,7 @@ const terminalOutcomes = {
 };
 
 // The service owns delivery. Short-lived plugin registries can register hooks for a turn.
-let retained;
-
-// A service reload can detach its transport without changing the loaded revision.
-// Never carry a previous revision's attempts or delivery policy into a new one.
-function matchesOwner(identity) {
-  return (
-    retained?.sink.source === identity.source &&
-    retained.sink.revisionId === identity.revisionId &&
-    retained.delivery === (identity.toolDelivery ?? "require_ack")
-  );
-}
-
-function ownerFor(config, identity) {
-  if (!matchesOwner(identity)) {
-    retained = createOwner(config, identity);
-  }
-  return retained;
-}
+let active;
 
 function inputRunId(message, source) {
   const metadata = message.__openclaw;
@@ -84,7 +65,7 @@ function inputRunId(message, source) {
   }
 }
 
-function recordInput({ inputs, sink }, { target, messageId, message }) {
+function recordInput({ inputs, sink, transcript }, { target, messageId, message }) {
   if (!target?.sessionId || !messageId || message?.role !== "user") {
     return;
   }
@@ -116,6 +97,11 @@ function recordInput({ inputs, sink }, { target, messageId, message }) {
     status = previous.status;
   }
   remember(inputs, key, { messageId, status }, maxTrackedTurns);
+  if (!previous && status === "linked") {
+    transcript?.input(target.sessionId, runId, messageId, message);
+  } else if (status !== "linked") {
+    transcript?.invalidateInput(target.sessionId, runId);
+  }
 }
 
 function trackActiveRun(activeRuns, runId, sessionId, isActive) {
@@ -135,7 +121,7 @@ function trackActiveRun(activeRuns, runId, sessionId, isActive) {
   }
 }
 
-function recordLifecycle(active, { sessionId, runId, ts, data }) {
+function recordLifecycle({ sessionId, runId, ts, data }) {
   if (!active || !sessionId || !runId) {
     return;
   }
@@ -144,7 +130,7 @@ function recordLifecycle(active, { sessionId, runId, ts, data }) {
   if (!started && (data.executionSettled !== true || isAgentLifecycleYieldedWaiting(data))) {
     return;
   }
-  const { turns, activeRuns, inputs, sink } = active;
+  const { turns, activeRuns, inputs, sink, transcript } = active;
   const key = JSON.stringify([sessionId, runId]);
   if (turns.get(key) === started) {
     return;
@@ -171,20 +157,22 @@ function recordLifecycle(active, { sessionId, runId, ts, data }) {
     ...(occurredAt ? { occurredAt } : {}),
   };
   if (started) {
+    transcript?.start(sessionId, runId);
     sink.emit({ action: "openclaw.runtime.turn.started", ...identity });
     return;
   }
   inputs.delete(key);
   const { reason } = resolveAgentRunLifecycleTerminalFacts({ phase: data.phase, data });
+  const outcome = terminalOutcomes[reason] ?? "unknown";
   sink.emit({
     action: "openclaw.runtime.turn.completed",
     ...identity,
-    outcome: terminalOutcomes[reason] ?? "unknown",
+    outcome,
   });
+  transcript?.settle(sessionId, runId, outcome, input?.status);
 }
 
 function recordModel(
-  active,
   { sessionId, runId, callId, model, provider, outcome, failureKind, api },
   context,
 ) {
@@ -247,88 +235,7 @@ function resolveSession(activeRuns, runId) {
   return sessions?.size === 1 ? sessions.values().next().value : undefined;
 }
 
-function resolveToolAdmissionBudget(config) {
-  const hooks = config?.plugins?.entries?.[id]?.hooks;
-  const configured = hooks?.timeouts?.before_tool_call ?? hooks?.timeoutMs;
-  if (Number.isSafeInteger(configured) && configured > 0) {
-    return Math.min(toolAdmissionBudgetMs, Math.max(1, configured - 100));
-  }
-  return toolAdmissionBudgetMs;
-}
-
-// A loaded revision has one tracker, including while its recorder is starting,
-// unavailable or stopped. Switching the transport must not forget an attempt.
-function createOwner(config, { source, revisionId, toolDelivery = "require_ack" }) {
-  const inputs = new Map();
-  const turns = new Map();
-  const activeRuns = new Map();
-  const selectedTools = (settings) =>
-    source === "openclaw" ? managedMcpToolNames(settings) : new Set();
-  let mcpTools = selectedTools(config);
-  let budget = resolveToolAdmissionBudget(config);
-  const sessionFor = (runId) => resolveSession(activeRuns, runId);
-  const workerRunsTools =
-    source === "openclaw" && Boolean(process.env.OPENCLAW_NATIVE_WORKER_PROFILE);
-  let transport;
-  let warned = false;
-  const sink = {
-    source,
-    revisionId,
-    emit(row) {
-      if (transport) {
-        transport.emit(row);
-      } else if (!warned) {
-        warned = true;
-        process.emitWarning(
-          "Runtime audit recorder is unavailable. Gateway audit records are missing.",
-        );
-      }
-    },
-    requireRecord(row, signal) {
-      if (!transport) {
-        throw new Error("Runtime audit recorder is unavailable.");
-      }
-      return transport.requireRecord(row, signal);
-    },
-  };
-  const tools = createToolAudit(
-    sink,
-    (sessionId, runId) => {
-      const input = inputs.get(JSON.stringify([sessionId, runId]));
-      return input?.status === "linked" ? input.messageId : undefined;
-    },
-    (tool) => mcpTools.has(tool),
-    () => budget,
-    sessionFor,
-    workerRunsTools,
-    toolDelivery,
-  );
-  return {
-    sink,
-    delivery: toolDelivery,
-    get available() {
-      return toolDelivery !== "require_ack" || transport !== undefined;
-    },
-    turns,
-    activeRuns,
-    inputs,
-    tools,
-    sessionFor,
-    workerRunsTools,
-    setTransport(value, settings) {
-      // A config-only reload may change which tools the separate MCP policy owns.
-      if (settings) {
-        mcpTools = selectedTools(settings);
-        budget = resolveToolAdmissionBudget(settings);
-      }
-      transport = value;
-      warned = false;
-    },
-  };
-}
-
-function createService(runtime, config, binding) {
-  const delivery = binding?.toolDelivery ?? "require_ack";
+function createService(runtime, config) {
   let subscriptions;
   let closeSink;
   return {
@@ -337,45 +244,74 @@ function createService(runtime, config, binding) {
       if (subscriptions) {
         return;
       }
-      const settings = context?.config ?? config;
+      const nativeWorker = Boolean(process.env.OPENCLAW_NATIVE_WORKER_PROFILE);
       using setup = new DisposableStack();
-      let transport;
+      let sink;
+      const guardWithoutSink = () => {
+        const inert = { source: "openclaw", emit() {} };
+        const activeRuns = new Map();
+        const owner = {
+          sink: inert,
+          inputs: new Map(),
+          turns: new Map(),
+          activeRuns,
+          tools: createToolAudit(inert, undefined, undefined, (runId) =>
+            resolveSession(activeRuns, runId),
+          ),
+        };
+        active = owner;
+        setup.defer(() => {
+          if (active === owner) active = undefined;
+        });
+        subscriptions = setup.move();
+      };
       try {
-        transport = createAuditSink();
-      } catch {
-        // Opening the destination, signing key or local queue can fail. Do not
-        // include credentials or storage errors in the operator warning.
+        sink = createAuditSink();
+      } catch (error) {
+        process.emitWarning(
+          "Runtime audit could not start. Gateway audit records are missing; tool execution continues.",
+        );
+        guardWithoutSink();
+        return;
+      }
+      if (!sink) {
+        if (requiresAudit(config)) {
+          process.emitWarning(
+            "Runtime audit destination is missing. Gateway audit records are missing; tool execution continues.",
+          );
+        }
+        guardWithoutSink();
+        return;
       }
       let started = false;
       setup.defer(() => {
         if (!started) {
-          void transport?.close().catch(() => {});
+          void sink.close().catch(() => {});
         }
       });
-      if (
-        transport &&
-        binding &&
-        (transport.source !== binding.source || transport.revisionId !== binding.revisionId)
-      ) {
-        throw new Error("Runtime audit destination does not match the deployed revision.");
-      }
-      if (!transport && delivery === "require_ack") {
-        if (binding || hasAuditDestination() || requiresAudit(settings)) {
-          process.emitWarning(
-            "Runtime audit could not start. The Gateway refuses its own tool calls. Gateway audit records are missing.",
-          );
-        }
-        return;
-      }
-      const owner = ownerFor(settings, binding ?? transport);
-      const { sink, tools, sessionFor, workerRunsTools } = owner;
-      owner.setTransport(transport, settings);
-      setup.defer(() => owner.setTransport(undefined));
-      if (delivery !== "none") {
-        setup.defer(
-          registerManagedMcpAudit(sink, sessionFor, getPluginRuntimeGatewayRequestScope, delivery),
-        );
-      }
+      const inputs = new Map();
+      const turns = new Map();
+      const activeRuns = new Map();
+      const mcpTools = sink.source === "openclaw" ? managedMcpToolNames(config) : new Set();
+      const sessionFor = (runId) => resolveSession(activeRuns, runId);
+      const workerRunsTools = sink.source === "openclaw" && nativeWorker;
+      const tools = createToolAudit(
+        sink,
+        (sessionId, runId) => {
+          const input = inputs.get(JSON.stringify([sessionId, runId]));
+          return input?.status === "linked" ? input.messageId : undefined;
+        },
+        (tool) => mcpTools.has(tool),
+        sessionFor,
+        workerRunsTools,
+      );
+      const transcript =
+        config?.plugins?.entries?.[id]?.hooks?.allowConversationAccess === true
+          ? createTranscriptCapture(sink)
+          : undefined;
+      if (transcript) setup.defer(transcript.close);
+      const owner = { sink, turns, activeRuns, inputs, tools, transcript };
+      setup.defer(registerManagedMcpAudit(sink, sessionFor, getPluginRuntimeGatewayRequestScope));
       setup.defer(
         onInternalDiagnosticEvent(tools.observeDiagnostic, { include: toolDiagnosticTypes }),
       );
@@ -385,6 +321,7 @@ function createService(runtime, config, binding) {
       setup.defer(
         runtime.events.onSessionTranscriptUpdate((update) => {
           recordInput(owner, update);
+          transcript?.update(update);
           tools.observeTranscript(update);
           if (workerRunsTools) {
             recordDedicatedModel(sink.emit, update);
@@ -392,7 +329,7 @@ function createService(runtime, config, binding) {
         }),
       );
       if (sink.source === "openclaw") {
-        if (workerRunsTools) {
+        if (nativeWorker) {
           setup.defer(subscribeDedicatedCalls(sink.emit));
         } else {
           owner.embedded = subscribeOpenClawAttempts(sink.emit);
@@ -402,20 +339,17 @@ function createService(runtime, config, binding) {
       if (sink.source === "codex") {
         setup.defer(subscribeCodexResponses(sink.emit));
       }
+      active = owner;
       setup.defer(() => {
-        owner.embedded = undefined;
+        if (active === owner) {
+          active = undefined;
+        }
       });
       started = true;
-      closeSink = transport?.close;
+      closeSink = sink.close;
       subscriptions = setup.move();
       // A positive signal that the plugin loaded, and which tool calls it admits.
-      if (transport) {
-        context?.logger?.info?.(toolAuditStartedMessage(sink.source, workerRunsTools, delivery));
-      } else {
-        process.emitWarning(
-          `Runtime audit could not start. Tool delivery remains ${delivery}. Gateway audit records are missing.`,
-        );
-      }
+      context?.logger?.info?.(toolAuditStartedMessage(sink.source, workerRunsTools));
     },
     async stop() {
       const dispose = subscriptions;
@@ -438,25 +372,10 @@ export default {
     if (api.registrationMode !== "full") {
       return;
     }
-    const binding = readToolDelivery();
-    if (binding) {
-      ownerFor(api.config, binding);
-    }
-    // Short-lived registries can register before service startup. Resolve the
-    // matching owner at callback time, and keep strict calls closed when detached.
-    const current = () => {
-      if (!retained?.available) {
-        return undefined;
-      }
-      if (binding ? !matchesOwner(binding) : retained.delivery !== "require_ack") {
-        return undefined;
-      }
-      return retained;
-    };
-    api.registerService(createService(api.runtime, api.config, binding));
+    api.registerService(createService(api.runtime, api.config));
     api.on("session_start", ({ sessionId, resumedFrom }) => {
       if (typeof sessionId === "string" && sessionId.length > 0 && sessionId !== resumedFrom) {
-        current()?.sink.emit({ action: "openclaw.runtime.session.started", sessionId });
+        active?.sink.emit({ action: "openclaw.runtime.session.started", sessionId });
       }
     });
     api.agent.events.registerAgentEventSubscription({
@@ -464,48 +383,43 @@ export default {
       streams: ["lifecycle"],
       phases: ["start", "end", "error"],
       payload: "metadata",
-      handle: (event) => recordLifecycle(current(), event),
+      handle: recordLifecycle,
     });
     api.agent.events.registerAgentEventSubscription({
       id: `${id}-tool-observations`,
       streams: ["tool", "approval"],
       phases: ["start", "requested", "resolved"],
       payload: "metadata",
-      handle: (event) => current()?.tools.observeAgentEvent(event),
+      handle: (event) => active?.tools.observeAgentEvent(event),
     });
     api.agent.events.registerAgentEventSubscription({
       id: `${id}-native-execution`,
       streams: ["exec_audit"],
       phases: ["review", "attempt_started", "attempt_completed"],
       payload: "metadata",
-      handle: (event) => current()?.tools.observeNativeTool(event),
+      handle: (event) => active?.tools.observeNativeTool(event),
     });
-    registerCodexGuardianSubscription(api, () => {
-      const active = current();
-      return active?.sink.source === "codex" ? active.tools : undefined;
-    });
-    if (binding || hasAuditDestination() || requiresAudit(api.config)) {
-      api.on(
-        "before_tool_call",
-        (event, context) => {
-          const active = current();
-          if (active) {
-            return active.tools.beforeToolCall(event, context);
-          }
-          if (context?.sessionId || context?.runId) {
-            return toolAdmissionRefused;
-          }
-        },
-        { timeoutMs: toolAdmissionHookTimeoutMs },
-      );
+    registerCodexGuardianSubscription(api, () =>
+      active?.sink.source === "codex" ? active.tools : undefined,
+    );
+    api.on("before_tool_call", (event, context) => active?.tools.beforeToolCall(event, context));
+    api.on("after_tool_call", (event, context) => active?.tools.afterToolCall(event, context));
+    if (api.config?.plugins?.entries?.[id]?.hooks?.allowConversationAccess === true) {
+      api.on("llm_input", (event) => observeModelHook(active?.sink, "input", event));
+      api.on("llm_output", (event) => observeModelHook(active?.sink, "output", event));
     }
+    api.on("message_received", (event, context) =>
+      observeChannelHook(active?.sink, "received", event, context),
+    );
+    api.on("message_sent", (event, context) =>
+      observeChannelHook(active?.sink, "sent", event, context),
+    );
     api.on("session_end", ({ sessionId, reason }) => {
       if (typeof sessionId === "string" && sessionId.length > 0 && reason === "deleted") {
-        current()?.sink.emit({ action: "openclaw.runtime.session.ended", sessionId });
+        active?.sink.emit({ action: "openclaw.runtime.session.ended", sessionId });
       }
     });
-    const onModel = (event, context) => recordModel(current(), event, context);
-    api.on("model_call_started", onModel);
-    api.on("model_call_ended", onModel);
+    api.on("model_call_started", recordModel);
+    api.on("model_call_ended", recordModel);
   },
 };

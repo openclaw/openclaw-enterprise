@@ -130,19 +130,18 @@ approval verdict, attempt admission, start, and result under one `toolCallId`.
 
 ## Milestone 4
 
-Most observations can be delayed or lost without stopping permitted work.
-Covered tools still require durable admission when the revision selects
-`require_ack`. Historical transactional records retain their original meaning.
-Keep existing Installation defaults. The frontend ships separately.
+For new operations, audit failure must not stop permitted work. The stronger
+transactional and durable-admission guarantees described above are historical
+M1–M3 behavior; they remain the meaning of existing records, not the guarantee
+for new evidence. Keep existing Installation defaults. The frontend ships separately.
 
 1. Revise RFC-0039 and version the Agent event contract. Use generic `agent.*`
-   actions for new activity and retain legacy reader and producer support. In
-   `async` and `require_ack`, distinguish the managed MCP policy's authorization
-   observation from strict admission and execution. With `none`, omit tool records.
-   Metadata must never contain raw protected content.
+   actions for new activity and retain legacy reader and producer support. Replace
+   durable tool admission with an authorization observation from the actual policy
+   owner. Metadata must never contain raw protected content.
 2. Deliver OCC and runtime evidence through bounded background work with stable
    IDs, limited retries, independent health, and honest gap reporting. Remove
-   audit-only API, chat, mutation, worker, and disclosure gates. Preserve
+   audit-only API, chat, mutation, worker, tool, and disclosure gates. Preserve
    permission, approval, claim, receipt, and business-state checks. Move worker
    recovery facts out of the audit ledger into exact work-scoped State before
    removing transactional worker evidence. Never repeat an effect to reconstruct
@@ -159,9 +158,8 @@ Keep existing Installation defaults. The frontend ships separately.
    and disposition. Default to retaining audit data. Add scoped lookup, content,
    health, policy, retention, and separately authorized deletion APIs for the later UI.
 6. Extend real Agent workflow integration tests through the API, worker, runtime,
-   and PostgreSQL. With the writer unavailable, prove strict tools refuse dispatch,
-   async tools retain policy checks, and other permitted work continues. Prove
-   scoped reads, capture on/off,
+   and PostgreSQL. Prove permitted work proceeds with a full/unavailable audit
+   writer while denied work stays denied; prove scoped reads, capture on/off,
    expiry/deletion, retry identity, and no repeated user effects. Measure storage
    contention before selecting quota and retention defaults. Unrun proofs keep M4
    incomplete.
@@ -169,13 +167,73 @@ Keep existing Installation defaults. The frontend ships separately.
 Exact size, quota, retention, and installation-default proposals remain pending
 review and workload evidence. No export service or customer infrastructure is required.
 
+M4 progress: the backend has a bounded background writer, separately encrypted
+PostgreSQL payloads, policy version checks, shared metadata and descriptor capacity,
+and bounded expiry. The content filter normalizes bounded serialized JSON before
+removing attachment payloads and links. The versioned Agent reader preserves legacy
+entries and returns generic event metadata and content descriptors separately when
+clients opt into projection v6. Existing clients and live v5 cursors remain on v5
+by default. An exact-event content endpoint checks both direct Agent audit grants at read time,
+returns `no-store`, and queues disclosure without gating the read. Real PostgreSQL
+tests lock the ledger during permitted and restricted reads and verify recovery.
+Installation administrators can save explicit capture bounds and, when permitted,
+set a Namespace override while holding read access to that exact Namespace. Policy
+changes update the effective version only when settings change and stage the saved
+version and settings independently of delivery. A quota-stalled writer yields policy
+locks before the administrator deadline; real PostgreSQL tests cover disable during
+contention and unchanged-policy replay. OCC attaches the submitted HTTP message list
+to the existing chat-admitted observation and the output actually observed by its
+completed relay to the existing chat-completed observation, with explicit HTTP
+provenance. Neither record proves runtime turn start or channel delivery. A real
+PostgreSQL test holds the ledger lock through a successful chat and checks that
+recovery delivers each same-event descriptor without repeating the Gateway call.
+A bounded startup lookup and periodic refresh keep sparse and long-running relays
+warm. Expired or unknown policy is unavailable, and background delivery rechecks
+disabled descriptors against authoritative policy. Mixed choices retain their
+indexes and carry a partial status; interrupted or unsupported output is unavailable.
+Installation administrators can read this controller process's writer health, effective retention, and a separate database storage-status view. Storage reports physical metadata/descriptor relation bytes, configured or default writer budget and headroom, and logical encrypted usage against the capture ceiling; null means unknown or unconfigured. Health does not claim to aggregate other controllers or workers. Metadata remains indefinite by default; changing Installation-wide metadata expiry requires separately defined deletion authority. PostgreSQL relation-size headroom includes metadata and descriptor indexes but can remain exhausted after deletes because physical pages are not automatically shrunk. Deleted-Agent evidence is retained by default, with exact audit denies, new direct
+reader grants, discovery directly from durable tombstones with deleting actor/time/disposition, independent deletion jobs, and refusal of pending-purge evidence reads.
+Gateway tool hooks attach sanitized arguments to the signed request and record
+unqualified results separately at call scope. Native attempt outcomes retain their
+original signed identity; a result hook does not identify an attempt. Their volatile content queues
+are encrypted, the SQLite spool contains metadata only, and delivery uses the private
+registered HTTPS endpoint. v6 projects those same records as generic activity while
+v5 remains unchanged. A synthetic public-hook workflow through real HTTPS and
+PostgreSQL proves the outage, scope, filtering, and replay path. Exact runtime resends count partial or unavailable content only on the first committed disposition. Revision-scoped gap batches are idempotent and participate in bounded shutdown. Installed CI at `53094509` passed HTTP retained reads, healthy tool arguments/results and delayed recovery or an exact affected-event gap, embedded OpenClaw and Codex turn-level model content, exact committed transcript IDs after session deletion, and both sides of an offline local Slack exchange. This does not prove dedicated OpenClaw worker content, Telegram edits, failed sends, other providers, physical model requests, or downstream delivery. Permitted Gateway `llm_input` and
+`llm_output` hooks now report partial, turn-scoped input and response for embedded
+OpenClaw and Codex; the hook payload is not a physical request or retry. Public
+channel receive/send hooks report content, available attachment details, explicit
+provenance and send success. Outbound turn correlation and dedicated OpenClaw worker
+conversation hooks remain unsupported unless upstream attribution is available.
+Newly linked committed user rows and matching saved assistant replies are distinct
+from model input and channel delivery. Verified Telegram edits and explicit send
+failures have separate actions. The [support table](../rfcs/0039-event-contract-ownership/runtime-audit-producers.md#supported-content-boundaries) records path-specific gaps.
+
+A paced synthetic workload at `24ef9706` used six observations per simulated Agent.
+For 100 Agents (600 events), measured table and index growth was 0.47 MiB with capture
+off and 4.43 MiB with capture on. For 1,000 Agents (6,000 events), it was 4.38 MiB
+off and 43.03 MiB on, including 30.43 MiB of encrypted text. All expected rows arrived,
+the usage counter matched, and concurrent authenticated Installation reads succeeded.
+These were individual local runs with synthetic Agent IDs and a paced queue; they do
+not establish live runtime coverage, production performance, or quota defaults.
+
+A repeat at `4e7f30e9` registered 1,000 Agents and paced 6,000 simulated
+observations. Table and index growth was 6.34 MiB with capture off and 43.23 MiB
+with capture on, including 30.43 MiB of encrypted payload. The measured p95
+Installation read rose from 17.5 ms to 21 ms. This was not 1,000 running Agents
+and does not measure live model or channel load.
+
 ## Manual Notes
 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
 
-- 2026-12-04: Keep strict tool admission separate from managed MCP authorization in Milestone 4.
+- 2026-12-04: Add tombstone discovery and current storage measurements.
+- 2026-12-04: Record installed runtime evidence and process-scoped health and retention views.
+
+- 2026-12-04: Record confirmed runtime loss accounting, idempotent gap batches and bounded shutdown.
+
 - 2026-12-03: Add Milestone 4 asynchronous evidence and protected-content delivery scope.
 
 - 2026-12-03: Align Milestone 3 verification scope with seven linked MCP rows, embedded OpenClaw and dedicated Codex smoke coverage, local Helm `allow` vs integration `deny`/unbind proofs, and `repository_send` rollback evidence.

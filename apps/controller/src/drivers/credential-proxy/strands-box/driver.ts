@@ -19,6 +19,7 @@ import {
   type DeploymentCredentialBinding,
   type Namespace,
   type ResolvedCredential,
+  type SandboxDriver,
   type TokenServiceSourceInstance,
 } from "@openclaw-enterprise/contracts";
 import {
@@ -434,21 +435,27 @@ function rotationState(
   secret: V1Secret | undefined,
   refreshed: RefreshTokenRecord | undefined,
   status: ProjectionStatus,
-): DeliveryState {
+): DeliveryState | "expired" {
   if (refreshed && status.current) {
     return status.expiresAt === refreshed.expiresAt ? "current" : "changed";
+  }
+  if (secret && !secret.data?.["tokens.json"]) {
+    return "changed";
   }
   if (bindingSourceType(context, sourceRef.id) === "oauth2-refresh-token") {
     // Custody commits a renewal before its push reaches the Pod, and a refused push
     // stops renewal. The Pod keeps the token it holds until that token expires.
     const expiresAt = (refreshed ?? delivery).expiresAt;
-    return expiresAt !== undefined && Date.parse(expiresAt) > Date.now() ? "pending" : "changed";
+    if (expiresAt === undefined) {
+      return "changed";
+    }
+    if (Date.parse(expiresAt) > Date.now()) {
+      return "pending";
+    }
+    return status.current ? "changed" : "expired";
   }
   const after = status.gitDelivery;
   if (!before || !after || (!before.pending && before.version === after.version)) {
-    return "changed";
-  }
-  if (secret && !secret.data?.["tokens.json"]) {
     return "changed";
   }
   const onlyRepositories = context.revision.credentialDeployment!.bindings.every(
@@ -534,6 +541,10 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     );
     this.id = sandbox.id;
     this.implementation = sandbox.implementation;
+  }
+
+  isPairedWith(sandbox: SandboxDriver): boolean {
+    return sandbox === this.sandbox && this.isPaired();
   }
 
   bindProjectionVerifier(verify: VerifyProjection) {
@@ -670,7 +681,22 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
           }),
         );
         ownerChecks.push(status.requireOwner);
-        states.push(rotationState(context, rotation, secret, refreshed, status));
+        let state = rotationState(context, rotation, secret, refreshed, status);
+        if (state === "expired") {
+          // The previous token can expire while custody is checked, even though a push
+          // replaced it before expiry. Confirm this Source is still stale before failing
+          // permanently. A new entry must pass the full checks on the next observation.
+          const latest = await readSecret(target, "-refresh");
+          context.signal.throwIfAborted();
+          const replacement = observedRefreshTokens(target, latest)[sourceRef.id];
+          state =
+            replacement &&
+            !isDeepStrictEqual(replacement, refreshed) &&
+            Date.parse(replacement.expiresAt) > Date.now()
+              ? "pending"
+              : "changed";
+        }
+        states.push(state);
       }
     }
     const changed = states.includes("changed");
@@ -680,9 +706,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
         check();
       }
     };
-    if (pending) {
-      requireOwners();
-    }
+    requireOwners();
     return {
       uid: projected.uid,
       current: !changed && !pending,

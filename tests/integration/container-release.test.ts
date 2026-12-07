@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, symlink, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   ghcrPackageName,
@@ -474,30 +474,46 @@ for (const workflow of [
   });
 }
 
+const packagePath = "orgs/openclaw/packages/container/example";
+const metadataStatuses = [401, 403, 404, 429, 500];
+const statusResponse = (status: number) => async () => new Response(null, { status });
+
+function mockMetadata(t: TestContext, reply: () => Promise<Response>) {
+  setEnvironment(t, { GH_TOKEN: "test-token" });
+  const mock = t.mock.method(globalThis, "fetch", reply).mock;
+
+  async function rejectStatus(status: number, lookup: () => Promise<unknown>, attempts = 1) {
+    mock.resetCalls();
+    mock.mockImplementation(statusResponse(status));
+    await assert.rejects(lookup(), new RegExp(`\\(${status}\\)`));
+    assert.equal(mock.callCount(), attempts);
+  }
+
+  return { mock, rejectStatus };
+}
+
 test("only explicit bootstrap lookups tolerate missing package metadata", async (t) => {
   // The external API supplies status codes; the real client must distinguish
   // absence from authorization failures before harmless bootstrap is permitted.
-  setEnvironment(t, { GH_TOKEN: "test-token" });
-  for (const status of [401, 403, 404, 429, 500]) {
-    t.mock.method(globalThis, "fetch", async () => new Response(null, { status }));
-    await assert.rejects(
-      github("orgs/openclaw/packages/container/example"),
-      new RegExp(`\\(${status}\\)`),
-    );
-    const lookup = github("orgs/openclaw/packages/container/example", { allowNotFound: true });
-    if (status === 404) {
-      assert.equal(await lookup, null);
-    } else {
-      await assert.rejects(lookup, new RegExp(`\\(${status}\\)`));
-    }
-    t.mock.restoreAll();
-  }
   const pkg = { name: "example", visibility: "public" };
-  t.mock.method(globalThis, "fetch", async () => Response.json(pkg));
-  assert.deepEqual(
-    await github("orgs/openclaw/packages/container/example", { allowNotFound: true }),
-    pkg,
-  );
+  const success = async () => Response.json(pkg);
+  const { mock, rejectStatus } = mockMetadata(t, success);
+  const bootstrap = () => github(packagePath, { allowNotFound: true });
+  for (const status of metadataStatuses) {
+    await rejectStatus(status, () => github(packagePath));
+    if (status === 404) {
+      mock.resetCalls();
+      mock.mockImplementation(statusResponse(status));
+      assert.equal(await bootstrap(), null);
+      assert.equal(mock.callCount(), 1);
+    } else {
+      await rejectStatus(status, bootstrap);
+    }
+  }
+  mock.resetCalls();
+  mock.mockImplementation(success);
+  assert.deepEqual(await bootstrap(), pkg);
+  assert.equal(mock.callCount(), 1);
 });
 
 test("container context rejects malformed repository privacy in preparation and publication", () => {
@@ -514,30 +530,16 @@ test("container context rejects malformed repository privacy in preparation and 
 });
 
 test("post-marker metadata retries only 404 and remains bounded", async (t) => {
-  setEnvironment(t, { GH_TOKEN: "test-token" });
   // Accelerate only the backoff; the real client still interprets API responses.
   t.mock.method(globalThis, "setTimeout", (resolve: () => void) => queueMicrotask(resolve));
+  const lookup = () => github(packagePath, { retryNotFound: true });
   const pkg = { name: "example", package_type: "container", visibility: "public" };
-  let calls = 0;
-  t.mock.method(globalThis, "fetch", async () =>
-    ++calls === 1 ? new Response(null, { status: 404 }) : Response.json(pkg),
-  );
-  assert.deepEqual(
-    await github("orgs/openclaw/packages/container/example", { retryNotFound: true }),
-    pkg,
-  );
-  assert.equal(calls, 2);
-  for (const status of [401, 403, 404, 429, 500]) {
-    calls = 0;
-    t.mock.method(globalThis, "fetch", async () => {
-      calls += 1;
-      return new Response(null, { status });
-    });
-    await assert.rejects(
-      github("orgs/openclaw/packages/container/example", { retryNotFound: true }),
-      new RegExp(`\\(${status}\\)`),
-    );
-    assert.equal(calls, status === 404 ? 6 : 1);
+  const { mock, rejectStatus } = mockMetadata(t, async () => Response.json(pkg));
+  mock.mockImplementationOnce(statusResponse(404));
+  assert.deepEqual(await lookup(), pkg);
+  assert.equal(mock.callCount(), 2);
+  for (const status of metadataStatuses) {
+    await rejectStatus(status, lookup, status === 404 ? 6 : 1);
   }
 });
 
@@ -1544,46 +1546,35 @@ test("OCI archive validation binds both platforms to their real manifest and con
 });
 
 test("metadata GET transport retries are bounded, diagnostic and do not retry denials", async (t) => {
-  setEnvironment(t, { GH_TOKEN: "test-token" });
   t.mock.method(globalThis, "setTimeout", (resolve: () => void) => queueMicrotask(resolve));
-  const path = "orgs/openclaw/packages/container/example";
-  let calls = 0;
-  t.mock.method(globalThis, "fetch", async () => {
-    calls += 1;
-    if (calls === 1) {
-      throw new TypeError("fetch failed with a secret diagnostic");
-    }
-    if (calls === 2) {
-      // Headers arrived, but consuming the response body must retry the GET.
-      return new Response(
-        new ReadableStream<Uint8Array>({
-          start(controller) {
-            controller.error(new Error("body interrupted"));
-          },
-        }),
-      );
-    }
-    return Response.json({ visibility: "public" });
-  });
-  assert.deepEqual(await github(path), { visibility: "public" });
-  assert.equal(calls, 3);
-  calls = 0;
-  t.mock.method(globalThis, "fetch", async () => {
-    calls += 1;
+  const lookup = () => github(packagePath);
+  const fail = async () => {
     throw new TypeError("fetch failed with a secret diagnostic");
+  };
+  // Headers arrived, but consuming the response body must retry the GET.
+  const interrupted = async () =>
+    new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.error(new Error("body interrupted"));
+        },
+      }),
+    );
+  const { mock, rejectStatus } = mockMetadata(t, async () =>
+    Response.json({ visibility: "public" }),
+  );
+  mock.mockImplementationOnce(fail, 0);
+  mock.mockImplementationOnce(interrupted, 1);
+  assert.deepEqual(await lookup(), { visibility: "public" });
+  assert.equal(mock.callCount(), 3);
+  mock.resetCalls();
+  mock.mockImplementation(fail);
+  await assert.rejects(lookup(), {
+    message: `GitHub GET ${packagePath} transport failed after 3 attempts.`,
   });
-  await assert.rejects(github(path), {
-    message: `GitHub GET ${path} transport failed after 3 attempts.`,
-  });
-  assert.equal(calls, 3);
-  for (const status of [401, 403, 404, 429, 500]) {
-    calls = 0;
-    t.mock.method(globalThis, "fetch", async () => {
-      calls += 1;
-      return new Response(null, { status });
-    });
-    await assert.rejects(github(path), new RegExp(`\\(${status}\\)`));
-    assert.equal(calls, 1);
+  assert.equal(mock.callCount(), 3);
+  for (const status of metadataStatuses) {
+    await rejectStatus(status, lookup);
   }
 });
 
