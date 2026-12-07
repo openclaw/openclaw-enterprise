@@ -351,7 +351,7 @@ test("Create Agent retires denied plugin choices until an explicit reload", asyn
   await button("Add Google Workspace").press("Enter");
   assert.deepEqual(JSON.parse(await pluginJson.inputValue()), {
     ...original,
-    "occ-plugin:google@1.0.0": { enabled: true },
+    "occ-plugin:google@1.1.0": { enabled: true },
   });
 });
 
