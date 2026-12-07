@@ -66,6 +66,7 @@ test("quickstart Installation updates preserve the bound Secret and stop on unsa
     "",
     "unannotated",
     "pod-handoff",
+    "pod-list-failed",
     "pod-gone",
     "helm-pending",
     "helm-failed",
@@ -158,7 +159,8 @@ case "$*" in
     pod=api
     if [[ $FAILURE == pod-handoff && -f "$RUN_DIR/pod-selected" ]]; then pod=replacement; fi
     touch "$RUN_DIR/pod-selected"
-    printf '{"items":[{"metadata":{"name":"%s"},"status":{"podIP":"127.0.0.1","containerStatuses":[{"name":"api","ready":true}]}}]}\\n' "$pod" ;;
+    printf '{"items":[{"metadata":{"name":"%s"},"status":{"podIP":"127.0.0.1","containerStatuses":[{"name":"api","ready":true}]}}]}\\n' "$pod"
+    if [[ $FAILURE == pod-list-failed ]]; then exit 9; fi ;;
   *"exec -i"*)
     cat > "$RUN_DIR/api-request.json"
     if [[ $FAILURE == pod-gone ]]; then exit 9; fi
@@ -248,6 +250,14 @@ esac
       const success = !failure || ["unannotated", "pod-handoff"].includes(failure);
       assert.equal(result.code, success ? 0 : 1, result.stderr);
       const commands = await readFile(log, "utf8");
+      if (failure === "pod-list-failed") {
+        // Even a complete Pod row cannot authorize the next lookup after kubectl failed.
+        const calls = commands.trimEnd().split("\n");
+        assert.equal(calls.length, 3);
+        assert.match(calls[0] ?? "", / status /);
+        assert.match(calls[1] ?? "", / get values /);
+        assert.match(calls[2] ?? "", / get pods /);
+      }
       if (failure === "pod-handoff") {
         assert.match(commands, /exec -i api/);
         assert.doesNotMatch(commands, /exec -i replacement/);
@@ -279,6 +289,7 @@ esac
           "binding",
           "mounted-binding",
           "identity",
+          "pod-list-failed",
           "pod-gone",
           "helm-pending",
           "helm-failed",

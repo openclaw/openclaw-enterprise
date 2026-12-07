@@ -11,12 +11,14 @@ if [[ ! -f "$state/state.json" ]]; then
   exit 0
 fi
 cluster=$(jq -er '.cluster | select(test("^[a-z0-9][a-z0-9-]*$"))' "$state/state.json")
-test "$(kubectl --kubeconfig "$state/kubeconfig" config current-context)" = "k3d-$cluster"
+context=$(kubectl --kubeconfig "$state/kubeconfig" config current-context)
+test "$context" = "k3d-$cluster"
 if [[ -f "$RUN_DIR/session.sh" ]]; then
   source "$RUN_DIR/session.sh"
   test "$PLATFORM" = local-k3d
   test "$OCC_DEVELOPMENT_STATE_DIRECTORY" = "$state"
-  case "$(request_status GET "$base/agents/$agent")" in
+  status=$(request_status GET "$base/agents/$agent")
+  case "$status" in
     200)
       request DELETE "$base/agents/$agent" > /dev/null
       for ((i=0; i<120; i++)); do
