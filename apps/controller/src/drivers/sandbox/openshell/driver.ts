@@ -34,7 +34,7 @@ import {
   STAGED_HARNESS_ACTIVATE,
   STAGED_HARNESS_PREPARE,
   stagedHarnessSupervisor,
-  workerGitTrust,
+  publicWorkerGitTrust,
 } from "./staged-harness.ts";
 import {
   isCoreNetworkPolicy,
@@ -3878,7 +3878,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
         restart_policy: "SANDBOX_RESTART_POLICY_NEVER",
       };
     } else if (publicWorkerGit) {
-      spec.environment.OPENCLAW_NODE_WORKER_EXECUTION = JSON.stringify(workerGitTrust);
+      spec.environment.OPENCLAW_NODE_WORKER_EXECUTION = JSON.stringify(publicWorkerGitTrust);
     }
     const create = {
       ...selector,

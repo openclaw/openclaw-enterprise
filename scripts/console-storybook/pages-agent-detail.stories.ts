@@ -14,6 +14,8 @@ export const ChannelsAccessUnconfirmedOnRefocus = story("channelsAccessUnconfirm
   openInNewTab: true,
 });
 export const EmptyDeployment = story("deploymentEmpty");
+export const ListedVersionAccess = story("listedVersionAccess", { openInNewTab: true });
+export const OlderVersionAccess = story("olderVersionAccess", { openInNewTab: true });
 export const DeploymentSnapshotUnavailable = story("deploymentSnapshotUnavailable");
 export const NewVersion = story("newVersion");
 export const NetworkProxyEmpty = {
@@ -340,6 +342,10 @@ export const RepositoryCollaboratorReadOnly = story("repositoryCollaboratorReadO
 export const StaleGitHubAccountClear = {
   ...story("staleGitHubAccountClear"),
   name: "Reload after a stale GitHub account Clear",
+};
+export const StaleRepositorySelection = {
+  ...story("staleRepositorySelection"),
+  name: "Reload after a stale repository selection Save",
 };
 export const RepositoryEditorUpdateDenied = story("repositoryEditorUpdateDenied");
 export const RepositoryEditorNotConfigured = story("repositoryEditorNotConfigured");

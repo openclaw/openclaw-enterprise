@@ -78,12 +78,6 @@ const refusalTimeout = 2 * 60_000;
 const stackLifecycleTimeout = 25 * 60_000;
 const nativeSetupExpiryTimeout = 11 * 60_000;
 const credentialVariable = "OPENAI_API_KEY";
-const nativeModelGrant = {
-  id: "native-model",
-  binary: "/usr/local/bin/node",
-  host: "api.openai.com",
-  ports: [{ from: 443, to: 443 }],
-};
 const sensitiveValues = new Set(
   [process.env.OPENAI_API_KEY, process.env.CODEX_ACCESS_TOKEN].filter(Boolean),
 );
@@ -766,7 +760,6 @@ test(
     const stack = await localFirstAgentStack(context, {
       modelCredential: "openai",
       administratorPassword: auditAdministratorPassword,
-      ...(selectedSandboxDriver === "openshell" ? { nativeModelGrant } : {}),
     });
     const stateDirectory = stack.directory;
     assert.ok(

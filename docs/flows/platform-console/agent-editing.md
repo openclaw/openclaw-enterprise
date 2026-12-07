@@ -68,8 +68,10 @@ Browsing: `packages/occ/src/agent-queries.ts:listAgents`, `listRevisions`,
 block editing/deployment. **Selected for service** uses `activeRevisionId`; **Viewing version**
 switches `revision=draft`/`revision=<id>` without activation. Configuration `read` opens
 **Draft credentials**/**Draft repositories** without copying snapshots. **Load older versions**
-appends, retains selection, and focuses the picker. `deploymentStatus`/`deploymentErrorCode`
-mark reload failures except superseded/stopped versions.
+keeps the selection. If the last page removes the focused button, focus returns to
+the picker. If history identifies the linked version after a denied read, the
+alert directs the reader to **Refresh** to check access again.
+`deploymentStatus`/`deploymentErrorCode` mark reload failures except superseded/stopped versions.
 
 `agents/deployment-evidence.mts` renders activity, records, and diagnostics. Open panels hold
 height; `console.css` anchors the record. Queued replies respect folds; failures show recovery, and transient errors offer Retry. Completion folds after `FIRST_ACTIVITY_WAIT_MS` except for cleanup, warnings,

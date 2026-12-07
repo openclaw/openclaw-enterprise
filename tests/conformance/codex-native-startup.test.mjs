@@ -1627,7 +1627,7 @@ test("stagedHarnessSupervisor forwards direct template placeholders in toolData 
       assert.equal(outcome.crm, crmPlaceholder);
       assert.equal(outcome.billing, billingPlaceholder);
       assert.deepEqual(JSON.parse(outcome.workerExecution), {
-        gitConfigFile: "/usr/local/lib/oce/openshell-worker.gitconfig",
+        gitConfigFile: "/usr/local/lib/oce/openshell-public-git.gitconfig",
         toolData: {
           directCredentialPlaceholders: JSON.stringify({
             BILLING_API_TOKEN: billingPlaceholder,
@@ -1655,6 +1655,7 @@ test("stagedHarnessSupervisor forwards direct template placeholders in toolData 
       const outcome = await runScenario(sub, {
         workerRepositories: ["acme/demo"],
         forwardDirectPlaceholders: true,
+        publicWorkerGit: true,
         projections: [
           {
             bindingRef: "repository",

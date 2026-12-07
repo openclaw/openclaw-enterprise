@@ -382,12 +382,7 @@ async function smoke() {
       },
     );
     await smokeStep("controlled-channel-proxy", async () => {
-      await proveControlledChannelProxy(
-        stack,
-        [codex, control],
-        modelDirectory,
-        workspaceReads.step,
-      );
+      await proveControlledChannelProxy(stack, [codex, control], modelDirectory, workspaceReads);
       workspaceReads.assertComplete();
     });
   } catch (error) {
