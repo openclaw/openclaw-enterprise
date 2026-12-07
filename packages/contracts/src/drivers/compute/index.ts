@@ -3,6 +3,7 @@ import type {
   NamespaceDeleteResult,
   NamespaceDeletionEligibility,
 } from "../namespace-lifecycle.ts";
+import type { CredentialDeploymentContext } from "../credential-proxy/index.ts";
 import type { ConfigurationValidationOptions } from "../configuration/index.ts";
 import type {
   CredentialDeploymentConfiguration,
@@ -53,6 +54,7 @@ export type AgentChatCompletionsResolution =
   | { readonly status: "unsupported" };
 
 export interface ComputeRevisionContext {
+  readonly dispatchStagedWrite?: CredentialDeploymentContext["dispatchStagedWrite"];
   readonly loadImportedPluginReleases?: () => Promise<
     Readonly<Record<string, InspectedPluginPackage>> | undefined
   >;

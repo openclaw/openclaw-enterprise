@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { laneDefinition } from "../../scripts/ci/prepare-inputs.ts";
 import { defaultK3sImage, lanesWithoutK3sAddons } from "../../scripts/ci/prepare.ts";
 import { startFakePostgres } from "./fake-postgres-server.ts";
 import {
@@ -24,6 +25,7 @@ import {
 // fixtures exercise orchestration and SQL sequencing, not Docker port allocation.
 export const forwardedEnv = [
   "CI_FIXTURE_SCENARIO",
+  "CI_FIXTURE_KUBERNETES_SERVER_VERSION",
   "OCC_POSTGRES_PORT",
   "OPENCLAW_CI_POSTGRES_SOCKET_DIR",
   "CI_FIXTURE_LANE",
@@ -117,6 +119,11 @@ async function fakeCommand({
 }: FakeCommandOptions) {
   const { stdout, stderr, exit, exitAfter, closeStdout, lateStderr, readInput, holdPipes } = io;
   const scenario = env.CI_FIXTURE_SCENARIO;
+  const lane = env.CI_FIXTURE_LANE;
+  const nodeImage =
+    laneDefinition(lane ?? "").env.OPENCLAW_CI_K3S_IMAGE ||
+    env.OPENCLAW_CI_K3S_IMAGE ||
+    defaultK3sImage;
   const initialState = store.json;
   const state = JSON.parse(initialState) as CommandState;
   const equals = (actual: unknown, expected: unknown) =>
@@ -268,7 +275,6 @@ async function fakeCommand({
     // The pinned K3s node image, which preparation brings in before `k3d cluster create`.
     // The engine holds it, except in the node-image-absent scenarios until a pull succeeds.
     // A pull of an image the engine holds, or in node-image-pull-fails, fails.
-    const nodeImage = env.OPENCLAW_CI_K3S_IMAGE || defaultK3sImage;
     const nodeImageAbsent =
       ["node-image-absent", "node-image-pull-fails"].includes(scenario) && !state.nodeImagePulled;
     if (equals(args, ["image", "inspect", "--format", "{{json .RepoDigests}}", nodeImage])) {
@@ -967,7 +973,6 @@ async function fakeCommand({
       return finish("k3d version v5.8.3\n");
     }
     // Only lanes whose tests need no Gateway API or other K3s add-on skip them.
-    const lane = env.CI_FIXTURE_LANE;
     const addonArgs =
       lane !== undefined && lanesWithoutK3sAddons.has(lane)
         ? ["--k3s-arg", "--disable=traefik,servicelb,metrics-server@server:*"]
@@ -975,10 +980,10 @@ async function fakeCommand({
     if (equals(args.slice(0, 2), ["cluster", "create"])) {
       const cluster = argument(2);
       assert.match(cluster, /^openclaw-k8s-/);
-      assert.deepEqual(args.slice(3, 5), ["--image", env.OPENCLAW_CI_K3S_IMAGE || defaultK3sImage]);
+      assert.deepEqual(args.slice(3, 5), ["--image", nodeImage]);
       // A channel such as +v1.35 makes k3d query update.k3s.io on every cluster
-      // create; the forwarded node image must be a digest-pinned K3s 1.35 image.
-      assert.match(argument(4), /:v1\.35\.\d+-k3s\d+@sha256:[a-f0-9]{64}$/);
+      // create; the forwarded node image must identify an immutable K3s build.
+      assert.match(argument(4), /:v1\.\d+\.\d+-k3s\d+@sha256:[a-f0-9]{64}$/);
       // Two-node clusters (the fixture lanes' cross-node plugin status) share a storage volume.
       if (args[8] === "1") {
         assert.deepEqual(args.slice(5, 10), ["--servers", "1", "--agents", "1", "--volume"]);
@@ -1115,7 +1120,9 @@ async function fakeCommand({
         return finish(
           JSON.stringify({
             serverVersion: {
-              gitVersion: scenario === "wrong-server-version" ? "v1.34.11+k3s1" : "v1.35.8+k3s1",
+              gitVersion:
+                env.CI_FIXTURE_KUBERNETES_SERVER_VERSION ??
+                (scenario === "wrong-server-version" ? "v1.34.11+k3s1" : "v1.35.8+k3s1"),
             },
           }),
         );

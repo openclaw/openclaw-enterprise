@@ -34,6 +34,7 @@ type runner struct {
 	env              map[string]string
 	engine           string
 	composeUnsettled *atomic.Bool
+	podmanProgress   bool
 	// automaticNodeResolver is the host upstream resolver that startup chose for
 	// the k3d node because OCC_DEVELOPMENT_K3D_DNS_RESOLVER was unset.
 	automaticNodeResolver string
