@@ -1479,6 +1479,20 @@ exec "$real_python" "$@"
     "Configuration setting tools.gatewayPolicy.actions.sessions must use reviewed task actions.";
   const unknownOverrides =
     "revision rev_5f34f0b3-e660-4106-88a9-fa4df634398d has unreadable saved settings (SAVED_CONFIGURATION_UNREADABLE: harnessAuth) and the Agent's revision list has no Harness summary for it, so its requested Harness overrides are unknown; pass them with --harness-overrides instead";
+  function unknownOutcome(evidence: string, agent: string) {
+    return [
+      "upgrade-production-images: Stop. At least one Agent deployment outcome is unknown. OCC may already have deployed these Agents. Do not resume or redeploy while any outcome is unknown.",
+      `  - Agent ${agent} in Namespace ns_test`,
+      `Keep the original evidence and dispatch journal. Check ${join(evidence, "dispatch")}/*.error, revision history and audit records.`,
+      "Follow docs/guides/deploy/production-upgrade-recovery.md to record each confirmed revision. If you cannot identify a revision, stop and contact the release owner.",
+    ];
+  }
+  const refusedDeployment =
+    "upgrade-production-images: OCC refused to deploy 1 recorded Agent(s) with the new release and saved no revision for them:";
+  const correctRefusals =
+    "upgrade-production-images: Fix the errors above. See dispatch/*.rejected for the refusal history. Do not deploy these Agents yourself. The upgrade retries each refused or unsent request once on resume.";
+  const resumeAdvice =
+    "upgrade-production-images: Once you have confirmed every outcome and fixed any errors, repeat the original command with --resume and the same evidence directory.";
   for (const { name, error, refusal, keyRefused = false, notSent = false } of [
     {
       name: "HTTP 400",
@@ -1544,34 +1558,29 @@ exec "$real_python" "$@"
       const diagnostic = upgradeDiagnosticLines(failure.stderr);
       if (!refusal) {
         assert.deepEqual(diagnostic, [
-          `upgrade-production-images: at least one Agent deployment outcome is unknown; inspect ${join(f.evidence, "dispatch")} and reconcile it before resuming:`,
-          '  - Agent agt_test "Mail triage" in Namespace ns_test',
+          ...unknownOutcome(f.evidence, 'agt_test "Mail triage"'),
+          resumeAdvice,
         ]);
         assert.equal(existsSync(prefix + ".rejected"), false);
         await assert.rejects(f.run("--resume"), /unknown deployment outcome/);
         assert.equal((await f.state()).dispatches, 2);
         return;
       }
-      assert.deepEqual(
-        diagnostic,
-        keyRefused
+      const agent = '  - Agent agt_test "Mail triage" in Namespace ns_test';
+      const cause = keyRefused
+        ? [
+            `upgrade-production-images: OCC rejected the service key in ${join(f.directory, "key")}, so it did not deploy 1 recorded Agent(s) and saved no revision for them:`,
+            agent,
+            "The key is invalid, expired or revoked. Ask an Installation administrator for a new key and point OCC_SERVICE_KEY_FILE at it.",
+          ]
+        : notSent
           ? [
-              `upgrade-production-images: OCC rejected the service key in ${join(f.directory, "key")}, so it did not deploy 1 recorded Agent(s) and saved no revision for them:`,
-              '  - Agent agt_test "Mail triage" in Namespace ns_test',
-              "The key is invalid, expired or revoked; the Agents are not at fault. Ask an Installation administrator for a new key, point OCC_SERVICE_KEY_FILE at it, then repeat this command with --resume and the same evidence directory. The resume deploys these Agents once.",
+              "upgrade-production-images: occ sent no deployment request for 1 recorded Agent(s), so OCC saved no revision for them:",
+              `${agent}: ${refusal}`,
+              "occ could not determine the Harness overrides that each Agent's active revision requested.",
             ]
-          : notSent
-            ? [
-                "upgrade-production-images: occ sent no deployment request for 1 recorded Agent(s), so OCC saved no revision for them:",
-                `  - Agent agt_test "Mail triage" in Namespace ns_test: ${refusal}`,
-                "occ could not establish the Harness overrides that each Agent's active revision requested. Correct what each error names, then repeat this command with --resume and the same evidence directory. The resume deploys each of these Agents once; do not deploy it yourself. The errors are in dispatch/*.rejected.",
-              ]
-            : [
-                "upgrade-production-images: OCC refused to deploy 1 recorded Agent(s) with the new release and saved no revision for them:",
-                `  - Agent agt_test "Mail triage" in Namespace ns_test: ${refusal}`,
-                "Correct what each refusal names, such as a Configuration setting the new release refuses, then repeat this command with --resume and the same evidence directory. The resume deploys each refused Agent once; do not deploy it yourself. The refusals are in dispatch/*.rejected.",
-              ],
-      );
+          : [refusedDeployment, `${agent}: ${refusal}`];
+      assert.deepEqual(diagnostic, [...cause, correctRefusals, resumeAdvice]);
       assert.equal(await readFile(prefix + ".rejected", "utf8"), refusal + "\n");
       assert.equal(existsSync(prefix + ".intent"), false);
       // The operator corrected the cause; the resume sends only the refused deploy, once.
@@ -1583,6 +1592,55 @@ exec "$real_python" "$@"
       );
     });
   }
+
+  test("a mixed deployment stops for the unknown outcome before advising a retry", async (t) => {
+    const names = { ns_test: "Support", agt_a: "A", agt_b: "B", agt_refused: "Mail triage" };
+    const f = await fixture(t, {
+      inventoryNamespaces: [embeddedDoctorNamespace("agt_a", "agt_b", "agt_refused")],
+      names,
+    });
+    const refusal = "OCC operation failed (HTTP 400): INVALID_REQUEST: Correct the draft.";
+    const state = await f.state();
+    state.deployFailures = { agt_refused: `Error: ${refusal}` };
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
+    await f.failNext("lost-agent-response");
+
+    const failure = await expectUpgradeFailure(f.run(), "the mixed batch must stop");
+    assert.equal(failure.code, 1);
+    // Dispatch is concurrent. Either accepted Agent can lose its response.
+    const prefix = join(f.evidence, "dispatch/ns_test--");
+    const accepted = existsSync(prefix + "agt_a.json") ? "agt_a" : "agt_b";
+    const lost = accepted === "agt_a" ? "agt_b" : "agt_a";
+    assert.ok(existsSync(prefix + accepted + ".json"));
+    assert.equal(existsSync(prefix + lost + ".json"), false);
+    assert.deepEqual(upgradeDiagnosticLines(failure.stderr), [
+      ...unknownOutcome(f.evidence, `${lost} "${names[lost]}"`),
+      refusedDeployment,
+      `  - Agent agt_refused "Mail triage" in Namespace ns_test: ${refusal}`,
+      correctRefusals,
+      resumeAdvice,
+    ]);
+
+    const calls = f.commands.length;
+    await assert.rejects(f.run("--resume"), /unknown deployment outcome/);
+    assert.equal(
+      f.commands.length,
+      calls,
+      "stop before any external command while the reply is missing",
+    );
+    // Simulate the operator matching the lost response in revision history.
+    await writeFile(prefix + lost + ".json", JSON.stringify({ id: "rev_new" }), { mode: 0o600 });
+    await f.run("--resume");
+    assert.deepEqual(
+      (await f.events()).filter((event) => event.startsWith("agent-deploy")).sort(),
+      [
+        "agent-deploy agt_a",
+        "agent-deploy agt_b",
+        "agent-deploy agt_refused",
+        "agent-deploy-failed agt_refused",
+      ],
+    );
+  });
 
   test("a failed deployment poll preserves the last observed Agent status", async (t) => {
     const f = await fixture(t, { agent: true });

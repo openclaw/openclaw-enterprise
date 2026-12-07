@@ -3863,25 +3863,32 @@ if [[ -n "$runtime_image" ]] && ((target_count > 0)); then
       not_sent+=("  - $agent: $refusal")
     fi
   done
+  if ((${#unknown[@]})); then
+    warn "Stop. At least one Agent deployment outcome is unknown. OCC may already have deployed these Agents. Do not resume or redeploy while any outcome is unknown.
+$(printf '%s\n' "${unknown[@]}")
+Keep the original evidence and dispatch journal. Check $evidence_dir/dispatch/*.error, revision history and audit records.
+Follow docs/guides/deploy/production-upgrade-recovery.md to record each confirmed revision. If you cannot identify a revision, stop and contact the release owner."
+  fi
   if ((${#key_refused[@]})); then
     warn "OCC rejected the service key in $OCC_SERVICE_KEY_FILE, so it did not deploy ${#key_refused[@]} recorded Agent(s) and saved no revision for them:
 $(printf '%s\n' "${key_refused[@]}")
-The key is invalid, expired or revoked; the Agents are not at fault. Ask an Installation administrator for a new key, point OCC_SERVICE_KEY_FILE at it, then repeat this command with --resume and the same evidence directory. The resume deploys these Agents once."
+The key is invalid, expired or revoked. Ask an Installation administrator for a new key and point OCC_SERVICE_KEY_FILE at it."
   fi
   if ((${#refused[@]})); then
     warn "OCC refused to deploy ${#refused[@]} recorded Agent(s) with the new release and saved no revision for them:
-$(printf '%s\n' "${refused[@]}")
-Correct what each refusal names, such as a Configuration setting the new release refuses, then repeat this command with --resume and the same evidence directory. The resume deploys each refused Agent once; do not deploy it yourself. The refusals are in dispatch/*.rejected."
+$(printf '%s\n' "${refused[@]}")"
   fi
   if ((${#not_sent[@]})); then
     warn "occ sent no deployment request for ${#not_sent[@]} recorded Agent(s), so OCC saved no revision for them:
 $(printf '%s\n' "${not_sent[@]}")
-occ could not establish the Harness overrides that each Agent's active revision requested. Correct what each error names, then repeat this command with --resume and the same evidence directory. The resume deploys each of these Agents once; do not deploy it yourself. The errors are in dispatch/*.rejected."
+occ could not determine the Harness overrides that each Agent's active revision requested."
   fi
-  ((${#unknown[@]} == 0)) || die "at least one Agent deployment outcome is unknown; inspect $evidence_dir/dispatch and reconcile it before resuming:
-$(printf '%s\n' "${unknown[@]}")"
-  if ((${#key_refused[@]} || ${#refused[@]} || ${#not_sent[@]})); then
-    exit 1
+  refusal_count=$((${#key_refused[@]} + ${#refused[@]} + ${#not_sent[@]}))
+  if ((refusal_count)); then
+    warn "Fix the errors above. See dispatch/*.rejected for the refusal history. Do not deploy these Agents yourself. The upgrade retries each refused or unsent request once on resume."
+  fi
+  if ((${#unknown[@]} || refusal_count)); then
+    die "Once you have confirmed every outcome and fixed any errors, repeat the original command with --resume and the same evidence directory."
   fi
 fi
 

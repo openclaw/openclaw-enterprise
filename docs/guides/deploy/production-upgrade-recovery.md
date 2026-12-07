@@ -169,17 +169,21 @@ For stalled ReplicaSet creation, check [namespace object capacity](upgrade-check
 
 ## Correct a refused Agent deployment
 
-The startup preflight refuses some such drafts before any writer stops. If
-OCC still refuses an Agent's deployment with a 4xx answer, such as
-`HTTP 400 ... must use reviewed task actions`, it saved no new version. The same
-applies when `occ` sends no request because it cannot establish the active
-revision's Harness overrides. The command lists each such Agent with the
-message, keeps it in `dispatch/*.rejected`, and stops. Correct the cause, for
-example with `occ configuration update`, and repeat the command with `--resume`.
-The resume deploys each refused Agent once; do not deploy it yourself. A 408 or
-5xx answer stays an unknown dispatch. When OCC rejects the command's service
-key, the command lists the Agents it did not deploy; get a new key, point
-`OCC_SERVICE_KEY_FILE` at it, and resume.
+First reconcile **all unknown deployments** as described above. These include
+HTTP 408 and 5xx responses. If you cannot identify a revision, do not resume.
+
+Startup preflight catches some errors before writers stop. During deployment,
+the command records definite refusals in `dispatch/*.rejected`. These requests
+saved no revision. Correct each cause.
+
+- For an OCC refusal such as `HTTP 400 ... must use reviewed task actions`,
+  correct the draft with `occ configuration update`.
+- If `occ` could not determine the active revision's Harness overrides, it sent
+  no request. Resolve the reported error.
+- If OCC rejected the service key, point `OCC_SERVICE_KEY_FILE` at a new key.
+
+Repeat the original command with `--resume`. It retries each refused request
+once. Do not deploy these Agents yourself.
 
 ## Correct a Doctor failure
 
