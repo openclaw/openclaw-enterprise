@@ -736,10 +736,10 @@ ${NATIVE_WORKER_ENTRYPOINT}
   }
   const repositoryIdle = repositorySandbox.spec!.policy as Record<string, unknown>;
   if (mode === "service") {
-    // Both image-owned worker Git files live here. Landlock must allow reading
-    // the configuration and executing the helper without granting write access.
+    // Landlock must allow reading the configs and executing the helper without write access.
     const filesystem = repositoryIdle.filesystem as { read_only: string[]; read_write: string[] };
     for (const file of [
+      "/usr/local/lib/oce/openshell-public-git.gitconfig",
       "/usr/local/lib/oce/openshell-worker.gitconfig",
       "/usr/local/lib/oce/openshell-git-credential.cjs",
     ]) {
@@ -1102,12 +1102,29 @@ async function verifyPublicWorkerClone(t: TestContext, gitConfigFile: string): P
   const url = `${origin.origin}/${origin.repository}.git`;
   const config = join(directory, "worker.gitconfig");
   const bundle = join(directory, "ca-bundle.crt");
+  // A second permitted origin relies on the system helper and redirects discovery.
+  const other = await startGitSmartHttpFixture(t, {
+    redirectFrom: "fixture/old",
+    basicChallenge: true,
+    authorize: (header) => header === `Basic ${Buffer.from("fixture:example").toString("base64")}`,
+  });
+  const system = join(directory, "system.gitconfig");
+  writeFileSync(
+    system,
+    `[http]\nsslCAInfo = ${other.tls.certFile}\n[credential]\nhelper = store\n`,
+  );
+  await run("git", ["credential", "approve"], {
+    cwd: directory,
+    env: { HOME: directory, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: system },
+    input: `url=${other.origin}\nusername=fixture\npassword=example\n\n`,
+  });
   // The dedicated worker drops GIT_SSL_CAINFO and supplies GIT_CONFIG_SYSTEM.
   // Map the image's GitHub origin and Supervisor bundle to this private TLS fixture.
   const imageConfig = new URL(`../../deploy/runtime/${basename(gitConfigFile)}`, import.meta.url);
   writeFileSync(
     config,
     readFileSync(imageConfig, "utf8")
+      .replace("/etc/gitconfig", system)
       .replaceAll("https://github.com", origin.origin)
       .replace("/run/openshell-supervisor-ca/material/ca-bundle.crt", bundle),
   );
@@ -1131,6 +1148,15 @@ async function verifyPublicWorkerClone(t: TestContext, gitConfigFile: string): P
   await run("git", ["clone", url, "public"], { cwd: directory, env });
   const head = await run("git", ["rev-parse", "HEAD"], { cwd: join(directory, "public") });
   assert.equal(head.stdout.trim(), await origin.ref("refs/heads/main"));
+  const redirected = await run(
+    "git",
+    ["ls-remote", `${other.origin}/fixture/old.git`, "refs/heads/main"],
+    {
+      cwd: directory,
+      env,
+    },
+  );
+  assert.equal(redirected.stdout.trim(), `${await other.ref("refs/heads/main")}\trefs/heads/main`);
 }
 
 async function verifyWorkerGitActivation(
@@ -2350,16 +2376,16 @@ ${NATIVE_WORKER_ENTRYPOINT}
   await driver.activateStagedHarness(context);
   await waitFor("Harness marker", () => existsSync(marker), 5000, { interval: 10 });
   const launch = JSON.parse(readFileSync(marker, "utf8"));
-  assert.deepEqual(launch, {
-    credential: fresh,
-    pluginCredential: freshPlugin,
-    workerExecution: { gitConfigFile: "/usr/local/lib/oce/openshell-worker.gitconfig" },
-    hasGitToken: false,
-    aliases: { GOG_ACCESS_TOKEN: pluginKey },
-  });
   if (nativeSourceOwner) {
     await verifyPublicWorkerClone(t, launch.workerExecution.gitConfigFile);
   }
+  assert.deepEqual(launch, {
+    credential: fresh,
+    pluginCredential: freshPlugin,
+    workerExecution: { gitConfigFile: "/usr/local/lib/oce/openshell-public-git.gitconfig" },
+    hasGitToken: false,
+    aliases: { GOG_ACCESS_TOKEN: pluginKey },
+  });
   delete fixture.requirements.workspaceSetup;
   await driver.prepareStagedHarness(context, projections);
   await driver.activateStagedHarness(context);

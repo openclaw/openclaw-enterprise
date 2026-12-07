@@ -141,7 +141,7 @@ export function registerManagedPluginPolicyCases(): void {
     await provision();
     assert.deepEqual(launched()[name], snapshot.defaults[name]);
     assert.deepEqual(JSON.parse(String(workerExecution() ?? "null")), {
-      gitConfigFile: "/usr/local/lib/oce/openshell-worker.gitconfig",
+      gitConfigFile: "/usr/local/lib/oce/openshell-public-git.gitconfig",
     });
     const update = { snapshot, expectedProviderVersion: "1", operationId: "update" };
     const writes: Record<string, unknown>[] = [];
