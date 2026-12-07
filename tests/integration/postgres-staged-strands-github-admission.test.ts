@@ -3,12 +3,15 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { mkdir, rename, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:https";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import test, { type TestContext } from "node:test";
 import { isDeepStrictEqual } from "node:util";
 import pg from "pg";
 
-import type { V1ConfigMap } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
+import type {
+  V1ConfigMap,
+  V1Deployment,
+} from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import { createPostgresAuthAccountProvisioner } from "../../apps/controller/src/auth/index.ts";
 import {
   credentialSourceDeliveryBinding,
@@ -42,6 +45,7 @@ import { asRecord } from "../../packages/utils/src/index.ts";
 import { createControlledClock } from "../fixtures/repository-credentials/clock.ts";
 import { startStockCredsd } from "../../deploy/runtime/strands-box/stock-credsd.mjs";
 import {
+  boxWorkspaceProgram,
   selection as boxSelection,
   credsdClient,
   credsdSocketPath,
@@ -167,7 +171,8 @@ const boxGitCases = [
   ],
   [
     "Strands Box discovers GitHub after startup and withdraws serving access when PR permission narrows",
-    { kind: "discovery", when: "serving", reduction: "pull_request" },
+    // This revision also checks that adding the REST skill preserves an explicit selection.
+    { kind: "discovery", when: "serving", reduction: "pull_request", allowBundled: ["weather"] },
   ],
   [
     "A local Read grant preserves another Client's Box writer until an Installation cap withdraws it",
@@ -230,6 +235,67 @@ const boxGitCases = [
 
 for (const [name, scenario] of boxGitCases) {
   test(name, boxGitOptions, boxGitCase(scenario));
+}
+
+// OpenClaw discovers the skill in the Gateway. Box must serve the catalog path from its own home.
+function assertRepositorySkill(
+  harness: Awaited<ReturnType<typeof attachStagedBoxKubernetesHarness>>,
+  revisionId: string,
+  api: boolean,
+  expectedBundled: readonly string[],
+) {
+  const pod = (name: string) => {
+    const template = harness.getObject<V1Deployment>("Deployment", name)?.spec?.template;
+    assert.equal(template?.metadata?.labels?.["openclaw.dev/revision"], revisionId);
+    return template!.spec!;
+  };
+  const gateway = pod(harness.gatewayName);
+  const box = pod(harness.harnessName);
+  const config = (spec: typeof gateway, volume: string) => {
+    const name = spec.volumes!.find((v) => v.name === volume)!.configMap!.name!;
+    return harness.getObject<V1ConfigMap>("ConfigMap", name)!.data!;
+  };
+  const { skills } = JSON.parse(config(gateway, "openclaw-configuration")["openclaw.json"]!);
+  assert.deepEqual(skills.allowBundled, expectedBundled);
+  assert.equal(skills.entries.github.enabled, false);
+  assert.equal(skills.entries["github-repository-rest"]?.enabled !== false, api);
+  assert.deepEqual(
+    skills.load?.extraDirs ?? [],
+    api ? ["/home/node/.oce/skills/github-repository-rest"] : [],
+  );
+
+  const prepare = gateway.initContainers!.find((c) => c.name === "prepare-private-state")!;
+  if (!api) {
+    assert.doesNotMatch(prepare.args![0]!, /oce\/skills/u);
+    return;
+  }
+  const initialize = box.initContainers!.find(
+    (c) => c.name === "initialize-workspace-directories",
+  )!;
+  for (const [spec, container, init, program] of [
+    [gateway, "gateway", prepare, prepare.args![0]!],
+    [box, "box-workload", initialize, boxWorkspaceProgram(initialize.command!)],
+  ] as const) {
+    // The Gateway mounts a subdirectory of its init volume. Box mounts the whole volume.
+    const workload = spec.containers.find((c) => c.name === container)!;
+    const home = workload.volumeMounts!.find((m) => m.mountPath === "/home/node")!;
+    const source = init.volumeMounts!.find((m) => m.name === home.name)!;
+    assert.equal(source.subPath ?? "", "");
+    const directory = posix.dirname(skills.load.extraDirs[0]);
+    const destination = posix.join(
+      source.mountPath,
+      home.subPath ?? "",
+      posix.relative(home.mountPath, directory),
+    );
+    assert.ok(
+      program.includes(`fs.cpSync("/usr/local/lib/oce/skills","${destination}",{recursive:true})`),
+      `${container} must copy the skill to ${destination}`,
+    );
+  }
+  const inputs = config(box, "inputs");
+  assert.match(inputs["box.toml"]!, /^read = \[[^\n]*"\/home\/node\/\.oce\/skills"/mu);
+  assert.doesNotMatch(inputs["box.toml"]!, /^write = \[[^\n]*\.oce\/skills/mu);
+  assert.ok(inputs["policy.dw"]!.includes('context.input.path like "~/.oce/skills/*"'));
 }
 
 function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
@@ -571,9 +637,13 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       directSourceId = directSource.json().data.id;
     }
 
+    const allowBundled = "allowBundled" in scenario ? scenario.allowBundled : undefined;
     const configRes = await bootstrap.request("POST", `${base}/configurations`, {
       kind: "agent",
-      values: createHarnessConfiguration("codex", "gpt-4.1"),
+      values: {
+        ...createHarnessConfiguration("codex", "gpt-4.1"),
+        ...(allowBundled && { skills: { allowBundled } }),
+      },
     });
     assert.equal(configRes.statusCode, 201, configRes.body);
 
@@ -1279,26 +1349,6 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     const repoVersion = await boxOwner.currentSourceVersion(source, t.signal);
     assert.ok(typeof modelVersion === "string" && modelVersion.length > 0);
     assert.ok(typeof repoVersion === "string" && repoVersion.length > 0);
-
-    // Dedicated Codex enables the github-repository-rest skill for admitted GitHub API operations.
-    const projected = Reflect.get(active.runtime.computeDriver, "projectGatewayRevision").call(
-      active.runtime.computeDriver,
-      revision,
-      undefined,
-    ) as {
-      nativeConfiguration: {
-        skills?: {
-          load?: { extraDirs?: readonly string[] };
-          entries?: Record<string, { enabled?: boolean }>;
-        };
-      };
-    };
-    const skills = projected.nativeConfiguration.skills;
-    assert.equal(skills?.entries?.github?.enabled, false);
-    // Box's Shell cannot open image paths, so the catalog names the Pod's home copy.
-    const restSkill = "/home/node/.oce/skills/github-repository-rest";
-    assert.equal(skills?.load?.extraDirs?.includes(restSkill) ?? false, api);
-    assert.equal(skills?.entries?.["github-repository-rest"]?.enabled !== false, api);
 
     const sandbox = active.runtime.sandboxDriver;
     assert.ok(sandbox instanceof StrandsBoxSandboxDriver);
@@ -2208,6 +2258,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           const initial = await settled(reconcile);
           assert.equal(initial.state, "succeeded", initial.reasonCode ?? "initial release");
           assert.ok(release());
+          assertRepositorySkill(harness, revisionId, api, allowBundled ?? []);
           const { git } = assertSeed();
           assert.ok(github.authorize("Bearer " + String(git.value)));
           const token = github.issuesOfTokens.find(

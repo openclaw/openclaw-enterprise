@@ -2,6 +2,7 @@ import type {
   OpenClawConfigurationDocument,
   OpenClawConfigurationValue,
 } from "@openclaw-enterprise/contracts";
+import { asRecord } from "@openclaw-enterprise/utils";
 
 export const REPOSITORY_CLIENT_BIN = "/opt/oce/repository-credentials/bin";
 
@@ -150,6 +151,17 @@ function includeSkill(
   };
 }
 
+export function usesBoxRepositoryRestSkill(configuration: OpenClawConfigurationDocument) {
+  const skills = asRecord(configuration.skills);
+  const directories = asRecord(skills?.load)?.extraDirs;
+  const entry = asRecord(skills?.entries)?.[REPOSITORY_REST_SKILL];
+  return (
+    Array.isArray(directories) &&
+    directories.includes(`${BOX_SKILLS_DIRECTORY}/${REPOSITORY_REST_SKILL}`) &&
+    asRecord(entry)?.enabled !== false
+  );
+}
+
 export function includeRepositoryRestSkill(
   configuration: OpenClawConfigurationDocument,
   skillsDirectory = IMAGE_SKILLS_DIRECTORY,
@@ -208,7 +220,7 @@ export function repositoryRestSkillConfiguration(
   );
 }
 
-/** Box's Shell cannot read the image's bundled skills, and most run programs Box refuses; a user's own list stays. */
+/** The Box Shell cannot read bundled skills. Preserve an explicit selection. */
 export function withoutBundledSkills(
   configuration: OpenClawConfigurationDocument,
 ): OpenClawConfigurationDocument {

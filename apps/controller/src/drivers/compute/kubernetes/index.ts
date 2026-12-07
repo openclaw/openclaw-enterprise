@@ -397,6 +397,7 @@ import {
   REPOSITORY_CLIENT_BIN,
   repositoryNativeConfiguration,
   repositoryRestSkillConfiguration,
+  usesBoxRepositoryRestSkill,
   withoutBundledSkills,
 } from "./repository-native-configuration.ts";
 import {
@@ -14921,7 +14922,6 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       asRecord(nativeConfiguration.secrets),
       (setting, requirement) => new GatewaySettingFailure(setting, requirement),
     );
-    const extraDirs = asRecord(asRecord(revision.configuration.skills)?.load)?.extraDirs;
     return {
       name: this.gatewaySnapshotName(revision),
       revision: revision.revision,
@@ -14934,8 +14934,9 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         }),
       ...(harnessNamespace === undefined ? {} : { harnessNamespace }),
       usesGatewayPasswordEnv,
-      ...(Array.isArray(extraDirs) &&
-      extraDirs.some((dir) => typeof dir === "string" && dir.startsWith(`${BOX_SKILLS_DIRECTORY}/`))
+      ...(revision.credentialDeployment?.driver.implementation === "strands-box" &&
+      isNativeStagedRepositoryRevision(revision) &&
+      usesBoxRepositoryRestSkill(revision.configuration)
         ? { boxSkills: true as const }
         : {}),
       usesWritableNativeAdminConfig: this.usesWritableNativeAdminConfig(nativeConfiguration),
@@ -17477,6 +17478,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     embedded: boolean,
     writableConfiguration = false,
     projectedSkillPath?: string,
+    boxSkills = false,
   ): KubernetesRecord {
     const directories = this.privateStateDirectories(role, projectedSkillPath);
     const volumeMounts: V1VolumeMount[] = [
@@ -17521,6 +17523,14 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
               `${MANAGED_CONFIGURATION_DIRECTORY}/${CONFIGURATION_DOCUMENT}`,
             )}, ${JSON.stringify(writableConfigurationInitPath)});`,
             `chmodSync(${JSON.stringify(writableConfigurationInitPath)}, 0o600);`,
+          ]
+        : []),
+      // The Gateway builds the catalog before Box reads the same path in its own home.
+      ...(role === "gateway" && boxSkills
+        ? [
+            copyImageSkills(
+              BOX_SKILLS_DIRECTORY.replace(/^\/home\/node(?=\/)/u, "/runtime-state/home"),
+            ),
           ]
         : []),
     ].join("\n");
@@ -19132,15 +19142,10 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
             embedded,
             writableConfiguration,
             publicGithubRead?.skillPath,
+            configuration?.boxSkills,
           ),
         ]
       : [];
-    if (role === "gateway" && configuration?.boxSkills === true && privateHome) {
-      // OpenClaw drops a skill directory that is missing here, so copy what the Box Pod copies.
-      (initContainers[0]!.args as string[])[0] += `\n${copyImageSkills(
-        BOX_SKILLS_DIRECTORY.replace(/^\/home\/node(?=\/)/u, "/runtime-state/home"),
-      )}`;
-    }
     if (configuration !== undefined) {
       volumes.push({
         name: CONFIGURATION_VOLUME,

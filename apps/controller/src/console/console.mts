@@ -93,8 +93,25 @@ type Session = {
   user: { id: string; name: string; email: string };
   sessionKey: string;
 };
-type Provider = keyof typeof externalAttemptStorageKeys;
+type OidcRoute = "oidc" | `oidc/${string}`;
+type ProviderRoute = "google" | OidcRoute;
+type ExternalProvider = {
+  route: ProviderRoute;
+  label: string;
+  origin: string;
+  pathname: string;
+};
+type ExternalAttempt = {
+  route: ProviderRoute;
+  label: string;
+  attemptId: string;
+};
 type LoginMessage = string | ((password: boolean) => string);
+type SignInReturn =
+  | { message: LoginMessage; destination: Intent | null }
+  | { attempt: ExternalAttempt; destination: Intent | null }
+  | null;
+type SignInConfirmation = "key" | { email: string };
 type NamespacePermissions = Static<typeof NamespaceCallerPermissionsResponse>["data"];
 type InstallationAccess = { url: string | null; admin: boolean | null; settled: boolean };
 type InstallationAccessProbe = { owner: string | null; answer?: Promise<InstallationAccess> };
@@ -173,7 +190,7 @@ let administrationConfirmed = false;
 let administrationCheck: Promise<void> | null = null;
 const installationAccessStorageKey = "occ.console.installationAccess";
 const deniedReadsStorageKey = "occ.console.deniedReads";
-// Set once this tab has a session, until it signs out; see rememberSignedIn.
+// "1" remembers expiry. "provider" and "restart" require this tab to confirm a sign-in.
 const signedInStorageKey = "occ.console.signedIn";
 const deniedReadsLimit = 200;
 let loggingOut = false;
@@ -187,15 +204,20 @@ const drafts = createDraftStore();
 let draftUserId: string | null = null;
 // The session this tab signed in to or first observed; see api-client.mjs.
 let pinnedSessionKey: string | null = null;
-let externalSessionBinding = false;
-const externalAttemptStorageKeys = {
-  google: "occ.console.googleAttempt",
-  oidc: "occ.console.oidcAttempt",
-};
-// The last discovered OIDC label, kept per tab so messages after the IdP round trip, which
-// reloads the Console before discovery answers, name the provider the person chose.
-const oidcLabelStorageKey = "occ.console.oidcLabel";
-const loginIntentStorageKey = "occ.console.loginIntent";
+// An in-page Retry keeps the key or, for keyless password replies, the submitted email.
+let confirming: SignInConfirmation | null = null;
+// Only the current proof always has a separate tab guard. Older records must
+// survive until we can save a refusal, even when storage allows removal.
+const externalAttemptStorageKey = "occ.console.providerAttempt";
+const obsoleteAttemptKeys = [
+  "occ.console.externalAttempt",
+  "occ.console.googleAttempt",
+  "occ.console.oidcAttempt",
+  "occ.console.loginIntent",
+];
+const restartFragment = "#restart-sign-in";
+const restartSignIn = "Could not confirm sign-in in this tab. Start sign-in again.";
+const oidcLabelsStorageKey = "occ.console.oidcLabels";
 const loginIntentLifetimeMs = 10 * 60 * 1000;
 let pendingIntent: Intent | null = null;
 // A retained view revalidates each read it made. A paged read keeps its cursor, so it compares
@@ -224,60 +246,121 @@ function settledRefusal(error: unknown): error is { status: 403 | 404 } {
   return status === 403 || status === 404;
 }
 
-const externalProviders: Record<
-  Provider,
-  { label: string; origin: string | null; pathname: string | null }
-> = {
-  google: {
-    label: "Google",
-    origin: "https://accounts.google.com",
-    pathname: "/o/oauth2/v2/auth",
-  },
-  // The operator configures the IdP: discovery supplies its label and authorization
-  // endpoint, and the start URL must use exactly that HTTPS endpoint.
-  oidc: {
-    label: rememberedOidcLabel() ?? "single sign-on",
-    origin: null,
-    pathname: null,
-  },
+const googleProvider: ExternalProvider = {
+  route: "google",
+  label: "Google",
+  origin: "https://accounts.google.com",
+  pathname: "/o/oauth2/v2/auth",
 };
+const oidcKeyPattern = /^[a-z][a-z0-9-]{0,31}$/;
 
-// 1 to 40 code points, as the server's discovery schema allows.
-function validOidcLabel(label: string) {
-  const length = [...label].length;
-  return length > 0 && length <= 40;
+function isOidcRoute(providerRoute: unknown): providerRoute is OidcRoute {
+  return (
+    providerRoute === "oidc" ||
+    (typeof providerRoute === "string" &&
+      providerRoute.startsWith("oidc/") &&
+      oidcKeyPattern.test(providerRoute.slice("oidc/".length)))
+  );
 }
-function rememberedOidcLabel() {
+
+function isProviderRoute(providerRoute: unknown): providerRoute is ProviderRoute {
+  return providerRoute === "google" || isOidcRoute(providerRoute);
+}
+
+// Both discovery and the saved attempt use the controller's printable display name.
+function validOidcLabel(label: string) {
+  return label.trim() === label && /^[^\p{C}\p{Zl}\p{Zp}]{1,40}$/u.test(label);
+}
+
+function validExternalAttemptLabel(providerRoute: ProviderRoute, label: unknown): label is string {
+  return providerRoute === "google"
+    ? label === googleProvider.label
+    : typeof label === "string" && validOidcLabel(label);
+}
+
+// A callback can arrive without a pending attempt. Cached labels are for display only.
+function callbackProviderLabel(route: ProviderRoute): string {
+  if (route === "google") {
+    return googleProvider.label;
+  }
   try {
-    const label = sessionStorage.getItem(oidcLabelStorageKey);
-    return typeof label === "string" && validOidcLabel(label) ? label : null;
+    const labels = storedFields(sessionStorage.getItem(oidcLabelsStorageKey));
+    const label = labels[route];
+    if (typeof label === "string" && validOidcLabel(label)) {
+      return label;
+    }
+  } catch {
+    // Unreadable tab storage falls back to the generic label.
+  }
+  return "single sign-on";
+}
+
+function parseOidcProvider(
+  providerRoute: OidcRoute,
+  label: unknown,
+  authorizationUrl: unknown,
+): ExternalProvider | null {
+  if (typeof label !== "string" || !validOidcLabel(label) || typeof authorizationUrl !== "string") {
+    return null;
+  }
+  try {
+    const endpoint = new URL(authorizationUrl);
+    if (endpoint.protocol !== "https:" || endpoint.username !== "" || endpoint.password !== "") {
+      return null;
+    }
+    return {
+      route: providerRoute,
+      label,
+      origin: endpoint.origin,
+      pathname: endpoint.pathname,
+    };
   } catch {
     return null;
   }
 }
 
-// Adopts discovery's OIDC settings; false when they are missing or malformed.
-function configureOidc(signIn: unknown) {
-  try {
-    const { authorizationUrl, label } = responseFields(signIn);
-    if (typeof authorizationUrl !== "string") {
-      return false;
+// Adopts discovery's OIDC settings in server order, skipping malformed entries.
+function discoverOidcProviders(available: Record<string, unknown>): ExternalProvider[] {
+  const providers: ExternalProvider[] = [];
+  if (Array.isArray(available.oidcProviders)) {
+    const seenRoutes = new Set<string>();
+    for (const entry of available.oidcProviders) {
+      const { key, route: providerRoute, label, authorizationUrl } = responseFields(entry);
+      if (
+        typeof key !== "string" ||
+        !oidcKeyPattern.test(key) ||
+        !isOidcRoute(providerRoute) ||
+        (providerRoute !== "oidc" && providerRoute !== `oidc/${key}`) ||
+        seenRoutes.has(providerRoute)
+      ) {
+        continue;
+      }
+      const parsed = parseOidcProvider(providerRoute, label, authorizationUrl);
+      if (parsed !== null) {
+        seenRoutes.add(parsed.route);
+        providers.push(parsed);
+      }
     }
-    const endpoint = new URL(authorizationUrl);
-    if (endpoint.protocol !== "https:" || typeof label !== "string" || !validOidcLabel(label)) {
-      return false;
+  } else if (available.oidc === true) {
+    const { label, authorizationUrl } = responseFields(available.oidcSignIn);
+    const parsed = parseOidcProvider("oidc", label, authorizationUrl);
+    if (parsed !== null) {
+      providers.push(parsed);
     }
-    externalProviders.oidc = { label, origin: endpoint.origin, pathname: endpoint.pathname };
-    try {
-      sessionStorage.setItem(oidcLabelStorageKey, label);
-    } catch {
-      // Without tab storage, post-redirect messages use the default label.
-    }
-    return true;
-  } catch {
-    return false;
   }
+  try {
+    if (providers.length) {
+      const labels = Object.fromEntries(providers.map(({ route, label }) => [route, label]));
+      sessionStorage.setItem(oidcLabelsStorageKey, JSON.stringify(labels));
+    } else {
+      sessionStorage.removeItem(oidcLabelsStorageKey);
+    }
+  } catch {
+    // The label cache is optional. Saving the selected attempt before redirect is required.
+  }
+  return providers;
 }
+
 const bindingValue = /^[A-Za-z0-9_-]{43}$/;
 
 // Only a tab that had a session says it expired; a first visit to a deep link, or one after
@@ -285,10 +368,10 @@ const bindingValue = /^[A-Za-z0-9_-]{43}$/;
 // after expiry still says it.
 function rememberSignedIn(signedIn: boolean) {
   try {
+    // Once confirmed, even a full store that only permits removal can release the guard.
+    sessionStorage.removeItem(signedInStorageKey);
     if (signedIn) {
       sessionStorage.setItem(signedInStorageKey, "1");
-    } else {
-      sessionStorage.removeItem(signedInStorageKey);
     }
   } catch {
     // Without tab storage a reload after expiry asks to sign in without saying why.
@@ -297,25 +380,9 @@ function rememberSignedIn(signedIn: boolean) {
 
 function recalledSignedIn() {
   try {
-    return sessionStorage.getItem(signedInStorageKey) !== null;
+    return sessionStorage.getItem(signedInStorageKey) === "1";
   } catch {
     return false;
-  }
-}
-
-function pinSessionKey(value: unknown) {
-  pinnedSessionKey = typeof value === "string" && value.length > 0 ? value : null;
-}
-
-// The attemptId is per tab: another tab's provider callback cannot complete this tab's sign-in.
-function rememberExternalAttempt(provider: Provider, attemptId: string) {
-  try {
-    for (const key of Object.values(externalAttemptStorageKeys)) {
-      sessionStorage.removeItem(key);
-    }
-    sessionStorage.setItem(externalAttemptStorageKeys[provider], attemptId);
-  } catch {
-    // Without tab storage the callback still signs in; this tab adopts the session it sees.
   }
 }
 
@@ -740,73 +807,133 @@ function forgetDeniedReads() {
   }
 }
 
-// Returns and clears this tab's pending attempt as { provider, attemptId }, or null.
-function takeExternalAttempt() {
-  let pendingAttempt: { provider: Provider; attemptId: string } | null = null;
-  for (const [provider, key] of Object.entries(externalAttemptStorageKeys)) {
-    try {
-      const attemptId = sessionStorage.getItem(key);
-      sessionStorage.removeItem(key);
-      if (
-        pendingAttempt === null &&
-        hasKey(externalAttemptStorageKeys, provider) &&
-        attemptId !== null &&
-        bindingValue.test(attemptId)
-      ) {
-        pendingAttempt = { provider, attemptId };
-      }
-    } catch {
-      // Unavailable tab storage leaves no attempt to adopt.
-    }
-  }
-  return pendingAttempt;
-}
 const navigation = createNavigation({
   getNamespaceId: () => namespaceId,
   isLoggingOut: () => loggingOut,
   loadPage,
 });
 const { route, pageUrl, captureIntent, validIntent, intentUrl, navigate, replaceUrl } = navigation;
-function forgetLoginIntent() {
+
+function readSignIn() {
+  return {
+    state: sessionStorage.getItem(signedInStorageKey),
+    stored: sessionStorage.getItem(externalAttemptStorageKey),
+    obsolete: obsoleteAttemptKeys.some((key) => sessionStorage.getItem(key) !== null),
+  };
+}
+
+// Consume the one-use proof independently of the tab's sign-in state. Back can
+// restore an earlier login document even when the callback cannot write storage.
+function discardAttempt(keys = [externalAttemptStorageKey, ...obsoleteAttemptKeys]) {
   try {
-    sessionStorage.removeItem(loginIntentStorageKey);
+    for (const key of keys) {
+      sessionStorage.removeItem(key);
+    }
+    return true;
   } catch {
-    // Tab storage is optional; no destination survives the external round trip.
+    return false;
   }
 }
 
-function rememberLoginIntent(intent: Intent | null, attemptId: string) {
-  forgetLoginIntent();
-  if (!validIntent(intent)) {
-    return;
-  }
+function guardSignIn(url: string) {
   try {
-    sessionStorage.setItem(
-      loginIntentStorageKey,
-      JSON.stringify({ intent, attemptId, time: Date.now() }),
-    );
+    sessionStorage.setItem(signedInStorageKey, "restart");
+    discardAttempt();
   } catch {
-    // Sign-in still works without tab storage.
+    // Consume only the proof that already has a guard. The fragment keeps
+    // this refusal on reload even when the tab cannot save a new guard.
+    discardAttempt([externalAttemptStorageKey]);
+    url = "/console/login" + restartFragment;
+  }
+  replaceUrl(url);
+}
+
+function storedFields(raw: string | null): Record<string, unknown> {
+  try {
+    return responseFields(JSON.parse(raw ?? "null"));
+  } catch {
+    return {};
   }
 }
 
-function takeLoginIntent(attemptId: string | undefined) {
-  let stored: Record<string, unknown> = {};
+function takeSignInReturn(current: Route, nativeIntent: Intent | null): SignInReturn {
+  const { pathname, hash, searchParams } = current.url;
+  const root = pathname === "/console" || pathname === "/console/";
+  const errors = searchParams.getAll("authError");
+  const reasons = searchParams.getAll("authReason");
+  const callbackError = root && errors.some(isProviderRoute);
+  const interrupted = pathname === "/console/login" && hash === restartFragment;
+  // Only a new link can supply a destination after refusal. Ignore even a valid
+  // native fragment attached to a callback, and never revive an older destination.
+  const callback = root && (errors.length > 0 || reasons.length > 0);
+  const rejected = {
+    message: restartSignIn,
+    destination: callback ? null : (nativeIntent ?? loginDestination(current)),
+  };
+  let records: ReturnType<typeof readSignIn>;
   try {
-    stored = responseFields(JSON.parse(sessionStorage.getItem(loginIntentStorageKey) ?? "null"));
+    records = readSignIn();
   } catch {
-    // Invalid or unavailable storage cannot supply a destination.
+    return {
+      message: "This tab cannot read site storage. Sign in again or check your browser settings.",
+      destination: rejected.destination,
+    };
   }
-  forgetLoginIntent();
-  const age = Date.now() - Number(stored.time);
-  return attemptId &&
-    stored?.attemptId === attemptId &&
-    Number.isFinite(age) &&
-    age >= 0 &&
-    age <= loginIntentLifetimeMs &&
-    validIntent(stored.intent)
-    ? stored.intent
-    : null;
+  const { state, stored, obsolete } = records;
+  if (
+    state !== "provider" &&
+    state !== "restart" &&
+    stored === null &&
+    !obsolete &&
+    !callbackError &&
+    !interrupted
+  ) {
+    return null;
+  }
+  // A provider attempt already has a tab guard, so consume it now. For an
+  // obsolete record, guardSignIn saves the refusal before removing the evidence.
+  if (
+    (state === "provider" && !discardAttempt()) ||
+    obsolete ||
+    !root ||
+    errors.length > 1 ||
+    reasons.length > 1
+  ) {
+    return rejected;
+  }
+  const error = errors[0];
+  const reason = reasons[0] ?? null;
+  if (stored === null) {
+    // Without the proof, a recognized refusal permits only a display message.
+    return isProviderRoute(error)
+      ? {
+          message: providerCallbackFailure(callbackProviderLabel(error), reason),
+          destination: null,
+        }
+      : rejected;
+  }
+  const { route, label, attemptId, time, intent } = storedFields(stored);
+  if (
+    state !== "provider" ||
+    !isProviderRoute(route) ||
+    !validExternalAttemptLabel(route, label) ||
+    typeof attemptId !== "string" ||
+    !bindingValue.test(attemptId)
+  ) {
+    return rejected;
+  }
+  if (error === route) {
+    return { message: providerCallbackFailure(label, reason), destination: null };
+  }
+  // The controller returns success to the bare Console root.
+  if (current.url.search || hash) {
+    return rejected;
+  }
+  const age = typeof time === "number" ? Date.now() - time : NaN;
+  return {
+    attempt: { route, label, attemptId },
+    destination: age >= 0 && age <= loginIntentLifetimeMs && validIntent(intent) ? intent : null,
+  };
 }
 
 // The recovery fragment contains an opaque key, not an address or authority. Remove it
@@ -1607,19 +1734,20 @@ function showExpiredLogin() {
   showLogin("Your session has expired.", destination);
 }
 
-function showLogin(message: LoginMessage = "", destination: Intent | null = null) {
+function showLogin(message: LoginMessage = "", destination: Intent | null = null, restart = false) {
   // A message may depend on whether ordinary accounts can use a password.
-  const describe = typeof message === "function" ? message : () => message;
+  const initialMessage = typeof message === "string" ? message : "Could not complete sign-in.";
   clearDrafts();
   const loginView = resetReads();
   clearPrivate();
-  pinSessionKey(null);
-  // A pending exchange runs before any login view; an abandoned attempt must not
-  // turn a later password sign-in into a provider failure.
-  takeExternalAttempt();
+  pinnedSessionKey = null;
+  confirming = null;
   pendingIntent = null;
-  forgetLoginIntent();
-  replaceUrl("/console/login");
+  if (restart) {
+    guardSignIn("/console/login");
+  } else {
+    replaceUrl("/console/login");
+  }
   const username = element("input", {
     id: "username",
     name: "username",
@@ -1635,7 +1763,12 @@ function showLogin(message: LoginMessage = "", destination: Intent | null = null
     autocomplete: "current-password",
     required: "",
   });
-  const feedback = statusBlock("danger", null, describe(true));
+  const feedback = statusBlock("danger", null, initialMessage);
+  function describeCallback(password: boolean) {
+    if (typeof message === "function" && feedback.textContent === initialMessage) {
+      feedback.textContent = message(password);
+    }
+  }
   // The page's one line under the title also describes the email field (UX spec 3.12).
   const usernameHint = element(
     "p",
@@ -1659,8 +1792,8 @@ function showLogin(message: LoginMessage = "", destination: Intent | null = null
     feedback,
     submit,
   );
-  const providerButton = (provider: Provider) => {
-    const { label, origin, pathname } = externalProviders[provider];
+  const providerButton = (provider: ExternalProvider) => {
+    const { route: providerRoute, label, origin, pathname } = provider;
     const control = button(`Continue with ${label}`, async () => {
       if (pending) {
         return;
@@ -1669,24 +1802,46 @@ function showLogin(message: LoginMessage = "", destination: Intent | null = null
       setButtonsUnavailable(true);
       feedback.textContent = "";
       try {
-        const result = await request(`/api/auth/providers/${provider}/start`, { method: "POST" });
+        const result = await request(`/api/auth/providers/${providerRoute}/start`, {
+          method: "POST",
+        });
         if (!lifetime.isCurrent(loginView)) {
           return;
         }
         const { url, attemptId } = responseFields(result);
         const authorization = new URL(typeof url === "string" ? url : "");
         if (
-          origin === null ||
           authorization.origin !== origin ||
           authorization.pathname !== pathname ||
-          (externalSessionBinding &&
-            (typeof attemptId !== "string" || !bindingValue.test(attemptId)))
+          authorization.username !== "" ||
+          authorization.password !== "" ||
+          typeof attemptId !== "string" ||
+          !bindingValue.test(attemptId)
         ) {
           throw new Error("Invalid authorization URL");
         }
-        if (externalSessionBinding && typeof attemptId === "string") {
-          rememberExternalAttempt(provider, attemptId);
-          rememberLoginIntent(destination, attemptId);
+        try {
+          const attempt = JSON.stringify({
+            route: providerRoute,
+            label,
+            attemptId,
+            time: Date.now(),
+            intent: validIntent(destination) ? destination : null,
+          });
+          sessionStorage.setItem(signedInStorageKey, "provider");
+          sessionStorage.setItem(externalAttemptStorageKey, attempt);
+          const saved = readSignIn();
+          if (saved.stored !== attempt || saved.state !== "provider" || saved.obsolete) {
+            throw new Error("Unreadable sign-in attempt");
+          }
+        } catch {
+          restart = true;
+          guardSignIn("/console/login");
+          feedback.textContent =
+            "This tab could not save the sign-in attempt. Check your browser's site storage and try again.";
+          pending = false;
+          setButtonsUnavailable(false);
+          return;
         }
         location.assign(authorization.href);
       } catch (error) {
@@ -1698,15 +1853,13 @@ function showLogin(message: LoginMessage = "", destination: Intent | null = null
         setButtonsUnavailable(false);
       }
     });
-    const icon = providerIcon(provider);
+    const icon = providerIcon(providerRoute === "google" ? "google" : "oidc");
     if (icon !== null) {
       control.prepend(icon);
     }
     return control;
   };
-  const google = providerButton("google");
-  // Created once discovery has supplied its label and endpoint.
-  let oidc: HTMLButtonElement | null = null;
+  const providerButtons: HTMLButtonElement[] = [];
   const recovery = button(
     "Recovery sign-in",
     () => {
@@ -1731,9 +1884,8 @@ function showLogin(message: LoginMessage = "", destination: Intent | null = null
   }
   function setButtonsUnavailable(unavailable: boolean) {
     setUnavailable(submit, unavailable, null);
-    setUnavailable(google, unavailable, null);
-    if (oidc !== null) {
-      setUnavailable(oidc, unavailable, null);
+    for (const control of providerButtons) {
+      setUnavailable(control, unavailable, null);
     }
   }
   const providers = element("div", { className: "auth-providers" });
@@ -1746,26 +1898,36 @@ function showLogin(message: LoginMessage = "", destination: Intent | null = null
     pending = true;
     setButtonsUnavailable(true);
     feedback.textContent = "";
-    takeExternalAttempt();
+    const email = username.value;
     const active = lifetime.capture();
     try {
       const signedIn = await request("/api/auth/sign-in/email", {
         method: "POST",
-        body: { email: username.value, password: password.value },
+        body: { email, password: password.value },
       });
       if (!lifetime.isCurrent(active)) {
         return;
       }
-      pinSessionKey(responseFields(signedIn).sessionKey);
+      const { authenticated, sessionKey } = responseFields(signedIn);
+      if (
+        authenticated !== true ||
+        (sessionKey !== undefined &&
+          (typeof sessionKey !== "string" || !bindingValue.test(sessionKey)))
+      ) {
+        showLogin(restartSignIn, null, true);
+        return;
+      }
+      pinnedSessionKey = sessionKey ?? null;
+      confirming = sessionKey === undefined ? { email: email.trim().toLowerCase() } : "key";
       password.value = "";
       pendingIntent = destination;
-      replaceUrl("/console/agents");
+      guardSignIn("/console/agents");
       await loadPage();
     } catch (error) {
       if (!lifetime.isCurrent(active)) {
         return;
       }
-      feedback.textContent = passwordSignInFailure(error, recoveryOnly);
+      feedback.textContent = passwordSignInFailure(error, recoveryOnly, restart);
     } finally {
       if (lifetime.isCurrent(active)) {
         pending = false;
@@ -1791,27 +1953,35 @@ function showLogin(message: LoginMessage = "", destination: Intent | null = null
     .then((data) => {
       const available = responseFields(data);
       if (lifetime.isCurrent(loginView)) {
-        externalSessionBinding = available?.sessionBinding === true;
-        if (available?.google === true) {
-          providers.append(google);
+        const external = discoverOidcProviders(available);
+        if (available.google === true) {
+          external.unshift(googleProvider);
         }
-        if (available?.oidc === true && configureOidc(available.oidcSignIn)) {
-          oidc = providerButton("oidc");
-          setUnavailable(oidc, pending, null);
-          providers.append(oidc);
+        for (const provider of external) {
+          const control = providerButton(provider);
+          setUnavailable(control, pending, null);
+          providerButtons.push(control);
+          providers.append(control);
         }
         // Wait for policy before offering passwords. Recovery remains available
         // during discovery, and an explicitly opened form is never pulled away.
-        if (available?.password === false && (available.google || available.oidc)) {
+        if (available.password === false) {
           recoveryOnly = true;
-          if (feedback.textContent === describe(true)) {
-            feedback.textContent = describe(false);
-          }
           usernameHint.textContent = "Use the recovery account's email.";
-          if (form.hidden) {
-            usernameHint.hidden = true;
+          usernameHint.hidden = form.hidden;
+          if (external.length === 0) {
+            providers.append(
+              element(
+                "p",
+                {},
+                "External sign-in is unavailable. Ask an Installation administrator for help.",
+              ),
+            );
+          } else {
+            describeCallback(false);
           }
         } else {
+          describeCallback(true);
           showPasswordForm();
         }
       }
@@ -1819,6 +1989,7 @@ function showLogin(message: LoginMessage = "", destination: Intent | null = null
     .catch(() => {
       // Password sign-in remains available when provider discovery fails.
       if (lifetime.isCurrent(loginView)) {
+        describeCallback(true);
         showPasswordForm();
       }
     });
@@ -2434,16 +2605,22 @@ async function loadPage({
     clearTimeout(loadingTimer ?? undefined);
     loadingTimer = null;
   };
-  const authError = current.url.searchParams.get("authError");
-  const providerError = hasKey(externalProviders, authError) ? externalProviders[authError] : null;
-  const authReason = current.url.searchParams.get("authReason");
-  const externalAttempt = takeExternalAttempt();
-  const externalIntent = takeLoginIntent(externalAttempt?.attemptId);
-  if (externalAttempt !== null && providerError === null) {
+  // Retry in this document keeps the original expectation and never repeats the exchange.
+  const returning =
+    session === null && confirming === null
+      ? takeSignInReturn(current, pendingIntent?.kind === "native" ? pendingIntent : null)
+      : null;
+  if (returning !== null) {
+    if ("message" in returning) {
+      stopLoadingTimer();
+      showLogin(returning.message, returning.destination, true);
+      return;
+    }
+    const externalAttempt = returning.attempt;
     // Adopt only the session this tab's own provider attempt created.
     try {
       const confirmed = responseFields(
-        await request(`/api/auth/providers/${externalAttempt.provider}/result`, {
+        await request(`/api/auth/providers/${externalAttempt.route}/result`, {
           method: "POST",
           body: { attemptId: externalAttempt.attemptId },
         }),
@@ -2451,54 +2628,62 @@ async function loadPage({
       if (!lifetime.isCurrent(active)) {
         return;
       }
-      if (typeof confirmed?.sessionKey !== "string" || confirmed.sessionKey.length === 0) {
+      if (typeof confirmed.sessionKey !== "string" || !bindingValue.test(confirmed.sessionKey)) {
         throw new Error("Missing session binding");
       }
-      pinSessionKey(confirmed.sessionKey);
-      pendingIntent = externalIntent;
+      pinnedSessionKey = confirmed.sessionKey;
+      confirming = "key";
+      pendingIntent = returning.destination;
     } catch (error) {
       if (lifetime.isCurrent(active)) {
-        showLogin(
-          providerExchangeFailure(error, externalProviders[externalAttempt.provider].label),
-        );
+        stopLoadingTimer();
+        showLogin(providerExchangeFailure(error, externalAttempt.label), null, true);
       }
       return;
     }
   }
   try {
-    // A pinned key alone covers a provider exchange that confirmed a session now missing.
     const hadSession = session !== null || pinnedSessionKey !== null || recalledSignedIn();
     const previousOwner = sessionOwnerKey(session);
     const resolvedSession = await readSession();
     if (!lifetime.isCurrent(active)) {
       return;
     }
-    if (resolvedSession !== null && pinnedSessionKey === null) {
-      pinSessionKey(resolvedSession.sessionKey);
-    } else if (resolvedSession !== null && resolvedSession.sessionKey !== pinnedSessionKey) {
-      // The controller rejects a mismatched key; never act on another session regardless.
+    if (confirming !== null) {
+      const matches =
+        resolvedSession !== null &&
+        (confirming === "key"
+          ? resolvedSession.sessionKey === pinnedSessionKey
+          : resolvedSession.user.email.trim().toLowerCase() === confirming.email);
+      if (!matches) {
+        showLogin(restartSignIn, null, true);
+        return;
+      }
+      confirming = null;
+      discardAttempt();
+    } else if (
+      resolvedSession !== null &&
+      pinnedSessionKey !== null &&
+      resolvedSession.sessionKey !== pinnedSessionKey
+    ) {
+      // The controller rejects a mismatched key. Never act on another session.
       showExpiredLogin();
       return;
     }
     session = resolvedSession;
     if (session === null) {
-      const destination =
-        providerError !== null || current.feature === "login"
-          ? null
-          : (pendingIntent ?? loginDestination(current));
+      const expired =
+        hadSession &&
+        current.feature !== "login" &&
+        current.url.pathname !== "/console/" &&
+        current.url.pathname !== "/console";
       showLogin(
-        providerError !== null
-          ? providerCallbackFailure(providerError.label, authReason)
-          : hadSession &&
-              current.feature !== "login" &&
-              current.url.pathname !== "/console/" &&
-              current.url.pathname !== "/console"
-            ? "Your session has expired."
-            : "",
-        destination,
+        expired ? "Your session has expired." : "",
+        current.feature === "login" ? null : (pendingIntent ?? loginDestination(current)),
       );
       return;
     }
+    pinnedSessionKey = session.sessionKey;
     sessionResolved = true;
     rememberSignedIn(true);
     const owner = sessionOwnerKey(session);
@@ -3603,7 +3788,11 @@ async function loadPage({
     forgetRetainedView(taken);
     shownStandIn = null;
     if (status === 401) {
-      showExpiredLogin();
+      if (confirming !== null) {
+        showLogin(restartSignIn, null, true);
+      } else {
+        showExpiredLogin();
+      }
       return;
     }
     if (!accessResolved || privatePage === null) {
@@ -4654,8 +4843,7 @@ function showAdmissionUnavailable(
 async function logout() {
   loggingOut = true;
   pendingIntent = null;
-  forgetLoginIntent();
-  takeExternalAttempt();
+  discardAttempt();
   clearDrafts();
   const active = resetReads();
   clearPrivate();
@@ -4746,6 +4934,8 @@ window.addEventListener("beforeunload", (event) => {
   }
 });
 window.addEventListener("pagehide", () => {
+  confirming = null;
+  pendingIntent = null;
   clearDrafts();
   resetReads();
   clearPrivate();
