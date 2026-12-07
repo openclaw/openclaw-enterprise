@@ -107,7 +107,9 @@ test(
     t.after(async () => {
       await cleanup.restoreStarter?.();
     });
-    const google = managedCliInstalls.find(({ id }) => id === "occ-plugin:google@1.0.0");
+    const google = managedCliInstalls.find(
+      ({ packageName }) => packageName === "oce-google-workspace",
+    );
     assert.ok(google);
     const slack = managedMcpInstalls.find(({ id }) => id === "occ-plugin:slack@1.0.0");
     assert.ok(slack);
