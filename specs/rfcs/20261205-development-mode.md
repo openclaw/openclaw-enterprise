@@ -4,229 +4,213 @@ implementation_status: Not implemented
 author: stevenlee-oai
 ---
 
-# One development mode for an Installation
+# Choose development mode for each Agent deployment
 
 ## Decision
 
-Require **`occ.development: true`** whenever OpenClaw Enterprise (OCE)
-delivers an application credential that Agent code, its Harness or its
-tools can read or copy. Check every credential in the deployment. One
-readable value requires opt-in, even if a proxy protects the model key.
+A developer can run an Embedded test Agent without opting other Agents into
+development mode. The deployer requests `development: true` for that deployment.
+OpenClaw Control Plane (OCC) saves the choice on the immutable Agent revision.
+Omitting it on a new deployment means **off**, even if the previous revision
+used development mode.
 
-For example, a Gateway can use a webhook token in either mode when Agent
-code cannot read it. In Embedded OpenClaw the Gateway and Harness share
-the credential environment. A tool can copy that same token, so the
-operator must opt in.
+Require opt-in when **any one** of these conditions holds.
 
-The Installation operator sets this Boolean in `installation.yaml`.
-The OpenClaw Control Plane (OCC) API and Worker read it at startup.
-It defaults to `false`. Reject other types. An Agent owner cannot override it.
+- The Agent runs Embedded.
+- The Agent runs without a Sandbox that isolates its execution.
+- Agent code, its Harness or its tools can read or copy a usable application credential.
 
-```yaml
-occ:
-  cluster: local
-  development: true
-```
+An Installation or Namespace can restrict this choice. A **ceiling** is the
+most permissive setting a deployment may request. If either applicable ceiling
+forbids development, reject every request for `true`, even for an otherwise
+isolated workload or an Installation administrator. A ceiling can never opt
+an Agent in. The [policy questions](#unresolved-questions) below concern
+how operators set these limits and what an absent limit means.
+
+This replaces the earlier proposal for an Installation-wide `occ.development`
+switch. It also covers credential-free Embedded and unsandboxed execution.
 
 ## Which deployments require development mode?
 
-Check the actual recipient and what it can retrieve. Include environment
-variables, mounted files, shared storage and helpers that return a usable
-bearer. A short lifetime or a narrow scope still lets a tool copy a token.
-Count a placeholder as protected only when the real value stays with a
-trusted component and the Agent cannot retrieve it.
+Check execution first. For example, plain Kubernetes Dedicated Codex runs its
+Harness under Compute. A separate Gateway does not supply a Sandbox.
+Selecting a Driver that only checks network policy does not isolate execution
+either. Both cases need opt-in even if no credential is delivered.
 
-These are examples of the rule on supported paths.
+Then check **every recipient**. Follow environment variables, files, shared
+storage and helpers that return a usable credential. A short-lived or narrowly
+scoped token still counts. A placeholder works only if the actual value stays
+with a trusted component and Agent code cannot retrieve it.
 
-| Delivery                                                                                                                                                 | When does it require opt-in?                                                                                                                                                                                                                                            |
-| -------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Gateway settings](../../docs/reference/configuration/secrets.md)                                                                                        | Embedded tools can read startup values such as a webhook or skill key. A separate Gateway can receive its own credentials, including Slack tokens, when Agent code cannot read them. Slack requires Dedicated execution.                                                |
-| Model access                                                                                                                                             | Embedded OpenClaw, plain Kubernetes Dedicated Codex and the [default Strands receiver](../../docs/reference/drivers/strands-box.md#default-container-receiver) give the Harness a usable value. All require opt-in. The latter two keep it out of the separate Gateway. |
-| [Git](../../docs/reference/repository-credentials.md)                                                                                                    | The installed repository broker gives its client a copyable session bearer. That requires opt-in even though the GitHub token stays with the sender. Native Git can use a placeholder and proxy injection in either mode.                                               |
-| [Plugins](../../docs/reference/drivers/openclaw-plugin.md) and [Template bindings](../../docs/reference/credential-sources.md#bind-a-source-to-an-agent) | Supported proxied CLI and MCP requests can use placeholders in either mode. A helper that returns only a placeholder keeps that property. Giving a tool the actual value would require opt-in and a supported delivery path.                                            |
-| [Channel proxy](../../docs/reference/drivers/kubernetes-compute/channel-egress.md)                                                                       | Envoy can use its upstream account in either mode when the Agent cannot read the staged value.                                                                                                                                                                          |
+| Path                                                                                                                                             | What the Agent can use                                                                                                                                                                                                                                     |
+| ------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Gateway settings](../../docs/reference/configuration/secrets.md)                                                                                | Embedded tools can copy a webhook or skill key from the shared Gateway. An isolated Gateway can use its own credentials, including Dedicated Slack tokens, without triggering the credential rule.                                                         |
+| Model startup                                                                                                                                    | Embedded OpenClaw, plain Kubernetes Codex and the [default Strands receiver](../../docs/reference/drivers/strands-box.md#default-container-receiver) give the Harness a usable value. Each needs opt-in. A separate Gateway never receives that model key. |
+| [Git](../../docs/reference/repository-credentials.md)                                                                                            | The installed broker gives the Harness a copyable session bearer. That requires opt-in even though the GitHub token stays remote. Native proxy injection can keep both out of Agent tools.                                                                 |
+| [Plugins](../../docs/reference/drivers/openclaw-plugin.md) and [Templates](../../docs/reference/credential-sources.md#bind-a-source-to-an-agent) | A trusted proxy can replace a placeholder on an approved request. If a supported helper returns the usable value instead, require opt-in.                                                                                                                  |
+| [Channel proxy](../../docs/reference/drivers/kubernetes-compute/channel-egress.md)                                                               | Envoy can use its own upstream account without triggering the credential rule when the Agent cannot read the staged value.                                                                                                                                 |
 
-OpenShell injection and the trusted [stock Strands launcher](../../docs/reference/drivers/strands-box.md#stock-launcher-preview)
-can keep the model key from Agent code. Keep plain Dedicated Codex available
-for development until it has a protected path. Never fall back to exposing
-a credential when a proxy refuses a request.
+A sandboxed Agent that uses only protected paths can run with development off.
+One readable copy changes that result, even if a proxy protects the model key.
+Never fall back to direct delivery when a proxy refuses a request.
 
-This setting covers credentials OCE supplies to use an application or
-service. OCC transport, bootstrap and workload identities retain their own
-controls. A downstream service token obtained with such an identity still
-counts if OCE makes it readable. The setting cannot police values a user
-pastes into a prompt, credentials installed independently on an
-[SSH host](../../docs/reference/drivers/ssh-compute.md#credentials-and-supported-boundaries),
-or a trusted recipient that discloses a key outside its contract.
-Operators must still protect storage, workloads and authorized endpoints.
-
-## Why keep NODE_ENV separate?
-
-Suppose you use Local Setup to test Embedded OpenClaw. You want the Harness
-to read a test key. You still need OCC to start as a Kubernetes service.
-
-- **`NODE_ENV=production`** tells the API and Worker how to start. The OCC Helm
-  chart sets this for both Pods, even in [Local Setup](../../docs/guides/quickstart.md).
-- **`occ.development: true`** allows Agent-readable delivery on that
-  Installation, subject to the usual permissions.
-
-Helm installs the Kubernetes workloads. Our chart tells the API to listen on
-the Pod IP so other Pods can reach it. With `NODE_ENV=development`, the API
-allows loopback, or `0.0.0.0` with a trusted development bridge. It rejects
-the Pod IP and exits. The modes also differ in how they handle authentication.
-Production requires an explicit authentication secret.
-
-Docker Compose uses the development bridge and can keep `NODE_ENV=development`.
-With either startup mode, operators use the same `occ.development` setting in
-`installation.yaml` to allow Agent-readable delivery.
-
-The [OpenShell TokenService preview](https://github.com/openclaw/openclaw-enterprise/pull/7231)
-used `NODE_ENV` to restrict where operators could select the Driver.
-[Some OpenShell writes](https://github.com/ai-openshell/openshell/issues/5931) select a Provider by name.
-Another administrator could replace it between OCC's check and its write.
-[Removing the restriction](https://github.com/openclaw/openclaw-enterprise/pull/8109)
-required operators to [control those Workspaces](../../docs/reference/credential-sources/openshell.md#protect-each-namespaces-workspace).
-That requirement applies in both modes.
+The credential rule covers application and service credentials supplied by
+OpenClaw Enterprise (OCE). Bootstrap, control-plane transport and workload
+identities retain their own controls. A downstream application token returned
+through such an identity still counts. OCE cannot control a key pasted into a
+prompt or installed independently on an [SSH host](../../docs/reference/drivers/ssh-compute.md#credentials-and-supported-boundaries).
+Operators must protect storage, endpoints and trusted recipients.
 
 ## What changes for operators?
 
-- **Local Setup** writes `occ.development: true` for a new test Installation.
-  Warn the operator that Agent tools can copy credentials.
-- **Custom installations** default to off. To opt in, set the value before
-  the renderer computes the Helm checksum. For production, use a supported
-  delivery path that keeps credentials out of Agent tools.
-
-The `openclaw` and `codex` examples need opt-in for their intended workloads.
-They select Embedded OpenClaw and plain Kubernetes Dedicated Codex, respectively.
-We plan to retire these two profiles separately and keep the shared renderer.
-For any profile, custom input or Preset, check which credentials the workload
-can read.
+- **Deploy.** Ask for development mode on the individual deployment. Show who
+  can read credentials and whether policy permits the request. Leave the
+  choice off for a new deployment. Creating a draft or choosing a Preset,
+  Source, profile or previous revision never opts in.
+- **Local Setup.** Explain the request before collecting a test credential.
+  A local cluster, a Helm installation and a development build all use the
+  same rule. The current `openclaw` and `codex` renderer examples select
+  affected workloads. Retiring those examples separately leaves the rule
+  unchanged for the shared renderer and custom inputs.
 
 ### Turn development mode off
 
-Use these steps if a running Agent received a readable credential.
+Deploy a supported workload with development off. To prohibit future use,
+restrict the applicable ceiling. Changing policy cannot retract a copied
+value or stop a running process. Stop affected Agents, confirm retirement
+and rotate credentials that tools could have copied.
 
-Changing the file cannot withdraw a credential from a running Agent. Old Workers
-also keep their startup setting and can still claim work. Use the existing
-[maintenance procedure](../../docs/guides/deploy/production-installation-changes.md).
+### Why keep NODE_ENV separate?
 
-1. Pause deployments and provisioning. Let pending direct launches finish
-   or fail. Keep Stop and cleanup available.
-2. Stop affected Agents. Confirm their workloads and staged copies are gone.
-   Rotate any credential that tools might have copied.
-3. Leave the setting absent or set it to `false` and restart OCC.
-   Reopen deployment only after every API and Worker runs with the
-   restriction in effect.
+`NODE_ENV` controls how OCC itself starts, including authentication and bind
+addresses. The Helm chart runs OCC in production mode even for
+[Local Setup](../../docs/guides/quickstart.md). Neither value authorizes a deployment.
 
-Apply the current setting to every launch, including saved revisions. Refuse
-unsupported configurations. When an input switches to Sources, operators
-recreate old credentials. OCC does not import them.
+The [OpenShell TokenService preview](https://github.com/openclaw/openclaw-enterprise/pull/7231)
+once used that startup mode to restrict Driver selection.
+[Removing the restriction](https://github.com/openclaw/openclaw-enterprise/pull/8109)
+required operators to [control the Workspace](../../docs/reference/credential-sources/openshell.md#protect-each-namespaces-workspace)
+because [some Provider writes](https://github.com/ai-openshell/openshell/issues/5931)
+select by name. That requirement still applies in both deployment modes.
 
 ## Interface changes
 
 ### APIs
 
-The API and Worker use one decision based on the selected delivery paths.
-Evaluate each recipient, including any additional readable copy. Reject a
-path whose required isolation the selected implementation cannot provide.
+Add an optional Boolean `development` to Deploy, first deployment and guided
+provisioning. Reject other types. Report the saved choice on the revision.
+Keep the requested value separate from the effective policy shown to the caller.
 
-- **API.** Check deployment requests, including guided provisioning. If
-  blocked, name the workload, risk and setting. Create no revision or job.
-- **Worker.** Check again before stopping a predecessor or fetching a value.
-  This covers queued launches, retries and repair after the setting changes.
-  Keep drafts, Stop, withdrawal and cleanup available.
+1. **Admission.** Resolve the actual workload and recipients. Check the
+   request and current limits before acquiring credentials, stopping a
+   predecessor or creating deployment work. Recheck at admission if inputs
+   can change. On refusal, explain the condition or limiting scope. Create
+   no revision or launch job. A failed policy lookup cannot establish permission.
+2. **Replay.** Include the choice in first-deployment and guided request
+   identity. Omitted and `false` mean the same thing. An identical retry or
+   receipt lookup can recover the original result. A changed choice cannot.
+   Guided provisioning carries the accepted choice to first deployment.
+3. **Execution.** The API and Worker share the decision. For queued work,
+   retries or repair of the same revision, the Worker checks its saved choice
+   against current limits before new effects. A new Deploy needs a fresh choice,
+   including [Start after Stop](../../docs/reference/agents/deployment.md) or a
+   rollback that deploys an older configuration. Keep inspection, Stop,
+   withdrawal and cleanup available after refusal.
 
-A setup command can avoid asking for a key that OCC will refuse to use.
-For example, the local [`first-agent` command](../../scripts/first-agent.ts)
-saves or replaces a key before requesting deployment. Use the effective setting
-from its existing `GET /installation` call and the selected setup.
-If the command cannot confirm its selection, stop before asking for or
-writing the key. The command cannot change the setting.
+Setup clients can use existing scoped capability and permission responses.
+For example, the local [first-agent command](../../scripts/first-agent.ts)
+can ask before requesting or replacing a model key. If it cannot confirm that
+the requested deployment is allowed, stop before changing the credential.
+OCC remains responsible for admission and launch.
 
 ### IAM
 
-No changes. For Source delivery, check exact use permission for the deployer
-and Agent. The setting grants neither.
+Keep existing authorization. Require exact Source use by the deployer and
+Agent. Development mode grants no rights, routes, transports or additional
+credential types. A broader grant cannot override a ceiling.
 
 ### Database entities
 
-The setting needs no database field. Check its current value even for a
-saved revision. The separate model conversion changes the constraints on
-stored bindings and revisions. Remove the Agent's old Secret reference
-when its callers use Sources.
+Save the Boolean with the admitted revision and the existing request or
+provisioning records needed for replay. Keep one choice per deployment.
+Editing an Agent cannot change the choice for queued work.
 
 ### Driver contracts
 
-OCC checks the setting. Both TokenService owners keep their existing
-placement and access requirements. Opt-in grants no permission, credential
-type, route or transport. Check who can read the value for each new recipient.
+OCC owns this decision. Use actual execution placement and the delivery
+contract of each selected Driver. Refuse unsupported paths in either mode.
+Before enrollment, Compute can validate a supported login method without
+the value. Admission and launch still require the exact authorized Source.
 
-Before a user enrolls a key, Compute can check whether the Harness supports
-the requested API key or Codex access token. Its validation input needs only
-the login method for this check. Admission and launch still require the
-exact authorized Source.
+For direct model startup, the default Strands receiver and plain Kubernetes
+Codex are development exceptions to the [Dedicated proxy rule](20261126-credential-source-consolidation.md).
+Preserve supported API key and imported Codex access token logins. The Source
+preset distinguishes them. Both TokenService owners keep their placement and
+access limits.
 
-The default receiver and plain Kubernetes Codex are development exceptions
-to the [Dedicated proxy rule](20261126-credential-source-consolidation.md).
-Use the Harness Source reference for their model inputs. Preserve the
-supported API key and imported Codex access token logins. The Source preset
-distinguishes them.
+- Require a ready static Source in the Agent's Namespace for direct startup.
+  Reject renewable OAuth and GitHub installation credentials on that path.
+  Resolve through TokenService and recheck authorization before use.
+- Reuse the Embedded Gateway revision copy. For Dedicated, stage the value
+  only for the actual Harness reader, including the Strands receiver. A
+  restarted workload uses the same copy. Redeploy to pick up replacements.
+- Wait for all readers, including Sandbox Pods, to stop before deleting a
+  copy. Retry cleanup for failed or abandoned work. Keep the Source intact.
+  Namespace workload managers remain trusted.
 
-The stock Strands launcher has two paths. Managed delivery uses the selected
-Credential Proxy. In dedicated-key mode the trusted launcher reads a static key
-and the child gets a placeholder. This protects the value from the child, but
-does not select a Credential Proxy or enforce a managed grant. This RFC leaves
-the future of dedicated-key mode open. A missing or withdrawn managed grant
-must never switch the Agent to that path.
-
-For direct startup delivery from a Source, require an explicit, ready
-**static** Source in the Agent's Namespace. Reject rotating OAuth and GitHub
-installation credentials on that path. The Worker resolves the authorized
-value through TokenService. Extend the existing Worker to Compute startup
-handoff to identify the intended recipient. Recheck authorization before use.
-
-- For Embedded, reuse the Gateway revision copy.
-- For Dedicated, give Compute a guarded way to obtain the Harness input.
-  Stage it only for that revision's actual reader, including the receiver
-  in a Strands Sandbox. Keep it out of the separate Gateway. Never substitute
-  this path for an admitted proxy binding.
-
-A restarted workload uses its revision's copy. Redeploy to pick up a new
-value. Compute must wait for all readers, including Sandbox Pods, to stop
-before deleting the copy. Retry failed cleanup, including abandoned revisions.
-Keep the original Source intact. Namespace workload managers remain trusted.
+The [stock Strands launcher](../../docs/reference/drivers/strands-box.md#stock-launcher-preview)
+has two paths. Managed delivery uses the selected Credential Proxy. The
+older launcher reads a dedicated key and gives the child a placeholder.
+It lacks the selected Proxy and managed grant. Its future remains a separate
+decision. Missing or withdrawn grants never select it as a fallback.
 
 ## Simplifications
 
-One setting lets the operator permit all supported Agent-readable delivery
-on a test Installation. Separate switches per provider or Plugin would make
-the same exposure depend on how the operator selected it. Use separate
-installations when teams need different boundaries.
+A single saved request lets reviewers see which revision opted in. Reuse
+existing deployment identities and policy checks. Avoid switches for each
+provider, separate client policy or a second general policy system.
 
 ## Acceptance Criteria
 
-- **AC1.** With the setting absent or false, refuse a readable credential
-  before creating deployment work. Show the same decision for a Preset.
-  Opt in and verify that only the intended recipient gets the credential.
-  Check restart, redeploy, withdrawal and deletion order. Reject
-  missing exact grants and renewable Sources on static-only paths in both modes.
-- **AC2.** Check a webhook binding independently of model delivery. With
-  development off, refuse the shared Embedded copy and allow the isolated
-  Gateway copy. With it on, exercise Embedded startup. Check that an isolated
-  Envoy copy alone needs no opt-in.
-- **AC3.** With the setting off, allow supported proxied model, Plugin and Git
-  requests. Verify placeholders, denied requests and no raw fallback.
-  Check a mixed deployment and a copyable broker bearer.
-- **AC4.** Start a test Agent with Local Setup and normal Helm startup checks.
-  On a restricted Installation, stop initial setup and key replacement before
-  asking for or writing a refused credential.
-- **AC5.** Disable development with work pending. Verify a new Worker refuses
-  a queued launch, retry or repair before credential use or predecessor Stop.
-  Keep status, withdrawal, Stop and cleanup available.
+- **AC1.** Refuse credential-free Embedded and unsandboxed deployments
+  independently with the choice omitted or false. With permission and
+  explicit opt-in, admit the supported cases. An isolated sandboxed deployment
+  works without opt-in.
+- **AC2.** With execution held constant, distinguish a readable credential
+  from a placeholder. Check the copyable broker bearer and a mixed deployment.
+  Check a shared Embedded webhook separately from model delivery. Allow an
+  isolated Gateway or Envoy copy when no other condition requires opt-in.
+- **AC3.** Deny an explicit development request under each restrictive
+  ceiling, including for a protected workload and an administrator. Allow
+  ordinary eligible deployments. Verify absent limits under the agreed
+  default and refuse when OCC cannot establish required policy.
+- **AC4.** Verify ordinary, first and guided deployment, identical replay,
+  a changed choice and a new deployment after opt-in. Show the saved result.
+  Keep setup from collecting or replacing credentials on refusal.
+- **AC5.** Tighten a limit with work pending. Block launch, retry, repair or
+  reuse before new credential effects or predecessor Stop. Preserve cleanup.
+  Verify restart, rotation by redeploy, withdrawal and deletion order.
+- **AC6.** Reject missing grants and renewable direct inputs in both modes.
+  Verify supported proxied model, Plugin and Git requests, including denial
+  without direct fallback. Exercise Local Setup with normal Helm startup.
+
+## Unresolved questions
+
+[Guardrails, #2968](https://github.com/openclaw/openclaw-enterprise/pull/2968)
+proposes reusable Installation and Namespace limits. It has no implementation
+on main. The existing network ceiling cannot express this rule. This proposal
+does not adopt the suggested administrator bypass.
+
+- **Missing limit.** I propose that confirmed absence at one scope add no
+  restriction there. A stricter alternative requires explicit permission
+  before admitting development. In either case the deployment defaults to
+  off, and a failed lookup differs from a confirmed absence.
+- **Delivery order.** Decide whether to supply a narrow operator limit now
+  or use Guardrails when available. If the revision change lands first,
+  keep it from admitting requests whose required policy it cannot establish.
 
 ## Delivery and verification
 
-This RFC proposes the rule. Verify enforcement in OCC and Local Setup.
-Track the caller conversions in the
+This is a proposal. Track implementation in the
 [Source consolidation plan](../plans/20261126-credential-source-consolidation.md).
-Verify each recipient with its real runtime before claiming support.
+Verify each delivery path with its real runtime before claiming support.
