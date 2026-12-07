@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import pg from "pg";
-import type { AgentAuditPage } from "@openclaw-enterprise/contracts";
+import { Check } from "typebox/value";
+import { RequestId, type AgentAuditPage } from "@openclaw-enterprise/contracts";
 
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
@@ -21,6 +22,27 @@ import { openShellAuditHeaders } from "./postgres-agent-audit-sandbox-case.ts";
 const authSecret = "agent-audit-reader-postgres-auth-secret";
 const migrationUrl = process.env.OCC_TEST_AGENT_AUDIT_READ_MIGRATION_DATABASE_URL;
 const disclosureAction = "openclaw.audit.agent.read";
+
+async function grantAuditRead(
+  { inject, principal }: Awaited<ReturnType<typeof createPostgresAgentApp>>,
+  iamPath: string,
+  agentId: string,
+) {
+  const role = await inject("POST", `${iamPath}/roles`, {
+    permissions: [{ action: "read_audit", resourceKind: "agent" }],
+  });
+  assert.equal(role.statusCode, 201, role.body);
+  const binding = {
+    subjectKind: "identity",
+    subjectId: principal.id,
+    roleId: role.json().data.id,
+    resourceKind: "agent",
+    resourceId: agentId,
+  };
+  const grant = await inject("POST", `${iamPath}/access-bindings`, binding);
+  assert.equal(grant.statusCode, 201, grant.body);
+  return { binding, grant };
+}
 
 test(
   "Agent audit pages require an exact current grant and a committed disclosure",
@@ -89,19 +111,7 @@ test(
     const readTwo = await inject("GET", agentPath);
     assert.equal(readTwo.statusCode, 200, readTwo.body);
 
-    const role = await inject("POST", `${iamPath}/roles`, {
-      permissions: [{ action: "read_audit", resourceKind: "agent" }],
-    });
-    assert.equal(role.statusCode, 201, role.body);
-    const binding = {
-      subjectKind: "identity",
-      subjectId: principal.id,
-      roleId: role.json().data.id,
-      resourceKind: "agent",
-      resourceId: agent.id,
-    };
-    const grant = await inject("POST", `${iamPath}/access-bindings`, binding);
-    assert.equal(grant.statusCode, 201, grant.body);
+    const { binding, grant } = await grantAuditRead(fixture, iamPath, agent.id);
     assert.equal((await inject("GET", otherAuditPath)).statusCode, 403);
 
     const first = await inject("GET", `${auditPath}?limit=1`);
@@ -517,5 +527,75 @@ test(
         assert.equal((await readTool()).statusCode, 403);
       },
     );
+  },
+);
+
+test(
+  "A deploy request identifies its admitted revision after a lost COMMIT reply",
+  {
+    skip: migrationUrl ? false : "Prepare the dedicated postgres-platform file fixture.",
+    timeout: 45_000,
+  },
+  async (t) => {
+    disposableMigrationUrl(migrationUrl, /^\/openclaw_ci_postgres_agent_audit_read_[a-f0-9]{12}$/);
+    assert.ok(databaseUrl);
+    // Revision insertion locks the Agent here. Only drop this transaction's reply,
+    // since the same HTTP request also commits separate request audit records.
+    const proxy = await commitAckProxy(databaseUrl, {
+      transactionStatement:
+        "SELECT id FROM occ.agents WHERE namespace_id = $1 AND id = $2 FOR KEY SHARE",
+    });
+    const fixture = await createPostgresAgentApp(t, {
+      label: "agent-audit",
+      authSecret,
+      requestAudit: true,
+      transportDatabaseUrl: proxy.url,
+      controllerOptions: { recordOperations: true },
+      stateOptions: { workQueue: { controlPlaneAuditEnabled: true } },
+      appOptions: { agentAuditCursorSecret: authSecret },
+    }).finally(() => t.after(() => proxy.close()));
+    const { inject, principal } = fixture;
+    const { namespace, agent, revision } = await fixture.deployAgent("Unconfirmed deployment");
+    const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
+    await grantAuditRead(fixture, `/namespaces/${namespace.id}/iam`, agent.id);
+
+    proxy.arm();
+    const uncertain = await inject("POST", `${path}/deploy`);
+    assert.ok(proxy.observedCommit);
+    assert.equal(uncertain.statusCode, 503, uncertain.body);
+    assert.equal(uncertain.json().error.code, "DEPENDENCY_UNAVAILABLE");
+    assert.match(uncertain.json().error.message, /outcome is unknown/);
+    const requestId = uncertain.json().meta.requestId;
+    assert.ok(Check(RequestId, requestId));
+    assert.equal(uncertain.headers["x-request-id"], requestId);
+
+    // Establish which revision committed before the same user deploys again.
+    const revisions = await inject("GET", `${path}/revisions`);
+    assert.equal(revisions.statusCode, 200, revisions.body);
+    assert.equal(revisions.json().data.length, 2);
+    const [admitted, original] = revisions.json().data;
+    assert.equal(original.id, revision.id);
+    assert.ok(admitted.id && admitted.id !== revision.id);
+    const later = await inject("POST", `${path}/deploy`);
+    assert.equal(later.statusCode, 202, later.body);
+    assert.notEqual(later.json().data.id, admitted.id);
+
+    const read = await inject("GET", `${path}/audit-events?limit=100`);
+    assert.equal(read.statusCode, 200, read.body);
+    const page: AgentAuditPage = read.json().data;
+    assert.equal(page.nextCursor, null);
+    const deployments = page.events
+      .filter((event) => event.event === "agent_lifecycle")
+      .filter(
+        (event) =>
+          event.action === "openclaw.agents.deploy" &&
+          event.actorId === principal.id &&
+          event.outcome === "success",
+      );
+    const matches = (id: string) =>
+      deployments.filter((event) => event.requestId === id).map((event) => event.agentRevisionId);
+    assert.deepEqual(matches(requestId), [admitted.id]);
+    assert.deepEqual(matches(later.json().meta.requestId), [later.json().data.id]);
+    assert.deepEqual(matches(read.json().meta.requestId), []);
   },
 );
