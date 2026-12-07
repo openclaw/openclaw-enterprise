@@ -31,7 +31,13 @@ test("full integration workflow carries QA and installation outcomes into select
     "utf8",
   );
   const source = jobStateProgram(workflow);
-  for (const target of ["qa-matrix", "slack", "dev-up-k3d", "skipper-prepared-git-installed"]) {
+  for (const target of [
+    "qa-matrix",
+    "slack",
+    "dev-up-k3d",
+    "keycloak-oidc-k3d",
+    "skipper-prepared-git-installed",
+  ]) {
     for (const lane of [target, "all"]) {
       for (const result of ["success", "failure", "cancelled", "skipped", "missing"]) {
         const needs: Record<string, { result: string }> = { preflight: { result: "success" } };
@@ -712,6 +718,33 @@ test("manual dev-up workflow prepares the complete lane and aggregates its exact
   assert.equal(record(present(run).with)["artifact-prefix"], "full-results");
   assert.ok(present(workflow.jobs["full-aggregate"]).needs?.includes("dev-up-k3d"));
   assert.equal(array(groups.ci).includes("dev-up-k3d"), false);
+  const keycloakK3dJob = present(workflow.jobs["keycloak-oidc-k3d"]);
+  assert.equal(keycloakK3dJob.environment, undefined);
+  assert.equal(keycloakK3dJob.needs, "preflight");
+  assert.equal(keycloakK3dJob["runs-on"], "blacksmith-4vcpu-ubuntu-2404");
+  assert.ok(laneOptions.includes("keycloak-oidc-k3d"));
+  assert.ok(present(workflow.jobs["full-aggregate"]).needs?.includes("keycloak-oidc-k3d"));
+  assert.equal(array(groups.ci).includes("keycloak-oidc-k3d"), false);
+  const keycloakK3dRun = present(keycloakK3dJob.steps).find(
+    ({ uses }) => uses === "./.github/actions/run-ci-lane",
+  );
+  assert.equal(record(present(keycloakK3dRun).with).lane, "keycloak-oidc-k3d");
+  assert.equal(record(present(keycloakK3dRun).with).profile, "k3d");
+  assert.equal(record(present(keycloakK3dRun).with)["artifact-prefix"], "full-results");
+  for (const stepName of [
+    "Install browser dependencies",
+    "Enable Kubernetes bridge packet filtering",
+  ]) {
+    const step = actionSteps.find((item) => item.name === stepName);
+    assert.equal(
+      workflowCondition(present(step).if, {
+        inputs: { lane: "keycloak-oidc-k3d", profile: "k3d", "suite-view": "default" },
+        startsWith: (value: string, prefix: string) => value.startsWith(prefix),
+      }),
+      true,
+      `${stepName} must run for keycloak-oidc-k3d`,
+    );
+  }
   for (const lane of laneOptions) {
     if (lane !== "all") {
       assert.ok(array(groups.full).includes(lane), `all must require ${lane} results`);

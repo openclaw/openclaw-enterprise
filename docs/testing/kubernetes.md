@@ -201,9 +201,11 @@ suites for those outcomes.
 
 ## Keycloak OIDC tests
 
-The `keycloak-oidc` lane checks real browser sign-in, key rotation, rejection,
-and sign-out against a disposable Keycloak server. It uses generated fixture
-credentials and an in-process production API with PostgreSQL.
+The `keycloak-oidc` lane tests browser sign-in, key rotation, rejection, and
+sign-out against disposable Keycloak and PostgreSQL. The `keycloak-oidc-k3d`
+[Full Integration](ci/full-integration.md#scenarios) lane adds
+[Helm upgrades on k3d](../../tests/integration/keycloak-multi-oidc-helm-k3d-real.test.ts)
+(`k3d`, `kubectl`, `helm`).
 
 ### Verified Keycloak flows
 
