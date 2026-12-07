@@ -23,6 +23,7 @@ import {
 import { productionChartRendererRefusalCases } from "../helpers/production-chart-renderer-refusal-cases.ts";
 import {
   gatewayRoutingValues,
+  gatewaySandboxValues,
   render,
   repositoryCredentialValues,
   tooling,
@@ -438,23 +439,15 @@ const channelEgressValues = {
 };
 const externalGatewayRoutingValues = {
   ...gatewayRoutingValues,
-  "gatewayRouting.hostname": "agents.example.internal",
-  "gatewayRouting.issuerRef.name": "occ-private-issuer",
+  "gatewayRouting.private.hostname": "agents.example.internal",
+  "gatewayRouting.private.issuerRef.name": "occ-private-issuer",
 };
 const agentNativeAdminValues = {
   ...gatewayRoutingValues,
   "agentNativeAdmin.enabled": "true",
   "agentNativeAdmin.domain": "agents.example.invalid",
 };
-// The sandbox listener's wildcard TLS Secret, on top of gateway routing.
-const sandboxValues = {
-  ...agentNativeAdminValues,
-  "gatewayRouting.sandbox.enabled": "true",
-  "gatewayRouting.sandbox.domain": "previews.example.test",
-  "gatewayRouting.sandbox.tlsSecretName": "preview-wildcard",
-  "gatewayRouting.sandbox.ingressPeers[0].namespaceSelector.matchLabels.kubernetes\\.io/metadata\\.name":
-    "public-ingress",
-};
+const sandboxValues = { ...agentNativeAdminValues, ...gatewaySandboxValues };
 const googleLoginValues = {
   "auth.google.enabled": "true",
   "auth.recoveryUserId": "Xk3u9pQ2rT7vW1yZ",
@@ -484,6 +477,7 @@ const stringNameDatabaseCa = {
   "database.caMountPath": "/etc/openclaw/database-ca",
 };
 const executionClusterValues = {
+  "gatewayRouting.private.hostname": "private.example.test",
   "executionCluster.enabled": "true",
   "executionCluster.apiKubeconfigSecretName": "execution-api",
   "executionCluster.workerKubeconfigSecretName": "execution-worker",
@@ -734,9 +728,13 @@ const runtimeLogRules = [
   { apiGroups: [""], resources: ["events"], verbs: ["get", "list"] },
 ];
 
-test("production native examples satisfy the current Helm, Installation, and PVC schemas", async (t) => {
-  await checkProductionExamples(t, productionExamples, ConfigurationValidationError);
-});
+test(
+  "production native examples satisfy the current Helm, Installation, and PVC schemas",
+  tooling,
+  async (t) => {
+    await checkProductionExamples(t, productionExamples, ConfigurationValidationError);
+  },
+);
 
 registerProductionGatewayHostnameCase(sandboxValues);
 
@@ -1130,8 +1128,11 @@ test(
     assert.deepEqual(
       tenantWorker.rules.filter(({ resources }) => resources.includes("secrets")),
       [
-        { apiGroups: [""], resources: ["secrets"], verbs: ["get", "create", "update", "delete"] },
-        { apiGroups: [""], resources: ["secrets"], verbs: ["get", "list", "create", "delete"] },
+        {
+          apiGroups: [""],
+          resources: ["secrets"],
+          verbs: ["get", "list", "create", "update", "patch", "delete"],
+        },
       ],
     );
     // Tenant role binding remains an operator action; no Agent identity receives Secret access here.
@@ -1978,7 +1979,13 @@ test(
     const tenantWorker = findResource(objects, "ClusterRole", "oce-openclaw-tenant-worker");
     assert.deepEqual(
       tenantWorker.rules.filter(({ resources }) => resources.includes("secrets")),
-      [{ apiGroups: [""], resources: ["secrets"], verbs: ["get", "create", "update", "delete"] }],
+      [
+        {
+          apiGroups: [""],
+          resources: ["secrets"],
+          verbs: ["get", "create", "update", "patch", "delete"],
+        },
+      ],
     );
     const gatewayObserver = findResource(objects, "ClusterRole", "oce-openclaw-gateway-observer");
     assert.deepEqual(gatewayObserver.rules, [
@@ -2379,7 +2386,7 @@ test(
 );
 
 test(
-  "gatewayRouting.remoteNodeCidrs rejects invalid and every-address ranges",
+  "gatewayRouting.private.remoteNodeCidrs rejects invalid and every-address ranges",
   tooling,
   checkRemoteNodeCidrs,
 );
@@ -2880,15 +2887,15 @@ for (const [field, enable = {}] of [
   ["auth.google.secretName", { "auth.google.enabled": "true", "auth.recoveryUserId": "r1" }],
   ["auth.oidc.secretName", oidcLoginValues],
   ["backend.chatgpt.secretName", chatgptValues],
-  ["gatewayRouting.apiKeySecretName", gatewayRoutingValues],
-  ["gatewayRouting.tlsSecretName", gatewayRoutingValues],
+  ["gatewayRouting.private.apiKeySecretName", gatewayRoutingValues],
+  ["gatewayRouting.private.tlsSecretName", gatewayRoutingValues],
   ["gatewayRouting.gatewayClassName", gatewayRoutingValues],
-  ["gatewayRouting.issuerRef.name", externalGatewayRoutingValues],
+  ["gatewayRouting.private.issuerRef.name", externalGatewayRoutingValues],
   [
-    "gatewayRouting.caSecretName",
-    { ...externalGatewayRoutingValues, "gatewayRouting.caSecretKey": "ca.crt" },
+    "gatewayRouting.private.caSecretName",
+    { ...externalGatewayRoutingValues, "gatewayRouting.private.caSecretKey": "ca.crt" },
   ],
-  ["gatewayRouting.sandbox.tlsSecretName", sandboxValues],
+  ["gatewayRouting.public.tlsSecretName", sandboxValues],
   ["executionCluster.apiKubeconfigSecretName", executionClusterValues],
   ["executionCluster.workerKubeconfigSecretName", executionClusterValues],
   ...[
@@ -3085,9 +3092,10 @@ test(
       ...repositoryCredentialValues,
       ...gatewayRoutingValues,
       ...databaseCaValues,
-      "gatewayRouting.sandbox.enabled": "true",
-      "gatewayRouting.sandbox.domain": "previews.example.test",
-      "gatewayRouting.sandbox.ingressPeers[0].ipBlock.cidr": "0.0.0.0/0",
+      "gatewayRouting.public.domains[0].purpose": "sandbox",
+      "gatewayRouting.public.domains[0].hostname": "*.previews.example.test",
+      "gatewayRouting.public.ingressPeers[0].ipBlock.cidr": "192.0.2.0/24",
+      "gatewayRouting.private.hostname": "private.example.test",
       "agentNativeAdmin.enabled": "true",
       "agentNativeAdmin.domain": "agents.example.invalid",
       "executionCluster.enabled": "true",
@@ -3111,9 +3119,9 @@ test(
       "dns.namespace": "true",
       "gatewayRouting.gatewayName": "409",
       "gatewayRouting.envoyNamespace": "1e4",
-      "gatewayRouting.apiKeySecretName": "false",
-      "gatewayRouting.tlsSecretName": "1e5",
-      "gatewayRouting.sandbox.tlsSecretName": "yes",
+      "gatewayRouting.private.apiKeySecretName": "false",
+      "gatewayRouting.private.tlsSecretName": "1e5",
+      "gatewayRouting.public.tlsSecretName": "yes",
       "repositoryCredentials.serviceName": "no",
       "repositoryCredentials.serviceConfigSecretName": "11",
       "repositoryCredentials.serviceConfigKey": "true",
@@ -3182,7 +3190,7 @@ test("default routing refuses missing operator configuration", tooling, async ()
   );
   await assert.rejects(
     render({ "gatewayRouting.gatewayClassName": "eg" }, options),
-    /gatewayRouting\.apiKeySecretName must reference an operator-created Opaque Secret/,
+    /gatewayRouting\.private\.apiKeySecretName must reference an operator-created Opaque Secret/,
   );
 });
 
@@ -3415,7 +3423,11 @@ test(
     const tenantApi = roles.find(({ metadata }) => metadata.name.endsWith("-openclaw-tenant-api"));
     assert.deepEqual(
       tenantWorker.rules.find(({ resources }) => resources.includes("secrets")),
-      { apiGroups: [""], resources: ["secrets"], verbs: ["get", "create", "update", "delete"] },
+      {
+        apiGroups: [""],
+        resources: ["secrets"],
+        verbs: ["get", "create", "update", "patch", "delete"],
+      },
     );
     assert.ok(
       !configured.some(
@@ -3479,7 +3491,7 @@ registerExecutionGatewayHostnameCase();
 registerExecutionPortAndDnsCase();
 
 test(
-  "OpenShell client TLS mounts in the API and worker, and operator TLS mounts only in the API",
+  "OpenShell management and operator TLS mount only in the API and Worker",
   tooling,
   async () => {
     const volumeOwners = (objects, volumeName) =>
@@ -3502,7 +3514,10 @@ test(
       "openclaw-enterprise-api",
       "openclaw-enterprise-worker",
     ]);
-    assert.deepEqual(volumeOwners(objects, "openshell-operator"), ["openclaw-enterprise-api"]);
+    assert.deepEqual(volumeOwners(objects, "openshell-operator"), [
+      "openclaw-enterprise-api",
+      "openclaw-enterprise-worker",
+    ]);
     for (const component of ["api", "worker"]) {
       const pod = findResource(objects, "Deployment", `openclaw-enterprise-${component}`).spec
         .template.spec;
@@ -3513,8 +3528,9 @@ test(
         "tls.crt",
         "tls.key",
       ]);
+      const containers = [...(pod.initContainers ?? []), ...pod.containers];
       const mountsFor = (volumeName) =>
-        [...(pod.initContainers ?? []), ...pod.containers].flatMap((container) =>
+        containers.flatMap((container) =>
           (container.volumeMounts ?? [])
             .filter(({ name }) => name === volumeName)
             .map((mount) => ({ container: container.name, ...mount })),
@@ -3527,27 +3543,29 @@ test(
           readOnly: true,
         },
       ]);
-      if (component === "api") {
-        const operator = pod.volumes.find(({ name }) => name === "openshell-operator");
-        assert.deepEqual(operator.secret, {
-          secretName: "dedicated-openshell-operator",
-          defaultMode: 0o440,
-          items: [
-            { key: "tls.crt", path: "tls.crt" },
-            { key: "tls.key", path: "tls.key" },
-          ],
-        });
-        assert.deepEqual(mountsFor("openshell-operator"), [
-          {
-            container: "api",
-            name: "openshell-operator",
-            mountPath: "/etc/openclaw/openshell-operator",
-            readOnly: true,
-          },
-        ]);
-      } else {
-        assert.deepEqual(mountsFor("openshell-operator"), []);
-      }
+      const operator = pod.volumes.find(({ name }) => name === "openshell-operator");
+      assert.deepEqual(operator.secret, {
+        secretName: "dedicated-openshell-operator",
+        defaultMode: 0o440,
+        items: [
+          { key: "tls.crt", path: "tls.crt" },
+          { key: "tls.key", path: "tls.key" },
+        ],
+      });
+      assert.deepEqual(mountsFor("openshell-operator"), [
+        {
+          container: component,
+          name: "openshell-operator",
+          mountPath: "/etc/openclaw/openshell-operator",
+          readOnly: true,
+        },
+      ]);
+      assert.equal(
+        containers
+          .find(({ name }) => name === component)
+          .env.find(({ name }) => name === "OCC_CHART_OPENSHELL_OPERATOR_DIR")?.value,
+        "/etc/openclaw/openshell-operator",
+      );
     }
     await assert.rejects(
       render({ ...values, "backend.openshell.operatorSecretName": "dedicated-openshell-admin" }),

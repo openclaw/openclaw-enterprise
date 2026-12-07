@@ -9,7 +9,7 @@ last_verified: "2026-11-04"
 
 ## Overview
 
-QA checks Console Secrets, OpenShell security and lifecycle, local installation,
+QA checks Console credentials, OpenShell security and lifecycle, local installation,
 OIDC Agent chat and native Agent browsing with real dependencies on disposable
 Compose/Kubernetes installations. Results gate neither merge nor publication.
 
@@ -66,7 +66,7 @@ and kubeconfig. Setup checks OpenClaw's Google Workspace and Codex's Linear.
 | Run `model-ui` after sign-in and redeployment with a provider alias, existing Secret, and `OCE_MODEL_API_KEY`. | The browser displays real model replies.                                                                      | [Matrix](../../../tests/integration/qa-matrix-real.test.mjs)                               |
 | Try admitted, missing, and wrong-UID claims in `scratch-volume`.                                               | File writes read back. The binding stays fixed. Invalid claims fail.                                          | [Scratch](../../../tests/helpers/qa-openshell-workflow.mjs)                                |
 | Sign in new and returning Keycloak users and chat with an owned Agent in `oidc-agent-chat`.                    | Enrollment, signed admission, and chat succeed. Administrative and sibling requests fail.                     | [OIDC chat](../../../tests/integration/oidc-agent-chat-k3d-real.test.ts)                   |
-| Manage draft Secrets and attempt Namespace deletion in `console-secrets`.                                      | The Namespace deletion is refused. Its dialog identifies the Agent and links cleanup.                         | [Matrix](../../../tests/integration/qa-matrix-real.test.mjs)                               |
+| Manage a Source and try to delete it and its Namespace in `console-secrets`.                                   | The draft binding blocks Source deletion. The Namespace dialog identifies the Agent that blocks deletion.     | [Matrix](../../../tests/integration/qa-matrix-real.test.mjs)                               |
 | Read `agent-audit` with an exact Agent grant.                                                                  | Queue, claim, result, and read records link to the Agent.                                                     | [Audit](../../../tests/helpers/qa-agent-audit.ts)                                          |
 | Deploy with and without Source `operate`, grant Agent use, then Stop in `gateway-startup-credentials`.         | Unauthorized deployment fails. The Gateway receives a revision Secret with the Source value. Stop removes it. | [Matrix](../../../tests/integration/qa-matrix-real.test.mjs)                               |
 | Push to the granted branch in `git-write`. Try one other branch in `git-push-denied`.                          | GitHub shows the granted commit and no denied ref. The broker disposes both sessions.                         | [Repository](../../../tests/helpers/qa-repository.ts)                                      |
@@ -368,15 +368,16 @@ link and attempt-specific results.
 | Native Agent browser                                | `qa-advisory-oidc-agent-chat-gateway-routing`; [browser media and review procedure](../native-agent-browser.md#collect-ci-browser-evidence) |
 | Local installation tests                            | `qa-advisory-local-installation-<test-file-basename>-dev-up-k3d`                                                                            |
 
-Startup failures report elapsed time, the 1,100,000 ms limit and observed exit
-code or signal. `timed out` means deadline expiry; teardown can close output pipes
-and cause a later `SIGPIPE`. Failure detail is redacted; command arguments and
-protected output stay private.
+Startup failures report elapsed time, the 1,100,000 ms limit and exit code
+or signal. `timed out` means the deadline expired. Teardown can cause `SIGPIPE`.
+QA redacts details and withholds arguments and protected output.
 
-`startup timings` names a JSON file with up to 64 recognized CLI timings and the
-omitted older-record count. Each timing gives the finished command’s stage, elapsed
-milliseconds and failure status. Durations can overlap. Protected output,
-unrecognized records and other stdout stay private.
+Podman Compose timeouts can show a `reported startup marker` before any command
+finishes. Tools share stdout and can imitate markers. Later markers can be lost.
+
+`startup timings` names JSON with the last 64 recognized completions (stage,
+milliseconds, failure) and the omission count. Durations can overlap. Other
+stdout stays private.
 
 Artifacts expire after seven days. OpenShell jobs report per-file `scope: focused`;
 complete OpenShell coverage requires every manifest file to pass.

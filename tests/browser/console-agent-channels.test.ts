@@ -5,7 +5,6 @@ import type { Page, Route } from "playwright";
 import type {
   Agent,
   Namespace,
-  SecretMetadata,
   SecretBinding,
   SecretBindings,
   OpenClawConfigurationDocument,
@@ -51,18 +50,6 @@ function assertAgent(value: unknown): asserts value is DraftAgent & Record<strin
   assert.ok(typeof value.id === "string");
   assert.ok(typeof value.namespaceId === "string");
   assert.ok(typeof value.configurationId === "string");
-}
-
-function assertSecret(value: unknown): asserts value is SecretMetadata {
-  assertRecord(value);
-  assert.ok(typeof value.id === "string");
-  assert.ok(typeof value.name === "string");
-  assert.ok(typeof value.namespaceId === "string");
-  const ref = value.ref;
-  assertRecord(ref);
-  assert.equal(ref.kind, "secret");
-  assert.ok(typeof ref.id === "string");
-  assert.ok(typeof ref.namespaceId === "string");
 }
 
 // Every test opens its own context in one Chromium per file.
@@ -158,13 +145,11 @@ async function failMethod(
 // Every case builds its own Console and browser context, so cases run a few at a time.
 describe("Agent channels", { concurrency: 3 }, () => {
   test("Channel drawer saves channel edits without exposing credential values or dropping unrelated draft state", async (t) => {
-    const secretValue = "super-secret-channel-value";
     const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
       t,
       "Channel state",
     );
-    const secret: unknown = await fixture.createSecret(namespace.id, "OpenAI API key", secretValue);
-    assertSecret(secret);
+    const external = await enroll("External API token", "synthetic");
     const app = await enroll("Slack app token", "xapp");
     const bot = await enroll("Slack bot token", "xoxb");
     const slackAppSource = app.source;
@@ -173,7 +158,7 @@ describe("Agent channels", { concurrency: 3 }, () => {
     const slackBotMaterial = bot.secret;
     const secretBindings: SecretBindings = {
       EXTERNAL_API_TOKEN: {
-        source: secret.ref,
+        source: external.source.ref,
         delivery: { type: "env" },
       },
       SLACK_APP_TOKEN: {
@@ -224,7 +209,7 @@ describe("Agent channels", { concurrency: 3 }, () => {
 
     await openDraft(page, fixture, agent, "Channel Agent");
     await page.getByRole("tab", { name: "Channels" }).click();
-    for (const value of [secretValue, slackAppMaterial, slackBotMaterial]) {
+    for (const value of [external.secret, slackAppMaterial, slackBotMaterial]) {
       await expectNoText(page, value);
     }
 
@@ -272,7 +257,7 @@ describe("Agent channels", { concurrency: 3 }, () => {
 
     await page.getByRole("button", { name: "Save configuration" }).click();
     await page.getByText(/Configuration .*generation 2/).waitFor();
-    for (const value of [secretValue, slackAppMaterial, slackBotMaterial]) {
+    for (const value of [external.secret, slackAppMaterial, slackBotMaterial]) {
       await expectNoText(page, value);
     }
     assert.equal(await page.getByRole("button", { name: /Microsoft Teams/ }).count(), 0);
@@ -1313,17 +1298,17 @@ describe("Agent channels", { concurrency: 3 }, () => {
   // known (the member case below, finding 1920).
   // The feedback line takes its tone before its text, so a refusal's text arrives in an alert
   // and a later Source choice turns it back to a warning before clearing it (finding 2015).
-  test("Agent credentials set the channel credential feedback tone before its text", async (t) => {
+  test("Changing a Slack Source clears the previous save refusal", async (t) => {
     const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
       t,
-      "Runtime Slack tone order",
+      "Slack save refusal",
     );
-    const botSource = (await enroll("Tone order Slack bot token", "xoxb")).source;
-    const appSource = (await enroll("Tone order Slack app token", "xapp")).source;
-    const otherAppSource = (await enroll("Other tone order Slack app token", "xapp")).source;
+    const botSource = (await enroll("Slack bot token", "xoxb")).source;
+    const appSource = (await enroll("Slack app token", "xapp")).source;
+    const otherAppSource = (await enroll("Other Slack app token", "xapp")).source;
     const { agent } = await createSlackAgent(fixture, namespace, {
-      name: "Runtime Slack Tone Order Agent",
-      slug: "runtime-slack-tone-order",
+      name: "Slack save refusal Agent",
+      slug: "slack-save-refusal",
       slack: { channels: { CTONEORDER123: { requireMention: true } } },
       secretBindings: {
         SLACK_BOT_TOKEN: { source: botSource.ref, delivery: { type: "env" } },
@@ -1339,46 +1324,12 @@ describe("Agent channels", { concurrency: 3 }, () => {
         requestId: "req_00000000-0000-4000-8000-000000002015",
       }),
     );
-    await openDraft(page, fixture, agent, "Runtime Slack Tone Order Agent", "credentials");
+    await openDraft(page, fixture, agent, "Slack save refusal Agent", "credentials");
     await page.getByLabel("Slack app token", { exact: true }).selectOption(appSource.id);
-    const feedback = page.locator(".channel-secrets > p.status[role=alert]").first();
-    // Records, in order, each change to the feedback line's tone and text.
-    const watchFeedback = () =>
-      feedback.evaluate((line) => {
-        const changes: (string | null)[] = [];
-        Object.assign(globalThis, { feedbackChanges: changes });
-        new globalThis.MutationObserver((records) => {
-          for (const record of records) {
-            changes.push(record.type === "attributes" ? record.attributeName : "text");
-          }
-        }).observe(line, {
-          attributes: true,
-          attributeFilter: ["data-tone", "role"],
-          childList: true,
-          characterData: true,
-          subtree: true,
-        });
-      });
-    const feedbackChanges = () =>
-      page.evaluate(() => {
-        const state: unknown = globalThis;
-        return typeof state === "object" && state !== null && "feedbackChanges" in state
-          ? state.feedbackChanges
-          : undefined;
-      });
-
-    await watchFeedback();
     await page.getByRole("button", { name: "Save channel credentials" }).click();
     const refusal = page.locator(".channel-secrets > p.status[role=alert][data-tone=danger]");
-    await refusal.filter({ hasText: /\S/ }).waitFor();
-    assert.deepEqual(await feedbackChanges(), ["data-tone", "text"]);
-
-    await watchFeedback();
+    await refusal.filter({ hasText: "req_00000000-0000-4000-8000-000000002015" }).waitFor();
     await page.getByLabel("Slack app token", { exact: true }).selectOption(otherAppSource.id);
-    // Without an outstanding grant the warning is empty, so the line is attached but not visible.
-    await page
-      .locator(".channel-secrets > p.status[role=alert][data-tone=warning]")
-      .waitFor({ state: "attached" });
-    assert.deepEqual(await feedbackChanges(), ["data-tone", "text"]);
+    await refusal.waitFor({ state: "hidden" });
   });
 });

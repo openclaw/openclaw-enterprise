@@ -152,6 +152,11 @@ export async function withdrawOutsidePolicy(
   installationId: string,
   requestId?: string,
 ) {
+  const client = await state.credentialClients.find(clientId);
+  const account =
+    client?.kind === "github-app"
+      ? client.installations?.find((i) => i.installationId === installationId)
+      : undefined;
   const policy = await state.credentialClients.githubPolicy(clientId, installationId);
   await withdrawGitHubRepositoryAccess(
     state,
@@ -159,6 +164,18 @@ export async function withdrawOutsidePolicy(
     installationId,
     (source, revision) => {
       const grants = revision.sandboxPolicy?.repositoryNetworkPolicy?.grants;
+      if (
+        ["issues", "pull_requests"].some((resource) => {
+          const needed = source.scope.permissions[resource];
+          const current = account?.permissions[resource];
+          return (
+            needed !== undefined &&
+            (account?.suspended || (current !== needed && current !== "write"))
+          );
+        })
+      ) {
+        return true;
+      }
       if (!grants?.length) {
         return true;
       }

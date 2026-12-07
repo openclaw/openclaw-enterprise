@@ -14,17 +14,32 @@ import (
 	"testing"
 )
 
+const stopPath = "/namespaces/" + testNamespaceID + "/agents/" + testAgentID + "/stop"
+const stopRequest = "POST " + stopPath
+
+func stopResponse(activeRevisionID string) string {
+	revision := ""
+	if activeRevisionID != "" {
+		revision = `,"activeRevisionId":"` + activeRevisionID + `"`
+	}
+	return `{"data":{
+		"id":"` + testAgentID + `","namespaceId":"` + testNamespaceID + `","name":"stopped-agent",
+		"servicePrincipalId":"sp-synthetic","configurationId":"cfg_00000000-0000-4000-8000-000000000001",
+		"backendId":null,"harnessAuth":null,"executionMode":"dedicated","gatewayManagedMode":true,
+		"status":"active","createdAt":"2026-11-14T00:00:00Z","desiredRuntimeState":"stopped"` + revision + `
+	},"meta":{"requestId":"req_stop"}}`
+}
+
 func TestGuardedAgentStopCLI(t *testing.T) {
-	path := "/namespaces/" + testNamespaceID + "/agents/" + testAgentID + "/stop"
-	accepted := `{"data":{"id":"` + testAgentID + `","namespaceId":"` + testNamespaceID + `","desiredRuntimeState":"stopped","activeRevisionId":"` + testRevision1ID + `"},"meta":{"requestId":"req_guarded_stop"}}`
+	accepted := stopResponse(testRevision1ID)
 	for _, test := range []struct {
 		name, response, wantError string
 		status                    int
 	}{
 		{"accepted", accepted, "", http.StatusAccepted},
 		{"unexpected success status", accepted, "stop outcome is unknown", http.StatusOK},
-		{"missing revision", strings.Replace(accepted, `,"activeRevisionId":"`+testRevision1ID+`"`, "", 1), "stop outcome is unknown", http.StatusAccepted},
-		{"different revision", strings.Replace(accepted, testRevision1ID, testRevision2ID, 1), "stop outcome is unknown", http.StatusAccepted},
+		{"missing revision", stopResponse(""), "stop outcome is unknown", http.StatusAccepted},
+		{"different revision", stopResponse(testRevision2ID), "stop outcome is unknown", http.StatusAccepted},
 		{"older server", `{"error":{"code":"INVALID_REQUEST","message":"Invalid query parameters."}}`, "HTTP 400", http.StatusBadRequest},
 		{"revision conflict", `{"error":{"code":"RESOURCE_CONFLICT","message":"Agent revision changed."}}`, "HTTP 409", http.StatusConflict},
 		{"lost response", "", "OCC operation failed", 0},
@@ -33,7 +48,7 @@ func TestGuardedAgentStopCLI(t *testing.T) {
 			var requests atomic.Int32
 			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests.Add(1)
-				if r.Method != http.MethodPost || r.URL.RequestURI() != path+"?expectedActiveRevisionId="+testRevision1ID {
+				if r.Method != http.MethodPost || r.URL.RequestURI() != stopPath+"?expectedActiveRevisionId="+testRevision1ID {
 					t.Errorf("unexpected request: %s %s", r.Method, r.URL.RequestURI())
 				}
 				if body, err := io.ReadAll(r.Body); err != nil || len(body) != 0 || r.Header.Get("Content-Type") != "" {
@@ -83,60 +98,25 @@ func TestGuardedAgentStopCLI(t *testing.T) {
 }
 
 func TestAgentStopReturnsNoticeDeliveryErrors(t *testing.T) {
-	for _, state := range []string{"running", "idle", "stopping"} {
-		t.Run(state, func(t *testing.T) {
-			var requests []string
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				requests = append(requests, r.Method+" "+r.URL.Path)
-				w.Header().Set("Content-Type", "application/json")
-				agent := map[string]any{
-					"id":                  testAgentID,
-					"namespaceId":         testNamespaceID,
-					"name":                "stop-output",
-					"servicePrincipalId":  "sp-synthetic",
-					"configurationId":     "cfg_00000000-0000-4000-8000-000000000001",
-					"backendId":           nil,
-					"harnessAuth":         nil,
-					"executionMode":       "dedicated",
-					"gatewayManagedMode":  true,
-					"desiredRuntimeState": "stopped",
-					"status":              "active",
-					"createdAt":           "2026-11-14T00:00:00Z",
-				}
-				if state != "idle" {
-					agent["activeRevisionId"] = testRevision1ID
-				}
-				if r.Method == http.MethodGet && state == "running" {
-					agent["desiredRuntimeState"] = "running"
-				}
-				if r.Method == http.MethodPost {
-					w.WriteHeader(http.StatusAccepted)
-				}
-				if err := json.MarshalWrite(w, map[string]any{"data": agent, "meta": map[string]any{"requestId": "req_stop_output"}}); err != nil {
-					t.Error(err)
-				}
-			}))
-			t.Cleanup(server.Close)
-			keyFile := writeKeyFile(t, `{"data":{"key":"test-key"}}`)
-			deliveryErr := errors.New("notice destination unavailable")
-			var out strings.Builder
-			command := New(&out, &handoffFailingWriter{err: deliveryErr})
-			command.SetArgs([]string{"agent", "stop", testAgentID, "--namespace", testNamespaceID, "--url", server.URL, "--service-key-file", keyFile, "-o", "json"})
-			if err := command.Execute(); !errors.Is(err, deliveryErr) {
-				t.Fatalf("error = %v, want notice delivery error", err)
-			}
-			// Delivery fails after admission and stdout; never retry the mutation.
-			path := "/namespaces/" + testNamespaceID + "/agents/" + testAgentID
-			if want := []string{"GET " + path, "POST " + path + "/stop"}; !slices.Equal(requests, want) {
-				t.Fatalf("requests = %v, want %v", requests, want)
-			}
-			var agent map[string]any
-			if err := json.Unmarshal([]byte(out.String()), &agent); err != nil || agent["id"] != testAgentID || agent["desiredRuntimeState"] != "stopped" {
-				t.Fatalf("stdout = %q, error = %v", out.String(), err)
-			}
-			if state != "idle" && agent["activeRevisionId"] != testRevision1ID {
-				t.Fatalf("stdout lost the active revision while stop is pending: %q", out.String())
-			}
-		})
+	fake := &fakeOCC{responses: map[string]string{stopRequest: "raw:202 " + stopResponse(testRevision1ID)}}
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
+	keyFile := writeKeyFile(t, `{"data":{"key":"test-key"}}`)
+	deliveryErr := errors.New("notice destination unavailable")
+	var out strings.Builder
+	command := New(&out, &handoffFailingWriter{err: deliveryErr})
+	command.SetArgs([]string{"agent", "stop", testAgentID, "--namespace", testNamespaceID, "--url", server.URL, "--service-key-file", keyFile, "-o", "json"})
+	if err := command.Execute(); !errors.Is(err, deliveryErr) {
+		t.Fatalf("error = %v, want notice delivery error", err)
+	}
+	// Delivery fails after admission and stdout; never retry the mutation.
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if want := []string{stopRequest}; !slices.Equal(fake.requested, want) {
+		t.Fatalf("requests = %v, want %v", fake.requested, want)
+	}
+	var agent map[string]any
+	if err := json.Unmarshal([]byte(out.String()), &agent); err != nil || agent["id"] != testAgentID || agent["desiredRuntimeState"] != "stopped" || agent["activeRevisionId"] != testRevision1ID {
+		t.Fatalf("stdout = %q, error = %v", out.String(), err)
 	}
 }

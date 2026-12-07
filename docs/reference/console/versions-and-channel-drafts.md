@@ -36,6 +36,9 @@ OpenClaw; OCC neither validates host credentials nor generates metadata for that
 binding, but API permissions and topology checks still apply. **Selected for service** shows `activeRevisionId`, a selected pointer, not serving health.
 **Viewing version** chooses the draft or a saved version without deploying it.
 **Load older versions** adds the next page and keeps the viewed version.
+If a version from a link appears with **Read denied**, the Console has identified
+the version but has not read its settings. Choose **Refresh** at the top of the
+page to check again after your access changes.
 **Deployment** contains the newest readable deployment activity, the viewed
 version's record, and diagnostics. These panels keep polling across tabs.
 Pending work, startup warnings, and incomplete cleanup also show an attention
@@ -80,15 +83,10 @@ deployment while that grant is missing. A refused or failed grant request offers
 without repeating the Agent update. Partial saves survive navigation. Grants do not prove runtime or
 provider readiness.
 
-Configuration summaries show bound Secret names and IDs for the viewed
-draft or version. Slack credential summaries show bound Source references. Names require exact same-Namespace Secret `read`; a denied
-read says a Secret is bound and its name is hidden, with the ID in the tooltip, and
-missing or failed reads show the ID with **Metadata unavailable**. For a caller
-who is not an Installation administrator, a Secret that the readable Secret list
-leaves out is not read: it shows as unavailable, because the caller cannot read
-it or it was deleted, with the ID in the tooltip. **No Secret
-bound** means no binding. Values are never read, and metadata does not prove
-credential validity.
+Configuration and Slack credential summaries show Source references for the viewed draft or
+version. Direct Harness Secret names require exact same-Namespace Secret `read`; an unlisted
+Secret is not read and appears unavailable with its ID. **No Secret bound** applies only to a
+direct Harness Secret. Console does not read credential values, and metadata does not prove validity.
 
 AgentRevision snapshots cannot be edited, rolled back, or redeployed.
 **Draft credentials** and **Draft repositories** link to the saved draft when the Console

@@ -8,6 +8,7 @@ import { callbackGate } from "../helpers/wait-for.ts";
 import { callerDenied } from "../helpers/refusal-text.mjs";
 import {
   AGENT_READ,
+  accessibleDescription,
   detailUrl,
   denyRevisionRead,
   expireSessions,
@@ -17,6 +18,7 @@ import {
   loginThroughForm,
   nativeValues,
   newPage,
+  versionChooser,
   waitForCondition,
 } from "./console-agents-browser-helpers.ts";
 import { waitForIdleFetches, trackSettledFetches } from "./console-fetch-accounting.ts";
@@ -233,11 +235,8 @@ for (const source of ["selected", "automatic", "overlapping refresh", "regrant"]
       }
       await card.getByText("Recorded outcome: Completed", { exact: true }).waitFor();
       release.resolve();
-      await page
-        .getByText("v1 remains selected for service. Browsing does not deploy or roll back.", {
-          exact: true,
-        })
-        .waitFor();
+      // The summary confirms the readback. The viewer has no draft or version-change actions.
+      assert.equal(await page.getByRole("button", { name: "Open draft", exact: true }).count(), 0);
       await waitForIdleFetches(page);
       assert.match(await page.locator("main").innerText(), /Selected for service\nv1/);
       assert.match(await activity.innerText(), /Recorded status: Completed/);
@@ -1470,6 +1469,9 @@ for (const refusal of [403, 404] as const) {
         : "Resource unavailable in this Namespace. Check the ID and your access.";
     await activity.getByRole("alert").getByText(notice, { exact: true }).waitFor();
     await card.getByText(notice, { exact: true }).waitFor();
+    // Only the deployment record failed. The selected snapshot is still on the page.
+    assert.equal(await page.getByText("Read denied", { exact: true }).isVisible(), false);
+    assert.equal(await accessibleDescription(versionChooser(page)), "");
     const older = page.waitForResponse(url);
     delivery.resolve();
     assert.equal((await older).status(), 200);

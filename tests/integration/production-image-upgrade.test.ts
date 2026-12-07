@@ -50,6 +50,7 @@ const upgradeScript = fileURLToPath(
 );
 
 test("quickstart Installation updates preserve the bound Secret and stop on unsafe outcomes", async (t) => {
+  const toolPath = process.env.PATH ?? "";
   let kubectl: string;
   try {
     kubectl = (
@@ -173,13 +174,13 @@ case "$*" in
     done
     cp "$patch" "$RUN_DIR/submitted-patch.json"
     if [[ $FAILURE == patch ]]; then exit 9; fi
-    "$REAL_KUBECTL" patch --local -f "$RUN_DIR/secret.json" --type merge --patch-file "$patch" -o json > "$RUN_DIR/merged.json" || exit
+    PATH="$ORIGINAL_TOOL_PATH" "$REAL_KUBECTL" patch --local -f "$RUN_DIR/secret.json" --type merge --patch-file "$patch" -o json > "$RUN_DIR/merged.json" || exit
     cp "$RUN_DIR/merged.json" "$RUN_DIR/secret.json"
     cat "$RUN_DIR/secret.json" ;;
   *"create secret generic"*)
     # Keep the old implementation runnable: its actual client-side create loses identity.
     while [[ $1 != generic ]]; do shift; done
-    "$REAL_KUBECTL" create secret generic "$2" --from-file="installation.yaml=$INSTALLATION_FILE" --dry-run=client -o json > "$RUN_DIR/secret.json" ;;
+    PATH="$ORIGINAL_TOOL_PATH" "$REAL_KUBECTL" create secret generic "$2" --from-file="installation.yaml=$INSTALLATION_FILE" --dry-run=client -o json > "$RUN_DIR/secret.json" ;;
   *"rollout status"*) ;;
   *) exit 91 ;;
 esac
@@ -226,7 +227,9 @@ esac
           cwd: repository,
           env: {
             ...process.env,
-            PATH: `${bin}:${process.env.PATH}`,
+            PATH: toolPath ? `${bin}:${toolPath}` : bin,
+            // A command proxy must resolve its target without reentering this fixture.
+            ORIGINAL_TOOL_PATH: toolPath,
             REAL_KUBECTL: kubectl,
             SNIPPET: snippet,
             RUN_DIR: directory,
@@ -328,8 +331,8 @@ test("production image upgrades preserve controller/runtime ownership and wait f
 
   const bin = join(directory, "bin");
   await mkdir(bin);
-  // Use real JSON operations for the run's dispatch journal and receipts.
-  const dispatchJson = `if [[ "$*" == '-e .profiled == true' || "\${!#}" == */before-helm-submission.json ]]; then
+  // Use real JSON operations for the comparison files, dispatch journal and receipts.
+  const dispatchJson = `if [[ "$*" == '-e .profiled == true' || "\${!#}" == */before-helm-submission.json || "\${!#}" == */*-guard.json ]]; then
   PATH="$ORIGINAL_TOOL_PATH" exec jq "$@"
 fi
 if [[ "\${!#}" == */before-helm-status.json || "\${!#}" == */after-helm-status.json || "$*" == *'repositoryWorkerRestart'* || "$*" == *'def identifier:'* || "$*" == '-e .spec.replicas == 1 '* || "$*" == '-e .spec.replicas == 0 '* || "$*" == *'.revisionId'* || "$*" == *'.harness.overrides'* || "$*" == *'revisionId: .activeRevisionId'* || "$*" == *'.evidenceDirectory.path'* || "$*" == *'.dispatchJournal'* || "$*" == *'.agentId, .state'* || "$*" == *'.baselineRevisionId'* || "$*" == *'.preconditions.uid'* || "$*" == *'propagationPolicy'* || "$*" == '-er .metadata.name' || "$*" == '-er .metadata.uid' || "$*" == *'.metadata.ownerReferences'* || "$*" == *'.status.initContainerStatuses'* || "\${!#}" == */preflight-cleanup-dependency.json || "$1" == '-cs' || "$1" == '-ser' || "$1" == '-cser' || "$1" == '-Rse' ]]; then
@@ -417,8 +420,9 @@ if (($# == 4)) && [[ "$1" == - && "$2" == */worker-stop-confirmed.json &&
   command -p python3 "$@"
   exit $?
 fi
-if [[ "$1" == scripts/upgrade-dispatch-state.py || "$1" == scripts/upgrade-helm-state.py ||
-      "$1" == scripts/upgrade-preflight-state.py ||
+if [[ "$1" == scripts/upgrade-deployment-identity.py ||
+      "$1" == scripts/upgrade-dispatch-state.py || "$1" == scripts/upgrade-helm-state.py ||
+      "$1" == scripts/upgrade-preflight-state.py || "$1" == scripts/upgrade-gateway-routing.py ||
       ( "$1" == - && "$4" == */oce-upgrade-preflight-* ) ||
       ( "$1" == - && ( "$2" == deploy/helm/openclaw-enterprise ||
         "$2" == "$UPGRADE_TEST_KUBECONFIG" || "$2" == */parameters.json ) ) ||
@@ -681,6 +685,23 @@ command -p cp "$@"
       },
     );
 
+    // A later document cannot supply routing for the first document's Compute
+    // selection. Refuse the conversion before Helm can submit the candidate.
+    const extraRouting = JSON.stringify({
+      drivers: { compute: { configuration: { gatewayRouting: { gatewayName: "other" } } } },
+    });
+    const ambiguous = `${installationDocument}\n${extraRouting}\n`;
+    await writeFile(liveInstallation, ambiguous);
+    await writeFile(protectedFiles.installation, ambiguous);
+    await assert.rejects(
+      execute(upgradeScript, upgradeArguments(join(directory, "ambiguous-routing-evidence")), {
+        cwd: repository,
+        env: environment,
+      }),
+      /Gateway conversion requires one mapping/,
+    );
+    await writeFile(liveInstallation, installationDocuments);
+
     // Two valid maps in a different order remain a genuine baseline difference.
     await writeFile(
       protectedFiles.installation,
@@ -740,6 +761,20 @@ read_writer() {
   if [[ -f "$writer_file" ]]; then
     read -r generation replicas <"$writer_file"
   fi
+}
+show_writer() {
+  read_writer "$1"
+  PATH="$ORIGINAL_TOOL_PATH" jq -n --arg component "$component" --argjson generation "$generation" --argjson replicas "$replicas" '
+    {
+      apiVersion: "apps/v1", kind: "Deployment",
+      metadata: {
+        namespace: "openclaw-system", name: ("openclaw-enterprise-" + $component),
+        uid: ("fixture-" + $component), generation: $generation, resourceVersion: ($generation | tostring),
+        labels: {"app.kubernetes.io/instance": "oce", "app.kubernetes.io/component": $component}
+      },
+      spec: {replicas: $replicas},
+      status: {observedGeneration: $generation, replicas: $replicas, updatedReplicas: $replicas, availableReplicas: $replicas}
+    }'
 }
 write_writer() {
   printf '%s %s\\n' "$((generation + 1))" "$1" >"$writer_file"
@@ -956,9 +991,7 @@ case "$*" in
     esac
     if [[ "$1" == get ]]; then
       [[ $# == 4 && "$3" == --output && "$4" == json ]] || exit 91
-      read_writer "$component"
-      printf '{"metadata":{"name":"openclaw-enterprise-%s","uid":"fixture-%s","generation":%s,"resourceVersion":"%s","labels":{"app.kubernetes.io/instance":"oce","app.kubernetes.io/component":"%s"}},"spec":{"replicas":%s}}\\n' \\
-        "$component" "$component" "$generation" "$generation" "$component" "$replicas"
+      show_writer "$component"
       exit
     fi
     [[ "$1" == patch && "$3" == --type && "$4" == json && "$5" == --patch-file && -f "$6" && "$6" != -* ]] || exit 91
@@ -1010,7 +1043,9 @@ case "$*" in
     exec "$(dirname "$0")/preflight-kubectl" "$@" ;;
 
   *'jsonpath='*) printf '%s\\n' "$OBSERVED_CONTROLLER_IMAGE" ;;
-  *'get deployments,statefulsets,pods,persistentvolumeclaims '*|*'get pods'*) printf '%s\\n' '{"items":[]}' ;;
+  *'get deployments,statefulsets,pods,persistentvolumeclaims '*)
+    { show_writer api; show_writer worker; } | PATH="$ORIGINAL_TOOL_PATH" jq -s '{items: .}' ;;
+  *'get pods'*) printf '%s\\n' '{"items":[]}' ;;
   *' get pod/'*) printf '%s\\n' '{"status":{"phase":"Succeeded"}}' ;;
   *' logs pod/'*) printf 'agent-drafts-accepted\\ninstallation-startup-ready\\n' ;;
 esac
@@ -1025,7 +1060,7 @@ case "$*" in
   *'deployment-inventory'*) printf '%s\\n' '{"installationId":"ins_upgrade_test","namespaces":[{"id":"ns_test","status":"ready","agents":[{"id":"agt_test","status":"active","desiredRuntimeState":"running","executionMode":"dedicated","activeRevisionId":"rev_test","deploymentInProgress":false,"repositoryWorkerRestart":"reverification-supported"}]}]}' ;;
   *'agent revision '*) printf '%s\\n' '{"id":"rev_test","namespaceId":"ns_test","agentId":"agt_test","harness":{"overrides":{},"configuration":{}}}' ;;
   *'agent deploy '*) printf '%s\\n' "$AGENT_DEPLOY_RESPONSE" ;;
-  *'deployment-status'*) printf '%s\\n' '{"status":"succeeded"}' ;;
+  *'deployment-status'*) printf '%s\\n' '{"namespaceId":"ns_test","agentId":"agt_test","deploymentId":"rev_candidate","status":"succeeded"}' ;;
   *'agent get'*) printf '%s\\n' '{"activeRevisionId":"rev_candidate","configurationId":"cfg_test"}' ;;
   *'configuration get'*) printf '%s\\n' '{"id":"cfg_test","values":{}}' ;;
   *) printf '%s\\n' '{"id":"ins_upgrade_test","name":"Production"}' ;;

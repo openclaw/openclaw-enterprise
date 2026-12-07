@@ -5,6 +5,7 @@
   "fileConcurrency": 8,
   "parallelFiles": [
     "tests/conformance/strands-box-transport.test.ts",
+    "tests/conformance/strands-box-runtime-guards.test.ts",
     "tests/integration/staging-upgrade-return.test.ts",
     "tests/integration/controller-endpoint-observation.test.ts",
     "tests/integration/controlled-tls-origin.test.ts",
@@ -120,7 +121,6 @@
     "tests/integration/google-id-token.test.ts",
     "tests/integration/first-agent-startup.test.ts",
     "tests/conformance/repository-sessions-memory.test.ts",
-    "tests/conformance/repository-credentials-github-token.test.ts",
     "tests/conformance/repository-credentials-registry.test.ts",
     "tests/integration/ci-openshell-preparation.test.ts",
     "tests/integration/ci-openshell.test.ts",
@@ -161,7 +161,8 @@
     "tests/integration/first-agent-sandbox-policy.test.ts",
     "tests/integration/staged-signin-proof.test.ts",
     "tests/integration/shared-session-cookie.test.ts",
-    "tests/integration/workspace-gateway-host-route.test.ts"
+    "tests/integration/workspace-gateway-host-route.test.ts",
+    "tests/integration/install-script.test.ts"
   ],
   "serialFiles": {
     "tests/conformance/postgres-auth-binding.test.ts": "tsc --build of a fixture project that references packages/occ; if that output is stale, it rebuilds workspace output that other files read",
@@ -176,6 +177,7 @@
       "expectedTests": [
         "Strands rejected half-open clients release listener capacity without Harness I/O",
         "the worker port allows readiness but refuses native upgrades with the same valid bearer",
+        "Strands TLS listeners reclaim stalled handshakes at capacity while preserving an authenticated channel",
         "Strands shutdown closes pending TLS handshakes on both listeners",
         "Strands shutdown closes clients still reading headers and refuses queued Gateway opens",
         "Strands supervisor refuses a racing channel without disconnecting admitted clients",
@@ -184,10 +186,12 @@
         "Strands large stream pauses for shared pipe pressure without truncation",
         "Strands malformed or oversized IPC fails closed exactly once",
         "Strands disconnected channel releases its pending drain and a fresh channel works",
+        "Strands preserves promisified execFile results and routing with a reduced environment",
         "Strands routing keeps explicit connection factories on the provider proxy",
         "a loopback readiness probe retains capacity when all session channels are busy",
         "a terminal frame flushes queued TCP output",
         "the policy proxy delivers the complete response to a slow reader at EOF",
+        "policy proxy connections release capacity after upstream EOF with half-open clients",
         "stock version probe requires a successful exact version and reaps on abort or timeout",
         "stock control connection honors AbortSignal without waiting for timeout",
         "contained proxy survives a disconnected Gateway client and a reset policy connection",
@@ -195,12 +199,20 @@
         "Strands congested channel releases both ends and restores supervisor capacity",
         "Strands terminal delivery is bounded and stops closed on loss or channel ID reuse",
         "Strands policy channel releases both sockets when its first write fails",
-        "stock staging routes direct static and rotating Sources to credsd, binds multi-static materialProof, and inner.mjs enforces phantoms",
         "stock control waits for its pin, connects once and stops the child on loss",
         "a missing pin or a replacement Pod cannot activate stock control",
         "stock bootstrap refuses missing or overridden placeholders without logging credentials",
         "only Worker diagnostics expose held versions and a fresh challenge on the pinned control channel",
-        "Strands workspace outcome accepts held baseline, migration, and state-lock checks and rejects invalid payloads"
+        "Strands workspace outcome accepts held baseline, migration, and state-lock checks and rejects invalid payloads",
+        "stock staging routes direct static and rotating Sources to credsd, binds multi-static materialProof, and inner.mjs enforces phantoms"
+      ]
+    },
+    {
+      "path": "tests/conformance/strands-box-runtime-guards.test.ts",
+      "expectedTests": [
+        "stock-credsd enforces byte-accurate MAX_REQUEST_BYTES framing on multi-byte UTF-8 payloads",
+        "stock-credsd rejects phantom and non-printable credential values on startup and refresh",
+        "acceptStockControl aborts promptly during receipt polling and control accept without leaking handles"
       ]
     },
     {
@@ -277,6 +289,7 @@
         "first-Agent requires dedicated Codex for OpenShell before external calls",
         "first-Agent admits dedicated Codex Control UI with OpenShell development state",
         "first-Agent validates launcher-owned HTTPS endpoints before external calls",
+        "embedded first-Agent retries Deploy with the replaced Source after a lost reply",
         "first-Agent runs psql through the k3d PostgreSQL StatefulSet",
         "first-Agent refuses missing or mismatched confirmed Installation state"
       ]
@@ -647,9 +660,6 @@
       "path": "tests/conformance/repository-credentials-github.test.ts"
     },
     {
-      "path": "tests/conformance/repository-credentials-github-token.test.ts"
-    },
-    {
       "path": "tests/conformance/repository-credentials-receive-pack.test.ts"
     },
     {
@@ -937,6 +947,9 @@
         "Gateway Service mapping failure retains forwarder cleanup and reports shutdown failure",
         "Gateway relay rejects a malformed HTTPS Service target before starting a forwarder"
       ]
+    },
+    {
+      "path": "tests/integration/install-script.test.ts"
     }
   ]
 }

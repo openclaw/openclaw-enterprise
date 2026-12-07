@@ -12,6 +12,8 @@ import { kubernetesNamespaceName } from "../drivers/compute/kubernetes/index.ts"
 import { StrandsBoxCredentialProxyDriver } from "../drivers/credential-proxy/strands-box/driver.ts";
 import {
   githubCredentialRule,
+  githubIssueCreationRequest,
+  githubRepositoryReadForAgent,
   type GitHubRepositoryRegistry,
 } from "../drivers/repo/github/access/registry.ts";
 import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box/driver.ts";
@@ -76,6 +78,12 @@ export function strandsBoxRepositoryMetadataRequest(repository: string): Deploym
   };
 }
 
+export function hasGitHubApiEndpoint(sandbox: StrandsBoxSandboxDriver) {
+  return sandbox.configuredNetworkEndpoints.some(
+    ({ host, ports }) => host === "api.github.com" && ports.includes(443),
+  );
+}
+
 /** Revalidate a GitHub App Source and Agent grants for whole-Agent Strands Box delivery. */
 export function admitStrandsBoxRepositoryCredentials(
   registry: GitHubRepositoryRegistry | undefined,
@@ -94,17 +102,21 @@ export function admitStrandsBoxRepositoryCredentials(
       return undefined;
     }
     const gitRequests = strandsBoxRepositoryCredentialRequests(input.grants);
-    const apiEndpointConfigured = sandbox.configuredNetworkEndpoints.some(
-      ({ host, ports }) => host === "api.github.com" && ports.includes(443),
-    );
-    const publication = apiEndpointConfigured
-      ? eligibility.pullRequestRepositories.map(strandsBoxPullRequestCreationRequest)
+    const apiEndpointConfigured = hasGitHubApiEndpoint(sandbox);
+    const apiRequests = apiEndpointConfigured
+      ? [
+          ...eligibility.pullRequestRepositories.map(strandsBoxPullRequestCreationRequest),
+          ...eligibility.issueRepositories.map((repository) =>
+            githubIssueCreationRequest(repository, { subject: "agent" }),
+          ),
+          ...eligibility.reads.map(githubRepositoryReadForAgent),
+        ]
       : [];
     const publicNetworkRequests = apiEndpointConfigured
       ? input.grants.map(({ repository }) => strandsBoxRepositoryMetadataRequest(repository))
       : [];
     return {
-      credentialRequests: [...gitRequests, ...publication].map(githubCredentialRule),
+      credentialRequests: [...gitRequests, ...apiRequests].map(githubCredentialRule),
       publicNetworkRequests,
     };
   } catch {
@@ -190,20 +202,36 @@ export function strandsBoxAgentModelGrant({
   return STOCK_RESPONSES_MATCH;
 }
 
-export const supportsStrandsBoxCredentialDeployment: NonNullable<
-  ControllerOptions["supportsCredentialDeployment"]
-> = ({ sandbox, proxy, policy, explain }) => {
-  if (
-    !(sandbox instanceof StrandsBoxSandboxDriver) ||
-    !(proxy instanceof StrandsBoxCredentialProxyDriver)
-  ) {
-    return false;
-  }
-  const grant = sandbox.agentResponsesGrant;
+type DeploymentSupportInput = Parameters<
+  NonNullable<ControllerOptions["supportsCredentialDeployment"]>
+>[0];
+
+export function supportsStrandsBoxCredentialDeployment(input: DeploymentSupportInput): boolean {
+  const { sandbox, proxy } = input;
+  return (
+    sandbox instanceof StrandsBoxSandboxDriver &&
+    proxy instanceof StrandsBoxCredentialProxyDriver &&
+    sandbox.agentResponsesGrant !== undefined &&
+    supportsStrandsBoxPair({ ...input, sandbox, proxy, grant: sandbox.agentResponsesGrant })
+  );
+}
+
+export function supportsStrandsBoxPair({
+  sandbox,
+  proxy,
+  grant,
+  policy,
+  explain,
+}: {
+  sandbox: StrandsBoxSandboxDriver;
+  proxy: StrandsBoxCredentialProxyDriver;
+  grant: NonNullable<StrandsBoxSandboxDriver["agentResponsesGrant"]>;
+  policy: DeploymentSupportInput["policy"];
+  explain?: DeploymentSupportInput["explain"];
+}): boolean {
   const model = policy.bindings.find(({ consumer }) => consumer.kind === "model");
   return (
-    grant !== undefined &&
-    sandbox.id === proxy.id &&
+    proxy.isPairedWith(sandbox) &&
     model?.sourceRef.id === grant.sourceId &&
     policy.bindings.every(
       ({ sourceRef }) => kubernetesNamespaceName(sourceRef.namespaceId) === grant.namespace,
@@ -214,4 +242,4 @@ export const supportsStrandsBoxCredentialDeployment: NonNullable<
       ...(explain ? { explain } : {}),
     })
   );
-};
+}

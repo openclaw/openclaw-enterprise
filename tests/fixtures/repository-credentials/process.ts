@@ -76,7 +76,7 @@ export async function run(
   let failure: string | undefined;
   let joinTimer: NodeJS.Timeout | undefined;
   const { promise: closed, resolve: finish } = Promise.withResolvers<number | null>();
-  // The launcher and its Git/gh children inherit this private process group.
+  // The launcher and its Git children inherit this private process group.
   // Killing only the launcher leaves descendants holding the output pipes.
   const killGroup = () => {
     if (!child.pid) {

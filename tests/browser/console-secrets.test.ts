@@ -145,8 +145,7 @@ async function clientConsoleFixture(
   const controller = fixture.controller;
   assert.ok(controller instanceof OpenClawController);
   assert.ok(state);
-  const store = controller.selectedDriver("secret").privateSecrets;
-  assert.ok(store);
+  const store = controller.selectedDriver("secret");
   const instance = await controller.activateTokenServiceInstance("console-clients", randomUUID());
   const enrollment = {
     registry: {
@@ -1407,11 +1406,17 @@ test("console Secret creation, replacement, Agent consumers and cleanup use real
   assert.equal(detailResponse.status(), 200);
   const { data: opened }: SecretDetailResponse = await detailResponse.json();
   assert.equal(opened.callerPermissions?.delete, true);
+  // Configuration bindings use Credential Sources; only the direct Harness Agent remains a Secret consumer.
+  assert.equal(Object.hasOwn(opened.consumers, "configurations"), false);
   const detail = dialog(page, "Shared model");
   // Consumers name the Agent, its ID beside it (finding D761).
   const consumer = detail.getByRole("link", { name: agent.name, exact: true });
   await consumer.waitFor();
   await detail.getByText(agent.id, { exact: true }).waitFor();
+  assert.equal(
+    await detail.getByRole("heading", { name: "Configurations", exact: true }).count(),
+    0,
+  );
   // A keyboard reader reaches the blocked Delete Secret and hears why (finding 2925).
   await expectReachableReason(
     page,

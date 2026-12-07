@@ -46,6 +46,17 @@ interface AgentHandlerOptions {
   readonly rejectDeployment: (request: FastifyRequest, context: RequestContext) => Promise<void>;
 }
 
+export function clientRepositoryAssignment(access: Agent["repositoryAccess"]) {
+  if (access === undefined) {
+    return {};
+  }
+  const { assignmentVersion, ...repositoryAccess } = access;
+  return {
+    repositoryAccess,
+    ...(assignmentVersion === undefined ? {} : { repositoryAssignmentVersion: assignmentVersion }),
+  };
+}
+
 function clientAgent(agent: Readonly<AgentRead>): Record<string, unknown> {
   if ("configurationReadError" in agent) {
     return { ...agent };
@@ -63,7 +74,7 @@ function clientAgent(agent: Readonly<AgentRead>): Record<string, unknown> {
     networkProxy: agent.networkProxy,
     plugins: agent.plugins,
     pluginApprovers: agent.pluginApprovers,
-    repositoryAccess: agent.repositoryAccess,
+    ...clientRepositoryAssignment(agent.repositoryAccess),
     harnessAuth: agent.harnessAuth,
     ...(agent.credentialSources === undefined || agent.credentialSources.length === 0
       ? {}
@@ -124,7 +135,6 @@ function clientRevision(revision: Readonly<AgentRevisionRead>): Record<string, u
     harness: revision.harness,
     compute: { id: revision.compute.id, implementation: revision.compute.implementation },
     sandboxDriverId: revision.sandboxDriverId,
-    secretDriverId: revision.secretDriverId,
     secretBindings: revision.secretBindings,
     plugins: revision.plugins,
     pluginApprovers: revision.pluginApprovers,

@@ -4,8 +4,7 @@ import type { Secret } from "@openclaw-enterprise/contracts";
  * The current platform state that keeps a Secret from deletion. An Agent appears once,
  * whether its draft, active revision, or a pending deployment holds the reference.
  */
-export type SecretReferenceKind =
-  "agent" | "configuration" | "credential_source" | "provisioning_request";
+export type SecretReferenceKind = "agent" | "credential_source" | "provisioning_request";
 
 export interface SecretReferenceEntry {
   readonly kind: SecretReferenceKind;

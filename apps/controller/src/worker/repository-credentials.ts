@@ -23,6 +23,7 @@ import {
   repositoryCleanupRevisionId,
   repositoryApprovalFingerprint,
   revisionAdmittedBeforeWork,
+  RepositoryCredentialAuthorityError,
   WorkClaimLostError,
   RepositoryExecutionRequiresRedeployError,
   type ClaimedWork,
@@ -35,21 +36,13 @@ import {
   type RepositorySessionPhase,
 } from "@openclaw-enterprise/occ";
 
+export { RepositoryCredentialAuthorityError };
+
 type Queue = Pick<PostgresWorkQueue, keyof PostgresWorkQueue>;
 type Attempt = Readonly<RepositorySessionAttempt>;
 type Revision = Readonly<AgentRevision>;
 type RevisionIdentity = Pick<Revision, "id" | "namespaceId" | "agentId">;
 type CleanupContext = Attempt["cleanupContext"];
-
-export class RepositoryCredentialAuthorityError extends Error {
-  readonly code: string;
-
-  constructor(code: string) {
-    super(code);
-    this.code = code;
-    this.name = "RepositoryCredentialAuthorityError";
-  }
-}
 
 /** Authority is closed. The existing cleanup owner still has to confirm disposal. */
 export class StandingRepositorySessionDisposingError extends Error {}

@@ -109,6 +109,7 @@ type LocalScenario = Parameters<typeof createAgentLifecycle>[0] &
     observabilityUrl?: string;
     observabilityDenied?: boolean;
     readOnlyPermissionSummary?: boolean;
+    hideAgentRevisions?: boolean;
     agentCreateRestricted?: boolean;
     emptyNamespaces?: boolean;
     emptyBackends?: boolean;
@@ -1522,6 +1523,68 @@ const authoredScenarios = {
   }),
   ...credentialsScenarios({ draft, reservedConfigurationWrite }),
   ...agentDetailScenarios.saveAccess,
+  limitedAgentOperator: {
+    group: "Pages/Agent detail",
+    name: "Operator without configuration or version access",
+    path: `${revision}&tab=policy`,
+    deployed: true,
+    hideAgentRevisions: true,
+    nativeAdmin: "available",
+    nativeAdminMode: "chat",
+    observabilityDenied: true,
+    workspaceFiles: { "AGENTS.md": "# Research assistant\nKeep a short record of source links." },
+    rules: [{ path: "/installation", status: 403, code: "FORBIDDEN" }],
+    agentPermissionSummary: {
+      update: false,
+      deploy: false,
+      operate: true,
+      delete: false,
+      administer: false,
+      configurationRead: false,
+      configurationUpdate: false,
+      configurationSecretsOperate: false,
+      configurationSecretsOperateDeniedBindings: [],
+      agentSourcesOperate: false,
+      sandboxPolicyRead: false,
+      readLogs: false,
+    },
+    description:
+      "An operator can open chat and use the live workspace. The requested Policy denials tab is omitted, and Workspace files opens.",
+    steps: [
+      "Check for the Operator access badge and the Open chat link.",
+      "Open IDENTITY.md and return to AGENTS.md. The live workspace stays available with no draft or version controls.",
+      "Open chat and confirm the simulated native page opens in a new tab.",
+    ],
+    gap: "Simulated permissions, workspace files, and chat route.",
+  } satisfies LocalScenario,
+  agentRuntimeStatusOnly: {
+    group: "Pages/Agent detail",
+    name: "Runtime status without log access",
+    path: `${revision}&tab=logs`,
+    deployed: true,
+    observabilityDenied: true,
+    rules: [{ path: "/installation", status: 403, code: "FORBIDDEN" }],
+    agentPermissionSummary: {
+      update: false,
+      deploy: false,
+      operate: true,
+      delete: false,
+      administer: false,
+      configurationRead: true,
+      configurationUpdate: false,
+      configurationSecretsOperate: false,
+      configurationSecretsOperateDeniedBindings: [],
+      agentSourcesOperate: false,
+      sandboxPolicyRead: false,
+      readLogs: false,
+    },
+    description: "An operator can see Pod status. The Runtime tab omits the log viewer.",
+    steps: [
+      "Check that Runtime is selected and the Pod status is visible.",
+      "Switch to Configuration and back to Runtime. Check that no log action appears.",
+    ],
+    gap: "Simulated Pod status and permissions.",
+  } satisfies LocalScenario,
   nativeOperatorChat: {
     group: "Components/Native admin",
     name: "Operator chat",
@@ -1552,8 +1615,7 @@ const authoredScenarios = {
       "An operator opens chat through the Agent’s restricted browser route. The card explains the shared conversations without promising administrative access. API responses are simulated.",
     steps: [
       "Open chat and confirm the simulated native page opens in another tab.",
-      "Return to the Agent, Tab to Refresh access, and press Enter. While Checking access… shows, Open chat is disabled and focus stays on Refresh access.",
-      "When the check finishes, confirm Open chat is a link again.",
+      "Return to the Agent and check its Operator access badge. Use page Refresh to check access again.",
     ],
   } satisfies LocalScenario,
   nativeAdmin: {

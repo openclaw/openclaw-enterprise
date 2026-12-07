@@ -139,7 +139,7 @@ test("startup pairs the native Credential Proxy and refuses legacy proxy configu
   assert.equal(owner.require("credential_proxy").id, runtime.sandboxDriver.id);
   await assert.rejects(
     load({ ...configuration, drivers: { ...configuration.drivers, credential_proxy: null } }),
-    /legacy drivers\.credential_proxy startup setting is retired/,
+    /drivers\.credential_proxy must be one object/,
   );
   await assert.rejects(
     load({ ...configuration, repository: { openShell: {} } }),
@@ -581,12 +581,15 @@ test("production embedded replacements preserve their active Service across fail
     service.spec.selector = structuredClone(manifest.spec.selector);
     serviceWrites.push(structuredClone(manifest.spec.selector));
   };
-  computeDriver.prepareRevision = async (revision) => ({
-    namespaceId: revision.namespaceId,
-    agentId: revision.agentId,
-    revisionId: revision.id,
-    ready: true,
-  });
+  computeDriver.prepareRevision = async (revision, context) => {
+    assert.deepEqual(context?.harnessAuth, authContext.harnessAuth);
+    return {
+      namespaceId: revision.namespaceId,
+      agentId: revision.agentId,
+      revisionId: revision.id,
+      ready: true,
+    };
+  };
   const now = new Date();
   const claim = {
     idempotencyKey: `revision:${candidate.id}:reconcile`,
@@ -620,7 +623,13 @@ test("production embedded replacements preserve their active Service across fail
     });
 
   // Preparation must leave the currently serving selector untouched before CAS.
-  const observation = await worker.observeRevision(claim, candidate, predecessor, predecessor.id);
+  const observation = await worker.observeRevision(
+    claim,
+    candidate,
+    predecessor,
+    predecessor.id,
+    authContext,
+  );
   assert.deepEqual(service.spec.selector, activeSelector);
   assert.deepEqual(serviceWrites, []);
   assert.equal(observation.expectedActiveRevisionId, predecessor.id);
@@ -739,7 +748,7 @@ test("production embedded replacements preserve their active Service across fail
     { name: kubernetesNamespaceName(namespaceId), plane: "execution" },
     inactiveSelector,
   ).spec.selector;
-  const initial = await worker.observeRevision(claim, candidate, undefined, undefined);
+  const initial = await worker.observeRevision(claim, candidate, undefined, undefined, authContext);
   assert.equal(initial.outcome, "success");
   assert.equal(initial.code, "REVISION_ACTIVATED");
   assert.equal(Object.hasOwn(initial, "expectedActiveRevisionId"), false);
@@ -789,6 +798,7 @@ test("closed Installation observes only its operator-bound Namespace, including 
   );
   const { KubernetesObjectApi } = controllerRequire("@kubernetes/client-node");
   const configuration = credentialProxyInstallation();
+  delete configuration.drivers.credential_proxy;
   configuration.drivers.sandbox.configuration.gateway.operatorNamespaceLabels = {
     "openshell.ai/openclaw-workspace": "true",
   };
@@ -813,10 +823,17 @@ test("closed Installation observes only its operator-bound Namespace, including 
   const id = "ns_closed_binding_test";
   const name = kubernetesNamespaceName(id);
   const uid = "19fc773a-b474-499e-9406-ba18ee701689";
-  compute.gatewayRouting = gatewayRouting;
   delete compute.network.gatewayClients;
   const environment = {
     OCC_CONFIG_PATH: await fixture(t, configuration),
+    OCC_CHART_GATEWAY_ROUTING: JSON.stringify({
+      enabled: true,
+      ...gatewayRouting,
+      tenantGatewayPort: compute.network.gatewayPort,
+      endpointPort: 443,
+      envoyHttpsTargetPort: 10443,
+      public: { domains: [], externalPort: 443 },
+    }),
     OCC_PREPROVISIONED_NAMESPACE: JSON.stringify({ namespaceId: id, uid }),
   };
   const drivers = await loadInstallationConfiguration({
@@ -840,6 +857,7 @@ test("closed Installation observes only its operator-bound Namespace, including 
       },
     }),
   });
+  assert.equal(drivers.credentialDeliveryRegistration, undefined);
   const { computeDriver: driver, configurationDriver, secretDriver } = drivers;
   const ns = {
     apiVersion: "v1",

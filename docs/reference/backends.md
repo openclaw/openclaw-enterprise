@@ -166,12 +166,12 @@ below, set the Helm value `backend.openshell.clientSecretName` to an existing
 Secret. The chart mounts `ca.crt`, `tls.crt` and `tls.key` under
 `/etc/openclaw/openshell`. If you use a bearer token, mount its file separately.
 
-For operator access, set `backend.openshell.operatorSecretName` to a separate
-existing Secret. The chart mounts its `tls.crt` and `tls.key` under
-`/etc/openclaw/openshell-operator` in the API. The API image upgrade
-preflight Job inherits that mount. Set
-`operatorTls.certificatePath` and `operatorTls.privateKeyPath` in the Backend
-configuration to the corresponding absolute paths.
+For [OpenShell operator access](credential-sources/openshell.md#supply-the-gateway-credentials),
+set `backend.openshell.operatorSecretName` to a different existing Secret in the
+release namespace. Helm mounts the same operator key in the API, Worker and
+their upgrade preflight Jobs. Public OAuth Client registration and Sandbox
+attachment work without this setting or `operatorTls`. The example below uses
+management access only.
 
 ```yaml
 backend:
@@ -218,12 +218,13 @@ Its closed `configuration` accepts:
 - `operatorTls`: optional `{ certificatePath, privateKeyPath }`, both absolute
   paths. Use HTTPS and enable operator authentication on the Gateway. Authorized
   OpenShell TokenService callers use this separate mTLS identity to read Provider
-  credentials. Namespace Client registration requires this identity and Workspace
-  Secrets. Confidential Template OAuth also needs
+  credentials, including for authenticated MCP tool listing. Registering
+  confidential OAuth Clients and GitHub Apps requires this identity and
+  Workspace Secrets. Confidential Template OAuth also needs
   [Secret reveal](credential-sources/openshell.md#configure-the-installation)
   for code exchange. [Console-managed Git](credential-sources/openshell.md#manage-repositories-in-the-console)
-  needs reveal and separate API and Worker operator certificates to check access
-  with a stored App key. Configured GitHub Apps can leave reveal disabled.
+  needs reveal so the API and Worker can check access with a stored App key.
+  Configured GitHub Apps can leave reveal disabled.
   Other RPCs use the configured `auth` identity.
 - `insecureTransport: network-policy`: required when the connection lacks TLS or
   bearer/mTLS authentication, and rejected otherwise. It cannot enable plaintext
@@ -233,8 +234,9 @@ Its closed `configuration` accepts:
   connection, and OCC cannot verify the NetworkPolicy itself.
 
 Set either `endpoint` or `serviceName`. The Backend's `drivers.sandbox` must
-match the selected bundled [OpenShell Sandbox Driver](drivers/openshell-sandbox.md),
-which supplies native Credential Proxy delivery with either TokenService.
+match the selected bundled [OpenShell Sandbox Driver](drivers/openshell-sandbox.md).
+The [selected OpenShell Credential Proxy](drivers/selection.md#select-a-credential-proxy)
+uses that Sandbox and its Gateway connection.
 For [OpenShell custody](credential-sources/openshell.md), use a fixed HTTPS
 `endpoint` with authenticated management access and set the Backend's
 `drivers.token_service` to `openshell`. Only one OpenShell Backend is supported.
@@ -242,9 +244,16 @@ For [OpenShell custody](credential-sources/openshell.md), use a fixed HTTPS
 Mount management credentials in both the API and Worker. After rotating a
 certificate, restart each process that uses it to replace cached TLS connections.
 
-The Sandbox registration provides the `credential_proxy` capability. The
-Backend configuration needs only its Sandbox member and, when selected, its
-OpenShell TokenService member.
+The Installation selects the Credential Proxy. The Backend lists its Sandbox
+member and, when selected, its OpenShell TokenService member.
+
+Keep the original Gateway and backing store for an existing Installation.
+Restarting the Gateway with its original store preserves its ownership.
+Switching to another Gateway or store is unsupported, even if it uses the same
+Backend ID or endpoint. If you already made this change, verify which retained
+Sandboxes, Providers, and profiles belong to the Installation on the original
+system and retire them manually. Revoke affected credentials at their issuer
+if you cannot confirm retirement.
 
 For native OpenShell mTLS, a verified client certificate's CN becomes the User
 subject and OU values become roles. Without an OIDC administrator role configured,

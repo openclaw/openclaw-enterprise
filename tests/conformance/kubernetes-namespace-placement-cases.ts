@@ -385,10 +385,7 @@ export async function checkAdoptedSplitLayoutPlacement(embedded: boolean) {
     { adopted: true },
   );
   assert.equal(namespace, kubernetesGatewayNamespaceName(tenant.id));
-  assert.equal(
-    (await driver.prepareRevision(revision, { ...context, secretEnvironment: [] })).ready,
-    false,
-  );
+  assert.equal((await driver.prepareRevision(revision, context)).ready, false);
   const placed = (kind: string, prefix: string) =>
     [...objects.values()]
       .filter((object) => object.kind === kind && object.metadata.name.startsWith(prefix))
@@ -405,10 +402,7 @@ export async function checkAdoptedSplitLayoutPlacement(embedded: boolean) {
     false,
   );
   state.ready = true;
-  assert.equal(
-    (await driver.prepareRevision(revision, { ...context, secretEnvironment: [] })).ready,
-    true,
-  );
+  assert.equal((await driver.prepareRevision(revision, context)).ready, true);
 }
 
 export async function checkSharedTenantPreparationOwnership() {
@@ -419,16 +413,10 @@ export async function checkSharedTenantPreparationOwnership() {
       const annotations = objects.get(key)?.metadata.annotations;
       assert.ok(annotations);
       annotations["openclaw.dev/namespace-id"] = "another-tenant";
-      await assert.rejects(
-        driver.prepareRevision(revision, { ...context, secretEnvironment: [] }),
-        /Refusing/,
-      );
+      await assert.rejects(driver.prepareRevision(revision, context), /Refusing/);
     } else {
       objects.delete(key);
-      assert.equal(
-        (await driver.prepareRevision(revision, { ...context, secretEnvironment: [] })).ready,
-        false,
-      );
+      assert.equal((await driver.prepareRevision(revision, context)).ready, false);
     }
     assert.equal(records.length, 0);
   }
