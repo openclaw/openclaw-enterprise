@@ -1,7 +1,7 @@
 ---
 created: 2026-08-24
 updated: "2026-12-07"
-last_updated_session: "authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667"
+last_updated_session: "authoring-run/3a1ac95d-0041-4805-abc3-325badbab34b"
 ---
 
 # Bootstrap and human authentication flow
@@ -33,7 +33,7 @@ graph TD
     A -->|Fresh| I["Read and validate both supplied credential files"]
     I --> C["Create human and native IAM seed with service administrator"]
     C --> D["Better Auth registers supplied service-key hash"]
-    D --> F["Commit Installation and IAM seed"]
+    D --> F["Commit Installation, grants, Namespace, work and bootstrap receipt"]
   end
   F --> G["Complete startup"]
   B --> G
@@ -84,32 +84,28 @@ Additional accounts create no service administrator.
 
 [`apps/controller/src/auth/index.ts:registerBootstrapServiceKey`](../../apps/controller/src/auth/index.ts)
 uses initializer-only auth and the API-key plugin's supported `customKeyGenerator`.
-The plugin hashes and persists the supplied `bootstrap-admin` key with a 30-day
-expiry and this Installation's service principal. The database's unique key
-constraint rejects duplicate ownership. Auth writes remain outside the OCC
-transaction. Uncommitted IAM cannot authorize OCC operations; startup waits for
-bootstrap success.
+The plugin saves the supplied `bootstrap-admin` key hash for the service
+principal with a 30-day expiry. The unique constraint prevents duplicate
+ownership. Auth commits separately. Startup requires committed IAM.
 
-The initializer writes no credential output. Helm projects the precreated Secret
-only during install, read-only at `/run/openclaw-bootstrap`; Compose mounts input
-files as secrets. Migration, API and worker containers receive neither input.
-No plaintext reaches logs, audit or the bootstrap result.
+Helm mounts the Secret read-only at `/run/openclaw-bootstrap` during install.
+Compose mounts the files as secrets. Migration, API and worker containers
+receive neither input. Logs, audit and results omit plaintext.
 
 Singleton constraints reject competing Installation and IAM seeds.
-PostgreSQL starts [audit delivery](audit-ledger.md) after confirmed commit. API startup
+The Job calls `PostgresPlatformState.appendAuditReceipt` in the grant transaction.
+A rejected receipt rolls back the seed and Namespace work. Other
+[audit observations](audit-ledger.md) wait for confirmation before delivery. API startup
 verifies committed state without `POST /installation/bootstrap`.
 
 Errors record `installation.bootstrap-failed` with available non-secret IDs and
 then exit nonzero. Helm sets `backoffLimit: 0`. Tracked accounts and keys
 remain for inspection. If password `linkAccount` fails before
 `createAccount` returns, the helper attempts to delete the new user and rethrows.
-The initializer never automatically revokes, retries, repairs or resets uncertain
-or committed state.
-
-[Recovery](../guides/deploy/service-keys.md#recover-an-incomplete-bootstrap)
-requires confirming transaction completion and exact attempt IDs; source files
-cannot prove commit or rotate credentials. Identify the disposable Installation
-and storage before reset. Retain confirmed attempt IDs.
+The initializer never retries, revokes or repairs uncertain or committed state.
+For [recovery](../guides/deploy/service-keys.md#recover-an-incomplete-bootstrap),
+confirm commit and retain the exact attempt IDs. Input files cannot confirm
+commit or rotate credentials. Identify disposable storage before reset.
 [Service-key management](service-api-keys.md) covers replacement and revocation.
 
 ### 3. Construct session authentication
@@ -350,6 +346,8 @@ issuing its cookie.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 07:03: Trace the bootstrap receipt and grant rollback. (authoring-run/3a1ac95d-0041-4805-abc3-325badbab34b - d735ffa5f945dc2ce6e5c049e30437c483746ee5)
 
 - 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
 

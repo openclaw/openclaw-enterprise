@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-07"
-last_updated_session: "authoring-run/acd0bb2a-c66f-410e-a2c3-0b867b34cf80"
+last_updated_session: "authoring-run/9cbb228a-acab-4a28-ad08-a8ddd2ad56bc"
 ---
 
 # Audit ledger flow
@@ -10,7 +10,7 @@ last_updated_session: "authoring-run/acd0bb2a-c66f-410e-a2c3-0b867b34cf80"
 
 OCC records control-plane and runtime observations in PostgreSQL. Permission,
 claim, approval, and business-state checks determine whether work may proceed.
-Audit delivery runs independently and may be delayed or lost. Historical events
+Most audit delivery runs independently and may be delayed or lost. Historical events
 that describe durable admission retain their original meaning.
 
 ## Entry Points
@@ -67,10 +67,16 @@ handlers and attempts a bounded delivery drain; `queued` does not mean durable.
 
 `packages/occ/src/state/postgres-state.ts:stageAudit` snapshots bounded metadata
 in memory. A definite business rollback discards staged events; acknowledged
-COMMIT releases them to `BackgroundAuditDelivery`. Audit failures never roll
-back the mutation. Unknown business COMMIT outcomes remain unknown and must not
+COMMIT releases them to `BackgroundAuditDelivery`. Delivery failure leaves
+that mutation intact. Unknown business COMMIT outcomes remain unknown and must not
 be automatically replayed. `AuditEventFactory` sanitizes event details and
 rejects invalid actor or scope data.
+
+The [installation Job](local-password-authentication.md) writes one required
+`bootstrap` success event with `PostgresPlatformState.appendAuditReceipt` on
+the grant transaction. An insert failure rolls back the grant even when optional
+audit collection is off. A lost reply leaves the Job uncertain. If PostgreSQL
+committed, the row is already present. The Job never queues a second copy.
 
 ### 3. An independent writer persists available evidence
 
@@ -211,6 +217,8 @@ the native Credential Proxy does not issue those receipts.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 07:03: Distinguish the installation Job receipt from queued observations. (authoring-run/9cbb228a-acab-4a28-ad08-a8ddd2ad56bc - d735ffa5f945dc2ce6e5c049e30437c483746ee5)
 
 - 2026-12-07 02:26: Explain credential names and when OCC can omit text after a redaction marker. (authoring-run/acd0bb2a-c66f-410e-a2c3-0b867b34cf80 - 700ad54a8f31db3756d4bf54cbbdbc7b301a9a40)
 

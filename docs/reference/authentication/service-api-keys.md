@@ -198,6 +198,13 @@ Fresh bootstrap reads and validates both input files before creating credentials
 A rejected input does not establish an empty database: migration may already
 have run. Correct invalid files only after checking the original attempt's state.
 
+If the Job reports `COMMIT_OUTCOME_UNKNOWN`, compare its attempt IDs with the
+Installation, IAM bindings and the `bootstrap` success row in `occ.audit_events`.
+The row identifies the original human Principal, service principal, key and
+default Namespace. It confirms the grant committed. Check current access
+separately. A missing row alone cannot prove rollback. Older installations
+may lack the row and metadata retention can remove it.
+
 Bootstrap makes one attempt. Better Auth writes and the Installation/IAM commit
 are separate. On failure, preserve logs, non-secret attempt IDs, and protected
 inputs. Confirm database commit state before changing anything. If the attempt

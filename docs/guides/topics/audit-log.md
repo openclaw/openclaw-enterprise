@@ -20,8 +20,9 @@ records `actorServiceKeyId` on the resource event.
 After bootstrap, Control Plane audit queues `openclaw.api.request.admitted`
 when a covered handler is admitted and `openclaw.api.request.result` when it selects
 standard responses (including invalid, unauthenticated, account, service-key,
-sign-in, recovery, and native administration routes; bootstrap records its
-result after saving the Installation).
+sign-in, recovery, and native administration routes). The
+[installation Job](../../reference/authentication.md#installation-and-account-ownership)
+saves its bootstrap receipt with the first administrator grants.
 [HTTP chat](../../reference/agent-http-chat.md#kubernetes-configuration-and-audit)
 queues `openclaw.agents.chat.*` for PostgreSQL; relayed responses skip
 the API result hook.

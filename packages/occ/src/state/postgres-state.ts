@@ -3211,10 +3211,7 @@ export class PostgresPlatformState implements PlatformStateStore {
     });
   }
 
-  private async appendRuntimeAuditRowInTransaction(
-    unit: PlatformUnitOfWork,
-    event: AuditEvent,
-  ): Promise<void> {
+  private async auditWriteContext(unit: PlatformUnitOfWork, event: AuditEvent) {
     const context = this.contexts.get(unit);
     if (context === undefined) {
       throw new DependencyUnavailableError("The platform transaction is unavailable.");
@@ -3223,6 +3220,23 @@ export class PostgresPlatformState implements PlatformStateStore {
     if (event.resource.namespaceId !== event.namespaceId) {
       throw new ScopeViolationError("The audit event and resource scopes do not match.");
     }
+    return context;
+  }
+
+  /** A required receipt belongs to the caller's transaction, outside background delivery. */
+  async appendAuditReceipt(unit: PlatformUnitOfWork, event: AuditEvent): Promise<void> {
+    const context = await this.auditWriteContext(unit, event);
+    const retained = await context.lifetime.run(() => appendAuditRow(context.client, event));
+    if (!retained) {
+      throw new AuditAppendUnavailableError();
+    }
+  }
+
+  private async appendRuntimeAuditRowInTransaction(
+    unit: PlatformUnitOfWork,
+    event: AuditEvent,
+  ): Promise<void> {
+    const context = await this.auditWriteContext(unit, event);
     await context.lifetime.run(() => appendAuditRow(context.client, event, false));
   }
 

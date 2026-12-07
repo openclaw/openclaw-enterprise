@@ -130,7 +130,8 @@ approval verdict, attempt admission, start, and result under one `toolCallId`.
 
 ## Milestone 4
 
-For new operations, audit failure must not stop permitted work. The stronger
+Keep one success receipt in the installation Job's first administrator grant
+transaction. Background delivery failures must not stop permitted work. The stronger
 transactional and durable-admission guarantees described above are historical
 M1–M3 behavior; they remain the meaning of existing records, not the guarantee
 for new evidence. Keep existing Installation defaults. The frontend ships separately.

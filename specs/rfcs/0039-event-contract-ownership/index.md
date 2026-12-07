@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Not implemented
+implementation_status: Partially implemented
 author: kevinlin-openai
 ---
 
@@ -8,9 +8,10 @@ author: kevinlin-openai
 
 - **ID:** RFC-0039
 - **Created:** 2026-11-06
-- **Last updated:** 2026-12-03
+- **Last updated:** 2026-12-07
 - **RFC PR:** [#4974](https://github.com/openclaw/openclaw-enterprise/pull/4974)
 - **Related:** [Platform audit](../0013-platform-audit/index.md), [production observability](../0012-production-observability.md), [platform design](../../../docs/design.md#implementation-status).
+- **Implementation:** [Milestone 4](https://github.com/openclaw/openclaw-enterprise/pull/8104) covers [background delivery and protected content](../../../docs/flows/audit-ledger.md). Turn-only approval reporting remains proposed.
 - **Plan:** [Control-plane audit coverage](../../plans/0039-event-contract-ownership.md)
 
 ## Summary
@@ -41,8 +42,8 @@ compliance APIs, without copying their infrastructure or schemas.
 ### 1. Separate logs from required events
 
 Diagnostic logs explain component behavior. Their level, sampling and external
-backend remain configurable. Required event types cannot be disabled by log level or sampled away. Delivery
-is best effort for new operations: an audit failure can leave evidence missing.
+backend remain configurable. Log levels and sampling cannot disable required
+events. Most observations use best-effort delivery and can be lost.
 Keep the Collector's content filters.
 
 The event's registered `kind` and `action` determine its schema, producer,
@@ -152,11 +153,17 @@ image, a missing trusted signal and a qualified producer through the reader.
 
 State owns durable metadata and protected content in the existing PostgreSQL
 deployment. OCC and runtime producers deliver observations in bounded background
-queues. No audit-only wait, insert, quota, or failed disclosure record may stop,
-roll back, or change an otherwise permitted operation. Authorization, approval,
+queues. A failed background write cannot change an otherwise permitted operation. Authorization, approval,
 claim ownership, effect receipts, duplicate-execution prevention, and required
 business state remain authoritative and can still refuse work. A database outage
 can stop work that needs the database for its own purpose.
+
+The installation Job must commit one bootstrap success event with the first
+administrator grants, initial Namespace and queued work, even when optional
+audit collection is off. This preserves the grant record if the Job loses the
+commit reply. A lock, quota or write failure can prevent installation.
+Preserve any earlier authentication writes for [reconciliation](../../../docs/reference/authentication/service-api-keys.md#recover-an-incomplete-bootstrap).
+Metadata retention applies.
 
 This revises the M1–M3 rules for new operations. Historical transactional
 records and `openclaw.runtime.tool_attempt.admitted` retain their original,
@@ -166,8 +173,7 @@ API and chat admission records describe observed authorization or relay admissio
 not a durable prerequisite. An OCC HTTP submission is an observation at the relay,
 not proof that a runtime turn started. Output observed by a completed relay is not
 proof of downstream delivery. Attach protected relay content to those existing
-observations with explicit provenance. State changes and evidence no longer commit
-together.
+observations with explicit provenance.
 
 Worker recovery currently consults reconciliation audit rows to decide whether a
 candidate or predecessor still needs cleanup and whether a recovery was already
