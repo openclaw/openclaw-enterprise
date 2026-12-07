@@ -187,13 +187,14 @@ Use authenticated HTTPS and encrypted volatile buffers for [runtime content](run
 The chart defaults to audit off. Managed runtime collection defaults to
 `require_ack` when enabled. Reject unsupported choices. Bind
 `controlPlaneAudit.toolDelivery` to the revision, including after a restart.
-The Gateway and managed MCP policy must know the choice even if recording fails.
+The choice governs Gateway and managed MCP tool observations. Both producers
+must know the choice even if recording fails.
 
 | Mode | Required behavior |
 | --- | --- |
 | `require_ack` | Wait for OCC to commit the required records before covered dispatch. A missing receipt blocks execution even if OCC committed. |
 | `async` | Queue observations locally. A permitted tool can run during an outage or with a full queue. Report missing evidence. |
-| `none` | Omit tool records, links and protected tool content. Preserve independently eligible observations. |
+| `none` | Omit tool records, including worker tool reports, links and protected tool content. Keep other eligible observations. |
 
 Keep policy, approval, cancellation and duplicate checks in all modes. Worker
 tools outside the Gateway hook have no new wait. Check the producing revision
@@ -201,9 +202,14 @@ on live delivery and replay. Never replay a tool to recover evidence.
 
 ### 4. Protect content separately
 
-One opt-in capture setting covers supported prompts, model responses, tool inputs
-and outputs, and channel messages within the selected collection scope. Capture defaults off. Installation
-policy controls permitted Namespace overrides; record the effective policy version.
+One setting enables protected capture for eligible prompts, model responses,
+tool inputs and outputs, and channel messages. Capture defaults off. Even with
+`none`, OCC can capture structured tool arguments and results in submitted HTTP
+chat messages. Ordinary text can repeat both. To stop saving protected copies,
+disable capture for the Installation or use a Namespace override if the
+Installation policy permits it.
+
+Record the effective policy version.
 Changing either policy requires Installation administration, and scoped overrides also
 require read access to that exact Namespace.
 State must serialize policy changes with content writes, including creation of an
@@ -213,6 +219,7 @@ reservation must release policy locks before the administrator's policy deadline
 it may retry evidence, never the originating effect. Repeating unchanged policy
 settings preserves their version. Policy history records the saved version and
 bounded settings so descriptors can be interpreted after later changes.
+
 Store protected content separately from metadata. Credentials remain excluded,
 including from content and free-text metadata. Capture attachment details only;
 exclude file bytes and access links, including inside bounded serialized content.

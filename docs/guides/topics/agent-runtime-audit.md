@@ -7,10 +7,12 @@ and model records.
 
 ## Tools, approvals, and policy
 
-To choose how a new Agent revision records tools, set
+To choose how the Gateway and managed MCP record tool calls for a new Agent
+revision, set
 [`controlPlaneAudit.toolDelivery`](../../reference/settings/production.md#control-plane-audit)
 in Helm. Leave it out to keep current behavior. Fresh installations leave audit
-off. An audited Gateway defaults to `require_ack`.
+off. An audited Gateway defaults to `require_ack`. In every mode, a separate policy
+controls audit capture of HTTP chat messages.
 
 | Mode          | What happens before a covered tool runs                                                                                        |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------ |
@@ -58,7 +60,7 @@ dispatch. For short names in the table, add the `openclaw.runtime.` prefix.
 | ------------------------------- | ------------------------------------------------------------------------------------------------ |
 | `tool_call.requested`           | Caller requested the named tool.                                                                 |
 | `policy.decided`                | Policy allowed, required review, or refused the request.                                         |
-| `approval.requested`            | Review opened (`approvalId`).                                                                    |
+| `approval.requested`            | Review requested (`approvalId`). The approval dialog might never open.                           |
 | `approval.resolved`             | Review decision (human decisions may include `reviewerId`).                                      |
 | `tool_attempt.admitted`         | OCC committed the required admission. The runtime might never receive the reply.                 |
 | `agent.tool_attempt.authorized` | The managed MCP policy permitted the attempt after any required approval.                        |
@@ -95,12 +97,23 @@ Codex Guardian). Identical automatic verdicts deduplicate; a `classifierReason`
 link appears only when one matching automatic `approval.resolved` row exists for
 that revision, call, tool, and `approvalId` with matching status and no conflict.
 
-With `none`, even when protected capture is on, OCE omits tool arguments,
-results, call-bound reviews, reasons and links. Model observations can still
-include the prompt, system prompt, image count and assistant text. OCE omits
-`historyMessages`, `tools` and `lastAssistant` because they can contain calls,
-results or reasoning. Ordinary messages, prompts and answers can discuss
-tools or repeat their output. Protect access to those records.
+With `none`, the Gateway and managed MCP skip tool records, including
+arguments, results, reviews tied to a call, reasons and links. The Gateway
+also omits `historyMessages`, `tools` and `lastAssistant` from model records
+because they can contain calls, results or reasoning. It can still capture
+the prompt, system prompt, image count and assistant text.
+
+Even with `none`, OCC can save submitted HTTP chat messages when protected
+capture is on. The encrypted `http_message_list` can include structured
+arguments in an assistant's `tool_calls` and results in `tool` messages.
+Ordinary prompts and replies can repeat both. Restrict access to this history.
+A submitted call does not prove that a tool ran.
+
+To stop saving protected copies of these messages, set `enabled` to `false`
+in the Installation capture policy or a permitted Namespace override. Verify
+the [effective capture policy](audit-log.md#read-captured-content) before
+accepting messages. Disabling capture leaves earlier records and Gateway
+history unchanged.
 
 ## Linked tool content and filtering
 
