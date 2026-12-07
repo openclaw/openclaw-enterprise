@@ -141,6 +141,7 @@ This example covers dedicated OpenClaw. Codex requires a separate Configuration;
              "models": [
                {
                  "id": "example-model",
+                 "name": "example-model",
                  "contextWindow": 128000,
                  "maxTokens": 8192,
                  "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 }

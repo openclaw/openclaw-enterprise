@@ -19,6 +19,7 @@ For your own skills or hosted servers, [import a Namespace release](plugins-conf
 - To connect a new OAuth account, have Namespace `credential_source:create`. To create an Agent, have Namespace `agent:create`.
 - Configure the selected Credential Proxy and Sandbox for native HTTP or MCP delivery. The OCE API must also reach the MCP server for tool discovery.
 - Prepare a configured OAuth Connection Template and compatible Client, or a ready static Source associated with a Static Template. See [credential sources](../../reference/credential-sources.md) and [register a static Source](../../reference/credential-sources/managed-static.md#register-a-source).
+- For Google Workspace, the Installation's [Sandbox network ceiling](../../reference/sandbox-policies.md) must allow `/usr/local/lib/oce/plugins/google/bin/gog` to reach `*.googleapis.com:443`. Otherwise deployment returns HTTP 409. For a complete local procedure, see [Connect Gmail to a dedicated OpenClaw Agent](../integrations/gmail.md).
 
 <a id="2-add-a-hosted-mcp-plugin-slack"></a>
 <a id="installation-prerequisites"></a>

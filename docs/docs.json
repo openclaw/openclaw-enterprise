@@ -66,6 +66,10 @@
                         "label": "Plugins"
                       },
                       {
+                        "page": "guides/integrations/gmail",
+                        "label": "Gmail"
+                      },
+                      {
                         "page": "guides/integrations/channels",
                         "label": "Channels"
                       }
