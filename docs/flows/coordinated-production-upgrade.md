@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
-updated: 2026-12-06
-last_updated_session: authoring-run/53138a6b-663a-4686-8320-df5a0836f13e
+updated: 2026-12-07
+last_updated_session: authoring-run/4cbd28c6-10f3-468e-9d03-f7e3f7ee4253
 ---
 
 # Production image upgrade flow
@@ -39,12 +39,13 @@ graph TD
     R -->|Yes| S["Exit unprepared<br/>Status 1 if original worker required"]
     R -->|No| T["Save prepared recovery record"]
     T --> C["Read live Secret/Helm state"]
+    CLI -->|Resume| C
     C --> RC{"Recover interrupted candidate?"}
     RC -->|No| D{"Candidate deployed?"}
     RC -->|Yes| AR["Verify and recover candidate"]
     AR -->|Refused| X
     AR -->|Acknowledged| I
-    D -->|No| RI{"Writers and required inventory valid?"}
+    D -->|No| RI{"Secret and writer checks permit shutdown?"}
     RI -->|No| X
     RI -->|Yes| CH{"One-off channel transition?"}
     CH -->|Yes| CP{"Writer previews passed?"}
@@ -52,20 +53,20 @@ graph TD
     CP -->|Yes| AS["Stop Agents or verify recorded Stops"]
     AS --> WR{"Writer identities and receipt match?"}
     WR -->|No| X
-    WR -->|Yes| E["Check Worker and stop writers"]
+    WR -->|Yes| E["Check Worker and required inventory<br/>before stopping writers"]
     CH -->|No| E
-    E --> DBP{"Separate database deployment?"}
+    E --> DBP{"Separate migration still required?"}
     DBP -->|Yes| PAUSE["Exit 3 with writers stopped"]
     PAUSE --> MA["Apply and verify SQL"]
     MA -->|Unresolved| X
     MA -->|Verified and cleaned| F["Resume with checked history"]
     PAUSE -->|Verified manual migration| F
     DBP -->|No| G
-    F --> G
+    F --> C
     G{"Helm completes?"}
     G -->|No| H["Inspect migration/release before retry"]
     H --> C
-    G -->|Yes| I["Verify OCC rollout"]
+    G --->|Yes| I["Verify OCC rollout"]
     D -->|Yes| I
     I --> J{"Runtime release?"}
     J -->|No| AC{"Selected Agent still Ready?"}
@@ -145,11 +146,9 @@ blob, 32 MiB total). `scripts/upgrade-repository-image-probe.ts:main` probes
 before preparation and resume. Its negative control needs an absent socket
 and Docker-confirmed broker exit without OOM or daemon error.
 
-For immutable switches, `prepare_upgrade` validates both Secret identities,
-unrelated data and candidate YAML. `upgrade-evidence.py` binds the snapshots.
-Different immutable Secret data needs a staged successor via
-`--candidate-values`. Prepared attempts keep their recorded Secret. Denied
-mutable Secret update reviews block preparation. Inconclusive reviews warn.
+Changing immutable Secret data requires a staged successor via `--candidate-values`.
+`prepare_upgrade` checks both identities, unrelated data and candidate YAML.
+`upgrade-evidence.py` binds the snapshots. Prepared attempts retain their recorded Secret.
 
 `preflight_startup` dry-runs Certificate admission before Jobs (45-second
 timeout, 30 for the webhook). Failure keeps protected diagnostics, blocks shutdown.
@@ -211,10 +210,14 @@ before unlocking. Follow the [maintenance freeze](../guides/deploy/production-up
 
 Resume locks evidence and dispatch journals, checks prepared identities and
 inputs, and requalifies images and nodes. Values must match baseline, candidate
-or recorded predecessor and revision. Verify both Secret UIDs and data before
-finishing Installation writes. `new_attempt` synchronizes evidence before
-publishing pointers. Failed identity or history checks keep writers stopped.
+or recorded predecessor and revision. Switches recheck both Secret UIDs and data.
+`new_attempt` synchronizes evidence before publishing pointers.
+Failed identity or history checks leave stopped writers down.
 A verified candidate or recovery successor skips Helm submission.
+
+For pending mutable Installation Secret writes, preparation and resume call
+`check_installation_update_access` before stopping Agents or writers.
+Denials block. Inconclusive reviews warn.
 
 Before retry preparation or preflight, verify the submitted migration mode.
 At the original separate revision, check both handoff identities, ownership
@@ -379,6 +382,8 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 04:16: Recheck pending Secret writes on resume. (authoring-run/4cbd28c6-10f3-468e-9d03-f7e3f7ee4253 - d20a42a4e5be5d9158037d42b58a820111a29b7c)
 
 - 2026-12-06 03:04: Verify the deployment identity before saving a poll result. (authoring-run/53138a6b-663a-4686-8320-df5a0836f13e - 410ca7c18e41cc4a0ae7b9bfb615bbc27355f053)
 

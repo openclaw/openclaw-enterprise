@@ -783,16 +783,50 @@ export function registerInstallationRecoveryCases({
 
   registerDispatchRestoreTests(fixture, injectedFault);
 
-  test("resume reads an accepted Secret write before Helm and preserves its other data", async (t) => {
+  test("resume requires update access only while the Installation Secret write is pending", async (t) => {
     const f = await fixture(t);
-    await runWithInjectedFault(f, "lost-secret-response");
+    // Preparation passed, but the operator loses access before either writer stops.
+    await runWithInjectedFault(f, "fail-scale-api");
+    const prepared = await f.state();
+    const stateFile = join(f.directory, "state.json");
+    const installation = join(f.directory, "installation.json");
+    const values = join(f.directory, "values.json");
+    const originalInstallation = await readFile(installation);
+    const originalValues = await readFile(values);
+    await writeFile(stateFile, JSON.stringify({ ...prepared, denyInstallationUpdate: true }));
+    await assert.rejects(f.run("--resume"), (error) => {
+      const { code, stderr } = mapping(error);
+      assert.equal(code, 1);
+      assert.ok(typeof stderr === "string");
+      assert.ok(
+        stderr.includes(
+          "Kubernetes denied update on Installation Secret system/occ-installation-startup",
+        ),
+        "expected an update denial for the named Installation Secret",
+      );
+      assert.ok(stderr.includes("resume with the original inputs and evidence"));
+      assert.ok(!stderr.includes("private self-review reason"));
+      return true;
+    });
+    const denied = await assertStoppedBeforeWriters(f);
+    assert.equal(denied.helmSubmissions ?? 0, 0);
+    assert.deepEqual(denied.secret, prepared.secret);
+    assert.deepEqual(await readFile(installation), originalInstallation);
+    assert.deepEqual(await readFile(values), originalValues);
+
+    // Restore access, then lose the reply to the accepted write. Resume must
+    // recognize the live data even if the operator can no longer update it.
+    denied.denyInstallationUpdate = false;
+    await writeFile(stateFile, JSON.stringify(denied));
+    await runWithInjectedFault(f, "lost-secret-response", "--resume");
     const interrupted = await f.state();
     assert.match(
       decodedInstallation(mapping(mapping(interrupted.secret).data)["installation.yaml"]),
       /bbbbbbbbbbbbbbbb/,
     );
     mapping(interrupted.secret).immutable = true;
-    await writeFile(join(f.directory, "state.json"), JSON.stringify(interrupted));
+    interrupted.denyInstallationUpdate = true;
+    await writeFile(stateFile, JSON.stringify(interrupted));
     await f.run("--resume");
     assert.deepEqual(await f.events(), [
       "scale-api",
