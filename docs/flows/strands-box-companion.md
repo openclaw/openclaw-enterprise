@@ -83,10 +83,12 @@ RuntimeClass guard. Before using v0.3.3, verify profile enforcement, restored
 procfs masks and the required matching listener certificate receipt. Qualify the
 Agent and a child process as described below. Artifacts alone are insufficient.
 
-**Use an isolated cluster.** The `oce-strands-box` RuntimeClass requires a
-Pod Security exemption. An exemption skips every Pod Security check for that
-class across the cluster. Keep tenant labels Restricted. A separate validating
-policy must remain in force for the full lifetime of the exemption.
+Use an isolated cluster. The [guarded 1.36 tenant](../reference/drivers/kubernetes-compute/configuration.md#guarded-stock-box-tenant)
+requires a dedicated key and no RuntimeClass exemption.
+
+The following setup keeps tenant labels Restricted. Its RuntimeClass exemption
+skips all Pod Security checks for that class cluster-wide. Keep the validating
+policy active throughout the exemption.
 
 1. Pin the provider image by digest and verify the Box release binaries.
    Select `kubernetes.io/arch: arm64` or `kubernetes.io/arch: amd64` to match
