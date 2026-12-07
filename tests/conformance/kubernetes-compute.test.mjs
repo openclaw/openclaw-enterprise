@@ -1247,6 +1247,8 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
         ...(publicationAllowed ? [githubPullRequestCreationRequest("octo/project")] : []),
       ];
       const configuration = createHarnessConfiguration(harnessId, "gpt-5");
+      // A caller can also list a home directory. OpenShell must leave its contents alone.
+      const customSkill = "/home/node/.oce/skills/github-repository-rest";
       const makeFixture = () =>
         dedicatedFirstDeployFixture({
           images: { ...fixtureRelease, requireImmutableDigest: true },
@@ -1271,7 +1273,10 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
                 ...configuration.agents,
                 defaults: { ...configuration.agents.defaults, skills: ["github", "slack"] },
               },
-              skills: { entries: { github: { enabled: true } } },
+              skills: {
+                ...(publicationAllowed && { load: { extraDirs: [customSkill] } }),
+                entries: { github: { enabled: true } },
+              },
             },
             harnessAuth: auth,
             credentialSources: [
@@ -1399,6 +1404,8 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
       const baseConfig = JSON.parse(
         fixture.read("ConfigMap", config.configMap.name).data["openclaw.json"],
       );
+      const prepare = pod.initContainers.find(({ name }) => name === "prepare-private-state");
+      assert.doesNotMatch(prepare.args[0], /\.oce\/skills/u);
       // The Gateway replaces generic GitHub instructions only with a skill the Agent can use.
       assert.equal(baseConfig.skills.entries.github.enabled, false);
       // Only a Dedicated OpenClaw direct binding adds the direct credential reader skill.
@@ -1409,6 +1416,7 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
           ...(direct ? ["direct-credentials"] : []),
         ]);
         assert.deepEqual(baseConfig.skills.load.extraDirs, [
+          customSkill,
           "/usr/local/lib/oce/skills/github-repository-rest",
           ...(direct ? ["/usr/local/lib/oce/skills/direct-credentials"] : []),
         ]);
