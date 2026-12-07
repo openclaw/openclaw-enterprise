@@ -45,8 +45,8 @@ Sandbox target. Sandbox removes the binding's injection rule and exclusive netwo
 records `revoked` after that receipt reaches `REVOKED`, or after Proxy independently confirms that the Sandbox is absent. An unconfirmed policy, receipt, or absence leaves
 the withdrawal `pending` with `DEPENDENCY_UNAVAILABLE` for retry.
 
-An older revision's Installation default on the model host does not block
-withdrawing another binding; [correct it](../drivers/openshell-sandbox.md#configuration)
+If an Installation default covering the model host blocks a withdrawal, stop
+the Agent, [correct the default](../drivers/openshell-sandbox.md#configuration)
 and redeploy.
 
 Withdrawal keeps the Source and its credential. Other Agents keep using
