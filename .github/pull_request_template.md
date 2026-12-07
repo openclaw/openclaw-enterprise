@@ -24,7 +24,8 @@ Bad: "Turn off periodic checks on fresh installs."
 
 ## Change
 
-<!-- Describe the behavior change and scope. For a stack, name the intended base. -->
+<!-- Describe the behavior change and scope. If it adds a restriction, explain
+who enforces it, why it is needed and when it applies. For a stack, name the intended base. -->
 
 ## Verification
 

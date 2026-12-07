@@ -12,8 +12,10 @@ This page owns the contribution and review policy.
 ## Before changing code
 
 Read [AGENTS.md](AGENTS.md) for repository boundaries and verification rules.
-The [platform design](docs/design.md) owns architecture; the
-[documentation map](docs/README.md) identifies current references and procedures.
+Use the [platform design](docs/design.md) to find the owner and the
+[documentation map](docs/README.md) for current references and procedures.
+The [design guidance](docs/contributing/design-philosophy.md) explains how to
+trace a fix through a caller, choose where to enforce a rule and review the result.
 Check open issues and pull requests before starting overlapping work. For an
 architectural change that the team needs to understand, open an
 [RFC](docs/contributing/rfcs.md) early and request human feedback. Implementation
