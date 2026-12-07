@@ -148,7 +148,7 @@ test(
       connectionTemplateId: template.id,
     });
     assert.equal(missingSelection.statusCode, 400);
-    const secretRead = t.mock.method(f.secrets.privateSecrets, "withValue");
+    const secretRead = t.mock.method(f.secrets, "withValue");
     for (const [connectionTemplateId, oauthClientId] of [
       [template.id, incompatible.id],
       [unlisted.id, clientId],
@@ -346,7 +346,7 @@ test(
         const release = Promise.withResolvers<void>();
         const replica = new OAuthAccountTokens(
           state,
-          secrets.privateSecrets,
+          secrets,
           controller.resolveConnectionClient.bind(controller),
           undefined,
           async (_ref, version) => {
@@ -428,7 +428,7 @@ test(
             // A remains paused until that read has failed and the store is healthy.
             beforeDeliveryFailure = () => {
               st.mock.method(
-                secrets.privateSecrets,
+                secrets,
                 "withValue",
                 async (secret: PrivateSecretRef) => {
                   failedReads.push(secret.id);
@@ -611,11 +611,7 @@ test(
     const clientSecret = randomUUID();
     // The API and Token Service use the fixture Secret store. Keycloak authenticates the
     // registration and issues actual tokens without OpenShell or a Credential Refresh Driver.
-    const secretDriver = {
-      ...createTestSecretDriver(),
-      capability: "secret" as const,
-    };
-    const privateStore = secretDriver.privateSecrets;
+    const secretDriver = createTestSecretDriver();
     const serverUrl = "https://api.connections.test/mcp";
     let discoveredResource = serverUrl;
     const { app, createApp, controller, state, principal, inject, pool, adminAccount } =
@@ -647,7 +643,7 @@ test(
       });
     const resolveClient = controller.resolveConnectionClient.bind(controller);
     const storeIdentity = randomUUID();
-    await privateStore.create(
+    await secretDriver.create(
       {
         installationId: controller.installation.id,
         id: `token-service-store-identity:${secretDriver.id}`,
@@ -658,11 +654,11 @@ test(
     const tokenOwner = new OCCTokenServiceDriver(
       "oauth-owner",
       controller.installation.id,
-      privateStore,
+      secretDriver,
       instanceId,
       state,
       undefined,
-      new OAuthAccountTokens(state, privateStore, resolveClient),
+      new OAuthAccountTokens(state, secretDriver, resolveClient),
     );
     controller.registerDriver(tokenOwner);
     controller.selectDriver("token_service", tokenOwner.id);
@@ -810,7 +806,7 @@ test(
       custodyFailure.json().data.authorizationUrl,
       secrets.users.alice.password,
     );
-    const unavailableCreate = t.mock.method(privateStore, "create", async () => {
+    const unavailableCreate = t.mock.method(secretDriver, "create", async () => {
       throw new DependencyUnavailableError("Secret store unavailable");
     });
     try {
@@ -1207,11 +1203,11 @@ test(
     assert.equal(custodyRow.token_service_instance_id, instanceId);
     const privateRef = custodyRow.secret_ref;
     assert.equal(privateRef.installationId, controller.installation.id);
-    assert.equal(await privateStore.withValue(privateRef, async () => true), true);
+    assert.equal(await secretDriver.withValue(privateRef, async () => true), true);
     const tenantSecrets = await inject("GET", `${base}/secrets`);
     assert.equal(tenantSecrets.statusCode, 200, tenantSecrets.body);
     assert.deepEqual(tenantSecrets.json().data, []);
-    assert.deepEqual(secretDriver.calls, [], "OAuth consent uses only the private store");
+    assert.deepEqual(secretDriver.calls, [], "OAuth consent creates no Namespace Secret");
     assert.deepEqual(
       [
         savedConsent.oauthClientId,
@@ -1290,9 +1286,9 @@ test(
 
     // Lose access to the operator's registration before dispatch. The scheduler must back off
     // without losing the user's grant, and the owner can retry as soon as access returns.
-    const readPrivate = privateStore.withValue.bind(privateStore);
+    const readPrivate = secretDriver.withValue.bind(secretDriver);
     const unavailable = t.mock.method(
-      privateStore,
+      secretDriver,
       "withValue",
       async <T>(ref: PrivateSecretRef, use: (value: string) => Promise<T>) => {
         if (ref.id !== privateRef.id) {
@@ -1307,7 +1303,7 @@ test(
       unavailable.mock.restore();
     }
     // Source metadata remains readable when TokenService cannot inspect its private custody.
-    const unavailableCustody = t.mock.method(privateStore, "withValue", async () => {
+    const unavailableCustody = t.mock.method(secretDriver, "withValue", async () => {
       throw new DependencyUnavailableError("Secret store unavailable");
     });
     try {
@@ -1486,7 +1482,7 @@ test(
     const release = Promise.withResolvers<void>();
     t.after(() => release.resolve());
     const slowRead = t.mock.method(
-      privateStore,
+      secretDriver,
       "withValue",
       async (...args: Parameters<typeof readPrivate>) => {
         const selected = await readPrivate(...args);
@@ -1500,7 +1496,7 @@ test(
     await observed.promise;
     // The SQL revocation survives a transient custody failure. A worker with the same
     // Secret store and Token Service finishes it after the API request has returned.
-    const unavailableDelete = t.mock.method(privateStore, "delete", async () => {
+    const unavailableDelete = t.mock.method(secretDriver, "delete", async () => {
       throw new DependencyUnavailableError("Secret store unavailable");
     });
     const bindingsBeforeRetirement = await pool.query<{ id: string }>(
@@ -1524,7 +1520,7 @@ test(
     assert.equal(revokingExact.json().data.connectionTemplateId, input.connectionTemplateId);
     assert.equal(Object.hasOwn(revokingExact.json().data, "connectionTemplateVersion"), false);
     assert.equal(Object.hasOwn(revokingExact.json().data, "config"), false);
-    assert.equal(await privateStore.withValue(privateRef, async () => true), true);
+    assert.equal(await secretDriver.withValue(privateRef, async () => true), true);
     // Releasing a read after OCC committed revocation must withhold the already-read bearer.
     release.resolve();
     await assert.rejects(resolving, ResourceStateConflictError);
@@ -1568,7 +1564,7 @@ test(
       0,
     );
     await assert.rejects(
-      privateStore.withValue(privateRef, async () => true),
+      secretDriver.withValue(privateRef, async () => true),
       /Secret does not exist/,
     );
     // A second issuer becomes eligible after the first browser obtained its code. Even after the

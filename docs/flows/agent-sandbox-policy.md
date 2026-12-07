@@ -53,7 +53,7 @@ and delegates pre-body authorization through `OpenClawController` to
 `packages/occ/src/sandbox-policy.ts`. Save requires Agent `manage_policy` and
 SandboxPolicy `update`; apply also requires policy `read`. Admission repeats checks.
 
-`SandboxNetworkGrantsSchema` and the [SQL validator](../../migrations/0118_sandbox_policy_capacity.sql)
+`SandboxNetworkGrantsSchema` and the [SQL validator](../../migrations/0126_sandbox_policy_capacity.sql)
 limit ceilings and additions to 16,384 grants. `createSandboxNetworkGrantChecker`
 indexes executable transport coverage; restricted requests and Agent-wide ceilings retain full matching. Cached union
 intervals stay within the compiled ceiling count. See [limits](../reference/sandbox-policies.md).
@@ -73,8 +73,8 @@ Installation ceiling and Sandbox wildcard and range support. Preview writes noth
 Validation names failed fields and checks. Stale or denied requests retain resource errors.
 `internal/occclient/transport.go:APIError.Error` prints up to 32 escaped details without Unicode controls.
 
-Model admission uses saved grants or derives exact first-deployment preset
-requests when the Installation ceiling allows the stock executable. Revisions
+On OpenShell, model admission derives the preset or Template requests for every process
+(`/**`); the Installation ceiling does not gate them. Revisions
 store separate network and injection policies. [Source status](../reference/credential-sources.md#implementation-status)
 
 `packages/occ/src/sandbox-policy.ts:updateAgentSandboxPolicy` requires Agent

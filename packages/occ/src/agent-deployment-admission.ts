@@ -12,6 +12,7 @@ import {
   ANY_EXECUTABLE,
   assertExecutionAdmission,
   assertExecutionReleaseAllowed,
+  embeddedModelSourceAuth,
   injectionRequestMatch,
   validateInjectionRules,
   inferenceKeyDestination,
@@ -59,11 +60,13 @@ import {
   type TokenServiceDriver,
   type GitHubAppInstallationCredentialSource,
   type StaticKeyTemplateValues,
-  type SecretDriver,
 } from "@openclaw-enterprise/contracts";
 import { asRecord, immutableCopy, isNonEmptyString } from "@openclaw-enterprise/utils";
 import { validExecutionMode } from "./agent-provisioning.ts";
-import { admitNetworkProxy, authorizeNetworkProxySecret } from "./agent-network-proxy.ts";
+import {
+  admitNetworkProxy,
+  type createNetworkProxySourceAuthorization,
+} from "./agent-network-proxy.ts";
 import {
   authorizeFirstDeploymentReceipt,
   type AuthorizedAgentDeployment,
@@ -107,11 +110,9 @@ import type { createProvisioningWorker } from "./agent-provisioning-worker.ts";
 import {
   exactConfiguration,
   storedSecretBindings,
-  requireDedicatedGatewaySources,
   type createConfigurationOperations,
 } from "./configuration-operations.ts";
 import { credentialSourceRef, isManagedTokenServiceSource } from "./credential-source-metadata.ts";
-import { secretOperation } from "./secret-operations.ts";
 import type {
   createDeploymentChannelChecks,
   PreparedDeploymentChannels,
@@ -123,6 +124,7 @@ import {
   ConfigurationHarnessError,
   DependencyUnavailableError,
   NamespaceNotReadyError,
+  CREDENTIAL_PROXY_SELECTION_CONFLICT_MESSAGE,
   ResourceStateConflictError,
   RepositoryPolicyDeploymentConflict,
   ScopeViolationError,
@@ -162,10 +164,6 @@ export interface ModelCredentialPreset {
   })[];
   /** Required only when a hosted Plugin sends requests on this model account. */
   readonly hostedAccountPresentation?: CredentialPresentation;
-  /** Qualified native executables when the preset limits the consumer identity. */
-  readonly binaries?: readonly string[];
-  /** Stock executable for Harnesses that also support an explicitly granted custom runtime. */
-  readonly defaultBinary?: string;
   readonly projection: DeploymentCredentialBinding["projection"];
 }
 
@@ -265,11 +263,7 @@ export interface DeploymentAdmissionDependencies {
     AgentCredentialAccess,
     "grantDeployedAgentSources" | "admitCredentialSources"
   >;
-  readonly secretDriver: () => SecretDriver;
-  readonly ownedSecretDriver: (
-    id: string,
-    failure: () => import("./errors.ts").SecretDriverOwnershipError,
-  ) => SecretDriver;
+  readonly authorizeNetworkProxySource: ReturnType<typeof createNetworkProxySourceAuthorization>;
   readonly validateComputeConfiguration: (values: Readonly<OpenClawConfigurationDocument>) => void;
   readonly timestamp: () => string;
   readonly nextIdentifier: (kind: ResourceKind) => string;
@@ -282,6 +276,9 @@ export interface DeploymentAdmissionDependencies {
   readonly supportsCredentialDeployment: SupportsCredentialDeployment | undefined;
   readonly workRecorder: Pick<ControllerWorkRecorder, "record">;
 }
+
+// The port range limit of a saved network rule and of a deployment request.
+const MAX_REQUEST_PORT_RANGES = 16;
 
 function stripPortFromRanges(
   ports: readonly { readonly from: number; readonly to: number }[],
@@ -421,9 +418,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     try {
       const owner = dependencies.selectedCredentialDeliveryOwner();
       const proxy = owner.require("credential_proxy");
-      if (owner.require("sandbox") === sandbox) {
-        return { owner, proxy, sandbox };
-      }
+      return { owner, proxy, sandbox };
     } catch {
       // Report a fixed admission refusal when the selected enforcing pair is unavailable.
     }
@@ -594,17 +589,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
   }
 
   function admitModelCredentialBinding(
-    {
-      source,
-      authority,
-      preset,
-      agentGrant,
-      hostedAccountRequests = [],
-    }: PreparedModelCredentialDeployment,
+    { source, preset, agentGrant, hostedAccountRequests = [] }: PreparedModelCredentialDeployment,
     networkGrants: readonly SandboxNetworkGrant[],
   ) {
-    const fixedCodexModel = isFixedCodexModel(authority);
-    const presetBinaries = preset.binaries ?? (preset.defaultBinary ? [preset.defaultBinary] : []);
     const automaticNetwork: DeploymentRequestMatch[] = [];
     const requests: CredentialInjectionRule[] = preset.destinations.map((destination) => {
       const route = {
@@ -625,48 +612,16 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         automaticNetwork.push(agentGrant);
         return { ...agentGrant, presentation: destination.presentation };
       }
-      const destinationGrants = networkGrants.filter((grant) =>
-        sandboxNetworkGrantsWithinCeiling([{ ...route, binary: grant.binary }], [grant]),
-      );
-      const grantedBinaries = destinationGrants
-        .filter(
-          (grant) =>
-            grant.host === destination.host &&
-            (preset.binaries === undefined || preset.binaries.includes(grant.binary)),
-        )
-        .map(({ binary }) => binary);
-      // An explicit grant on an API-key destination must identify an approved executable.
-      // Built-in account routes have their own fixed executable regardless of other host grants.
-      const usePresetNetwork =
-        presetBinaries.length > 0 &&
-        grantedBinaries.length === 0 &&
-        (destinationGrants.length === 0 || fixedCodexModel);
-      const binaries = usePresetNetwork
-        ? presetBinaries.filter((binary) =>
-            sandboxNetworkGrantsWithinCeiling(
-              [{ binary, ...route }],
-              dependencies.sandboxNetworkPolicyCeiling,
-            ),
-          )
-        : grantedBinaries;
-      if (binaries.length !== 1 || destination.path.includes("*")) {
+      if (destination.path.includes("*")) {
         throw new ResourceStateConflictError(
-          preset.destinations.length === 1
-            ? "The staged model credential needs one exact, unambiguous network grant for its approved inference route."
-            : "The staged model credential needs one exact, unambiguous network grant for each approved request.",
+          "The staged model credential needs an exact path for each approved request.",
         );
       }
-      const request = { binary: binaries[0]!, ...route };
-      if (usePresetNetwork) {
-        automaticNetwork.push(request);
-      }
+      // The preset or Template is the approval: every process in the Sandbox may use the route.
+      const request = { binary: ANY_EXECUTABLE, ...route };
+      automaticNetwork.push(request);
       return { ...request, presentation: destination.presentation };
     });
-    if (preset.binaries !== undefined && new Set(requests.map(({ binary }) => binary)).size !== 1) {
-      throw new ResourceStateConflictError(
-        "The fixed Codex model requests must use the same approved executable.",
-      );
-    }
     for (const { host, port, method, path } of hostedAccountRequests) {
       const accountRoute = requests.find(
         (request) => request.host === host && request.ports[0]?.from === port,
@@ -685,9 +640,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         ...injectionRequestMatch(accountRoute),
         requestPolicy: { type: "http", method, path },
       } as const;
-      if (!sandboxNetworkGrantsWithinCeiling([request], networkGrants)) {
-        automaticNetwork.push(request);
-      }
+      automaticNetwork.push(request);
       requests.push({ ...request, presentation: preset.hostedAccountPresentation });
     }
     const binding: DeploymentCredentialBinding = {
@@ -696,20 +649,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       consumer: { kind: "model", providerId: preset.providerId },
       projection: preset.projection,
     };
-    let approved: boolean;
-    try {
-      approved = sandboxNetworkGrantsWithinCeiling(requests, [
-        ...networkGrants,
-        ...automaticNetwork,
-      ]);
-    } catch {
-      approved = false;
-    }
-    if (!approved) {
-      throw new ResourceStateConflictError(
-        "The staged model credential and network policy cannot be enforced.",
-      );
-    }
     return {
       binding,
       injectionPolicy: { bindingRef: binding.bindingRef, allowedRequests: requests },
@@ -758,9 +697,27 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     const bindings: DeploymentCredentialBinding[] = [];
     const injections: CredentialInjectionPolicy[] = [];
     const agentCeiling: DeploymentRequestMatch[] = [];
-    // Hosts whose saved exact additions lose port 443 to the direct credential routes.
-    const replacedL4Port443 = new Set<string>();
-    const directNetwork = new Set<DeploymentRequestMatch>();
+    // Ports that saved exact additions lose, by host, to the credential routes on that host.
+    const replacedL4Ports = new Map<string, Set<number>>();
+    function replaceSavedL4Port(host: string, port: number, wildcardRefusal: string): void {
+      for (const grant of additions) {
+        if (
+          !sandboxNetworkGrantsWithinCeiling(
+            [{ binary: grant.binary, host, ports: [{ from: port, to: port }] }],
+            [grant],
+          )
+        ) {
+          continue;
+        }
+        if (grant.host.startsWith("*.")) {
+          throw new ResourceStateConflictError(wildcardRefusal);
+        }
+        replacedL4Ports.set(grant.host, (replacedL4Ports.get(grant.host) ?? new Set()).add(port));
+      }
+    }
+    // Credential routes on every executable. The preset or Template approves them, so the
+    // Installation ceiling does not gate them.
+    const anyExecutableNetwork = new Set<DeploymentRequestMatch>();
     const environments = new Set<string>();
     function reserveEnvironment(name: string): void {
       const expanded = expandEnvironmentNames(name);
@@ -773,7 +730,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         environments.add(candidate);
       }
     }
-    let modelAllowedRequests: readonly CredentialInjectionRule[] = [];
     if (stagedModel !== undefined) {
       const { binding, injectionPolicy, automaticNetwork } = admitModelCredentialBinding(
         stagedModel,
@@ -781,9 +737,17 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       );
       reserveEnvironment(binding.projection.environment);
       extraNetwork.push(...automaticNetwork);
-      modelAllowedRequests = injectionPolicy.allowedRequests;
       if (stagedModel.agentGrant) {
         agentCeiling.push(stagedModel.agentGrant);
+      } else {
+        for (const request of automaticNetwork) {
+          replaceSavedL4Port(
+            request.host,
+            request.ports[0]!.from,
+            "A saved wildcard network rule covers the model credential host. Make the rule exact or remove it.",
+          );
+          anyExecutableNetwork.add(request);
+        }
       }
       bindings.push(binding);
       injections.push(injectionPolicy);
@@ -878,22 +842,11 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         // so the Installation ceiling and the saved additions do not select an executable.
         allowedNetworkRequests = dedupeMatches(
           destinations.map(({ host, port, method, path }) => {
-            for (const grant of additions) {
-              if (
-                !sandboxNetworkGrantsWithinCeiling(
-                  [{ binary: grant.binary, host, ports: [{ from: port, to: port }] }],
-                  [grant],
-                )
-              ) {
-                continue;
-              }
-              if (grant.host.startsWith("*.")) {
-                throw new ResourceStateConflictError(
-                  "A saved wildcard network rule covers a direct credential host. Make the rule exact or remove it.",
-                );
-              }
-              replacedL4Port443.add(grant.host);
-            }
+            replaceSavedL4Port(
+              host,
+              port,
+              "A saved wildcard network rule covers a direct credential host. Make the rule exact or remove it.",
+            );
             return {
               binary: ANY_EXECUTABLE,
               host,
@@ -903,7 +856,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           }),
         );
         for (const request of allowedNetworkRequests) {
-          directNetwork.add(request);
+          anyExecutableNetwork.add(request);
         }
       }
       // A public request must not share a destination with a direct route. The compile would
@@ -940,25 +893,23 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       });
     }
     const baseNetwork: DeploymentRequestMatch[] = additions.flatMap(({ binary, host, ports }) => {
-      if (!replacedL4Port443.has(host)) {
-        return [{ binary, host, ports }];
+      let remaining = ports;
+      for (const port of replacedL4Ports.get(host) ?? []) {
+        remaining = stripPortFromRanges(remaining, port);
       }
-      const remaining = stripPortFromRanges(ports, 443);
-      return remaining.length > 0 ? [{ binary, host, ports: remaining }] : [];
+      // Taking a port out of a range splits it, so a saved rule at the range limit can need a
+      // second request to keep its other ports.
+      const requests: DeploymentRequestMatch[] = [];
+      for (let index = 0; index < remaining.length; index += MAX_REQUEST_PORT_RANGES) {
+        requests.push({
+          binary,
+          host,
+          ports: remaining.slice(index, index + MAX_REQUEST_PORT_RANGES),
+        });
+      }
+      return requests;
     });
     const network: DeploymentRequestMatch[] = [...baseNetwork, ...extraNetwork];
-    if (!wholeAgent && replacedL4Port443.size > 0) {
-      for (const request of modelAllowedRequests) {
-        const match = injectionRequestMatch(request);
-        if (
-          match.binary !== undefined &&
-          replacedL4Port443.has(match.host) &&
-          !sandboxNetworkGrantsWithinCeiling([match], network)
-        ) {
-          network.push(match);
-        }
-      }
-    }
     const allowedNetwork = dedupeMatches(repository ? [...network, ...repositoryNetwork] : network);
     const policy: DeploymentPolicy = {
       networkAccessPolicy: { allowed: allowedNetwork },
@@ -983,7 +934,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     try {
       supported =
         sandboxNetworkGrantsWithinCeiling(
-          wholeAgent ? allowedNetwork : network.filter((request) => !directNetwork.has(request)),
+          wholeAgent
+            ? allowedNetwork
+            : network.filter((request) => !anyExecutableNetwork.has(request)),
           wholeAgent ? agentCeiling : dependencies.sandboxNetworkPolicyCeiling,
         ) &&
         dependencies.supportsCredentialDeployment?.({
@@ -1072,59 +1025,24 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
     metadataBindings: Configuration["secretBindings"],
   ) {
     const secretBindings = storedSecretBindings(metadataBindings);
-    requireDedicatedGatewaySources(secretBindings, agent.executionMode);
-    const bound = await dependencies.configuration.authorizeBindings(
+    const gatewayTokenServiceInstanceId = await dependencies.configuration.authorizeBindings(
       state,
       principalId,
       agent.namespaceId,
       secretBindings,
     );
-    if (bound.gatewayTokenServiceInstanceId !== undefined) {
-      dependencies.requireGatewaySourceDelivery(bound.gatewayTokenServiceInstanceId, compute);
-    }
-    const proxySecret = await authorizeNetworkProxySecret(
-      state,
-      dependencies.authority,
-      dependencies.ownedSecretDriver,
-      principalId,
-      agent.namespaceId,
-      agent.networkProxy,
-    );
-    const sources = [...bound.secrets];
-    if (proxySecret && !sources.some((secret) => secret.id === proxySecret.id)) {
-      sources.push(proxySecret);
-    }
-    const secretDriver = sources.length === 0 ? undefined : dependencies.secretDriver();
-    for (const secret of sources) {
-      await dependencies.authority.authorizeAgentPrincipal(principalId, agent, "operate", {
-        kind: "secret",
-        id: secret.id,
-        namespaceId: agent.namespaceId,
-      });
-      const resolved = await secretOperation(() => secretDriver!.resolve(secret));
-      if (
-        Object.keys(secret.backendRef).some(
-          (key) =>
-            resolved[key as keyof typeof resolved] !==
-            secret.backendRef[key as keyof typeof secret.backendRef],
-        )
-      ) {
-        throw new DependencyUnavailableError("The Secret backend identity changed.");
-      }
+    if (gatewayTokenServiceInstanceId !== undefined) {
+      dependencies.requireGatewaySourceDelivery(gatewayTokenServiceInstanceId, compute);
     }
     const gatewaySources = new Map(
-      Object.values(secretBindings)
-        .map(({ source }) => source)
-        .filter((source) => source.kind === "credential_source")
-        .map((source) => [source.id, source] as const),
+      Object.values(secretBindings).map(({ source }) => [source.id, source] as const),
     );
     for (const source of gatewaySources.values()) {
       await dependencies.authority.authorizeAgentPrincipal(principalId, agent, "operate", source);
     }
     return {
       secretBindings,
-      secretDriver,
-      gatewayTokenServiceInstanceId: bound.gatewayTokenServiceInstanceId,
+      gatewayTokenServiceInstanceId,
     };
   }
 
@@ -1632,20 +1550,25 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         principalId,
         lockedAgent,
       );
+      const embeddedModel = embeddedModelSourceAuth(requestedHarness, harnessAuth);
       if (
         lockedAgent.activeRevisionId !== undefined &&
         harnessAuth.method === "credential_source" &&
-        harnessAuth.tokenServiceInstanceId !== undefined
+        harnessAuth.tokenServiceInstanceId !== undefined &&
+        embeddedModel === undefined
       ) {
         throw new ResourceStateConflictError(
           "Replacing an active Agent revision with a staged managed credential is not supported.",
         );
       }
-      const modelSource = await lockModelCredentialSource(
-        state,
-        lockedAgent.namespaceId,
-        harnessAuth,
-      );
+      // Embedded OpenClaw consumes the admitted static value in its Gateway.
+      // Only a Sandbox model needs a Proxy route and a pinned provider policy.
+      if (embeddedModel) {
+        dependencies.requireGatewaySourceDelivery(embeddedModel.tokenServiceInstanceId, compute);
+      }
+      const modelSource = embeddedModel
+        ? undefined
+        : await lockModelCredentialSource(state, lockedAgent.namespaceId, harnessAuth);
       const modelAuthority =
         modelSource &&
         (await resolveModelCredentialAuthority(state, lockedAgent.namespaceId, modelSource));
@@ -1666,7 +1589,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         harnessAuth,
         configuration.values,
       );
-      dependencies.harnessAuth.requireCredentialSourceDrivers(harnessAuth, sandbox);
+      if (!embeddedModel) {
+        dependencies.harnessAuth.requireCredentialSourceDrivers(harnessAuth, sandbox);
+      }
       const modelTemplate =
         modelSource && modelAuthority?.kind === "static_template"
           ? { sourceId: modelSource.id, version: modelAuthority.template }
@@ -1684,14 +1609,13 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         modelTemplate,
       );
       const credentialSources = admittedSources.snapshots;
-      const { secretBindings, secretDriver, gatewayTokenServiceInstanceId } =
-        await admitConfigurationSecrets(
-          state,
-          principalId,
-          lockedAgent,
-          compute,
-          metadata.secretBindings,
-        );
+      const { secretBindings, gatewayTokenServiceInstanceId } = await admitConfigurationSecrets(
+        state,
+        principalId,
+        lockedAgent,
+        compute,
+        metadata.secretBindings,
+      );
       const admittedConfiguration = agentRuntimeConfiguration(
         configuration.values,
         revisionHarness,
@@ -1942,12 +1866,18 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         executionAdmission,
         ...(credentialDeployment === undefined ? {} : { credentialDeployment }),
       };
-      assertExecutionAdmission(execution);
+      const admission = {
+        ...execution,
+        harness: revisionHarness,
+        harnessAuth,
+        credentialSources,
+        repositoryCredentials,
+      };
+      assertExecutionAdmission(admission);
       try {
         if (compute.validateExecutionAdmission === undefined) {
-          assertExecutionReleaseAllowed(execution);
+          assertExecutionReleaseAllowed(admission);
         } else {
-          const admission = { ...execution, harnessAuth, credentialSources, repositoryCredentials };
           compute.validateExecutionAdmission(admission, delivery?.owner);
         }
       } catch {
@@ -1957,6 +1887,8 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       }
       const policyScope = {
         repositoryCredentials: repositoryCredentials !== undefined,
+        // Model routes use ANY_EXECUTABLE, so a hosted plugin qualifies and keeps the
+        // Installation's credential-free artifact rules for each declared Codex executable.
         ...(dedicatedCodex &&
           (fixedPat || !hasEnabledPlugin) && {
             pluginArtifactConsumer: hostedAccountRequests?.length
@@ -1991,6 +1923,20 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         lockedAgent.executionMode,
         configuration.values,
       );
+      const proxySource = await dependencies.authorizeNetworkProxySource(
+        principalId,
+        namespace.id,
+        lockedAgent.networkProxy,
+        (id) => state.credentialSources.lockCredentialSource(namespace.id, id),
+      );
+      if (proxySource) {
+        await dependencies.authority.authorizeAgentPrincipal(
+          principalId,
+          lockedAgent,
+          "operate",
+          proxySource.sourceRef,
+        );
+      }
       const revisionDraft: AgentRevision = {
         id: revisionId,
         ...execution,
@@ -2010,6 +1956,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         ...(lockedAgent.networkProxy === undefined
           ? {}
           : { networkProxy: lockedAgent.networkProxy }),
+        ...(proxySource === undefined
+          ? {}
+          : { networkProxyTokenServiceInstanceId: proxySource.tokenServiceInstanceId }),
         harness: revisionHarness,
         compute: {
           id: compute.id,
@@ -2020,7 +1969,6 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         },
         ...(sandbox === undefined ? {} : { sandboxDriverId: sandbox.id }),
         ...(sandboxPolicy === undefined ? {} : { sandboxPolicy }),
-        ...(secretDriver === undefined ? {} : { secretDriverId: secretDriver.id }),
         ...(Object.keys(secretBindings).length === 0 ? {} : { secretBindings }),
         ...(gatewayTokenServiceInstanceId === undefined ? {} : { gatewayTokenServiceInstanceId }),
         ...(pluginState === undefined ? {} : { plugins: pluginState }),
@@ -2072,9 +2020,17 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       }
 
       const candidate = prepareComputeRevision(compute, revisionDraft);
+      if (delivery !== undefined) {
+        // Namespace locks alone cannot serialize owners admitted by overlapping API processes.
+        await state.installations.holdCredentialProxyAdmission();
+        if (await state.revisions.hasConflictingCredentialProxyRevision(delivery.owner.ref)) {
+          throw new ResourceStateConflictError(CREDENTIAL_PROXY_SELECTION_CONFLICT_MESSAGE);
+        }
+      }
       await admittedSources.assertTemplatesCurrent();
-      if (gatewayTokenServiceInstanceId !== undefined) {
-        dependencies.requireGatewaySourceDelivery(gatewayTokenServiceInstanceId, compute);
+      const startupOwner = gatewayTokenServiceInstanceId ?? embeddedModel?.tokenServiceInstanceId;
+      if (startupOwner !== undefined) {
+        dependencies.requireGatewaySourceDelivery(startupOwner, compute);
       }
       // Database locks do not freeze process-local selections across awaited Driver calls.
       if (prepared !== undefined) {
@@ -2095,7 +2051,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         if (
           owner === undefined ||
           owner !== delivery.owner ||
-          owner.require("sandbox") !== sandbox ||
+          dependencies.sandboxDriver() !== delivery.sandbox ||
           owner.require("credential_proxy") !== delivery.proxy
         ) {
           throw new DependencyUnavailableError(

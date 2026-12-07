@@ -23,7 +23,7 @@ import {
   type CreateConfigurationBody,
   type PluginDesiredState,
   type ResourceRef,
-  type SecretReference,
+  type CredentialSourceReference,
   type ValidateAgentCreateBody,
 } from "../../packages/contracts/src/index.ts";
 import type { PlatformStateStore } from "../../packages/occ/src/index.ts";
@@ -521,32 +521,34 @@ test("Agent create preflight applies the required Configuration Driver admission
   });
 });
 
-test("Agent create preflight checks Configuration Secret Namespace scope without reading saved Secrets", async (t) => {
+test("Agent create preflight checks Configuration Source scope without reading saved Sources", async (t) => {
   const f = await setupConfigurationAdmission(t);
-  const secret = await f.createSecret(
+  const { ref: own } = await f.createStaticSource(
     f.namespace.id,
     "preflight-webhook-token",
     "synthetic-preflight-webhook-token",
   );
-  const own: SecretReference = { kind: "secret", namespaceId: f.namespace.id, id: secret.id };
   const foreign = { ...own, namespaceId: `ns_${randomUUID()}` };
-  const missing = { ...own, id: `sec_${randomUUID()}` };
-  const configurationFor = (source: SecretReference): CreateConfigurationBody => ({
+  const missing = { ...own, id: `cs_${randomUUID()}` };
+  const configurationFor = (source: CredentialSourceReference): CreateConfigurationBody => ({
     kind: "agent",
     values: { cron: { webhookToken: "${PREFLIGHT_WEBHOOK_TOKEN}" } },
     secretBindings: {
       PREFLIGHT_WEBHOOK_TOKEN: { source, delivery: { type: "env" } },
     },
   });
-  await f.expectRefused(configurationFor(foreign), "Secret references cannot cross Namespaces.");
+  await f.expectRefused(
+    configurationFor(foreign),
+    "Credential Source references cannot cross Namespaces.",
+  );
 
   // A missing same-Namespace source passes the request-only check. Only the actual write
-  // reads the saved Secret and returns 404; preflight must not reveal whether it exists.
+  // reads the saved Source and returns 404; preflight must not reveal whether it exists.
   const unsavedSource = configurationFor(missing);
   await f.acceptWithoutWrites(unsavedSource);
   const missingSave = await f.withoutWrites(() => f.save(unsavedSource));
   assert.equal(
-    f.fixtureResponse(missingSave, 404, ErrorResponse, "save missing Secret reference").error.code,
+    f.fixtureResponse(missingSave, 404, ErrorResponse, "save missing Source reference").error.code,
     "NOT_FOUND",
   );
   await f.expectAccepted(configurationFor(own));

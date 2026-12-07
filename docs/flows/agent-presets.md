@@ -1,7 +1,7 @@
 ---
 created: 2026-09-21
-updated: 2026-12-04
-last_updated_session: authoring-run/1e6a74c3-3a5f-4c42-90aa-77cbec6d6150
+updated: 2026-12-06
+last_updated_session: authoring-run/39c43220-0259-4a69-a4dc-46ebca196479
 ---
 
 # Agent Presets flow
@@ -167,13 +167,11 @@ in its own transaction.
 
 `apps/controller/src/console/agents/presets.mts:createPresetFields`
 
-[`createPresetFields`](../../apps/controller/src/console/agents/presets.mts),
-the chooser, lists readable Preset summaries, requiring Namespace read, and reads
-a selection once. `agents/create.mts:renderCreateAgent` opens a new form with
-**No Preset**; the chooser's status names a listed `default-codex`, which
-**Start with default Preset** applies, after any variables. A failed list read disables **Preset** and
-states why. `renderAgentForm` puts the chooser first on the **Basics** tab;
-**No Preset** empties a filled form. Normal creation authorization applies.
+`agents/create.mts:renderCreateAgent` opens **Basics** with **No Preset**.
+[The chooser](../../apps/controller/src/console/agents/presets.mts) lists visible
+Presets with Namespace `read` and reads each selection once. **Start with default
+Preset** applies `default-codex` after any variables. **No Preset** clears an
+applied draft unless declined.
 
 `console-assets.ts:readConsoleAsset` serves the public
 [`default-codex`](../../deploy/presets/default-codex.json) as
@@ -199,13 +197,15 @@ select another Preset or ask a Preset editor to fix the template. Null primaries
 unset so users can choose a model; partial Presets and valid roster-only selections
 still open.
 
-Rendering makes no requests. **Use Preset** confirms discarding changes, then
-fills a new form with rendered settings and optional ephemeral Secret metadata
-for grants. The chooser moves password values into the masked credential input
-and clears detached controls; later Preset changes cannot alter the form. Before
-saving, **Start over** confirms discard and opens a new form. A successful or
-uncertain save disables **Preset** and restart and uses ordinary creation recovery.
-On submit, `refuseUnused` stops Create while a chosen Preset is unused and focuses **Preset**.
+Rendering makes no requests. **Use Preset** copies settings and temporary grant
+metadata, moves passwords to the masked input and clears detached controls.
+Later template edits leave the draft intact. Replacement and restart confirm discard.
+
+Before creation or `create.mts:savePatSource`, `refuseUnused` focuses an unused
+choice and blocks writes. Even during list reload or failure, users can dismiss
+a restored choice and keep their draft. Late results respect dismissal. A failed
+list otherwise disables selection. Saved credentials and uncertain writes lock
+selection and restart.
 
 The form retains chooser state and each variable's `configuration.values` path. If a
 Create refusal starts `Configuration setting <path>`, names a setting filled by a Preset
@@ -216,7 +216,7 @@ the server's sentence and focuses the first. Feedback names variables, never val
 quoted segment such as `models["openai/gpt 5"]` is one key. A failed Preset load focuses
 the **Preset** select.
 
-`apps/controller/src/console/console.mjs:loadPage`
+`apps/controller/src/console/console.mts:loadPage`
 
 `loadPage` captures JSON, model controls, workspace files, repositories, staged Secret
 references and the chooser's state per user/Namespace before resetting views.
@@ -328,6 +328,7 @@ Agent and Configuration. Preset edits leave drafts and saved versions unchanged.
 
 ## Changelog
 
+- 2026-12-06 15:10: Trace Preset choice before token storage. (authoring-run/39c43220-0259-4a69-a4dc-46ebca196479 - e55715e7642463a2a4016b53477c81640d4d34f4)
 - 2026-12-04 08:00: Trace fixed model Sources. (authoring-run/1e6a74c3-3a5f-4c42-90aa-77cbec6d6150 - 204c08269b31b4e90eacaea8c68c4ba249dc6910)
 - 2026-11-25 06:43: Trace authorization and locking for direct Preset deletion. (authoring-run/45279767-5ec8-49ae-a32f-464aab2a86dc - 738d973508be39f8c8f426d7e4688d209d094404)
 - 2026-11-22 12:08: Explain how Preset PATCH rechecks the update grant under the Namespace lock. (authoring-run/fa04a724-f976-4d2d-8880-441c38f9f34d - ec37f064957a64fb8b8f4185ae17de6ca86f0b7a)

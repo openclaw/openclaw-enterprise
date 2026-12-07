@@ -1,7 +1,7 @@
 ---
 created: 2026-08-25
 updated: 2026-12-04
-last_updated_session: authoring-run/7d28db2f-fbed-4f0b-a29a-62c3b415cf21
+last_updated_session: authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2
 ---
 
 # Production Startup Flow
@@ -38,7 +38,7 @@ graph TD
     end
     subgraph Helm["Helm-owned startup"]
         RD --> E["Run Helm install once with attempt marker"]
-        E --> F["Initialization Job validates mounted Installation"]
+        E --> F["Check Installation with Helm routing"]
         F -->|Startup checks pass| V{"PostgreSQL before 17?"}
         V -->|Yes| P["Refuse initialization before migration DDL"]
         V -->|No| O{"Canonical migration history?"}
@@ -81,12 +81,10 @@ Queries reconnect.
 
 `scripts/diagnose-kubernetes-prerequisites.ts:diagnose`
 [checks prerequisites](../guides/deploy/prerequisite-diagnosis.md).
-It pins kubeconfig and any selected `KUBERC` policy. Without a policy,
-`--require-kuberc` fails and exec needs explicit opt-out. Only `ENOENT` or
-`ECONNREFUSED` triggers a reconnect during proxy startup. On exit or timeout
-before connection, the tool reports no GET sent. It rechecks policy before
-each GET and never follows redirects or replays requests.
-Service checks compare NetworkPolicy egress grants.
+It pins kubeconfig and selected `KUBERC` policy. Without policy,
+`--require-kuberc` fails and exec needs explicit opt-out. It retries proxy startup only for `ENOENT` or `ECONNREFUSED`,
+reports unsent requests, rechecks policy per GET and never follows redirects
+or replays requests. It compares Service egress grants.
 [EKS inventory](../guides/deploy/prerequisite-diagnosis.md#collect-eks-addresses)
 verifies account, ARN, endpoint and CA. TLS hostname matching ignores ASCII case
 and preserves kubectl's SNI. It reads EKS interfaces, the API Service and
@@ -95,15 +93,11 @@ stops output.
 
 `deploy/helm/openclaw-enterprise/values.yaml:1`
 
-Keep values, Installation YAML and credentials outside the checkout. Helm
-selects images, endpoint, Secret names, placement and egress.
-`openclaw.validate` limits DNS-1123 release Namespace labels to 63 characters.
-Installation YAML selects Drivers, Backends, runtime images, projected identity,
-networking and storage.
-
-File-backed Secrets supply Installation startup, database URLs/optional CA, Better Auth
-signing, and optional ChatGPT administrator credentials. Helm neither synchronizes
-inputs, rewrites Driver configuration, nor infers runtime images.
+Keep files outside the checkout. Helm selects images, endpoints, placement,
+egress and Secret names. Release Namespace labels must fit 63 characters.
+Installation YAML selects Drivers, Backends, runtime images, projected identity, network
+and storage. Secrets supply startup YAML, database credentials and optional CA,
+Better Auth signing and optional ChatGPT administrator credentials.
 
 ### 2. Precreate the bootstrap credential Secret
 
@@ -123,11 +117,11 @@ them. Editing retained files does not rotate credentials.
 kubeconfig/chart/values, checks release states and syncs intent and its directory.
 A failed stdout notice names and preserves intent; dispatch stops. Otherwise the
 CLI syncs the unknown marker before Helm. `observeInstallationJob` records the
-first recognized, attempt-matched install Job UID. Report errors leave Helm's
-outcome unchanged and never replay install.
+first recognized, attempt-matched Job UID. Reporting errors preserve Helm's
+outcome and never replay install.
 
-Template failures add [offline-render guidance](../guides/deploy/production-handoff.md#record-the-initialization-job-for-handoff).
-Helm stderr is bounded to 4 MiB in memory; raw diagnostics are not printed or saved.
+Template failures link to [offline rendering](../guides/deploy/production-handoff.md#record-the-initialization-job-for-handoff).
+The CLI caps Helm stderr at 4 MiB in memory only.
 
 `deploy/helm/openclaw-enterprise/templates/bootstrap-networkpolicies.yaml:1`
 installs isolation before the Job; it and later policies grant configured
@@ -139,32 +133,33 @@ Jobs during connected installs. Offline rendering cannot check this; lookup
 neither locks names nor verifies database/volume freshness.
 
 `openclaw.validate` in `deploy/helm/openclaw-enterprise/templates/_helpers.tpl`
-checks routing, ports and peer labels. See [routing opt-out](../guides/deploy/workspace-routing.md#explicit-opt-out)
+checks ports and peers. See [routing opt-out](../guides/deploy/workspace-routing.md#explicit-opt-out)
 and [refused values](../guides/deploy/production-upgrade-recovery.md#correct-values-the-candidate-refuses).
 
 Helm runs `deploy/helm/openclaw-enterprise/files/check-installation.mjs`
-(generated from `deploy/helm/src/check-installation.ts`) before migration, bootstrap
-and API rollout. `files/migrate-selected-image.cjs` validates the image's
-`db:migrate:production` entry and forwards arguments in-process. Flagged modes
-require `NODE_ENV=production`. Bare legacy entries permit only unflagged apply.
-`formatStartupConfigurationFailure` and `configurationLogDetails` report
-up to 32 fields without values.
+(from `deploy/helm/src/check-installation.ts`) before migration, bootstrap and
+rollout. `files/migrate-selected-image.cjs` validates `db:migrate:production`
+and forwards arguments in-process. Flags require `NODE_ENV=production`.
+Legacy entries accept only unflagged apply. `formatStartupConfigurationFailure`
+and `configurationLogDetails` report up to 32 field names.
 
-For [OpenShell custody](../reference/credential-sources/openshell.md),
-[Installation validation](../../apps/controller/src/composition/installation-config.ts)
-requires Kubernetes Compute, paired Sandbox and Proxy, and a fixed authenticated HTTPS Backend.
-Helm shares the optional operator Secret between API and Worker.
-Startup and the hook require matching mount and `operatorTls` paths or neither.
-The hook checks paths without reading operator keys.
+[Startup](../../apps/controller/src/composition/installation-config.ts)
+checks Sandbox–Proxy compatibility. Admin Settings lists the Proxy.
+[OpenShell custody](../reference/credential-sources/openshell.md) requires the pair,
+Kubernetes Compute and a matching fixed authenticated HTTPS Backend. API and Worker
+share the optional operator Secret. Startup and the hook require
+matching mount and `operatorTls` paths or neither. The hook reads paths only.
 [Activation](../../apps/controller/src/composition/token-service.ts) checks Gateway store identity.
 
-`openclaw.listenerEnv` supplies routing settings.
-`requireChartGatewayRouting` reports mismatched fields without values.
-Strands Box checks configured Worker ReplicaSet reads and TCP 18791 egress.
-Verify live access separately.
+Helm supplies `OCC_CHART_GATEWAY_ROUTING` even when disabled.
+[`effectiveComputeSelection`](../../apps/controller/src/composition/gateway-routing.ts)
+rejects duplicate Installation routing, checks the Agent port and supplies
+[Compute settings](../reference/gateway-routing.md#routing-configuration)
+before validation. `requirePublicOriginIsolation` checks cookie and admin scope.
 
-The hook validates its name and distinct database Secret keys. Both database
-containers can mount the [CA](../reference/settings/production.md).
+Strands Box checks Worker ReplicaSet reads and TCP 18791 egress. Verify live access.
+
+The hook checks its name and distinct [database keys](../reference/settings/production.md). Both containers support CA mounts.
 
 For [handoff](../guides/deploy/production-handoff.md#resume-an-installation-in-progress),
 `internal/occcli/installation_doctor.go:installationHandoffCommand` verifies the receipt
@@ -283,9 +278,9 @@ The Kubernetes Compute Driver checks API server version and authenticated Namesp
 Below 1.35, the API logs both versions (`compute.preflight-warning`) and continues.
 Preflight fails on invalid versions, unreachable API or failed Namespace access.
 
-The worker validates settings, connects as the application role, loads Drivers,
-checks IAM, runs Compute preflight, emits `worker.started` and polls durable
-Namespace/AgentRevision work. Readiness requires fresh queue health.
+API and Worker check the [selected Proxy](../reference/drivers/selection.md#select-a-credential-proxy)
+against retained revisions. The Worker emits `worker.started`
+before polling. Readiness requires fresh queue health.
 
 `apps/controller/src/composition/installation-config.ts:loadInstallationConfiguration`
 
@@ -330,7 +325,7 @@ The shell initializes the missing annotation, patches with UID and
 - Check credential Secret names and keys only. Missing Secrets prevent mounts.
   `BOOTSTRAP_INPUT_INVALID` indicates rejected contents.
 - Upgrade Jobs omit bootstrap projections. Rendering proves neither mounts nor authentication.
-- For initialization, [verify Job completion](../guides/deploy/production-handoff.md#resume-an-installation-in-progress)
+- [Verify Job completion](../guides/deploy/production-handoff.md#resume-an-installation-in-progress)
   before checking API and worker rollouts.
 - `pnpm db:migrate:production --check` checks history without applying migrations.
   On `MIGRATION_HISTORY_UNSUPPORTED`, inspect the database. Initialization never repairs the ledger.
@@ -375,14 +370,20 @@ The shell initializes the missing annotation, patches with UID and
 
 ## Changelog
 
+- 2026-12-04 14:58: Use the same routing schema at startup and in Compute. (authoring-run/8d9f9ea3-1a82-4efc-9d56-6970ff58adf2 - f76f20ffbdbcb1d8567cfdfa300601158ee74efb)
 - 2026-12-04 10:31: Detect changing EKS addresses. (authoring-run/7d28db2f-fbed-4f0b-a29a-62c3b415cf21 - 00cd8bbeae5478bd83f457bfc6479e2ea328af3f)
 
 - 2026-12-04 08:58: Check the shared OpenShell operator mount against the Installation. (authoring-run/a3240340-2544-46d7-a96a-401477a1aa7f - 17f59e94fb153c2d6506c3c499aede52d75a8e33)
+
+- 2026-12-04 03:56: Trace explicit Credential Proxy selection at startup and in Settings. (authoring-run/8cc81560-2f25-4ca5-b651-205fec48df7c - 8fa2842552a1948a5d3674f6ffe26c266adefb6f)
+
 - 2026-12-04 01:17: Check Worker operator paths. (authoring-run/f4cf615b-a84f-4e0d-8048-4dd8f5955ff7 - 1bc403436d3c8155f7cd784aafe227a8a68b61bf)
 
 - 2026-12-04 01:03: Limit the optional operator mount to the API. (authoring-run/8f708615-944f-49a1-b7d7-26d762f2e9c4 - b9b83ef05096adbafbcdc8f7ef968019850d6aef)
 
 - 2026-12-04 00:56: Trace OpenShell selection, operator credentials and store validation. (authoring-run/8f708615-944f-49a1-b7d7-26d762f2e9c4 - c724b0760a6723f2a39c97505f4676bb20e91c65)
+
+- 2026-12-03 16:46: Trace Helm routing before Driver validation. (authoring-run/bade3596-b567-40b2-8c73-884e186a2a89 - fce5826eed04134aa78562459aac4635bbd83cdd)
 
 - 2026-12-03 19:54: Document EKS hostname matching. (authoring-run/9d63c001-36f9-4304-b0bd-120b039b25a1 - 629bfb87f3d5e074f16d4abbd0794229ea32131c)
 

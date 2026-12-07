@@ -61,7 +61,6 @@ import {
   RuntimeLogsError,
   type RuntimeLogsErrorCode,
   ScopeViolationError,
-  SecretBindingDriverError,
   SecretBindingValidationError,
   SecretStorageDriverError,
   SecretValueError,
@@ -1050,16 +1049,6 @@ const cases = [
       status: 503,
       code: "DEPENDENCY_UNAVAILABLE",
       message: DEPENDENCY_UNAVAILABLE,
-    },
-  ],
-  [
-    "a Configuration Secret binding the selected Secret Driver cannot serve names the fix",
-    new SecretBindingDriverError(),
-    {
-      status: 503,
-      code: "DEPENDENCY_UNAVAILABLE",
-      message:
-        "The selected Secret Driver does not own a Secret the Configuration binds. Bind only Secrets stored through the selected driver: update the Configuration's secretBindings, or assign the Agent another Configuration.",
     },
   ],
   [

@@ -14,7 +14,6 @@ import { RUNTIME_WRAPPER_COMMAND } from "../../apps/controller/src/drivers/compu
 import { nodeProgramArguments } from "../../apps/controller/src/drivers/compute/node-program.ts";
 import { normalizeOpenAiBaseUrl } from "../../apps/controller/src/drivers/openai-endpoint.ts";
 import { openShellProviderName } from "../../apps/controller/src/backends/openshell/backend.ts";
-import { resolveModelCredentialPreset } from "../../apps/controller/src/composition/model-credential-presets.ts";
 import {
   failureSecrets,
   maskPrivateKeyLines,
@@ -62,6 +61,7 @@ import {
   openShellGatewayName,
   openshellHash as hash,
   registerOpenShellInstallationCleanups,
+  waitForOpenShellWorkerCompletion,
   waitForOpenShellRevisionActivation,
 } from "../helpers/openshell-kubernetes-real.mjs";
 import { boundedTeardown } from "../helpers/bounded-teardown.ts";
@@ -445,34 +445,6 @@ function nativeCodexConfiguration(gatewayAuth) {
   return configuration;
 }
 
-function modelNetworkGrants(architecture, modelProvider, harnessId) {
-  const preset = resolveModelCredentialPreset({
-    presetId: modelSourceType,
-    configuration:
-      harnessId === "codex"
-        ? nativeCodexConfiguration()
-        : createHarnessConfiguration("openclaw", providerModel),
-    harness: { id: harnessId, mode: "dedicated", configuration: { modelProvider } },
-  });
-  assert.ok(preset, "The Installation requires an approved model credential preset.");
-  const platform = { amd64: "x64", arm64: "arm64" }[architecture];
-  assert.ok(platform, "The Installation requires a supported Kubernetes node architecture.");
-  const binaries = preset.defaultBinary
-    ? [preset.defaultBinary]
-    : preset.binaries.filter((path) => path.includes(`-linux-${platform}/`));
-  assert.equal(binaries.length, 1, "Select exactly one runtime executable for model requests.");
-  const destinations = new Map(
-    preset.destinations.map(({ host, port }) => [`${host}:${port}`, { host, port }]),
-  );
-  // The ceiling allows admission to install the preset's exact HTTP methods and paths.
-  return [...destinations.values()].map(({ host, port }, index) => ({
-    id: `model-${index}`,
-    binary: binaries[0],
-    host,
-    ports: [{ from: port, to: port }],
-  }));
-}
-
 function nativeOpenClawConfiguration(gatewayAuth, controlUiOrigins = []) {
   const configuration = createHarnessConfiguration("openclaw", providerModel);
   configuration.models.providers.openai.baseUrl = modelBaseUrl;
@@ -507,14 +479,7 @@ function workspaceGatewayHostname(workspaceGateway) {
 
 async function assertWorkerCompleted(options) {
   try {
-    await waitFor(options.description, () =>
-      options.events.find(
-        (event) =>
-          event.event === "worker.completed" &&
-          event.revisionId === options.revisionId &&
-          event.outcome === "success",
-      ),
-    );
+    await waitForOpenShellWorkerCompletion(waitFor, options);
   } catch (error) {
     await writeWorkerCompletionDiagnostics(options);
     throw error;
@@ -2153,22 +2118,6 @@ async function prepareProductionInstallation(
       protocol: "openai-responses",
       baseUrl: modelBaseUrl,
     };
-  }
-  if (withTokenService) {
-    const { items: nodes } = JSON.parse(await kubectl("get", "nodes", "-o", "json"));
-    const architectures = new Set(nodes.map(({ status }) => status.nodeInfo.architecture));
-    assert.equal(
-      architectures.size,
-      1,
-      "Model credential admission requires a single node architecture.",
-    );
-    configuration.sandboxNetworkPolicyCeiling.push(
-      ...modelNetworkGrants(
-        [...architectures][0],
-        configuration.drivers.compute.configuration.runtime.modelProvider,
-        harnessId,
-      ),
-    );
   }
   configuration.drivers.compute.configuration.resources.namespace.quota["limits.memory"] = "20Gi";
   configuration.drivers.compute.configuration.network.pluginStatusProxySourceCidrs =

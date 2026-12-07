@@ -19,6 +19,7 @@ import {
   type DeploymentCredentialBinding,
   type Namespace,
   type ResolvedCredential,
+  type SandboxDriver,
   type TokenServiceSourceInstance,
 } from "@openclaw-enterprise/contracts";
 import {
@@ -29,6 +30,7 @@ import {
 } from "@openclaw-enterprise/occ";
 import { asRecord, numericErrorStatus } from "@openclaw-enterprise/utils";
 import { Check } from "typebox/value";
+import { requireGuardedCreate } from "../../kubernetes/client.ts";
 import { withComputeAbortSignal } from "../../compute/operation-context.ts";
 import type { StrandsBoxSandboxDriver } from "../../sandbox/strands-box/driver.ts";
 
@@ -380,12 +382,49 @@ async function createMaterial(
   requireOwner: () => undefined,
 ) {
   let reply: V1Secret;
-  // Keep local refusals outside the lost-reply path. Nothing has been sent yet.
-  requireOwner();
-  context.signal.throwIfAborted();
+  const dispatch = context.dispatchStagedWrite;
+  if (!dispatch) {
+    throw new DependencyUnavailableError("The Box material requires current Worker authority.");
+  }
+  const create = requireGuardedCreate(target.client);
+  // Keep Worker failures separate from an SDK rejection, even if the transaction
+  // fails after starting the write. The SDK may wrap a refusal at POST dispatch.
+  let refused: { error: unknown } | undefined;
+  let posted = false;
   try {
-    reply = await target.client.create(secret);
+    reply = await create(secret, async (send, stage) => {
+      const guarded = async () => {
+        context.signal.throwIfAborted();
+        requireOwner();
+        try {
+          const pending = send();
+          if (stage === "post") {
+            posted = true;
+          }
+          return { ok: true, value: await pending } as const;
+        } catch {
+          return { ok: false } as const;
+        }
+      };
+      let outcome: Awaited<ReturnType<typeof guarded>>;
+      try {
+        outcome = await dispatch(guarded);
+      } catch (error) {
+        refused = { error };
+        throw error;
+      }
+      if (!outcome.ok) {
+        throw new DependencyUnavailableError("Cannot create the Box credential projection.");
+      }
+      return outcome.value;
+    });
   } catch {
+    if (refused) {
+      throw refused.error;
+    }
+    if (!posted) {
+      throw new DependencyUnavailableError("Cannot create the Box credential projection.");
+    }
     return "lost" as const;
   }
   const acknowledged = reply && inspectMaterial(context, expected, target, reply, secret.data);
@@ -434,21 +473,27 @@ function rotationState(
   secret: V1Secret | undefined,
   refreshed: RefreshTokenRecord | undefined,
   status: ProjectionStatus,
-): DeliveryState {
+): DeliveryState | "expired" {
   if (refreshed && status.current) {
     return status.expiresAt === refreshed.expiresAt ? "current" : "changed";
+  }
+  if (secret && !secret.data?.["tokens.json"]) {
+    return "changed";
   }
   if (bindingSourceType(context, sourceRef.id) === "oauth2-refresh-token") {
     // Custody commits a renewal before its push reaches the Pod, and a refused push
     // stops renewal. The Pod keeps the token it holds until that token expires.
     const expiresAt = (refreshed ?? delivery).expiresAt;
-    return expiresAt !== undefined && Date.parse(expiresAt) > Date.now() ? "pending" : "changed";
+    if (expiresAt === undefined) {
+      return "changed";
+    }
+    if (Date.parse(expiresAt) > Date.now()) {
+      return "pending";
+    }
+    return status.current ? "changed" : "expired";
   }
   const after = status.gitDelivery;
   if (!before || !after || (!before.pending && before.version === after.version)) {
-    return "changed";
-  }
-  if (secret && !secret.data?.["tokens.json"]) {
     return "changed";
   }
   const onlyRepositories = context.revision.credentialDeployment!.bindings.every(
@@ -534,6 +579,10 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     );
     this.id = sandbox.id;
     this.implementation = sandbox.implementation;
+  }
+
+  isPairedWith(sandbox: SandboxDriver): boolean {
+    return sandbox === this.sandbox && this.isPaired();
   }
 
   bindProjectionVerifier(verify: VerifyProjection) {
@@ -670,7 +719,22 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
           }),
         );
         ownerChecks.push(status.requireOwner);
-        states.push(rotationState(context, rotation, secret, refreshed, status));
+        let state = rotationState(context, rotation, secret, refreshed, status);
+        if (state === "expired") {
+          // The previous token can expire while custody is checked, even though a push
+          // replaced it before expiry. Confirm this Source is still stale before failing
+          // permanently. A new entry must pass the full checks on the next observation.
+          const latest = await readSecret(target, "-refresh");
+          context.signal.throwIfAborted();
+          const replacement = observedRefreshTokens(target, latest)[sourceRef.id];
+          state =
+            replacement &&
+            !isDeepStrictEqual(replacement, refreshed) &&
+            Date.parse(replacement.expiresAt) > Date.now()
+              ? "pending"
+              : "changed";
+        }
+        states.push(state);
       }
     }
     const changed = states.includes("changed");
@@ -680,9 +744,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
         check();
       }
     };
-    if (pending) {
-      requireOwners();
-    }
+    requireOwners();
     return {
       uid: projected.uid,
       current: !changed && !pending,
@@ -808,11 +870,23 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
         if (!status.current) {
           refuse();
         }
+        if (status.expiresAt !== delivery.expiresAt) {
+          throw seedReleaseError("mismatch");
+        }
         ownerChecks.push(status.requireOwner);
       }
+      const expiresAt = Math.min(
+        ...deliveries.map(({ expiresAt }) =>
+          expiresAt === undefined ? Infinity : Date.parse(expiresAt),
+        ),
+      );
       const acknowledged = await createMaterial(context, input, target, secret, () => {
         for (const check of ownerChecks) {
           check();
+        }
+        const error = seedReleaseError(expiresAt);
+        if (error) {
+          throw error;
         }
         return undefined;
       });
