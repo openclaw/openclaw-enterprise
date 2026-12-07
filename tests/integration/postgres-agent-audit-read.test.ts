@@ -3,10 +3,10 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import pg from "pg";
 import { Check } from "typebox/value";
-import { RequestId, type AgentAuditPage } from "../../packages/contracts/src/index.ts";
 
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
+import { RequestId, RevisionId, type AgentAuditPage } from "../../packages/contracts/src/index.ts";
 import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
 import { cookieHeaderFromSetCookie } from "../helpers/auth-session.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
@@ -539,11 +539,14 @@ test(
   async (t) => {
     disposableMigrationUrl(migrationUrl, /^\/openclaw_ci_postgres_agent_audit_read_[a-f0-9]{12}$/);
     assert.ok(databaseUrl);
-    // Revision insertion locks the Agent here. Only drop this transaction's reply,
-    // since the same HTTP request also commits separate request audit records.
+    // The POST also commits request audit records. Drop only the reply
+    // to the transaction that inserts the admitted revision.
     const proxy = await commitAckProxy(databaseUrl, {
-      transactionStatement:
-        "SELECT id FROM occ.agents WHERE namespace_id = $1 AND id = $2 FOR KEY SHARE",
+      transactionStatement: `INSERT INTO occ.agent_revisions
+           (id, namespace_id, agent_id, revision_number, backend_id, admitted_spec, gateway_managed_mode, admitted_at, first_deployment_digest,
+            network_proxy_url, network_proxy_credential_source_id, network_proxy_admission, network_proxy_token_service_instance_id)
+           VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, clock_timestamp(), $8, $9, $10, $11, $12)
+           RETURNING admitted_at`,
     });
     const fixture = await createPostgresAgentApp(t, {
       label: "agent-audit",
@@ -561,24 +564,35 @@ test(
 
     proxy.arm();
     const uncertain = await inject("POST", `${path}/deploy`);
-    assert.ok(proxy.observedCommit);
-    assert.equal(uncertain.statusCode, 503, uncertain.body);
-    assert.equal(uncertain.json().error.code, "DEPENDENCY_UNAVAILABLE");
-    assert.match(uncertain.json().error.message, /outcome is unknown/);
-    const requestId = uncertain.json().meta.requestId;
+    assert.ok(
+      proxy.observedCommit,
+      `No revision COMMIT observed (deploy returned HTTP ${uncertain.statusCode})`,
+    );
+    assert.equal(uncertain.statusCode, 503);
+    const failure = uncertain.json();
+    assert.equal(failure.error.code, "DEPENDENCY_UNAVAILABLE");
+    assert.match(failure.error.message, /outcome is unknown/);
+    const requestId = failure.meta.requestId;
     assert.ok(Check(RequestId, requestId));
     assert.equal(uncertain.headers["x-request-id"], requestId);
 
     // Establish which revision committed before the same user deploys again.
     const revisions = await inject("GET", `${path}/revisions`);
     assert.equal(revisions.statusCode, 200, revisions.body);
-    assert.equal(revisions.json().data.length, 2);
-    const [admitted, original] = revisions.json().data;
+    const history = revisions.json().data;
+    assert.equal(history.length, 2);
+    const [admitted, original] = history;
     assert.equal(original.id, revision.id);
-    assert.ok(admitted.id && admitted.id !== revision.id);
+    assert.ok(Check(RevisionId, admitted.id));
+    assert.notEqual(admitted.id, revision.id);
+
     const later = await inject("POST", `${path}/deploy`);
     assert.equal(later.statusCode, 202, later.body);
-    assert.notEqual(later.json().data.id, admitted.id);
+    const accepted = later.json();
+    assert.ok(Check(RevisionId, accepted.data.id));
+    assert.notEqual(accepted.data.id, admitted.id);
+    assert.ok(Check(RequestId, accepted.meta.requestId));
+    assert.notEqual(accepted.meta.requestId, requestId);
 
     const read = await inject("GET", `${path}/audit-events?limit=100`);
     assert.equal(read.statusCode, 200, read.body);
@@ -595,7 +609,7 @@ test(
     const matches = (id: string) =>
       deployments.filter((event) => event.requestId === id).map((event) => event.agentRevisionId);
     assert.deepEqual(matches(requestId), [admitted.id]);
-    assert.deepEqual(matches(later.json().meta.requestId), [later.json().data.id]);
+    assert.deepEqual(matches(accepted.meta.requestId), [accepted.data.id]);
     assert.deepEqual(matches(read.json().meta.requestId), []);
   },
 );
