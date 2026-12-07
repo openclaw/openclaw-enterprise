@@ -857,17 +857,24 @@
       "breakpoints": true
     },
     {
-      "idx": 126,
+      "idx": 125,
       "version": "7",
-      "when": 1787000000126,
-      "tag": "0126_harness_credential_sources",
+      "when": 1787000000125,
+      "tag": "0125_strands_box_github_repository_reads",
       "breakpoints": true
     },
     {
       "idx": 127,
       "version": "7",
       "when": 1787000000127,
-      "tag": "0127_retire_namespace_secrets",
+      "tag": "0127_harness_credential_sources",
+      "breakpoints": true
+    },
+    {
+      "idx": 128,
+      "version": "7",
+      "when": 1787000000128,
+      "tag": "0128_retire_namespace_secrets",
       "breakpoints": true
     }
   ]

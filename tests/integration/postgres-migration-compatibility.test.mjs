@@ -1889,8 +1889,9 @@ test(
       [119, "preEmbeddedModelCredentialSources"],
       [120, "preConfigurationCredentialSources"],
       [121, "preGitHubAssignmentVersion"],
-      [122, "preHarnessCredentialSources"],
-      [123, "preNamespaceSecretRetirement"],
+      [122, "preStrandsBoxGitHubRepositoryReads"],
+      [123, "preHarnessCredentialSources"],
+      [124, "preNamespaceSecretRetirement"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2186,19 +2187,20 @@ test(
           await import("../../packages/occ/src/state/postgres-state.ts");
         const claim = await new PostgresWorkQueue(db.app).claim();
         assert.ok(claim);
-        const pool = new pg.Pool({ connectionString: db.applicationUrl, max: 1 });
-        try {
-          const running = await new PostgresPlatformState(pool).transact((state) =>
-            state.provisioning.beginEffect(claim, {
-              kind: "configuration",
-              targetId: `cfg_${randomUUID()}`,
-            }),
-          );
-          assert.equal(running.status, "running");
-          await assertLegacyConfigurationRefusal(db);
-        } finally {
-          await pool.end();
-        }
+        await withPool(
+          db.applicationUrl,
+          async (pool) => {
+            const running = await new PostgresPlatformState(pool).transact((state) =>
+              state.provisioning.beginEffect(claim, {
+                kind: "configuration",
+                targetId: `cfg_${randomUUID()}`,
+              }),
+            );
+            assert.equal(running.status, "running");
+            await assertLegacyConfigurationRefusal(db);
+          },
+          { max: 1 },
+        );
         continue;
       }
       const setBindings = (bindings) =>
@@ -2313,8 +2315,7 @@ test(
   async (context) => {
     const fixture = await migrationHistoryFixture();
     for (const owner of ["draft", "queued", "revision", "preset"]) {
-      const db = await historyDatabase(context, fixture, `harness_${owner}`, { prefix: 122 });
-
+      const db = await historyDatabase(context, fixture, `harness_${owner}`, { prefix: 123 });
       if (owner === "preset") {
         const namespaceId = `ns_${randomUUID()}`;
         await db.app.query(
@@ -3825,8 +3826,9 @@ test(
       [119, "preEmbeddedModelCredentialSources"],
       [120, "preConfigurationCredentialSources"],
       [121, "preGitHubAssignmentVersion"],
-      [122, "preHarnessCredentialSources"],
-      [123, "preNamespaceSecretRetirement"],
+      [122, "preStrandsBoxGitHubRepositoryReads"],
+      [123, "preHarnessCredentialSources"],
+      [124, "preNamespaceSecretRetirement"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -5765,7 +5767,7 @@ test(
       ok: false,
       code: "MIGRATION_NAMESPACE_SECRETS_REMAIN",
     });
-    await installCanonicalPrefix(db, 123, { from: 94 });
+    await installCanonicalPrefix(db, 124, { from: 94 });
     assert.deepEqual(
       (
         await db.app.query(
@@ -6720,8 +6722,9 @@ test(
       [119, "preEmbeddedModelCredentialSources"],
       [120, "preConfigurationCredentialSources"],
       [121, "preGitHubAssignmentVersion"],
-      [122, "preHarnessCredentialSources"],
-      [123, "preNamespaceSecretRetirement"],
+      [122, "preStrandsBoxGitHubRepositoryReads"],
+      [123, "preHarnessCredentialSources"],
+      [124, "preNamespaceSecretRetirement"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6889,8 +6892,9 @@ test(
       [119, "preEmbeddedModelCredentialSources"],
       [120, "preConfigurationCredentialSources"],
       [121, "preGitHubAssignmentVersion"],
-      [122, "preHarnessCredentialSources"],
-      [123, "preNamespaceSecretRetirement"],
+      [122, "preStrandsBoxGitHubRepositoryReads"],
+      [123, "preHarnessCredentialSources"],
+      [124, "preNamespaceSecretRetirement"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7617,8 +7621,9 @@ test(
       [119, "preEmbeddedModelCredentialSources"],
       [120, "preConfigurationCredentialSources"],
       [121, "preGitHubAssignmentVersion"],
-      [122, "preHarnessCredentialSources"],
-      [123, "preNamespaceSecretRetirement"],
+      [122, "preStrandsBoxGitHubRepositoryReads"],
+      [123, "preHarnessCredentialSources"],
+      [124, "preNamespaceSecretRetirement"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7663,8 +7668,9 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
-                [123, "DROP TABLE"],
-                [122, "ALTER TABLE"],
+                [124, "DROP TABLE"],
+                [123, "ALTER TABLE"],
+                [122, "CREATE FUNCTION"],
                 [121, "CREATE FUNCTION"],
                 // Fail after 0123 replaces the binding validator so rollback must restore it.
                 [120, "ALTER TABLE"],
@@ -7721,6 +7727,7 @@ test(
               ].find(([minimum]) => prefix >= minimum)[1];
         // A fresh install fails inside 0085 after its table exists. Drizzle must
         // roll back the whole install so retry starts from empty history.
+        let rollbackEvent = "ddl_command_start";
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
@@ -7728,6 +7735,14 @@ test(
           // Let the link table go. Abort at the final public table after IAM cleanup.
           failAt =
             "IF to_regclass('occ.credential_source_secrets') IS NOT NULL THEN RETURN; END IF;";
+        } else if (history === "preStrandsBoxGitHubRepositoryReads") {
+          rollbackEvent = "ddl_command_end";
+          failAt = `IF NOT EXISTS (
+            SELECT 1 FROM pg_event_trigger_ddl_commands() cmd
+            WHERE cmd.classid = 'pg_proc'::regclass
+              AND cmd.objid = 'occ.standalone_credential_deployment_is_valid(jsonb,text)'::regprocedure
+              AND cmd.command_tag = 'CREATE FUNCTION'
+          ) THEN RETURN; END IF;`;
         } else if (
           history === "preEmbeddedModelCredentialSources" ||
           history === "preHarnessCredentialSources"
@@ -7847,7 +7862,7 @@ test(
           db,
           db.name,
           `CREATE FUNCTION public.reject_migration_ddl() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN ${failAt} RAISE EXCEPTION 'migration rollback fixture' USING ERRCODE='55000'; END $$;
-        CREATE EVENT TRIGGER reject_migration_ddl ON ddl_command_start WHEN TAG IN ('${rollbackTag}') EXECUTE FUNCTION public.reject_migration_ddl()`,
+        CREATE EVENT TRIGGER reject_migration_ddl ON ${rollbackEvent} WHEN TAG IN ('${rollbackTag}') EXECUTE FUNCTION public.reject_migration_ddl()`,
         );
         assert.deepEqual(
           await runHistoryMigration(

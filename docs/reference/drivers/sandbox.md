@@ -197,6 +197,9 @@ before starting the Harness. `credentialAttachments` remains required by the
 launch interface for compatibility. Bundled Kubernetes Compute passes an empty
 array, and OpenShell refuses nonempty attachments on the managed path.
 
+For a new Box execution release, use the Worker callback under the
+[staged startup write contract](credential-proxy.md#startup-write-dispatch).
+
 ### Sandbox resource identity
 
 `SandboxResourceRef` retains `namespaceName`, `resourceName`, `agentId` and

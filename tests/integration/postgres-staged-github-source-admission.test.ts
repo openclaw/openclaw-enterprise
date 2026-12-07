@@ -44,6 +44,10 @@ import {
   type ComputeRevisionContext,
   type CredentialSource,
 } from "../../packages/contracts/src/index.ts";
+import type {
+  AgentWire,
+  RepositoryOptionListResponse,
+} from "../../packages/contracts/src/api/resources.ts";
 import { OpenClawController } from "../../packages/occ/src/index.ts";
 import { repositoryRemovalWorkKey } from "../../packages/occ/src/repository-withdrawal.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
@@ -963,7 +967,18 @@ function openShellGitCase(mode: "configured" | "live") {
         assert.equal(changed.statusCode, 200, changed.body);
       };
       await change("write");
-      const pair = { githubAppClientId: clientId, githubInstallationId: fixtureInstallationId };
+      // Follow the Console picker. Choose the account before requesting its repositories.
+      const accounts = await request("GET", `${base}/agents/repository-options`);
+      assert.equal(accounts.statusCode, 200);
+      const { data, meta }: RepositoryOptionListResponse = accounts.json();
+      assert.deepEqual(data, []);
+      assert.ok(meta.githubInstallations?.length === 1);
+      const { githubAppClientId, githubInstallationId, accountLogin } =
+        meta.githubInstallations[0]!;
+      assert.equal(accountLogin, "fixture");
+      assert.equal(githubAppClientId, clientId);
+      assert.equal(githubInstallationId, fixtureInstallationId);
+      const pair = { githubAppClientId, githubInstallationId };
       const offered = async () => {
         const response = await request(
           "GET",
@@ -1108,15 +1123,38 @@ function openShellGitCase(mode: "configured" | "live") {
       await run(`agent_revision:${revisionId}:reconcile`);
       // Another serving Agent shares the installation but needs only the second repository.
       const surviving = repositories[1]!;
-      const peer = await create({
+      const selected = {
         ...read,
         repositories: read.repositories.filter(
           ({ repositoryRef }) => repositoryRef === surviving.repositoryId,
         ),
-      });
+      };
+      assert.equal(selected.repositories.length, 1);
+      assert.equal(selected.repositories[0]!.repository, surviving.repository);
+      const peer = await create(selected);
       assert.equal(peer.statusCode, 201, peer.body);
-      const peerId: string = peer.json().data.id;
-      const other = await request("POST", `${base}/agents/${peerId}/deploy`, {});
+      const { id: peerId, repositoryAssignmentVersion: version }: AgentWire = peer.json().data;
+      const { repositoryAssignmentVersion: otherVersion }: AgentWire = created.json().data;
+      const peerPath = `${base}/agents/${peerId}`;
+      assert.ok(version && otherVersion && version !== otherVersion);
+      const empty = { defaultProfile: "github-repository", repositories: [] };
+      const clear = (expectedRepositoryAssignmentVersion: string) =>
+        request("PATCH", peerPath, {
+          configurationId: config.json().data.id,
+          expectedRepositoryAssignmentVersion,
+          repositoryAccess: empty,
+        });
+      // Another Agent's valid version must leave the reviewed choice intact.
+      const refused = await clear(otherVersion);
+      assert.equal(refused.statusCode, 409);
+      assert.deepEqual(refused.json().error.details, [
+        { path: "/expectedRepositoryAssignmentVersion", code: "INVALID_VALUE" },
+      ]);
+      const saved = await request("GET", peerPath);
+      assert.equal(saved.statusCode, 200);
+      assert.deepEqual(saved.json().data.repositoryAccess, selected);
+      assert.equal(saved.json().data.repositoryAssignmentVersion, version);
+      const other = await request("POST", `${peerPath}/deploy`, {});
       assert.equal(other.statusCode, 202, other.body);
       const peerRevisionId: string = other.json().data.id;
       await run(`agent_revision:${peerRevisionId}:reconcile`);
@@ -1443,6 +1481,13 @@ function openShellGitCase(mode: "configured" | "live") {
         metadata: "read",
         contents: "read",
       });
+
+      // Even after the installation loses Issues read, the original version can clear the peer.
+      assert.equal((await clear(version)).statusCode, 200);
+      const cleared = await request("GET", peerPath);
+      assert.equal(cleared.statusCode, 200);
+      assert.deepEqual(cleared.json().data.repositoryAccess, empty);
+      assert.equal(cleared.json().data.repositoryAssignmentVersion, undefined);
       return;
     }
     assert.ok(runtime.repositoryRegistry);

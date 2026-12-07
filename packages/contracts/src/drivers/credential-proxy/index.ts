@@ -420,6 +420,9 @@ export interface CredentialUpdateNotification {
 
 /** Trusted, material-free context for a staged credential deployment. */
 export interface CredentialDeploymentContext {
+  /** Start one prepared credential write under current Worker authority. The callback
+   * must start the effect synchronously. Its result settles outside the transaction. */
+  readonly dispatchStagedWrite?: (<T>(send: () => Promise<T>) => Promise<T>) | undefined;
   readonly namespace: Readonly<Namespace>;
   readonly revision: Readonly<AgentRevision>;
   readonly signal: AbortSignal;
