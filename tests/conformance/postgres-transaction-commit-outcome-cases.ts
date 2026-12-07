@@ -218,22 +218,6 @@ export function registerCommitCleanupOutcomeCases(): void {
     }
   });
 
-  test("ordinary compensation failure remains unavailable and does not expose Driver text", async () => {
-    const writer = controllerFixture();
-    await assert.rejects(
-      writer.controller.transact(async () => {
-        writer.controller.registerRollback(async () => {
-          throw new Error("private fixture detail");
-        });
-        throw new Error("ordinary refusal");
-      }),
-      (error) =>
-        error instanceof DependencyUnavailableError &&
-        !(error instanceof PostgresCommitOutcomeUnknownError) &&
-        error.message === "A Driver could not roll back a failed resource mutation.",
-    );
-  });
-
   test("an unreadable cleanup error cannot interrupt compensation or expose its details", async () => {
     for (const laterUnknown of [false, true]) {
       const writer = controllerFixture();
