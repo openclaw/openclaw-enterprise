@@ -94,9 +94,8 @@ async function assertRoleValidation(controller: TestController, namespaceId: str
   assert.deepEqual(lifecycleError.details, [
     { path: "/permissions/0/action", code: "INVALID_VALUE" },
   ]);
-  // create is checked on the Namespace collection and this API binds only exact resources,
-  // so every binding of such a Role would be refused; Role creation refuses it first and
-  // points at the first create Permission.
+  // Namespace Roles cannot grant create. Installation-configured Roles have a separate
+  // targetless ServicePrincipal grant path, but do not pass through this Role-creation route.
   const createKinds = [
     "agent",
     "configuration",
@@ -123,7 +122,7 @@ async function assertRoleValidation(controller: TestController, namespaceId: str
       ]);
       assert.equal(
         rejectedError.message,
-        `Namespace IAM Roles cannot grant create Permissions: ${resourceKind}:create. Create is checked on the Namespace, and this API binds only exact resources; omit them from the Role.`,
+        `Namespace IAM Roles cannot grant create Permissions: ${resourceKind}:create. Use an Installation-configured Role for a ServicePrincipal grant instead.`,
       );
     }
   }
@@ -136,9 +135,9 @@ async function assertRoleValidation(controller: TestController, namespaceId: str
     { path: "/permissions/1/action", code: "INVALID_VALUE" },
   ]);
   assert.ok(Array.from(allCreatesError.message).length <= 256, allCreatesError.message);
-  assert.match(
+  assert.equal(
     allCreatesError.message,
-    /^Namespace IAM Roles cannot grant create Permissions: agent:create, .* and \d+ more\. .*omit them from the Role\.$/,
+    "Namespace IAM Roles cannot grant create Permissions: agent:create, configuration:create, credential_source:create, preset:create, secret:create, service_account:create. Use an Installation-configured Role for a ServicePrincipal grant instead.",
   );
   const roles = await controller.request("GET", `/namespaces/${namespaceId}/iam/roles`);
   const { data: rolesData } = checkedBody(roles, 200, IAMRoleListResponse);
@@ -182,6 +181,21 @@ async function assertAccessBindingConflicts(
         ...body,
       },
     });
+  for (const [body, path] of [
+    [{ resourceKind: "namespace" }, "/resourceId"],
+    [{ resourceId: namespaceId }, "/resourceKind"],
+  ] as const) {
+    const rejected = await controller.request("POST", bindingPath, {
+      body: {
+        subjectKind: "identity",
+        subjectId: memberId,
+        roleId: readerId,
+        ...body,
+      },
+    });
+    const { error: rejectedError } = assertApiError(rejected, 400, "INVALID_REQUEST", path);
+    assert.deepEqual(rejectedError.details, [{ path, code: "INVALID_VALUE" }]);
+  }
   for (const [body, path] of [
     [{ resourceId: otherId }, "/resourceId"],
     [{ roleId: foreignRoleId }, "/roleId"],

@@ -156,6 +156,128 @@ async function verifyGatewayStartupCredentials(f, agent, stopQaAgent) {
   });
 }
 
+async function verifyNamespaceServicePrincipalRoleBinding(f, agent) {
+  const { registerQaSecret } = await import("../helpers/qa-secrets.ts");
+  const namespaceId = agent.namespaceId;
+  // This principal belongs to the Namespace but is not owned by the Agent.
+  const servicePrincipal = await f.api(
+    "POST",
+    `/namespaces/${namespaceId}/iam/service-principals`,
+    {},
+  );
+  let serviceKeyId;
+  let bindingId;
+  let secretId;
+  const cleanupErrors = [];
+  let scenarioFailed = false;
+  let scenarioFailure;
+
+  try {
+    // Issue the identity's key before the grant so the same credential proves the binding's effect.
+    const key = await f.api("POST", "/api/auth/service-keys", {
+      name: `qa-role-${randomUUID().slice(0, 8)}`,
+      namespaceId,
+      servicePrincipalId: servicePrincipal.id,
+    });
+    serviceKeyId = key.id;
+    registerQaSecret(key.key);
+
+    const binding = await f.api("POST", `/namespaces/${namespaceId}/iam/access-bindings`, {
+      subjectKind: "identity",
+      subjectId: servicePrincipal.id,
+      roleId: "role_config_qa_service_principal_secret_creator",
+    });
+    bindingId = binding.id;
+    assert.equal(binding.namespaceId, namespaceId);
+    assert.equal(binding.subjectId, servicePrincipal.id);
+    assert.equal(binding.roleId, "role_config_qa_service_principal_secret_creator");
+    assert.equal(Object.hasOwn(binding, "resourceKind"), false);
+    assert.equal(Object.hasOwn(binding, "resourceId"), false);
+
+    const request = async (method, path, expectedStatus, body) => {
+      const response = await fetch(`${f.apiUrl}${path}`, {
+        method,
+        headers: {
+          "x-api-key": key.key,
+          ...(body === undefined ? {} : { "content-type": "application/json" }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        signal: AbortSignal.timeout(30_000),
+      });
+      assert.equal(response.status, expectedStatus, `${method} ${path}: HTTP ${response.status}`);
+      return response.status === 204 ? undefined : response.json();
+    };
+    const secretValue = `qa-secret-${randomUUID()}`;
+    registerQaSecret(secretValue);
+    // The configured Role grants only secret:create; creation must not imply Secret read.
+    const created = await request("POST", `/namespaces/${namespaceId}/secrets`, 201, {
+      name: `qa-created-${randomUUID()}`,
+      value: secretValue,
+    });
+    secretId = created.data.id;
+    assert.equal(Object.hasOwn(created.data, "value"), false);
+
+    const readDenied = await request("GET", `/namespaces/${namespaceId}/secrets/${secretId}`, 403);
+    assert.equal(readDenied.error.code, "FORBIDDEN");
+
+    // Reuse the same key to prove revocation takes effect without credential rotation.
+    await f.api("DELETE", `/namespaces/${namespaceId}/iam/access-bindings/${bindingId}`);
+    bindingId = undefined;
+    const valueAfterRevocation = `qa-revoked-${randomUUID()}`;
+    registerQaSecret(valueAfterRevocation);
+    const createDenied = await request("POST", `/namespaces/${namespaceId}/secrets`, 403, {
+      name: `qa-revoked-${randomUUID()}`,
+      value: valueAfterRevocation,
+    });
+    assert.equal(createDenied.error.code, "FORBIDDEN");
+
+    await f.record("namespace-service-principal-role-binding", {
+      namespaceId,
+      servicePrincipalId: servicePrincipal.id,
+      bindingId: binding.id,
+      createdSecretId: secretId,
+      createAllowedBeforeRevocation: true,
+      readDenied: true,
+      createDeniedAfterRevocation: true,
+    });
+  } catch (error) {
+    scenarioFailed = true;
+    scenarioFailure = error;
+  }
+
+  for (const cleanup of [
+    bindingId === undefined
+      ? undefined
+      : () => f.api("DELETE", `/namespaces/${namespaceId}/iam/access-bindings/${bindingId}`),
+    serviceKeyId === undefined
+      ? undefined
+      : () => f.api("DELETE", `/api/auth/service-keys/${serviceKeyId}`),
+    secretId === undefined
+      ? undefined
+      : () => f.api("DELETE", `/namespaces/${namespaceId}/secrets/${secretId}`),
+  ]) {
+    if (cleanup !== undefined) {
+      try {
+        await cleanup();
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+    }
+  }
+  if (cleanupErrors.length > 0) {
+    if (scenarioFailed) {
+      throw new AggregateError(
+        [scenarioFailure, ...cleanupErrors],
+        "QA ServicePrincipal grant and cleanup failed",
+      );
+    }
+    throw new AggregateError(cleanupErrors, "QA ServicePrincipal grant cleanup failed");
+  }
+  if (scenarioFailed) {
+    throw scenarioFailure;
+  }
+}
+
 async function verifyAgentAudit(f, agent) {
   const transport = createConsoleFixtureTransport(f.consoleUrl, f.apiUrl);
   const signIn = (credentials) =>
@@ -451,6 +573,27 @@ test(
                 selection.cells.some(
                   (cell) =>
                     cell.installation === installation &&
+                    cell.scenarios.includes("namespace-service-principal-role-binding"),
+                )
+              ) {
+                const iam = fixture.configuration.iam ?? {};
+                fixture.configuration.iam = {
+                  ...iam,
+                  // Keep the QA Role narrow so the scenario can verify independent action checks.
+                  roles: [
+                    ...(iam.roles ?? []),
+                    {
+                      id: "qa_service_principal_secret_creator",
+                      permissions: ["secret:create"],
+                    },
+                  ],
+                };
+                await fixture.saveInstallation(fixture.configuration);
+              }
+              if (
+                selection.cells.some(
+                  (cell) =>
+                    cell.installation === installation &&
                     cell.scenarios.includes("gateway-startup-credentials"),
                 )
               ) {
@@ -698,6 +841,15 @@ test(
                           assert.ok(browser, "blocked by browser setup failure");
                           await browser.verify(agent);
                         },
+                      );
+                    },
+                  ]);
+                  scenarios.push([
+                    "namespace-service-principal-role-binding",
+                    async (agent, step) => {
+                      await step(
+                        "configured Namespace Role grants selected ServicePrincipal operations",
+                        () => verifyNamespaceServicePrincipalRoleBinding(f, agent),
                       );
                     },
                   ]);

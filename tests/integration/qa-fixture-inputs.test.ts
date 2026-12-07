@@ -347,7 +347,12 @@ test("QA selection keeps prerequisite credentials and reports omitted coverage",
     /not applicable/,
   );
   const openclaw = selectQaMatrix({ OCC_TEST_QA_PRESET: "OpenClaw" });
-  assert.deepEqual(openclaw.cells[0]?.scenarios, ["http-chat", "model-ui", "console-secrets"]);
+  assert.deepEqual(openclaw.cells[0]?.scenarios, [
+    "http-chat",
+    "namespace-service-principal-role-binding",
+    "model-ui",
+    "console-secrets",
+  ]);
   assert.equal(openclaw.repository, false);
   assert.ok(!openclaw.requiredEnv.some((name) => /REPOSITORY|GITHUB_OBSERVER/.test(name)));
   assert.throws(
@@ -483,6 +488,22 @@ test("QA selection keeps prerequisite credentials and reports omitted coverage",
       }),
     /OPENAI_KEY_FILE is required/,
   );
+  const servicePrincipalGrant = selectQaMatrix({
+    OCC_TEST_QA_SCENARIOS: "namespace-service-principal-role-binding",
+    OCC_TEST_QA_INSTALLATION: "kubernetes",
+    OCC_TEST_QA_PRESET: "OpenClaw",
+  });
+  assert.deepEqual(
+    servicePrincipalGrant.cells.map(({ cell, scenarios }) => ({ cell, scenarios })),
+    [
+      {
+        cell: "kubernetes/OpenClaw",
+        scenarios: ["namespace-service-principal-role-binding"],
+      },
+    ],
+  );
+  assert.ok(servicePrincipalGrant.requiredEnv.includes("OCC_TEST_QA_OPENAI_KEY_FILE"));
+  assert.ok(selectQaMatrix({}).scenarios.includes("namespace-service-principal-role-binding"));
   const resources = selectQaMatrix({
     OCC_TEST_QA_SCENARIOS: "openshell-template-resources",
     OCC_TEST_QA_INSTALLATION: "kubernetes",

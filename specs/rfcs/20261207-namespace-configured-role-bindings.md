@@ -8,16 +8,18 @@ author: eranco74
 
 - **ID:** RFC-20261207-namespace-configured-role-bindings
 - **Created:** 2026-12-07
-- **Last updated:** 2026-12-07
+- **Last updated:** 2026-12-08
 - **RFC PR:** [#8447](https://github.com/openclaw/openclaw-enterprise/pull/8447)
 - **Implementation plan:** [Implementation plan](../plans/20261207-namespace-configured-role-bindings.md)
-- **Related:** [Issue #8442](https://github.com/openclaw/openclaw-enterprise/issues/8442), [issue #8315](https://github.com/openclaw/openclaw-enterprise/issues/8315), [PR #7245](https://github.com/openclaw/openclaw-enterprise/pull/7245), [PR #1602](https://github.com/openclaw/openclaw-enterprise/pull/1602)
+- **Related:** [Issue #8442](https://github.com/openclaw/openclaw-enterprise/issues/8442), [PR #4207](https://github.com/openclaw/openclaw-enterprise/pull/4207), [issue #8315](https://github.com/openclaw/openclaw-enterprise/issues/8315), [PR #7245](https://github.com/openclaw/openclaw-enterprise/pull/7245), [PR #1602](https://github.com/openclaw/openclaw-enterprise/pull/1602)
 
 <a id="problem-and-decision"></a>
 
 ## Summary
 
-Extend the Namespace AccessBinding API so an Installation administrator can bind one existing, Installation-configured Role to an existing non-Agent ServicePrincipal in one Namespace. The resulting ordinary AccessBinding has no resource target, so its Role applies to matching resource kinds in that Namespace, including resources created later. The same API can list, read, and revoke the binding. The selected IAM Driver writes the binding and its audit event in the existing platform transaction.
+Extend the Namespace AccessBinding API so an Installation administrator can bind one existing, Installation-configured Role to an existing non-Agent ServicePrincipal in one Namespace. The resulting ordinary AccessBinding has no resource target, so its Role applies to matching resource kinds in that Namespace, including resources created later. The same API can list, read, and revoke the binding. The selected IAM Driver writes the binding, and OCC appends its audit event in the existing platform transaction.
+
+This is the ServicePrincipal delivery slice of the broader targetless Namespace binding direction proposed in [PR #4207](https://github.com/openclaw/openclaw-enterprise/pull/4207). It does not define or implement the full subject and Role contract from that proposal.
 
 ## Motivation
 
@@ -94,7 +96,7 @@ This reuses the existing AccessBinding record, Namespace IAM API, audit path, an
 
 ## Delivery and verification
 
-The [implementation plan](../plans/20261207-namespace-configured-role-bindings.md) records the source changes and required proof. Implementation can proceed after the RFC-only PR is submitted for human review. Keep this RFC `Proposed` until reviewers record a decision. Acceptance Criteria remain unverified until their integration checks pass.
+The [implementation plan](../plans/20261207-namespace-configured-role-bindings.md) records the source changes and required proof. Implementation is in progress in [PR #8447](https://github.com/openclaw/openclaw-enterprise/pull/8447), after the RFC was submitted for human review. Keep this RFC `Proposed` until reviewers record a decision. PostgreSQL API/CLI and focused checks pass; the credentialed QA scenario remains unrun, so the Acceptance Criteria are not fully verified.
 
 <a id="alternatives-and-open-decisions"></a>
 
@@ -104,11 +106,16 @@ A Namespace-scoped configured Role AccessBinding is the smallest fit for the req
 
 This design leaves `create` authorization on the Namespace collection. It does not make exact-resource bindings broad and does not allow Namespace-created Roles to grant `create`.
 
+### Open decision
+
+Maintainers must confirm whether this ServicePrincipal operation is an acceptable delivery slice of the broader targetless-binding direction in [PR #4207](https://github.com/openclaw/openclaw-enterprise/pull/4207), and whether its configured-Role and non-Agent subject restrictions are specific to this delivery or part of the eventual shared contract. This proposal implements only the narrow scope described above and does not change PR #4207.
+
 ## References
 
 - [Namespace authorization reference](../../docs/reference/authorization.md)
 - [IAM Driver reference](../../docs/reference/drivers/iam.md)
 - [Namespace IAM policy flow](../../docs/flows/namespace-iam-policy.md)
 - [Issue #8442](https://github.com/openclaw/openclaw-enterprise/issues/8442)
+- [PR #4207](https://github.com/openclaw/openclaw-enterprise/pull/4207)
 - [PR #7245](https://github.com/openclaw/openclaw-enterprise/pull/7245)
 - [PR #1602](https://github.com/openclaw/openclaw-enterprise/pull/1602)

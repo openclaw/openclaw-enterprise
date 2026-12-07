@@ -1686,7 +1686,7 @@ test("console Secret writes honor read-only access, revocation and a new Agent r
   const iam = `/namespaces/${namespace.id}/iam`;
   async function grant(
     action: CreateIAMRoleBody["permissions"][number]["action"],
-    resourceKind: CreateIAMAccessBindingBody["resourceKind"],
+    resourceKind: Exclude<CreateIAMAccessBindingBody["resourceKind"], undefined>,
     resourceId: string,
   ) {
     const createdRole = await fixture.request("POST", `${iam}/roles`, {

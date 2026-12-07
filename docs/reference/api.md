@@ -12768,10 +12768,10 @@ Example response
 
 | Operation | Summary |
 | --- | --- |
-| [`GET /namespaces/{namespaceId}/iam/access-bindings`](#get-namespacesnamespaceidiamaccessbindings) | List exact Namespace IAM AccessBindings |
-| [`POST /namespaces/{namespaceId}/iam/access-bindings`](#post-namespacesnamespaceidiamaccessbindings) | Create an immutable exact-resource Namespace IAM AccessBinding |
-| [`DELETE /namespaces/{namespaceId}/iam/access-bindings/{bindingId}`](#delete-namespacesnamespaceidiamaccessbindingsbindingid) | Delete one exact Namespace IAM AccessBinding |
-| [`GET /namespaces/{namespaceId}/iam/access-bindings/{bindingId}`](#get-namespacesnamespaceidiamaccessbindingsbindingid) | Get an exact Namespace IAM AccessBinding |
+| [`GET /namespaces/{namespaceId}/iam/access-bindings`](#get-namespacesnamespaceidiamaccessbindings) | List Namespace IAM AccessBindings |
+| [`POST /namespaces/{namespaceId}/iam/access-bindings`](#post-namespacesnamespaceidiamaccessbindings) | Create an immutable Namespace IAM AccessBinding |
+| [`DELETE /namespaces/{namespaceId}/iam/access-bindings/{bindingId}`](#delete-namespacesnamespaceidiamaccessbindingsbindingid) | Delete one Namespace IAM AccessBinding |
+| [`GET /namespaces/{namespaceId}/iam/access-bindings/{bindingId}`](#get-namespacesnamespaceidiamaccessbindingsbindingid) | Get a Namespace IAM AccessBinding |
 | [`GET /namespaces/{namespaceId}/iam/roles`](#get-namespacesnamespaceidiamroles) | List exact Namespace IAM Roles |
 | [`POST /namespaces/{namespaceId}/iam/roles`](#post-namespacesnamespaceidiamroles) | Create an immutable Namespace IAM Role |
 | [`DELETE /namespaces/{namespaceId}/iam/roles/{roleId}`](#delete-namespacesnamespaceidiamrolesroleid) | Delete an unreferenced exact Namespace IAM Role |
@@ -12784,7 +12784,7 @@ Example response
 
 <span id="get-namespacesnamespaceidiamaccessbindings"></span>
 
-List exact Namespace IAM AccessBindings
+List Namespace IAM AccessBindings
 
 **Operation ID:** `listIAMAccessBindings`
 
@@ -12855,7 +12855,7 @@ Example response
 
 <span id="post-namespacesnamespaceidiamaccessbindings"></span>
 
-Create an immutable exact-resource Namespace IAM AccessBinding
+Create an immutable Namespace IAM AccessBinding
 
 **Operation ID:** `createIAMAccessBinding`
 
@@ -12888,8 +12888,8 @@ Create an immutable exact-resource Namespace IAM AccessBinding
 
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
-| `resourceId` | `string` | Yes | min length: 1; max length: 200 |
-| `resourceKind` | `"namespace" or "agent" or "agent_revision" or "configuration" or "credential_source" or "sandbox_policy" or "preset" or "secret" or "service_account"` | Yes | — |
+| `resourceId` | `string` | No | min length: 1; max length: 200 |
+| `resourceKind` | `"namespace" or "agent" or "agent_revision" or "configuration" or "credential_source" or "sandbox_policy" or "preset" or "secret" or "service_account"` | No | — |
 | `roleId` | `string` | Yes | min length: 1; max length: 200 |
 | `subjectId` | `string` | Yes | min length: 1; max length: 200 |
 | `subjectKind` | `"identity"` | Yes | — |
@@ -12950,7 +12950,7 @@ Example response
 
 <span id="delete-namespacesnamespaceidiamaccessbindingsbindingid"></span>
 
-Delete one exact Namespace IAM AccessBinding
+Delete one Namespace IAM AccessBinding
 
 **Operation ID:** `deleteIAMAccessBinding`
 
@@ -12985,7 +12985,7 @@ Delete one exact Namespace IAM AccessBinding
 
 <span id="get-namespacesnamespaceidiamaccessbindingsbindingid"></span>
 
-Get an exact Namespace IAM AccessBinding
+Get a Namespace IAM AccessBinding
 
 **Operation ID:** `getIAMAccessBinding`
 

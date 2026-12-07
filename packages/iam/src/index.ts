@@ -21,6 +21,7 @@ import {
   type IAMManagedAccessBindingInput,
   type IAMOwnerBindingInput,
   type IAMManagedRoleInput,
+  type IAMManagedServicePrincipalRoleBindingInput,
   type IAMManagedServicePrincipalInput,
   type IAMPolicyManagementContext,
   type IAMPolicyReadContext,
@@ -1343,6 +1344,52 @@ export class NativeIAMDriver implements IAMDriver {
   ): Promise<Readonly<AccessBinding>> {
     const repository = this.policyRepository(context, ["createAccessBinding"]);
     return immutableBinding(await repository.createAccessBinding(managedAccessBinding(input)));
+  }
+
+  async createNamespaceServicePrincipalRoleBinding(
+    context: IAMPolicyManagementContext,
+    input: IAMManagedServicePrincipalRoleBindingInput,
+  ): Promise<Readonly<AccessBinding>> {
+    const repository = this.policyRepository(context, [
+      "getServicePrincipal",
+      "listConfiguredPolicy",
+      "createOCCBinding",
+    ]);
+    assertCondition(
+      typeof input === "object" &&
+        input !== null &&
+        exactKeys(input, ["id", "namespaceId", "subjectId", "roleId"]),
+      "configured ServicePrincipal binding input contains unsupported fields",
+    );
+    this.assertIdentifier(input.id, "AccessBinding");
+    this.assertNamespace(input.namespaceId);
+    this.assertIdentifier(input.subjectId, "ServicePrincipal");
+    this.assertIdentifier(input.roleId, "IAM Role");
+    assertCondition(isConfiguredRoleId(input.roleId), "binding names a configured IAM Role");
+
+    const subject = await repository.getServicePrincipal(input.namespaceId, input.subjectId);
+    assertCondition(
+      subject !== undefined && subject.agentId === undefined,
+      "binding subject is a non-Agent ServicePrincipal in its Namespace",
+    );
+    const policy = await repository.listConfiguredPolicy();
+    assertCondition(
+      policy.roles.some((role) => role.id === input.roleId && role.namespaceId === undefined),
+      "binding names an existing configured Installation Role",
+    );
+
+    const binding: AccessBinding = {
+      id: input.id,
+      namespaceId: input.namespaceId,
+      subjectKind: "identity",
+      subjectId: input.subjectId,
+      roleId: input.roleId,
+    };
+    assertCondition(
+      await repository.createOCCBinding(binding),
+      "the server generated an existing IAM AccessBinding identity",
+    );
+    return immutableBinding(binding);
   }
 
   async deleteNamespaceAccessBinding(

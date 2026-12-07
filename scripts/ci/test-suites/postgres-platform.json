@@ -35,6 +35,7 @@
     "tests/integration/postgres-worker-stale-claim.test.ts",
     "tests/integration/postgres-worker-audit.test.ts",
     "tests/integration/postgres-namespace-iam-policy.test.ts",
+    "tests/integration/postgres-namespace-configured-role-binding.test.ts",
     "tests/integration/postgres-agent-update-authority.test.ts",
     "tests/integration/postgres-connection-templates.test.ts",
     "tests/integration/postgres-static-token-service-lifecycle.test.ts",
@@ -282,6 +283,12 @@
         "PostgreSQL IAM policy writes keep the actor's authority current through COMMIT",
         "native IAM reads the policy once per unit of work and never across units",
         "listing 2000 Agents reads the policy once for the whole list"
+      ]
+    },
+    {
+      "path": "tests/integration/postgres-namespace-configured-role-binding.test.ts",
+      "expectedTests": [
+        "a Namespace ServicePrincipal receives a configured Role through the real OCC API and CLI"
       ]
     },
     {

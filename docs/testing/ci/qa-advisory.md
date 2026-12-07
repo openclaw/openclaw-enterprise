@@ -68,6 +68,7 @@ and kubeconfig. Setup checks OpenClaw's Google Workspace and Codex's Linear.
 | Sign in new and returning Keycloak users and chat with an owned Agent in `oidc-agent-chat`.                    | Enrollment, signed admission, and chat succeed. Administrative and sibling requests fail.                     | [OIDC chat](../../../tests/integration/oidc-agent-chat-k3d-real.test.ts)                   |
 | Manage a Source and try to delete it and its Namespace in `console-secrets`.                                   | The draft binding blocks Source deletion. The Namespace dialog identifies the Agent that blocks deletion.     | [Matrix](../../../tests/integration/qa-matrix-real.test.mjs)                               |
 | Read `agent-audit` with an exact Agent grant.                                                                  | Queue, claim, result, and read records link to the Agent.                                                     | [Audit](../../../tests/helpers/qa-agent-audit.ts)                                          |
+| Bind a configured Secret-create Role to a Namespace ServicePrincipal.                                          | Create passes; read and post-revocation create fail.                                                          | [Matrix](../../../tests/integration/qa-matrix-real.test.mjs)                               |
 | Deploy with and without Source `operate`, grant Agent use, then Stop in `gateway-startup-credentials`.         | Unauthorized deployment fails. The Gateway receives a revision Secret with the Source value. Stop removes it. | [Matrix](../../../tests/integration/qa-matrix-real.test.mjs)                               |
 | Push to the granted branch in `git-write`. Try one other branch in `git-push-denied`.                          | GitHub shows the granted commit and no denied ref. The broker disposes both sessions.                         | [Repository](../../../tests/helpers/qa-repository.ts)                                      |
 | Send a threaded reply and root message in `slack`.                                                             | Both appear in Slack.                                                                                         | [Slack](../../../tests/helpers/qa-slack.mjs)                                               |
@@ -160,9 +161,9 @@ For suites outside the **QA matrix**, use
 ### Select scenarios
 
 The [selector](../../../tests/helpers/qa-selection.mjs) lists supported Presets.
-`model-ui`, OIDC Agent chat, optional Plugin withdrawal and TokenService Agent use OpenClaw.
-Both Presets support `console-secrets`, `http-chat` and `harness-overrides`.
-The other matrix scenarios in the table use Codex.
+`model-ui`, OIDC chat, Plugin withdrawal, TokenService Agent and ServicePrincipal
+grants use OpenClaw. Both Presets support `console-secrets`, `http-chat` and
+`harness-overrides`.
 
 See [channel upgrade](../slack.md#one-off-channel-upgrade-proof) and
 [template resources](../openshell-managed.md#template-resource-delivery).
@@ -171,12 +172,24 @@ See [channel upgrade](../slack.md#one-off-channel-upgrade-proof) and
 `OCC_TEST_QA_PRESET` accepts `all` (default), `OpenClaw`, `Codex`.
 `OCC_TEST_QA_SCENARIOS` accepts `all` (default) or comma-separated selectors.
 `all` selects `http-chat`, `model-ui`, `console-secrets`,
-`agent-audit`, `git-write`, `git-push-denied`, `slack` and
-`gateway-startup-credentials` (Codex on Kubernetes). Each cell runs only the scenarios
-its Preset and installation support. Other scenarios, including `namespace-lifecycle`,
-require explicit selection.
-Invalid selections fail before provisioning; missing inputs fail selected checks.
+`namespace-service-principal-role-binding`, `agent-audit`, `git-write`,
+`git-push-denied`, `slack` and Kubernetes `gateway-startup-credentials`. Each
+cell runs supported scenarios only. The ServicePrincipal case uses the OpenAI key
+for OpenClaw setup; no model turn runs. Select `namespace-lifecycle`
+explicitly. Invalid selections fail before provisioning; missing inputs fail
+selected checks.
 Without `OCC_TEST_QA_MATRIX=1`, the suite skips.
+
+```sh
+OCC_TEST_QA_MATRIX=1 \
+OCC_TEST_QA_INSTALLATION=kubernetes \
+OCC_TEST_QA_PRESET=OpenClaw \
+OCC_TEST_QA_SCENARIOS=namespace-service-principal-role-binding \
+node --test tests/integration/qa-matrix-real.test.mjs
+```
+
+The fixture checks creation, read denial and revocation, then removes the Secret,
+key and binding. Installation teardown removes the ServicePrincipal.
 
 `native-restart`: [recovery qualification](../harness-restart-recovery.md).
 

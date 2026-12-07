@@ -657,10 +657,14 @@ export const CreateIAMAccessBindingBody = Type.Object(
     subjectKind: Type.Literal("identity"),
     subjectId: Type.String({ minLength: 1, maxLength: 200 }),
     roleId: IAMRoleId,
-    resourceKind: NamespacePolicyResourceKindSchema,
-    resourceId: Type.String({ minLength: 1, maxLength: 200 }),
+    resourceKind: Type.Optional(NamespacePolicyResourceKindSchema),
+    resourceId: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
   },
-  { additionalProperties: false },
+  {
+    additionalProperties: false,
+    description:
+      "Bind an identity to a Role on one exact resource by supplying both resourceKind and resourceId, or omit both to bind an Installation-configured Role to a Namespace ServicePrincipal.",
+  },
 );
 
 export const CreateConfigurationBody = Type.Object(

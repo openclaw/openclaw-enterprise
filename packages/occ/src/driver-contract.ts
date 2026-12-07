@@ -54,6 +54,7 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
         "listNamespaceAccessBindings",
         "getNamespaceAccessBinding",
         "createNamespaceAccessBinding",
+        "createNamespaceServicePrincipalRoleBinding",
         "deleteNamespaceAccessBinding",
         "createOwnerBinding",
         "applyConfiguredPolicy",

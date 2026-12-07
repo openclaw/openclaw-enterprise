@@ -1847,6 +1847,7 @@ export type {
   ManagedIAMResourceKind,
   IAMManagedRoleInput,
   IAMManagedAccessBindingInput,
+  IAMManagedServicePrincipalRoleBindingInput,
   IAMManagedServicePrincipalInput,
   IAMOwnerBindingInput,
   IAMConfiguredPolicy,

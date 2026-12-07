@@ -57,6 +57,11 @@ export interface IAMDriver extends Driver {
     context: IAMPolicyManagementContext,
     input: IAMManagedAccessBindingInput,
   ): Promise<Readonly<AccessBinding>>;
+  /** Bind an existing non-Agent ServicePrincipal to an Installation-configured Role in one Namespace. */
+  createNamespaceServicePrincipalRoleBinding?(
+    context: IAMPolicyManagementContext,
+    input: IAMManagedServicePrincipalRoleBindingInput,
+  ): Promise<Readonly<AccessBinding>>;
   deleteNamespaceAccessBinding?(
     context: IAMPolicyManagementContext,
     namespaceId: string,
@@ -115,6 +120,7 @@ export interface IAMPolicyReadRepository {
   ): Promise<readonly Readonly<Restriction>[]>;
   /** Non-Agent ServicePrincipals of the exact Namespace; Agent identities are excluded. */
   listServicePrincipals(namespaceId: string): Promise<readonly Readonly<ServicePrincipal>[]>;
+  /** Return a non-Agent ServicePrincipal only when it belongs to the exact Namespace. */
   getServicePrincipal(
     namespaceId: string,
     servicePrincipalId: string,
@@ -133,8 +139,9 @@ export interface IAMPolicyRepository extends IAMPolicyReadRepository {
   /** Deletes a configured Group and its memberships; refuses while any binding uses it. */
   deleteConfiguredGroup(groupId: string): Promise<void>;
   /**
-   * Writes a binding that OCC owns, to a configured Role: a configured Group binding or a
-   * creator's Owner binding. False when its id already exists.
+   * Writes a binding that OCC owns to a configured Role: a configured Group binding, a
+   * creator's Owner binding, or a Namespace ServicePrincipal grant. False when its id already
+   * exists.
    */
   createOCCBinding(binding: AccessBinding): Promise<boolean>;
   /** Deletes a configured Group binding; false when it did not exist. */
@@ -179,6 +186,13 @@ export interface IAMManagedAccessBindingInput {
   readonly roleId: string;
   readonly resourceKind: ManagedIAMResourceKind;
   readonly resourceId: string;
+}
+
+export interface IAMManagedServicePrincipalRoleBindingInput {
+  readonly id: string;
+  readonly namespaceId: string;
+  readonly subjectId: string;
+  readonly roleId: string;
 }
 
 export interface IAMOwnerBindingInput {

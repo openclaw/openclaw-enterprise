@@ -167,8 +167,8 @@ interface AccessBinding {
 `id` identifies the binding. `subjectKind` selects whether `subjectId` names a
 Principal/ServicePrincipal (`identity`) or a Group; `roleId` selects the Role.
 `namespaceId` bounds the grant's Namespace. `resourceKind` and `resourceId`
-select an exact target and must appear together or both be absent. Only Role
-Permissions matching the target kind apply.
+select an exact target and must appear together or both be absent. For an exact
+target, only Role Permissions matching that target kind apply.
 
 With neither target field, a Namespace-scoped binding grants the Role's actions
 across matching resource kinds in that Namespace, including future resources.
@@ -178,7 +178,7 @@ An exact `namespace` target instead grants only Namespace actions; Namespace
 
 The [Namespace read schemas](../../packages/contracts/src/api/resources.ts)
 require `id` and `namespaceId`, retain optional Role `name`, and can return Group
-or untargeted bindings. Their broader shapes do not expand creation support.
+or untargeted bindings. The API creation forms are narrower, as described below.
 
 Groups collect human Principals so one binding can grant the same Role to
 multiple members; ServicePrincipals receive direct AccessBindings rather than
@@ -211,22 +211,26 @@ Lists exclude Installation bootstrap policy but include existing broad and
 Group bindings in the Namespace, which deletion can revoke by exact ID. The
 narrower subject and target requirements below apply to creation.
 
-Every operation requires Installation `administer` and exact Namespace `read`,
-evaluated by the selected IAM Driver and applicable Restrictions. Creating a
-binding also requires `read` on its exact target.
+The targetless form binds an existing non-Agent ServicePrincipal in this
+Namespace to a Role declared in the Installation's `iam.roles` configuration.
+It does not create identities or keys, or bind human or Agent identities.
 
-`create` is checked against the Namespace rather than an existing resource,
-so this API cannot grant it. Binding creation returns `400 INVALID_REQUEST`
-(detail path `/roleId`) naming the Permissions when the Role has none for the
-target's kind, or holds `create` (a Role stored before Role creation refused
-it). One Role may still name several kinds and be bound to a target of each.
-Ordinary resource access does not authorize delegation. Drivers without policy
-management return `503 DEPENDENCY_UNAVAILABLE`; OCC never substitutes native IAM.
+Every operation requires Installation `administer` and exact Namespace `read`,
+checked by the selected IAM Driver against applicable Restrictions. Exact-target
+binding creation also requires `read` on its target; the targetless form does not.
+
+`create` is checked on the Namespace collection. Namespace Roles and exact-
+target bindings cannot grant it. The targetless form grants configured `create`
+actions to its non-Agent ServicePrincipal for matching resource kinds in this
+Namespace. Exact-target creation rejects a Role without a Permission for its
+target kind at `/roleId`. Only Installation administrators can delegate. A
+selected Driver without transactional binding support returns `503
+DEPENDENCY_UNAVAILABLE`; OCC does not substitute native IAM.
 
 These interfaces summarize the [HTTP creation bodies](../../packages/contracts/src/api/common.ts).
-All binding fields are required, including `resourceId`; Role `name` is optional.
-OCC generates `id` and supplies `namespaceId` from the URL. Neither belongs in
-these request bodies; extra fields are rejected.
+Exact-target requests require both target fields; configured ServicePrincipal
+requests omit both. OCC supplies the `id` and `namespaceId`; extra fields are
+rejected.
 
 ```ts
 import type { ManagedIAMResourceKind, PermissionAction } from "@openclaw-enterprise/contracts";
@@ -243,47 +247,34 @@ interface CreateAccessBindingRequest {
   subjectKind: "identity";
   subjectId: string;
   roleId: string;
-  resourceKind: ManagedIAMResourceKind;
-  resourceId: string;
+  resourceKind?: ManagedIAMResourceKind;
+  resourceId?: string;
 }
 ```
 
-Role creation requires 1–64 duplicate-free Permissions with supported action/kind
-pairs. Unsupported pairs such as `secret:read_logs` return `400 INVALID_REQUEST`
-at `/permissions`. Although the HTTP enum includes `create`, OCC rejects it at
-`/permissions/<i>/action`. Creation cannot produce Group or Namespace-wide bindings.
+Roles require 1–64 unique supported action/kind pairs. Unsupported pairs return
+`400 INVALID_REQUEST` at `/permissions`; Namespace Roles reject `create` at
+`/permissions/<i>/action`. The targetless form cannot bind a Group or Namespace
+Role.
 
-Hypothetically, allow an Agent to use one model Secret. POST this Role body to
-`/namespaces/:namespaceId/iam/roles`:
-
-```json
-{
-  "name": "Use a model Secret",
-  "permissions": [{ "action": "operate", "resourceKind": "secret" }]
-}
-```
-
-Then POST this AccessBinding body to
-`/namespaces/:namespaceId/iam/access-bindings` in the same Namespace, replacing
-placeholders with the returned Role's `id`, the Agent's immutable
-`servicePrincipalId`, and an existing Secret's ID:
+For an Installation-configured Role with `secret:create`, send this targetless
+AccessBinding body:
 
 ```json
 {
   "subjectKind": "identity",
-  "subjectId": "<agent-service-principal-id>",
-  "roleId": "<role-id>",
-  "resourceKind": "secret",
-  "resourceId": "<secret-id>"
+  "subjectId": "<namespace-service-principal-id>",
+  "roleId": "role_config_secret_creator"
 }
 ```
 
-The Role permits `operate` on the **Secret kind**; the binding limits that grant
-to **one Secret ID**. Another Secret needs another binding. For the CLI steps, see
-[Let an Agent use a Secret](../guides/topics/iam.md#let-an-agent-use-a-secret).
-A caller who can
-[operate the Secret](authorization/default-users.md#grant-an-agent-its-credentials-at-deployment)
-writes them by deploying.
+This grants `secret:create` in the Namespace. Add `secret:read` to the Role if
+the identity also needs to read those Secrets. List, get or delete the binding
+to inspect or revoke it.
+
+For an Agent Secret grant, the Role names the `secret` kind and the binding
+limits it to one Secret ID. See [Let an Agent use a Secret](../guides/topics/iam.md#let-an-agent-use-a-secret)
+for the CLI procedure and deployment behavior.
 
 The subject must be an existing human Principal or a ServicePrincipal in the
 path Namespace, by its ID: an email address is refused with a message that says
