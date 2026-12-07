@@ -194,15 +194,15 @@ They can copy it beyond the network controls. Use a disposable test key.
 Keep the stock launcher separate. Never switch launchers or fall back to a
 direct key if proxy delivery fails.
 
-**Proposed, pending a common Installation setting.** An operator must enable
-development features for the Installation. Selecting the default receiver or
-omitting `stockLauncher` grants no permission. Helm uses production process
-settings even on a local cluster. Keep those startup checks.
+[The separate receiver change](https://github.com/openclaw/openclaw-enterprise/pull/8235)
+requires the deployer to select [development mode](https://github.com/openclaw/openclaw-enterprise/pull/8222)
+for each deployment. It defaults to off, even when the operator omits
+`stockLauncher`. OCC checks the choice at admission and saves it on the
+revision. A retry must match it. The Worker checks that revision before launch.
 
-For this receiver only, replace the Namespace Secret with an explicit model
-Source. Check development permission at admission and again in the Worker.
-Reject other placements and renewable credentials before delivery. Keep the
-existing Strands pairing with OCC TokenService.
+For this receiver, replace the Namespace Secret with an explicit static model
+Source. Keep the existing pairing with OCC TokenService and the Helm startup
+checks. Development mode grants no Source permissions.
 
 1. Check the deployer and Agent can each operate the exact ready static Source
    in the Agent's Namespace. Record the receiver and Source on the revision.
@@ -268,8 +268,9 @@ and the matched ARM64 build for the receiver. Use disposable test credentials.
 
 - **AC-4b (Development receiver).** Verify direct use against a test endpoint,
   rotation on redeploy and cleanup after Stop. Confirm the separate Gateway
-  lacks this binding. Refuse production use, lost grants and nonstatic Sources
-  without starting the receiver. A changed installation must still permit Stop.
+  lacks this binding. Refuse to start the receiver if the revision lacks
+  development opt-in, either grant is missing or the Source is nonstatic.
+  A changed Installation must still permit Stop.
 
 <a id="ac-5"></a>
 
@@ -296,9 +297,9 @@ and the matched ARM64 build for the receiver. Use disposable test credentials.
 
 [#8191](https://github.com/openclaw/openclaw-enterprise/pull/8191) implements the
 [managed stock launcher](../../../docs/reference/drivers/strands-box.md#use-a-managed-model-source)
-changes for static model Sources and Codex device login. The development
-receiver proposal above is pending implementation. The amendment leaves
-the stock launcher's dedicated-key mode unchanged.
+changes for static model Sources and Codex device login. The
+[development receiver](#development-exception-for-the-default-receiver)
+changes ship separately. The stock launcher's dedicated-key mode stays unchanged.
 
 The API and Worker checks use a controlled issuer and Kubernetes responses.
 On a running Box, verify substitution, refusal before an upstream request and

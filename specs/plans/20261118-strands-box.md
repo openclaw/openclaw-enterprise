@@ -36,8 +36,10 @@ separately authorized replacement. Test expiry without renewal independently.
   dedicated-key mode.
 - **Development receiver, pending.** Keep the ARM64 test endpoint and masked
   procfs. Implement the [static Source exception](../rfcs/20261118-strands-box/index.md#development-exception-for-the-default-receiver)
-  separately. Verify the Installation restriction on admission and replay,
-  exact access, delivery to Codex, rotation and cleanup with the matched build.
+  in [#8235](https://github.com/openclaw/openclaw-enterprise/pull/8235).
+  Verify that admission requires an explicit choice for each deployment and
+  that retries match the saved revision. Check exact Source access, delivery
+  to Codex, rotation and cleanup with the matched build.
 - **GitHub repository access, merged.** [#7744](https://github.com/openclaw/openclaw-enterprise/pull/7744)
   adds opt-in Git and pull request creation. OCE can rotate the GitHub App token without
   restarting Box. See the [managed Source and repository setup](../../docs/reference/drivers/strands-box.md#use-a-managed-model-source).
