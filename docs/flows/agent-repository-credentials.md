@@ -283,10 +283,9 @@ Codex checks the named profile at thread start, resume, fork and turns.
 `projectGatewayRevision` disables bundled `github` for Dedicated TokenService Git.
 Compute loads `github-repository-rest` from `/usr/local/lib/oce/skills` when
 the Source grant permits issue or pull request creation or private reads.
-Box's Shell opens only the home and workspace, so both the Box Pod and the
-Gateway Pod (which builds the catalog) copy the skills to the catalog's path,
+Box's Shell cannot read image paths, so Box and Gateway Pods copy skills to
 `/home/node/.oce/skills`.
-It remaps `github` selections. Both Harnesses use the catalog. Codex calls
+Compute remaps `github` selections. Both Harnesses use the catalog. Codex calls
 `skills_read`. The binding supplies the placeholder.
 A retained revision with the skill keeps its ConfigMap.
 
