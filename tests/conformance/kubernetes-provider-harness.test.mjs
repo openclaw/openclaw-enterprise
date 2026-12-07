@@ -13,6 +13,7 @@ import {
   strandsBoxResourceInputs,
 } from "../../apps/controller/src/drivers/sandbox/strands-box/resources.ts";
 import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
+import { SandboxEndpointPending } from "../../apps/controller/src/drivers/sandbox/endpoint-pending.ts";
 import test from "node:test";
 import {
   checkProviderEndpointRequirements,
@@ -51,6 +52,37 @@ const expectedRevision = ({ revision }) => ({
   namespaceId: tenant.id,
   agentId: revision.agentId,
   revisionId: revision.id,
+});
+
+test("a pending provider endpoint waits without publishing, then completes", async () => {
+  let pending = true;
+  const fixture = await endpointWithGateway(
+    providerEndpointFixture({
+      harnessEndpoint: async () => {
+        if (pending) {
+          throw new SandboxEndpointPending("starting");
+        }
+        return { url: providerUrl, workspaceRoot: providerWorkspaceRoot };
+      },
+    }),
+  );
+  const before = structuredClone(fixture.gateway());
+  assert.equal((await fixture.prepare()).ready, false);
+  assert.deepEqual(fixture.gateway(), before);
+  pending = false;
+  fixture.observePods([fixture.pod("ready")]);
+  assert.equal((await fixture.prepare()).ready, true);
+});
+
+test("an endpoint verification error still fails preparation", async () => {
+  const fixture = await endpointWithGateway(
+    providerEndpointFixture({
+      harnessEndpoint: async () => {
+        throw new Error("fixture ownership mismatch");
+      },
+    }),
+  );
+  await assert.rejects(fixture.prepare(), /fixture ownership mismatch/);
 });
 
 // Advance only the prerequisite Gateway. Each scenario gets fresh API and Sandbox state.

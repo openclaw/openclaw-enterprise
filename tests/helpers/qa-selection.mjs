@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { isAbsolute } from "node:path";
 import tokenServiceAgentLane from "../../scripts/ci/test-suites/openshell-token-service-agent.json" with { type: "json" };
+import agentSandboxLane from "../../scripts/ci/test-suites/agent-sandbox-api-real.json" with { type: "json" };
 
 const scenarioPresets = {
+  "agent-sandbox-local": ["Codex"],
   "native-restart": ["Codex"],
   "channel-egress-upgrade": ["Codex"],
   "http-chat": ["OpenClaw", "Codex"],
@@ -38,6 +41,7 @@ export function selectQaMatrix(env = process.env) {
   const defaultScenarios = allScenarios.filter(
     (name) =>
       ![
+        "agent-sandbox-local",
         "native-restart",
         "channel-egress-upgrade",
         "namespace-lifecycle",
@@ -59,6 +63,12 @@ export function selectQaMatrix(env = process.env) {
   );
   assert.equal(new Set(scenarios).size, scenarios.length, "duplicate QA scenario selection");
   const channelUpgrade = scenarios.includes("channel-egress-upgrade");
+  const agentSandboxLocal = scenarios.includes("agent-sandbox-local");
+  if (agentSandboxLocal) {
+    assert.equal(scenarios.length, 1, "agent-sandbox-local requires an exclusive QA selection");
+    assert.equal(installation, "kubernetes", "agent-sandbox-local requires Kubernetes");
+    assert.equal(preset, "Codex", "agent-sandbox-local requires Codex");
+  }
   if (channelUpgrade) {
     assert.equal(scenarios.length, 1, "channel-egress-upgrade requires an exclusive QA selection");
     assert.equal(installation, "kubernetes", "channel-egress-upgrade requires Kubernetes");
@@ -113,6 +123,7 @@ export function selectQaMatrix(env = process.env) {
       scenarios: scenarios.filter(
         (scenario) =>
           ![
+            "agent-sandbox-local",
             "native-restart",
             "channel-egress-upgrade",
             "openshell-template-resources",
@@ -128,6 +139,7 @@ export function selectQaMatrix(env = process.env) {
       unselected: allScenarios.filter(
         (scenario) =>
           ![
+            "agent-sandbox-local",
             "native-restart",
             "channel-egress-upgrade",
             "openshell-template-resources",
@@ -145,6 +157,7 @@ export function selectQaMatrix(env = process.env) {
       notApplicable: allScenarios.filter(
         (scenario) =>
           ![
+            "agent-sandbox-local",
             "native-restart",
             "channel-egress-upgrade",
             "openshell-template-resources",
@@ -180,6 +193,9 @@ export function selectQaMatrix(env = process.env) {
   const activeScenarios = [...new Set(cells.flatMap((cell) => cell.scenarios))];
   const repository = activeScenarios.some((name) => name.startsWith("git-"));
   const requiredEnv = [];
+  if (agentSandboxLocal) {
+    requiredEnv.push(...agentSandboxLane.requiredEnv);
+  }
   if (tokenServiceAgent) {
     requiredEnv.push(...tokenServiceAgentLane.requiredEnv);
   }
@@ -409,6 +425,7 @@ export function selectQaMatrix(env = process.env) {
     channelUpgrade,
     presets,
     optionalPluginWithdrawal,
+    agentSandboxLocal,
     tokenServiceAgent,
     templateResources,
     cells,
@@ -430,6 +447,12 @@ export function selectQaMatrix(env = process.env) {
 export function validateQaInputs(selection, env = process.env) {
   for (const name of selection.requiredEnv) {
     assert.ok(env[name]?.trim(), `${name} is required for the selected QA scenarios`);
+  }
+  if (selection.agentSandboxLocal) {
+    assert.ok(
+      isAbsolute(env.OCC_TEST_AGENT_SANDBOX_NETWORK_EVIDENCE_FILE),
+      "Agent Sandbox network evidence requires an absolute private temporary file",
+    );
   }
   if (selection.repository) {
     assert.equal(

@@ -180,6 +180,11 @@ Without `OCC_TEST_QA_MATRIX=1`, the suite skips.
 
 `native-restart`: [recovery qualification](../harness-restart-recovery.md).
 
+Select `agent-sandbox-local` alone with `kubernetes` and `Codex` for the
+[disposable Agent Sandbox API test](../agent-sandbox-core.md#test-the-occ-api-path).
+This operator-prepared scenario requires independent network evidence and is not
+selected by hosted advisory jobs.
+
 Select `agent-audit` with `compose` and `Codex`. It uses the standard Codex
 deployment fixture and development audit settings; startup requires the Codex
 credential file.

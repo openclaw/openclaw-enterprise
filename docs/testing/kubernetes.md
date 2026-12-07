@@ -109,6 +109,9 @@ a controlled discovery snapshot tests removal of the last backend. Its CI lane o
 a separate cluster and awaits slice and namespace cleanup. No database or model credentials
 are required.
 
+[Agent Sandbox Core lifecycle test](agent-sandbox-core.md) describes the
+disposable fixture and its test scope.
+
 ## Kubernetes model turns and Secrets
 
 Use authorized model credentials, real Gateway/Codex images, enforcing

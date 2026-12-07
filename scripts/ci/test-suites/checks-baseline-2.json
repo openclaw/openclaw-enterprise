@@ -4,6 +4,9 @@
   },
   "fileConcurrency": 8,
   "parallelFiles": [
+    "tests/conformance/agent-sandbox.test.ts",
+    "tests/integration/agent-sandbox-startup.test.ts",
+    "tests/integration/agent-sandbox-api-cleanup.test.ts",
     "tests/conformance/strands-box-transport.test.ts",
     "tests/conformance/strands-box-runtime-guards.test.ts",
     "tests/integration/staging-upgrade-return.test.ts",
@@ -169,6 +172,9 @@
     "tests/conformance/schema-auth-boundary-v1.test.ts": "tsc --build of a fixture project that references packages/occ; if that output is stale, it rebuilds workspace output that other files read"
   },
   "files": [
+    { "path": "tests/conformance/agent-sandbox.test.ts" },
+    { "path": "tests/integration/agent-sandbox-startup.test.ts" },
+    { "path": "tests/integration/agent-sandbox-api-cleanup.test.ts" },
     {
       "path": "tests/integration/channel-driver-startup.test.ts"
     },

@@ -4,6 +4,7 @@ import {
   isNativeStagedRepositoryRevision,
 } from "@openclaw-enterprise/contracts";
 import { admitsRepositoryWorkspace } from "../../sandbox/openshell/repository-workspace.ts";
+import { SandboxEndpointPending } from "../../sandbox/endpoint-pending.ts";
 import { runtimeAuditReplayVerifier } from "@openclaw-enterprise/audit";
 import { enabledChannelEntries } from "@openclaw-enterprise/occ";
 import { resolveChannelCallbacks, type ChannelCallback } from "./channel-callbacks.ts";
@@ -239,6 +240,7 @@ import {
   createKubernetesObjectClient,
   KubernetesApiUnavailableError,
 } from "../../kubernetes/client.ts";
+import { DisposableExternalNamespace } from "../../kubernetes/disposable-external-namespace.ts";
 import {
   HARNESS_WORKSPACE,
   MANAGED_WORKSPACE,
@@ -4099,6 +4101,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
     executionModes: Object.freeze(["dedicated"] as const),
   });
   private readonly options: KubernetesComputeDriverOptions;
+  private readonly resolvedClient:
+    Awaited<ReturnType<typeof createKubernetesClientConfiguration>> | undefined;
+  private readonly disposableNamespace: DisposableExternalNamespace | undefined;
   private readonly gatewayRuntimeAudit: GatewayRuntimeAuditEnrollment | undefined;
   private readonly gatewayRuntimeAuditTarget: GatewayRuntimeAuditTarget | undefined;
   private readonly sandboxDriver: SandboxDriver | undefined;
@@ -4701,6 +4706,8 @@ export class KubernetesComputeDriver implements ComputeDriver {
       readonly credentialDeliveryRegistration?: SelectedDriverRegistration;
       readonly nodeEnrollment?: GatewayNodeEnrollment;
       readonly readNodeCa?: () => Promise<string | undefined>;
+      readonly resolvedClient?: Awaited<ReturnType<typeof createKubernetesClientConfiguration>>;
+      readonly disposableNamespace?: DisposableExternalNamespace;
     } = {},
   ) {
     options = requireConfiguration(KubernetesComputeDriver, options);
@@ -4711,6 +4718,19 @@ export class KubernetesComputeDriver implements ComputeDriver {
     );
     // Keep the Driver-owned configuration isolated from its constructor caller.
     this.options = structuredClone(options);
+    this.resolvedClient = selection.resolvedClient;
+    this.disposableNamespace = selection.disposableNamespace;
+    if (
+      this.disposableNamespace &&
+      (options.executionCluster ||
+        selection.preprovisionedNamespace ||
+        options.stockTenantAdmission ||
+        !selection.resolvedClient)
+    ) {
+      throw new ConfigurationFailure(
+        "A disposable external Namespace requires one verified Kubernetes client and no other placement binding.",
+      );
+    }
     this.gatewayRuntimeAudit = selection.gatewayRuntimeAudit;
     if (selection.gatewayRuntimeAuditTarget !== undefined) {
       const target = structuredClone(selection.gatewayRuntimeAuditTarget);
@@ -4889,7 +4909,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
           observedVersion,
         );
       }
-      if (this.preprovisionedNamespace) {
+      if (this.disposableNamespace) {
+        await this.request(() => this.disposableNamespace!.readForAdoption(clients.core));
+      } else if (this.preprovisionedNamespace) {
         const binding = this.preprovisionedNamespace;
         await this.request(() => binding.read(clients.core, binding.namespaceId));
       } else {
@@ -6460,6 +6482,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
         return result;
       }
       if (externallyManaged) {
+        this.disposableNamespace?.verify(observed, namespace.id, true);
         this.verifyAdoptableNamespace(observed, ownership);
         await this.verifyUniqueExistingNamespace(name, ownership);
       } else {
@@ -8372,12 +8395,20 @@ export class KubernetesComputeDriver implements ComputeDriver {
             gatewayOwnership,
           );
         }
-        const providerEndpoint =
-          nativeRuntime !== undefined || sandboxDriver.harnessEndpoint === undefined
-            ? undefined
-            : await this.prepareRevisionStage("sandbox_provision", () =>
-                sandboxDriver.harnessEndpoint!(harnessContext),
-              );
+        let providerEndpoint;
+        try {
+          providerEndpoint =
+            nativeRuntime !== undefined || sandboxDriver.harnessEndpoint === undefined
+              ? undefined
+              : await this.prepareRevisionStage("sandbox_provision", () =>
+                  sandboxDriver.harnessEndpoint!(harnessContext),
+                );
+        } catch (error) {
+          if (error instanceof SandboxEndpointPending) {
+            return incomplete();
+          }
+          throw error;
+        }
         if (
           providerEndpoint !== undefined &&
           (existingGateway === undefined || existingGatewayRevisionId === revision.id)
@@ -10867,7 +10898,17 @@ export class KubernetesComputeDriver implements ComputeDriver {
     observedVersion?: ReturnType<typeof kubernetesVersion>,
   ): Promise<{ readonly name: KubernetesNamespaceAddress; readonly external: boolean }> {
     const binding = this.preprovisionedNamespace;
+    const disposable = this.disposableNamespace;
     if (selection !== undefined) {
+      if (disposable) {
+        if (selection !== disposable.name) {
+          throw new OwnershipFailure(
+            "The disposable installation permits only its bound external Namespace.",
+          );
+        }
+        const clients = await this.clients("execution");
+        await this.request(() => disposable.readForAdoption(clients.core, namespaceId));
+      }
       this.stockNamespace?.assertNotExternal(namespaceId, selection);
       if (binding) {
         throw new OwnershipFailure(
@@ -10877,11 +10918,16 @@ export class KubernetesComputeDriver implements ComputeDriver {
       return { name: { name: selection, plane: "execution" }, external: true };
     }
     const clients = await this.clients("execution");
-    const resolved = binding
-      ? { ...(await this.request(() => binding.read(clients.core, namespaceId))), external: false }
-      : await this.request(() =>
-          resolveKubernetesNamespace(clients.core, namespaceId, requireActiveManagedNamespace),
-        );
+    const resolved = disposable
+      ? await this.request(() => disposable.read(clients.core, namespaceId))
+      : binding
+        ? {
+            ...(await this.request(() => binding.read(clients.core, namespaceId))),
+            external: false,
+          }
+        : await this.request(() =>
+            resolveKubernetesNamespace(clients.core, namespaceId, requireActiveManagedNamespace),
+          );
     const name = { name: resolved.name, plane: "execution" } as const;
     if (this.stockNamespace?.matches(namespaceId, resolved.name)) {
       this.stockNamespace.assertPlacement(namespaceId, resolved.name, resolved.external);
@@ -11602,6 +11648,17 @@ export class KubernetesComputeDriver implements ComputeDriver {
     ownership: Ownership,
   ): Promise<void> {
     const clients = await this.clients(name.plane);
+    if (this.disposableNamespace) {
+      if (name.name !== this.disposableNamespace.name) {
+        throw new OwnershipFailure(
+          "The disposable installation permits only its bound external Namespace.",
+        );
+      }
+      await this.request(() =>
+        this.disposableNamespace!.readForAdoption(clients.core, ownership.namespaceId),
+      );
+      return;
+    }
     const observed = await this.request(() =>
       clients.core.listNamespace({
         labelSelector: `openclaw.dev/namespace=${ownership.namespaceId}`,
@@ -11645,6 +11702,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
                 metadata: {
                   name: namespace.metadata.name,
                   resourceVersion,
+                  ...(this.disposableNamespace ? { uid: namespace.metadata.uid } : {}),
                   labels: {
                     "openclaw.dev/namespace": ownership.namespaceId,
                     ...this.executionNamespaceGatewayLabels(ownership.namespaceId),
@@ -11939,10 +11997,12 @@ export class KubernetesComputeDriver implements ComputeDriver {
   private async createClients(
     authentication: KubernetesComputeDriverOptions["authentication"],
   ): Promise<KubernetesApiClients> {
-    const { sdk, clientConfiguration, server } = await createKubernetesClientConfiguration(
-      authentication,
-      (message) => new ConfigurationFailure(message),
-    );
+    const { sdk, clientConfiguration, server } =
+      (this.options.executionCluster === undefined ? this.resolvedClient : undefined) ??
+      (await createKubernetesClientConfiguration(
+        authentication,
+        (message) => new ConfigurationFailure(message),
+      ));
     this.patchOptions = sdk.setHeaderOptions("Content-Type", APPLY_CONTENT_TYPE);
     this.mergePatchOptions = sdk.setHeaderOptions("Content-Type", MERGE_PATCH_CONTENT_TYPE);
     return {
@@ -14580,6 +14640,13 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     ownership: Ownership,
     external: boolean,
   ): void {
+    if (this.disposableNamespace) {
+      if (!external) {
+        throw new OwnershipFailure("The disposable Namespace must remain external.");
+      }
+      this.disposableNamespace.verify(namespace, ownership.namespaceId);
+      return;
+    }
     if (this.preprovisionedNamespace) {
       if (external || ownership.namespaceId !== this.preprovisionedNamespace.namespaceId) {
         throw new OwnershipFailure("The preprovisioned Namespace is not bound to this tenant.");

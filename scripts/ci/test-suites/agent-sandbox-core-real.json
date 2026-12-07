@@ -1,0 +1,21 @@
+{
+  "env": { "OCC_TEST_AGENT_SANDBOX_CORE_REAL": "1" },
+  "requiredEnv": [
+    "OCC_TEST_KUBERNETES_KUBECONFIG",
+    "OCC_TEST_KUBERNETES_CONTEXT",
+    "OCC_TEST_AGENT_SANDBOX_NAMESPACE",
+    "OCC_TEST_AGENT_SANDBOX_NAMESPACE_UID",
+    "OCC_TEST_AGENT_SANDBOX_NAMESPACE_OWNER",
+    "OCC_TEST_AGENT_SANDBOX_RUNTIME_CLASS",
+    "OCC_TEST_AGENT_SANDBOX_STORAGE_CLASS",
+    "OCC_TEST_AGENT_SANDBOX_CONTROLLER_NAMESPACE",
+    "OCC_TEST_AGENT_SANDBOX_CONTROLLER_DEPLOYMENT"
+  ],
+  "prepare": {},
+  "files": [
+    {
+      "path": "tests/integration/agent-sandbox-core-real.test.ts",
+      "expectedTests": ["Core v0.5.2 creates and retires one unready synthetic revision"]
+    }
+  ]
+}

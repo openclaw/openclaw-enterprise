@@ -295,6 +295,39 @@ test(
 
 test("QA selection keeps prerequisite credentials and reports omitted coverage", async () => {
   const { selectQaMatrix, validateQaInputs } = await import("../helpers/qa-selection.mjs");
+  const sandbox = selectQaMatrix({
+    OCC_TEST_QA_SCENARIOS: "agent-sandbox-local",
+    OCC_TEST_QA_INSTALLATION: "kubernetes",
+    OCC_TEST_QA_PRESET: "Codex",
+  });
+  assert.equal(sandbox.agentSandboxLocal, true);
+  assert.ok(sandbox.requiredEnv.includes("OCC_TEST_AGENT_SANDBOX_MODEL_KEY"));
+  assert.ok(sandbox.requiredEnv.includes("OCC_TEST_AGENT_SANDBOX_NETWORK_EVIDENCE_FILE"));
+  const lane = (
+    await import("../../scripts/ci/test-suites/agent-sandbox-api-real.json", {
+      with: { type: "json" },
+    })
+  ).default;
+  assert.deepEqual(lane.files[0]?.expectedTests, [
+    "network evidence requires the exact private workload record",
+    "OCC provisions, readies and stops a local Agent Sandbox",
+  ]);
+  const sandboxInputs = Object.fromEntries(sandbox.requiredEnv.map((name) => [name, "fixture"]));
+  delete sandboxInputs.OCC_TEST_AGENT_SANDBOX_NETWORK_EVIDENCE_FILE;
+  assert.throws(() => validateQaInputs(sandbox, sandboxInputs), /NETWORK_EVIDENCE_FILE/);
+  sandboxInputs.OCC_TEST_AGENT_SANDBOX_NETWORK_EVIDENCE_FILE = "relative.json";
+  assert.throws(() => validateQaInputs(sandbox, sandboxInputs), /absolute private/);
+  sandboxInputs.OCC_TEST_AGENT_SANDBOX_NETWORK_EVIDENCE_FILE = "/private/tmp/evidence/test.json";
+  validateQaInputs(sandbox, sandboxInputs);
+  assert.throws(
+    () =>
+      selectQaMatrix({
+        OCC_TEST_QA_SCENARIOS: "agent-sandbox-local",
+        OCC_TEST_QA_INSTALLATION: "compose",
+        OCC_TEST_QA_PRESET: "Codex",
+      }),
+    /requires Kubernetes/,
+  );
   const selected = selectQaMatrix({ OCC_TEST_QA_SCENARIOS: "model-ui,console-secrets" });
   assert.equal(selected.scope, "partial:selected");
   assert.deepEqual(

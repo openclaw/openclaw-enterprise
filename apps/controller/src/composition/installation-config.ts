@@ -7,6 +7,8 @@ import {
   type BundledChannelDriverId,
 } from "../drivers/channel/index.ts";
 import { effectiveComputeSelection, requirePublicOriginIsolation } from "./gateway-routing.ts";
+import { verifyAgentSandboxCluster } from "./agent-sandbox-cluster.ts";
+import { DisposableExternalNamespace } from "../drivers/kubernetes/disposable-external-namespace.ts";
 import { sandboxNamespaceLifecycleBinding } from "./namespace-lifecycle.ts";
 import {
   CHART_RUNTIME_AUDIT_CA_PATH,
@@ -1249,8 +1251,18 @@ async function composeInstallationConfiguration(
     sandboxSelection?.id === "strands-box-sandbox" && sandboxPackage === undefined
       ? await import("../drivers/sandbox/strands-box/driver.ts")
       : undefined;
+  const agentSandboxPackage =
+    sandboxSelection?.id === "agent-sandbox" && sandboxPackage === undefined
+      ? await import("../drivers/sandbox/agent-sandbox/driver.ts")
+      : undefined;
+  if (agentSandboxPackage && options.mode !== "development") {
+    throw new Error("Agent Sandbox is experimental and cannot be selected in production.");
+  }
   const bundledSandboxPackage =
-    sandboxSelection !== undefined && sandboxPackage === undefined && boxPackage === undefined
+    sandboxSelection !== undefined &&
+    sandboxPackage === undefined &&
+    boxPackage === undefined &&
+    agentSandboxPackage === undefined
       ? await loadBundledOpenShellSandboxDriver()
       : undefined;
 
@@ -1260,9 +1272,19 @@ async function composeInstallationConfiguration(
       : selected(
           sandboxSelection,
           "sandbox",
-          sandboxPackage?.implementation ?? (boxPackage ? "strands-box" : "openshell"),
-          sandboxPackage?.module ?? boxPackage ?? bundledSandboxPackage!,
+          sandboxPackage?.implementation ??
+            (boxPackage ? "strands-box" : agentSandboxPackage ? "agent-sandbox" : "openshell"),
+          sandboxPackage?.module ?? boxPackage ?? agentSandboxPackage ?? bundledSandboxPackage!,
         );
+  if (
+    agentSandboxPackage &&
+    (environment.OCC_AGENT_SANDBOX_DISPOSABLE !== "1" ||
+      (environment.OCC_HOST !== "127.0.0.1" && environment.OCC_HOST !== "::1"))
+  ) {
+    throw new Error(
+      "Agent Sandbox requires explicit disposable development opt-in and a loopback OCC_HOST.",
+    );
+  }
   const launcher =
     boxPackage && sandbox
       ? (sandbox.configuration as unknown as StrandsBoxOptions).kubernetes.stockLauncher
@@ -1534,6 +1556,62 @@ async function composeInstallationConfiguration(
       ? undefined
       : (options.createOpenShellBackend?.(openShellBackend) ??
         createOpenShellBackend(openShellBackend));
+  let disposableNamespace: DisposableExternalNamespace | undefined;
+  const resolvedAgentSandboxClient = await (async () => {
+    if (agentSandboxPackage && sandbox) {
+      const kubernetes = compute.configuration as unknown as KubernetesComputeDriverOptions;
+      if (
+        options.createSandboxDriver ||
+        credentialProxy ||
+        !kubernetesCompute ||
+        configurationPackage !== undefined ||
+        kubernetes.executionCluster !== undefined ||
+        kubernetes.gatewayRouting === undefined ||
+        kubernetes.network.providerHarness?.mode !== "namespace" ||
+        kubernetes.network.providerHarness.port !== 18790 ||
+        kubernetes.servicePrincipalCredentials.mode !== "disabled"
+      ) {
+        throw new Error(
+          "Agent Sandbox requires same-cluster Kubernetes with local Gateway routing, namespace provider port 18790, disabled identity projection, and no credential proxy.",
+        );
+      }
+      const configuration = sandbox.configuration as unknown as {
+        runtimeClassName: string;
+        fixture: import("../drivers/sandbox/agent-sandbox/driver.ts").LocalFixture;
+      };
+      const modelProvider = kubernetes.runtime?.modelProvider;
+      const fixturePort = configuration.fixture.port === 443 ? "" : `:${configuration.fixture.port}`;
+      if (
+        modelProvider?.protocol !== "openai-responses" ||
+        modelProvider.baseUrl !== `https://${configuration.fixture.hostname}${fixturePort}/v1` ||
+        modelProvider.supportsStandaloneWebSearch === true
+      ) {
+        throw new Error("Agent Sandbox requires the exact local fixture as the runtime model provider.");
+      }
+      const tenant = new DisposableExternalNamespace(
+        nonempty(environment.OCC_TEST_AGENT_SANDBOX_API_NAMESPACE, "OCC_TEST_AGENT_SANDBOX_API_NAMESPACE"),
+        nonempty(environment.OCC_TEST_AGENT_SANDBOX_API_NAMESPACE_UID, "OCC_TEST_AGENT_SANDBOX_API_NAMESPACE_UID"),
+        nonempty(environment.OCC_TEST_AGENT_SANDBOX_API_NAMESPACE_OWNER, "OCC_TEST_AGENT_SANDBOX_API_NAMESPACE_OWNER"),
+      );
+      if (tenant.name === configuration.fixture.namespace) {
+        throw new Error("Agent Sandbox fixture and tenant must use separate Namespaces.");
+      }
+      const resolved = await verifyAgentSandboxCluster(
+        [
+          kubernetes.authentication,
+          (configured.configuration as unknown as KubernetesConfigurationDriverOptions).authentication,
+          (secret.configuration as unknown as KubernetesSecretDriverOptions).authentication,
+        ],
+        configuration.fixture.namespace,
+        environment.OCC_AGENT_SANDBOX_FIXTURE_NAMESPACE_UID,
+        environment.OCC_AGENT_SANDBOX_FIXTURE_OWNER,
+      );
+      await tenant.readForAdoption(new resolved.sdk.CoreV1Api(resolved.clientConfiguration));
+      disposableNamespace = tenant;
+      return resolved;
+    }
+    return undefined;
+  })();
   const secretDriver = new KubernetesSecretDriver(
     secret.configuration as unknown as KubernetesSecretDriverOptions,
     {
@@ -1542,6 +1620,8 @@ async function composeInstallationConfiguration(
       preprovisionedNamespace,
       stockNamespace,
       installationSecretNamespace: environment.OCC_INSTALLATION_SECRET_NAMESPACE,
+      ...(resolvedAgentSandboxClient === undefined ? {} : { resolvedClient: resolvedAgentSandboxClient }),
+      ...(disposableNamespace === undefined ? {} : { disposableNamespace }),
     },
   );
   let sandboxRegistration: InstalledDriver | undefined;
@@ -1550,6 +1630,19 @@ async function composeInstallationConfiguration(
   const sandboxDriver: SandboxDriver | undefined = await (async () => {
     if (sandbox === undefined) {
       return undefined;
+    }
+    if (agentSandboxPackage) {
+      const configuration = sandbox.configuration as unknown as {
+        runtimeClassName: string;
+        fixture: import("../drivers/sandbox/agent-sandbox/driver.ts").LocalFixture;
+      };
+      return new agentSandboxPackage.AgentSandboxDriver(
+        sandbox.id, configuration.runtimeClassName, true, configuration.fixture,
+        {
+          routing: (compute.configuration as unknown as KubernetesComputeDriverOptions).gatewayRouting!,
+          dns: (compute.configuration as unknown as KubernetesComputeDriverOptions).network.dns,
+        },
+      );
     }
     if (options.createSandboxDriver !== undefined) {
       if (credentialProxy) {
@@ -1761,6 +1854,8 @@ async function composeInstallationConfiguration(
             implementation: configured.implementation,
             preprovisionedNamespace,
             stockNamespace,
+            ...(resolvedAgentSandboxClient === undefined ? {} : { resolvedClient: resolvedAgentSandboxClient }),
+            ...(disposableNamespace === undefined ? {} : { disposableNamespace }),
           },
         )
       : createExternalDriver(configurationPackage.module, configured, "configuration");
@@ -1812,6 +1907,8 @@ async function composeInstallationConfiguration(
       id: compute.id,
       implementation: compute.implementation,
       lifecycleDrivers: [configurationDriver],
+      ...(resolvedAgentSandboxClient === undefined ? {} : { resolvedClient: resolvedAgentSandboxClient }),
+      ...(disposableNamespace === undefined ? {} : { disposableNamespace }),
       channelDrivers,
       ...(options.gatewayRuntimeAudit === undefined
         ? {}

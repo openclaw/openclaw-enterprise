@@ -1,7 +1,7 @@
 ---
 created: 2026-08-21
-updated: 2026-12-04
-last_updated_session: authoring-run/376f888b-5beb-4300-99ab-3b69ed78914d
+updated: 2026-12-07
+last_updated_session: authoring-run/5c6e59f6-d722-4a90-a35e-41d2297cd436
 ---
 
 # Installation Driver Package Loading Flow
@@ -152,6 +152,40 @@ with only `NODE_ENV`, `OCC_CONFIG_PATH`, the API's optional `OCC_CONSOLE_THEME_D
 and the Installation, theme and repository mounts, so factories must defer other
 environment and file reads past construction.
 
+The experimental `agent-sandbox` selection refuses production. Development startup
+requires `OCC_AGENT_SANDBOX_DISPOSABLE=1`, a loopback `OCC_HOST`, a qualified
+RuntimeClass, a fixture peer, same-cluster namespace provider routing on TCP 18790,
+the local Envoy Gateway, disabled workload identity projection, and no Credential Proxy.
+The Gateway hostname must identify the configured in-cluster Envoy Service. The
+revision fence permits the exact Envoy HTTPS peer, the configured DNS peer, and
+the fixture peer. It checks the namespace-owned workspace-node policy before reuse.
+The operator supplies one external tenant Namespace name, UID, and disposable-owner
+marker. Startup reads it with the same pinned cluster client as the fixture. The
+three bundled Kubernetes Drivers use that named tenant for subsequent reads;
+Compute does not list all Namespaces for this development-only binding. Partial
+or split-layout ownership fails, and the binding refuses other tenant identities.
+The Driver accepts the OCE Agent-owned node Secret's `setupCode` reference and
+the matching retained node-state mount; it rejects other node Secret references.
+Registration declares the filesystem facet. The Driver compares the two Codex
+workload files with the admitted fixture provider before it creates an immutable,
+revision-owned ConfigMap and mounts it read-only.
+The fixture must use synthetic credentials and a certificate for its exact
+configured `.test` hostname. The Installation's Kubernetes Compute
+`runtime.modelProvider` must name that hostname and port over HTTPS.
+The operator supplies the lowercase SHA-256 digest of the disposable model key in
+`fixture.credentialSha256`. Before Sandbox creation, the driver reads the exact
+revision Secret and checks its OCE ownership, two expected keys, and model-key
+digest. It does not log the values. The Secret is mutable; the disposable cluster
+must prevent another writer from changing it after this check.
+The Driver maps that name to the verified fixture Pod IP. The selected disposable runtime image must include the fixture
+public CA in `/etc/ssl/certs/ca-certificates.crt`, as described in the
+[fixture trust guidance](../testing/static-egress.md#protected-launch-packaging).
+Selection does not prove a working Agent or network enforcement.
+Provision and cleanup acquire one immutable namespace-scoped operation
+ConfigMap. A conflict stops the operation. An uncertain write or cancellation
+retains the lock for [operator recovery](../testing/agent-sandbox-core.md#recover-a-retained-operation-lock).
+Cleanup removes the revision NetworkPolicy only after its Sandbox and Pods are gone.
+
 `apps/controller/src/composition/driver-packages.ts:createExternalSandboxDriver`
 calls the package factory once. The factory can return a Sandbox Driver. With
 OCC TokenService, it can also return one registration for `sandbox` and
@@ -242,6 +276,11 @@ their existing Harness-owned runtime topology.
 
 ## Changelog
 
+- 2026-12-07 13:19: Trace the named disposable external tenant binding. (authoring-run/01a20a30-d269-7281-b519-c1798987ddcb - 11da2fefc20816a21ac7bf2f9eae7300c0188751)
+- 2026-12-07 13:08: Trace the local Gateway and workspace-node route. (authoring-run/01a20a30-d269-7281-b519-c1798987ddcb - 11da2fefc20816a21ac7bf2f9eae7300c0188751)
+- 2026-12-07 13:02: Trace the disposable model-key digest and Secret ownership check. (authoring-run/01a20a30-d269-7281-b519-c1798987ddcb - 11da2fefc20816a21ac7bf2f9eae7300c0188751)
+- 2026-12-07 12:56: Trace experimental Sandbox lifecycle serialization and retained-lock recovery. (authoring-run/5c6e59f6-d722-4a90-a35e-41d2297cd436 - 11da2fefc20816a21ac7bf2f9eae7300c0188751)
+- 2026-12-07 12:32: Trace the experimental disposable Agent Sandbox startup gate and its current input limits. (authoring-run/f9e42755-8709-4f5a-90ea-ae96b0d20c2e - 11da2fefc20816a21ac7bf2f9eae7300c0188751)
 - 2026-12-04 07:05: Trace Gateway transport after removal of the last supervisor middleware listener. (authoring-run/376f888b-5beb-4300-99ab-3b69ed78914d - 9de069f3b056c723fe844cac53c7918e86d37cd9)
 - 2026-11-24 02:40: Trace external Sandbox and credential-delivery package admission in the accompanying implementation. (authoring-run/b90389a6-2971-47ba-96d9-576c6f384595 - 09e5b0f9886e8aa07e8c8d573414638ac3b5cdf8)
 

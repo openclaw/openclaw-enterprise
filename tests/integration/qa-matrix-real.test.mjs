@@ -358,6 +358,36 @@ test(
         "openshell-token-service-agent",
       );
     }
+    if (selection.agentSandboxLocal) {
+      await stage(
+        context,
+        "kubernetes/Codex/Agent Sandbox",
+        "disposable API lifecycle",
+        async () => {
+          const env = {
+            ...process.env,
+            OCC_TEST_AGENT_SANDBOX_API_REAL: "1",
+            OCC_AGENT_SANDBOX_DISPOSABLE: "1",
+            OCC_HOST: "127.0.0.1",
+          };
+          delete env.NODE_TEST_CONTEXT;
+          const result = await promisify(execFile)(
+            process.execPath,
+            ["--test", "tests/integration/agent-sandbox-api-real.test.ts"],
+            { env, timeout: 900_000, maxBuffer: 1024 * 1024 },
+          );
+          assert.match(result.stdout, /\btests 2(?:\r?\n|$)/);
+          assert.match(
+            result.stdout,
+            /network evidence requires the exact private workload record/,
+          );
+          assert.match(result.stdout, /OCC provisions, readies and stops a local Agent Sandbox/);
+          assert.match(result.stdout, /(?:skipped|skip) 0/);
+          context.diagnostic(result.stdout);
+        },
+        "agent-sandbox-local",
+      );
+    }
     if (selection.oidcAgentChat) {
       const { runOidcAgentChatScenario } = await import("../helpers/native-admin-browser.mjs");
       await stage(

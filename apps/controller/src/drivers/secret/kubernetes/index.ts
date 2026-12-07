@@ -30,6 +30,7 @@ import {
   resolveKubernetesControlNamespace,
 } from "../../compute/kubernetes/index.ts";
 import { createKubernetesClientConfiguration } from "../../kubernetes/client.ts";
+import type { DisposableExternalNamespace } from "../../kubernetes/disposable-external-namespace.ts";
 import { kubernetesRequest } from "../../kubernetes/request.ts";
 import { withoutMutationDeadline } from "../../../admission/mutation-deadline.ts";
 import {
@@ -43,6 +44,8 @@ export interface KubernetesSecretDriverOptions {
 }
 
 interface KubernetesSecretDriverSelection {
+  readonly disposableNamespace?: DisposableExternalNamespace;
+  readonly resolvedClient?: Awaited<ReturnType<typeof createKubernetesClientConfiguration>>;
   readonly installationSecretNamespace?: string | undefined;
   readonly stockNamespace?: StockKubernetesNamespace | undefined;
   readonly preprovisionedNamespace?: PreprovisionedKubernetesNamespace | undefined;
@@ -209,8 +212,10 @@ export class KubernetesSecretDriver implements SecretDriver {
   private readonly stockNamespace: StockKubernetesNamespace | undefined;
   private readonly installationSecretNamespace: string;
   private readonly preprovisionedNamespace: PreprovisionedKubernetesNamespace | undefined;
+  private readonly disposableNamespace: DisposableExternalNamespace | undefined;
   private readonly options: KubernetesSecretDriverOptions;
   private client: Promise<CoreV1Api> | undefined;
+  private readonly resolvedClient: KubernetesSecretDriverSelection["resolvedClient"];
 
   constructor(
     options: KubernetesSecretDriverOptions,
@@ -223,7 +228,9 @@ export class KubernetesSecretDriver implements SecretDriver {
       throw new SecretValidationError("Unsupported Kubernetes Secret implementation.");
     }
     this.preprovisionedNamespace = selection.preprovisionedNamespace;
+    this.disposableNamespace = selection.disposableNamespace;
     this.stockNamespace = selection.stockNamespace;
+    this.resolvedClient = selection.resolvedClient;
     this.installationSecretNamespace =
       selection.installationSecretNamespace ?? "oce-installation-secrets";
     this.options = Object.freeze({ authentication: Object.freeze({ ...options.authentication }) });
@@ -681,6 +688,7 @@ export class KubernetesSecretDriver implements SecretDriver {
     try {
       const placement = await this.request(
         () =>
+          this.disposableNamespace?.read(client, namespaceId) ??
           this.preprovisionedNamespace?.read(client, namespaceId) ??
           resolveKubernetesControlNamespace(client, namespaceId, this.stockNamespace),
         "namespace verification",
@@ -720,7 +728,7 @@ export class KubernetesSecretDriver implements SecretDriver {
   }
 
   private async createCore(): Promise<CoreV1Api> {
-    const { sdk, clientConfiguration } = await createKubernetesClientConfiguration(
+    const { sdk, clientConfiguration } = this.resolvedClient ?? await createKubernetesClientConfiguration(
       this.options.authentication,
       (message) => new SecretValidationError(message),
     );

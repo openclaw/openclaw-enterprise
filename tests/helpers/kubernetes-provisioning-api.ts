@@ -205,6 +205,7 @@ export async function createProvisioningApiFixture(
   authentication: KubernetesAuthentication,
   installationSecretNamespace: string,
   emit: NonNullable<ControllerWorkerOptions["emit"]>,
+  suppliedDrivers?: InstallationRuntimeDrivers,
 ) {
   assert.ok(databaseUrl, "OCC_TEST_DATABASE_URL is required");
   const connectionString = databaseUrl;
@@ -263,7 +264,7 @@ export async function createProvisioningApiFixture(
     { id: "secret-kubernetes-provisioning", installationSecretNamespace },
   );
   const drivers = {
-    ...runtimeDrivers(computeDriver, configurationDriver, secretDriver),
+    ...(suppliedDrivers ?? runtimeDrivers(computeDriver, configurationDriver, secretDriver)),
     // This storage/handoff fixture substitutes only provider HTTP responses. The
     // credentialed channel lane separately proves Envoy and actual Slack access.
     channelDrivers: [{ provider: "slack", driver: new SlackChannelDriver(globalThis.fetch) }],

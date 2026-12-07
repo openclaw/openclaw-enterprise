@@ -1,0 +1,31 @@
+{
+  "env": {
+    "OCC_TEST_AGENT_SANDBOX_API_REAL": "1",
+    "OCC_AGENT_SANDBOX_DISPOSABLE": "1",
+    "OCC_HOST": "127.0.0.1"
+  },
+  "requiredEnv": [
+    "OCC_CONFIG_PATH",
+    "OCC_TEST_DATABASE_URL",
+    "OCC_TEST_AGENT_SANDBOX_MODEL_KEY",
+    "OCC_TEST_AGENT_SANDBOX_NETWORK_EVIDENCE_FILE",
+    "OCC_INSTALLATION_SECRET_NAMESPACE",
+    "OCC_GATEWAY_API_KEY_PATH",
+    "OCC_GATEWAY_CA_PATH",
+    "OCC_AGENT_SANDBOX_FIXTURE_NAMESPACE_UID",
+    "OCC_AGENT_SANDBOX_FIXTURE_OWNER",
+    "OCC_TEST_AGENT_SANDBOX_API_NAMESPACE",
+    "OCC_TEST_AGENT_SANDBOX_API_NAMESPACE_UID",
+    "OCC_TEST_AGENT_SANDBOX_API_NAMESPACE_OWNER"
+  ],
+  "prepare": {},
+  "files": [
+    {
+      "path": "tests/integration/agent-sandbox-api-real.test.ts",
+      "expectedTests": [
+        "network evidence requires the exact private workload record",
+        "OCC provisions, readies and stops a local Agent Sandbox"
+      ]
+    }
+  ]
+}

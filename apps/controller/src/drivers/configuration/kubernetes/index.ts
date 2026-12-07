@@ -35,6 +35,7 @@ import {
   ResourceConflictError,
 } from "@openclaw-enterprise/occ";
 import { createKubernetesClientConfiguration } from "../../kubernetes/client.ts";
+import type { DisposableExternalNamespace } from "../../kubernetes/disposable-external-namespace.ts";
 import { kubernetesRequest } from "../../kubernetes/request.ts";
 import {
   createKubernetesAuthenticationOptionsSchema,
@@ -47,6 +48,8 @@ export interface KubernetesConfigurationDriverOptions {
 }
 
 interface KubernetesConfigurationDriverSelection {
+  readonly disposableNamespace?: DisposableExternalNamespace;
+  readonly resolvedClient?: Awaited<ReturnType<typeof createKubernetesClientConfiguration>>;
   readonly stockNamespace?: StockKubernetesNamespace | undefined;
   readonly preprovisionedNamespace?: PreprovisionedKubernetesNamespace | undefined;
   readonly id?: string;
@@ -178,8 +181,10 @@ export class KubernetesConfigurationDriver implements ConfigurationDriver {
   readonly implementation: string;
   private readonly stockNamespace: StockKubernetesNamespace | undefined;
   private readonly preprovisionedNamespace: PreprovisionedKubernetesNamespace | undefined;
+  private readonly disposableNamespace: DisposableExternalNamespace | undefined;
   private readonly options: KubernetesConfigurationDriverOptions;
   private client: Promise<CoreV1Api> | undefined;
+  private readonly resolvedClient: KubernetesConfigurationDriverSelection["resolvedClient"];
 
   constructor(
     options: KubernetesConfigurationDriverOptions,
@@ -194,7 +199,9 @@ export class KubernetesConfigurationDriver implements ConfigurationDriver {
       );
     }
     this.preprovisionedNamespace = selection.preprovisionedNamespace;
+    this.disposableNamespace = selection.disposableNamespace;
     this.stockNamespace = selection.stockNamespace;
+    this.resolvedClient = selection.resolvedClient;
     this.options = Object.freeze({ authentication: Object.freeze({ ...options.authentication }) });
   }
 
@@ -494,6 +501,7 @@ export class KubernetesConfigurationDriver implements ConfigurationDriver {
   private async controlNamespace(client: CoreV1Api, namespaceId: string): Promise<string> {
     const { name } = await this.request(
       () =>
+        this.disposableNamespace?.read(client, namespaceId) ??
         this.preprovisionedNamespace?.read(client, namespaceId) ??
         resolveKubernetesControlNamespace(client, namespaceId, this.stockNamespace),
       "namespace verification",
@@ -537,7 +545,7 @@ export class KubernetesConfigurationDriver implements ConfigurationDriver {
   }
 
   private async createCore(): Promise<CoreV1Api> {
-    const { sdk, clientConfiguration } = await createKubernetesClientConfiguration(
+    const { sdk, clientConfiguration } = this.resolvedClient ?? await createKubernetesClientConfiguration(
       this.options.authentication,
       (message) => new ConfigurationValidationError(message),
     );
