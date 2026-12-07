@@ -1,8 +1,10 @@
 import {
+  createKeycloakTestRealm,
   keycloakBrowserRoute,
   keycloakHostPort,
   keycloakRealmAdmin,
   keycloakRealmRows,
+  rotateKeycloakClientSecret,
 } from "../helpers/ci-keycloak-realm.ts";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -13,15 +15,18 @@ import { enrollmentWait } from "../helpers/keycloak-enrollment-wait.ts";
 import { tlsPeerCertificate } from "../helpers/tls-peer-certificate.ts";
 import pg from "pg";
 import { chromium } from "playwright";
-import { oidcLoginConfiguration } from "../../apps/controller/src/auth/oidc.ts";
+import { oidcLoginConfiguration, oidcProviderId } from "../../apps/controller/src/auth/oidc.ts";
 import { providerJSON } from "../../apps/controller/src/auth/provider-transport.ts";
 import { PostgresPlatformState } from "../../packages/occ/src/index.ts";
 import { chromiumTrustArg, startHttpsIngress } from "../helpers/console-app.mjs";
 import { installationRoles } from "../helpers/postgres-sign-in-installation.ts";
 import {
+  accountPrincipalId,
+  authRowCounts,
   bootstrapProductionInstallation,
   clientAddresses,
   composeProductionSignIn,
+  createAccount,
   oidcUpgradeSettings,
   readAccount,
   signedInHeaders,
@@ -234,7 +239,7 @@ async function prepareInstallationFixture(t) {
       },
     });
     assert.equal(attached.statusCode, 200, attached.body);
-    return { ...prepared, aliceId };
+    return { ...prepared, aliceId, adminId, adminPassword, authSecret };
   } finally {
     await app.close();
   }
@@ -244,12 +249,20 @@ async function prepareInstallationFixture(t) {
 const unmeasured = (_operation, promise) => promise;
 
 /**
+ * @typedef {{
+ *   settings?: import("../helpers/sign-in-chart.ts").SignInSettings,
+ *   secrets?: Record<string, string>,
+ *   replaceSettings?: boolean,
+ * }} ConsoleOverrides
+ */
+
+/**
  * Composes the production API with `tokenAuth` and listens on loopback behind the lane's
- * HTTPS origin. One composition serves every page a test opens, so a flow that spans two
- * sign-ins runs against one controller, never a restarted one.
+ * HTTPS origin. One composition serves every page a test opens, unless a test explicitly
+ * calls `restart(...)` to swap controller settings while keeping the HTTPS ingress bound.
  * @param {TestContext} t
  * @param {OidcTokenAuth} tokenAuth
- * @param {{ settings?: import("../helpers/sign-in-chart.ts").SignInSettings, secrets?: Record<string, string> }} overrides
+ * @param {ConsoleOverrides} [overrides]
  */
 async function serveConsole(t, tokenAuth, overrides = {}, wait = unmeasured) {
   const prepared = await prepareInstallation(t);
@@ -269,14 +282,26 @@ async function serveConsole(t, tokenAuth, overrides = {}, wait = unmeasured) {
     }
   }
 
+  /** @param {ConsoleOverrides} nextOverrides */
+  async function composeAndListen(nextOverrides) {
+    const settings = nextOverrides.replaceSettings
+      ? (nextOverrides.settings ?? {})
+      : { ...prepared.settings(tokenAuth), ...nextOverrides.settings };
+    const secrets = nextOverrides.replaceSettings
+      ? (nextOverrides.secrets ?? {})
+      : { ...prepared.composition.secrets, ...nextOverrides.secrets };
+    const nextApp = await composeProductionSignIn(t, { databaseUrl, settings, secrets });
+    app = nextApp;
+    checkActive();
+    await nextApp.listen({ host: "127.0.0.1", port: 0 });
+    checkActive();
+    const address = nextApp.server.address();
+    assert.ok(address && typeof address !== "string");
+    upstreamPort = address.port;
+    return nextApp;
+  }
+
   async function startListeners() {
-    app = await composeProductionSignIn(t, {
-      ...prepared.composition,
-      settings: { ...prepared.settings(tokenAuth), ...overrides.settings },
-      ...(overrides.secrets
-        ? { secrets: { ...prepared.composition.secrets, ...overrides.secrets } }
-        : {}),
-    });
     const tls = {
       key: await readFile(process.env.OCC_TEST_KEYCLOAK_CONSOLE_KEY),
       cert: await readFile(process.env.OCC_TEST_KEYCLOAK_CONSOLE_CERT),
@@ -285,11 +310,7 @@ async function serveConsole(t, tokenAuth, overrides = {}, wait = unmeasured) {
     checkActive();
     ingress = await startHttpsIngress({ port: consolePort, upstreamPort: () => upstreamPort, tls });
     checkActive();
-    await app.listen({ host: "127.0.0.1", port: 0 });
-    checkActive();
-    const address = app.server.address();
-    assert.ok(address && typeof address !== "string");
-    upstreamPort = address.port;
+    await composeAndListen(overrides);
     return tls;
   }
 
@@ -332,7 +353,23 @@ async function serveConsole(t, tokenAuth, overrides = {}, wait = unmeasured) {
     browser = launched;
     cleanup.push(() => launched.close());
   }
-  return prepared;
+  return {
+    ...prepared,
+    getApp: () => {
+      assert.ok(app, "expected Console API to be running");
+      return app;
+    },
+    /** @param {ConsoleOverrides} nextOverrides */
+    restart: async (nextOverrides) => {
+      upstreamPort = undefined;
+      if (app) {
+        const previous = app;
+        app = undefined;
+        await wait("close-console", previous.close());
+      }
+      return composeAndListen(nextOverrides);
+    },
+  };
 }
 
 /**
@@ -355,12 +392,16 @@ function nextResponse(page, pathname) {
  * 302 a redirect from a live Keycloak session.
  * @param {TestContext} t
  * @param {PreparedInstallation} prepared
+ * @param {typeof unmeasured} [wait]
+ * @param {{ authorizationUrl?: string, callbackPath?: string }} [options]
  */
-async function openPage(t, prepared, wait = unmeasured) {
+async function openPage(t, prepared, wait = unmeasured, options = {}) {
   assert.ok(browser, "serveConsole starts the browser");
   const context = await browser.newContext();
   t.after(() => wait("close-context", context.close()));
   const page = await context.newPage();
+  const expectedAuthorizationUrl = options.authorizationUrl ?? prepared.endpoints.authorizationUrl;
+  const expectedCallbackPath = options.callbackPath ?? callbackPath;
   /** @type {URLSearchParams[]} */
   const authorizations = [];
   /** @type {number[]} */
@@ -368,14 +409,13 @@ async function openPage(t, prepared, wait = unmeasured) {
   /** @type {URL[]} */
   const callbacks = [];
   /** @param {URL} url */
-  const authorizationUrl = (url) =>
-    `${url.origin}${url.pathname}` === prepared.endpoints.authorizationUrl;
+  const authorizationUrl = (url) => `${url.origin}${url.pathname}` === expectedAuthorizationUrl;
   page.on("request", (request) => {
     const url = new URL(request.url());
     if (authorizationUrl(url)) {
       authorizations.push(url.searchParams);
     }
-    if (url.origin === origin && url.pathname === callbackPath) {
+    if (url.origin === origin && url.pathname === expectedCallbackPath) {
       callbacks.push(url);
     }
   });
@@ -390,7 +430,7 @@ async function openPage(t, prepared, wait = unmeasured) {
     authorizations,
     authorizationStatuses,
     callbacks,
-    callback: nextResponse(page, callbackPath),
+    callback: nextResponse(page, expectedCallbackPath),
   };
 }
 
@@ -410,43 +450,71 @@ const resultPath = "/api/auth/providers/oidc/result";
  * @param {Pick<OpenedPage, "prepared" | "page">} opened
  * @param {string} user
  * @param {string} [password]
+ * @param {{
+ *   buttonName?: string,
+ *   expectedIssuer?: string,
+ *   expectedButtons?: readonly string[],
+ *   submit?: boolean,
+ * }} [options]
  */
-async function signInThroughKeycloak({ prepared, page }, user, password) {
+async function signInThroughKeycloak({ prepared, page }, user, password, options = {}) {
   await page.goto(`${origin}/console/`);
-  await page.getByRole("button", { name: "Continue with Keycloak" }).click();
-  await page.waitForURL((url) => url.origin === new URL(issuer).origin);
+  const buttonName = options.buttonName ?? "Continue with Keycloak";
+  const button = page.getByRole("button", { name: buttonName, exact: true });
+  if (options.expectedButtons !== undefined) {
+    await button.waitFor();
+    assert.deepEqual(
+      await page.locator(".auth-providers button").allTextContents(),
+      options.expectedButtons,
+    );
+  }
+  await button.click();
+  const expected = new URL(options.expectedIssuer ?? issuer);
+  const expectedPathPrefix = `${expected.pathname.replace(/\/$/, "")}/`;
+  await page.waitForURL((url) =>
+    options.expectedIssuer === undefined
+      ? url.origin === expected.origin
+      : url.origin === expected.origin && url.pathname.startsWith(expectedPathPrefix),
+  );
   await page.locator("#username").fill(user);
   await page.locator("#password").fill(password ?? text(prepared.secrets.users[user]?.password));
-  await page.locator("#kc-login").click();
+  if (options.submit !== false) {
+    await page.locator("#kc-login").click();
+  }
 }
 
 /**
  * @param {PreparedInstallation} prepared
  * @param {URLSearchParams[]} authorizations
+ * @param {{ clientId?: string, redirectUri?: string, scope?: string }} [expected]
  */
-function assertAuthorizationRequest(prepared, authorizations) {
+function assertAuthorizationRequest(prepared, authorizations, expected = {}) {
   assert.equal(authorizations.length, 1, "one authorization request reached Keycloak");
   const [parameters] = authorizations;
   assert.ok(parameters);
   assert.equal(parameters.get("response_type"), "code");
-  assert.equal(parameters.get("client_id"), prepared.secrets.clientId);
-  assert.equal(parameters.get("scope"), "openid");
+  assert.equal(parameters.get("client_id"), expected.clientId ?? prepared.secrets.clientId);
+  assert.equal(parameters.get("scope"), expected.scope ?? "openid");
   assert.equal(parameters.get("code_challenge_method"), "S256");
   assert.match(parameters.get("code_challenge") ?? "", /^[A-Za-z0-9_-]{43}$/);
   assert.ok((parameters.get("nonce") ?? "").length > 0, "the request carries a nonce");
   assert.ok((parameters.get("state") ?? "").length > 0, "the request carries a state");
-  assert.equal(parameters.get("redirect_uri"), prepared.secrets.redirectUri);
-  assert.equal(prepared.secrets.redirectUri, `${origin}${callbackPath}`);
+  const expectedRedirectUri = expected.redirectUri ?? prepared.secrets.redirectUri;
+  assert.equal(parameters.get("redirect_uri"), expectedRedirectUri);
+  if (expected.redirectUri === undefined) {
+    assert.equal(prepared.secrets.redirectUri, `${origin}${callbackPath}`);
+  }
 }
 
 /**
  * Follows a started sign-in through the callback and the Console's adoption of its session,
- * and returns that session, which must be alice's.
- * @param {Pick<OpenedPage, "prepared" | "page">} opened
+ * checking cookie attributes and optional expected user ID.
+ * @param {Page} page
  * @param {Promise<BrowserResponse>} callback
  * @param {Promise<BrowserResponse>} result
+ * @param {string | null} expectedUserId
  */
-async function assertAliceSignedIn({ prepared, page }, callback, result) {
+async function assertSignedIn(page, callback, result, expectedUserId) {
   const redirect = await callback;
   assert.equal(redirect.status(), 302);
   assert.equal(redirect.headers().location, "/console/");
@@ -456,7 +524,9 @@ async function assertAliceSignedIn({ prepared, page }, callback, result) {
   await page.waitForURL(/\/console\/(agents|providers|namespaces|settings)/);
   const session = await readBrowserSession(page);
   assert.ok(session, "the Console has an OCE session");
-  assert.equal(session.user.id, prepared.aliceId);
+  if (expectedUserId !== null) {
+    assert.equal(session.user.id, expectedUserId);
+  }
   const cookies = await page.context().cookies(origin);
   const sharedSession = cookies.find(
     (cookie) => cookie.name === "__Secure-openclaw_occ_shared.session_token",
@@ -470,6 +540,17 @@ async function assertAliceSignedIn({ prepared, page }, callback, result) {
   );
   assert.equal(text(recordData(await confirmed.json()).sessionKey), session.sessionKey);
   return session;
+}
+
+/**
+ * Follows a started sign-in through the callback and the Console's adoption of its session,
+ * and returns that session, which must be alice's.
+ * @param {Pick<OpenedPage, "prepared" | "page">} opened
+ * @param {Promise<BrowserResponse>} callback
+ * @param {Promise<BrowserResponse>} result
+ */
+async function assertAliceSignedIn({ prepared, page }, callback, result) {
+  return assertSignedIn(page, callback, result, prepared.aliceId);
 }
 
 /**
@@ -767,5 +848,642 @@ test(
         );
       });
     }
+  },
+);
+
+/** @param {{ key: string, displayName: string, legacyCallback?: boolean }} provider */
+function providerPaths(provider) {
+  const route = provider.legacyCallback === true ? "oidc" : `oidc/${provider.key}`;
+  return {
+    buttonName: `Continue with ${provider.displayName}`,
+    callbackPath: `/api/auth/providers/${route}/callback`,
+    resultPath: `/api/auth/providers/${route}/result`,
+  };
+}
+
+/** Builds clean named multi-provider OIDC settings without legacy OCC_AUTH_OIDC_* variables. */
+function buildMultiProviderConfig(prepared, providers, extraSettings = {}) {
+  const settings = {
+    OCC_AUTH_SECRET: { secretKeyRef: { name: "occ-auth", key: "secret" } },
+    OCC_AUTH_BASE_URL: origin,
+    OCC_AUTH_RECOVERY_USER_ID: prepared.adminId,
+    OCC_AGENT_NATIVE_ADMIN_ENABLED: "false",
+    OCC_AGENT_NATIVE_ADMIN_DOMAIN: "agents.oce.localhost",
+    OCC_GATEWAY_API_KEY_PATH: "/etc/openclaw/gateway-api-key/key",
+    ...extraSettings,
+    OCC_AUTH_OIDC_PROVIDERS: providers.map((p) => p.key).join(","),
+  };
+  const secrets = { "occ-auth/secret": prepared.authSecret };
+  for (const p of providers) {
+    const prefix = `OCC_AUTH_OIDC_${p.key.replaceAll("-", "_").toUpperCase()}_`;
+    const secret = `occ-oidc-${p.key}`;
+    Object.assign(settings, {
+      [`${prefix}ISSUER`]: p.endpoints.issuer,
+      [`${prefix}AUTHORIZATION_URL`]: p.endpoints.authorizationUrl,
+      [`${prefix}TOKEN_URL`]: p.endpoints.tokenUrl,
+      [`${prefix}JWKS_URL`]: p.endpoints.jwksUrl,
+      [`${prefix}CLIENT_ID`]: { secretKeyRef: { name: secret, key: "client-id" } },
+      [`${prefix}CLIENT_SECRET`]: { secretKeyRef: { name: secret, key: "client-secret" } },
+      [`${prefix}TOKEN_AUTH`]: "client_secret_post",
+      [`${prefix}DISPLAY_NAME`]: p.displayName,
+      ...(p.legacyCallback ? { [`${prefix}LEGACY_CALLBACK`]: "true" } : {}),
+      ...(p.enrollment ? { [`${prefix}ENROLLMENT`]: JSON.stringify(p.enrollment) } : {}),
+    });
+    secrets[`${secret}/client-id`] = p.clientId;
+    secrets[`${secret}/client-secret`] = p.clientSecret;
+  }
+  return { replaceSettings: true, settings, secrets };
+}
+
+function groupMembershipMapper(claimName) {
+  return {
+    name: `OCE ${claimName} claim`,
+    protocol: "openid-connect",
+    protocolMapper: "oidc-group-membership-mapper",
+    consentRequired: false,
+    config: {
+      "claim.name": claimName,
+      "full.path": "false",
+      "id.token.claim": "true",
+      "access.token.claim": "false",
+      "userinfo.token.claim": "false",
+    },
+  };
+}
+
+/** Admin CRUD helper for one Keycloak realm; registers `t.after` deletes when `cleanup` is true. */
+function realmFixture(t, realmIssuer, admin, cleanup) {
+  const call = (method, path, body) => keycloakRealmAdmin(realmIssuer, admin, method, path, body);
+  async function create(collection, body, query, match = (row) => Boolean(row)) {
+    await call("POST", collection, body);
+    const row = keycloakRealmRows(await call("GET", `${collection}?${query}`)).find(match);
+    assert.ok(row, `expected created Keycloak row in ${collection}`);
+    if (cleanup) {
+      t.after(() => call("DELETE", `${collection}/${row.id}`));
+    }
+    return row;
+  }
+  return {
+    async client(clientId, redirectUri, protocolMappers = []) {
+      const clientSecret = randomBytes(32).toString("base64url");
+      await create(
+        "/clients",
+        {
+          clientId,
+          secret: clientSecret,
+          enabled: true,
+          protocol: "openid-connect",
+          publicClient: false,
+          standardFlowEnabled: true,
+          directAccessGrantsEnabled: false,
+          redirectUris: [redirectUri],
+          attributes: { "pkce.code.challenge.method": "S256" },
+          ...(protocolMappers.length === 0 ? {} : { protocolMappers }),
+        },
+        `clientId=${encodeURIComponent(clientId)}`,
+      );
+      return { clientId, clientSecret };
+    },
+    async group(name) {
+      const row = await create(
+        "/groups",
+        { name },
+        `search=${encodeURIComponent(name)}&exact=true`,
+        (candidate) => candidate.name === name,
+      );
+      return { id: row.id, name };
+    },
+    async user(username, groupIds = []) {
+      const password = randomBytes(24).toString("base64url");
+      const row = await create(
+        "/users",
+        {
+          username,
+          enabled: true,
+          firstName: "Test",
+          lastName: "User",
+          email: `${username}@example.test`,
+          emailVerified: true,
+          credentials: [{ type: "password", value: password, temporary: false }],
+        },
+        `username=${encodeURIComponent(username)}&exact=true`,
+      );
+      for (const groupId of groupIds) {
+        await call("PUT", `/users/${row.id}/groups/${groupId}`);
+      }
+      return { id: row.id, username, password };
+    },
+  };
+}
+
+/** Creates a disposable partner realm alongside `oce`, plus PKCE-S256 `corp` and `partner` clients. */
+async function createTwoRealmPair(t, prepared, label, options = {}) {
+  const suffix = randomBytes(4).toString("hex");
+  const { admin } = prepared.secrets;
+  const partnerRealm = await createKeycloakTestRealm(
+    t,
+    prepared.endpoints.issuer,
+    admin,
+    `oce-partner-${suffix}`,
+  );
+  const corp = realmFixture(t, prepared.endpoints.issuer, admin, true);
+  // Disposable partner realm removal deletes its clients, groups, and users together.
+  const partner = realmFixture(t, partnerRealm.issuer, admin, false);
+  const corpCreds = await corp.client(
+    `corp-${label}-${suffix}`,
+    `${origin}${callbackPath}`,
+    options.corpMappers,
+  );
+  const partnerCreds = await partner.client(
+    `partner-${label}-${suffix}`,
+    `${origin}/api/auth/providers/oidc/partner/callback`,
+    options.partnerMappers,
+  );
+  const corpProvider = {
+    key: "corp",
+    endpoints: prepared.endpoints,
+    ...corpCreds,
+    displayName: "Corp Keycloak",
+    legacyCallback: true,
+  };
+  const partnerProvider = {
+    key: "partner",
+    endpoints: partnerRealm,
+    ...partnerCreds,
+    displayName: "Partner Keycloak",
+  };
+  return { suffix, partnerRealm, corp, partner, corpProvider, partnerProvider };
+}
+
+/** Creates an unprivileged human account and binds each `(provider, subject)` pinning issuer/client. */
+async function setupDualAccount(app, prepared, email, bindings) {
+  const adminHeaders = await signedInHeaders(
+    app,
+    origin,
+    { email: adminEmail, password: prepared.adminPassword },
+    prepared.address(),
+  );
+  const account = await createAccount(app, adminHeaders, {
+    email,
+    password: randomBytes(24).toString("base64url"),
+  });
+  for (const [provider, subject] of bindings) {
+    const response = await app.inject({
+      method: "POST",
+      url: `/api/auth/accounts/${account.id}/providers/oidc/${provider.key}`,
+      headers: adminHeaders,
+      payload: {
+        subject,
+        expectedIssuer: provider.endpoints.issuer,
+        expectedClientId: provider.clientId,
+        expectedVersion: integer(record(await readAccount(app, adminHeaders, account.id)).version),
+      },
+    });
+    assert.equal(response.statusCode, 200, response.body);
+  }
+  const principalId = await accountPrincipalId(prepared.pool, account.id);
+  return { adminHeaders, account, principalId };
+}
+
+async function serveMultiProviderConsole(t, prepared, providers, extraSettings = {}) {
+  const served = await serveConsole(
+    t,
+    "client_secret_post",
+    buildMultiProviderConfig(prepared, providers, extraSettings),
+  );
+  return {
+    getApp: served.getApp,
+    restart: (next, nextExtra = extraSettings) =>
+      served.restart(buildMultiProviderConfig(prepared, next, nextExtra)),
+  };
+}
+
+async function startProviderSignIn(t, prepared, provider, user, options = {}) {
+  const paths = providerPaths(provider);
+  const opened = await openPage(t, prepared, unmeasured, {
+    authorizationUrl: provider.endpoints.authorizationUrl,
+    callbackPath: paths.callbackPath,
+  });
+  const result = nextResponse(opened.page, paths.resultPath);
+  await signInThroughKeycloak(opened, user.username, user.password, {
+    buttonName: paths.buttonName,
+    expectedIssuer: provider.endpoints.issuer,
+    expectedButtons: options.expectedButtons,
+    submit: options.submit,
+  });
+  return { opened, paths, result };
+}
+
+async function completeProviderSignIn(t, prepared, provider, user, options = {}) {
+  const { opened, paths, result } = await startProviderSignIn(t, prepared, provider, user, options);
+  const session = await assertSignedIn(
+    opened.page,
+    opened.callback,
+    result,
+    options.expectedUserId ?? null,
+  );
+  assertAuthorizationRequest(prepared, opened.authorizations, {
+    clientId: provider.clientId,
+    redirectUri: `${origin}${paths.callbackPath}`,
+    scope: provider.enrollment === undefined ? "openid" : "openid email profile",
+  });
+  assert.deepEqual(opened.authorizationStatuses, [200], "Keycloak showed its login form");
+  return { ...opened, session };
+}
+
+async function assertCallbackRefused(page, callback, location, message) {
+  const redirect = await callback;
+  assert.equal(redirect.status(), 302);
+  assert.equal(redirect.headers().location, location);
+  await page.getByText(message).first().waitFor();
+  assert.equal(await readBrowserSession(page), null);
+}
+
+async function signInRecoveryBrowser(t, prepared, waitForButton) {
+  const { page } = await openPage(t, prepared);
+  await page.goto(`${origin}/console/`);
+  await page.getByRole("button", { name: waitForButton, exact: true }).waitFor();
+  const recovery = page.getByRole("button", { name: "Recovery sign-in" });
+  if (await recovery.isVisible()) {
+    await recovery.click();
+  }
+  await page.locator("#username").fill(adminEmail);
+  await page.locator("#password").fill(prepared.adminPassword);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.waitForURL(/\/console\/(agents|providers|namespaces|settings)/);
+  const session = await readBrowserSession(page);
+  assert.equal(session?.user.id, prepared.adminId);
+  return { page, session };
+}
+
+function browserApiFetch(page, path, { method = "GET", body, sessionKey } = {}) {
+  return page.evaluate(
+    async ({ target, method: m, body: payload, key }) => {
+      const response = await fetch(target, {
+        method: m,
+        headers: {
+          ...(key ? { "x-occ-session-key": key } : {}),
+          ...(payload ? { "content-type": "application/json" } : {}),
+        },
+        ...(payload ? { body: JSON.stringify(payload) } : {}),
+      });
+      const textBody = await response.text();
+      try {
+        return { status: response.status, json: JSON.parse(textBody), text: textBody };
+      } catch {
+        return { status: response.status, json: null, text: textBody };
+      }
+    },
+    { target: path, method, body, key: sessionKey },
+  );
+}
+
+test(
+  "two Keycloak realms with distinct RS256 JWKS sign in the same admin-attached user with equivalent scoped namespace access",
+  { skip: requiresKeycloak, timeout: 120_000 },
+  async (t) => {
+    const prepared = await prepareInstallation(t);
+    const { suffix, partnerRealm, corp, partner, corpProvider, partnerProvider } =
+      await createTwoRealmPair(t, prepared, "rbac");
+    assert.notEqual(partnerRealm.issuer, prepared.endpoints.issuer);
+
+    const rs256Kids = async (jwksUrl) =>
+      (await providerJSON(jwksUrl, {}, AbortSignal.timeout(10_000), "jwks")).keys
+        .filter((key) => key.use === "sig" && key.alg === "RS256")
+        .map((key) => key.kid);
+    const [corpKids, partnerKids] = await Promise.all([
+      rs256Kids(prepared.endpoints.jwksUrl),
+      rs256Kids(partnerRealm.jwksUrl),
+    ]);
+    assert.ok(corpKids.length > 0 && partnerKids.length > 0);
+    assert.ok(
+      partnerKids.every((kid) => !corpKids.includes(kid)),
+      "realms use disjoint RS256 kids",
+    );
+
+    const corpUser = await corp.user(`alice-corp-${suffix}`);
+    const partnerUser = await partner.user(`alice-partner-${suffix}`);
+    const server = await serveMultiProviderConsole(t, prepared, [corpProvider, partnerProvider]);
+    const app = server.getApp();
+    const { adminHeaders, account, principalId } = await setupDualAccount(
+      app,
+      prepared,
+      `alice-multi-${suffix}@example.test`,
+      [
+        [corpProvider, corpUser.id],
+        [partnerProvider, partnerUser.id],
+      ],
+    );
+
+    const boundMethods = (
+      await prepared.pool.query(
+        "SELECT provider_id, account_id FROM occ.account WHERE user_id = $1 AND identity_only ORDER BY provider_id",
+        [account.id],
+      )
+    ).rows.map((row) => [text(record(row).provider_id), text(record(row).account_id)]);
+    const methodEntry = (p, sub) => [
+      oidcProviderId({ issuer: p.endpoints.issuer, clientId: p.clientId }),
+      sub,
+    ];
+    assert.deepEqual(
+      boundMethods,
+      [methodEntry(corpProvider, corpUser.id), methodEntry(partnerProvider, partnerUser.id)].sort(
+        ([left], [right]) => left.localeCompare(right),
+      ),
+    );
+
+    const createReadyNamespace = async (name) => {
+      const res = await app.inject({
+        method: "POST",
+        url: "/namespaces",
+        headers: adminHeaders,
+        payload: { name },
+      });
+      assert.equal(res.statusCode, 201, res.body);
+      const id = text(recordData(res.json()).id);
+      await prepared.state.transact((u) =>
+        u.namespaces.transitionNamespaceStatus(id, ["provisioning", "ready"], "ready"),
+      );
+      return id;
+    };
+    const nsAllowed = await createReadyNamespace(`Multi-OIDC Allowed ${suffix}`);
+    const nsSibling = await createReadyNamespace(`Multi-OIDC Sibling ${suffix}`);
+
+    const roleId = `role-ns-read-${suffix}`;
+    await prepared.pool.query(
+      "INSERT INTO occ.iam_roles (id, namespace_id, name, permissions) VALUES ($1, $2, 'Namespace read', $3::jsonb)",
+      [roleId, nsAllowed, JSON.stringify([{ action: "read", resourceKind: "namespace" }])],
+    );
+    await prepared.pool.query(
+      "INSERT INTO occ.iam_access_bindings (id, namespace_id, identity_subject_id, role_id, resource_kind, resource_id) VALUES ($1, $2, $3, $4, 'namespace', $2)",
+      [`binding-ns-${suffix}`, nsAllowed, principalId, roleId],
+    );
+
+    const expectedButtons = ["Continue with Corp Keycloak", "Continue with Partner Keycloak"];
+    const assertScopedAccess = async (page, session) => {
+      assert.equal(session.user.id, account.id);
+      assert.equal(await accountPrincipalId(prepared.pool, session.user.id), principalId);
+      const auth = { sessionKey: session.sessionKey };
+      const allowed = await browserApiFetch(page, `/namespaces/${nsAllowed}`, auth);
+      assert.equal(allowed.status, 200, allowed.text);
+      assert.equal(text(recordData(allowed.json).id), nsAllowed);
+      const agents = await browserApiFetch(page, `/namespaces/${nsAllowed}/agents`, auth);
+      assert.equal(agents.status, 200, agents.text);
+      assert.deepEqual(record(agents.json).data, []);
+      for (const path of [
+        `/namespaces/${nsSibling}`,
+        `/namespaces/${nsSibling}/agents`,
+        "/installation",
+      ]) {
+        assert.equal((await browserApiFetch(page, path, auth)).status, 403, path);
+      }
+      assert.equal(
+        (
+          await browserApiFetch(page, "/namespaces", {
+            ...auth,
+            method: "POST",
+            body: { name: `Forbidden ${suffix}` },
+          })
+        ).status,
+        403,
+      );
+    };
+
+    const corpSignedIn = await completeProviderSignIn(t, prepared, corpProvider, corpUser, {
+      expectedUserId: account.id,
+      expectedButtons,
+    });
+    await assertScopedAccess(corpSignedIn.page, corpSignedIn.session);
+
+    const partnerSignedIn = await completeProviderSignIn(
+      t,
+      prepared,
+      partnerProvider,
+      partnerUser,
+      { expectedUserId: account.id, expectedButtons },
+    );
+    assert.notEqual(partnerSignedIn.session.sessionKey, corpSignedIn.session.sessionKey);
+    await assertScopedAccess(partnerSignedIn.page, partnerSignedIn.session);
+  },
+);
+
+test(
+  "separate Keycloak realms parse group-membership mappers under independent enrollment policies",
+  { skip: requiresKeycloak, timeout: 120_000 },
+  async (t) => {
+    const prepared = await prepareInstallation(t);
+    const { suffix, corp, partner, corpProvider, partnerProvider } = await createTwoRealmPair(
+      t,
+      prepared,
+      "enroll",
+      {
+        corpMappers: [groupMembershipMapper("groups")],
+        partnerMappers: [groupMembershipMapper("teams")],
+      },
+    );
+
+    const [corpRoleId, partnerRoleId] = [`role-corp-${suffix}`, `role-partner-${suffix}`];
+    const [corpGroupId, partnerGroupId] = [`group-corp-${suffix}`, `group-partner-${suffix}`];
+    await prepared.pool.query(
+      "INSERT INTO occ.iam_roles (id, namespace_id, name, permissions) VALUES ($1, NULL, 'Corp Role', $2::jsonb), ($3, NULL, 'Partner Role', $4::jsonb)",
+      [
+        corpRoleId,
+        JSON.stringify([{ action: "read", resourceKind: "installation" }]),
+        partnerRoleId,
+        JSON.stringify([{ action: "read", resourceKind: "preset" }]),
+      ],
+    );
+    await prepared.pool.query(
+      "INSERT INTO occ.iam_groups (id, namespace_id, name) VALUES ($1, NULL, 'Corp Group'), ($2, NULL, 'Partner Group')",
+      [corpGroupId, partnerGroupId],
+    );
+
+    const corpGroup = await corp.group(`employees-${suffix}`);
+    const corpUser = await corp.user(`corp-emp-${suffix}`, [corpGroup.id]);
+    const partnerGroup = await partner.group(`partners-${suffix}`);
+    const guestGroup = await partner.group(`guests-${suffix}`);
+    const partnerUser = await partner.user(`partner-ok-${suffix}`, [partnerGroup.id]);
+    const guestUser = await partner.user(`partner-guest-${suffix}`, [guestGroup.id]);
+
+    const policy = (groupsClaim, groupName, roleId, groupId) => ({
+      admission: { groupsClaim, anyOf: [groupName] },
+      createAccount: {
+        enabled: true,
+        role: { id: roleId, scope: "installation" },
+        requireVerifiedEmail: true,
+      },
+      groupIds: [groupId],
+    });
+    const enrolledCorp = {
+      ...corpProvider,
+      enrollment: policy("groups", corpGroup.name, corpRoleId, corpGroupId),
+    };
+    const enrolledPartner = {
+      ...partnerProvider,
+      enrollment: policy("teams", partnerGroup.name, partnerRoleId, partnerGroupId),
+    };
+    await serveMultiProviderConsole(t, prepared, [enrolledCorp, enrolledPartner]);
+
+    const queryIds = async (sql, id) =>
+      (await prepared.pool.query(sql, [id])).rows.map((row) => text(record(row).id));
+    const assertEnrolled = async (provider, user, roleId, groupId, installStatus) => {
+      const signedIn = await completeProviderSignIn(t, prepared, provider, user);
+      const pid = await accountPrincipalId(prepared.pool, signedIn.session.user.id);
+      assert.deepEqual(
+        await queryIds(
+          "SELECT role_id AS id FROM occ.iam_access_bindings WHERE identity_subject_id = $1 ORDER BY role_id",
+          pid,
+        ),
+        [roleId],
+      );
+      assert.deepEqual(
+        await queryIds(
+          "SELECT group_id AS id FROM occ.iam_group_memberships WHERE principal_id = $1 ORDER BY group_id",
+          pid,
+        ),
+        [groupId],
+      );
+      const res = await browserApiFetch(signedIn.page, "/installation", {
+        sessionKey: signedIn.session.sessionKey,
+      });
+      assert.equal(res.status, installStatus);
+      return signedIn.session.user.id;
+    };
+
+    const corpUserId = await assertEnrolled(enrolledCorp, corpUser, corpRoleId, corpGroupId, 200);
+    const partnerUserId = await assertEnrolled(
+      enrolledPartner,
+      partnerUser,
+      partnerRoleId,
+      partnerGroupId,
+      403,
+    );
+    assert.notEqual(partnerUserId, corpUserId);
+
+    const beforeRefusal = await authRowCounts(prepared.pool);
+    const refused = await startProviderSignIn(t, prepared, enrolledPartner, guestUser);
+    await assertCallbackRefused(
+      refused.opened.page,
+      refused.opened.callback,
+      "/console/?authError=oidc/partner",
+      "Could not sign in with Partner Keycloak",
+    );
+    assert.deepEqual(await authRowCounts(prepared.pool), beforeRefusal);
+  },
+);
+
+test(
+  "Keycloak partner client secret rotation and provider removal isolate sessions and preserve sibling sign-in",
+  { skip: requiresKeycloak, timeout: 120_000 },
+  async (t) => {
+    const prepared = await prepareInstallation(t);
+    const { suffix, partnerRealm, corp, partner, corpProvider, partnerProvider } =
+      await createTwoRealmPair(t, prepared, "rotate");
+    const corpUser = await corp.user(`alice-rot-corp-${suffix}`);
+    const partnerUser = await partner.user(`alice-rot-partner-${suffix}`);
+
+    const server = await serveMultiProviderConsole(t, prepared, [corpProvider, partnerProvider], {
+      OCC_AUTH_PASSWORD_SIGN_IN: "recovery-only",
+    });
+    const { account, principalId } = await setupDualAccount(
+      server.getApp(),
+      prepared,
+      `alice-rot-${suffix}@example.test`,
+      [
+        [corpProvider, corpUser.id],
+        [partnerProvider, partnerUser.id],
+      ],
+    );
+
+    const corpActive = await completeProviderSignIn(t, prepared, corpProvider, corpUser, {
+      expectedUserId: account.id,
+    });
+    const partnerActive = await completeProviderSignIn(t, prepared, partnerProvider, partnerUser, {
+      expectedUserId: account.id,
+    });
+    const recoveryActive = await signInRecoveryBrowser(t, prepared, "Continue with Corp Keycloak");
+
+    // Pause an in-flight partner login on Keycloak's form before rotating partner's client secret.
+    const inFlight = await startProviderSignIn(t, prepared, partnerProvider, partnerUser, {
+      submit: false,
+    });
+
+    // Rotate partner's secret in live Keycloak (verifies direct HTTP 401 for the previous secret).
+    const rotatedSecret = await rotateKeycloakClientSecret(
+      partnerRealm.issuer,
+      prepared.secrets.admin,
+      partnerProvider.clientId,
+      partnerProvider.clientSecret,
+      partnerRealm.tokenUrl,
+    );
+
+    // Before restart, the controller's stale partner secret fails closed while corp stays unaffected.
+    const beforeStale = await authRowCounts(prepared.pool);
+    const stale = await startProviderSignIn(t, prepared, partnerProvider, partnerUser);
+    await assertCallbackRefused(
+      stale.opened.page,
+      stale.opened.callback,
+      "/console/?authError=oidc/partner&authReason=provider-unavailable",
+      "Partner Keycloak sign-in is unavailable right now",
+    );
+    assert.deepEqual(await authRowCounts(prepared.pool), beforeStale);
+    await completeProviderSignIn(t, prepared, corpProvider, corpUser, {
+      expectedUserId: account.id,
+    });
+
+    // After restart with the rotated secret, existing sessions stay valid, the pre-rotation attempt
+    // fails closed on secret-digest mismatch, and a fresh partner login succeeds.
+    const rotatedPartner = { ...partnerProvider, clientSecret: rotatedSecret };
+    await server.restart([corpProvider, rotatedPartner]);
+    assert.equal((await readBrowserSession(corpActive.page))?.user.id, account.id);
+    assert.equal((await readBrowserSession(partnerActive.page))?.user.id, account.id);
+    assert.equal((await readBrowserSession(recoveryActive.page))?.user.id, prepared.adminId);
+
+    const preRotationCallback = nextResponse(inFlight.opened.page, inFlight.paths.callbackPath);
+    await inFlight.opened.page.locator("#kc-login").click();
+    await assertCallbackRefused(
+      inFlight.opened.page,
+      preRotationCallback,
+      "/console/?authError=oidc/partner",
+      "Could not sign in with Partner Keycloak",
+    );
+    const partnerFresh = await completeProviderSignIn(t, prepared, rotatedPartner, partnerUser, {
+      expectedUserId: account.id,
+    });
+
+    // Removing partner lazily retires its sessions once each while keeping corp and recovery active.
+    const endedAudits = async () =>
+      (await prepared.state.transact((u) => u.audit.list())).filter(
+        ({ action }) => action === "authentication.session.end",
+      );
+    const endedBefore = (await endedAudits()).length;
+    const partnerProviderId = oidcProviderId({
+      issuer: partnerRealm.issuer,
+      clientId: partnerProvider.clientId,
+    });
+    await server.restart([corpProvider]);
+
+    assert.equal(await readBrowserSession(partnerActive.page), null);
+    assert.equal(await readBrowserSession(partnerFresh.page), null);
+    assert.equal(await readBrowserSession(partnerActive.page), null);
+
+    const newEnded = (await endedAudits()).slice(endedBefore);
+    assert.equal(newEnded.length, 2, "both partner sessions recorded PROVIDER_NOT_CONFIGURED");
+    for (const audit of newEnded) {
+      assert.equal(audit.kind, "mutation");
+      assert.equal(audit.outcome, "success");
+      assert.equal(audit.actorId, principalId);
+      assert.equal(audit.details?.userId, account.id);
+      assert.equal(audit.details?.providerId, partnerProviderId);
+      assert.equal(audit.details?.reason, "PROVIDER_NOT_CONFIGURED");
+    }
+
+    assert.equal((await readBrowserSession(corpActive.page))?.user.id, account.id);
+    assert.equal((await readBrowserSession(recoveryActive.page))?.user.id, prepared.adminId);
+    await completeProviderSignIn(t, prepared, corpProvider, corpUser, {
+      expectedUserId: account.id,
+      expectedButtons: ["Continue with Corp Keycloak"],
+    });
+    await signInRecoveryBrowser(t, prepared, "Continue with Corp Keycloak");
   },
 );
