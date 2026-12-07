@@ -22,7 +22,6 @@ type InstallationScenario = {
   openclawSettingRefusal?: string;
   sandboxDriverUnavailable?: boolean;
   deviceAuthorization?: true;
-  development?: true;
   dedicatedModelDelivery?: "direct" | "interceptor" | "proxy";
   modelCredentialSourcePresets?: InstallationCapabilities["modelCredentialSourcePresets"];
   pluginCatalogs?: InstallationCapabilities["pluginCatalogs"];
@@ -233,7 +232,6 @@ export function installationFixture(
             },
           }),
       ...(scenario.deviceAuthorization ? { deviceAuthorization: true } : {}),
-      ...(scenario.development ? { development: true } : {}),
       ...(dedicatedModelDelivery ? { dedicatedModelDelivery } : {}),
       ...(modelCredentialSourcePresets ? { modelCredentialSourcePresets } : {}),
       pluginCatalogs:

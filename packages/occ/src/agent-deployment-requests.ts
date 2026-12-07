@@ -84,6 +84,7 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
     const target = {
       namespaceId: input.namespaceId,
       agentId: input.agentId,
+      development: input.development === true,
       harnessOverrides: normalizedHarnessOverrides(input.harnessOverrides),
     };
     const capturedIntent = intent && {
@@ -118,6 +119,7 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
           capturedIntent.key,
           capturedIntent.expectedConfigurationId,
           capturedIntent.expectedGeneration,
+          target.development,
           canonicalProvisioningJson(target.harnessOverrides),
         ]),
       )
@@ -238,6 +240,7 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
         prepared: await dependencies.channels.prepareDeploymentChannels(
           initial.agent,
           initial.metadata,
+          target.development,
         ),
       };
     } catch (error) {
@@ -278,6 +281,7 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
   ): Promise<Readonly<AuthorizedAgentDeployment>> {
     const captured = immutableCopy({
       ...input,
+      development: input.development === true,
       harnessOverrides: normalizedHarnessOverrides(input.harnessOverrides),
     });
     return dependencies.admitDeployment(principalId, captured, resolveHarness, auditEvent);

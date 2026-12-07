@@ -6,6 +6,7 @@ import { SlackChannelDriver } from "../../apps/controller/src/drivers/channel/sl
 import { FilesystemConfigurationDriver } from "../../apps/controller/src/drivers/configuration/filesystem/index.ts";
 import { ensureStaticTokenService } from "../helpers/static-token-service.ts";
 import {
+  type AgentDeploymentBody,
   AgentResponse,
   AgentRevisionListResponse,
   ConfigurationResponse,
@@ -71,6 +72,7 @@ type DraftConfiguration = {
 type RequestBody =
   | ({ kind: "agent" } & DraftConfiguration)
   | DraftConfiguration
+  | Static<typeof AgentDeploymentBody>
   | CreateAgentBody
   | UpdateAgentBody
   | Static<typeof ValidateAgentCreateBody>
@@ -376,7 +378,7 @@ export function registerConfigurationChannelCredentialCases(
       assert.equal(read.status, 200, label);
       assert.ok(Check(schemaContext, ConfigurationResponse, read.body));
       assert.deepEqual(read.body.data.values, values, label);
-      const deployed = await context.request("POST", `${agentPath}/deploy`);
+      const deployed = await context.request("POST", `${agentPath}/deploy`, { development: true });
       assert.equal(deployed.status, 400, `${label}: ${JSON.stringify(deployed.body)}`);
       assert.ok(Check(ErrorResponse, deployed.body));
       assert.equal(deployed.body.error.message, message, label);
@@ -408,7 +410,7 @@ export function registerConfigurationChannelCredentialCases(
     assert.ok(Check(ErrorResponse, saved.body));
     assert.equal(saved.body.error.message, apiKeyRefusal);
     await storeAsOlderRelease(apiKey);
-    const deployed = await context.request("POST", `${agentPath}/deploy`);
+    const deployed = await context.request("POST", `${agentPath}/deploy`, { development: true });
     assert.equal(deployed.status, 400, JSON.stringify(deployed.body));
     assert.ok(Check(ErrorResponse, deployed.body));
     assert.equal(deployed.body.error.message, apiKeyRefusal);
@@ -434,7 +436,7 @@ export function registerConfigurationChannelCredentialCases(
     assert.equal(agentUpdate.status, 400, JSON.stringify(agentUpdate.body));
     assert.ok(Check(ErrorResponse, agentUpdate.body));
     assert.equal(agentUpdate.body.error.message, embeddedSlack);
-    const slackDeploy = await context.request("POST", `${agentPath}/deploy`);
+    const slackDeploy = await context.request("POST", `${agentPath}/deploy`, { development: true });
     assert.equal(slackDeploy.status, 400);
     assert.ok(Check(ErrorResponse, slackDeploy.body));
     assert.equal(slackDeploy.body.error.message, embeddedSlack);
@@ -698,7 +700,10 @@ export function registerConfigurationChannelCredentialCases(
     assert.equal((await context.request("GET", item)).status, 200);
     const channel = new SlackChannelDriver(async () => assert.fail("Unexpected Slack request"));
     context.controller.installChannelDrivers([{ provider: "slack", driver: channel }]);
-    assertRefused(await context.request("POST", `${agentPath}/deploy`), oldPolicyRefusal);
+    assertRefused(
+      await context.request("POST", `${agentPath}/deploy`, { development: true }),
+      oldPolicyRefusal,
+    );
     const revisions = await context.request("GET", `${agentPath}/revisions`);
     assert.equal(revisions.status, 200, JSON.stringify(revisions.body));
     assert.ok(Check(schemaContext, AgentRevisionListResponse, revisions.body));

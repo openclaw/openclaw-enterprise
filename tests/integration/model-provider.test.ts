@@ -42,7 +42,7 @@ for (const harness of ["codex", "openclaw"] as const) {
         "POST",
         `/namespaces/${namespace.id}/agents/${agent.id}/deploy`,
         {
-          body: { harnessOverrides: { modelProvider } },
+          body: { development: true, harnessOverrides: { modelProvider } },
         },
       );
       assert.equal(refused.status, 400);

@@ -45,6 +45,7 @@ test("Missing Sandbox repository capability refuses delivery before Worker sessi
     id: "revision-repository",
     namespaceId: "ns-repository",
     agentId: "agent-repository",
+    development: true,
     revision: 1,
     backendId: null,
     configurationId: "configuration-repository",

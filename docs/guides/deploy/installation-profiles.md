@@ -1,10 +1,11 @@
 # Render installation profiles
 
 [Render Helm values and Installation YAML](#render-files) from JSON.
-The `openclaw` and `codex` profiles let Agent tools read model keys. For tests, set
-`controlPlane.development` to `true` to enable
-[`occ.development`](../../reference/settings.md#allow-agent-tools-to-read-credentials-in-a-test-installation).
-For [production](production-installation.md), leave it off and isolate credentials.
+The Embedded OpenClaw and plain Kubernetes Codex examples let Agent tools
+read model keys. Use test credentials and select
+[development mode](../../reference/agents/deployment.md#development-mode)
+on each deployment. The rendered Installation cannot opt in for an Agent.
+For [production](production-installation.md), use a Sandbox and isolate credentials.
 
 For OpenShell, use [Kubernetes setup](kubernetes-setup.md) or
 [EKS setup](eks-openshell-setup.md) and its first-Agent session.

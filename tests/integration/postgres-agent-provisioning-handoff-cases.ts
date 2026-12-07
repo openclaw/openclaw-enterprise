@@ -248,7 +248,9 @@ export function registerStopAndDeleteCases() {
         );
 
       assert.equal(await deploymentStatus(first.revisionId), "succeeded");
-      const second = await fixture.requestChecked(AgentRevisionResponse, "POST", `${path}/deploy`);
+      const second = await fixture.requestChecked(AgentRevisionResponse, "POST", `${path}/deploy`, {
+        body: { development: true },
+      });
       assert.equal(second.status, 202, JSON.stringify(second.body));
       const before = await readAgent();
       assert.equal(before.activeRevisionId, first.revisionId);
@@ -336,6 +338,7 @@ export function registerStopAndDeleteCases() {
         AgentRevisionResponse,
         "POST",
         `/namespaces/${stopTarget.namespace.id}/agents/${stopTarget.failed.agentId}/deploy`,
+        { body: { development: true } },
       );
       assert.equal(deployed.status, 202, JSON.stringify(deployed.body));
       assert.equal(deployed.data.id?.startsWith("rev_"), true);
@@ -382,6 +385,7 @@ export function registerStopAndDeleteCases() {
       const blockedDeploy = await deleteFixture.request(
         "POST",
         `/namespaces/${deleteTarget.namespace.id}/agents/${deleteTarget.failed.agentId}/deploy`,
+        { body: { development: true } },
       );
       assert.equal(blockedDeploy.status, 409, JSON.stringify(blockedDeploy.body));
     },
@@ -497,7 +501,9 @@ export function registerTransportCases() {
 
         // Until the cancelled claim's lease runs out its write may still land, so Deploy is
         // refused. The text says to wait or delete: a cancelled job cannot be retried.
-        const early = await fixture.request("POST", `${agentPath}/deploy`);
+        const early = await fixture.request("POST", `${agentPath}/deploy`, {
+          body: { development: true },
+        });
         assert.equal(early.status, 409, JSON.stringify(early.body));
         assert.equal(provisioningError(early).message, cancelledWriteMessage);
         await waitFor("the worker to abort the write after losing its claim", async () =>
@@ -514,7 +520,9 @@ export function registerTransportCases() {
       const deployed = await waitFor(
         "Deploy to settle the abandoned write after the claim's lease",
         async () => {
-          const attempt = await fixture.request("POST", `${agentPath}/deploy`);
+          const attempt = await fixture.request("POST", `${agentPath}/deploy`, {
+            body: { development: true },
+          });
           if (attempt.status === 409) {
             assert.equal(provisioningError(attempt).message, cancelledWriteMessage);
             return undefined;
@@ -586,6 +594,7 @@ export function registerTransportCases() {
         AgentRevisionResponse,
         "POST",
         `${agentPath}/deploy`,
+        { body: { development: true } },
       );
       assert.equal(deployed.status, 202, JSON.stringify(deployed.body));
       assert.equal(deployed.data.id?.startsWith("rev_"), true);
@@ -647,7 +656,9 @@ export function registerTransportCases() {
 
         // A Deploy right after the Stop, while the live worker's write is in flight, is refused:
         // the write's outcome is still unknown.
-        const early = await fixture.request("POST", `${agentPath}/deploy`);
+        const early = await fixture.request("POST", `${agentPath}/deploy`, {
+          body: { development: true },
+        });
         assert.equal(early.status, 409, JSON.stringify(early.body));
 
         // The write completes and records its receipt without the claim. The worker's next
@@ -661,6 +672,7 @@ export function registerTransportCases() {
           AgentRevisionResponse,
           "POST",
           `${agentPath}/deploy`,
+          { body: { development: true } },
         );
         assert.equal(deployed.status, 202, JSON.stringify(deployed.body));
         revisionId = deployed.data.id;

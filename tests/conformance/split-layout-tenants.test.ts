@@ -703,8 +703,6 @@ test("import re-creates tenants under new IDs, waits for readiness, and resumes"
     /Namespace team-a restored already exists and holds Agents or Credential Sources; add --rename/u,
   );
 
-  // Simulate an accepted deploy with a lost response envelope at the importer's HTTP
-  // boundary. This checks the resume state without starting a runtime.
   const rollout = structuredClone(bundle);
   const rolloutAgent = rollout.namespaces
     .find(({ id }) => id === seeded.namespace.id)
@@ -712,6 +710,14 @@ test("import re-creates tenants under new IDs, waits for readiness, and resumes"
   assert.ok(rolloutAgent);
   rolloutAgent.desiredRuntimeState = "running";
   const deployPath = `${base}/agents/${saved.ids[seeded.agent.id]}/deploy`;
+  // Tenant import cannot opt an Agent into development mode on its operator's behalf.
+  const refused = await importTenants(fixture.api, rollout, values, { ...options, state: saved });
+  assert.equal(refused.failedDeploys.length, 1);
+  assert.match(refused.failedDeploys[0]!, /development/u);
+  assert.deepEqual(saved.deployed, []);
+
+  // Simulate an accepted deploy with a lost response envelope at the importer's HTTP
+  // boundary. This checks the resume state without starting a runtime.
   const damagedDeploys = [
     { status: 202, body: {}, diagnostic: "HTTP 202 returned no data envelope." },
     {

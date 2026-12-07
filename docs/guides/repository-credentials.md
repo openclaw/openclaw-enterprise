@@ -218,7 +218,7 @@ block creation. Creation and deployment recheck Namespace repository policy: dep
 saved selections it no longer approves with `409 RESOURCE_CONFLICT`. See [repository discovery](../reference/console/repository-access.md#discover-and-select-repositories).
 
 This example gives the Harness a readable repository broker session token, so the
-Installation needs [development mode](../reference/settings.md#allow-agent-tools-to-read-credentials-in-a-test-installation).
+deployment needs [development mode](../reference/agents/deployment.md#development-mode).
 Prepare the [Namespace](deploy/production-agents.md#prepare-each-namespace),
 [Dedicated Codex Configuration and model Source](deploy/production-agents.md#configure-the-agent-runtime).
 Keep the same environment, including `OCC_URL`, protected `OCC_SERVICE_KEY_FILE`,
@@ -275,7 +275,7 @@ and [transport credentials](deploy/production-agents.md#prepare-transport-creden
 Return here before deploying.
 
 ```bash
-REVISION_RESPONSE="$(occ agent deploy "$AGENT_ID" --output json)" &&
+REVISION_RESPONSE="$(occ agent deploy "$AGENT_ID" --development --output json)" &&
 REVISION_ID="$(printf '%s' "$REVISION_RESPONSE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')" &&
 export REVISION_ID
 ```

@@ -133,8 +133,12 @@ test("guarded first deployment with the bundled Slack selection recovers without
   await controller.request("POST", `${path}/deploy-first`, { body: intent });
   const [stored] = await deployment.listRevisions();
   assert.ok(stored);
+  assert.equal(stored.development, true);
   const calls = sourceReads();
   const events = controller.fixture.auditSink.events.length;
+  const different = await recover({ ...intent, development: false });
+  assert.equal(different.status, 200);
+  assert.equal(different.data, null);
   const found = await recover();
   assert.equal(found.status, 200, JSON.stringify(found.body));
   assert.equal(found.headers.get("cache-control"), "no-store");
@@ -165,7 +169,11 @@ test("guarded first deployment with the bundled Slack selection recovers without
     assert.match(error.message, /Recover the original first-deployment receipt/);
     assert.match(error.message, /ordinary deploy only for an intentional later revision/);
   }
-  const ordinary = await controller.request("POST", `${path}/deploy`);
+  const implicit = await controller.request("POST", `${path}/deploy`);
+  assert.equal(implicit.status, 409, "a new deployment never inherits the first opt-in");
+  const ordinary = await controller.request("POST", `${path}/deploy`, {
+    body: { development: true },
+  });
   assert.equal(ordinary.status, 202, JSON.stringify(ordinary.body));
   const ordinaryRevision = checkedInjectedBody(ordinary, 202, AgentRevisionResponse).data;
   assert.equal(ordinaryRevision.revision, 2);

@@ -109,6 +109,7 @@ export function revision({
     executionAdmission: { version: 2, mode: "unprotected" },
     namespaceId: tenant.id,
     agentId: agent.id,
+    development: true,
     revision: 1,
     backendId: null,
     configurationId: agent.configurationId,

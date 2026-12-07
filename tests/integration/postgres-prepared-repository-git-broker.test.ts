@@ -477,9 +477,17 @@ for (const outcome of [
         },
         resolveApprovedHarness,
       );
+      const target = { namespaceId, agentId: owner.id };
+      if (outcome === "settled") {
+        // GitHub keeps the issuing key, but the Harness can copy its broker bearer.
+        await assert.rejects(
+          controller.deployAgent(f.actor.id, target, resolveApprovedHarness),
+          /copy the repository broker session token/,
+        );
+      }
       const candidate = await controller.deployAgent(
         f.actor.id,
-        { namespaceId, agentId: owner.id },
+        { ...target, development: true },
         resolveApprovedHarness,
       );
       placeholder.id = candidate.id;

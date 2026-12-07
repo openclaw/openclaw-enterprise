@@ -163,6 +163,11 @@ overrides, the CLI prints a notice and deploys without an override. See
 [provider overrides](../../reference/drivers/kubernetes-compute/model-provider.md#deployment-overrides)
 for authentication and network limits.
 
+To opt in to [development mode](../../reference/agents/deployment.md#development-mode),
+pass `--development` for each new deployment. Retaining Harness overrides
+does not retain this choice. If the first deployment used `--development`,
+include it on receipt recovery.
+
 For `deploy-first`, use the same `--harness-overrides` file on
 `recover-first-deployment`. Normalized overrides are part of the intent identity;
 a changed endpoint cannot recover or reuse a receipt for another destination.

@@ -322,7 +322,6 @@ async function createSharedApp(implementation: string) {
     }),
     createController(installation) {
       controller = new OpenClawController(installation, {
-        development: true,
         gatewayStartupSourceDelivery: (compute, owner) =>
           compute.id === running.computeDriver.id &&
           running.computeDriver instanceof KubernetesComputeDriver &&
@@ -470,7 +469,6 @@ async function createSharedApp(implementation: string) {
   // directly, so its own id and implementation reach OCC.
   function restartController(computeDriver: ComputeDriver) {
     const restarted = new OpenClawController(initializedController.installation, {
-      development: true,
       state: platformState,
       recordOperations: false,
     });
@@ -579,7 +577,9 @@ test("first draft deployment provisions generated credentials and later revision
   const fixture = await createFixture();
   const { namespace, agent, agentPath } = await fixture.bootstrapAgent();
 
-  const first = await fixture.request("POST", `${agentPath}/deploy`);
+  const first = await fixture.request("POST", `${agentPath}/deploy`, {
+    body: { development: true },
+  });
   assert.equal(first.status, 202, JSON.stringify(first.body));
   assert.equal(
     fixture.fixtureResponse(first, 202, AgentRevisionResponse, "first deployment").data.revision,
@@ -593,7 +593,9 @@ test("first draft deployment provisions generated credentials and later revision
     true,
   );
 
-  const second = await fixture.request("POST", `${agentPath}/deploy`);
+  const second = await fixture.request("POST", `${agentPath}/deploy`, {
+    body: { development: true },
+  });
   assert.equal(second.status, 202, JSON.stringify(second.body));
   assert.equal(
     fixture.fixtureResponse(second, 202, AgentRevisionResponse, "second deployment").data.revision,
@@ -607,7 +609,9 @@ test("first draft deployment provisions generated credentials and later revision
 
   // Lost credentials after a historical revision require recovery, not silent regeneration.
   fixture.computeDriver.setStatus(namespace.id, agent.id, { transportConfigured: false });
-  const missing = await fixture.request("POST", `${agentPath}/deploy`);
+  const missing = await fixture.request("POST", `${agentPath}/deploy`, {
+    body: { development: true },
+  });
   assertApiError(missing, 409, "RESOURCE_CONFLICT");
   assert.equal(
     fixture.computeDriver.calls.filter(({ operation }) => operation === "provision").length,
@@ -744,7 +748,9 @@ for (const defect of ["extra data", "foreign owner"] as const) {
       client.bindNamespace(namespace.id);
       const workBefore = await fixture.platformState.read((state) => state.operations.list());
 
-      const response = await fixture.request("POST", `${agentPath}/${operation}`, { body: {} });
+      const response = await fixture.request("POST", `${agentPath}/${operation}`, {
+        body: operation === "deploy" ? { development: true } : {},
+      });
       assertApiError(response, 503, "DEPENDENCY_UNAVAILABLE");
       assert.equal(
         fixture.fixtureResponse(response, 503, ErrorResponse, "failed confirmation").error.message,
@@ -792,7 +798,9 @@ test("Kubernetes runtime credential confirmation preserves healthy and existing 
   const second = await fixture.request("POST", credentialsPath, { body: {} });
   assert.equal(second.status, 200);
   assert.deepEqual(second.data, first.data);
-  const admitted = await fixture.request("POST", `${agentPath}/deploy`);
+  const admitted = await fixture.request("POST", `${agentPath}/deploy`, {
+    body: { development: true },
+  });
   assert.equal(admitted.status, 202, JSON.stringify(admitted.body));
   const revision = fixture.fixtureResponse(
     admitted,
@@ -815,7 +823,11 @@ test("Kubernetes runtime credential confirmation preserves healthy and existing 
       client.resources.delete(path);
     }
   }
-  assertApiError(await fixture.request("POST", `${agentPath}/deploy`), 409, "RESOURCE_CONFLICT");
+  assertApiError(
+    await fixture.request("POST", `${agentPath}/deploy`, { body: { development: true } }),
+    409,
+    "RESOURCE_CONFLICT",
+  );
   assert.equal(client.mutations.length, 2);
 });
 
@@ -900,7 +912,9 @@ test("Kubernetes diagnostics distinguish a starting Gateway from a denied Pod pr
   });
   assert.equal(updated.status, 200, JSON.stringify(updated.body));
 
-  const admitted = await fixture.request("POST", `${agentPath}/deploy`);
+  const admitted = await fixture.request("POST", `${agentPath}/deploy`, {
+    body: { development: true },
+  });
   const revision = fixture.fixtureResponse(
     admitted,
     202,
@@ -1054,7 +1068,9 @@ test("Kubernetes deploy names an unconfigured Harness authentication model provi
 
   // The caller must learn that, not that the resource already exists: deployment refuses the
   // pair, and so does the Agent's next save (finding 1117).
-  const refused = await fixture.request("POST", `${agentPath}/deploy`);
+  const refused = await fixture.request("POST", `${agentPath}/deploy`, {
+    body: { development: true },
+  });
   assertApiError(refused, 409, "RESOURCE_CONFLICT");
   assert.equal(
     fixture.fixtureResponse(refused, 409, ErrorResponse, "error response").error.message,
@@ -1113,7 +1129,7 @@ test("Kubernetes names a model provider reference the startup model check cannot
       message,
     );
   };
-  refused(await fixture.request("POST", `${agentPath}/deploy`));
+  refused(await fixture.request("POST", `${agentPath}/deploy`, { body: { development: true } }));
   refused(
     await fixture.request("PATCH", agentPath, {
       body: { configurationId: storedData.configurationId },
@@ -1191,7 +1207,7 @@ test("Kubernetes names a Harness authentication method the execution mode cannot
   );
   assert.equal(replaced.status, 200, JSON.stringify(replaced.body));
   const storedPath = `${agentsPath}/${storedData.id}`;
-  refused(await fixture.request("POST", `${storedPath}/deploy`));
+  refused(await fixture.request("POST", `${storedPath}/deploy`, { body: { development: true } }));
   refused(await fixture.request("PATCH", storedPath, { body: { configurationId: draftData.id } }));
   assert.equal((await fixture.request("GET", storedPath)).status, 200);
   // The fix the message names is accepted.
@@ -1226,7 +1242,10 @@ test("first deployment requires Agent read and operate only when generating cred
         },
       });
     });
-    const denied = await fixture.request("POST", `${agentPath}/deploy`, { session });
+    const denied = await fixture.request("POST", `${agentPath}/deploy`, {
+      body: { development: true },
+      session,
+    });
     assert.equal(denied.status, 403, JSON.stringify(denied.body));
     assert.deepEqual(fixture.auditSink.events.at(-1)?.authorization, {
       principalId: principal.id,
@@ -1245,6 +1264,7 @@ test("first deployment requires Agent read and operate only when generating cred
   const deploySession = deploySessions[0];
   assert.ok(deploySession);
   const admitted = await fixture.request("POST", `${agentPath}/deploy`, {
+    body: { development: true },
     session: deploySession,
   });
   assert.equal(admitted.status, 202, JSON.stringify(admitted.body));
@@ -1260,7 +1280,9 @@ test("failed first-deployment credential write does not admit a revision and can
   const { agentPath } = await fixture.bootstrapAgent();
 
   // A remote Secret can be stored before its response is lost; retries must inspect it.
-  const failed = await fixture.request("POST", `${agentPath}/deploy`);
+  const failed = await fixture.request("POST", `${agentPath}/deploy`, {
+    body: { development: true },
+  });
   assert.equal(failed.status, 503, JSON.stringify(failed.body));
   assert.equal(JSON.stringify(failed.body).includes(leakedValue), false);
   const revisionsBeforeRetry = await fixture.request("GET", `${agentPath}/revisions`);
@@ -1275,7 +1297,9 @@ test("failed first-deployment credential write does not admit a revision and can
     0,
   );
 
-  const retried = await fixture.request("POST", `${agentPath}/deploy`);
+  const retried = await fixture.request("POST", `${agentPath}/deploy`, {
+    body: { development: true },
+  });
   assert.equal(retried.status, 202, JSON.stringify(retried.body));
   assert.equal(
     fixture.fixtureResponse(retried, 202, AgentRevisionResponse, "retry deployment").data.revision,
@@ -1369,7 +1393,9 @@ test("runtime credential API rejects unsupported initial provisioning states and
   const generated = await fixture.request("POST", path, { body: {} });
   assert.equal(generated.status, 200);
 
-  const revision = await fixture.request("POST", `${agentPath}/deploy`);
+  const revision = await fixture.request("POST", `${agentPath}/deploy`, {
+    body: { development: true },
+  });
   assert.equal(revision.status, 202);
   const deployedRejected = await fixture.request("POST", path, {
     body: {},
@@ -1380,7 +1406,9 @@ test("runtime credential API rejects unsupported initial provisioning states and
 test("deployment diagnostics require exact revision read and Agent operate authorization", async () => {
   const fixture = await createFixture();
   const { namespace, agent, agentPath } = await fixture.bootstrapAgent();
-  const revision = await fixture.request("POST", `${agentPath}/deploy`);
+  const revision = await fixture.request("POST", `${agentPath}/deploy`, {
+    body: { development: true },
+  });
   assert.equal(revision.status, 202);
   const revisionData = fixture.fixtureResponse(
     revision,
@@ -1569,7 +1597,9 @@ test("a cluster denial of runtime credentials names the missing RoleBinding and 
   ).error;
   assert.deepEqual({ code: statusError.code, message: statusError.message }, expected);
   // The first deployment checks runtime credentials before admitting a revision.
-  const deployed = await fixture.request("POST", `${agentPath}/deploy`);
+  const deployed = await fixture.request("POST", `${agentPath}/deploy`, {
+    body: { development: true },
+  });
   assert.equal(deployed.status, 503, JSON.stringify(deployed.body));
   const deploymentError = fixture.fixtureResponse(deployed, 503, ErrorResponse, "deployment").error;
   assert.deepEqual({ code: deploymentError.code, message: deploymentError.message }, expected);
@@ -1634,7 +1664,9 @@ for (const [name, diagnostics] of [
       computeDriver: createRuntimeCredentialComputeDriver(diagnostics),
     });
     const { agentPath } = await fixture.bootstrapAgent();
-    const revision = await fixture.request("POST", `${agentPath}/deploy`);
+    const revision = await fixture.request("POST", `${agentPath}/deploy`, {
+      body: { development: true },
+    });
     assert.equal(revision.status, 202);
     const revisionData = fixture.fixtureResponse(
       revision,
@@ -1667,7 +1699,9 @@ for (const [name, diagnostics] of [
 test("deployment diagnostics refuse a Compute Driver with the deployment's id but another implementation", async () => {
   const fixture = await createFixture();
   const { namespace, agent, agentPath } = await fixture.bootstrapAgent();
-  const revision = await fixture.request("POST", `${agentPath}/deploy`);
+  const revision = await fixture.request("POST", `${agentPath}/deploy`, {
+    body: { development: true },
+  });
   assert.equal(revision.status, 202);
   const revisionData = fixture.fixtureResponse(
     revision,
@@ -1700,7 +1734,9 @@ test("deployment diagnostics reject invalid Driver evidence", async () => {
     computeDriver: createRuntimeCredentialComputeDriver(diagnosticOptions),
   });
   const { agentPath } = await fixture.bootstrapAgent();
-  const revision = await fixture.request("POST", `${agentPath}/deploy`);
+  const revision = await fixture.request("POST", `${agentPath}/deploy`, {
+    body: { development: true },
+  });
   assert.equal(revision.status, 202);
   const revisionData = fixture.fixtureResponse(
     revision,

@@ -457,7 +457,7 @@ func writeInstallation(s *developmentState, reference string, openShell *openShe
 	harnessResources := map[string]any{"requests": map[string]string{"cpu": "100m", "memory": "768Mi"}, "limits": map[string]string{"cpu": "2", "memory": "6Gi"}}
 	config := map[string]any{
 		"sandboxNetworkPolicyCeiling": s.SandboxNetworkPolicyCeiling,
-		"occ":                         map[string]any{"cluster": s.Cluster, "development": true},
+		"occ":                         map[string]any{"cluster": s.Cluster},
 		"backend":                     []any{},
 		"drivers": map[string]any{
 			"token_service": map[string]any{"id": "occ", "configuration": map[string]any{}},

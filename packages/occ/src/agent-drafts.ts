@@ -190,6 +190,8 @@ export interface CreateAgentInput {
 
 /** Create Agent's preflight input: an Agent create body with its Configuration inline, unsaved. */
 export interface ValidateAgentCreateInput {
+  /** Omit to check only the draft. A Boolean also checks the proposed deployment. */
+  readonly development?: boolean;
   readonly namespaceId: string;
   /** The name Agent create will use; absent skips the duplicate-name check. */
   readonly name?: string;
@@ -775,7 +777,7 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
         {
           executionMode,
           harnessAuth,
-          preflight: { secretBindings },
+          development: input.development,
           repositoryAccess: undefined,
           workspaceSetup: initialWorkspaceFiles !== undefined,
           plugins,

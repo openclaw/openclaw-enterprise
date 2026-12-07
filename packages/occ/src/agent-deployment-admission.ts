@@ -1254,6 +1254,13 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           "Select a ready TokenService model credential before deploying GitHub access.",
         );
       }
+      // GitHub review and Source preparation can run before locked deployment admission.
+      requireCredentialDelivery(
+        dependencies.credentialPolicy,
+        dependencies.sandboxDriver(),
+        candidate,
+        input.development,
+      );
       dependencies.ownedTokenServiceDriver(model.tokenServiceInstanceId);
       return candidate;
     });
@@ -1530,7 +1537,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         dependencies.credentialPolicy,
         sandbox,
         lockedAgent,
-        metadata.secretBindings,
+        input.development,
       );
       const driver =
         lockedAgent.plugins && Object.keys(lockedAgent.plugins).length
@@ -1978,6 +1985,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         configuration: freezeConfigurationValues(
           withAgentIdentityName(admittedConfiguration, lockedAgent.name),
         ),
+        development: input.development,
         gatewayManagedMode: lockedAgent.gatewayManagedMode,
         ...(lockedAgent.networkProxy === undefined
           ? {}

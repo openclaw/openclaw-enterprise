@@ -262,7 +262,6 @@ test(
     const authentication = { mode: "kubeconfig", kubeconfigPath, context: kubernetesContext };
     const configuration = {
       ...installation,
-      occ: { ...installation.occ, development: true },
       drivers: {
         ...installation.drivers,
         token_service: { id: "occ", configuration: {} },
@@ -879,6 +878,7 @@ test(
       const result = await request<AgentRevisionResponse>(
         "POST",
         `/namespaces/${namespaceId}/agents/${agentId}/deploy`,
+        { development: true },
       );
       assert.equal(result.status, 202, JSON.stringify(result.error));
       assert.ok(result.data);

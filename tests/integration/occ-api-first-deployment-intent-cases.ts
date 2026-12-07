@@ -156,7 +156,7 @@ async function verifyValidAdmission(
 ) {
   const { controller, namespace, agent, intent, listRevisions, work } = prepared;
   const { fixture } = controller;
-  const input = { namespaceId: namespace.id, agentId: agent.id };
+  const input = { namespaceId: namespace.id, agentId: agent.id, development: true };
   const admitted = await fixture.controller.deployAgentFirst(
     fixture.principal.id,
     input,
@@ -273,7 +273,7 @@ export async function runMalformedIntentBoundary(
   const prepared = await firstDeploymentFixture();
   const { controller, namespace, agent, intent, listRevisions, work } = prepared;
   const { fixture } = controller;
-  const input = { namespaceId: namespace.id, agentId: agent.id };
+  const input = { namespaceId: namespace.id, agentId: agent.id, development: true };
   const beforeAudit = fixture.auditSink.events.length;
   const invalid = malformedIntents(input, intent);
 
@@ -322,7 +322,7 @@ export async function runScalarCapture(t: TestContext, missingAgentId: string) {
         assert.equal(keyReads(), 1);
       }
       const admission = await assertCapturedAdmission(prepared, admitted, beforeAudit);
-      const input = { namespaceId: namespace.id, agentId: agent.id };
+      const input = { namespaceId: namespace.id, agentId: agent.id, development: true };
       for (let attempt = 0; attempt < 2; attempt++) {
         assert.deepEqual(
           await fixture.controller.recoverAgentFirstDeployment(actorId, input, intent),
@@ -367,14 +367,14 @@ export async function runStockDeployRetry(
       );
   assert.equal((await revisions()).length, 0);
   // Discard the response. Inspect the owning store as the test observer, not as the client.
-  await controller.request("POST", `${agentPath}/deploy`);
+  await controller.request("POST", `${agentPath}/deploy`, { body: { development: true } });
   const [first] = await revisions();
   assert(first, "the first request must commit before its reply is discarded");
   assert.equal(first.revision, 1);
   assert.equal(work().length, 1);
   assert.equal(work()[0]?.resourceId, first.id);
   const retry = checkedInjectedBody(
-    await controller.request("POST", `${agentPath}/deploy`),
+    await controller.request("POST", `${agentPath}/deploy`, { body: { development: true } }),
     202,
     AgentRevisionResponse,
   ).data;
@@ -421,7 +421,7 @@ export async function runOrdinaryDeployGeneration(
     0,
   );
   const deployed = checkedInjectedBody(
-    await controller.request("POST", `${agentPath}/deploy`),
+    await controller.request("POST", `${agentPath}/deploy`, { body: { development: true } }),
     202,
     AgentRevisionResponse,
   ).data;

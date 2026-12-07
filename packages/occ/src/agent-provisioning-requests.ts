@@ -189,6 +189,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     if (!validExecutionMode(executionMode)) {
       throw new ScopeViolationError("The Agent Harness execution mode is invalid.");
     }
+    const development = input.development === true;
     const gatewayManagedMode = normalizeGatewayManagedMode(input.gatewayManagedMode, true);
     const networkProxy =
       input.networkProxy === undefined ? undefined : requestNetworkProxy(input.networkProxy);
@@ -250,6 +251,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       ...(backendId === undefined ? {} : { backendId }),
       harnessAuth,
       executionMode,
+      development,
       gatewayManagedMode,
       ...(networkProxy === undefined ? {} : { networkProxy }),
       ...(plugins === undefined ? {} : { plugins }),
@@ -322,7 +324,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
           harnessAuth,
           repositoryAccess: input.repositoryAccess,
         },
-        configurationInput.secretBindings,
+        development,
       );
       // Refuse a known unsupported Harness topology before Channel preflight can resolve
       // credentials or contact a provider. Stored work repeats this check on every admission.
@@ -504,6 +506,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
             configuration: configurationInput,
             harnessAuth,
             executionMode,
+            development,
             gatewayManagedMode,
             ...(networkProxy === undefined ? {} : { networkProxy }),
             ...(backendId === undefined ? {} : { backendId }),
@@ -800,17 +803,22 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     // gateway or routing change makes the Compute Driver refuse the plan.
     if (!statusRead) {
       validateComputeAgentProvisioning(compute, plan.executionMode, plan.configuration.values);
+      // Opting in cannot make an unsupported Repository profile usable.
+      const repositoryAccess = validRepositoryAccess(record.plan.repositoryAccess)
+        ? record.plan.repositoryAccess
+        : undefined;
+      if (repositoryAccess) {
+        validateRepositoryDeliveryProfiles(repositoryAccessSelections(repositoryAccess));
+      }
       requireCredentialDelivery(
         dependencies.credentialPolicy,
         sandboxPolicy.sandboxDriver(),
         {
           executionMode: plan.executionMode,
           harnessAuth: plan.harnessAuth,
-          repositoryAccess: validRepositoryAccess(record.plan.repositoryAccess)
-            ? record.plan.repositoryAccess
-            : undefined,
+          repositoryAccess,
         },
-        plan.configuration.secretBindings,
+        plan.development,
       );
     }
     if (record.status === "failed") {
@@ -952,11 +960,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       }
       // The request checks repository bindings before queueing (provisionAgent); retry and the
       // worker check them again until the Agent exists, when admitRepositoryCredentials does.
-      const repositoryAccess = record.plan.repositoryAccess;
-      if (validRepositoryAccess(repositoryAccess)) {
-        validateRepositoryDeliveryProfiles(repositoryAccessSelections(repositoryAccess));
-      }
-      const repositories = asRecord(repositoryAccess)?.repositories;
+      const repositories = asRecord(record.plan.repositoryAccess)?.repositories;
       if (agent === undefined && Array.isArray(repositories) && repositories.length > 0) {
         validateRepositoryTopology(compute, harness, sandbox?.id);
       }

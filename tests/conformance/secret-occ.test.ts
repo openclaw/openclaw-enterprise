@@ -150,7 +150,6 @@ async function buildFixture(options: FixtureOptions) {
     { id: "secret-occ-iam" },
   );
   const controller = new OpenClawController(installation, {
-    development: true,
     state: new InMemoryPlatformState(),
   });
   const compute =
@@ -194,7 +193,7 @@ async function buildFixture(options: FixtureOptions) {
     assert.ok(agent);
     return controller.deployAgent(
       principalId,
-      { namespaceId, agentId: agent.id },
+      { development: true, namespaceId, agentId: agent.id },
       resolveApprovedDevelopmentHarness,
     );
   };
@@ -430,7 +429,6 @@ test("failed Secret updates do not roll back or leak the old value", async () =>
  */
 function directoryLookup() {
   const controller = new OpenClawController(installation, {
-    development: true,
     state: new InMemoryPlatformState(),
   });
   return (input: Partial<Parameters<OpenClawController["lookupChannelDirectory"]>[2]>) =>

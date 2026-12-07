@@ -77,8 +77,8 @@ Deployment requires a dedicated Codex Agent with a Harness authentication
 binding. The draft has no running workspace.
 
 **The default receiver lets Codex and its tools read the model credential.**
-Enable [development mode](../settings.md#allow-agent-tools-to-read-credentials-in-a-test-installation)
-only in a test Installation. Use an invented key that your controlled
+Enable [development mode](../agents/deployment.md#development-mode)
+on each test deployment. Use an invented key that your controlled
 [Responses endpoint](kubernetes-compute/model-provider.md) accepts. Leave
 Credential Proxy and repository credentials unconfigured.
 
@@ -101,8 +101,6 @@ Credential Proxy and repository credentials unconfigured.
    This example disables projection of the Agent identity token.
 
 ```yaml
-occ:
-  development: true
 drivers:
   compute:
     configuration:
@@ -136,7 +134,7 @@ drivers:
    without a Connection Template. Once it is ready, set `harnessAuth.method`
    to `credential_source` and use its ID in
    [both model binding fields](../agents.md#harness-authentication).
-5. Deploy the Agent. The deployer and Agent both need
+5. Select **Development mode** when deploying. The deployer and Agent both need
    [permission to operate that Source](../credential-sources/managed-static.md#deploy-an-agent-with-the-source).
    Verify that the model answers and that you can read and write a workspace file.
 

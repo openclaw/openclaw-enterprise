@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: 2026-12-05
-last_updated_session: authoring-run/cd56a673-9691-46c3-8658-3994112d4d3e
+updated: 2026-12-07
+last_updated_session: authoring-run/18e3f57f-f405-4556-99ad-9fe40049c439
 ---
 
 # Console Agent editing and runtime requests
@@ -107,7 +107,9 @@ versions retain results.
 **Current observations** in `agents/deployment-diagnostics.mts` requests timestamped
 `succeeded`, `failed`, or `unknown` diagnostics without changing deployment status.
 Its bodyless POST requires Agent `read`/`operate` and exact Agent revision `read`.
-**Deploy new version** admits the saved draft's Configuration and plugins.
+**Deploy new version** sends the [development choice](../../reference/agents/deployment.md#development-mode)
+for this deployment. The checkbox starts clear. The saved version records the
+choice with the admitted Configuration and plugins.
 **Edit current Configuration** never copies historical values. Versions outside
 the newest page appear unreadable until an audited read (D758).
 
@@ -314,6 +316,7 @@ Moved to [Agent stop and deletion](agent-stop-and-deletion.md#8-confirm-deletion
 
 ## Changelog
 
+- 2026-12-07 22:26: Explain development mode for each new version. (authoring-run/18e3f57f-f405-4556-99ad-9fe40049c439 - cf05ac70fe37e165ddec22b873720724e2b373c3)
 - 2026-12-05 06:50: Explain missing Source grants for deployers. (authoring-run/cd56a673-9691-46c3-8658-3994112d4d3e - d28836c1a813a5f2b1c36c0bc7a9fd781a21aaef)
 
 [Console Agent editing documentation history](agent-editing/history.md) preserves the older dated entries.

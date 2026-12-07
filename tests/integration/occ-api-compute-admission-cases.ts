@@ -143,7 +143,9 @@ export function registerGatewayAdmissionCases(): void {
           assert.deepEqual((await configurationDriver.read(reference)).values, values);
           await bindHarnessKey(fixture, namespace.id, agent);
           const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
-          const result = await controller.request("POST", `${path}/deploy`);
+          const result = await controller.request("POST", `${path}/deploy`, {
+            body: { development: true },
+          });
           if (message === undefined) {
             checkedInjectedBody(result, 202, AgentRevisionResponse);
           } else {
@@ -175,7 +177,9 @@ export function registerGatewayAdmissionCases(): void {
           });
           await bindHarnessKey(fixture, namespace.id, agent);
           const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
-          const result = await controller.request("POST", `${path}/deploy`);
+          const result = await controller.request("POST", `${path}/deploy`, {
+            body: { development: true },
+          });
           if (expectedStatus === 409) {
             const error = checkApiError(result, 409, "RESOURCE_CONFLICT");
             assert.match(error.message, /gateway\.tls\.enabled must be omitted or false/);
@@ -206,7 +210,9 @@ export function registerGatewayAdmissionCases(): void {
     const agent = await createAgent(controller, namespace.id, "unsupported-configuration-agent");
     await bindHarnessKey(fixture, namespace.id, agent);
     const deploy = () =>
-      controller.request("POST", `/namespaces/${namespace.id}/agents/${agent.id}/deploy`);
+      controller.request("POST", `/namespaces/${namespace.id}/agents/${agent.id}/deploy`, {
+        body: { development: true },
+      });
 
     refusal = new ConfigurationHarnessError(
       "Configuration setting cron must be an object: a dedicated Codex Gateway cannot apply it otherwise.",
@@ -244,7 +250,9 @@ export function registerGatewayAdmissionCases(): void {
       const refusedAgent = await createAgent(controller, namespace.id, name, { gateway });
       await bindHarnessKey(fixture, namespace.id, refusedAgent);
       const path = `/namespaces/${namespace.id}/agents/${refusedAgent.id}`;
-      const refused = await controller.request("POST", `${path}/deploy`);
+      const refused = await controller.request("POST", `${path}/deploy`, {
+        body: { development: true },
+      });
       assert.equal(checkApiError(refused, 409, "RESOURCE_CONFLICT").message, message);
       assert.doesNotMatch(JSON.stringify(refused.body), /10\.99\./);
       assert.deepEqual(await readRevisions(controller, path), []);
@@ -265,7 +273,9 @@ export function registerGatewayAdmissionCases(): void {
     );
     await bindHarnessKey(fixture, namespace.id, allowUsersAgent);
     const allowUsersPath = `/namespaces/${namespace.id}/agents/${allowUsersAgent.id}`;
-    const refusedAllowUsers = await controller.request("POST", `${allowUsersPath}/deploy`);
+    const refusedAllowUsers = await controller.request("POST", `${allowUsersPath}/deploy`, {
+      body: { development: true },
+    });
     assert.equal(
       checkApiError(refusedAllowUsers, 409, "RESOURCE_CONFLICT").message,
       KUBERNETES_ALLOW_USERS_REFUSAL,
@@ -302,6 +312,7 @@ export function registerGatewayAdmissionCases(): void {
       fixture.createApp(viewer),
       "POST",
       `/namespaces/${namespace.id}/agents/${deniedAgent.id}/deploy`,
+      { body: { development: true } },
     );
     checkApiError(denied, 403, "FORBIDDEN");
     assert.doesNotMatch(JSON.stringify(denied.body), /gateway\.auth|trusted-proxy/);
@@ -310,7 +321,8 @@ export function registerGatewayAdmissionCases(): void {
     const hookAgent = await createAgent(controller, namespace.id, "gateway-hook-agent");
     await bindHarnessKey(fixture, namespace.id, hookAgent);
     const hookAgentPath = `/namespaces/${namespace.id}/agents/${hookAgent.id}`;
-    const deployHookAgent = () => controller.request("POST", `${hookAgentPath}/deploy`);
+    const deployHookAgent = () =>
+      controller.request("POST", `${hookAgentPath}/deploy`, { body: { development: true } });
     computeDriver.validateGatewaySettings = () => {
       throw new DependencyUnavailableError("The gateway setting check is unavailable.");
     };
@@ -450,14 +462,18 @@ export function registerSshAdmissionCases(): void {
       ),
     );
     assert.equal(persisted?.gatewayManagedMode, true);
-    const rejected = await controller.request("POST", `${path}/deploy`);
+    const rejected = await controller.request("POST", `${path}/deploy`, {
+      body: { development: true },
+    });
     assert.equal(checkApiError(rejected, 400, "INVALID_REQUEST").message, unsupported);
     assert.deepEqual(await readRevisions(controller, path), []);
     const updated = await controller.request("PATCH", path, {
       body: { gatewayManagedMode: false },
     });
     assert.equal(checkedInjectedBody(updated, 200, AgentResponse).data.gatewayManagedMode, false);
-    const deployedResponse = await controller.request("POST", `${path}/deploy`);
+    const deployedResponse = await controller.request("POST", `${path}/deploy`, {
+      body: { development: true },
+    });
     const { data: deployed } = checkedInjectedBody(deployedResponse, 202, AgentRevisionResponse);
     assert.deepEqual(deployed.harnessAuth, { method: "runtime" });
     const admitted = await platformState.read((view) =>
@@ -491,7 +507,11 @@ export function registerSshAdmissionCases(): void {
       action: "deploy",
       effect: "deny",
     });
-    checkApiError(await controller.request("POST", `${path}/deploy`), 403, "FORBIDDEN");
+    checkApiError(
+      await controller.request("POST", `${path}/deploy`, { body: { development: true } }),
+      403,
+      "FORBIDDEN",
+    );
   });
 
   test("SSH Compute names a Harness authentication method other than runtime at Agent save", async () => {
@@ -545,7 +565,9 @@ export function registerSshAdmissionCases(): void {
       return checkedInjectedBody(created, 201, AgentResponse).data;
     };
     const deploy = (agent: Pick<AgentWire, "id">) =>
-      controller.request("POST", `${collection}/${agent.id}/deploy`);
+      controller.request("POST", `${collection}/${agent.id}/deploy`, {
+        body: { development: true },
+      });
     const setting = (path: string, requirement: string) =>
       `Configuration setting ${path} ${requirement}.`;
     const gatewayCases: ReadonlyArray<
@@ -772,7 +794,9 @@ export function registerSshAdmissionCases(): void {
     );
     assert.equal(changed.status, 200, JSON.stringify(changed.body));
     const path = `${collection}/${created.id}`;
-    const deployed = await controller.request("POST", `${path}/deploy`);
+    const deployed = await controller.request("POST", `${path}/deploy`, {
+      body: { development: true },
+    });
     assert.equal(checkApiError(deployed, 400, "INVALID_REQUEST").message, roster);
     // A workspace added after save refuses the deploy too.
     const moved = await controller.request(
@@ -781,7 +805,9 @@ export function registerSshAdmissionCases(): void {
       { body: { values: withAgents({ entries: { Main: { workspace: managed } } }) } },
     );
     assert.equal(moved.status, 200, JSON.stringify(moved.body));
-    const redeployed = await controller.request("POST", `${path}/deploy`);
+    const redeployed = await controller.request("POST", `${path}/deploy`, {
+      body: { development: true },
+    });
     assert.equal(
       checkApiError(redeployed, 400, "INVALID_REQUEST").message,
       workspace("agents.entries.Main.workspace"),
@@ -797,7 +823,9 @@ export function registerSshAdmissionCases(): void {
       { body: { values: withAgents({ entries: { Main: {} } }) } },
     );
     assert.equal(restored.status, 200, JSON.stringify(restored.body));
-    const first = await controller.request("POST", `${path}/deploy`);
+    const first = await controller.request("POST", `${path}/deploy`, {
+      body: { development: true },
+    });
     const { data: firstRevision } = checkedInjectedBody(first, 202, AgentRevisionResponse);
     // What the worker records when the first revision activates: the revision becomes active,
     // then the setup completes.
@@ -822,7 +850,9 @@ export function registerSshAdmissionCases(): void {
       { body: { values: withAgents({ entries: {} }) } },
     );
     assert.equal(emptied.status, 200, JSON.stringify(emptied.body));
-    const completed = await controller.request("POST", `${path}/deploy`);
+    const completed = await controller.request("POST", `${path}/deploy`, {
+      body: { development: true },
+    });
     assert.equal(checkApiError(completed, 400, "INVALID_REQUEST").message, roster);
     assert.deepEqual(
       (await readRevisions(controller, path)).map(({ id }) => id),

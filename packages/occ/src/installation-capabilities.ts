@@ -16,7 +16,6 @@ import type { NativeWorkerSupportSource } from "./native-worker-support.ts";
 import { exactNamespace, namespaceIdentity } from "./resource-scope.ts";
 
 interface InstallationCapabilityDependencies {
-  readonly development?: boolean;
   readonly dedicatedModelDelivery?: NonNullable<
     import("./agent-credential-delivery.ts").CredentialDeliveryPolicy["dedicatedModelDelivery"]
   >;
@@ -47,7 +46,6 @@ function readModelCapabilities(
   const delivery = {
     ...(dedicatedModelDelivery && { dedicatedModelDelivery }),
     ...(deviceAuthorization && { deviceAuthorization: true as const }),
-    ...(dependencies.development && { development: true as const }),
     openclaw: {
       executionModes: openclaw.executionModes,
       ...(embeddedModelSources && { embeddedModelSources: true as const }),
@@ -64,7 +62,6 @@ async function readInstallationCapabilities(
   // Report dedicated native worker support only when admission allows that execution mode.
   // sandboxDriverUnavailable distinguishes a temporary outage from an unsupported mode.
   const {
-    development: _development,
     dedicatedModelDelivery: _delivery,
     nativeWorkers: _unchecked,
     openclaw: _derived,

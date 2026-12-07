@@ -221,7 +221,7 @@ test(
 
     // Admit through HTTP, then run a Worker with a different Compute identity. Both
     // operations must record terminal failures without exposing the internal reason.
-    const deploy = await inject("POST", `${agentPath}/deploy`);
+    const deploy = await inject("POST", `${agentPath}/deploy`, { development: true });
     assert.equal(deploy.statusCode, 202, deploy.body);
     const deploymentId = deploy.json().data.id as string;
     assert.notEqual(deploymentId, revision.id);
@@ -242,7 +242,7 @@ test(
     assert.equal(peer.statusCode, 201, peer.body);
     const peerAgent = peer.json().data;
     const peerPath = `/namespaces/${namespace.id}/agents/${peerAgent.id}`;
-    const peerDeployment = await inject("POST", `${peerPath}/deploy`);
+    const peerDeployment = await inject("POST", `${peerPath}/deploy`, { development: true });
     assert.equal(peerDeployment.statusCode, 202, peerDeployment.body);
     assert.equal((await inject("GET", `${peerPath}/audit-events`)).statusCode, 403);
 
@@ -541,8 +541,8 @@ test(
     const proxy = await commitAckProxy(databaseUrl, {
       transactionStatement: `INSERT INTO occ.agent_revisions
            (id, namespace_id, agent_id, revision_number, backend_id, admitted_spec, gateway_managed_mode, admitted_at, first_deployment_digest,
-            network_proxy_url, network_proxy_credential_source_id, network_proxy_admission, network_proxy_token_service_instance_id)
-           VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, clock_timestamp(), $8, $9, $10, $11, $12)
+            network_proxy_url, network_proxy_credential_source_id, network_proxy_admission, network_proxy_token_service_instance_id, development)
+           VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, clock_timestamp(), $8, $9, $10, $11, $12, $13)
            RETURNING admitted_at`,
     });
     const fixture = await createPostgresAgentApp(t, {
@@ -560,7 +560,7 @@ test(
     await grantAuditRead(fixture, `/namespaces/${namespace.id}/iam`, agent.id);
 
     proxy.arm();
-    const uncertain = await inject("POST", `${path}/deploy`);
+    const uncertain = await inject("POST", `${path}/deploy`, { development: true });
     assert.ok(
       proxy.observedCommit,
       `No revision COMMIT observed (deploy returned HTTP ${uncertain.statusCode})`,
@@ -583,7 +583,7 @@ test(
     assert.ok(Check(RevisionId, admitted.id));
     assert.notEqual(admitted.id, revision.id);
 
-    const later = await inject("POST", `${path}/deploy`);
+    const later = await inject("POST", `${path}/deploy`, { development: true });
     assert.equal(later.statusCode, 202, later.body);
     const accepted = later.json();
     assert.ok(Check(RevisionId, accepted.data.id));

@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
-updated: 2026-12-05
-last_updated_session: authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5
+updated: 2026-12-07
+last_updated_session: authoring-run/c4b688f4-f7c1-4097-a482-080c405d9698
 ---
 
 # Secret Storage and Gateway Delivery Flow
@@ -136,8 +136,9 @@ Reruns check the grant and keep the same model, Harness, and Sandbox Driver.
 - Plain Kubernetes Codex receives the key in its Dedicated Harness Pod.
 - Codex with OpenShell uses Credential Proxy for an OpenAI key or Codex PAT.
 
-The first two paths require `occ.development: true`. Agent tools can copy the key.
-The helper checks the running Installation before asking for it.
+The first two paths require `--development` each time First Agent deploys.
+Tools can copy the key. The helper checks the choice before asking for or
+replacing the key. It can inspect an existing deployment without that flag.
 
 Only a missing record file starts a new record. First Agent leaves unrecognized
 records intact. Without a saved Source ID, it looks up the recorded name.
@@ -292,6 +293,8 @@ stop the workloads or revoke the credential at its issuer.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 22:24: Require opt-in for each direct First Agent deployment. (authoring-run/c4b688f4-f7c1-4097-a482-080c405d9698 - cf05ac70fe37e165ddec22b873720724e2b373c3)
 
 - 2026-12-05 05:42: Separate standalone Secret storage from model and Gateway delivery. (authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5 - 4ee79c7f25f88d07c9a93c39a3d19b718457c843)
 - 2026-12-04 22:23: Check revisions after key replacement. (authoring-run/0c25eef1-da13-400e-81e4-a4a8b3454d9f - 9fb66bd7866502d31a6250e2d28866a681506839)

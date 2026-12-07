@@ -319,7 +319,9 @@ export function registerWorkspaceSetupAdmissionCases({
     const updated = await f.request("PATCH", agentPath, { body: { configurationId: valid.id } });
     const updateError = f.fixtureResponse(updated, 400, ErrorResponse, "refuse Agent update").error;
     assert.equal(updateError.message, workspace);
-    const deployed = await f.request("POST", `${agentPath}/deploy`);
+    const deployed = await f.request("POST", `${agentPath}/deploy`, {
+      body: { development: true },
+    });
     const deployError = f.fixtureResponse(deployed, 400, ErrorResponse, "refuse deployment").error;
     assert.equal(deployError.message, workspace);
     const revisions = await f.request("GET", `${agentPath}/revisions`);

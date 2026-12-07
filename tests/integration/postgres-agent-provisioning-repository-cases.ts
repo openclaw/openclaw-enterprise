@@ -193,8 +193,7 @@ export function registerRepositoryCases() {
       assert.deepEqual(queued.plan.pluginApprovers, []);
       assert.equal(queued.agent_id, null);
       assert.equal(Object.hasOwn(queued.plan, "reservedAgentId"), false);
-      // Ordinary admission retains the pre-opt-in plan shape. Reopen the API before
-      // a new worker consumes it, without rewriting persisted work or signing in again.
+      // A new API and Worker must use the same accepted plan.
       await fixture.restartApi();
       const replay = await fixture.requestChecked(
         AgentProvisioningResponse,
@@ -319,6 +318,7 @@ export function registerRepositoryCases() {
       assert.equal(revision.status, 200, JSON.stringify(revision.body));
       assert.ok("repositoryCredentials" in revision.data);
       assert.equal(revision.data.gatewayManagedMode, false);
+      assert.equal(revision.data.development, true);
       assert.deepEqual(required(revision.data.repositoryCredentials).bindings, repositoryBindings);
       assert.equal(
         required(required(required(revisions[0]).repositoryCredentials).bindings[0]).grant

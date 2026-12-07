@@ -159,7 +159,6 @@ async function createFixture(options: FixtureOptions = {}) {
         : {
             createController(installation) {
               controller = new OpenClawController(installation, {
-                development: true,
                 state: platformState,
                 recordOperations: options.recordOperations ?? false,
                 ...(options.gatewayStartupSourceDelivery === undefined
@@ -996,7 +995,9 @@ test("Gateway Source bindings use exact grants, preserve reusable static Sources
   });
   fixture.state.bindings.splice(fixture.state.bindings.indexOf(sourceGrant), 1);
   assertApiError(
-    await request(member.app, "POST", `${active.agents}/${agent.id}/deploy`),
+    await request(member.app, "POST", `${active.agents}/${agent.id}/deploy`, {
+      body: { development: true },
+    }),
     403,
     "FORBIDDEN",
   );
@@ -1006,7 +1007,10 @@ test("Gateway Source bindings use exact grants, preserve reusable static Sources
     source.ref,
   );
   fixture.state.bindings.push(sourceGrant);
-  const deploy = () => request(fixture.app, "POST", `${active.agents}/${agent.id}/deploy`);
+  const deploy = () =>
+    request(fixture.app, "POST", `${active.agents}/${agent.id}/deploy`, {
+      body: { development: true },
+    });
   // The administrator's Source grant does not authorize the Agent service principal.
   const agentDenied = await deploy();
   assert.equal(agentDenied.status, 403);
@@ -1142,6 +1146,7 @@ test("Gateway Source bindings use exact grants, preserve reusable static Sources
     unsupported.fixture.app,
     "POST",
     `${unsupported.agents}/${asRecord(unsupportedAgent.data)?.id}/deploy`,
+    { body: { development: true } },
   );
   assert.equal(unsupportedDeploy.status, 409, JSON.stringify(unsupportedDeploy.body));
   assert.match(responseError(unsupportedDeploy).message, /do not support Gateway Source delivery/);

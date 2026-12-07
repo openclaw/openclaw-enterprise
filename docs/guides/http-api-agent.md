@@ -12,7 +12,7 @@ Use an existing Installation with Kubernetes Compute and the dedicated Codex
 Harness configured. With OpenShell, Credential Proxy supplies the key to
 approved model requests. Without a Sandbox, Codex and its tools can read
 the key directly. This test placement requires
-[`occ.development: true`](../reference/settings.md#allow-agent-tools-to-read-credentials-in-a-test-installation).
+[development mode](../reference/agents/deployment.md#development-mode).
 
 Choose a model your credential can use. You need Bash,
 `curl`, `jq`, and an Installation-scoped service API key with permission to
@@ -156,8 +156,12 @@ See [Agent grants](../reference/authorization/default-users.md#grant-an-agent-it
 
 ## Deploy and inspect the result
 
+For this example with OpenShell, keep development mode off. For a test
+without a Sandbox, change `false` to `true` for this deployment.
+
 ```bash
-occ_request POST "/namespaces/$namespace_id/agents/$agent_id/deploy" \
+printf '%s\n' '{"development":false}' > "$work/deploy.json"
+occ_request POST "/namespaces/$namespace_id/agents/$agent_id/deploy" "$work/deploy.json" \
   > "$work/deployment-result.json"
 revision_id="$(jq -er '.data.id' "$work/deployment-result.json")"
 deployment="/namespaces/$namespace_id/agents/$agent_id/deployments/$revision_id"

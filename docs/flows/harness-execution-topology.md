@@ -1,7 +1,7 @@
 ---
 created: 2026-08-21
-updated: 2026-12-05
-last_updated_session: authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5
+updated: 2026-12-07
+last_updated_session: authoring-run/b524071a-ca00-4be7-932b-b5ee0eea679c
 ---
 
 # Harness Execution Topology Flow
@@ -112,7 +112,7 @@ separately reads saved launch facts for cleanup and public-reader withdrawal.
 Direct startup uses a revision-specific Kubernetes Secret. Embedded OpenClaw
 receives the static model credential in its Gateway. Dedicated Codex receives
 it in the Harness only. These placements require
-[development mode](../reference/settings.md#allow-agent-tools-to-read-credentials-in-a-test-installation).
+[development mode](../reference/agents/deployment.md#development-mode).
 With proxied account delivery, the Dedicated launcher receives a placeholder
 and public account metadata.
 Compute selects the native HTTPS provider for the probe and app-server. See the
@@ -335,6 +335,8 @@ removal.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 22:34: Link the per-deployment development requirements. (authoring-run/b524071a-ca00-4be7-932b-b5ee0eea679c - cf05ac70fe37e165ddec22b873720724e2b373c3)
 
 - 2026-12-05 05:42: Distinguish direct model copies from Proxy placeholders. (authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5 - 4ee79c7f25f88d07c9a93c39a3d19b718457c843)
 - 2026-12-04 22:23: Include Embedded Gateway Source delivery for testing. (authoring-run/0c25eef1-da13-400e-81e4-a4a8b3454d9f - 9fb66bd7866502d31a6250e2d28866a681506839)

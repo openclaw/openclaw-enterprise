@@ -5,7 +5,7 @@ Choose where to bind the credential.
 - **Model access.** Select a Source in the Agent Namespace with
   [`harnessAuth`](../../reference/agents.md#harness-authentication). Credential Proxy can
   supply it to approved requests. Direct delivery to the workload requires a
-  static Source and [development mode](../../reference/settings.md#allow-agent-tools-to-read-credentials-in-a-test-installation).
+  static Source and [development mode](../../reference/agents/deployment.md#development-mode).
 - **Gateway environment variables.** Bind a ready static Source in
   [Configuration](../../reference/configuration/secrets.md#secret-bindings).
 - **Backend-issued model access tokens.** Follow the

@@ -115,9 +115,10 @@ built-in `default` namespace.
 
 ## Deploy an Agent
 
-Local Setup enables [development delivery](../reference/settings.md#allow-agent-tools-to-read-credentials-in-a-test-installation)
-when it creates the Installation. Use test credentials. The Agent and its
-tools can copy keys that they receive directly.
+Choose [development mode](../reference/agents/deployment.md#development-mode)
+each time you deploy the Embedded Agent below. With the CLI, add
+`--development` to `occ agent deploy`. Use a test key because the Agent and
+its tools can copy it. Local Setup does not make this choice for you.
 
 Prepare the shared deployment guide's operator variables in Bash from this
 checkout. Keep `OCC_URL` and `OCC_SERVICE_KEY_FILE` from the authenticated check

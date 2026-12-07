@@ -115,7 +115,6 @@ export async function createPostgresAgentApp(
   });
   const configurationDriver = createTestConfigurationDriver({ id: `${label}-pg-config` });
   const options = {
-    development: true,
     oauthIssuer: oauthIssuerOperations,
     state,
     ...(appOptions?.agentAuditCursorSecret === undefined
@@ -198,7 +197,7 @@ export async function createPostgresAgentApp(
   );
   assert.ok(principal);
 
-  async function deployAgent(name) {
+  async function deployAgent(name, { development = !sandboxDriver?.provisionHarness } = {}) {
     const created = await inject("POST", "/namespaces", { name: `${name} ${randomUUID()}` });
     assert.equal(created.statusCode, 201, created.body);
     const namespace = created.json().data;
@@ -228,7 +227,7 @@ export async function createPostgresAgentApp(
     );
     const revision = await controller.deployAgent(
       principal.id,
-      { namespaceId: namespace.id, agentId: agent.id },
+      { namespaceId: namespace.id, agentId: agent.id, development },
       resolveApprovedHarness,
     );
     return { namespace, agent, revision, createRequestId };

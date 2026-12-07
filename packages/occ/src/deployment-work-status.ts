@@ -405,7 +405,7 @@ function deploymentErrorMessage(code: string, agentId: string): string {
     case "GATEWAY_CREDENTIAL_DELIVERY_REFUSED":
       return "The selected Compute Driver refused Gateway credential delivery. Ask a platform operator to check the worker diagnostic, then correct the credential bindings and deploy again.";
     case "DEVELOPMENT_MODE_REQUIRED":
-      return "This deployment would let Agent code read a credential. Choose isolated delivery, or ask the operator to enable occ.development on a test Installation. Then deploy again.";
+      return "This deployment requires development mode. For testing, deploy a new revision with development enabled.";
     case "CREDENTIAL_WITHDRAWN":
       return "The Harness credential source was withdrawn from this revision, so the revision cannot start. Bind a replacement source or another authentication method, then deploy again.";
     case "CREDENTIAL_GATEWAY_MISMATCH":

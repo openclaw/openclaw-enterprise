@@ -1845,7 +1845,7 @@ revisionTest(
       revisions.push(
         await controller.deployAgent(
           fixture.actor.id,
-          { namespaceId, agentId: agent.id },
+          { development: true, namespaceId, agentId: agent.id },
           resolveApprovedHarness,
         ),
       );
@@ -1931,7 +1931,11 @@ revisionTest(
       },
       resolveApprovedHarness,
     );
-    const revision = await controller.deployAgent(actor.id, target, resolveApprovedHarness);
+    const revision = await controller.deployAgent(
+      actor.id,
+      { ...target, development: true },
+      resolveApprovedHarness,
+    );
     await fixture.start(driver, {
       transformDrivers: () => ({ ...runtime, channelDrivers }),
     });

@@ -517,6 +517,7 @@ test("production embedded replacements preserve their active Service across fail
     id: `rev_production-${harness.mode}-active`,
     namespaceId,
     agentId,
+    development: true,
     revision: 1,
     configurationId: `cfg_production-${harness.mode}-cutover`,
     configurationKind: "agent",

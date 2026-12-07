@@ -3518,6 +3518,7 @@ exec "$0.fixture" "$@"
                 agentId: "agt_test",
                 name: "Mail triage",
                 configurationId: "cfg_agt_test",
+                workload: { executionMode: "dedicated", harnessAuth: null, repositoryAccess: null },
               },
             ],
             configurations: { cfg_agt_test: { channels } },
@@ -3633,7 +3634,7 @@ exec "$0.fixture" "$@"
           );
           await assertStoppedBeforeWriters(f);
         } else if (conflict) {
-          assert.match(failure.stderr, /recorded Agents' drafts do not fit/);
+          assert.match(failure.stderr, /Configuration values do not fit/);
           // This assertion distinguishes a real preflight refusal from later failure at Stop.
           assert.deepEqual(f.stopRequests, []);
           const reason = unspecified
@@ -3645,7 +3646,7 @@ exec "$0.fixture" "$@"
             ),
             failure.stderr,
           );
-          assert.equal(existsSync(join(f.evidence, "inventory", "agent-drafts.json.gz")), false);
+          assert.match(await f.readEvidence("preflight-api.log"), /^agent-configuration-omitted$/m);
           const targets = gunzipSync(
             await readFile(join(f.evidence, "inventory", "channel-targets.json.gz")),
           );
@@ -3692,7 +3693,7 @@ exec "$0.fixture" "$@"
               failure.stderr,
               /channel direct-egress guard forecast was skipped because its targets do not fit in the startup preflight Secret beside the candidate Installation and the recorded Agents' drafts\./,
             );
-            assert.doesNotMatch(failure.stderr, /recorded Agents' drafts do not fit/);
+            assert.doesNotMatch(failure.stderr, /Configuration values do not fit/);
           } else if (scenario === "older") {
             assert.match(
               failure.stderr,
@@ -3707,9 +3708,8 @@ exec "$0.fixture" "$@"
         }
         const api = await readPreflightPod(f, "api");
         const worker = await readPreflightPod(f, "worker");
-        assert.equal(
+        assert.ok(
           podVolumes(api.spec).some((volume) => volume.name === "upgrade-preflight-agent-drafts"),
-          !conflict,
         );
         const workerVolumes = podVolumes(worker.spec);
         assert.ok(
@@ -3925,11 +3925,13 @@ exec "$0.fixture" "$@"
     assert.deepEqual(requireRecoveryPreflight(state).secrets, {});
   });
 
-  // The Secret's values may total 1 MiB. Drafts that do not fit beside the candidate
-  // Installation are not sent: the helper warns and the preflight goes on. Random text does not
-  // compress, so the drafts stay over 1 MiB gzipped.
-  test("drafts that do not fit in the preflight Secret warn, and the preflight passes", async (t) => {
+  test("an oversized Configuration cannot hide an Embedded deployment before Stop", async (t) => {
+    if (skipWithoutHelm(t, realHelm)) {
+      return;
+    }
     const f = await fixture(t, {
+      agentExecutionMode: "embedded",
+      chart: { installation: (installation) => installation },
       agent: true,
       configurationValues: {
         cfg_agt_test: {
@@ -3941,24 +3943,14 @@ exec "$0.fixture" "$@"
         },
       },
     });
-    const result = await f.run("--preflight-only");
-    assert.match(result.stdout, /Preflight passed/);
+    const failure = await runForFailure(f.run);
+    assert.match(failure.stderr, /Configuration values do not fit/);
     assert.match(
-      result.stderr,
-      /upgrade-production-images: the recorded Agents' drafts do not fit in the startup preflight Secret beside the candidate Installation, so it does not check them; OCC checks each draft when the upgrade deploys it\./,
+      failure.stderr,
+      /Agent agt_test .*Embedded Agents share the Gateway.*deploy it manually with --development/,
     );
-    // Neither the Secret nor the API Pod carried the drafts.
-    const api = await readPreflightPod(f, "api");
-    assert.ok(
-      !podVolumes(api.spec).some((volume) => volume.name === "upgrade-preflight-agent-drafts"),
-    );
-    const container = podContainers(api.spec)[0];
-    assert.ok(container);
-    assert.ok(
-      !containerEnvironment(container).some(
-        (variable) => variable.name === "OCC_UPGRADE_PREFLIGHT_AGENT_DRAFTS",
-      ),
-    );
+    assert.deepEqual(f.stopRequests, []);
+    await assertStoppedBeforeWriters(f);
   });
 
   registerUpgradePreflightDraftBudgetTest(repository);
