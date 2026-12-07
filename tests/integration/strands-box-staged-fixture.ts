@@ -17,8 +17,14 @@ import {
   type V1Secret,
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import { ObjectSerializer } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/serializer.js";
-import { createKubernetesClientConfiguration } from "../../apps/controller/src/drivers/kubernetes/client.ts";
-import type { AgentRevision } from "../../packages/contracts/src/index.ts";
+import {
+  createKubernetesClientConfiguration,
+  createKubernetesObjectClient,
+} from "../../apps/controller/src/drivers/kubernetes/client.ts";
+import type {
+  AgentRevision,
+  CredentialDeploymentContext,
+} from "../../packages/contracts/src/index.ts";
 import { asRecord, sha256Hex } from "../../packages/utils/src/index.ts";
 import { recordingApiServer, writeKubeconfig } from "../conformance/kubernetes-client-fixture.ts";
 import {
@@ -34,6 +40,7 @@ import { listen } from "../helpers/listen.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { callbackGate } from "../helpers/wait-for.ts";
 
+type DispatchWrite = NonNullable<CredentialDeploymentContext["dispatchStagedWrite"]>;
 type InstalledRuntime = NonNullable<Awaited<ReturnType<typeof loadInstallationFile>>>;
 type SecretCore = ReturnType<typeof useInstallationSecretDriver>["core"];
 
@@ -275,6 +282,9 @@ export async function attachStagedBoxKubernetesHarness(
         throw Object.assign(new Error("not found"), { statusCode: 404, code: 404 });
       }
       return deserializeStoredObject(stored);
+    },
+    createAtDispatch(ref: KubernetesObject, dispatch: DispatchWrite) {
+      return dispatch(() => this.create(ref));
     },
     async create(ref: KubernetesObject) {
       if (ref.kind === "Secret" && ref.metadata?.name === `${harnessName}-material`) {
@@ -626,10 +636,18 @@ export async function attachStagedBoxKubernetesHarness(
         },
       };
     },
-    // Use the real SDK for the material write. Store the exact request at the HTTPS
-    // peer and drop its reply, so only the Driver's readback can confirm the write.
-    async loseMaterialReply(afterAuthentication: () => Promise<void>) {
-      const directory = await temporaryDirectory(t, "box-material-");
+    // Send the selected write through the real SDK and store it at the HTTPS peer.
+    // Drop only the material reply to keep exercising reconciliation by readback.
+    async observeStagedCreate(
+      during: "sdk-auth" | "stored" | "release-auth",
+      change: () => Promise<void>,
+      onSdkStart?: () => void,
+    ) {
+      const release = during === "release-auth";
+      const kind = release ? "ConfigMap" : "Secret";
+      const name = harnessName + (release ? "-release" : "-material");
+      const collection = release ? "configmaps" : "secrets";
+      const directory = await temporaryDirectory(t, "box-staged-");
       const posts: string[] = [];
       const create = objects.create.bind(objects);
       const api = await recordingApiServer(t, directory, (request, response) => {
@@ -637,9 +655,26 @@ export async function attachStagedBoxKubernetesHarness(
           assert.equal(request.headers.authorization, "Bearer fixture-token");
           posts.push(request.url!);
           void json(request)
-            .then((body) => create(body as KubernetesObject))
+            .then(async (body) => {
+              const object = body as KubernetesObject;
+              assert.equal(object.kind, kind);
+              assert.equal(object.metadata?.name, name);
+              assert.equal(object.metadata?.namespace, kubernetesNamespace);
+              const stored = await create(object);
+              if (during === "stored") {
+                await change();
+              }
+              return stored;
+            })
             .then(
-              () => response.destroy(),
+              (stored) => {
+                if (release) {
+                  response.writeHead(201, { "content-type": "application/json" });
+                  response.end(JSON.stringify(stored));
+                } else {
+                  response.destroy();
+                }
+              },
               (error: Error) => response.destroy(error),
             );
           return;
@@ -652,10 +687,10 @@ export async function attachStagedBoxKubernetesHarness(
             groupVersion: "v1",
             resources: [
               {
-                name: "secrets",
+                name: collection,
                 singularName: "",
                 namespaced: true,
-                kind: "Secret",
+                kind,
                 verbs: ["create"],
               },
             ],
@@ -672,16 +707,45 @@ export async function attachStagedBoxKubernetesHarness(
         "applySecurityAuthentication",
         async (...args: Parameters<typeof authenticate>) => {
           await authenticate(...args);
-          if (args[0].getHttpMethod().toString() === "POST") {
-            await afterAuthentication();
+          if (args[0].getHttpMethod().toString() === "POST" && during !== "stored") {
+            assert.equal(
+              new URL(args[0].getUrl()).pathname,
+              `/api/v1/namespaces/${kubernetesNamespace}/${collection}`,
+            );
+            assert.ok(
+              Object.entries(args[0].getHeaders()).some(
+                ([key, value]) =>
+                  key.toLowerCase() === "authorization" && value === "Bearer fixture-token",
+              ),
+              "the selected POST must already be authenticated",
+            );
+            const body = args[0].getBody();
+            assert.ok(typeof body === "string");
+            const prepared = JSON.parse(body) as KubernetesObject;
+            assert.equal(prepared.kind, kind);
+            assert.equal(prepared.metadata?.name, name);
+            assert.equal(prepared.metadata?.namespace, kubernetesNamespace);
+            assert.equal(prepared.metadata?.ownerReferences?.[0]?.uid, podUid);
+            await change();
           }
         },
       );
-      const client = new sdk.KubernetesObjectApi(clientConfiguration);
-      t.mock.method(objects, "create", (ref: KubernetesObject) =>
-        ref.kind === "Secret" && ref.metadata?.name === `${harnessName}-material`
-          ? client.create(ref)
-          : create(ref),
+      const client = createKubernetesObjectClient(sdk, clientConfiguration);
+      const guarded = objects.createAtDispatch.bind(objects);
+      t.mock.method(
+        objects,
+        "createAtDispatch",
+        (ref: KubernetesObject, dispatch: DispatchWrite) => {
+          if (
+            ref.kind === kind &&
+            ref.metadata?.name === name &&
+            ref.metadata.namespace === kubernetesNamespace
+          ) {
+            onSdkStart?.();
+            return client.createAtDispatch(structuredClone(ref), dispatch);
+          }
+          return guarded(ref, dispatch);
+        },
       );
       return posts;
     },
