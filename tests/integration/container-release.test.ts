@@ -1990,8 +1990,8 @@ test("first turn", async (t) => assertGatewayFirstTurnMemory(t, await gatewayMem
   const run = (required: string | undefined) =>
     spawnSync(process.execPath, ["--test", "--test-reporter=tap", probe], {
       env: {
-        ...process.env,
-        NODE_TEST_CONTEXT: undefined,
+        HOME: directory,
+        TMPDIR: directory,
         OCC_DOCKER_BIN: docker,
         OCC_TEST_REQUIRE_GATEWAY_MEMORY_PEAK: required,
       },
@@ -1999,10 +1999,10 @@ test("first turn", async (t) => assertGatewayFirstTurnMemory(t, await gatewayMem
       timeout: 30_000,
     });
   const local = run(undefined);
-  assert.equal(local.status, 0, local.stderr);
+  assert.equal(local.status, 0, `${local.stdout}${local.stderr}`);
   assert.match(local.stdout, /# SKIP .*budget is unchecked: .*memory.max is max/);
   const required = run("1");
-  assert.equal(required.status, 1, required.stderr);
+  assert.equal(required.status, 1, `${required.stdout}${required.stderr}`);
   assert.match(required.stdout, /budget is unchecked: .*memory.max is max/);
   assert.doesNotMatch(required.stdout, /# SKIP|above its .* budget/);
 });
