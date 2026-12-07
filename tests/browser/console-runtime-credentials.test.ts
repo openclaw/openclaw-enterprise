@@ -11,7 +11,8 @@ import type {
 } from "../../packages/contracts/src/index.ts";
 
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
-import { createConsoleAppFixture } from "../helpers/console-app.mjs";
+import type { createConsoleAppFixture } from "../helpers/console-app.mjs";
+import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import {
   apiRequests,
@@ -20,6 +21,7 @@ import {
   expectNoText,
   expectReachableReason,
   holdRequests,
+  isRecord,
   login,
   nativeValues,
   newPage,
@@ -39,10 +41,6 @@ import { liftRestriction } from "../helpers/iam-grants.ts";
 
 type Fixture = Awaited<ReturnType<typeof createConsoleAppFixture>>;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function record(value: unknown, message: string): Record<string, unknown> {
   assert.ok(isRecord(value), message);
   return value;
@@ -58,9 +56,10 @@ function stringField(value: unknown, message: string): string {
   return value;
 }
 
-async function createNamespace(fixture: Fixture, name: string) {
-  const namespace = record(await fixture.createNamespace(name, { ready: true }), "Namespace");
-  return { id: stringField(namespace.id, "Namespace ID") };
+async function createRuntimeNamespace(t: TestContext, name: string) {
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, name);
+  const id = stringField(record(namespace, "Namespace").id, "Namespace ID");
+  return { fixture, namespace: { id } };
 }
 
 async function createAgent(
@@ -84,6 +83,18 @@ async function createAgent(
   };
 }
 
+async function createDedicatedCodexFixture(
+  t: TestContext,
+  input: { namespaceName: string; agentName: string; marker: string },
+) {
+  const { fixture, namespace } = await createRuntimeNamespace(t, input.namespaceName);
+  const values = nativeValues(input.marker, { harnessId: "codex" });
+  const agent = await createAgent(fixture, namespace.id, input.agentName, values, {
+    executionMode: "dedicated",
+  });
+  return { fixture, namespace, agent };
+}
+
 function responseData(payload: unknown): Record<string, unknown> {
   return record(record(payload, "Response envelope").data, "Response data");
 }
@@ -100,16 +111,11 @@ const slack = {
 };
 
 test("draft Agent offers deployment without a generated-credential step", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await createNamespace(fixture, "Runtime credential gate");
-  const agent = await createAgent(
-    fixture,
-    namespace.id,
-    "Credential-gated Agent",
-    nativeValues("gate", { harnessId: "codex" }),
-    { executionMode: "dedicated" },
-  );
+  const { fixture, namespace, agent } = await createDedicatedCodexFixture(t, {
+    namespaceName: "Runtime credential gate",
+    agentName: "Credential-gated Agent",
+    marker: "gate",
+  });
   const { page, artifacts } = await newPage(t, fixture);
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
   await page.getByText("Ready to deploy.", { exact: true }).waitFor();
@@ -195,16 +201,11 @@ test("draft Agent offers deployment without a generated-credential step", async 
 // and stays available, as Create Agent does for the same codes. Any other 503 may have created
 // one: it reads as outcome unknown and Deploy stays disabled until a refresh (finding 1638).
 test("Deploy names a 503 refused before admission and keeps Deploy available", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await createNamespace(fixture, "Deploy refusals");
-  const agent = await createAgent(
-    fixture,
-    namespace.id,
-    "Deploy refusal Agent",
-    nativeValues("refusal", { harnessId: "codex" }),
-    { executionMode: "dedicated" },
-  );
+  const { fixture, namespace, agent } = await createDedicatedCodexFixture(t, {
+    namespaceName: "Deploy refusals",
+    agentName: "Deploy refusal Agent",
+    marker: "refusal",
+  });
   const { page } = await newPage(t, fixture);
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "configuration"));
   await page.getByText("Ready to deploy.", { exact: true }).waitFor();
@@ -319,18 +320,11 @@ test("Deploy names a 503 refused before admission and keeps Deploy available", a
 });
 
 test("active Agent can deploy the current saved draft as a new version", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await createNamespace(fixture, "Agent redeployment");
-  const agent = await createAgent(
-    fixture,
-    namespace.id,
-    "Redeployable Agent",
-    nativeValues("first", { harnessId: "codex" }),
-    {
-      executionMode: "dedicated",
-    },
-  );
+  const { fixture, namespace, agent } = await createDedicatedCodexFixture(t, {
+    namespaceName: "Agent redeployment",
+    agentName: "Redeployable Agent",
+    marker: "first",
+  });
   const first = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
   const firstRevision = record(first.revision, "Seeded revision");
   const firstRevisionId = stringField(firstRevision.id, "Seeded revision ID");
@@ -415,18 +409,11 @@ test("active Agent can deploy the current saved draft as a new version", async (
 });
 
 test("unsaved Configuration blocks deployment from an admitted revision", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await createNamespace(fixture, "Revision draft guard");
-  const agent = await createAgent(
-    fixture,
-    namespace.id,
-    "Guarded Agent",
-    nativeValues("saved", { harnessId: "codex" }),
-    {
-      executionMode: "dedicated",
-    },
-  );
+  const { fixture, namespace, agent } = await createDedicatedCodexFixture(t, {
+    namespaceName: "Revision draft guard",
+    agentName: "Guarded Agent",
+    marker: "saved",
+  });
   await fixture.seedActiveAgentRevision(namespace.id, agent.id);
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
@@ -446,16 +433,11 @@ test("unsaved Configuration blocks deployment from an admitted revision", async 
 });
 
 test("revision deployment blocks unavailable reads and does not replay a lost response", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await createNamespace(fixture, "Revision deployment recovery");
-  const agent = await createAgent(
-    fixture,
-    namespace.id,
-    "Recovery Agent",
-    nativeValues("recovery", { harnessId: "codex" }),
-    { executionMode: "dedicated" },
-  );
+  const { fixture, namespace, agent } = await createDedicatedCodexFixture(t, {
+    namespaceName: "Revision deployment recovery",
+    agentName: "Recovery Agent",
+    marker: "recovery",
+  });
   await fixture.seedActiveAgentRevision(namespace.id, agent.id);
   const { page } = await newPage(t, fixture);
   let configurationUnavailable = true;
@@ -580,9 +562,7 @@ test("swapped Slack token references use variable-key Source picker labels", asy
 // denied after Console admission. With `heldList`, the list waits for `list.release()`, so a test
 // can change the method while it is in flight. `denied()` checks the refusal and lifts the denial.
 async function deniedIssuedAccountList(t: TestContext, { heldList = false } = {}) {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await createNamespace(fixture, "Issued-account feedback");
+  const { fixture, namespace } = await createRuntimeNamespace(t, "Issued-account feedback");
   const agent = await createAgent(
     fixture,
     namespace.id,
