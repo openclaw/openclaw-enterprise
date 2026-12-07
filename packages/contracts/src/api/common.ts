@@ -82,6 +82,13 @@ export const RevisionHarnessSchema = Type.Object(
 export const SandboxPolicyVersion = Type.Integer({ minimum: 1, maximum: 2147483647 });
 export const AgentDeploymentBody = Type.Object(
   {
+    development: Type.Optional(
+      Type.Boolean({
+        default: false,
+        description:
+          "Opt in for this deployment only. Required for Embedded execution, execution without a Sandbox, or delivery that lets Agent code read a usable credential. All other access checks still apply.",
+      }),
+    ),
     harnessOverrides: Type.Optional(HarnessSettings),
     expectedRepositoryPolicyVersion: Type.Optional(
       Type.Union([SandboxPolicyVersion, Type.Null()], {
@@ -98,6 +105,7 @@ export const AgentStopQuery = Type.Object(
 );
 export const FirstDeploymentIntent = Type.Object(
   {
+    development: AgentDeploymentBody.properties.development,
     key: Type.String({ minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9._~-]*$" }),
     expectedConfigurationId: ConfigurationId,
     expectedGeneration: ConfigurationGeneration,
@@ -846,6 +854,7 @@ export const ProvisionAgentConfigurationBody = Type.Object(
 
 export const ProvisionAgentBody = Type.Object(
   {
+    development: AgentDeploymentBody.properties.development,
     requestId: RequestId,
     nativeAdmin: Type.Optional(
       Type.Boolean({
@@ -877,6 +886,12 @@ export const ProvisionAgentBody = Type.Object(
 
 export const ValidateAgentCreateBody = Type.Object(
   {
+    development: Type.Optional(
+      Type.Boolean({
+        description:
+          "Omit to validate a stopped draft. Send true or false to check the proposed deployment choice as well. Validation does not save the choice.",
+      }),
+    ),
     modelProviderId: Type.Optional(ModelProviderId),
     name: Type.Optional(
       Type.String({
