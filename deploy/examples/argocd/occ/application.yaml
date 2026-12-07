@@ -33,4 +33,5 @@ spec:
   # Use full manual syncs. A selective sync can skip the verification Job.
   syncPolicy:
     syncOptions:
+      - ServerSideApply=true
       - FailOnSharedResource=true

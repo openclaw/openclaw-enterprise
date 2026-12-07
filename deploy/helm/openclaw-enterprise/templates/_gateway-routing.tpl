@@ -136,10 +136,13 @@
 {{- end -}}
 
 {{- define "openclaw.gatewayRouting.validate" -}}
-{{- with .Values.gatewayRouting.envoyImage -}}
-{{- include "openclaw.validateImageReference" (dict "label" "gatewayRouting.envoyImage" "image" .) -}}
-{{- end -}}
 {{- $routing := .Values.gatewayRouting -}}
+{{- if hasKey $routing "envoyImage" -}}
+{{- include "openclaw.requireString" (dict "label" "gatewayRouting.envoyImage" "value" $routing.envoyImage) -}}
+{{- if $routing.envoyImage -}}
+{{- include "openclaw.validateImageReference" (dict "label" "gatewayRouting.envoyImage" "image" $routing.envoyImage) -}}
+{{- end -}}
+{{- end -}}
 {{- if not (kindIs "bool" $routing.enabled) -}}{{- fail "gatewayRouting.enabled must be a boolean" -}}{{- end -}}
 {{- range $key, $_ := $routing -}}
 {{- if has $key (list "hostname" "apiKeySecretName" "caSecretName" "caSecretKey" "tlsSecretName" "remoteNodeCidrs" "issuerRef") -}}

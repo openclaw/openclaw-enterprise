@@ -581,7 +581,7 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- if $repositoryBroker -}}
 {{- include "openclaw.validateImageReference" (dict "label" "repositoryCredentials.image" "image" $credentials.image) -}}
 {{- $serviceName := include "openclaw.repositoryCredentials.serviceName" . -}}
-{{- if and .Release.IsUpgrade (not $credentials.serviceName) -}}
+{{- if and (or .Release.IsUpgrade (eq (include "openclaw.initializationMode" .) "verify")) (not $credentials.serviceName) -}}
 {{- fail "repositoryCredentials.serviceName must be explicit during upgrades; keep the current Service name until active repository sessions drain, then switch deliberately" -}}
 {{- end -}}
 {{- if or (gt (len $serviceName) 63) (not (regexMatch "^[a-z]([-a-z0-9]*[a-z0-9])?$" $serviceName)) -}}

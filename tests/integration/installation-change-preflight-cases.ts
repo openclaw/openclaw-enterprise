@@ -224,6 +224,17 @@ export async function argoReconciliationCase() {
     renderProductionChart({ ...bootstrap, "installation.attemptId": "install" }),
     /dedicated Argo CD/,
   );
+  await assert.rejects(
+    renderProductionChart({
+      ...verify,
+      "repositoryCredentials.enabled": "true",
+      "repositoryCredentials.registryConfigMapName": "repository-registry-v1",
+      "repositoryCredentials.appKeySecretName": "repository-app-key",
+      "repositoryCredentials.preparedCustodySecretName": "repository-custody",
+      "repositoryCredentials.image": `registry.example.invalid/controller@sha256:${"a".repeat(64)}`,
+    }),
+    /repositoryCredentials\.serviceName must be explicit during upgrades/,
+  );
 }
 
 export async function separateDatabaseUpgradeCase() {

@@ -3109,7 +3109,7 @@ function deploymentPodSpec(objects, component) {
 test(
   "private Envoy Gateway routing defaults on with automatic CA and deterministic hostnames",
   tooling,
-  async () => {
+  async (t) => {
     const gatewayName = "oce-agent-gateways";
     const gatewayNamespace = "openclaw-system";
     const envoyNamespace = "envoy-gateway-system";
@@ -3191,12 +3191,39 @@ test(
     assert.equal(envoyProxy.metadata.name, gatewayName);
     assert.equal(envoyProxy.metadata.namespace, gatewayNamespace);
     assert.equal(envoyProxy.spec.provider.kubernetes.envoyDeployment.container.image, image);
+    const envoyImageOnly = findResource(
+      await renderObjects({ ...gatewayRoutingValues, "gatewayRouting.envoyImage": image }),
+      "EnvoyProxy",
+      gatewayName,
+    );
+    assert.deepEqual(envoyImageOnly.spec.provider.kubernetes.envoyDeployment, {
+      container: { image },
+    });
     const unpinned = findResource(alternateObjects, "EnvoyProxy", gatewayName);
     assert.equal(unpinned.spec.provider.kubernetes.envoyDeployment?.container?.image, undefined);
+    const emptyEnvoyImage = findResource(
+      await renderObjects({ ...gatewayRoutingValues, "gatewayRouting.envoyImage": "" }),
+      "EnvoyProxy",
+      gatewayName,
+    );
+    assert.equal(emptyEnvoyImage.spec.provider.kubernetes.envoyDeployment, undefined);
     await assert.rejects(
       renderObjects({ ...gatewayRoutingValues, "gatewayRouting.envoyImage": "envoy:latest" }),
       /gatewayRouting.envoyImage must be an approved immutable SHA-256 image reference/,
     );
+    const envoyImageDir = await temporaryDirectory(t, "envoy-image-type-");
+    for (const [index, invalidEnvoyImage] of [false, 0, [], {}].entries()) {
+      const valuesFile = join(envoyImageDir, `invalid-${index}.json`);
+      await writeFile(
+        valuesFile,
+        JSON.stringify({ gatewayRouting: { envoyImage: invalidEnvoyImage } }),
+        { mode: 0o600 },
+      );
+      await assert.rejects(
+        renderObjects(gatewayRoutingValues, { valuesFiles: [valuesFile] }),
+        /gatewayRouting\.envoyImage must be a string/,
+      );
+    }
     // The credential-checking proxy must stay on the trusted control-plane pool.
     assert.deepEqual(envoyProxy.spec.provider.kubernetes.envoyDeployment?.pod?.nodeSelector, {
       "oce-role": "control",

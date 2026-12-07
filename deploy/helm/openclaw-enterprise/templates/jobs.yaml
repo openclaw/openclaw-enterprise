@@ -13,7 +13,7 @@
 {{- $jobName := printf "%s-initialization" .Release.Name | trunc 63 | trimSuffix "-" -}}
 {{- if .Values.installation.argoCD -}}
 {{- /* Keep the retained Job distinct from the replaceable native Helm hook. */ -}}
-{{- $jobName = printf "%s-%s" .Release.Name $mode -}}
+{{- $jobName = printf "%s-%s" .Release.Name $mode | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 {{- /* On install, preserve evidence from an earlier attempt before Helm runs any hooks.
       This is a point-in-time lookup, not a lock or proof the installation is new. */ -}}
