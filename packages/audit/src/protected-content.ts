@@ -108,8 +108,8 @@ const attachmentDetailKey =
   /^(?:name|filename|file_name|mimeType|mime_type|type|size|sizeBytes|size_bytes|count)$/u;
 const credentialHeader =
   /(\b(?:cookie|set-cookie|authorization|proxy-authorization)[ \t]*:)[^\r\n]*(?:\r?\n[ \t][^\r\n]*)*/giu;
-const credentialAssignment =
-  /\b(?:password|passwd|secret|token|api[_ -]?key|access[_ -]?key|authorization|cookie)["']?\s*[:=]\s*/giu;
+const credentialField = String.raw`\b(?:password|passwd|secret|token|api[_ -]?key|access[_ -]?key|authorization|cookie)(?:\\*["'])?\s*[:=]\s*`;
+const credentialAssignment = new RegExp("(" + credentialField + String.raw`)[^\s,;]+`, "giu");
 const privateKey =
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/gu;
 const basic = /\bBasic\s+[A-Za-z0-9+/=]{8,}/giu;
@@ -172,32 +172,28 @@ function safeAttachmentDetail(key: string, value: unknown): boolean {
   );
 }
 
-// Keep the field name. A leading [REDACTED] would look like malformed JSON
-// when the controller checks a runtime observation a second time.
-function redactAssignments(text: string): string {
-  const assignments = new RegExp(credentialAssignment);
+// Consume quoted values before other filters can remove their closing delimiters.
+// Keeping the field name also avoids a leading [REDACTED] that the next pass
+// would interpret as malformed JSON.
+function redactQuotedAssignments(text: string): string {
+  const assignments = new RegExp(credentialField + String.raw`(?=["']|\\+["'])`, "giu");
   let from = 0;
   let result = "";
   while (assignments.exec(text)) {
     let end = assignments.lastIndex;
     result += text.slice(from, end) + REDACTED;
-    const quote = text[end];
-    if (quote === '"' || quote === "'") {
-      // A missing closing quote can mean the byte limit cut through the secret.
-      end++;
-      while (end < text.length) {
-        const char = text[end++];
-        if (char === quote) {
-          break;
-        }
-        if (char === "\\") {
-          end++;
-        }
+    const quote = text[end++];
+    if (quote === "\\") {
+      // The quoting depth of serialized text is unknown. Withhold the rest.
+      return result;
+    }
+    // A missing closing quote can mean the byte limit cut through the secret.
+    while (end < text.length) {
+      const char = text[end++];
+      if (char === quote) {
+        break;
       }
-    } else {
-      // An escaped opening quote in serialized text has no reliable word boundary.
-      const stop = text[end] === "\\" && /["']/u.test(text[end + 1] ?? "") ? /[\r\n]/u : /[\s,;]/u;
-      while (end < text.length && !stop.test(text[end]!)) {
+      if (char === "\\") {
         end++;
       }
     }
@@ -216,7 +212,7 @@ function sanitizedText(value: string, state: SanitizeState): string {
     state.truncated = true;
   }
   state.remaining -= Buffer.byteLength(bounded.text);
-  const filtered = bounded.text
+  const safe = redactQuotedAssignments(bounded.text)
     .split(/(\r?\n)/u)
     .map((part) => (part === "\n" || part === "\r\n" ? part : redactAuditText(part)))
     .join("")
@@ -225,8 +221,8 @@ function sanitizedText(value: string, state: SanitizeState): string {
     .replace(basic, REDACTED)
     .replace(urlCredential, REDACTED)
     .replace(signedUrl, REDACTED)
-    .replace(dataUrl, REDACTED);
-  const safe = redactAssignments(filtered);
+    .replace(dataUrl, REDACTED)
+    .replace(credentialAssignment, "$1" + REDACTED);
   state.redacted ||= safe !== bounded.text;
   return safe;
 }

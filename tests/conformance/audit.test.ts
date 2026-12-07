@@ -2945,6 +2945,23 @@ test("protected content stays off by default, respects the Installation ceiling,
 });
 
 test("protected text removes complete headers and quoted secrets even at the capture boundary", () => {
+  // A header inside a quoted value must not consume the closing delimiter
+  // and expose the next assignment. Escaped quotes can arrive as serialized text.
+  const adjacent = 'password="Cookie: private-cookie"\ntoken="private first private-tail" visible';
+  const quoted = 'password="private first private-tail"';
+  for (const value of [
+    adjacent,
+    'Cookie: password="private first\nprivate-tail"',
+    JSON.stringify(quoted),
+    JSON.stringify(JSON.stringify(quoted)),
+  ]) {
+    const item = prepareRuntimeAuditContent("message_input", value, 4096);
+    assert.ok(item?.redacted);
+    assert.doesNotMatch(String(item.value), /private/u);
+    if (value === adjacent) {
+      assert.match(String(item.value), /visible/u);
+    }
+  }
   const input = [
     "keep this line",
     "sEt-CoOkIe: session=private-cookie; Path=/private-path",
