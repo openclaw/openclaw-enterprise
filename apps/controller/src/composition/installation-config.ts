@@ -1352,6 +1352,9 @@ async function composeInstallationConfiguration(
     KubernetesSecretDriver,
   );
   const stockTenant = compute.configuration.stockTenantAdmission;
+  if (stockTenant !== undefined && launcher?.agentGrants !== undefined) {
+    throw new Error("Stock tenant admission requires a dedicated key without agentGrants.");
+  }
   if (
     stockTenant !== undefined &&
     (!kubernetesCompute ||
