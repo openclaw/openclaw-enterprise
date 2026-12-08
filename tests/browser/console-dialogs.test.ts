@@ -159,7 +159,7 @@ test("Stop, Delete, Plugins, Slack and Credential Source dialogs share one chrom
       name: "source",
       actions: ["Cancel", "Create Source"],
       async open() {
-        await page.goto(`${fixture.origin}/console/secrets?namespace=${namespace.id}`);
+        await page.goto(`${fixture.origin}/console/credentials?namespace=${namespace.id}`);
         const opener = page.getByRole("button", { name: "Create Credential Source", exact: true });
         await opener.click();
         await page.getByLabel("Preset or Connection Template").selectOption("model:openai");
@@ -255,7 +255,7 @@ test("Stop, Delete, Plugins, Slack and Credential Source dialogs share one chrom
   // A short desktop page has an empty, stable scrollbar gutter outside the native backdrop.
   // Compare its actual paint to the adjacent canvas, without assuming a scrollbar width or colour.
   await page.setViewportSize({ width: 1440, height: 1200 });
-  await page.goto(`${fixture.origin}/console/secrets?namespace=${namespace.id}`);
+  await page.goto(`${fixture.origin}/console/credentials?namespace=${namespace.id}`);
   const create = page.getByRole("button", { name: "Create Credential Source", exact: true });
   await create.click();
   const { viewport, clientWidth } = await openDialog(page);
@@ -363,7 +363,7 @@ test("On a phone the Credential Source sheet keeps its actions in the visible ar
     browser,
     context: { viewport: { width: 390, height: 844 } },
   });
-  await login(page, fixture, `/console/secrets?namespace=${namespace.id}`);
+  await login(page, fixture, `/console/credentials?namespace=${namespace.id}`);
   await page.getByRole("button", { name: "Replace value", exact: true }).click();
   const valueField = page.getByLabel("New credential value", { exact: true });
   await valueField.focus();

@@ -29,13 +29,11 @@ import {
   denyRevisionRead,
   detailUrl,
   expectReachableReason,
-  expireSessions,
   grantInstallationAdministration,
   hasFocus,
   holdRequests,
   inViewport,
   login,
-  loginThroughForm,
   nativeValues,
   newPage,
   nonAuthWriteRequests,
@@ -1095,53 +1093,6 @@ test("Agent detail preserves a model Source without sending an unauthorized meta
   await waitForIdleFetches(admin);
   // Direct startup delivery already determines the destination; even an administrator needs no metadata read.
   assert.equal(adminRequests.filter(({ path }) => path === sourcePath).length, 0);
-});
-
-// The public Secret inventory remains live until its separate retirement contribution lands.
-// Its direct link must survive sign-in, a failed inventory read and session expiry.
-test("the public Secret inventory keeps a requested item through sign-in and retry", async (t) => {
-  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Secret inventory links");
-  const secret = await fixture.createSecret(
-    namespace.id,
-    "Linked configuration value",
-    "synthetic-inventory-value",
-  );
-  const reader = await fixture.createNamespaceMember("link-reader", namespace.id, [
-    ...AGENT_READ,
-    ["read", "secret"],
-  ]);
-  const secretPage = `/console/secrets?namespace=${namespace.id}&secret=${secret.id}`;
-  const expectLinkedDialog = async (page: Page) => {
-    const dialog = page.getByRole("dialog", { name: "Linked configuration value" });
-    await dialog.getByText(secret.id, { exact: true }).waitFor();
-    assert.equal(new URL(page.url()).search, `?namespace=${namespace.id}`);
-    await dialog.getByRole("button", { name: "Close", exact: true }).click();
-  };
-  const { page } = await newPage(t, fixture);
-  await loginThroughForm(page, fixture, secretPage, reader.credentials);
-  await expectLinkedDialog(page);
-  const secretList = `${fixture.origin}/namespaces/${namespace.id}/secrets`;
-  await page.route(
-    secretList,
-    (route) => route.fulfill(apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "Try again.")),
-    { times: 1 },
-  );
-  await page.goto(`${fixture.origin}${secretPage}`);
-  await page
-    .getByText("The Secret inventory could not be loaded. Select Refresh to check again.")
-    .waitFor();
-  await page.getByRole("button", { name: "Refresh", exact: true }).click();
-  await expectLinkedDialog(page);
-  const expiring = await holdRequests(t, page, secretList, { once: true });
-  await page.goto(`${fixture.origin}${secretPage}`);
-  await expiring.requested;
-  expireSessions(fixture);
-  expiring.release();
-  await page.getByText("Your session has expired").waitFor();
-  await page.getByLabel("Email", { exact: true }).fill(reader.credentials.email);
-  await page.getByLabel("Password").fill(reader.credentials.password);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await expectLinkedDialog(page);
 });
 
 // Finding 2619. Backends need Installation administration. A member's Backends page shows the

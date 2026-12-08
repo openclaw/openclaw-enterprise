@@ -16,10 +16,11 @@ replacement value.
 Sources from either owner ([#8150](https://github.com/openclaw/openclaw-enterprise/pull/8150)).
 Only Envoy receives the value for this binding.
 
-TokenService uses the [Secret Driver](../../docs/reference/drivers/secret.md)
+OCC TokenService uses the [Secret Driver](../../docs/reference/drivers/secret.md)
 directly for Source and Client values ([#8190](https://github.com/openclaw/openclaw-enterprise/pull/8190)).
-The [storage RFC](../rfcs/20261203-secret-driver-storage.md) keeps `resolve`
-until the last workload stops using public Secrets.
+OpenShell keeps custody of its own Sources. OCC reads the owning TokenService
+from the [Source record](../../docs/flows/token-service-static-custody.md#1-select-the-owner).
+The database no longer links Sources to public Namespace Secrets.
 
 [Embedded OpenClaw](../../docs/reference/drivers/kubernetes-compute/gateway-credentials.md#embedded-openclaw)
 uses a static model Source ([#8193](https://github.com/openclaw/openclaw-enterprise/pull/8193)).
@@ -56,17 +57,42 @@ consent. A separate Gateway never receives that Harness binding.
   services. Verify isolation in a confined Box before relying on the stock
   interceptor. A failed Proxy request must never select direct delivery.
 
+## Public Secret retirement
+
+- [x] [Model bindings](https://github.com/openclaw/openclaw-enterprise/pull/8235)
+      select a Credential Source. Direct startup accepts only static Sources.
+      If Agent tools can read the value, the deployer must select
+      [development mode](../../docs/reference/agents/deployment.md#development-mode)
+      for that deployment.
+      Plain Kubernetes Codex receives its key in the Harness. A separate Gateway
+      never receives that binding. A Proxy refusal cannot switch to direct delivery.
+- [x] [Remove the public resource](https://github.com/openclaw/openclaw-enterprise/pull/8237).
+      The Console, CLI, API, IAM and database no longer expose Namespace Secrets.
+      The [storage amendment](../rfcs/20261203-secret-driver-storage.md) leaves five
+      internal Driver operations. No caller needs `resolve`. Device login has its
+      own identifier schema and keeps existing session IDs.
+
+Users must recreate old credentials as Sources and update bindings. OCC does
+not import values or translate grants.
+
+**Cleanup still belongs to the preceding release.** Stop new writes, settle
+queued work and retire affected revisions. Delete each obsolete value through
+the original Driver while its record still identifies the owner. If ownership
+or deletion is uncertain, retain the record and retry. The retirement migration
+refuses to run while records remain. It preserves internal Source and Client
+storage. Compute owns each delivery copy until the workload retires.
+
 ## Remaining work
 
-- [ ] Verify native startup, denial and renewal for
-      [managed stock Strands Box](https://github.com/openclaw/openclaw-enterprise/pull/8191).
-- [ ] **Retirement.** Once no caller needs a public Secret, settle affected
-      revisions and remove obsolete values through their original Driver. Confirm
-      deletion before dropping ownership records. Retain enough state to retry if
-      deletion is uncertain. Remove public Secret controls, routes, permissions,
-      storage references, schema and `resolve`. Verify Namespace deletion and
-      Source management. Preserve private Source and Client values and any
-      revision copies still in use.
+PostgreSQL checks cover a populated upgrade, use of a retained Source and
+Namespace deletion after cleanup. Separate runtime checks remain.
+
+- Verify native startup, denial and renewal for
+  [managed stock Strands Box](https://github.com/openclaw/openclaw-enterprise/pull/8191).
+  The older interceptor supplies a placeholder to the child. Confirm its
+  supported static input before release.
+- Verify the combined deployment as described below. A staged copy alone
+  does not establish a provider turn.
 
 ## Gateway verification
 
@@ -86,7 +112,7 @@ OpenShell Sandbox and Credential Proxy.
    existing `operatorSecretName` in the API and Worker and use the same
    `operatorTls` paths. Verify the chart keeps this Secret separate from
    management and out of Agent Pods. Explain the expanded Worker access on
-   upgrade. The Channel proxy change follows separately.
+   upgrade.
 2. Keep the existing IAM checks. Saving requires Configuration create or update
    and `operate` on each exact same-Namespace Source. Directory lookup requires
    bot Source `operate` and Agent create, Agent update or Configuration update

@@ -892,12 +892,6 @@ describe("Presets", { concurrency: 2 }, () => {
     const fixture = await createFixture(t);
     const alpha = await fixture.createNamespace("Credential owner", { ready: true });
     const beta = await fixture.createNamespace("Other credential owner", { ready: true });
-    const secret = await fixture.createSecret(
-      alpha.id,
-      "Model key",
-      "synthetic-preset-secret-value",
-    );
-    const wrongSecret = await fixture.createSecret(beta.id, "Other key", "synthetic-other-secret");
     const source = await fixture.createStaticSource(alpha.id, "Bot", "synthetic-bot-token");
     const other = await fixture.createStaticSource(beta.id, "Other bot", "synthetic-other-token");
     const sentinel = "synthetic-preset-credential-must-not-persist";
@@ -914,9 +908,7 @@ describe("Presets", { concurrency: 2 }, () => {
       { agent: { harnessAuth: { method: "api_key", secret: sentinel } } },
       { configuration: { secretBindings: { OPENAI_API_KEY: { source: source.ref } } } },
       { agent: { namespaceId: beta.id } },
-      { agent: { harnessAuth: { method: "api_key", source: wrongSecret.ref } } },
       { agent: { name: "{{ vars.undeclared }}" } },
-      { configuration: { secretBindings: { SLACK_BOT_TOKEN: { source: secret.ref } } } },
       { configuration: { secretBindings: { SLACK_BOT_TOKEN: { source: other.ref } } } },
       { configuration: { values: { models: { providers: { openai: { apiKey: sentinel } } } } } },
       presetVariableTemplate("key", {
@@ -1879,14 +1871,14 @@ describe("Presets", { concurrency: 2 }, () => {
     await patchTemplate(fixture, edited.id, first.id, {
       agent: { name: "Operator customization" },
     });
-    const blockingSecret = await fixture.createSecret(edited.id, "blocking-secret", "value");
+    const blockingSource = await fixture.createStaticSource(edited.id, "blocking-source", "value");
     const blocked = await fixture.request("DELETE", `/namespaces/${edited.id}`);
     assertApiError(blocked, 409, "NAMESPACE_NOT_EMPTY");
     // Only the edited default is named; unmodified defaults are deleted with the Namespace.
     assert.equal(
       fixture.fixtureResponse(blocked, blocked.status, ErrorResponse, "error response").error
         .message,
-      `The requested Namespace is not empty. It still contains: Presets (${first.id}), Secrets (${blockingSecret.id}).`,
+      `The requested Namespace is not empty. It still contains: Presets (${first.id}), credential sources (${blockingSource.id}).`,
     );
     assert.equal((await listPresets(fixture, edited.id)).length, rest.length + 1);
   });

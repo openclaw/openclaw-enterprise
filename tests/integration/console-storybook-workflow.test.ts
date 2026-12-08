@@ -617,47 +617,6 @@ test("Storybook creation routes preserve persistence, recovery and malformed ter
     });
   });
 
-  await t.test(
-    "Malformed Secret names return 400 without fallback or value disclosure",
-    async () => {
-      installFixture({}, evidence());
-      const before = await (await request("secrets")).text();
-      for (const body of [{ name: 17 }, {}, { name: null }, null, []]) {
-        await invalidRequest("secrets", "POST", body);
-      }
-      assert.equal(await (await request("secrets")).text(), before);
-      const valid = await request("secrets", "POST", {
-        name: "New model",
-        value: "simulated-private-value",
-      });
-      assert.equal(valid.status, 201);
-      const created: unknown = await valid.json();
-      assert.partialDeepStrictEqual(created, { data: { id: id("sec", 100), name: "New model" } });
-      // Secret material must never appear in create, list, or detail responses.
-      assert.equal(JSON.stringify(created).includes("simulated-private-value"), false);
-      assert.equal(
-        (await (await request("secrets")).text()).includes("simulated-private-value"),
-        false,
-      );
-      assert.equal(
-        (await (await request(`secrets/${id("sec", 100)}`)).text()).includes(
-          "simulated-private-value",
-        ),
-        false,
-      );
-      assert.equal((await request("secrets", "POST", { name: " New model " })).status, 409);
-
-      installFixture({ denySecretCreate: true }, evidence());
-      assert.equal((await request("secrets", "POST", null)).status, 403);
-      installFixture(
-        { rules: [{ method: "POST", suffix: "/secrets", status: 503, once: true }] },
-        evidence(),
-      );
-      assert.equal((await request("secrets", "POST", null)).status, 503);
-      await invalidRequest("secrets", "POST", null);
-    },
-  );
-
   await t.test("Null Credential Source registration returns 400 before allocation", async () => {
     installFixture({}, evidence());
     await invalidRequest("credential-sources", "POST", null);
@@ -688,7 +647,7 @@ test("Storybook creation routes preserve persistence, recovery and malformed ter
     installFixture({ harnessGrantMissing: true }, evidence());
     const role = {
       name: "Model access",
-      permissions: [{ action: "operate", resourceKind: "secret" }],
+      permissions: [{ action: "operate", resourceKind: "credential_source" }],
     };
     const createdRole = await request("iam/roles", "POST", role);
     assert.equal(createdRole.status, 201);
@@ -703,8 +662,8 @@ test("Storybook creation routes preserve persistence, recovery and malformed ter
       subjectKind: "identity",
       subjectId: "identity_demo_agent",
       roleId: roleWire.id,
-      resourceKind: "secret",
-      resourceId: "sec_demo_model",
+      resourceKind: "credential_source",
+      resourceId: id("cs", 100),
     };
     const createdBinding = await request("iam/access-bindings", "POST", binding);
     assert.equal(createdBinding.status, 201);
