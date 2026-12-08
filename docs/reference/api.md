@@ -3992,6 +3992,11 @@ Get current audit storage usage and effective writer thresholds
 | Field | Type | Required | Constraints |
 | --- | --- | --- | --- |
 | `data` | `object` | Yes | — |
+| `data.archive` | `object` | Yes | — |
+| `data.archive.availableBytes` | `integer or null` | Yes | — |
+| `data.archive.locationId` | `string or null` | Yes | — |
+| `data.archive.state` | `"disabled" or "available" or "missing" or "read_only" or "full" or "unavailable"` | Yes | — |
+| `data.archive.totalBytes` | `integer or null` | Yes | — |
 | `data.metadata` | `object` | Yes | — |
 | `data.metadata.auditEventsRelationBytes` | `integer or null` | Yes | — |
 | `data.metadata.descriptorsRelationBytes` | `integer or null` | Yes | — |

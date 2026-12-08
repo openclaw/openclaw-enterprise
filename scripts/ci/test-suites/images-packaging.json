@@ -19,6 +19,7 @@
   },
   "fileConcurrency": 6,
   "parallelFiles": [
+    "tests/integration/audit-archive-storage.test.ts",
     "tests/integration/production-upgrade-signal-lock.test.ts",
     "tests/integration/codex-model-probe.test.ts",
     "tests/integration/production-tui-proxy.test.ts",
@@ -45,6 +46,7 @@
     "tests/integration/production-kubernetes-numeric-values.test.ts"
   ],
   "files": [
+    { "path": "tests/integration/audit-archive-storage.test.ts" },
     {
       "path": "tests/integration/production-upgrade-signal-lock.test.ts"
     },

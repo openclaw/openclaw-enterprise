@@ -1,3 +1,4 @@
+import { archiveStatus, type ArchiveStatusConfiguration } from "../audit-archive/status.ts";
 import { createPostgresReadinessCheck } from "./postgres-readiness.ts";
 import { validateAuthSecret } from "../auth/configuration.ts";
 import {
@@ -87,6 +88,7 @@ export interface ProductionConfig {
   readonly agentRuntimeLogsEnabled?: boolean;
   readonly controlPlaneAuditEnabled?: boolean;
   readonly requireDisclosureReceipt?: boolean;
+  readonly auditArchive?: ArchiveStatusConfiguration;
   /** Receives each composition phase's wall-clock duration, in order, for the startup log. */
   readonly onStartupPhase?: (phase: ProductionStartupPhase, durationMs: number) => void;
 }
@@ -387,6 +389,9 @@ export async function composeProduction(
       ...(sandboxDriver === undefined ? {} : { sandboxDriver }),
       resolveHarness: resolveApprovedProductionHarness,
       auditSink: state.auditSink,
+      ...(config.auditArchive === undefined
+        ? {}
+        : { auditArchiveStatus: () => archiveStatus(config.auditArchive) }),
       ...(auditEnabled
         ? {
             durableRequestAuditSink: state.auditSink,

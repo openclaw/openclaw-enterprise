@@ -732,6 +732,10 @@
                         "label": "Production"
                       },
                       {
+                        "page": "reference/settings/audit-archive",
+                        "label": "Audit Archive"
+                      },
+                      {
                         "page": "reference/settings/operations",
                         "label": "Workers and Database"
                       }

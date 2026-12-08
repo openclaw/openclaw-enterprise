@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import { mkdtemp, rename, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import type { Server } from "node:http";
+import {
+  fetchArchiveStatus,
+  startArchiveService,
+} from "../../apps/controller/src/audit-archive/service.ts";
 import pg from "pg";
 import { Check } from "typebox/value";
 
@@ -82,6 +90,38 @@ test(
         },
       },
     });
+    const archiveDirectory = await mkdtemp(join(tmpdir(), "oce-agent-archive-"));
+    const archiveWriter = await startArchiveService({
+      role: "writer",
+      directory: archiveDirectory,
+      locationId: "primary",
+      host: "127.0.0.1",
+      port: 0,
+    });
+    const serverPort = (server: Server) => {
+      const address = server.address();
+      assert.ok(address && typeof address === "object");
+      return address.port;
+    };
+    const archiveReader = await startArchiveService({
+      role: "reader",
+      directory: archiveDirectory,
+      locationId: "primary",
+      host: "127.0.0.1",
+      port: 0,
+      writerStatusUrl: `http://127.0.0.1:${serverPort(archiveWriter)}/internal/audit-archive/status`,
+    });
+    const archiveUrl = `http://127.0.0.1:${serverPort(archiveReader)}/internal/audit-archive/status`;
+    t.after(async () => {
+      for (const server of [archiveReader, archiveWriter]) {
+        await new Promise<void>((resolve, reject) => {
+          server.close((error) => (error ? reject(error) : resolve()));
+          server.closeAllConnections();
+        });
+      }
+      await rm(archiveDirectory, { recursive: true, force: true });
+      await rm(`${archiveDirectory}-detached`, { recursive: true, force: true });
+    });
     const fixture = await createPostgresAgentApp(t, {
       label: "agent-audit",
       authSecret,
@@ -92,6 +132,7 @@ test(
       stateOptions: { workQueue: { controlPlaneAuditEnabled: true }, auditPool },
       appOptions: {
         agentAuditCursorSecret: authSecret,
+        auditArchiveStatus: () => fetchArchiveStatus(archiveUrl, "primary"),
         nativeAdmin: { enabled: false, domain: "agent.oce.localhost" },
         nativeAdminGatewayApiKey: async () => auditGatewayKey,
         logger,
@@ -104,7 +145,16 @@ test(
     });
     t.after(() => proxy.close());
     const { agent, namespace, revision, createRequestId } = await deployAgent("Agent Audit Reader");
+    const archiveStatus = await inject("GET", "/installation/audit-storage-status");
+    assert.equal(archiveStatus.statusCode, 200, archiveStatus.body);
+    assert.equal(archiveStatus.json().data.archive.state, "available");
+    assert.ok(archiveStatus.json().data.metadata.totalRelationBytes > 0);
+    // Detaching the archive changes its status, while the ordinary Agent deployment still succeeds.
+    await rename(archiveDirectory, `${archiveDirectory}-detached`);
+    const unavailable = await inject("GET", "/installation/audit-storage-status");
+    assert.equal(unavailable.json().data.archive.state, "missing");
     const other = await deployAgent("Other Agent");
+    await rename(`${archiveDirectory}-detached`, archiveDirectory);
     const agentPath = `/namespaces/${namespace.id}/agents/${agent.id}`;
     const otherPath = `/namespaces/${other.namespace.id}/agents/${other.agent.id}`;
     const auditPath = `${agentPath}/audit-events`;

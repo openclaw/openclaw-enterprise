@@ -1,3 +1,4 @@
+import { chartArchiveStatus, type ArchiveStatusConfiguration } from "./audit-archive/status.ts";
 import { startGatewayRuntimeAuditListener } from "./http/runtime-audit.ts";
 import type { ChatGPTBackendDefinition } from "@openclaw-enterprise/contracts";
 import { ScopeViolationError } from "@openclaw-enterprise/occ";
@@ -67,6 +68,7 @@ type SharedApiSettings = HumanLoginConfiguration & {
   readonly agentRuntimeLogsEnabled: boolean;
   readonly controlPlaneAuditEnabled: boolean;
   readonly requireDisclosureReceipt: boolean;
+  readonly auditArchive?: ArchiveStatusConfiguration;
 };
 
 type ApiSettings = SharedApiSettings &
@@ -280,6 +282,7 @@ function configuration(env: ApiEnvironment): ApiSettings {
 
   const nativeAdminEnabled = optionalBooleanEnvironment(env, "OCC_AGENT_NATIVE_ADMIN_ENABLED");
   const audit = apiAuditSettings(mode, env);
+  const auditArchive = chartArchiveStatus(env.OCC_CHART_AUDIT_ARCHIVE);
   // Default on: the routes are IAM-gated and audited; the chart value turns them off.
   const agentRuntimeLogsEnabled =
     env.OCC_AGENT_RUNTIME_LOGS_ENABLED === undefined ||
@@ -349,6 +352,7 @@ function configuration(env: ApiEnvironment): ApiSettings {
     nativeAdmin,
     agentRuntimeLogsEnabled,
     ...audit,
+    ...(auditArchive === undefined ? {} : { auditArchive }),
   };
   if (listener.mode === "production") {
     return Object.freeze({

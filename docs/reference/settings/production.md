@@ -157,6 +157,9 @@ Secret via `controlPlaneAudit.contentEncryptionSecretName`
 (`OCC_AUDIT_CONTENT_SECRET`, optional `OCC_AUDIT_CONTENT_PREVIOUS_SECRETS`);
 omitting it falls back to `OCC_AUTH_SECRET` for demos.
 
+Archive storage is configured separately through the [audit archive settings](audit-archive.md).
+It does not enable audit collection.
+
 ### External sign-in and trusted proxies
 
 These optional variables reach only the API, never other workloads.

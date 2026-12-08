@@ -467,3 +467,14 @@ export {
   repositoryNetworkLimitForSelection,
   supportsScopedRepositoryHistory,
 } from "./repository-network-policy.ts";
+
+export {
+  createArchiveReader,
+  createArchiveWriter,
+  validArchiveLocationId,
+} from "./state/audit-archive-storage.ts";
+export type {
+  ArchiveAvailability,
+  ArchiveAvailabilityState,
+  ArchiveLocations,
+} from "./state/audit-archive-storage.ts";

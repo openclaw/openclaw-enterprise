@@ -78,7 +78,7 @@ supported behavior and limits. Source implementation is not proof that a
 particular deployment enforces its networking, storage, or placement requirements.
 
 The API, console, durable worker, PostgreSQL persistence, and Kubernetes packaging
-are implemented. Without OpenShell, single-cluster Kubernetes execution places Gateway and
+are implemented. The Helm chart can prepare [private archive storage](reference/settings/audit-archive.md) separately from Agent services; event archival remains unimplemented. Without OpenShell, single-cluster Kubernetes execution places Gateway and
 Harness in one tenant namespace with separate Pods, identities and storage. With the bundled
 OpenShell Sandbox Driver, OCE manages the Gateway and OpenShell alone manages the Harness
 namespace and storage, with a stable Sandbox per Agent. See the experimental

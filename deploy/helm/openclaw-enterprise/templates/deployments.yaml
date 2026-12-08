@@ -349,6 +349,10 @@ spec:
             {{- include "openclaw.resourceRequirements" (dict "name" "resources" "requirements" $.Values.resources) }}
             {{- toYaml $.Values.resources | nindent 12 }}
           env:
+            {{- if and (eq $component "api") (include "openclaw.auditArchive.enabled" $) }}
+            - name: OCC_CHART_AUDIT_ARCHIVE
+              value: {{ dict "namespace" $.Release.Namespace "locationId" (include "openclaw.auditArchive.location" $) | toJson | quote }}
+            {{- end }}
             - name: OCC_INSTALLATION_SECRET_NAMESPACE
               value: {{ include "openclaw.installationSecretNamespace" $ | quote }}
             - name: NODE_ENV

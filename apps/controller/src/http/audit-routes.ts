@@ -67,6 +67,8 @@ export interface AuditRoutesOptions {
   readonly auth: ControllerAuth;
   readonly factory: AuditEventFactory;
   readonly agentAuditCursorSecret: string | undefined;
+  readonly auditArchiveStatus:
+    (() => Promise<import("../audit-archive/status.ts").ArchiveStatus>) | undefined;
   readonly auditContentSecret: AuditContentSecret | undefined;
   readonly gatewayRuntimeAuditWriter: GatewayRuntimeAuditWriter | undefined;
   readonly openShellRuntimeAudit: OpenShellRuntimeAuditOptions | undefined;
@@ -215,7 +217,22 @@ export function registerAuditRoutes(options: AuditRoutesOptions): AuditRoutes {
         const fence = (unit: PlatformUnitOfWork) =>
           auth.holdSession(unit, admitted.session, request);
         if (operation.operationId === "getInstallationAuditStorageStatus") {
-          return controller.installationAuditStorageStatus(context.actorId, fence);
+          const initial = await controller.installationAuditStorageStatus(context.actorId, fence);
+          if (options.auditArchiveStatus === undefined) {
+            return {
+              ...initial,
+              archive: {
+                state: "disabled",
+                locationId: null,
+                availableBytes: null,
+                totalBytes: null,
+              },
+            };
+          }
+          const archive = await options.auditArchiveStatus();
+          // Status I/O crosses the service boundary; check the session and exact grant again.
+          const current = await controller.installationAuditStorageStatus(context.actorId, fence);
+          return { ...current, archive };
         }
         if (operation.operationId === "getInstallationAuditDeliveryHealth") {
           return controller.installationAuditDeliveryHealth(

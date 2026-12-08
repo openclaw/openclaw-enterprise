@@ -116,6 +116,22 @@ export const InstallationAuditStorageStatusResponse = Type.Object(
     data: Type.Object(
       {
         scope: Type.Literal("installation_database"),
+        archive: Type.Object(
+          {
+            state: Type.Enum([
+              "disabled",
+              "available",
+              "missing",
+              "read_only",
+              "full",
+              "unavailable",
+            ]),
+            locationId: Type.Union([Type.String(), Type.Null()]),
+            availableBytes: byteCount,
+            totalBytes: byteCount,
+          },
+          closed,
+        ),
         metadata: Type.Object(
           {
             auditEventsRelationBytes: byteCount,

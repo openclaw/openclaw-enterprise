@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: "2026-12-07"
-last_updated_session: "authoring-run/bc127eda-c852-4d63-9f77-f99108e9d526"
+updated: "2026-12-08"
+last_updated_session: "authoring-run/f8525417-f12f-45dd-b2fc-230ee67dd9e1"
 ---
 
 # Audit ledger flow
@@ -40,6 +40,12 @@ graph TD
   Writer -->|Failure| Health
   Health -->|Writer later recovers| Gap["Gap observation"]
   Gap --> Writer
+  Status["Authorized storage status request"] --> Archive["Query isolated archive reader"]
+  Archive -->|Volume or writer unavailable| ArchiveFailure["Report archive unavailable"]
+  Archive -->|Probe succeeds| ArchiveStatus["Report capacity and writer status"]
+  ArchiveFailure --> Recheck["Recheck session and Installation grant"]
+  ArchiveStatus --> Recheck
+  Recheck --> Result
   Read["Evidence read"] --> Grant{"Exact audit permissions?"}
   Grant -->|No| Deny
   Grant -->|Yes| Disclose["Read scoped evidence and recheck authority"]
@@ -223,9 +229,16 @@ the native Credential Proxy does not issue those receipts.
 
 `OpenClawController.installationAuditDeliveryHealth` and `installationAuditRetentionPolicy` check current Installation administration and human session authority. The health endpoint returns only this controller process's writer State, including confirmed and unconfirmed content counts; it does not aggregate other controllers or workers or wait for audit delivery. The retention endpoint reads the current metadata and new-content settings without deleting evidence. `installationAuditStorageStatus` separately measures PostgreSQL event/descriptor relation sizes, the effective metadata budget and writer thresholds, and logical encrypted usage against capture policy; it does not run on process health reads. `OpenClawController.getDeletedAgent` and `listDeletedAgents` read durable deletion tombstones independently of audit delivery. Discovery requires Namespace read and filters each row through its current exact `read_audit` decision; the single lookup checks the same Agent grant and retained denies. Neither exposes protected content.
 
+### 8. Archive status does not gate Agent work
+
+`deploy/helm/openclaw-enterprise/templates/audit-archive.yaml` isolates writer and reader mounts.
+`apps/controller/src/archive-storage.mjs` serves status.
+`packages/occ/src/state/audit-archive-storage.ts:createArchiveWriter` probes capacity. `apps/controller/src/http/audit-routes.ts:handleAuditPolicyOperation`
+queries status, then rechecks authority. Failures affect status only.
+
 ## Debugging and Verification
 
-- Inspect independent `audit.delivery_health` diagnostics and PostgreSQL ledger capacity.
+- Inspect independent `audit.delivery_health` diagnostics, PostgreSQL ledger capacity, and the archive status field.
 - Check business State and work claims before retrying an uncertain operation; absence of audit evidence is not proof that it did not run.
 - Run the PostgreSQL API, worker, and Agent-audit integration files with their dedicated disposable CI fixtures, plus HTTP chat and audit conformance tests.
 
@@ -241,6 +254,8 @@ the native Credential Proxy does not issue those receipts.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-08 11:29: Trace isolated archive storage and on-demand status. (authoring-run/f8525417-f12f-45dd-b2fc-230ee67dd9e1 - 68f0a7c9894ed50cbd3931d362c4b3ac01f175a7)
 
 - 2026-12-07 09:48: Trace rejection of the retired OpenShell exporter at chart render. (authoring-run/bc127eda-c852-4d63-9f77-f99108e9d526 - e492eb277c369a3dc90ca2202816c3b09f4ed23c)
 

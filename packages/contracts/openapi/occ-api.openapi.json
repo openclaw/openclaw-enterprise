@@ -17447,6 +17447,36 @@
                     "data": {
                       "additionalProperties": false,
                       "properties": {
+                        "archive": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "availableBytes": {
+                              "anyOf": [
+                                { "maximum": 9007199254740991, "minimum": 0, "type": "integer" },
+                                { "type": "null" }
+                              ]
+                            },
+                            "locationId": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+                            "state": {
+                              "enum": [
+                                "disabled",
+                                "available",
+                                "missing",
+                                "read_only",
+                                "full",
+                                "unavailable"
+                              ]
+                            },
+                            "totalBytes": {
+                              "anyOf": [
+                                { "maximum": 9007199254740991, "minimum": 0, "type": "integer" },
+                                { "type": "null" }
+                              ]
+                            }
+                          },
+                          "required": ["state", "locationId", "availableBytes", "totalBytes"],
+                          "type": "object"
+                        },
                         "metadata": {
                           "additionalProperties": false,
                           "properties": {
@@ -17534,7 +17564,7 @@
                         },
                         "scope": { "const": "installation_database", "type": "string" }
                       },
-                      "required": ["scope", "metadata", "protectedContent"],
+                      "required": ["scope", "archive", "metadata", "protectedContent"],
                       "type": "object"
                     },
                     "meta": {

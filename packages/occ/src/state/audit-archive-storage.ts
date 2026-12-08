@@ -1,0 +1,217 @@
+import { randomUUID } from "node:crypto";
+import { constants } from "node:fs";
+import { lstat, mkdir, open, statfs, unlink } from "node:fs/promises";
+import { dirname, isAbsolute, join } from "node:path";
+
+export type ArchiveLocations = Readonly<Record<string, string>>;
+export type ArchiveAvailabilityState =
+  "available" | "missing" | "read_only" | "full" | "unavailable";
+export interface ArchiveAvailability {
+  readonly state: ArchiveAvailabilityState;
+  readonly locationId: string;
+  readonly availableBytes: number | null;
+  readonly totalBytes: number | null;
+}
+
+const locationPattern = /^[a-z0-9][a-z0-9_-]{0,63}$/u;
+const segmentPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
+
+export function validArchiveLocationId(id: string): boolean {
+  return locationPattern.test(id);
+}
+
+function validateKey(key: string): string[] {
+  const parts = key.split("/");
+  if (key.length > 1024 || parts.some((part) => !segmentPattern.test(part))) {
+    throw new TypeError("Archive keys must contain validated relative path segments.");
+  }
+  return parts;
+}
+
+function locationsFrom(input: ArchiveLocations): Map<string, string> {
+  const entries = Object.entries(input);
+  if (
+    entries.length === 0 ||
+    entries.some(([id, directory]) => !validArchiveLocationId(id) || !isAbsolute(directory))
+  ) {
+    throw new TypeError("Archive locations require valid IDs and absolute private directories.");
+  }
+  return new Map(entries);
+}
+
+async function syncDirectory(path: string): Promise<void> {
+  const directory = await open(
+    path,
+    constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
+  );
+  try {
+    await directory.sync();
+  } finally {
+    await directory.close();
+  }
+}
+
+async function directoryAt(path: string): Promise<void> {
+  const record = await lstat(path);
+  if (!record.isDirectory() || record.isSymbolicLink()) {
+    throw new Error("Archive directory is not a private directory.");
+  }
+}
+
+function codeOf(error: unknown): string | undefined {
+  return typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    typeof error.code === "string"
+    ? error.code
+    : undefined;
+}
+
+function stateOf(error: unknown): ArchiveAvailabilityState {
+  switch (codeOf(error)) {
+    case "ENOENT":
+      return "missing";
+    case "EROFS":
+    case "EACCES":
+    case "EPERM":
+      return "read_only";
+    case "ENOSPC":
+    case "EDQUOT":
+      return "full";
+    default:
+      return "unavailable";
+  }
+}
+
+function safeBytes(value: bigint): number | null {
+  if (value < 0n) {
+    return 0;
+  }
+  return value <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(value) : null;
+}
+
+function storage(input: ArchiveLocations) {
+  const locations = locationsFrom(input);
+  function root(id: string): string {
+    const directory = locations.get(id);
+    if (directory === undefined) {
+      throw new TypeError("Unknown archive location.");
+    }
+    return directory;
+  }
+  async function pathFor(id: string, key: string, createParents = false): Promise<string> {
+    const parts = validateKey(key);
+    let current = root(id);
+    await directoryAt(current);
+    for (const part of parts.slice(0, -1)) {
+      current = join(current, part);
+      if (createParents) {
+        try {
+          await mkdir(current, { mode: 0o700 });
+          await syncDirectory(dirname(current));
+        } catch (error) {
+          if (codeOf(error) !== "EEXIST") {
+            throw error;
+          }
+        }
+      }
+      await directoryAt(current);
+    }
+    return join(current, parts.at(-1)!);
+  }
+  async function availability(id: string, writable: boolean): Promise<ArchiveAvailability> {
+    const directory = root(id);
+    let availableBytes: number | null = null;
+    let totalBytes: number | null = null;
+    try {
+      await directoryAt(directory);
+      const stats = await statfs(directory, { bigint: true });
+      availableBytes = safeBytes(stats.bavail * stats.bsize);
+      totalBytes = safeBytes(stats.blocks * stats.bsize);
+      if (stats.bavail <= 0n) {
+        return { state: "full", locationId: id, availableBytes, totalBytes };
+      }
+      if (writable) {
+        const probe = join(directory, `.oce-archive-probe-${randomUUID()}`);
+        const file = await open(
+          probe,
+          constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+          0o600,
+        );
+        try {
+          await file.writeFile("1");
+          await file.sync();
+        } finally {
+          await file.close();
+          await unlink(probe);
+        }
+      }
+      return { state: "available", locationId: id, availableBytes, totalBytes };
+    } catch (error) {
+      return { state: stateOf(error), locationId: id, availableBytes, totalBytes };
+    }
+  }
+  async function read(id: string, key: string, maximumBytes: number): Promise<Uint8Array> {
+    if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 1) {
+      throw new TypeError("Archive reads require a positive byte limit.");
+    }
+    const path = await pathFor(id, key);
+    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const record = await file.stat();
+      if (!record.isFile() || record.size > maximumBytes) {
+        throw new Error("Archive file is not a bounded regular file.");
+      }
+      const bytes = Buffer.alloc(record.size);
+      let offset = 0;
+      while (offset < bytes.length) {
+        const result = await file.read(bytes, offset, bytes.length - offset, offset);
+        if (result.bytesRead === 0) {
+          throw new Error("Archive file changed while reading.");
+        }
+        offset += result.bytesRead;
+      }
+      if ((await file.read(Buffer.alloc(1), 0, 1, offset)).bytesRead !== 0) {
+        throw new Error("Archive file changed while reading.");
+      }
+      return bytes;
+    } finally {
+      await file.close();
+    }
+  }
+  return { root, pathFor, availability, read };
+}
+
+export function createArchiveReader(locations: ArchiveLocations) {
+  const backend = storage(locations);
+  return Object.freeze({
+    read: backend.read,
+    availability: (id: string) => backend.availability(id, false),
+  });
+}
+
+export function createArchiveWriter(locations: ArchiveLocations) {
+  const backend = storage(locations);
+  return Object.freeze({
+    read: backend.read,
+    availability: (id: string) => backend.availability(id, true),
+    async writeImmutable(id: string, key: string, bytes: Uint8Array): Promise<void> {
+      const path = await backend.pathFor(id, key, true);
+      const file = await open(
+        path,
+        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+        0o600,
+      );
+      try {
+        await file.writeFile(bytes);
+        await file.sync();
+      } catch (error) {
+        await unlink(path);
+        throw error;
+      } finally {
+        await file.close();
+      }
+      await syncDirectory(dirname(path));
+    },
+  });
+}

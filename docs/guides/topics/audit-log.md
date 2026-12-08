@@ -211,6 +211,8 @@ administrator can provision space, raise `occ.control_plane_audit_max_bytes`
 (positive integer in bytes, up to 16 digits), restart the API and worker, and
 re-run the query.
 
+For private archive claims and availability checks, see [audit archive storage](../../reference/settings/audit-archive.md).
+
 ## Investigate an uncertain Agent edit
 
 If an Agent draft save loses its response, read the Agent to compare edited

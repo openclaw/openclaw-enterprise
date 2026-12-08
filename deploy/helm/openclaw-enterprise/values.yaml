@@ -136,6 +136,18 @@ controlPlaneAudit:
   contentEncryptionSecretKey: secret
   contentEncryptionPreviousSecretsKey: previous-secrets
 
+# Archive foundations only; this does not enable audit collection or archiving.
+auditArchive:
+  # auto creates storage on new installs and preserves a chart-owned setup on upgrades.
+  # Set true explicitly to opt an older installation into archive storage.
+  enabled: auto
+  locationId: primary
+  size: 10Gi
+  # Empty uses the cluster default; "-" requests no StorageClass.
+  storageClass: ""
+  # Use an operator-owned claim instead of creating one.
+  existingClaim: ""
+
 bootstrap:
   adminEmail: ""
   credentials:

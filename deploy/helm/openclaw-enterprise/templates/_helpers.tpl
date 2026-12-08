@@ -1,3 +1,90 @@
+{{- define "openclaw.auditArchive.existing" -}}
+{{- if .Release.IsUpgrade -}}
+{{- $deployment := lookup "apps/v1" "Deployment" .Release.Namespace "openclaw-enterprise-audit-archive" -}}
+{{- if $deployment -}}
+{{- $labels := $deployment.metadata.labels | default dict -}}
+{{- if and (eq (index $labels "app.kubernetes.io/instance") .Release.Name) (eq (index $labels "app.kubernetes.io/component") "audit-archive") (eq (index $labels "app.kubernetes.io/managed-by") "Helm") -}}
+{{- $deployment | toJson -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- define "openclaw.auditArchive.enabled" -}}
+{{- if eq (toString .Values.auditArchive.enabled) "true" -}}true
+{{- else if eq (toString .Values.auditArchive.enabled) "auto" -}}
+{{- if or .Release.IsInstall (include "openclaw.auditArchive.existing" .) -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- define "openclaw.auditArchive.claim" -}}
+{{- $configured := .Values.auditArchive.existingClaim -}}
+{{- $claim := default "openclaw-enterprise-audit-archive" $configured -}}
+{{- $existing := include "openclaw.auditArchive.existing" . -}}
+{{- if $existing -}}
+{{- $deployment := fromJson $existing -}}
+{{- $found := false -}}
+{{- range $volume := $deployment.spec.template.spec.volumes -}}
+{{- if eq $volume.name "archive" -}}
+{{- $found = true -}}
+{{- $active := $volume.persistentVolumeClaim.claimName -}}
+{{- if and $configured (ne $active $configured) -}}{{- fail "auditArchive.existingClaim cannot change the active archive claim; preserve the current claim identity" -}}{{- end -}}
+{{- $claim = $active -}}
+{{- end -}}
+{{- end -}}
+{{- if not $found -}}{{- fail "the active archive Deployment has no archive claim" -}}{{- end -}}
+{{- end -}}
+{{- $claim -}}
+{{- end -}}
+{{- define "openclaw.auditArchive.managed" -}}
+{{- $existing := include "openclaw.auditArchive.existing" . -}}
+{{- if $existing -}}
+{{- $deployment := fromJson $existing -}}
+{{- $managed := index ($deployment.metadata.annotations | default dict) "openclaw.dev/archive-claim-managed" -}}
+{{- if not (has $managed (list "true" "false")) -}}{{- fail "the active archive Deployment has no confirmed claim ownership" -}}{{- end -}}
+{{- if eq $managed "true" -}}true{{- end -}}
+{{- else if not .Values.auditArchive.existingClaim -}}true
+{{- end -}}
+{{- end -}}
+{{- define "openclaw.auditArchive.size" -}}
+{{- $size := toString .Values.auditArchive.size -}}
+{{- $existing := include "openclaw.auditArchive.existing" . -}}
+{{- if and $existing (eq $size "10Gi") -}}
+{{- $annotations := (fromJson $existing).metadata.annotations | default dict -}}
+{{- $size = default $size (index $annotations "openclaw.dev/archive-size") -}}
+{{- end -}}
+{{- $size -}}
+{{- end -}}
+{{- define "openclaw.auditArchive.storageClass" -}}
+{{- $class := .Values.auditArchive.storageClass -}}
+{{- $existing := include "openclaw.auditArchive.existing" . -}}
+{{- if $existing -}}
+{{- $annotations := (fromJson $existing).metadata.annotations | default dict -}}
+{{- $active := index $annotations "openclaw.dev/archive-storage-class" | default "" -}}
+{{- if and $class (ne $class $active) -}}{{- fail "auditArchive.storageClass cannot change for an active archive claim" -}}{{- end -}}
+{{- $class = $active -}}
+{{- end -}}
+{{- $class -}}
+{{- end -}}
+{{- define "openclaw.auditArchive.location" -}}
+{{- $location := .Values.auditArchive.locationId -}}
+{{- $existing := include "openclaw.auditArchive.existing" . -}}
+{{- if $existing -}}
+{{- $deployment := fromJson $existing -}}
+{{- $found := false -}}
+{{- range $container := $deployment.spec.template.spec.containers -}}
+{{- if eq $container.name "writer" -}}
+{{- range $env := $container.env -}}
+{{- if eq $env.name "OCC_AUDIT_ARCHIVE_LOCATION_ID" -}}
+{{- $found = true -}}
+{{- if and (ne $location "primary") (ne $location $env.value) -}}{{- fail "auditArchive.locationId cannot change an active archive location" -}}{{- end -}}
+{{- $location = $env.value -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if not $found -}}{{- fail "the active archive Deployment has no confirmed location ID" -}}{{- end -}}
+{{- end -}}
+{{- $location -}}
+{{- end -}}
 {{- /* One IPv4 host. Go's ParseCIDR rejects an octet above 255 and a leading zero. */ -}}
 {{- define "openclaw.ipv4Host32" -}}^(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9][0-9]|[0-9])(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9][0-9]|[0-9])){3}/32${{- end -}}
 {{- /* IPv4 CIDR with prefix 1 through 32; rejects leading-zero octets the API and profile preflight refuse. */ -}}
@@ -122,6 +209,22 @@ true
 {{- end -}}
 {{- end -}}
 {{- define "openclaw.validate" -}}
+{{- $archive := .Values.auditArchive -}}
+{{- if or (not (kindIs "map" $archive)) (not (or (kindIs "bool" $archive.enabled) (and (kindIs "string" $archive.enabled) (eq $archive.enabled "auto")))) -}}
+{{- fail "auditArchive.enabled must be auto or a boolean" -}}
+{{- end -}}
+{{- if include "openclaw.auditArchive.enabled" . -}}
+{{- if or (not (kindIs "string" $archive.locationId)) (not (regexMatch "^[a-z0-9][a-z0-9_-]{0,63}$" $archive.locationId)) -}}{{- fail "auditArchive.locationId must be a stable archive location ID" -}}{{- end -}}
+{{- if not (kindIs "string" $archive.existingClaim) -}}{{- fail "auditArchive.existingClaim must be a string" -}}{{- end -}}
+{{- if $archive.existingClaim -}}
+{{- include "openclaw.validateResourceName" (dict "label" "auditArchive.existingClaim" "value" $archive.existingClaim) -}}
+{{- else -}}
+{{- include "openclaw.nonNegativeQuantity" (dict "name" "auditArchive.size" "value" $archive.size) -}}
+{{- if regexMatch "^[+]?(0+([.]0*)?|[.]0+)([KMGTPE]i?|[numk]|[eE][+-]?[0-9]+)?$" (toString $archive.size) -}}{{- fail "auditArchive.size must be positive" -}}{{- end -}}
+{{- if not (kindIs "string" $archive.storageClass) -}}{{- fail "auditArchive.storageClass must be a string" -}}{{- end -}}
+{{- if and $archive.storageClass (ne $archive.storageClass "-") -}}{{- include "openclaw.validateResourceName" (dict "label" "auditArchive.storageClass" "value" $archive.storageClass) -}}{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- $repositoryBroker := .Values.repositoryCredentials.enabled -}}
 {{- $repositoryGit := include "openclaw.repositoryCredentials.gitEnabled" . -}}
 {{- $repositoryRegistry := .Values.repositoryCredentials.registryConfigMapName -}}

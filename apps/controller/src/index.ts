@@ -134,6 +134,7 @@ export interface ControllerAppOptions {
   /** Durable sink for required HTTP admission and result records. */
   readonly durableRequestAuditSink?: AuditSink;
   readonly agentAuditCursorSecret?: string;
+  readonly auditArchiveStatus?: () => Promise<import("./audit-archive/status.ts").ArchiveStatus>;
   /** Optional dedicated secret or key ring for protected audit content; defaults to agentAuditCursorSecret. */
   readonly auditContentSecret?: import("@openclaw-enterprise/audit").AuditContentSecret;
   readonly backendSummaries?: readonly BackendSummary[];
@@ -494,6 +495,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     auth: options.auth,
     factory,
     agentAuditCursorSecret: options.agentAuditCursorSecret,
+    auditArchiveStatus: options.auditArchiveStatus,
     auditContentSecret: options.auditContentSecret,
     gatewayRuntimeAuditWriter: options.gatewayRuntimeAuditWriter,
     openShellRuntimeAudit: options.openShellRuntimeAudit,
