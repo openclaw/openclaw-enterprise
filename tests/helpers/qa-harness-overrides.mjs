@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { renderPresetTemplate } from "../../packages/contracts/src/index.ts";
-import { normalizeOpenAiBaseUrl } from "../../apps/controller/src/drivers/openai-endpoint.ts";
-import { createQaInstallation, prepareQaPluginCatalogs } from "./qa-installation.mjs";
+import { isIP } from "node:net";
+import { DEFAULT_MODEL_BASE_URL } from "../../apps/controller/src/drivers/compute/model-provider.ts";
+import {
+  inferenceKeyDestination,
+  normalizeInferenceBaseUrl,
+} from "../../packages/contracts/src/index.ts";
+import { createHarnessConfiguration } from "./harness-configuration.ts";
+import { createQaInstallation } from "./qa-installation.mjs";
 import { deployQaAgentAndWait } from "./qa-agent-deployment.ts";
-import { protectedText } from "./qa-secrets.ts";
+import { stopQaAgent } from "./qa-repository.ts";
+import { grantQaSource, protectedText } from "./qa-secrets.ts";
 import { assertGatewayModelTurn } from "./kubernetes-real.ts";
 import { waitFor } from "./qa-wait.ts";
 
@@ -14,8 +19,8 @@ export async function verifyQaHarnessOverrides(context, artifacts, presets) {
   const endpoints = ["A", "B"].map((suffix) => {
     const written = process.env[`OCC_TEST_QA_HARNESS_ENDPOINT_${suffix}`];
     assert.ok(written, `OCC_TEST_QA_HARNESS_ENDPOINT_${suffix} is required`);
-    const baseUrl = normalizeOpenAiBaseUrl(written);
-    assert.ok(baseUrl, "Select authorized HTTPS /v1 endpoints");
+    const baseUrl = normalizeInferenceBaseUrl(written);
+    assert.equal(isIP(new URL(baseUrl).hostname), 0, "Select an authorized DNS host");
     assert.equal(new URL(baseUrl).port, "", "Native OpenClaw retains the HTTPS port 443 limit");
     return baseUrl;
   });
@@ -34,7 +39,6 @@ export async function verifyQaHarnessOverrides(context, artifacts, presets) {
     repositoryInputs: false,
     sandboxDriver: "openshell",
   });
-  await prepareQaPluginCatalogs(f);
   const runtime = f.configuration.drivers.compute.configuration.runtime;
   const provider = (baseUrl) => ({
     protocol: "openai-responses",
@@ -46,30 +50,21 @@ export async function verifyQaHarnessOverrides(context, artifacts, presets) {
   const root = `/namespaces/${f.namespace.id}`;
   const sources = await Promise.all(
     keys.map(async (value, index) => {
-      const secret = await f.api("POST", `${root}/secrets`, {
-        name: `destination-${index}`,
-        value,
+      const name = `destination-${index}`;
+      const template = await f.api("POST", "/connection-templates", {
+        namespaceId: f.namespace.id,
+        displayName: name,
+        mode: "static",
+        destinations: [inferenceKeyDestination(endpoints[index], "openai-responses")],
       });
       return f.api("POST", `${root}/credential-sources`, {
-        name: `destination-${index}`,
-        type: "openai",
-        config: { authorized_base_url: endpoints[index] },
-        secrets: { api_key: secret.ref },
+        name,
+        type: "static",
+        connectionTemplateId: template.id,
+        secret: value,
       });
     }),
   );
-  const role = await f.api("POST", `${root}/iam/roles`, {
-    name: "harness-destination-use",
-    permissions: [{ action: "operate", resourceKind: "credential_source" }],
-  });
-  const grant = (agent, source) =>
-    f.api("POST", `${root}/iam/access-bindings`, {
-      subjectKind: "identity",
-      subjectId: agent.servicePrincipalId,
-      roleId: role.id,
-      resourceKind: "credential_source",
-      resourceId: source.id,
-    });
   const turn = async (agent) => {
     const gateway = await f.gatewayUrl(agent);
     try {
@@ -84,40 +79,33 @@ export async function verifyQaHarnessOverrides(context, artifacts, presets) {
     }
   };
   for (const preset of presets) {
-    const template = JSON.parse(
-      await readFile(
-        new URL(`../../deploy/presets/standard-${preset.toLowerCase()}.json`, import.meta.url),
-        "utf8",
-      ),
-    );
     const agents = [];
     for (const [name, sourceIndex, explicit] of [
       ["standard", 0, true],
       ["evaluation", 1, true],
       ["inherited", 0, false],
     ]) {
-      const rendered = renderPresetTemplate(template.template, {
-        name: `qa-${f.suffix}-${preset}-${name}`,
-        model,
-        modelSecret: "provided-through-secret-api",
-      });
-      const values = rendered.configuration.values;
+      const values = createHarnessConfiguration(preset.toLowerCase(), model);
       values.agents.defaults.skipBootstrap = true;
-      values.gateway.http = { endpoints: { chatCompletions: { enabled: true } } };
+      // Keep the canonical default on both explicit OpenClaw Agents so at least one
+      // destination requires its override. Only the third Agent inherits its saved URL.
+      if (preset === "OpenClaw" && !explicit) {
+        values.models.providers.openai.baseUrl = endpoints[sourceIndex];
+      }
       const configuration = await f.api("POST", `${root}/configurations`, {
         kind: "agent",
         values,
       });
       const source = sources[sourceIndex];
       const agent = await f.api("POST", `${root}/agents`, {
-        name: rendered.agent.name,
+        name: `qa-${f.suffix}-${preset}-${name}`,
         configurationId: configuration.id,
         executionMode: "dedicated",
         harnessAuth: { method: "credential_source", sourceId: source.id },
         credentialSources: [{ sourceId: source.id }],
       });
       f.agents.push(agent);
-      await grant(agent, source);
+      await grantQaSource(f, f.namespace.id, agent.servicePrincipalId, source.id, agent.name);
       await f.api("POST", `${root}/agents/${agent.id}/runtime-credentials`, {});
       agents.push({ agent, sourceIndex, explicit });
     }
@@ -153,41 +141,52 @@ export async function verifyQaHarnessOverrides(context, artifacts, presets) {
           await turn(agent);
         }),
       );
-      const inherited = agents[2].agent;
-      const count = (await f.api("GET", `${root}/agents/${inherited.id}/revisions`)).length;
-      if ((next?.baseUrl ?? "https://api.openai.com/v1") !== endpoints[0]) {
-        await assert.rejects(
-          f.api("POST", `${root}/agents/${inherited.id}/deploy`, { development: true }),
-          {
-            message: /HTTP 409/,
-          },
+      // Keep the inherited revision running across both restarts. Stop the first Agent so
+      // its active Sandbox cannot mask a refusal of the newly selected destination.
+      const probe = agents[0].agent;
+      await stopQaAgent(f, probe);
+      const path = `${root}/agents/${probe.id}`;
+      // Codex follows the Installation. OpenClaw follows this Agent's saved Configuration.
+      const defaultUrl = preset === "Codex" && next ? next.baseUrl : DEFAULT_MODEL_BASE_URL;
+      let harnessOverrides = {};
+      if (defaultUrl !== endpoints[0]) {
+        const count = (await f.api("GET", `${path}/revisions`)).length;
+        const denied = await fetch(f.apiUrl + path + "/deploy", {
+          method: "POST",
+          headers: { "x-api-key": f.serviceKey, "content-type": "application/json" },
+          body: JSON.stringify({ development: true }),
+          signal: AbortSignal.timeout(30_000),
+        });
+        assert.equal(denied.status, 409);
+        assert.ok(
+          (await denied.json()).error?.message ===
+            "The selected model route is not approved by the Harness credential source's Connection Template.",
+          "Expected the Source's Connection Template to refuse the new default",
         );
-        assert.equal(
-          (await f.api("GET", `${root}/agents/${inherited.id}/revisions`)).length,
-          count,
-        );
-      } else {
-        await deployQaAgentAndWait(f, inherited, { harnessOverrides: {} });
-        assert.equal(inherited.revision.harness.configuration.modelProvider.baseUrl, endpoints[0]);
-        await turn(inherited);
+        assert.equal((await f.api("GET", `${path}/revisions`)).length, count);
+        harnessOverrides = { modelProvider: provider(endpoints[0]) };
       }
+      await deployQaAgentAndWait(f, probe, { harnessOverrides });
+      assert.equal(probe.revision.harness.configuration.modelProvider.baseUrl, endpoints[0]);
+      await turn(probe);
     }
     runtime.modelProvider = provider(endpoints[0]);
     await f.saveInstallation(f.configuration);
     // Withdraw one exact source binding. Other Agents must keep serving.
     const withdrawn = agents[0].agent;
-    await f.api(
-      "POST",
-      `${root}/agents/${withdrawn.id}/credential-sources/${sources[0].id}/withdraw`,
-    );
-    await waitFor("Harness source withdrawal", async () => {
-      const result = await f.api(
-        "GET",
-        `${root}/agents/${withdrawn.id}/credential-sources/${sources[0].id}/withdrawal`,
-      );
-      return result.state === "revoked";
+    const agentPath = `${root}/agents/${withdrawn.id}`;
+    const bindingPath = `${agentPath}/credential-sources/${sources[0].id}`;
+    await f.api("POST", `${bindingPath}/withdraw`);
+    const withdrawal = await waitFor("Harness source withdrawal", async () => {
+      const result = await f.api("GET", `${bindingPath}/withdrawal`);
+      return result.state === "revoked" && !result.withdrawalInProgress ? result : undefined;
     });
-    await assert.rejects(turn(withdrawn), { name: "AssertionError" });
+    assert.equal(withdrawal.namespaceId, f.namespace.id);
+    assert.equal(withdrawal.agentId, withdrawn.id);
+    assert.equal(withdrawal.revisionId, withdrawn.revision.id);
+    assert.equal(withdrawal.credentialSourceId, sources[0].id);
+    assert.equal(withdrawal.reason, "CREDENTIALS_WITHDRAWN");
+    assert.equal((await f.api("GET", agentPath)).activeRevisionId, withdrawal.revisionId);
     await Promise.all(agents.slice(1).map(({ agent }) => turn(agent)));
     await f.record(`harness-overrides-${preset}`, {
       destinations: endpoints,
@@ -196,9 +195,16 @@ export async function verifyQaHarnessOverrides(context, artifacts, presets) {
         revisionId: agent.revision.id,
         harness: agent.revision.harness,
       })),
+      withdrawal: {
+        agentId: withdrawal.agentId,
+        revisionId: withdrawal.revisionId,
+        credentialSourceId: withdrawal.credentialSourceId,
+        state: withdrawal.state,
+      },
       evidence:
-        "real model turns before and after controller restart/default changes; exact-source withdrawal isolation",
-      limit: "No independent upstream access log was collected.",
+        "Real turns across controller restarts. OCC confirmed withdrawal and peer turns succeeded.",
+      limit:
+        "QA did not independently inspect the Sandbox, attempt a withdrawn turn or collect upstream logs.",
     });
   }
 }
