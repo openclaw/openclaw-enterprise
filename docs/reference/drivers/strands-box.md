@@ -221,6 +221,8 @@ drivers:
 
 For each dedicated-key Agent, bind a ready static OpenAI Source without a
 preset or Template. Grant the Agent and deployer `operate` on that Source.
+Stop every Agent that uses the key through the stock interceptor and wait for
+cleanup before replacing it. A failed launch can still hold a copy.
 For managed delivery, [configure the pair](#use-a-managed-openai-source).
 
 [Apply changes](../../guides/deploy/production-installation-changes.md) with
@@ -237,7 +239,8 @@ excludes Git, extra endpoints, standalone search and managed plugins.
 
 When changing launchers, stop old revisions with the original Worker. Keep
 it for cleanup. Rotate or revoke retired keys. Use a fresh Agent and key.
-Omit `stockLauncher` for the receiver.
+Omit `stockLauncher` for the receiver. Its processes can read the key.
+Select development mode on each deployment and redeploy to use a replacement.
 
 ### Use a managed OpenAI Source
 

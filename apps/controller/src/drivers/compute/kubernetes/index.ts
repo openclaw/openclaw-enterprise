@@ -10238,6 +10238,14 @@ export class KubernetesComputeDriver implements ComputeDriver {
     await this.deleteStagedSecret(revision, gatewayNamespace, "Gateway");
   }
 
+  /** Stop removes this revision Secret only after the Harness Pods have terminated. */
+  async hasStagedHarnessSecret(namespaceId: string, agentId: string, revisionId: string) {
+    const { name } = await this.resolveNamespace(namespaceId);
+    return (
+      (await this.get("Secret", this.harnessSecretsName(agentId, revisionId), name)) !== undefined
+    );
+  }
+
   private async deleteStagedSecret(
     revision: AgentRevision,
     namespace: KubernetesNamespaceAddress,

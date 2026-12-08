@@ -381,85 +381,119 @@ test(
           assert.match(refusal.message, /development/);
         }
         const path = `${base}/agents/${target.id}`;
-        const deployed = await request(
-          "POST",
-          `${path}/deploy`,
-          stockLauncher ? {} : { development: true },
-          202,
-          box.app,
-        );
-        const revision = await state.read((view) =>
-          view.revisions.findRevision(namespaceId, target.id, deployed.id),
-        );
-        assert.ok(revision);
-        const harness = await attachStagedBoxKubernetesHarness(subtest, {
-          box: box.drivers,
-          namespaceId,
-          kubernetesNamespace,
-          namespaceObject,
-          placedNamespace,
-          agentId: target.id,
-          revision,
-          core,
-        });
-        await withWorker(box.drivers, async () => {
-          const deployment = await waitFor("the Box Deployment", () =>
-            harness.getObject<V1Deployment>("Deployment", harness.harnessName),
+        const replacement = randomUUID();
+        const replace = (status: number, app = box.app) =>
+          request(
+            "PATCH",
+            `${base}/credential-sources/${model.id}`,
+            { secret: replacement },
+            status,
+            app,
           );
-          const pod = deployment.spec?.template.spec;
-          let copyName: string | undefined;
-          let key = "OPENAI_API_KEY";
-          if (stockLauncher) {
-            const projection = pod?.containers
-              .find(({ name }) => name === "box-workload")
-              ?.env?.find(({ name }) => name === "OCE_STRANDS_OPENAI_KEY")?.valueFrom?.secretKeyRef;
-            assert.ok(projection);
-            copyName = projection.name;
-            key = projection.key;
-          } else {
-            copyName = pod?.volumes?.find(({ secret }) =>
-              secret?.items?.some((item) => item.key === key),
-            )?.secret?.secretName;
-          }
-          assert.ok(copyName);
-          const copy = harness.getObject<V1Secret>("Secret", copyName);
-          assert.ok(
-            copy?.data?.[key] === Buffer.from(secret).toString("base64"),
-            `the ${recipient} must get the selected Source value`,
+        const deployAndStop = async (expected: string, heldStartup = false) => {
+          const deployed = await request(
+            "POST",
+            `${path}/deploy`,
+            stockLauncher ? {} : { development: true },
+            202,
+            box.app,
           );
-          await request("POST", `${path}/stop`, undefined, 202, box.app);
-          const stopped = await waitForStopWork(target.id);
-          assert.equal(stopped.state, "succeeded", stopped.reason_code ?? "");
-          assert.equal(harness.hasObject("Secret", copyName), false);
-        });
-
-        if (stockLauncher) {
-          // The operator changes placement after admission. A queued interceptor
-          // revision cannot give its key to the receiver without a new deployment.
-          const queued = await request("POST", `${path}/deploy`, {}, 202, box.app);
-          const receiver = await mountStockBox(
-            subtest,
-            stockBoxInstallation({ stockLauncher: false, providerHarness: "pod-spec" }),
+          const revision = await state.read((view) =>
+            view.revisions.findRevision(namespaceId, target.id, deployed.id),
           );
-          const creates = core.calls.createNamespacedSecret;
-          const queue = new PostgresWorkQueue(pool);
-          const workId = `agent_revision:${queued.id}:reconcile`;
-          await withWorker(receiver.drivers, async () => {
-            const attempt = await waitFor("the queued deployment refusal", () =>
-              queue.findWorkAttempt(workId),
-            );
-            assert.equal(attempt.refusal, "DEVELOPMENT_MODE_REQUIRED");
-            assert.equal(core.calls.createNamespacedSecret, creates);
+          assert.ok(revision);
+          const harness = await attachStagedBoxKubernetesHarness(subtest, {
+            box: box.drivers,
+            namespaceId,
+            kubernetesNamespace,
+            namespaceObject,
+            placedNamespace,
+            agentId: target.id,
+            revision,
+            heldStartup,
+            core,
           });
-          // Only the original owner can confirm cleanup and settle the refusal.
           await withWorker(box.drivers, async () => {
-            const failed = await waitFor("the original owner to finish cleanup", async () => {
-              const work = await queue.findWork(workId);
-              return work?.state === "failed_permanent" ? work : undefined;
-            });
-            assert.equal(failed.reasonCode, "DEVELOPMENT_MODE_REQUIRED");
+            const deployment = await waitFor("the Box Deployment", () =>
+              harness.getObject<V1Deployment>("Deployment", harness.harnessName),
+            );
+            const pod = deployment.spec?.template.spec;
+            let copyName: string | undefined;
+            let key = "OPENAI_API_KEY";
+            if (stockLauncher) {
+              const projection = pod?.containers
+                .find(({ name }) => name === "box-workload")
+                ?.env?.find(({ name }) => name === "OCE_STRANDS_OPENAI_KEY")
+                ?.valueFrom?.secretKeyRef;
+              assert.ok(projection);
+              copyName = projection.name;
+              key = projection.key;
+            } else {
+              copyName = pod?.volumes?.find(({ secret }) =>
+                secret?.items?.some((item) => item.key === key),
+              )?.secret?.secretName;
+            }
+            assert.ok(copyName);
+            const copy = harness.getObject<V1Secret>("Secret", copyName);
+            assert.ok(
+              copy?.data?.[key] === Buffer.from(expected).toString("base64"),
+              `the ${recipient} must get the selected Source value`,
+            );
+            if (heldStartup) {
+              // A failed, unpublished candidate can retain the protected copy for diagnosis.
+              const queue = new PostgresWorkQueue(pool);
+              const failure = await waitFor("the held startup failure", async () => {
+                const work = await queue.findWork(`agent_revision:${revision.id}:reconcile`);
+                return work?.state === "failed_permanent" ? work : undefined;
+              });
+              assert.equal(failure.reasonCode, "RUNTIME_STATE_LOCK_UNVERIFIED");
+              assert.equal(harness.hasObject("Secret", copyName), true);
+            }
+            await replace(stockLauncher ? 409 : 200);
+            await request("POST", `${path}/stop`, undefined, 202, box.app);
+            const stopped = await waitForStopWork(target.id);
+            assert.equal(stopped.state, "succeeded", stopped.reason_code ?? "");
+            assert.equal(harness.hasObject("Secret", copyName), false);
           });
+        };
+
+        await deployAndStop(secret);
+        if (!stockLauncher) {
+          // The running receiver kept its readable copy. The next deployment gets the update.
+          await deployAndStop(replacement);
+          return;
         }
+
+        await deployAndStop(secret, true);
+        await replace(200);
+
+        // The operator changes placement after admission. A queued interceptor
+        // revision cannot give its key to the receiver without a new deployment.
+        const queued = await request("POST", `${path}/deploy`, {}, 202, box.app);
+        const receiver = await mountStockBox(
+          subtest,
+          stockBoxInstallation({ stockLauncher: false, providerHarness: "pod-spec" }),
+        );
+        // A change of launcher must not remove the queued revision's protection.
+        await replace(409, receiver.app);
+        const creates = core.calls.createNamespacedSecret;
+        const queue = new PostgresWorkQueue(pool);
+        const workId = `agent_revision:${queued.id}:reconcile`;
+        await withWorker(receiver.drivers, async () => {
+          const attempt = await waitFor("the queued deployment refusal", () =>
+            queue.findWorkAttempt(workId),
+          );
+          assert.equal(attempt.refusal, "DEVELOPMENT_MODE_REQUIRED");
+          assert.equal(core.calls.createNamespacedSecret, creates);
+        });
+        // Only the original owner can confirm cleanup and settle the refusal.
+        await withWorker(box.drivers, async () => {
+          const failed = await waitFor("the original owner to finish cleanup", async () => {
+            const work = await queue.findWork(workId);
+            return work?.state === "failed_permanent" ? work : undefined;
+          });
+          assert.equal(failed.reasonCode, "DEVELOPMENT_MODE_REQUIRED");
+        });
       });
     }
 

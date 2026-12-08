@@ -105,6 +105,7 @@ async function startStockBoxReadinessListener(
     tls: { key: Buffer; cert: string };
     revisionId: string;
     dedicatedKey: boolean;
+    heldStartup: boolean;
     harnessName: string;
     kubernetesNamespace: string;
     challenge: string;
@@ -126,7 +127,21 @@ async function startStockBoxReadinessListener(
         const workload = JSON.parse(config.data["workload.json"]) as { transportHash: string };
         const bearer = req.headers.authorization?.match(/^Bearer (.+)$/u)?.[1];
         assert.ok(bearer && sha256Hex(bearer) === workload.transportHash);
-        res.end(JSON.stringify({ state: "serving" }));
+        res.end(
+          JSON.stringify(
+            options.heldStartup
+              ? {
+                  state: "failed",
+                  runtimeFailure: {
+                    component: "agent",
+                    check: "gateway-state-lock",
+                    checkedAt: new Date().toISOString(),
+                    code: "UNAVAILABLE",
+                  },
+                }
+              : { state: "serving" },
+          ),
+        );
         return;
       }
       assert.ok(config?.data?.transportRef);
@@ -211,6 +226,7 @@ export async function attachStagedBoxKubernetesHarness(
     };
     retainedObjects?: ReturnType<typeof createDedicatedDeployKubernetesFixture>["objects"];
     retainedPods?: readonly V1Pod[];
+    heldStartup?: boolean;
     core: SecretCore;
   },
 ) {
@@ -495,6 +511,7 @@ export async function attachStagedBoxKubernetesHarness(
         tls,
         revisionId: revision.id,
         dedicatedKey,
+        heldStartup: options.heldStartup === true,
         harnessName,
         kubernetesNamespace,
         challenge: "a".repeat(64),

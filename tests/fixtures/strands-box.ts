@@ -17,6 +17,10 @@ import { apiKeyAuth, gatewayRouting } from "../helpers/kubernetes-routed-scenari
 import { providerEndpointFixture } from "./kubernetes-provider-endpoint.mjs";
 
 type Context = Parameters<typeof strandsBoxResources>[0];
+type RevisionIdentity = Pick<
+  Context["revision"],
+  "id" | "agentId" | "revision" | "servicePrincipalId"
+>;
 
 export function boxWorkspaceProgram(command: readonly string[]) {
   return containerProgram({ args: command.slice(command.indexOf("-e") + 1) });
@@ -37,7 +41,7 @@ export async function preparedHarnessFixture(
     identity,
   }: {
     delivery?: "direct" | "interceptor";
-    identity?: Pick<Context["revision"], "id" | "agentId" | "revision" | "servicePrincipalId">;
+    identity?: RevisionIdentity;
   } = {},
 ) {
   // Capture the real Compute-generated launch description, including the
@@ -91,9 +95,13 @@ export async function stagedStockFixture(
     instanceId: string;
     registerSource: (namespace: Context["namespace"]) => Promise<string>;
   },
-  identity?: Parameters<typeof preparedHarnessFixture>[2],
+  identity?: RevisionIdentity,
 ) {
-  const { context } = await preparedHarnessFixture(undefined, undefined, identity);
+  const { context } = await preparedHarnessFixture(
+    undefined,
+    undefined,
+    identity ? { identity } : {},
+  );
   const { namespaceId, configurationId } = context.revision;
   const sourceId = issuer
     ? await issuer.registerSource(context.namespace)

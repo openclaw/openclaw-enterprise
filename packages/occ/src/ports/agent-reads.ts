@@ -70,8 +70,18 @@ export interface AgentRevisionReadRepository {
     revisionId: string,
   ): Promise<Readonly<AgentRevision> | undefined>;
   listRevisions(namespaceId: string, agentId: string): Promise<readonly Readonly<AgentRevision>[]>;
-  /** Does an active or requested revision use this Source through its Credential Proxy? */
-  hasServingOrRequestedProxyBinding(source: CredentialSourceReference): Promise<boolean>;
+  /** Check admitted delivery, even after an operator changes the selected launcher. */
+  staticReplacementTargets(
+    source: CredentialSourceReference,
+    includeProxy: boolean,
+  ): Promise<
+    readonly {
+      readonly agentId: string;
+      readonly revisionId: string;
+      readonly computeId: string;
+      readonly inUse: boolean;
+    }[]
+  >;
   /** Whether a retained revision requires a different Credential Proxy. */
   hasConflictingCredentialProxyRevision(
     selection: Pick<DriverRegistrationRef, "id" | "implementation"> | undefined,

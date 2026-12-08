@@ -1,7 +1,7 @@
 ---
 created: "2026-11-04"
-updated: 2026-12-04
-last_updated_session: authoring-run/83ecb358-e9fb-4d87-b74e-8aec66c87579
+updated: "2026-12-08"
+last_updated_session: "authoring-run/c68d22f9-b64d-4dbc-bf14-56511feb3960"
 ---
 
 # How OCC saves a connection template
@@ -192,7 +192,10 @@ TokenService records the next renewal and any narrower scopes. When delivery
 notifications are configured, it signals each new access token version before
 updating the schedule. Maintenance can retry delivery without another exchange.
 
-- **Failed delivery.** TokenService can mark an active schedule due unless
+- **Failed delivery.** For [Box](strands-box-companion.md#renewal-after-release), TokenService
+  records a due check before dispatch. A missed copy can retry after restart,
+  and the next renewal can proceed. For shared Provider delivery,
+  TokenService can mark an active schedule due unless
   delivery was acknowledged. If the scheduled version changed, it first
   verifies that the failed notification still matches the ready grant.
 - **Concurrent renewal.** Under the Source lock, TokenService rereads the
@@ -241,6 +244,7 @@ Built-in Codex device login uses no Connection Template. See the [Credential sou
 
 ## Changelog
 
+- 2026-12-08 07:21: Distinguish retry after a missed Box copy from shared Provider delivery. (authoring-run/c68d22f9-b64d-4dbc-bf14-56511feb3960 - 37e6be8bc12ee7a0f2747a643ba5dfb2253ac401)
 - 2026-12-04 20:20: Trace public registration scopes and native MCP renewal. (authoring-run/83ecb358-e9fb-4d87-b74e-8aec66c87579 - c9faf773b2bb8e5e0cf24782d68a3a600fc34725)
 - 2026-12-03 23:10: Explain how an OAuth template can supply client settings before its callback is available. (authoring-run/d415ceae-cc0d-4b2f-b61d-4264b8983719 - ebbe548d4d22620251cc2ed45d4e88c20ab607df)
 

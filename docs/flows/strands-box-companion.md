@@ -1,7 +1,7 @@
 ---
 created: "2026-11-18"
 updated: "2026-12-08"
-last_updated_session: "authoring-run/7c41b075-839d-4f48-8b61-d4bb9e215b45"
+last_updated_session: "authoring-run/c68d22f9-b64d-4dbc-bf14-56511feb3960"
 ---
 
 # Run the Strands Box companion
@@ -156,11 +156,15 @@ matching release after expiry. Replacement launchers reject it. After a POST sta
 can still race with material delivery or Box startup. Stop and redeploy to
 replace the seed. Confirm Pod and credential removal before settling withdrawal.
 
-### Git renewal after release
+<a id="git-renewal-after-release"></a>
 
-Each Agent has a Box and a separate `-refresh` Secret. TokenService saves
-one replacement per Source. A failed copy keeps delivery pending. Other
-Boxes can receive the update and renewal stays on schedule.
+### Renewal after release
+
+TokenService renews once per Source. Each Box has its own `-refresh` Secret.
+For OAuth, [TokenService](../../apps/controller/src/backends/token-service/oauth-connection.ts)
+keeps a check due before it sends the update. If OCC restarts or one write
+fails, it can retry the saved version. A pending copy does not delay the
+next renewal. Cancellation reaches the Kubernetes request for that copy.
 
 For each write, the [Proxy](../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts)
 checks the pinned Pod UID. [OCC](../../apps/controller/src/composition/token-service.ts)
@@ -283,6 +287,7 @@ Inspect revision and Pod status. Keep bearer headers and Secret values out of lo
 
 ## Changelog
 
+- 2026-12-08 07:21: Explain how a missed delivery survives restart and later renewal. (authoring-run/c68d22f9-b64d-4dbc-bf14-56511feb3960 - 37e6be8bc12ee7a0f2747a643ba5dfb2253ac401)
 - 2026-12-08 05:15: Explain how OCC checks each Box before delivering a shared Source. (authoring-run/7c41b075-839d-4f48-8b61-d4bb9e215b45 - fcad26d3c3b7f723565845a203616044ead8512a)
 - 2026-12-07 20:50: Describe public HTTPS and pinned endpoint policy adoption. (authoring-run/984eb01d-63a7-45ea-9d52-3e414c304022 - ff701c434235464ccc64ddc28a54793bab8bec8a)
 - 2026-12-07 18:05: Clarify retirement transactions. (authoring-run/886a784e-5ca1-412c-8940-70ecd55c319e - 42275c20ac56db2291b23aed5c6450686ceb633a)

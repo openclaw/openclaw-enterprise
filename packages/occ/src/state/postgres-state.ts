@@ -5254,30 +5254,44 @@ export class PostgresPlatformState implements PlatformStateStore {
         Object.freeze(
           (await listRevisionRows(namespaceId, agentId)).map(revisionForBrowsingFromRow),
         ),
-      hasServingOrRequestedProxyBinding: async (source) => {
-        // A draft can change after deployment. Only the serving and requested
-        // revisions identify the credentials that the Worker can still deliver.
-        // Withdrawal may retire an execution while desired state stays running.
+      staticReplacementTargets: async (source, includeProxy) => {
+        // An interceptor can retain its startup Secret even after an unpublished
+        // candidate fails. Compute checks those copies. The Proxy owns its own inventory.
         const found = await client.query(
-          `SELECT EXISTS (
-             SELECT 1 FROM occ.agents AS a
+          `WITH targets AS (
+             SELECT r.agent_id, r.id, r.admitted_spec #>> '{compute,id}' AS compute_id,
+               (r.admitted_spec->'harness_auth') @> $3::jsonb AS interceptor,
+               (r.id IS NOT DISTINCT FROM a.active_revision_id OR EXISTS (
+                 SELECT 1 FROM occ.controller_work AS w
+                 WHERE w.idempotency_key = 'agent_revision:' || r.id || ':reconcile'
+                   AND (w.state = 'claimed' OR
+                     (w.state = 'queued' AND a.desired_runtime_state = 'running' AND r.id = (
+                       SELECT id FROM occ.agent_revisions
+                       WHERE namespace_id = a.namespace_id AND agent_id = a.id
+                       ORDER BY revision_number DESC LIMIT 1
+                     )))
+               )) AS in_use
+             FROM occ.agents AS a
              JOIN occ.agent_revisions AS r ON r.namespace_id = a.namespace_id AND r.agent_id = a.id
              WHERE a.namespace_id = $1 AND (
-               r.id = a.active_revision_id OR
-               (a.desired_runtime_state = 'running' AND EXISTS (
-                  SELECT 1 FROM occ.controller_work AS w
-                  WHERE w.idempotency_key = 'agent_revision:' || r.id || ':reconcile'
-                    AND w.state IN ('queued','claimed')
-               ) AND r.id = (
-                  SELECT id FROM occ.agent_revisions
-                  WHERE namespace_id = a.namespace_id AND agent_id = a.id
-                  ORDER BY revision_number DESC LIMIT 1
-               ))
-             ) AND (r.admitted_spec->'credential_deployment') @> $2::jsonb
-           ) AS present`,
-          [source.namespaceId, proxySourceBinding(source)],
+               (r.admitted_spec->'harness_auth') @> $3::jsonb OR
+               ($4 AND (r.admitted_spec->'credential_deployment') @> $2::jsonb)
+             )
+           )
+           SELECT * FROM targets WHERE interceptor OR in_use`,
+          [
+            source.namespaceId,
+            proxySourceBinding(source),
+            JSON.stringify({ sourceId: source.id, startup: { delivery: "interceptor" } }),
+            includeProxy,
+          ],
         );
-        return decodeQueryRows(found)[0]?.present === true;
+        return decodeQueryRows(found).map((row) => ({
+          agentId: text(row, "agent_id"),
+          revisionId: text(row, "id"),
+          computeId: text(row, "compute_id"),
+          inUse: boolean(row, "in_use"),
+        }));
       },
       hasConflictingCredentialProxyRevision: async (selection, source) => {
         const found = await client.query(

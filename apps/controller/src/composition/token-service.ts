@@ -14,7 +14,6 @@ import {
   type Agent,
   type AgentRevision,
   type ComputeDriver,
-  type CredentialSourceReference,
   type GitHubAppInstallationCredentialSource,
   type SecretDriver,
   type StoredCredentialSource,
@@ -29,18 +28,18 @@ import {
   repositoryRemovalWorkKey,
   repositoryRetirementWorkKey,
   type OpenClawController,
-  type PlatformReadView,
   type PlatformStateStore,
 } from "@openclaw-enterprise/occ";
 import type { FastifyInstance } from "fastify";
 
 import { OAuthAccountTokens } from "../backends/token-service/oauth-connection.ts";
 import {
+  KubernetesComputeDriver,
   kubernetesNamespaceName,
   sameStagedDriverAcrossConfiguration,
 } from "../drivers/compute/kubernetes/index.ts";
 import { OCCTokenServiceDriver } from "../drivers/token-service/occ/driver.ts";
-import { KubernetesComputeDriver } from "../drivers/compute/kubernetes/index.ts";
+import { withComputeAbortSignal } from "../drivers/compute/operation-context.ts";
 import { refreshCodexOAuthGrant } from "../drivers/token-service/codex-device-authorization.ts";
 import {
   createGitHubAppSourceIssuer,
@@ -287,24 +286,36 @@ export async function installTokenServiceDriver(
     );
   }
 
-  const checkProxySelection = (
-    source: CredentialSourceReference,
-    revisions: PlatformReadView["revisions"],
-  ) =>
-    requireCredentialProxySelection(revisions, drivers.credentialDeliveryRegistration?.ref, source);
-
-  if (pair?.kind === "strands-box") {
-    const { sandbox, proxy: delivery } = pair;
-    owner.bindStaticUpdateGuard(async (sourceRef, signal, revisions) => {
-      await checkProxySelection(sourceRef, revisions);
-      if (await revisions.hasServingOrRequestedProxyBinding(sourceRef)) {
-        throw new ResourceStateConflictError(
-          "Stop all Agents using this static credential before replacing it.",
-        );
+  owner.bindStaticUpdateGuard(async (source, signal, revisions) => {
+    await requireCredentialProxySelection(
+      revisions,
+      drivers.credentialDeliveryRegistration?.ref,
+      source,
+    );
+    const box = pair?.kind === "strands-box" ? pair.proxy : undefined;
+    const targets = await revisions.staticReplacementTargets(source, box !== undefined);
+    if (targets.some((target) => target.inUse)) {
+      throw new ResourceStateConflictError(
+        "Stop all Agents using this static credential before replacing it.",
+      );
+    }
+    // A failed or retiring interceptor can still hold its Compute-owned startup copy.
+    for (const target of targets) {
+      const compute = drivers.computeDriver;
+      if (!(compute instanceof KubernetesComputeDriver) || compute.id !== target.computeId) {
+        throw new DependencyUnavailableError("Cannot verify retirement of the model credential.");
       }
-      // A retiring Box can retain its copy after Stop clears the active revision.
+      if (
+        await withComputeAbortSignal(signal, () =>
+          compute.hasStagedHarnessSecret(source.namespaceId, target.agentId, target.revisionId),
+        )
+      ) {
+        throw new ResourceStateConflictError("Retire the target before replacing its credential.");
+      }
+    }
+    if (box) {
       try {
-        await delivery.requireSourceUnused(sourceRef, signal);
+        await box.requireSourceUnused(source, signal);
       } catch (error) {
         if (error instanceof CredentialWithdrawalRefusedError) {
           throw new ResourceStateConflictError(
@@ -313,7 +324,11 @@ export async function installTokenServiceDriver(
         }
         throw error;
       }
-    });
+    }
+  });
+
+  if (pair?.kind === "strands-box") {
+    const { sandbox, proxy: delivery } = pair;
     delivery.bindProjectionVerifier(async (source, projected, signal) => {
       const checkSelection = () =>
         source.tokenServiceInstanceId === instanceId &&
@@ -455,10 +470,6 @@ export async function installTokenServiceDriver(
         return true;
       });
     }
-  } else {
-    owner.bindStaticUpdateGuard((sourceRef, _signal, revisions) =>
-      checkProxySelection(sourceRef, revisions),
-    );
   }
   if (pair?.kind === "openshell") {
     const { sandbox, proxy: delivery } = pair;

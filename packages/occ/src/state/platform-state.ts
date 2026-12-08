@@ -4296,25 +4296,43 @@ function repositories(
               .map((revision) => immutableCopy(revision))
           : [],
       ),
-    hasServingOrRequestedProxyBinding: async (source) =>
-      [...snapshot.agents.values()].some((agent) => {
+    staticReplacementTargets: async (source, includeProxy) =>
+      [...snapshot.agents.values()].flatMap((agent) => {
         if (agent.namespaceId !== source.namespaceId) {
-          return false;
+          return [];
         }
-        const revisions = snapshot.revisions.get(agentKey(agent.namespaceId, agent.id)) ?? [];
-        const requested = agent.desiredRuntimeState === "running" ? revisions.at(-1) : undefined;
-        return revisions.some(
-          (revision) =>
-            (revision.id === agent.activeRevisionId ||
-              (revision === requested &&
-                snapshot.operations.some(
-                  (op) => operationIdempotencyKey(op) === `agent_revision:${revision.id}:reconcile`,
-                ))) &&
+        const history = snapshot.revisions.get(agentKey(agent.namespaceId, agent.id)) ?? [];
+        const requested = agent.desiredRuntimeState === "running" ? history.at(-1) : undefined;
+        return history.flatMap((revision) => {
+          const auth = revision.harnessAuth;
+          const interceptor =
+            auth.method === "credential_source" &&
+            auth.sourceId === source.id &&
+            auth.startup?.delivery === "interceptor";
+          const inUse =
+            revision.id === agent.activeRevisionId ||
+            (revision === requested &&
+              snapshot.operations.some(
+                (op) => operationIdempotencyKey(op) === `agent_revision:${revision.id}:reconcile`,
+              ));
+          const proxy =
+            includeProxy &&
+            inUse &&
             revision.credentialDeployment?.bindings.some(
               ({ sourceRef }) =>
                 sourceRef.id === source.id && sourceRef.namespaceId === source.namespaceId,
-            ),
-        );
+            );
+          return interceptor || proxy
+            ? [
+                {
+                  agentId: agent.id,
+                  revisionId: revision.id,
+                  computeId: revision.compute.id,
+                  inUse,
+                },
+              ]
+            : [];
+        });
       }),
     hasConflictingCredentialProxyRevision: async (selection, source) =>
       [...snapshot.revisions.values()].some((history) =>
