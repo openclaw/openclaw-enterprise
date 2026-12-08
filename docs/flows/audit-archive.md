@@ -1,14 +1,14 @@
 ---
 created: "2026-12-08"
 updated: "2026-12-08"
-last_updated_session: "authoring-run/5c1d962f-98d1-49ec-8181-3fba67a6ffb3"
+last_updated_session: "authoring-run/8fc0643f-8dc2-4562-bd2c-f86f5e412746"
 ---
 
 # Audit archive publication and retrieval flow
 
 ## Overview
 
-The opt-in State worker copies committed audit metadata to private Parquet files. It publishes a verified disk catalog through one PostgreSQL pointer and keeps the source rows. The API and ordinary Agent worker do not mount the archive volume. Publication separates the database-connected writer from the read-only archive reader; their Jobs share the claim on one node. Authorized Agent reads merge catalog evidence with PostgreSQL through a private reader service.
+The opt-in State worker copies committed audit metadata to private Parquet files and unchanged sealed content to separate protected files. It publishes a verified disk catalog through one PostgreSQL pointer and keeps the source rows. The API and ordinary Agent worker do not mount the archive volume. Publication separates the database-connected writer from the read-only archive reader; their Jobs share the claim on one node. Authorized Agent reads merge catalog evidence with PostgreSQL through a private reader service.
 
 ## Entry Points
 
@@ -50,15 +50,15 @@ graph TD
 
 ### 1. State selects one recoverable job
 
-`packages/occ/src/state/postgres-audit-archive.ts:PostgresAuditArchiveWorker.runOnce` takes a session advisory lease, checks capacity and reserves 16 MiB of working space. It resumes the single durable job or selects at most 128 committed rows by age or combined audit-event and descriptor relation pressure. Lifecycle-ineligible rows are filtered before the limit. Each `(occurred_at,id)` sweep has a fixed upper watermark, so sustained new arrivals cannot prevent a later sweep from revisiting backdated commits. Reservation leaves the committed scan cursor unchanged; publication or a verified no-op advances it. Selection and cleanup share the pass deadline. The worker does not read protected payload tables or replay Agent work.
+`packages/occ/src/state/postgres-audit-archive.ts:PostgresAuditArchiveWorker.runOnce` takes a session advisory lease, checks capacity and reserves 16 MiB of working space. It resumes the single durable job or selects at most 128 committed rows by age or combined audit-event and descriptor relation pressure. Lifecycle-ineligible rows are filtered before the limit. Each `(occurred_at,id)` sweep has a fixed upper watermark, so sustained new arrivals cannot prevent a later sweep from revisiting backdated commits. Reservation leaves the committed scan cursor unchanged; publication or a verified no-op advances it. Selection and cleanup share the pass deadline. The worker sizes sealed payloads before loading them, bounds ciphertext per job, and never replays Agent work. Oversized inherited jobs split; an interrupted job near capacity is cleaned only after State proves it unpublished.
 
 ### 2. The writer verifies immutable files
 
-`packages/occ/src/state/audit-archive-catalog.ts:writeArchiveBatch` writes ZSTD Parquet, an adjacent index with scoped IDs, ordinals, record digests, ordered membership and nonplaintext content references, then copy-on-write catalog trees including global event identities. SHA-256 covers each file. The writer syncs an inode before atomically linking it, syncs the directory on publication and on an existing-key retry, then reads back the same bytes, validates the Parquet schema and bounded decompression, and verifies exact membership. A pass checks a 15-second elapsed budget between I/O operations. Newly created and reused ancestor entries are flushed before publication. New files remain invisible until publication.
+`packages/occ/src/state/audit-archive-catalog.ts:writeArchiveBatch` writes ZSTD Parquet, an adjacent index with scoped IDs, ordinals, record digests, ordered membership and nonplaintext content references, then copy-on-write catalog trees including global event identities. SHA-256 covers each file. The writer syncs an inode before atomically linking it, syncs the directory on publication and on an existing-key retry, then reads back the same bytes, validates the Parquet schema and bounded decompression, and verifies exact membership. A pass checks a 15-second elapsed budget between I/O operations. Newly created and reused ancestor entries are flushed before publication. `audit-archive-protected.ts:writeProtectedManifest` copies sealed bytes unchanged and binds exact scope, event, descriptor position, reference, policy, deadline, key ID and original cipher binding in a digest-checked manifest. No content key or plaintext enters the archive. New files remain invisible until publication.
 
 ### 3. State commits the catalog generation
 
-`packages/occ/src/state/postgres-audit-archive.ts:PostgresAuditArchiveWorker.runOnce` locks the singleton pointer and source events, checks the job ID, generation, exact source, retention deadline and deleted-Agent disposition, then atomically publishes the catalog, advances the scan and clears the job. A lost reply is reconciled by the batch ID. A timeout, or two retryable I/O failures, durably marks the job for bounded cleanup and reduces its row limit. Restart resumes cleanup before selecting smaller work at the exact pre-reservation cursor. Returned retryable catalog-read failures also reduce selection size. A repeatedly failing single row is reported as deferred, never counted as archived, and revisited on a later sweep while its SQL original remains available. Public errors conceal storage diagnostics. Disk-full failures leave the job retryable. Damaged unpublished files are removed only after State proves the job unpublished.
+`packages/occ/src/state/postgres-audit-archive.ts:PostgresAuditArchiveWorker.runOnce` locks the singleton pointer and source events, checks the job ID, generation, exact metadata and sealed source, retention deadline and deleted-Agent disposition, then atomically publishes the catalog, advances the scan and clears the job. A lost reply is reconciled by the batch ID. A timeout, or two retryable I/O failures, durably marks the job for bounded cleanup and reduces its row limit. Restart resumes cleanup before selecting smaller work at the exact pre-reservation cursor. Returned retryable catalog-read failures also reduce selection size. A repeatedly failing single row is reported as deferred, never counted as archived, and revisited on a later sweep while its SQL original remains available. Public errors conceal storage diagnostics. Disk-full failures leave the job retryable. Damaged unpublished files are removed only after State proves the job unpublished.
 
 ### 4. Lifecycle invalidates before removal
 
@@ -70,7 +70,7 @@ graph TD
 
 ### 6. State merges and confirms disclosure
 
-`packages/occ/src/state/audit-archive-evidence.ts:readArchiveEvidence` scans the digest-checked scoped timeline and follows indexed approval and chat-turn relations, including support outside the page window. For a legacy catalog, it searches the original revision correlation within the chat interval and verifies each candidate segment before matching the completion digest. It verifies the volume marker before and after I/O, the exact index and Parquet membership. State reauthorizes and rechecks generation, hot candidates, retention and exact retry fields after I/O. It merges archived and SQL events before applying the existing v5/v6 projection, order and extra-row pagination. Busy windows advance in bounded segments until the lookahead is known. Exact message and encrypted-content endpoints use the same selection; Gateway reads also recheck the storage identity. A missing or corrupt required archive returns unavailable without SQL fallback. Catalogs published before the global identity index retain scoped lookup compatibility; reclamation must require complete identity coverage. A required disclosure receipt still commits in the final authorized transaction.
+`packages/occ/src/state/audit-archive-evidence.ts:readArchiveEvidence` scans the digest-checked scoped timeline and follows indexed approval and chat-turn relations, including support outside the page window. For a legacy catalog, it searches the original revision correlation within the chat interval and verifies each candidate segment before matching the completion digest. It verifies the volume marker before and after I/O, the exact index and Parquet membership. State reauthorizes and rechecks generation, hot candidates, retention and exact retry fields after I/O. It merges archived and SQL events before applying the existing v5/v6 projection, order and extra-row pagination. Busy windows advance in bounded segments until the lookahead is known. The v6 projection reads manifests without ciphertext; the existing protected-content endpoint requests one sealed item and opens it with the content key ring after both grants and the session are rechecked. Legacy entries use exact retained SQL content until rebuilt; damaged new-format manifests never fall back. Archive-only protected reads require a matching global identity. Content expires independently. Exact message endpoints use the same selection; Gateway reads also recheck the storage identity. A missing or corrupt required archive returns unavailable without SQL fallback. Catalogs published before the global identity index retain scoped lookup compatibility; reclamation must require complete identity coverage. A required disclosure receipt still commits in the final authorized transaction.
 
 `migrations/0136_audit_review_withholding.sql` retains a scoped digest when contradictory automatic review evidence makes a reason unsafe to disclose. Expiry of one contradictory event cannot make that reason visible again. A single grouped scan backfills historical identities, and a partial expression index bounds insertion and lifecycle lookups. The marker contains no reason text and is released when authorized lifecycle deletion removes the review evidence or completes the Agent purge.
 
@@ -92,7 +92,11 @@ graph TD
 
 ## Changelog
 
+- 2026-12-08 13:33: Reconcile sealed content archival with independent credential ownership and mount validation. (authoring-run/8fc0643f-8dc2-4562-bd2c-f86f5e412746 - 5706a1656311b4ddfd23b1d68f0643f0233ec14b)
+
 - 2026-12-08 13:28: Trace independent archive credential ownership and database CA mount validation. (authoring-run/5c1d962f-98d1-49ec-8181-3fba67a6ffb3 - 160655e1c0ab57c58892e24dcafb70f62c455b80)
+
+- 2026-12-08 13:06: Integrate versioned sealed content publication, upgrade recovery and exact protected reads. (authoring-run/8fc0643f-8dc2-4562-bd2c-f86f5e412746 - 160655e1c0ab57c58892e24dcafb70f62c455b80)
 
 - 2026-12-08 13:02: Reconcile private retrieval with guarded archive diagnostics and the API audit settings. (authoring-run/79e9591d-ffc1-4cbc-988c-24d49eb0e1f0 - c218480730f589ff6393fc6e703329dfa69ff8d8)
 

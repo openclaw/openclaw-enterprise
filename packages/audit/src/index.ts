@@ -294,6 +294,7 @@ export { AuditWriteFailure, BackgroundAuditDelivery } from "./background-deliver
 export type { AuditDeliveryHealth, BackgroundAuditDeliveryOptions } from "./background-delivery.ts";
 
 export {
+  auditContentBinding,
   auditContentCipher,
   effectiveCapturePolicy,
   prepareRuntimeAuditContent,

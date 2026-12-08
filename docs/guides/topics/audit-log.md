@@ -283,10 +283,9 @@ and the [effective Namespace policy](../../reference/api.md#get-namespacesnamesp
 With direct `read_audit` and `read_audit_content` grants, request the event page
 with `projectionVersion=6`. Use the event ID and a descriptor’s `ref` to
 [read the encrypted record](../../reference/api.md#get-namespacesnamespaceidagentsagentidauditeventsauditeventidcontentref).
-OCC decrypts it for the authorized response. A descriptor can remain after expiry.
+OCC opens either copy with the [content key ring](../../reference/settings/production.md#control-plane-audit). Expiry can leave a descriptor.
 
-Treat the result as sensitive. Filters remove recognized credentials and limit
-attachment details, but arbitrary text can still contain secrets.
+Treat the result as sensitive. Filtered text can still contain secrets.
 
 A Gateway revision keeps its original conversation access while its
 original ConfigMap remains in place. If Compute must recreate the ConfigMap,

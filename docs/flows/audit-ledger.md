@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-08"
-last_updated_session: "authoring-run/43901a92-d47f-4110-b71f-c5a81ad0eb17"
+last_updated_session: "authoring-run/8fc0643f-8dc2-4562-bd2c-f86f5e412746"
 ---
 
 # Audit ledger flow
@@ -145,7 +145,7 @@ an empty page. When a receipt is required, it inserts that same metadata
 directly with `appendAuditReceipt` and skips the queue. A failed insert withholds data. Both modes recheck the session and confirm commit. Cursors remain encrypted and scoped to session,
 Agent and window.
 
-`packages/occ/src/state/postgres-unified-audit.ts:postgresUnifiedAudit` merges verified archive candidates and PostgreSQL before the existing scoped projection. It checks exact identity and the extra row used for pagination. Missing required evidence or a changed generation withholds the result; the API never falls back to stale SQL. Exact message and content reads use the same boundary. See the [archive flow](audit-archive.md) for the private service and bounded scan.
+`packages/occ/src/state/postgres-unified-audit.ts:postgresUnifiedAudit` merges verified archive candidates and PostgreSQL before the existing scoped projection. It checks exact identity and the extra row used for pagination. Missing required evidence or a changed generation withholds the result; the API never falls back to stale SQL. Exact content reads open the original sealed bytes after post-I/O authorization; legacy catalog entries retain exact SQL reads until rebuilt. Content expiry remains independent. Exact message reads use the same boundary. See the [archive flow](audit-archive.md) for the private service and bounded scan.
 
 ### 6. Runtime producers deliver observations in the background
 
@@ -250,6 +250,8 @@ Archive Jobs retain claim identity and isolate mounts; lock retries gate status,
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-08 13:06: Link sealed archive reads and upgrade compatibility. (authoring-run/8fc0643f-8dc2-4562-bd2c-f86f5e412746 - 160655e1c0ab57c58892e24dcafb70f62c455b80)
 
 - 2026-12-08 12:52: Trace unified reads through the corrected archive Jobs and State fences. (authoring-run/43901a92-d47f-4110-b71f-c5a81ad0eb17 - 1fa86cf3fa32bc24a333ee3309b9825fe43266e8)
 

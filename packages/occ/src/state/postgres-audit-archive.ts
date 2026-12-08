@@ -9,7 +9,14 @@ import {
   writeArchiveBatch,
   type ArchivePointer,
   type ArchiveRecord,
+  type ArchiveFile,
 } from "./audit-archive-catalog.ts";
+
+import {
+  MAX_PROTECTED_BATCH_BYTES,
+  writeProtectedManifest,
+  type ProtectedSource,
+} from "./audit-archive-protected.ts";
 
 type Writer = ReturnType<typeof createArchiveWriter>;
 type StateRow = {
@@ -223,11 +230,96 @@ export class PostgresAuditArchiveWorker {
         reasonCode: null,
       });
       const previous = pointer(state);
-      const contentRefs = await this.contentRefs(client, state.job_ids!);
+      // Size inherited jobs before reading any bytea values into memory.
+      const protectedBytes = await this.protectedSize(client, state.job_ids!);
+      if (protectedBytes > MAX_PROTECTED_BATCH_BYTES) {
+        await this.abandonForSplit(client, state);
+        await this.cancel(client, state, "AUDIT_ARCHIVE_RETRY_SPLIT", deadline);
+        return;
+      }
+      if (availability.availableBytes < 16 * 1024 * 1024 + protectedBytes) {
+        // An interrupted pass may have consumed free space with verified but unpublished
+        // ciphertext. Clean only that fenced job rather than reserving its bytes twice.
+        const marker = `epochs/${state.epoch}/jobs/${state.job_id}/protected/snapshot`;
+        let staged = false;
+        try {
+          checkArchiveDeadline(deadline);
+          await writer.read(locationId, marker, 64);
+          staged = true;
+        } catch (error) {
+          if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+        }
+        if (staged) {
+          await this.abandonForSplit(client, state, false);
+          await this.cancel(client, state, "AUDIT_ARCHIVE_RETRY_SPLIT", deadline);
+        } else {
+          this.failure("AUDIT_ARCHIVE_FULL");
+        }
+        return;
+      }
+      const protectedSources = await this.protectedSources(client, state.job_ids!);
+      if (protectedSources.reduce((n, d) => n + (d.sealed?.byteLength ?? 0), 0) > MAX_PROTECTED_BATCH_BYTES) {
+        await this.abandonForSplit(client, state);
+        await this.cancel(client, state, "AUDIT_ARCHIVE_RETRY_SPLIT", deadline);
+        return;
+      }
+      const contentRefs = this.contentRefs(protectedSources);
+      const protectedFiles = new Map<string, ArchiveFile>();
       let next: ArchivePointer;
       try {
+        const checkDeadline = () => checkArchiveDeadline(deadline);
+        const boundedWriter = {
+          ...writer,
+          read: async (...args: Parameters<Writer["read"]>) => {
+            checkDeadline();
+            const value = await writer.read(...args);
+            checkDeadline();
+            return value;
+          },
+          writeImmutable: async (...args: Parameters<Writer["writeImmutable"]>) => {
+            checkDeadline();
+            await writer.writeImmutable(...args);
+            checkDeadline();
+          },
+        };
+        const directory = `epochs/${state.epoch}/jobs/${state.job_id}`;
+        if (protectedSources.length) {
+          // A retry may not publish a job containing ciphertext staged from a
+          // different descriptor/deadline snapshot after an interrupted pass.
+          const marker = `${directory}/protected/snapshot`;
+          const expected = Buffer.from(this.protectedHash(protectedSources));
+          try {
+            await boundedWriter.writeImmutable(locationId, marker, expected);
+          } catch (error) {
+            if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) {
+              throw error;
+            }
+          }
+          const actual = await boundedWriter.read(locationId, marker, expected.byteLength);
+          if (!Buffer.from(actual).equals(expected)) {
+            throw Object.assign(new Error("Protected archive staging changed."), {
+              code: "AUDIT_ARCHIVE_STAGING_CORRUPT",
+            });
+          }
+        }
+        for (const row of rows) {
+          const items = protectedSources.filter((d) => d.eventId === row.id);
+          if (items.length) {
+            protectedFiles.set(
+              row.id,
+              await writeProtectedManifest(
+                boundedWriter,
+                locationId,
+                directory,
+                scope(row),
+                row.id,
+                items,
+              ),
+            );
+          }
+        }
         next = await writeArchiveBatch(
-          writer,
+          boundedWriter,
           {
             installationId: state.installation_id,
             locationId,
@@ -241,6 +333,7 @@ export class PostgresAuditArchiveWorker {
           rows,
           deadline,
           contentRefs,
+          protectedFiles,
         );
       } catch (error) {
         if (
@@ -269,11 +362,13 @@ export class PostgresAuditArchiveWorker {
         const checked = await this.sources(client, state.job_ids!, true);
         if (
           hashRows(checked) !== hashRows(rows) ||
-          JSON.stringify([...contentRefs]) !==
-            JSON.stringify([...(await this.contentRefs(client, state.job_ids!))]) ||
+          this.protectedHash(protectedSources) !==
+            this.protectedHash(await this.protectedSources(client, state.job_ids!)) ||
           !(await this.eligible(client, checked))
         ) {
-          throw new Error("Archive source changed before publication.");
+          throw Object.assign(new Error("Archive source changed before publication."), {
+            code: "AUDIT_ARCHIVE_SOURCE_CHANGED",
+          });
         }
         await client.query(
           `UPDATE occ.audit_archive_state SET generation=$2,catalog_key=$3,catalog_sha256=$4,batch_id=$5,scan_at=$6::timestamptz,scan_id=$7,job_id=NULL,job_ids=NULL,job_failures=0,job_abandon=false WHERE installation_id=$1`,
@@ -304,6 +399,14 @@ export class PostgresAuditArchiveWorker {
         }
         const current = await this.state(client).catch(() => undefined);
         if (current?.batch_id !== state.job_id) {
+          if (
+            error instanceof Error &&
+            "code" in error &&
+            error.code === "AUDIT_ARCHIVE_SOURCE_CHANGED"
+          ) {
+            await this.cancel(client, state);
+            return;
+          }
           throw error;
         }
       }
@@ -395,14 +498,47 @@ export class PostgresAuditArchiveWorker {
       s.volume_verified = true;
     }
   }
-  private async contentRefs(c: pg.PoolClient, ids: string[]): Promise<Map<string, string[]>> {
-    const rows = await c.query<{ event_id: string; ref: string }>(
-      `SELECT event_id,ref::text AS ref FROM occ.audit_content_descriptors WHERE event_id=ANY($1::text[]) AND ref IS NOT NULL ORDER BY event_id,ref`,
+  private async protectedSize(c: pg.PoolClient, ids: string[]): Promise<number> {
+    const r = await c.query<{ bytes: string }>(`SELECT coalesce(sum(p.stored_bytes),0)::text AS bytes FROM occ.audit_content_descriptors d JOIN occ.audit_content_payloads p USING(ref) WHERE d.event_id=ANY($1::text[]) AND d.removed_at IS NULL AND d.expires_at>clock_timestamp()`, [ids]);
+    const bytes = Number(r.rows[0]?.bytes);
+    return Number.isSafeInteger(bytes) && bytes >= 0 ? bytes : MAX_PROTECTED_BATCH_BYTES + 1;
+  }
+  private async abandonForSplit(c: pg.PoolClient, s: StateRow, split = true) {
+    await c.query(`UPDATE occ.audit_archive_state SET job_abandon=true,batch_rows=CASE WHEN $3 THEN greatest(1,least(batch_rows,cardinality(job_ids))/2) ELSE batch_rows END WHERE installation_id=$1 AND job_id=$2 AND batch_id IS DISTINCT FROM $2::uuid`, [s.installation_id,s.job_id,split]);
+    s.job_abandon = true;
+  }
+  private async protectedSources(c: pg.PoolClient, ids: string[]): Promise<ProtectedSource[]> {
+    const result = await c.query<ProtectedSource>(
+      `SELECT d.event_id AS "eventId",d.ordinal,d.namespace_id AS "namespaceId",d.agent_id AS "agentId",d.kind,d.original_status AS status,d.policy_version AS "policyVersion",d.ref::text AS ref,
+      to_char(d.expires_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "expiresAt",
+      to_char(d.removed_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "removedAt",d.removal_reason AS "removalReason",
+      p.key_id AS "keyId",p.media_type AS "mediaType",p.sealed
+      FROM occ.audit_content_descriptors d JOIN occ.audit_events e ON e.id=d.event_id
+      LEFT JOIN occ.audit_content_payloads p ON p.ref=d.ref AND p.installation_id=(SELECT id FROM occ.installation) AND d.removed_at IS NULL AND d.expires_at>clock_timestamp()
+      WHERE d.event_id=ANY($1::text[]) AND e.namespace_id=d.namespace_id AND e.resource_kind='agent' AND e.resource_id=d.agent_id ORDER BY d.event_id,d.ordinal`,
       [ids],
     );
+    return result.rows;
+  }
+  private protectedHash(rows: readonly ProtectedSource[]) {
+    return archiveSha256(
+      JSON.stringify(
+        rows.map(({ sealed, ...rest }) => ({
+          ...rest,
+          sealed: sealed ? archiveSha256(sealed) : null,
+        })),
+      ),
+    );
+  }
+  private contentRefs(rows: readonly ProtectedSource[]): Map<string, string[]> {
     const refs = new Map<string, string[]>();
-    for (const row of rows.rows) {
-      refs.set(row.event_id, [...(refs.get(row.event_id) ?? []), row.ref]);
+    for (const row of rows) {
+      if (row.ref) {
+        refs.set(row.eventId, [...(refs.get(row.eventId) ?? []), row.ref]);
+      }
+    }
+    for (const values of refs.values()) {
+      values.sort();
     }
     return refs;
   }
@@ -472,17 +608,36 @@ export class PostgresAuditArchiveWorker {
       },
     };
     const reader = old ? createArchiveCatalogReader(boundedReader, old) : undefined;
+    const sizes = await c.query<{ event_id: string; bytes: string }>(
+      `SELECT d.event_id,sum(p.stored_bytes)::text AS bytes FROM occ.audit_content_descriptors d JOIN occ.audit_content_payloads p USING(ref) WHERE d.event_id=ANY($1::text[]) AND d.removed_at IS NULL AND d.expires_at>clock_timestamp() GROUP BY d.event_id`,
+      [result.rows.map((r) => r.id)],
+    );
+    const byId = new Map(sizes.rows.map((r) => [r.event_id, Number(r.bytes)]));
     const selected: ArchiveRecord[] = [];
+    let bytes = 0;
+    let last = result.rows[0]!;
     try {
       for (const row of result.rows) {
         checkArchiveDeadline(deadline);
         if (Buffer.byteLength(row.details) > 16384) {
           this.failure("AUDIT_ARCHIVE_RECORD_TOO_LARGE");
+          last = row;
           continue;
         }
-        if (!reader || !(await reader.find(scope(row), row.id))) {
+        const existing = reader ? await reader.find(scope(row), row.id) : undefined;
+        if (!existing || existing.protectedFormat !== 1) {
+          const size = byId.get(row.id) ?? 0;
+          if (bytes + size > MAX_PROTECTED_BATCH_BYTES) {
+            if (!selected.length) {
+              this.failure("AUDIT_ARCHIVE_RETRY_DEFERRED");
+              last = row;
+            }
+            break;
+          }
+          bytes += size;
           selected.push(row);
         }
+        last = row;
       }
     } catch (error) {
       const code =
@@ -517,7 +672,6 @@ export class PostgresAuditArchiveWorker {
       );
       return;
     }
-    const last = result.rows.at(-1)!;
     await c.query(
       `UPDATE occ.audit_archive_state SET scan_at=CASE WHEN $4::uuid IS NULL THEN $2::timestamptz ELSE scan_at END,scan_id=CASE WHEN $4::uuid IS NULL THEN $3 ELSE scan_id END,job_id=$4,job_ids=$5,job_failures=0 WHERE installation_id=$1 AND job_id IS NULL AND cleanup_epoch IS NULL AND generation=$6`,
       [

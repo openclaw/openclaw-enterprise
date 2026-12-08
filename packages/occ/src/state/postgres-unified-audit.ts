@@ -16,7 +16,9 @@ import {
   type ArchiveEvidenceClient,
   type ArchiveRelation,
   type ArchivePosition,
+  type ArchiveEvidenceResponse,
 } from "./audit-archive-evidence.ts";
+import type { ArchiveDescriptor } from "./audit-archive-protected.ts";
 import type { ArchiveRecord } from "./audit-archive-catalog.ts";
 import {
   findAgentAuditContent,
@@ -28,8 +30,20 @@ import {
 type Hot = { id: string; occurredAt: string; action: string; details: Record<string, unknown> };
 type HotBatch = { rows: Hot[]; boundary?: ArchivePosition };
 type Request =
-  | { selection: AgentAuditSelection; eventId?: never; verifyIds?: never }
-  | { eventId: string; selection?: never; verifyIds?: readonly string[] };
+  | {
+      selection: AgentAuditSelection;
+      eventId?: never;
+      verifyIds?: never;
+      contentRef?: never;
+      includeDescriptors?: never;
+    }
+  | {
+      eventId: string;
+      contentRef?: string;
+      includeDescriptors?: boolean;
+      selection?: never;
+      verifyIds?: readonly string[];
+    };
 const sourceColumns =
   "id,occurred_at,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome,details";
 const input = (parameter: string) => `archive_input AS MATERIALIZED (
@@ -38,14 +52,21 @@ const input = (parameter: string) => `archive_input AS MATERIALIZED (
     x.details::jsonb AS details,x."agentId" AS agent_id
   FROM jsonb_to_recordset(${parameter}::jsonb) AS x(id text,"occurredAt" text,kind text,"actorId" text,action text,"namespaceId" text,"resourceKind" text,"resourceId" text,outcome text,details text,"agentId" text)
 )`;
+const descriptorInput = (parameter: string) => `archive_descriptor_input AS MATERIALIZED (
+ SELECT x."eventId" AS event_id,x.ordinal::smallint AS ordinal,x."namespaceId" AS namespace_id,x."agentId" AS agent_id,x.kind,x.status AS original_status,x."policyVersion" AS policy_version,x.ref::uuid AS ref,x."expiresAt"::timestamptz AS expires_at,x."removedAt"::timestamptz AS removed_at,x."removalReason" AS removal_reason
+ FROM jsonb_to_recordset(${parameter}::jsonb) AS x("eventId" text,ordinal integer,"namespaceId" text,"agentId" text,kind text,status text,"policyVersion" text,ref text,"expiresAt" text,"removedAt" text,"removalReason" text)
+)`;
 function overlay(
   query: AuditQuery,
   records: readonly ArchiveRecord[],
+  descriptors: readonly ArchiveDescriptor[],
   boundary?: ArchivePosition,
 ): AuditQuery {
   return async (statement, parameters = []) => {
     const values = [...parameters];
-    let selected = statement.replaceAll("occ.audit_events", "audit_source");
+    let selected = statement
+      .replaceAll("occ.audit_events", "audit_source")
+      .replaceAll("occ.audit_content_descriptors", "audit_descriptors");
     // A verified archive record carries the historical owner even after the
     // operational revision has been removed.
     selected = selected
@@ -67,12 +88,16 @@ function overlay(
       values.push(boundary.occurredAt, boundary.id);
     }
     const archiveSql = input(`$${values.length + 1}`);
+    const descriptorSql = descriptorInput(`$${values.length + 2}`);
     return query(
-      `WITH ${archiveSql}, audit_source AS NOT MATERIALIZED (
+      `WITH ${archiveSql}, ${descriptorSql}, audit_descriptors AS NOT MATERIALIZED (
+      SELECT d.event_id,d.ordinal,d.namespace_id,d.agent_id,d.kind,d.original_status,d.policy_version,d.ref,CASE WHEN a.expires_at IS NULL THEN d.expires_at ELSE least(d.expires_at,a.expires_at) END AS expires_at,coalesce(d.removed_at,a.removed_at) AS removed_at,coalesce(d.removal_reason,a.removal_reason) AS removal_reason FROM occ.audit_content_descriptors d LEFT JOIN archive_descriptor_input a USING(event_id,ordinal)
+      UNION ALL SELECT a.* FROM archive_descriptor_input a WHERE NOT EXISTS(SELECT 1 FROM occ.audit_content_descriptors d WHERE d.event_id=a.event_id AND d.ordinal=a.ordinal)
+    ), audit_source AS NOT MATERIALIZED (
       SELECT ${sourceColumns} FROM occ.audit_events e WHERE NOT EXISTS (SELECT 1 FROM archive_input a WHERE a.id=e.id)
       UNION ALL SELECT ${sourceColumns} FROM archive_input
     ) ${selected}`,
-      [...values, JSON.stringify(records)],
+      [...values, JSON.stringify(records), JSON.stringify(descriptors)],
     );
   };
 }
@@ -129,6 +154,7 @@ export function postgresUnifiedAudit(
       installationId: string,
       boundary: ArchivePosition | undefined,
       unit: PlatformUnitOfWork,
+      response: ArchiveEvidenceResponse,
     ) => Promise<AgentAuditReadStep<PlatformUnitOfWork, T>>,
   ): Promise<AgentAuditReadPlan<PlatformUnitOfWork, T> | undefined> {
     const installation = await unit.installations.getInstallation();
@@ -158,7 +184,11 @@ export function postgresUnifiedAudit(
         const scope = { installationId: installation.id, namespaceId, agentId };
         const requested = request.selection
           ? { selection: request.selection }
-          : { eventId: request.eventId };
+          : {
+              eventId: request.eventId,
+              ...(request.contentRef ? { contentRef: request.contentRef } : {}),
+              ...(request.includeDescriptors ? { includeDescriptors: true } : {}),
+            };
         const hotIds = [
           ...new Set([...selected.rows.map((row) => row.id), ...(request.verifyIds ?? [])]),
         ];
@@ -170,9 +200,22 @@ export function postgresUnifiedAudit(
           relations,
           ...(selected.boundary ? { hotBoundary: selected.boundary } : {}),
         });
-        const { records, boundary } = response;
+        const { records, descriptors, legacyDescriptorIds, boundary } = response;
         if (
           !Array.isArray(records) ||
+          typeof response.identityCoverage !== "boolean" ||
+          !Array.isArray(descriptors) ||
+          !Array.isArray(legacyDescriptorIds) ||
+          legacyDescriptorIds.length > records.length ||
+          new Set(legacyDescriptorIds).size !== legacyDescriptorIds.length ||
+          legacyDescriptorIds.some((id) => !records.some((r) => r.id === id)) ||
+          descriptors.length > ARCHIVE_READ_MAX_RECORDS * 16 ||
+          descriptors.some(
+            (d) =>
+              d.namespaceId !== namespaceId ||
+              d.agentId !== agentId ||
+              !records.some((r) => r.id === d.eventId),
+          ) ||
           records.length > ARCHIVE_READ_MAX_RECORDS ||
           new Set(records.map((r) => r.id)).size !== records.length ||
           records.some(
@@ -216,12 +259,29 @@ export function postgresUnifiedAudit(
             if (result.rows.length) {
               return archiveUnavailable();
             }
+            if (legacyDescriptorIds.length) {
+              const retained = await query(currentUnit)("SELECT id FROM occ.audit_events WHERE id=ANY($1::text[])", [legacyDescriptorIds]);
+              if (retained.rows.length !== legacyDescriptorIds.length) return archiveUnavailable();
+            }
+            const mismatched =
+              request.contentRef ||
+              request.includeDescriptors ||
+              request.selection?.projectionVersion === 6
+                ? await query(currentUnit)(
+                    `WITH ${descriptorInput("$1")} SELECT 1 FROM occ.audit_content_descriptors d WHERE d.event_id=ANY($2::text[]) AND NOT EXISTS (SELECT 1 FROM archive_descriptor_input a WHERE a.event_id=d.event_id AND a.ordinal=d.ordinal AND a.namespace_id=d.namespace_id AND a.agent_id=d.agent_id AND a.kind=d.kind AND a.original_status=d.original_status AND a.policy_version=d.policy_version AND a.ref IS NOT DISTINCT FROM d.ref) LIMIT 1`,
+                    [JSON.stringify(descriptors), records.filter((r) => !legacyDescriptorIds.includes(r.id)).map((r) => r.id)],
+                  )
+                : { rows: [] };
+            if (mismatched.rows.length) {
+              return archiveUnavailable();
+            }
           }
           return finish(
-            overlay(query(currentUnit), records, boundary),
+            overlay(query(currentUnit), records, descriptors, boundary),
             installation.id,
             boundary,
             currentUnit,
+            response,
           );
         };
       },
@@ -263,7 +323,11 @@ export function postgresUnifiedAudit(
             currentUnit,
             namespaceId,
             agentId,
-            { eventId: ids[0]!, verifyIds: ids },
+            {
+              eventId: ids[0]!,
+              verifyIds: ids,
+              includeDescriptors: original.projectionVersion === 6,
+            },
             async (verifiedQuery, installationId) => {
               const selectedQuery: AuditQuery = (statement, parameters = []) =>
                 verifiedQuery(
@@ -348,9 +412,57 @@ export function postgresUnifiedAudit(
       eventId: string,
       ref: string,
     ) =>
-      prepare(unit, namespaceId, agentId, { eventId }, async (q) => ({
-        kind: "ready",
-        value: await findAgentAuditContent(q, namespaceId, agentId, eventId, ref),
-      })),
+      prepare(
+        unit,
+        namespaceId,
+        agentId,
+        { eventId, contentRef: ref },
+        async (q, _id, _boundary, _currentUnit, response) => {
+          if (!response.records.some((r) => r.id === eventId) || response.legacyDescriptorIds.includes(eventId)) {
+            return {
+              kind: "ready",
+              value: await findAgentAuditContent(q, namespaceId, agentId, eventId, ref),
+            };
+          }
+          const found = await q(
+            `SELECT d.ordinal,d.kind,d.original_status,d.policy_version,d.ref::text AS ref,d.expires_at,p.key_id,p.media_type,encode(sha256(p.sealed),'hex') AS sealed_sha256 FROM occ.audit_content_descriptors d LEFT JOIN occ.audit_content_payloads p ON p.ref=d.ref WHERE d.namespace_id=$1 AND d.agent_id=$2 AND d.event_id=$3 AND d.ref=$4::uuid AND d.removed_at IS NULL AND d.expires_at>clock_timestamp()`,
+            [namespaceId, agentId, eventId, ref],
+          );
+          const d = found.rows[0] as
+            | {
+                ordinal: number;
+                kind: string;
+                original_status: string;
+                policy_version: string;
+                ref: string;
+                expires_at: Date;
+                key_id: string | null;
+                media_type: string | null;
+                sealed_sha256: string | null;
+              }
+            | undefined;
+          if (!d) {
+            return { kind: "ready", value: undefined };
+          }
+          const item = response.protectedContent;
+          if (
+            !item ||
+            item.ordinal !== d.ordinal ||
+            item.payload.descriptor.kind !== d.kind ||
+            item.payload.descriptor.status !== d.original_status ||
+            item.payload.descriptor.capturePolicyVersion !== d.policy_version ||
+            !("ref" in item.payload.descriptor) ||
+            item.payload.descriptor.ref !== ref ||
+            Date.parse(item.payload.expiresAt) < d.expires_at.getTime() ||
+            (d.sealed_sha256 !== null &&
+              (d.sealed_sha256 !== item.ciphertextSha256 ||
+                d.key_id !== item.payload.keyId ||
+                d.media_type !== item.payload.mediaType))
+          ) {
+            return archiveUnavailable();
+          }
+          return { kind: "ready", value: item.payload };
+        },
+      ),
   };
 }

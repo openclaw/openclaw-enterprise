@@ -9,6 +9,13 @@ import {
   type ArchiveRecord,
   type ArchiveScope,
 } from "./audit-archive-catalog.ts";
+import {
+  readProtectedManifest,
+  readProtectedCiphertext,
+  publicArchiveDescriptor,
+  type ArchiveDescriptor,
+  type ArchivedProtectedContent,
+} from "./audit-archive-protected.ts";
 import type { createArchiveReader } from "./audit-archive-storage.ts";
 
 export const ARCHIVE_READ_MAX_RECORDS = 1001;
@@ -23,6 +30,8 @@ export interface ArchiveEvidenceRequest {
   readonly scope: ArchiveScope;
   readonly selection?: AgentAuditSelection;
   readonly eventId?: string;
+  readonly contentRef?: string;
+  readonly includeDescriptors?: boolean;
   readonly hotIds: readonly string[];
   readonly relations: readonly ArchiveRelation[];
   readonly hotBoundary?: ArchivePosition;
@@ -31,6 +40,10 @@ export interface ArchiveEvidenceResponse {
   /** Reclamation callers must require complete global event identity coverage. */
   readonly identityCoverage: boolean;
   readonly records: readonly ArchiveRecord[];
+  readonly descriptors: readonly ArchiveDescriptor[];
+  /** Legacy entries require their exact retained SQL event and descriptors. */
+  readonly legacyDescriptorIds: readonly string[];
+  readonly protectedContent?: ArchivedProtectedContent;
   /** All candidates at or above this position were scanned; absent means the range is exhausted. */
   readonly boundary?: ArchivePosition;
 }
@@ -86,7 +99,17 @@ export async function readArchiveEvidence(
       return archiveUnavailable();
     }
   };
-  const { pointer, scope, selection, eventId, hotIds, relations, hotBoundary } = request;
+  const {
+    pointer,
+    scope,
+    selection,
+    eventId,
+    contentRef,
+    includeDescriptors,
+    hotIds,
+    relations,
+    hotBoundary,
+  } = request;
   if (
     !pointer ||
     pointer.locationId !== locationId ||
@@ -127,7 +150,12 @@ export async function readArchiveEvidence(
               (typeof r.end !== "string" || !Number.isFinite(Date.parse(r.end)))))),
     ) ||
     (selection === undefined) === (eventId === undefined) ||
-    (eventId !== undefined && (typeof eventId !== "string" || eventId.length > 128))
+    (eventId !== undefined && (typeof eventId !== "string" || eventId.length > 128)) ||
+    (includeDescriptors !== undefined && typeof includeDescriptors !== "boolean") ||
+    (contentRef !== undefined &&
+      (eventId === undefined ||
+        typeof contentRef !== "string" ||
+        !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u.test(contentRef)))
   ) {
     return archiveUnavailable();
   }
@@ -204,6 +232,15 @@ export async function readArchiveEvidence(
     add(await catalog.find(scope, eventId!));
   }
   const globalIdentities = await catalog.identityCoverage();
+  if (contentRef && eventId && entries.has(eventId)) {
+    const exact = entries.get(eventId)!;
+    if (globalIdentities) {
+      const identity = await catalog.findIdentity(eventId);
+      if (!identity || JSON.stringify(identity) !== JSON.stringify(exact)) return archiveUnavailable();
+    } else if (!hotIds.includes(eventId)) {
+      return archiveUnavailable();
+    }
+  }
   for (const id of hotIds) {
     checkBudget();
     const entry = globalIdentities ? await catalog.findIdentity(id) : await catalog.find(scope, id);
@@ -303,11 +340,34 @@ export async function readArchiveEvidence(
     }
   }
   await materialize();
+  const descriptors: ArchiveDescriptor[] = [];
+  let protectedContent: ArchivedProtectedContent | undefined;
+  const legacyDescriptorIds: string[] = [];
+  for (const entry of contentRef || includeDescriptors || selection?.projectionVersion === 6
+    ? entries.values()
+    : []) {
+    checkBudget();
+    if (entry.protectedFormat === undefined) {
+      legacyDescriptorIds.push(entry.id);
+      continue;
+    }
+    const items = await readProtectedManifest(reader, locationId, entry);
+    descriptors.push(...items.map(publicArchiveDescriptor));
+    if (contentRef && entry.id === eventId) {
+      const item = items.find((d) => d.ref === contentRef);
+      if (item) {
+        protectedContent = await readProtectedCiphertext(reader, locationId, item);
+      }
+    }
+  }
   checkBudget();
   await verifyVolume();
   return {
     identityCoverage: globalIdentities,
     records: [...records.values()],
+    descriptors,
+    legacyDescriptorIds,
+    ...(protectedContent ? { protectedContent } : {}),
     ...(boundary ? { boundary } : {}),
   };
 }

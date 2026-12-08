@@ -109,7 +109,7 @@ export interface ProtectedAuditContent {
   readonly payload?: SealedAuditContent;
 }
 
-function aad(
+export function auditContentBinding(
   scope: AuditContentScope,
   ref: string,
   kind: AuditContentKind,
@@ -253,7 +253,7 @@ export function auditContentCipher(secret: AuditContentSecret) {
               .subarray(0, 12)
           : randomBytes(12);
         const cipher = createCipheriv("aes-256-gcm", key, nonce);
-        cipher.setAAD(aad(scope, ref, kind, policy.version));
+        cipher.setAAD(auditContentBinding(scope, ref, kind, policy.version));
         const encrypted = Buffer.concat([cipher.update(bounded.text, "utf8"), cipher.final()]);
         return {
           descriptor,
@@ -277,7 +277,7 @@ export function auditContentCipher(secret: AuditContentSecret) {
       const bytes = Buffer.from(payload.sealed, "base64");
       const decipher = createDecipheriv("aes-256-gcm", decryptKey, bytes.subarray(0, 12));
       decipher.setAAD(
-        aad(
+        auditContentBinding(
           scope,
           payload.descriptor.ref,
           payload.descriptor.kind,

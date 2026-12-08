@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
-import { mkdir, mkdtemp, readFile, rename, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createServer, type Server } from "node:http";
@@ -1423,6 +1423,14 @@ test(
             .json()
             .data.events.some((event: { id: string }) => event.id === deletedEventId),
         );
+        // Give this item a short independent deadline before publication. Its metadata remains retained.
+        const expiryAt = Date.now() + 25_000;
+        await withPool(verifiedMigrationUrl, (migrator: pg.Pool) =>
+          migrator.query(
+            "UPDATE occ.audit_content_descriptors SET expires_at=$2::timestamptz WHERE ref=$1",
+            [descriptor.ref, new Date(expiryAt).toISOString()],
+          ),
+        );
         const archivePool = new pg.Pool({
           connectionString: databaseUrl,
           max: 1,
@@ -1646,14 +1654,59 @@ test(
           } finally {
             await rename(`${overlapIndex}.detached`, overlapIndex);
           }
-          // Only this disposable database permits source removal. Preserve descriptors so
-          // the reader must resolve their exact event through the published catalog.
+          const protectedEntry = await disk.catalog.find(scope, protectedEvent.id);
+          assert.ok(protectedEntry?.protected);
+          const manifestPath = join(archiveDirectory, protectedEntry.protected.key);
+          const manifestBytes = await readFile(manifestPath);
+          const manifest = JSON.parse(manifestBytes.toString("utf8"));
+          const item = manifest.items.find(
+            (value: { ref: string }) => value.ref === descriptor.ref,
+          );
+          assert.ok(item?.ciphertext && item.binding && item.keyId);
+          const sealedPath = join(archiveDirectory, item.ciphertext.key);
+          const sealed = await readFile(sealedPath);
+          const sqlSealed = await pool.query(
+            "SELECT sealed FROM occ.audit_content_payloads WHERE ref=$1",
+            [descriptor.ref],
+          );
+          assert.deepEqual(
+            sealed,
+            sqlSealed.rows[0].sealed,
+            "the archive copies M4 ciphertext without opening or resealing it",
+          );
+          assert.ok(!manifestBytes.includes(Buffer.from(contentBefore.json().data.content)));
+          // A published protected file is authoritative even while the SQL copy remains.
+          await rename(sealedPath, `${sealedPath}.detached`);
+          try {
+            assert.equal((await inject("GET", contentPath)).statusCode, 503);
+          } finally {
+            await rename(`${sealedPath}.detached`, sealedPath);
+          }
+          const damaged = Buffer.from(sealed);
+          damaged[damaged.length - 1] = damaged[damaged.length - 1]! ^ 1;
+          await writeFile(sealedPath, damaged);
+          try {
+            const corrupt = await inject("GET", contentPath);
+            assert.equal(corrupt.statusCode, 503, corrupt.body);
+            assert.equal(corrupt.json().data, undefined);
+          } finally {
+            await writeFile(sealedPath, sealed);
+          }
+          // Remove every original event, descriptor and payload only in this disposable database.
           await withPool(verifiedMigrationUrl, async (migrator: pg.Pool) => {
             const c = await migrator.connect();
             try {
               await c.query("BEGIN");
               await c.query(
                 "ALTER TABLE occ.audit_content_descriptors DROP CONSTRAINT audit_content_descriptors_event_id_fkey",
+              );
+              await c.query(
+                "DELETE FROM occ.audit_content_payloads p USING occ.audit_content_descriptors d WHERE p.ref=d.ref AND d.event_id=ANY($1::text[])",
+                [ids],
+              );
+              await c.query(
+                "DELETE FROM occ.audit_content_descriptors WHERE event_id=ANY($1::text[])",
+                [ids],
               );
               await c.query("SET LOCAL occ.audit_retention_delete='on'");
               await c.query("DELETE FROM occ.audit_events WHERE id=ANY($1::text[])", [
@@ -1700,6 +1753,118 @@ test(
           const contentAfter = await inject("GET", contentPath);
           assert.equal(contentAfter.statusCode, 200, contentAfter.body);
           assert.deepEqual(contentAfter.json().data, contentBefore.json().data);
+          assert.equal(contentAfter.headers["cache-control"], "no-store");
+          assert.equal(
+            (
+              await pool.query("SELECT 1 FROM occ.audit_content_descriptors WHERE event_id=$1", [
+                protectedEvent.id,
+              ])
+            ).rowCount,
+            0,
+          );
+          assert.equal(
+            (
+              await pool.query("SELECT 1 FROM occ.audit_content_payloads WHERE ref=$1", [
+                descriptor.ref,
+              ])
+            ).rowCount,
+            0,
+          );
+          const newKey = "audit-content-rotation-key-at-least-32-bytes-002";
+          const rotated = await createPostgresAgentApp(child, {
+            label: "agent-audit",
+            authSecret,
+            requestAudit: true,
+            archiveEvidenceClient: evidenceClient,
+            appOptions: {
+              agentAuditCursorSecret: authSecret,
+              auditContentSecret: { primary: newKey, previous: [authSecret] },
+            },
+          });
+          child.after(() => rotated.state.auditDelivery.close());
+          const rotatedRead = await fixture.inject("GET", contentPath, undefined, rotated.app);
+          assert.equal(rotatedRead.statusCode, 200, rotatedRead.body);
+          assert.deepEqual(rotatedRead.json().data, contentBefore.json().data);
+          const missingKey = await createPostgresAgentApp(child, {
+            label: "agent-audit",
+            authSecret,
+            requestAudit: true,
+            archiveEvidenceClient: evidenceClient,
+            appOptions: { agentAuditCursorSecret: authSecret, auditContentSecret: newKey },
+          });
+          child.after(() => missingKey.state.auditDelivery.close());
+          const refusedKey = await fixture.inject("GET", contentPath, undefined, missingKey.app);
+          assert.equal(refusedKey.statusCode, 503, refusedKey.body);
+          assert.equal(refusedKey.json().data, undefined);
+          assert.ok(!refusedKey.body.includes(contentBefore.json().data.content));
+          // Revocation and logout can commit while the private file read is in flight.
+          const deniedEntered = Promise.withResolvers<void>();
+          const deniedRelease = Promise.withResolvers<void>();
+          holdEvidence = async () => {
+            deniedEntered.resolve();
+            await deniedRelease.promise;
+          };
+          const deniedPending = inject("GET", contentPath);
+          await deniedEntered.promise;
+          const restriction = `rst_${randomUUID()}`;
+          try {
+            await pool.query(
+              "INSERT INTO occ.iam_restrictions(id,action,resource_kind,resource_id,effect) VALUES($1,'read_audit_content','agent',$2,'deny')",
+              [restriction, target.agent.id],
+            );
+            deniedRelease.resolve();
+            assert.equal((await deniedPending).statusCode, 403);
+          } finally {
+            deniedRelease.resolve();
+            holdEvidence = undefined;
+            await withPool(verifiedMigrationUrl, (m: pg.Pool) =>
+              m.query("DELETE FROM occ.iam_restrictions WHERE id=$1", [restriction]),
+            );
+          }
+          const login = await app.inject({
+            method: "POST",
+            url: "/api/auth/sign-in/email",
+            headers: { host: "127.0.0.1" },
+            payload: adminAccount,
+          });
+          assert.equal(login.statusCode, 200, login.body);
+          const loginCookies = login.headers["set-cookie"];
+          assert.ok(loginCookies);
+          const loginCookie = cookieHeaderFromSetCookie(
+            Array.isArray(loginCookies) ? loginCookies : [loginCookies],
+          );
+          const logoutEntered = Promise.withResolvers<void>();
+          const logoutRelease = Promise.withResolvers<void>();
+          holdEvidence = async () => {
+            logoutEntered.resolve();
+            await logoutRelease.promise;
+          };
+          const loggedInRead = (async () =>
+            app.inject({
+              method: "GET",
+              url: contentPath,
+              headers: { host: "127.0.0.1", cookie: loginCookie },
+            }))();
+          await logoutEntered.promise;
+          try {
+            const logout = await rotated.app.inject({
+              method: "POST",
+              url: "/api/auth/sign-out",
+              headers: {
+                host: "127.0.0.1",
+                origin: "https://console.oce.localhost",
+                cookie: loginCookie,
+              },
+            });
+            assert.equal(logout.statusCode, 200, logout.body);
+            logoutRelease.resolve();
+            const loggedOut = await loggedInRead;
+            assert.equal(loggedOut.statusCode, 403, loggedOut.body);
+            assert.equal(loggedOut.json().data, undefined);
+          } finally {
+            logoutRelease.resolve();
+            holdEvidence = undefined;
+          }
           const messageAfter = await inject("GET", messagePath);
           assert.equal(messageAfter.statusCode, 200, messageAfter.body);
           assert.deepEqual(messageAfter.json().data, messageBefore.json().data);
@@ -1723,6 +1888,17 @@ test(
           child.after(() => strict.state.auditDelivery.close());
           const strictPath = `${base}?end=${encodeURIComponent(end)}&limit=2&projectionVersion=6`;
           const strictRead = () => fixture.inject("GET", strictPath, undefined, strict.app);
+          const strictContent = await fixture.inject("GET", contentPath, undefined, strict.app);
+          assert.equal(strictContent.statusCode, 200, strictContent.body);
+          assert.equal(
+            (
+              await pool.query(
+                "SELECT count(*)::int n FROM occ.audit_events WHERE action='audit.content.read' AND details->'__occAuditMetadata'->>'requestId'=$1",
+                [strictContent.json().meta.requestId],
+              )
+            ).rows[0].n,
+            1,
+          );
           const confirmed = await strictRead();
           assert.equal(confirmed.statusCode, 200, confirmed.body);
           assert.equal(
@@ -1736,12 +1912,20 @@ test(
           );
           await withPool(verifiedMigrationUrl, async (migrator: pg.Pool) => {
             await migrator.query(
-              "ALTER TABLE occ.audit_events ADD CONSTRAINT reject_archive_disclosure CHECK (action<>'openclaw.audit.agent.read') NOT VALID",
+              "ALTER TABLE occ.audit_events ADD CONSTRAINT reject_archive_disclosure CHECK (action NOT IN ('openclaw.audit.agent.read','audit.content.read')) NOT VALID",
             );
             try {
               const refused = await strictRead();
               assert.equal(refused.statusCode, 503, refused.body);
               assert.equal(refused.json().data, undefined);
+              const refusedContent = await fixture.inject(
+                "GET",
+                contentPath,
+                undefined,
+                strict.app,
+              );
+              assert.equal(refusedContent.statusCode, 503, refusedContent.body);
+              assert.equal(refusedContent.json().data, undefined);
               assert.equal((await inject("GET", otherPath)).statusCode, 200);
             } finally {
               await migrator.query(
@@ -1991,6 +2175,17 @@ test(
               (event: { id: string }) => event.id,
             ),
             expected,
+          );
+          await waitUntil("the archived content deadline", () => Date.now() >= expiryAt, {
+            timeoutMs: 30_000,
+            intervalMs: 100,
+          });
+          const expiredContent = await inject("GET", contentPath);
+          assert.equal(expiredContent.statusCode, 404, expiredContent.body);
+          const retainedEntry = await disk.catalog.find(scope, protectedEvent.id);
+          assert.ok(
+            retainedEntry && (await disk.catalog.read(retainedEntry)).id === protectedEvent.id,
+            "content expiry does not expire its event",
           );
           // In this disposable fixture, release lifecycle metadata only after the
           // catalog is invalidated and the last review event is removed.

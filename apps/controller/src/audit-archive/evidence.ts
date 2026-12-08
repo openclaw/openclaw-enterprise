@@ -12,7 +12,7 @@ import {
 
 export const archiveEvidencePath = "/internal/audit-archive/evidence";
 const MAX_REQUEST = 256 * 1024;
-const MAX_RESPONSE = 8 * 1024 * 1024;
+const MAX_RESPONSE = 12 * 1024 * 1024;
 const MAX_AGE = 30_000;
 export type ArchiveCredentialSource = string | (() => Promise<string | undefined>);
 export function archiveCredentialFile(path: string): () => Promise<string | undefined> {
@@ -103,7 +103,9 @@ export function createArchiveEvidenceClient(
           !("records" in value) ||
           !("identityCoverage" in value) ||
           typeof value.identityCoverage !== "boolean" ||
-          !Array.isArray(value.records)
+          !Array.isArray(value.records) ||
+          !("descriptors" in value) || !Array.isArray(value.descriptors) ||
+          !("legacyDescriptorIds" in value) || !Array.isArray(value.legacyDescriptorIds)
         ) {
           return archiveUnavailable();
         }

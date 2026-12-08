@@ -51,6 +51,9 @@ export type ArchiveIndexEntry = Readonly<{
   ordinal: number;
   recordSha256: string;
   contentRefs?: readonly string[];
+  protectedFormat?: 1;
+  protectedExpected?: boolean;
+  protected?: ArchiveFile;
 }>;
 type ArchivePositionLike = Readonly<{ occurredAt: string; id: string }>;
 type Pair = { key: string; value: ArchiveIndexEntry };
@@ -150,7 +153,7 @@ function readFailure(error: unknown): never {
   }
   return fail();
 }
-async function verified(
+export async function archiveVerified(
   reader: Reader,
   location: string,
   ref: ArchiveFile,
@@ -172,7 +175,7 @@ async function verified(
     return readFailure(error);
   }
 }
-async function readJson<T>(
+export async function archiveReadJson<T>(
   reader: Reader,
   location: string,
   ref: ArchiveFile,
@@ -180,7 +183,7 @@ async function readJson<T>(
 ): Promise<T> {
   try {
     return JSON.parse(
-      Buffer.from(await verified(reader, location, ref, max)).toString("utf8"),
+      Buffer.from(await archiveVerified(reader, location, ref, max)).toString("utf8"),
     ) as T;
   } catch (error) {
     if (budgetError(error) || archiveRetryCode(error)) {
@@ -189,7 +192,7 @@ async function readJson<T>(
     return fail();
   }
 }
-async function put(
+export async function archivePut(
   writer: Writer,
   location: string,
   directory: string,
@@ -208,7 +211,7 @@ async function put(
     exists = true;
   }
   try {
-    await verified(writer, location, { key, sha256 }, Math.max(MAX_NODE, bytes.byteLength));
+    await archiveVerified(writer, location, { key, sha256 }, Math.max(MAX_NODE, bytes.byteLength));
   } catch (error) {
     if (budgetError(error) || archiveRetryCode(error)) {
       throw error;
@@ -236,7 +239,7 @@ function checkBranch(b: Branch): void {
 }
 async function node(reader: Reader, location: string, b: Branch): Promise<Node> {
   checkBranch(b);
-  const n = await readJson<Node>(reader, location, b.file);
+  const n = await archiveReadJson<Node>(reader, location, b.file);
   if (!n || typeof n !== "object") {
     return fail();
   }
@@ -277,7 +280,7 @@ async function saveNode(
   if (bytes.byteLength > MAX_NODE) {
     return fail();
   }
-  const file = await put(writer, location, directory, "node", bytes);
+  const file = await archivePut(writer, location, directory, "node", bytes);
   return "leaf" in n
     ? { min: n.leaf[0]!.key, max: n.leaf.at(-1)!.key, file }
     : { min: n.children[0]!.min, max: n.children.at(-1)!.max, file };
@@ -289,17 +292,24 @@ async function insert(
   branch: Branch | undefined,
   incoming: Pair[],
   depth = 0,
+  replaceIds: ReadonlySet<string> = new Set(),
 ): Promise<Branch[]> {
   if (depth > MAX_DEPTH) {
     return fail();
   }
   const n: Node = branch ? await node(writer, location, branch) : { leaf: [] };
   if ("leaf" in n) {
-    const all = [...n.leaf, ...incoming];
-    all.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-    if (all.some((p, i) => i > 0 && p.key === all[i - 1]!.key)) {
-      return fail();
+    const byKey = new Map(n.leaf.map((p) => [p.key, p]));
+    const seen = new Set<string>();
+    for (const pair of incoming) {
+      const prior = byKey.get(pair.key);
+      if (seen.has(pair.key) || (prior && (!replaceIds.has(pair.value.id) || prior.value.id !== pair.value.id))) {
+        return fail();
+      }
+      seen.add(pair.key);
+      byKey.set(pair.key, pair);
     }
+    const all = [...byKey.values()].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
     const out: Branch[] = [];
     for (let i = 0; i < all.length; i += LEAF) {
       out.push(await saveNode(writer, location, directory, { leaf: all.slice(i, i + LEAF) }));
@@ -318,7 +328,7 @@ async function insert(
   for (let i = 0; i < n.children.length; i++) {
     children.push(
       ...(groups[i]!.length
-        ? await insert(writer, location, directory, n.children[i], groups[i]!, depth + 1)
+        ? await insert(writer, location, directory, n.children[i], groups[i]!, depth + 1, replaceIds)
         : [n.children[i]!]),
     );
   }
@@ -336,8 +346,9 @@ async function rootInsert(
   directory: string,
   root: Branch | undefined,
   pairs: Pair[],
+  replaceIds: ReadonlySet<string> = new Set(),
 ): Promise<Branch> {
-  let branches = await insert(writer, location, directory, root, pairs);
+  let branches = await insert(writer, location, directory, root, pairs, 0, replaceIds);
   while (branches.length > 1) {
     const next: Branch[] = [];
     for (let i = 0; i < branches.length; i += FANOUT) {
@@ -400,7 +411,7 @@ async function range(
   }
 }
 async function readCatalog(reader: Reader, pointer: ArchivePointer): Promise<Catalog> {
-  const c = await readJson<Catalog>(reader, pointer.locationId, pointer.catalog);
+  const c = await archiveReadJson<Catalog>(reader, pointer.locationId, pointer.catalog);
   if (
     !c ||
     typeof c !== "object" ||
@@ -427,7 +438,7 @@ async function readSegment(
   location: string,
   index: Index,
 ): Promise<ArchiveRecord[]> {
-  const bytes = await verified(reader, location, index.segment);
+  const bytes = await archiveVerified(reader, location, index.segment);
   const file = Uint8Array.from(bytes).buffer;
   const m = parquetMetadata(file);
   const g = m.row_groups[0];
@@ -504,6 +515,8 @@ async function readSegment(
           e.contentRefs.length > 16 ||
           new Set(e.contentRefs).size !== e.contentRefs.length ||
           e.contentRefs.some((ref) => !uuidPattern.test(ref))))
+      || (e.protectedFormat !== undefined && (e.protectedFormat !== 1 || typeof e.protectedExpected !== "boolean" || e.protectedExpected !== Boolean(e.protected)))
+      || (e.protectedFormat === undefined && (e.protectedExpected !== undefined || e.protected !== undefined))
     ) {
       return fail();
     }
@@ -530,7 +543,7 @@ export function createArchiveCatalogReader(reader: Reader, pointer: ArchivePoint
       }
       let idx = indexes.get(entry.index.sha256);
       if (!idx) {
-        idx = await readJson<Index>(reader, pointer.locationId, entry.index, MAX_FILE);
+        idx = await archiveReadJson<Index>(reader, pointer.locationId, entry.index, MAX_FILE);
         indexes.set(entry.index.sha256, idx);
       }
       if (
@@ -722,6 +735,7 @@ export async function writeArchiveBatch(
   rows: readonly ArchiveRecord[],
   deadline = Date.now() + 15000,
   contentRefs: ReadonlyMap<string, readonly string[]> = new Map(),
+  protectedFiles?: ReadonlyMap<string, ArchiveFile>,
 ): Promise<ArchivePointer> {
   const backend = writer;
   const check = () => checkArchiveDeadline(deadline);
@@ -768,7 +782,7 @@ export async function writeArchiveBatch(
   if (bytes.byteLength > MAX_FILE) {
     return fail();
   }
-  const segment = await put(writer, pointer.locationId, directory, "parquet", bytes);
+  const segment = await archivePut(writer, pointer.locationId, directory, "parquet", bytes);
   const records = rows.map((r, ordinal) => ({
     scope: {
       installationId: r.installationId,
@@ -780,6 +794,8 @@ export async function writeArchiveBatch(
     ordinal,
     recordSha256: rowDigest(r),
     ...(contentRefs.get(r.id)?.length ? { contentRefs: contentRefs.get(r.id)! } : {}),
+    ...(protectedFiles ? { protectedFormat: 1 as const, protectedExpected: protectedFiles.has(r.id) } : {}),
+    ...(protectedFiles?.has(r.id) ? { protected: protectedFiles.get(r.id)! } : {}),
   }));
   const idx: Index = {
     version: 1,
@@ -788,26 +804,41 @@ export async function writeArchiveBatch(
     membership: membership(rows),
     records,
   };
-  const index = await put(writer, pointer.locationId, directory, "index", json(idx));
+  const index = await archivePut(writer, pointer.locationId, directory, "index", json(idx));
   await readSegment(
     writer,
     pointer.locationId,
-    await readJson<Index>(writer, pointer.locationId, index, MAX_FILE),
+    await archiveReadJson<Index>(writer, pointer.locationId, index, MAX_FILE),
   );
   const entries = records.map((r) => ({ ...r, index }));
   const old = previous ? await readCatalog(writer, previous) : undefined;
+  const replaceIds = new Set<string>();
+  if (previous && old) {
+    const reader = createArchiveCatalogReader(writer, previous);
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i]!;
+      const prior = await reader.find(entry.scope, entry.id);
+      const identity = old.identities ? await reader.findIdentity(entry.id) : undefined;
+      if (identity && (!prior || JSON.stringify(identity) !== JSON.stringify(prior))) return fail();
+      if (prior) {
+        if (prior.protectedFormat !== undefined || !protectedFiles || prior.recordSha256 !== entry.recordSha256 || JSON.stringify(await reader.read(prior)) !== JSON.stringify(rows[i])) return fail();
+        replaceIds.add(entry.id);
+      }
+    }
+  }
   const exact = await rootInsert(
     writer,
     pointer.locationId,
     directory,
     old?.exact,
     entries.map((e) => ({ key: exactKey(e.scope, e.id), value: e })),
+    replaceIds,
   );
   let identities: Branch | undefined;
   if (!previous || old?.identities) {
     if (old?.identities) {
       for (const entry of entries) {
-        if (await find(writer, pointer.locationId, old.identities, archiveSha256(entry.id))) {
+        if (!replaceIds.has(entry.id) && await find(writer, pointer.locationId, old.identities, archiveSha256(entry.id))) {
           return fail();
         }
       }
@@ -818,6 +849,7 @@ export async function writeArchiveBatch(
       directory,
       old?.identities,
       entries.map((e) => ({ key: archiveSha256(e.id), value: e })),
+      replaceIds,
     );
   }
   const timeline = await rootInsert(
@@ -826,6 +858,7 @@ export async function writeArchiveBatch(
     directory,
     old?.timeline,
     entries.map((e) => ({ key: timelineKey(e.scope, e.occurredAt, e.id), value: e })),
+    replaceIds,
   );
   const relations: Pair[] = [];
   for (let i = 0; i < rows.length; i++) {
@@ -868,9 +901,9 @@ export async function writeArchiveBatch(
     }
   }
   const correlations = relations.length
-    ? await rootInsert(writer, pointer.locationId, directory, old?.correlations, relations)
+    ? await rootInsert(writer, pointer.locationId, directory, old?.correlations, relations, replaceIds)
     : old?.correlations;
-  const catalog = await put(
+  const catalog = await archivePut(
     writer,
     pointer.locationId,
     directory,
