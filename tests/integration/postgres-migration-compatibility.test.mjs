@@ -2417,19 +2417,38 @@ test(
         try {
           const state = new PostgresPlatformState(pool);
           const fail = async () => {
+            // Simulate the installed pre-0130/pre-0132 release permanently failing this
+            // queued provisioning job before 0132 creates occ.controller_work_progress.
             const claim = await queue.claim();
             assert.ok(claim);
-            return state.transact((unit) =>
-              unit.provisioning.recordFailure(
-                claim,
-                { completedPhase: "admitted", progress: {} },
-                {
-                  disposition: "permanent",
-                  code: "PROVISIONING_REJECTED",
-                  message: "Cannot provision",
-                },
-              ),
+            const updated = await db.app.query(
+              `WITH updated_provisioning AS (
+                 UPDATE occ.agent_provisioning_work
+                 SET completed_phase = 'admitted',
+                     status = 'failed',
+                     progress = jsonb_build_object(
+                       'error',
+                       jsonb_build_object('code', 'PROVISIONING_REJECTED', 'message', 'Cannot provision')
+                     ),
+                     updated_at = clock_timestamp()
+                 WHERE work_id = $1
+                 RETURNING work_id, actor_id, status
+               ), updated_work AS (
+                 UPDATE occ.controller_work
+                 SET state = 'failed_permanent',
+                     claim_token = NULL,
+                     lease_expires_at = NULL,
+                     completed_at = clock_timestamp(),
+                     reason_code = 'PROVISIONING_REJECTED',
+                     updated_at = clock_timestamp()
+                 WHERE idempotency_key = $1 AND claim_token = $2
+                 RETURNING idempotency_key
+               )
+               SELECT work_id AS "workId", actor_id AS "actorId", status FROM updated_provisioning`,
+              [claim.idempotencyKey, claim.claimToken],
             );
+            assert.equal(updated.rows.length, 1);
+            return updated.rows[0];
           };
           const failed = await fail();
           assert.equal(failed.status, "failed");
@@ -7725,6 +7744,7 @@ test(
             : [
                 [132, "CREATE FUNCTION"],
                 [130, "GRANT"],
+                [129, "GRANT"],
                 [128, "DROP TABLE"],
                 [126, "ALTER TABLE"],
                 [125, "GRANT"],

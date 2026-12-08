@@ -97,8 +97,7 @@ test(
         logger,
       },
     });
-    const { pool, state, principal, app, adminAccount, computeDriver, inject, deployAgent } =
-      fixture;
+    const { pool, state, principal, app, adminAccount, inject, deployAgent } = fixture;
     t.after(async () => {
       await state.auditDelivery.close();
       await auditPool.end();
