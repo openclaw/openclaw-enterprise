@@ -251,7 +251,7 @@ export function stagedCredentialWork({
       ...drivers.installation,
       drivers: {
         ...drivers.installation.drivers,
-        secret: { ...drivers.installation.drivers.secret, id: secretDriver.id },
+        secret: { ...drivers.installation.drivers.secret!, id: secretDriver.id },
         token_service: { ...drivers.installation.drivers.token_service!, id: tokenServiceId },
       },
     },

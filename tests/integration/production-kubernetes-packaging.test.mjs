@@ -2371,6 +2371,34 @@ test(
       );
     }
     assert.equal(privateNamespaces.size, 1);
+
+    // Omitting private storage must remove its grants without disabling the startup Secret.
+    const noStore = await renderObjects(
+      { "installation.provisionSecretStore": false },
+      { namespace: releaseNamespace },
+    );
+    assert.ok(
+      !noStore.some(({ kind, metadata }) =>
+        privateNamespaces.has(kind === "Namespace" ? metadata.name : metadata.namespace),
+      ),
+    );
+    const { api, worker, initialization } = controlPlaneWorkloads(noStore);
+    for (const container of [
+      api.spec.template.spec.containers[0],
+      worker.spec.template.spec.containers[0],
+      initialization.spec.template.spec.initContainers[0],
+    ]) {
+      assert.equal(
+        container.env.find(({ name }) => name === "OCC_CHART_SECRET_STORE")?.value,
+        "false",
+      );
+      assert.ok(!container.env.some(({ name }) => name === "OCC_INSTALLATION_SECRET_NAMESPACE"));
+      assert.ok(container.volumeMounts.some(({ name }) => name === "installation-startup"));
+    }
+    await assert.rejects(
+      render({}, { strings: { "installation.provisionSecretStore": "false" } }),
+      /installation.provisionSecretStore must be a boolean/,
+    );
   },
 );
 

@@ -185,7 +185,7 @@ export interface InstallationStartupConfiguration {
     readonly configuration: SelectedDriverConfiguration;
     readonly iam: SelectedDriverConfiguration<ConfigurationRecord>;
     readonly compute: SelectedDriverConfiguration;
-    readonly secret: SelectedDriverConfiguration;
+    readonly secret?: SelectedDriverConfiguration;
     readonly sandbox?: SelectedDriverConfiguration;
     readonly credential_proxy?: SelectedDriverConfiguration;
     readonly token_service?: SelectedDriverConfiguration;
@@ -348,7 +348,7 @@ export interface InstallationRuntimeDrivers {
   readonly computeDriver: ComputeDriver;
   readonly privateGatewayRuntimeAudit?: boolean;
   readonly configurationDriver: ConfigurationDriver;
-  readonly secretDriver: SecretDriver;
+  readonly secretDriver?: SecretDriver;
   readonly sandboxDriver?: SandboxDriver;
   readonly sandboxRegistration?: InstalledDriver;
   readonly credentialDeliveryRegistration?: InstalledDriver;
@@ -947,7 +947,7 @@ function loadRepositoryNetworkPolicyCeiling(
 function resolveStockKubernetesNamespace(input: {
   readonly compute: Readonly<Record<string, unknown>>;
   readonly configured: Readonly<Record<string, unknown>>;
-  readonly secret: Readonly<Record<string, unknown>>;
+  readonly secret: Readonly<Record<string, unknown>> | undefined;
   readonly kubernetesCompute: boolean;
   readonly hasExternalConfiguration: boolean;
   readonly hasCustomSandboxFactory: boolean;
@@ -967,6 +967,7 @@ function resolveStockKubernetesNamespace(input: {
     : undefined;
   const sameAuth =
     isDeepStrictEqual(compute.authentication, configured.authentication) &&
+    secret !== undefined &&
     isDeepStrictEqual(compute.authentication, secret.authentication);
   if (
     !stockNamespace ||
@@ -1160,7 +1161,6 @@ async function composeInstallationConfiguration(
   const configurationSelection = object(drivers.configuration, "drivers.configuration");
   const iamSelection = object(drivers.iam, "drivers.iam");
   const computeSelection = object(drivers.compute, "drivers.compute");
-  const secretSelection = object(drivers.secret, "drivers.secret");
   const pluginEntries = drivers.plugin === undefined ? [] : drivers.plugin;
   if (!Array.isArray(pluginEntries)) {
     throw new Error("drivers.plugin must be an array of Plugin Driver registrations.");
@@ -1188,14 +1188,9 @@ async function composeInstallationConfiguration(
     ["configuration", configurationSelection],
     ["iam", iamSelection],
     ["compute", computeSelection],
-    ["secret", secretSelection],
     ...(sandboxSelection === undefined ? [] : ([["sandbox", sandboxSelection]] as const)),
   ] as const) {
-    closed(
-      selection,
-      capability === "secret" ? ["id", "configuration"] : ["id", "package", "configuration"],
-      `drivers.${capability}`,
-    );
+    closed(selection, ["id", "package", "configuration"], `drivers.${capability}`);
   }
   const packageRoot = options.packageRoot ?? fileURLToPath(new URL("../../", import.meta.url));
   if (!isAbsolute(packageRoot)) {
@@ -1396,16 +1391,25 @@ async function composeInstallationConfiguration(
       configuration as unknown as OpenShellSandboxDriverOptions,
       selection,
     );
-  const secret = selected(
-    secretSelection,
-    "secret",
-    "occ/kubernetes-secret",
-    KubernetesSecretDriver,
-  );
+  const selectsOpenShellTokenService =
+    tokenServiceSelection?.implementation === OpenShellTokenServiceDriver.implementation;
+  let secret: SelectedDriverConfiguration | undefined;
+  if (drivers.secret !== undefined) {
+    if (environment.OCC_CHART_SECRET_STORE === "false") {
+      throw new Error(
+        "drivers.secret requires installation.provisionSecretStore in the Helm chart.",
+      );
+    }
+    const selection = object(drivers.secret, "drivers.secret");
+    closed(selection, ["id", "configuration"], "drivers.secret");
+    secret = selected(selection, "secret", "occ/kubernetes-secret", KubernetesSecretDriver);
+  } else if (!selectsOpenShellTokenService) {
+    throw new Error("drivers.secret is required unless OpenShell TokenService is selected.");
+  }
   const stockNamespace = resolveStockKubernetesNamespace({
     compute: compute.configuration,
     configured: configured.configuration,
-    secret: secret.configuration,
+    secret: secret?.configuration,
     kubernetesCompute,
     hasExternalConfiguration: configurationPackage !== undefined,
     hasCustomSandboxFactory: options.createSandboxDriver !== undefined,
@@ -1533,14 +1537,13 @@ async function composeInstallationConfiguration(
       ? undefined
       : (options.createOpenShellBackend?.(openShellBackend) ??
         createOpenShellBackend(openShellBackend, { operatorMounted: operatorMounted !== "false" }));
-  const secretDriver = new KubernetesSecretDriver(
-    secret.configuration as unknown as KubernetesSecretDriverOptions,
-    {
+  const secretDriver =
+    secret &&
+    new KubernetesSecretDriver(secret.configuration as unknown as KubernetesSecretDriverOptions, {
       id: secret.id,
       implementation: secret.implementation,
       installationSecretNamespace: environment.OCC_INSTALLATION_SECRET_NAMESPACE,
-    },
-  );
+    });
   let sandboxRegistration: InstalledDriver | undefined;
   let credentialDeliveryRegistration: InstalledDriver | undefined;
   let nativeCredentialDelivery: InstallationRuntimeDrivers["nativeCredentialDelivery"];
@@ -1640,8 +1643,6 @@ async function composeInstallationConfiguration(
     }
     return driver;
   })();
-  const selectsOpenShellTokenService =
-    tokenServiceSelection?.implementation === OpenShellTokenServiceDriver.implementation;
   if (
     openShellBackend?.drivers.token_service !==
     (selectsOpenShellTokenService ? tokenServiceSelection?.id : undefined)
@@ -1732,7 +1733,7 @@ async function composeInstallationConfiguration(
       configuration: configured,
       iam,
       compute,
-      secret,
+      ...(secret && { secret }),
       ...(sandbox === undefined ? {} : { sandbox }),
       ...(credentialProxySelection === undefined
         ? {}
@@ -1895,7 +1896,7 @@ async function composeInstallationConfiguration(
     ...(privateGatewayRuntimeAudit ? { privateGatewayRuntimeAudit } : {}),
     namespaceLifecycleBindings,
     configurationDriver,
-    secretDriver,
+    ...(secretDriver && { secretDriver }),
     ...(sandboxDriver === undefined ? {} : { sandboxDriver }),
     ...(sandboxRegistration === undefined ? {} : { sandboxRegistration }),
     ...(credentialDeliveryRegistration === undefined ? {} : { credentialDeliveryRegistration }),
