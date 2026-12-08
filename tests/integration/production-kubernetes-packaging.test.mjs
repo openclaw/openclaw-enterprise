@@ -84,24 +84,15 @@ const execute = promisify(execFile);
 
 test("the chart configures API disclosure independently of private Gateway HTTPS and audit Secrets", async () => {
   const cases = [
-    { audit: false, routing: true, exporter: true },
+    { audit: false, routing: true },
     { audit: true, routing: true, listenerPort: 10445 },
-    { audit: true, routing: true, apiPort: 10445, listenerPort: 10446, exporter: true },
+    { audit: true, routing: true, apiPort: 10445, listenerPort: 10446 },
     { audit: true, routing: true, metricsPort: 10445, listenerPort: 10446, strict: true },
     { audit: true, routing: true, apiPort: 10445, metricsPort: 10446, listenerPort: 10447 },
-    { audit: true, routing: false, exporter: true, strict: true },
+    { audit: true, routing: false, strict: true },
   ];
-  for (const {
-    audit,
-    apiPort,
-    metricsPort,
-    routing,
-    listenerPort,
-    exporter = false,
-    strict = false,
-  } of cases) {
+  for (const { audit, apiPort, metricsPort, routing, listenerPort, strict = false } of cases) {
     const privateAudit = audit && routing;
-    const openShellAudit = privateAudit && exporter;
     const objects = await resources(
       (
         await renderProductionChart(
@@ -109,7 +100,6 @@ test("the chart configures API disclosure independently of private Gateway HTTPS
             ...(routing ? gatewayRoutingValues : {}),
             "controlPlaneAudit.enabled": String(audit),
             ...(strict && { "controlPlaneAudit.requireDisclosureReceipt": "true" }),
-            ...(exporter && { "controlPlaneAudit.openShellExporterSecret": "exporter-secret" }),
             ...(apiPort === undefined ? {} : { "api.port": String(apiPort) }),
             ...(metricsPort === undefined ? {} : { "metrics.port": String(metricsPort) }),
           },
@@ -123,18 +113,6 @@ test("the chart configures API disclosure independently of private Gateway HTTPS
         resource.metadata.name === "openclaw-enterprise-runtime-audit",
     );
     assert.equal(Boolean(auditService), privateAudit);
-    const initJob = objects.find((resource) => resource.kind === "Job");
-    assert.ok(initJob);
-    const installCheck = initJob.spec.template.spec.initContainers.find(
-      (item) => item.name === "installation-check",
-    );
-    assert.ok(installCheck);
-    assert.equal(
-      installCheck.env.some(
-        (item) => item.name === "OCC_CHART_OPENSHELL_AUDIT" && item.value === "true",
-      ),
-      openShellAudit,
-    );
     for (const component of ["api", "worker"]) {
       const { spec } = findResource(objects, "Deployment", `openclaw-enterprise-${component}`);
       const pod = spec.template.spec;
@@ -149,14 +127,6 @@ test("the chart configures API disclosure independently of private Gateway HTTPS
         assert.equal(env.OCC_CONTROL_PLANE_AUDIT_REQUIRE_DISCLOSURE_RECEIPT, undefined);
       }
       const auditConfig = container.env.find((item) => item.name === "OCC_CHART_RUNTIME_AUDIT");
-      assert.equal(
-        container.env.some((item) => item.name === "OCC_CHART_OPENSHELL_AUDIT"),
-        openShellAudit,
-      );
-      assert.equal(
-        pod.volumes.some((v) => v.secret?.secretName === "exporter-secret"),
-        openShellAudit && component === "api",
-      );
       assert.equal(Boolean(auditConfig), privateAudit);
       const tlsVolume = pod.volumes.find(({ name }) => name === "runtime-audit-tls");
       const caVolume = pod.volumes.find(({ name }) => name === "runtime-audit-ca");
@@ -205,17 +175,7 @@ test("the chart configures API disclosure independently of private Gateway HTTPS
         );
         assert.equal(ingress.spec.ingress.length, 1);
         const peers = ingress.spec.ingress[0].from;
-        assert.equal(peers.length, openShellAudit ? 2 : 1);
-        if (openShellAudit) {
-          assert.equal(
-            peers[1].podSelector.matchLabels["openshell.ai/boundary-role"],
-            "supervisor",
-          );
-          assert.equal(
-            peers[1].namespaceSelector.matchLabels["openshell.ai/openclaw-workspace"],
-            "true",
-          );
-        }
+        assert.equal(peers.length, 1);
         assert.deepEqual(ingress.spec.ingress[0].from[0].podSelector.matchLabels, {
           "app.kubernetes.io/managed-by": "openclaw-enterprise",
           "openclaw.dev/workload-role": "gateway",
@@ -287,50 +247,18 @@ test("the chart configures API disclosure independently of private Gateway HTTPS
     "database.caSecretName": "occ-rds-ca",
     "database.caKey": "ca.pem",
   };
-  // The exporter mount is free until the API actually uses it.
-  await renderProductionChart({
-    ...auditWithDatabaseCa,
-    "database.caMountPath": "/etc/openclaw/openshell-audit",
-  });
   for (const reservedMount of [
     "/etc/openclaw/runtime-audit-tls",
     "/etc/openclaw/runtime-audit-ca",
-    "/etc/openclaw/openshell-audit",
   ]) {
     await assert.rejects(
       renderProductionChart({
         ...auditWithDatabaseCa,
-        "controlPlaneAudit.openShellExporterSecret": "exporter-secret",
         "database.caMountPath": reservedMount,
       }),
       /database\.caMountPath must be distinct/,
     );
   }
-  // OpenShell exporter Secret must be a valid Kubernetes resource name and distinct from other Secrets.
-  await assert.rejects(
-    renderProductionChart({
-      ...gatewayRoutingValues,
-      "controlPlaneAudit.enabled": "true",
-      "controlPlaneAudit.openShellExporterSecret": "openclaw-enterprise-runtime-audit-tls",
-    }),
-    /controlPlaneAudit\.openShellExporterSecret must name a dedicated Secret/,
-  );
-  await assert.rejects(
-    renderProductionChart({
-      ...gatewayRoutingValues,
-      "controlPlaneAudit.enabled": "true",
-      "controlPlaneAudit.openShellExporterSecret": "occ-auth",
-    }),
-    /must name a dedicated Secret/,
-  );
-  await assert.rejects(
-    renderProductionChart({
-      ...gatewayRoutingValues,
-      "controlPlaneAudit.enabled": "true",
-      "controlPlaneAudit.openShellExporterSecret": "Invalid_Secret",
-    }),
-    /controlPlaneAudit\.openShellExporterSecret must be a Kubernetes resource name/,
-  );
   await assert.rejects(
     renderProductionChart({}, { strings: { "controlPlaneAudit.enabled": "false" } }),
     /controlPlaneAudit\.enabled must be a boolean/,
@@ -395,6 +323,20 @@ test("the chart configures API disclosure independently of private Gateway HTTPS
       "controlPlaneAudit.contentEncryptionPreviousSecretsKey": "secret",
     }),
     /contentEncryptionPreviousSecretsKey must differ/,
+  );
+});
+
+test("Helm rejects the retired OpenShell network audit exporter before installation or upgrade", async () => {
+  const exporter = { "controlPlaneAudit.openShellExporterSecret": "exporter-secret" };
+  const retired = /controlPlaneAudit\.openShellExporterSecret is retired/;
+  await assert.rejects(renderProductionChart(exporter), retired);
+  // An upgrade with the former exporter settings must fail before changing workloads.
+  await assert.rejects(
+    renderProductionChart(
+      { ...gatewayRoutingValues, ...exporter, "controlPlaneAudit.enabled": "true" },
+      { isUpgrade: true },
+    ),
+    retired,
   );
 });
 

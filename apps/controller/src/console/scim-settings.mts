@@ -6,7 +6,14 @@ import {
   responseFields,
   refusedAsNonAdministrator,
 } from "./api-client.mjs";
-import { button, element, mayReturnFocus, setUnavailable, statusBlock } from "./dom.mjs";
+import {
+  button,
+  dismissOnBackdrop,
+  element,
+  mayReturnFocus,
+  setUnavailable,
+  statusBlock,
+} from "./dom.mjs";
 
 type Context = Pick<ConsolePageContext, "request" | "isCurrent">;
 const operations = {
@@ -22,10 +29,6 @@ const operations = {
   "groups.disable": {
     path: "groups/disable",
     message: "Group provisioning is disabled. Members keep their access.",
-  },
-  "enrollment.restore": {
-    path: "enrollment/restore",
-    message: "Sign-in enrollment rules are restored.",
   },
 };
 type Operation = keyof typeof operations;
@@ -52,10 +55,10 @@ function configurationStatus(value: unknown): ScimConfigurationStatus | null {
   const capabilities = responseFields(status.capabilities);
   const availability = responseFields(status.availability);
   const oidc = status.oidc === null ? null : responseFields(status.oidc);
+  const enrollment = responseFields(oidc?.enrollment);
   if (
     typeof status.configured !== "boolean" ||
     typeof status.enabled !== "boolean" ||
-    typeof status.enrollmentBlocked !== "boolean" ||
     !(
       status.lastOperation === null ||
       (typeof status.lastOperation === "string" && Object.hasOwn(operations, status.lastOperation))
@@ -70,7 +73,6 @@ function configurationStatus(value: unknown): ScimConfigurationStatus | null {
     (token.generation as number) < 0 ||
     capabilities.users !== true ||
     typeof capabilities.groups !== "boolean" ||
-    (status.enabled && !status.enrollmentBlocked) ||
     (!status.enabled && (capabilities.groups || token.active)) ||
     !(
       availability.available === true ||
@@ -82,13 +84,14 @@ function configurationStatus(value: unknown): ScimConfigurationStatus | null {
       oidc === null ||
       (boundedString(oidc.displayName, 200) &&
         boundedString(oidc.issuer) &&
-        boundedString(oidc.clientId, 512))
+        boundedString(oidc.clientId, 512) &&
+        typeof enrollment.createAccount === "boolean" &&
+        typeof enrollment.assignGroups === "boolean")
     ) ||
     (!status.configured &&
       (status.enabled ||
         status.version !== 0 ||
         status.lastOperation !== null ||
-        status.enrollmentBlocked ||
         status.sourceId !== null ||
         status.providerId !== null ||
         token.active ||
@@ -119,7 +122,6 @@ function confirmsChange(
     (!previous.configured ||
       (status.sourceId === previous.sourceId && status.providerId === previous.providerId)) &&
     status.enabled === enabled &&
-    status.enrollmentBlocked === (operation !== "enrollment.restore") &&
     status.capabilities.groups === groups &&
     status.token.generation === previous.token.generation + (issued || revoked ? 1 : 0) &&
     status.token.active === (issued || (!revoked && previous.token.active)) &&
@@ -141,7 +143,6 @@ function reconcile(
       (status.configured !== previous.configured ||
         status.lastOperation !== previous.lastOperation ||
         status.enabled !== previous.enabled ||
-        status.enrollmentBlocked !== previous.enrollmentBlocked ||
         status.token.generation !== previous.token.generation ||
         status.token.active !== previous.token.active ||
         status.capabilities.groups !== previous.capabilities.groups)) ||
@@ -153,7 +154,7 @@ function reconcile(
   if (httpStatus === 403 && status.version === previous.version) {
     return {
       tone: "warning",
-      text: "Permission denied. Ask an administrator with full access to this installation to make this change.",
+      text: "Permission denied. Check that you can administer this installation.",
     };
   }
   const conflict = httpStatus === 409;
@@ -172,6 +173,24 @@ function reconcile(
       ? "SCIM configuration changed. Review the latest status before trying again."
       : "Could not confirm the change. Review the latest status before issuing another request.",
   };
+}
+
+function enrollmentOnDisable(status: ScimConfigurationStatus) {
+  if (!status.availability.available || !status.oidc) {
+    return "If configured, OIDC enrollment rules resume and may create accounts or grant group access at sign-in. If enrollment is off, it stays off.";
+  }
+  const { createAccount, assignGroups } = status.oidc.enrollment;
+  if (!createAccount && !assignGroups) {
+    return "Automatic account creation and group assignment at sign-in stay off.";
+  }
+  const effects = [];
+  if (createAccount) {
+    effects.push("create accounts");
+  }
+  if (assignGroups) {
+    effects.push("grant group access");
+  }
+  return `At sign-in, the configured OIDC rules can again ${effects.join(" and ")} for eligible users outside the directory.`;
 }
 
 async function copyInput(input: HTMLInputElement, value: string, feedback: HTMLElement) {
@@ -371,7 +390,7 @@ export function renderScimSettings(context: Context) {
       );
     const enable = button(
       status.enabled ? "Disable SCIM" : "Enable SCIM",
-      () => void mutate(status.enabled ? "disable" : "enable"),
+      () => (status.enabled ? confirmDisable(status) : void mutate("enable")),
       {
         tone: status.enabled ? "secondary" : "primary",
         "data-scim-toggle": "true",
@@ -449,35 +468,61 @@ export function renderScimSettings(context: Context) {
         ),
       );
     }
-    if (!status.enabled && status.enrollmentBlocked) {
-      const restore = button("Restore sign-in enrollment", () => void mutate("enrollment.restore"));
-      setAvailability(restore);
-      section.append(
-        element("h3", {}, "Sign-in enrollment"),
+    section.append(
+      element(
+        "p",
+        { className: "hint" },
+        "While SCIM is enabled, this provider’s OIDC sign-in rules cannot create accounts or grant group access.",
+      ),
+    );
+  }
+
+  function confirmDisable(status: ScimConfigurationStatus) {
+    const dialog = element(
+      "dialog",
+      {
+        className: "dialog",
+        "aria-labelledby": "scim-disable-title",
+        "aria-describedby": "scim-disable-effects",
+      },
+      element("h2", { id: "scim-disable-title" }, "Disable SCIM?"),
+      element(
+        "div",
+        { id: "scim-disable-effects" },
         element(
           "p",
-          { className: "hint" },
-          "Enrollment remains off. Restoring this provider’s rules can create accounts and grant group access at sign-in.",
+          {},
+          "This revokes the bearer token and stops user and group provisioning. Existing directory accounts and memberships remain.",
         ),
-        element("div", { className: "scim-actions" }, restore),
-      );
-    } else if (status.enabled) {
-      section.append(
-        element(
-          "p",
-          { className: "hint" },
-          "SCIM turns off sign-in enrollment. Disabling SCIM also stops group sync. Enrollment stays off until you restore it.",
+        statusBlock(
+          "warning",
+          "Sign-in access may expand",
+          "Users with existing accounts outside the directory may sign in again. " +
+            enrollmentOnDisable(status),
         ),
-      );
-    } else {
-      section.append(
-        element(
-          "p",
-          { className: "hint" },
-          "Enabling SCIM turns off this provider’s rules for creating accounts and granting group access at sign-in.",
+      ),
+    );
+    dialog.append(
+      element(
+        "div",
+        { className: "dialog-actions" },
+        button("Cancel", () => dialog.close()),
+        button(
+          "Disable SCIM",
+          () => {
+            dialog.close();
+            if (context.isCurrent() && current === status) {
+              void mutate("disable");
+            }
+          },
+          { tone: "danger" },
         ),
-      );
-    }
+      ),
+    );
+    dialog.addEventListener("close", () => dialog.remove(), { once: true });
+    dismissOnBackdrop(dialog);
+    section.append(dialog);
+    dialog.showModal();
   }
 
   async function load() {

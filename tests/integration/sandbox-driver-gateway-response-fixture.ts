@@ -19,6 +19,7 @@ export function storedSandbox(
     labels: request.labels,
     annotations: request.annotations,
     spec: request.spec,
+    phase: "SANDBOX_PHASE_READY",
     serviceUrls: { "": url },
     ...fields,
   };

@@ -394,7 +394,7 @@ export async function verifyOpenShellOwnerPasswordSession({
       "--",
       "test",
       "-s",
-      "/sandbox/enterprise/BOOTSTRAP.md",
+      "/sandbox/oce/workspace/BOOTSTRAP.md",
     ],
     { env: environment },
   );

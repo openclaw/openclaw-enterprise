@@ -30,15 +30,12 @@ the account cannot sign in. Profile edits and manual grants cannot attach a meth
 
 Use a human session in the Console or the [administrator API](../../reference/api.md#get-apiauthscim).
 The API also accepts Installation-scoped keys for non-Agent ServicePrincipals.
-Both callers need the same grants.
+For either caller, `installation.administer` scoped to this Installation ID
+is sufficient for all SCIM settings and token operations.
 
-- Installation `administer` lets you read status, revoke the token and disable
-  group provisioning or SCIM.
-- To enable SCIM or group provisioning, generate or rotate a token, or restore
-  sign-in enrollment, you need every [bootstrap administrator permission](../../reference/authorization.md#supported-policy-surface)
-  without a Namespace or resource filter. Grants can combine across Roles.
-  No particular Role name is required. A binding limited to the Installation ID
-  alone is insufficient.
+Grant this permission only to callers you trust to delegate provisioning.
+With group provisioning enabled, the bearer can change membership in any
+Installation Group, including groups that grant administrative access.
 
 ## Enable directory provisioning
 
@@ -68,18 +65,22 @@ Both callers need the same grants.
 
 ## Manage the bearer token and enablement
 
-| Console action                 | Effect                                                                                                                                 |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
-| **Rotate bearer token**        | Invalidates the old token immediately on commit. Provisioning pauses until the directory uses the replacement.                         |
-| **Revoke bearer token**        | Closes all provisioning routes, including discovery. Retains accounts, memberships and existing access.                                |
-| **Disable group provisioning** | Hides group routes and discovery. Retains group links, memberships and access.                                                         |
-| **Disable SCIM**               | Revokes the token and turns off group provisioning. Retains directory data and existing sign-in bindings.                              |
-| **Restore sign-in enrollment** | After disabling SCIM, explicitly restores the provider's configured rules. They can create accounts and grant group access at sign-in. |
+| Console action                 | Effect                                                                                                                           |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
+| **Rotate bearer token**        | Invalidates the old token immediately on commit. Provisioning pauses until the directory uses the replacement.                   |
+| **Revoke bearer token**        | Closes all provisioning routes, including discovery. Retains accounts, memberships and existing access.                          |
+| **Disable group provisioning** | Hides group routes and discovery. Retains group links, memberships and access.                                                   |
+| **Disable SCIM**               | Revokes the token, stops group provisioning and resumes the provider's configured OIDC enrollment rules. Retains directory data. |
 
-Tokens do not expire. To resume after disabling SCIM, enable it, generate a
-new token, enable groups separately and run a full sync. Enrollment stays off
-until explicitly restored. Directory accounts remain restricted to their
-original sign-in method.
+Before disabling SCIM, check the confirmation or `oidc.enrollment` in the
+administrator API. At the next sign-in, [configured rules](../../reference/authentication/team-enrollment.md)
+can create accounts and add group memberships for eligible identities outside
+the directory. If enrollment is off, it stays off. Directory accounts keep their
+sign-in restrictions. Inactive and deleted identities cannot enroll again through OIDC.
+
+Tokens do not expire. To stop provisioning without resuming enrollment,
+revoke the token. To resume provisioning after disabling SCIM, enable it,
+generate a new token, enable groups separately and run a full sync.
 
 For API changes, submit the current `expectedVersion`. Human sessions require a
 configured Console origin. Missing configuration returns `503`. An untrusted

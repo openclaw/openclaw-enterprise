@@ -31,7 +31,6 @@ export function createScimFixture(scenario: ScimFixtureScenario) {
   const status: ScimConfigurationStatus = {
     configured,
     enabled,
-    enrollmentBlocked: configured,
     lastOperation,
     version: !configured ? 0 : lastOperation === "issue" ? 2 : 3,
     sourceId: configured ? "directory-example" : null,
@@ -44,6 +43,10 @@ export function createScimFixture(scenario: ScimFixtureScenario) {
             displayName: "Example identity provider",
             issuer: "https://idp.example.test",
             clientId: "console-directory-client",
+            enrollment: {
+              createAccount: selected === "enabled",
+              assignGroups: selected === "enabled",
+            },
           },
     token: { active, generation: !configured ? 0 : active ? 1 : 2 },
     capabilities: { users: true, groups: selected === "groups" },
@@ -79,7 +82,6 @@ export function createScimFixture(scenario: ScimFixtureScenario) {
       }
       status.configured = true;
       status.enabled = true;
-      status.enrollmentBlocked = true;
       status.lastOperation = "enable";
       status.sourceId = "directory-example";
       status.providerId = "oidc:" + "a".repeat(64);
@@ -102,14 +104,6 @@ export function createScimFixture(scenario: ScimFixtureScenario) {
     } else if (path === "/api/auth/scim/groups/disable" && status.capabilities.groups) {
       status.capabilities.groups = false;
       status.lastOperation = "groups.disable";
-    } else if (
-      path === "/api/auth/scim/enrollment/restore" &&
-      !status.enabled &&
-      status.enrollmentBlocked &&
-      status.availability.available
-    ) {
-      status.enrollmentBlocked = false;
-      status.lastOperation = "enrollment.restore";
     } else if (
       path === "/api/auth/scim/token/issue" &&
       status.enabled &&

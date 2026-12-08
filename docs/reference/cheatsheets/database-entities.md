@@ -820,7 +820,6 @@ Only one source per Installation can be enabled. The application reads the
 - `identity_mode` (`reserved`)
 - `enabled`
 - `groups_enabled`
-- `enrollment_blocked`
 - `version`
 - `generation`
 - `token_digest`

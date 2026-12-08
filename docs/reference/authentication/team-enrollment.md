@@ -82,9 +82,9 @@ profile claims to sign in. To use a manually created account, an administrator m
 [attach its OIDC identity explicitly](../../guides/deploy/oidc-sign-in.md#attach-and-detach).
 Email cannot attach or transfer an identity. Enabling SCIM blocks account
 creation and membership changes at sign-in for this provider. The configured
-admission claim still applies. After disabling SCIM, an administrator can
-[restore enrollment](../../guides/deploy/scim-users.md#manage-the-bearer-token-and-enablement)
-for accounts outside the directory.
+admission claim still applies. [Disabling SCIM](../../guides/deploy/scim-users.md#manage-the-bearer-token-and-enablement)
+resumes the configured rules for identities outside the directory. If enrollment
+is off, it stays off.
 
 An unknown identity can create an account only when creation is enabled. Its
 standard `email` must be valid, and the trimmed, lowercased email must be unused

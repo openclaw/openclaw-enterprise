@@ -555,12 +555,6 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
         summary: "Pause group synchronization and retain memberships",
       },
       {
-        name: "enrollment.restore",
-        path: "/api/auth/scim/enrollment/restore",
-        operationId: "restoreScimEnrollment",
-        summary: "Restore configured sign-in enrollment rules after disabling SCIM",
-      },
-      {
         name: "enable",
         path: "/api/auth/scim/enable",
         operationId: "enableScim",
@@ -570,7 +564,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
         name: "disable",
         path: "/api/auth/scim/disable",
         operationId: "disableScim",
-        summary: "Disable SCIM provisioning",
+        summary: "Disable SCIM and resume the configured OIDC sign-in enrollment rules",
       },
       {
         name: "issue",

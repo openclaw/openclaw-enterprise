@@ -2436,7 +2436,7 @@ if (args[0] === "pull") {
     assert.equal(incomplete.status, 1);
     assert.match(
       incomplete.stderr,
-      /requires a source revision, all three images, and both Helm charts/,
+      /requires a source revision, all three images, and the Gateway Helm chart/,
     );
     await assert.rejects(() => stat(invalidState), { code: "ENOENT" });
 
@@ -2456,7 +2456,6 @@ if (args[0] === "pull") {
     };
     const preparedInputs = {
       OCC_TEST_OPENSHELL_HELM_CHART: join(root, "prepared-gateway-chart"),
-      OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART: join(root, "prepared-workspace-chart"),
       OCC_TEST_OPENSHELL_GATEWAY_IMAGE: immutableImage,
       OCC_TEST_OPENSHELL_SANDBOX_IMAGE: immutableImage,
       OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE: immutableImage,

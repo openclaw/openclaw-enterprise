@@ -2186,6 +2186,10 @@ export async function createPostgresControllerAuth(
                   displayName: oidc.displayName,
                   issuer: oidc.issuer,
                   clientId: oidc.clientId,
+                  enrollment: {
+                    createAccount: oidc.enrollment?.createAccount.enabled ?? false,
+                    assignGroups: (oidc.enrollment?.groupIds.length ?? 0) > 0,
+                  },
                 },
               }),
           recoveryOnly: guarded && passwordSignIn === "recovery-only",

@@ -269,6 +269,12 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preAuditMilestone4";
   }
   if (count === 130 && completedCount > 130) {
+    return "preSandboxWildcardGrants";
+  }
+  if (count === 131 && completedCount > 131) {
+    return "preGitHubActionsRepositoryReads";
+  }
+  if (count === 132 && completedCount > 132) {
     return "preScimDirectory";
   }
   if (count === completedCount) {

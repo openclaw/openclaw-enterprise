@@ -71,9 +71,8 @@ Group and other bindings can add access. See
 [Appoint an administrator](../../guides/topics/iam.md#appoint-an-administrator).
 
 [SCIM administration](../../guides/deploy/scim-users.md#check-administrator-permissions)
-requires Installation `administer`. Enabling SCIM or Groups, issuing or rotating
-a token and restoring enrollment also require every unscoped bootstrap
-administrator permission.
+requires `installation.administer`. A grant scoped to the current Installation ID
+covers all SCIM settings and token operations.
 
 ## Configured Roles
 

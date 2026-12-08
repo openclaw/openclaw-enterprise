@@ -1918,7 +1918,9 @@ test(
       [127, "preHarnessCredentialSources"],
       [128, "preNamespaceSecretRetirement"],
       [129, "preAuditMilestone4"],
-      [130, "preScimDirectory"],
+      [130, "preSandboxWildcardGrants"],
+      [131, "preGitHubActionsRepositoryReads"],
+      [132, "preScimDirectory"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3880,7 +3882,9 @@ test(
       [127, "preHarnessCredentialSources"],
       [128, "preNamespaceSecretRetirement"],
       [129, "preAuditMilestone4"],
-      [130, "preScimDirectory"],
+      [130, "preSandboxWildcardGrants"],
+      [131, "preGitHubActionsRepositoryReads"],
+      [132, "preScimDirectory"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6786,7 +6790,9 @@ test(
       [127, "preHarnessCredentialSources"],
       [128, "preNamespaceSecretRetirement"],
       [129, "preAuditMilestone4"],
-      [130, "preScimDirectory"],
+      [130, "preSandboxWildcardGrants"],
+      [131, "preGitHubActionsRepositoryReads"],
+      [132, "preScimDirectory"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6962,7 +6968,9 @@ test(
       [127, "preHarnessCredentialSources"],
       [128, "preNamespaceSecretRetirement"],
       [129, "preAuditMilestone4"],
-      [130, "preScimDirectory"],
+      [130, "preSandboxWildcardGrants"],
+      [131, "preGitHubActionsRepositoryReads"],
+      [132, "preScimDirectory"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7697,7 +7705,9 @@ test(
       [127, "preHarnessCredentialSources"],
       [128, "preNamespaceSecretRetirement"],
       [129, "preAuditMilestone4"],
-      [130, "preScimDirectory"],
+      [130, "preSandboxWildcardGrants"],
+      [131, "preGitHubActionsRepositoryReads"],
+      [132, "preScimDirectory"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7742,7 +7752,9 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
-                [130, "CREATE TRIGGER"],
+                [132, "CREATE TRIGGER"],
+                [131, "CREATE FUNCTION"],
+                [130, "CREATE FUNCTION"],
                 [129, "GRANT"],
                 [128, "DROP TABLE"],
                 [126, "ALTER TABLE"],
@@ -7816,6 +7828,19 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preGitHubActionsRepositoryReads") {
+          // Fail the final authority guard replacement after the request validator changed.
+          rollbackEvent = "ddl_command_end";
+          failAt = `IF NOT EXISTS (
+            SELECT FROM pg_event_trigger_ddl_commands() cmd
+            WHERE cmd.classid = 'pg_proc'::regclass
+              AND cmd.objid = 'occ.guard_github_revision_identity()'::regprocedure
+              AND cmd.command_tag = 'CREATE FUNCTION'
+          ) THEN RETURN; END IF;`;
+        } else if (history === "preSandboxWildcardGrants") {
+          // Abort the final validator replacement after the new overlap function and grants exist.
+          failAt =
+            "IF to_regprocedure('occ.sandbox_hosts_may_overlap(text,text)') IS NULL THEN RETURN; END IF;";
         } else if (retiring) {
           // Let the link table go. Abort at the final public table after IAM cleanup.
           failAt =
@@ -7844,7 +7869,7 @@ test(
               AND conname='agent_revisions_execution_admission' AND NOT convalidated
           ) THEN RETURN; END IF;`;
         } else if (history === "preScimDirectory") {
-          // Fail on the last trigger in 0133 after the SCIM grants have been applied.
+          // Fail on the last trigger in 0135 after the SCIM grants have been applied.
           failAt = "IF to_regprocedure('occ.retire_scim_user()') IS NULL THEN RETURN; END IF;";
         } else if (history === "preGitHubRepositoryReads") {
           // Abort the second replacement after the numeric read validator is installed.

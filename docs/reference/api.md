@@ -88,7 +88,7 @@ the paths.
 
 | Resource | Operations |
 | --- | --- |
-| [Authentication](#authentication) | 32 operations |
+| [Authentication](#authentication) | 31 operations |
 | [Backends](#backends) | 1 operation |
 | [Connections](#connections) | 20 operations |
 | [Installation](#installation) | 15 operations |
@@ -129,9 +129,8 @@ the paths.
 | [`GET /api/auth/recovery`](#get-apiauthrecovery) | Inspect the recovery account designation |
 | [`POST /api/auth/recovery`](#post-apiauthrecovery) | Move the recovery designation to another Installation administrator |
 | [`GET /api/auth/scim`](#get-apiauthscim) | Inspect SCIM configuration and prerequisites |
-| [`POST /api/auth/scim/disable`](#post-apiauthscimdisable) | Disable SCIM provisioning |
+| [`POST /api/auth/scim/disable`](#post-apiauthscimdisable) | Disable SCIM and resume the configured OIDC sign-in enrollment rules |
 | [`POST /api/auth/scim/enable`](#post-apiauthscimenable) | Enable SCIM provisioning |
-| [`POST /api/auth/scim/enrollment/restore`](#post-apiauthscimenrollmentrestore) | Restore configured sign-in enrollment rules after disabling SCIM |
 | [`POST /api/auth/scim/groups/disable`](#post-apiauthscimgroupsdisable) | Pause group synchronization and retain memberships |
 | [`POST /api/auth/scim/groups/enable`](#post-apiauthscimgroupsenable) | Enable directory group synchronization |
 | [`POST /api/auth/scim/token/issue`](#post-apiauthscimtokenissue) | Issue the first SCIM bearer token |
@@ -1233,8 +1232,7 @@ Inspect SCIM configuration and prerequisites
 | `data.capabilities.users` | `true` | Yes | — |
 | `data.configured` | `boolean` | Yes | — |
 | `data.enabled` | `boolean` | Yes | — |
-| `data.enrollmentBlocked` | `boolean` | Yes | — |
-| `data.lastOperation` | `null or "enable" or "disable" or "issue" or "rotate" or "revoke" or "groups.enable" or "groups.disable" or "enrollment.restore"` | Yes | — |
+| `data.lastOperation` | `null or "enable" or "disable" or "issue" or "rotate" or "revoke" or "groups.enable" or "groups.disable"` | Yes | — |
 | `data.oidc` | `object or null` | Yes | — |
 | `data.providerId` | `string or null` | Yes | — |
 | `data.sourceId` | `string or null` | Yes | — |
@@ -1259,11 +1257,14 @@ Example response
     },
     "configured": true,
     "enabled": true,
-    "enrollmentBlocked": true,
     "lastOperation": "issue",
     "oidc": {
       "clientId": "example-client",
       "displayName": "Example identity provider",
+      "enrollment": {
+        "assignGroups": true,
+        "createAccount": true
+      },
       "issuer": "https://identity.example.com"
     },
     "providerId": "oidc:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -1284,11 +1285,11 @@ Example response
 
 <span id="post-apiauthscimdisable"></span>
 
-Disable SCIM provisioning
+Disable SCIM and resume the configured OIDC sign-in enrollment rules
 
 **Operation ID:** `disableScim`
 
-**Permissions:** Requires the native IAM administer permission on the Installation, the current expectedVersion and either a current human session with trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups, issuing or rotating a token, and restoring enrollment also require every unscoped bootstrap administrator grant and a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
+**Permissions:** Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -1337,8 +1338,7 @@ Example request
 | `data.status.capabilities.users` | `true` | Yes | — |
 | `data.status.configured` | `boolean` | Yes | — |
 | `data.status.enabled` | `boolean` | Yes | — |
-| `data.status.enrollmentBlocked` | `boolean` | Yes | — |
-| `data.status.lastOperation` | `null or "enable" or "disable" or "issue" or "rotate" or "revoke" or "groups.enable" or "groups.disable" or "enrollment.restore"` | Yes | — |
+| `data.status.lastOperation` | `null or "enable" or "disable" or "issue" or "rotate" or "revoke" or "groups.enable" or "groups.disable"` | Yes | — |
 | `data.status.oidc` | `object or null` | Yes | — |
 | `data.status.providerId` | `string or null` | Yes | — |
 | `data.status.sourceId` | `string or null` | Yes | — |
@@ -1364,11 +1364,14 @@ Example response
       },
       "configured": true,
       "enabled": false,
-      "enrollmentBlocked": true,
       "lastOperation": "disable",
       "oidc": {
         "clientId": "example-client",
         "displayName": "Example identity provider",
+        "enrollment": {
+          "assignGroups": true,
+          "createAccount": true
+        },
         "issuer": "https://identity.example.com"
       },
       "providerId": "oidc:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -1394,7 +1397,7 @@ Enable SCIM provisioning
 
 **Operation ID:** `enableScim`
 
-**Permissions:** Requires the native IAM administer permission on the Installation, the current expectedVersion and either a current human session with trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups, issuing or rotating a token, and restoring enrollment also require every unscoped bootstrap administrator grant and a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
+**Permissions:** Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -1443,8 +1446,7 @@ Example request
 | `data.status.capabilities.users` | `true` | Yes | — |
 | `data.status.configured` | `boolean` | Yes | — |
 | `data.status.enabled` | `boolean` | Yes | — |
-| `data.status.enrollmentBlocked` | `boolean` | Yes | — |
-| `data.status.lastOperation` | `null or "enable" or "disable" or "issue" or "rotate" or "revoke" or "groups.enable" or "groups.disable" or "enrollment.restore"` | Yes | — |
+| `data.status.lastOperation` | `null or "enable" or "disable" or "issue" or "rotate" or "revoke" or "groups.enable" or "groups.disable"` | Yes | — |
 | `data.status.oidc` | `object or null` | Yes | — |
 | `data.status.providerId` | `string or null` | Yes | — |
 | `data.status.sourceId` | `string or null` | Yes | — |
@@ -1470,11 +1472,14 @@ Example response
       },
       "configured": true,
       "enabled": true,
-      "enrollmentBlocked": true,
       "lastOperation": "enable",
       "oidc": {
         "clientId": "example-client",
         "displayName": "Example identity provider",
+        "enrollment": {
+          "assignGroups": true,
+          "createAccount": true
+        },
         "issuer": "https://identity.example.com"
       },
       "providerId": "oidc:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -1492,112 +1497,6 @@ Example response
 }
 ```
 
-#### `POST /api/auth/scim/enrollment/restore`
-
-<span id="post-apiauthscimenrollmentrestore"></span>
-
-Restore configured sign-in enrollment rules after disabling SCIM
-
-**Operation ID:** `restoreScimEnrollment`
-
-**Permissions:** Requires the native IAM administer permission on the Installation, the current expectedVersion and either a current human session with trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups, issuing or rotating a token, and restoring enrollment also require every unscoped bootstrap administrator grant and a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
-
-| Action | Resource | Scope |
-| --- | --- | --- |
-| `administer` | `installation` | `requested` |
-
-##### Request body
-
-**Required:** Yes
-
-**Content type:** `application/json`
-
-| Field | Type | Required | Constraints |
-| --- | --- | --- | --- |
-| `expectedVersion` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
-
-Example request
-```json
-{
-  "expectedVersion": 4
-}
-```
-
-##### Responses
-
-| Status | Meaning |
-| --- | --- |
-| `200` | OK |
-| `400` | Bad Request |
-| `401` | Unauthorized |
-| `403` | Forbidden |
-| `409` | Conflict |
-| `413` | Payload Too Large |
-| `415` | Unsupported Media Type |
-| `503` | Service Unavailable |
-
-**`200` response body:** `application/json`
-
-| Field | Type | Required | Constraints |
-| --- | --- | --- | --- |
-| `data` | `object` | Yes | — |
-| `data.status` | `ScimConfigurationStatus` | Yes | — |
-| `data.status.availability` | `object or object` | Yes | — |
-| `data.status.baseUrl` | `string` | Yes | — |
-| `data.status.capabilities` | `object` | Yes | — |
-| `data.status.capabilities.groups` | `boolean` | Yes | — |
-| `data.status.capabilities.users` | `true` | Yes | — |
-| `data.status.configured` | `boolean` | Yes | — |
-| `data.status.enabled` | `boolean` | Yes | — |
-| `data.status.enrollmentBlocked` | `boolean` | Yes | — |
-| `data.status.lastOperation` | `null or "enable" or "disable" or "issue" or "rotate" or "revoke" or "groups.enable" or "groups.disable" or "enrollment.restore"` | Yes | — |
-| `data.status.oidc` | `object or null` | Yes | — |
-| `data.status.providerId` | `string or null` | Yes | — |
-| `data.status.sourceId` | `string or null` | Yes | — |
-| `data.status.token` | `object` | Yes | — |
-| `data.status.token.active` | `boolean` | Yes | — |
-| `data.status.token.generation` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
-| `data.status.version` | `integer` | Yes | minimum: 0; maximum: 2147483647 |
-| `meta` | `object` | Yes | — |
-| `meta.requestId` | `string` | Yes | — |
-
-Example response
-```json
-{
-  "data": {
-    "status": {
-      "availability": {
-        "available": true
-      },
-      "baseUrl": "https://control.example.com/scim/v2",
-      "capabilities": {
-        "groups": false,
-        "users": true
-      },
-      "configured": true,
-      "enabled": false,
-      "enrollmentBlocked": false,
-      "lastOperation": "enrollment.restore",
-      "oidc": {
-        "clientId": "example-client",
-        "displayName": "Example identity provider",
-        "issuer": "https://identity.example.com"
-      },
-      "providerId": "oidc:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "sourceId": "directory",
-      "token": {
-        "active": false,
-        "generation": 3
-      },
-      "version": 5
-    }
-  },
-  "meta": {
-    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
-  }
-}
-```
-
 #### `POST /api/auth/scim/groups/disable`
 
 <span id="post-apiauthscimgroupsdisable"></span>
@@ -1606,7 +1505,7 @@ Pause group synchronization and retain memberships
 
 **Operation ID:** `disableScimGroups`
 
-**Permissions:** Requires the native IAM administer permission on the Installation, the current expectedVersion and either a current human session with trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups, issuing or rotating a token, and restoring enrollment also require every unscoped bootstrap administrator grant and a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
+**Permissions:** Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -1655,8 +1554,7 @@ Example request
 | `data.status.capabilities.users` | `true` | Yes | — |
 | `data.status.configured` | `boolean` | Yes | — |
 | `data.status.enabled` | `boolean` | Yes | — |
-| `data.status.enrollmentBlocked` | `boolean` | Yes | — |
-| `data.status.lastOperation` | `null or "enable" or "disable" or "issue" or "rotate" or "revoke" or "groups.enable" or "groups.disable" or "enrollment.restore"` | Yes | — |
+| `data.status.lastOperation` | `null or "enable" or "disable" or "issue" or "rotate" or "revoke" or "groups.enable" or "groups.disable"` | Yes | — |
 | `data.status.oidc` | `object or null` | Yes | — |
 | `data.status.providerId` | `string or null` | Yes | — |
 | `data.status.sourceId` | `string or null` | Yes | — |
@@ -1682,11 +1580,14 @@ Example response
       },
       "configured": true,
       "enabled": true,
-      "enrollmentBlocked": true,
       "lastOperation": "groups.disable",
       "oidc": {
         "clientId": "example-client",
         "displayName": "Example identity provider",
+        "enrollment": {
+          "assignGroups": true,
+          "createAccount": true
+        },
         "issuer": "https://identity.example.com"
       },
       "providerId": "oidc:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -1712,7 +1613,7 @@ Enable directory group synchronization
 
 **Operation ID:** `enableScimGroups`
 
-**Permissions:** Requires the native IAM administer permission on the Installation, the current expectedVersion and either a current human session with trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups, issuing or rotating a token, and restoring enrollment also require every unscoped bootstrap administrator grant and a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
+**Permissions:** Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -1761,8 +1662,7 @@ Example request
 | `data.status.capabilities.users` | `true` | Yes | — |
 | `data.status.configured` | `boolean` | Yes | — |
 | `data.status.enabled` | `boolean` | Yes | — |
-| `data.status.enrollmentBlocked` | `boolean` | Yes | — |
-| `data.status.lastOperation` | `null or "enable" or "disable" or "issue" or "rotate" or "revoke" or "groups.enable" or "groups.disable" or "enrollment.restore"` | Yes | — |
+| `data.status.lastOperation` | `null or "enable" or "disable" or "issue" or "rotate" or "revoke" or "groups.enable" or "groups.disable"` | Yes | — |
 | `data.status.oidc` | `object or null` | Yes | — |
 | `data.status.providerId` | `string or null` | Yes | — |
 | `data.status.sourceId` | `string or null` | Yes | — |
@@ -1788,11 +1688,14 @@ Example response
       },
       "configured": true,
       "enabled": true,
-      "enrollmentBlocked": true,
       "lastOperation": "groups.enable",
       "oidc": {
         "clientId": "example-client",
         "displayName": "Example identity provider",
+        "enrollment": {
+          "assignGroups": true,
+          "createAccount": true
+        },
         "issuer": "https://identity.example.com"
       },
       "providerId": "oidc:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -1818,7 +1721,7 @@ Issue the first SCIM bearer token
 
 **Operation ID:** `issueScimToken`
 
-**Permissions:** Requires the native IAM administer permission on the Installation, the current expectedVersion and either a current human session with trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups, issuing or rotating a token, and restoring enrollment also require every unscoped bootstrap administrator grant and a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
+**Permissions:** Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -1868,8 +1771,7 @@ Example request
 | `data.status.capabilities.users` | `true` | Yes | — |
 | `data.status.configured` | `boolean` | Yes | — |
 | `data.status.enabled` | `boolean` | Yes | — |
-| `data.status.enrollmentBlocked` | `boolean` | Yes | — |
-| `data.status.lastOperation` | `null or "enable" or "disable" or "issue" or "rotate" or "revoke" or "groups.enable" or "groups.disable" or "enrollment.restore"` | Yes | — |
+| `data.status.lastOperation` | `null or "enable" or "disable" or "issue" or "rotate" or "revoke" or "groups.enable" or "groups.disable"` | Yes | — |
 | `data.status.oidc` | `object or null` | Yes | — |
 | `data.status.providerId` | `string or null` | Yes | — |
 | `data.status.sourceId` | `string or null` | Yes | — |
@@ -1896,11 +1798,14 @@ Example response
       },
       "configured": true,
       "enabled": true,
-      "enrollmentBlocked": true,
       "lastOperation": "issue",
       "oidc": {
         "clientId": "example-client",
         "displayName": "Example identity provider",
+        "enrollment": {
+          "assignGroups": true,
+          "createAccount": true
+        },
         "issuer": "https://identity.example.com"
       },
       "providerId": "oidc:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -1926,7 +1831,7 @@ Revoke the SCIM bearer token
 
 **Operation ID:** `revokeScimToken`
 
-**Permissions:** Requires the native IAM administer permission on the Installation, the current expectedVersion and either a current human session with trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups, issuing or rotating a token, and restoring enrollment also require every unscoped bootstrap administrator grant and a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
+**Permissions:** Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -1975,8 +1880,7 @@ Example request
 | `data.status.capabilities.users` | `true` | Yes | — |
 | `data.status.configured` | `boolean` | Yes | — |
 | `data.status.enabled` | `boolean` | Yes | — |
-| `data.status.enrollmentBlocked` | `boolean` | Yes | — |
-| `data.status.lastOperation` | `null or "enable" or "disable" or "issue" or "rotate" or "revoke" or "groups.enable" or "groups.disable" or "enrollment.restore"` | Yes | — |
+| `data.status.lastOperation` | `null or "enable" or "disable" or "issue" or "rotate" or "revoke" or "groups.enable" or "groups.disable"` | Yes | — |
 | `data.status.oidc` | `object or null` | Yes | — |
 | `data.status.providerId` | `string or null` | Yes | — |
 | `data.status.sourceId` | `string or null` | Yes | — |
@@ -2002,11 +1906,14 @@ Example response
       },
       "configured": true,
       "enabled": true,
-      "enrollmentBlocked": true,
       "lastOperation": "revoke",
       "oidc": {
         "clientId": "example-client",
         "displayName": "Example identity provider",
+        "enrollment": {
+          "assignGroups": true,
+          "createAccount": true
+        },
         "issuer": "https://identity.example.com"
       },
       "providerId": "oidc:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -2032,7 +1939,7 @@ Rotate the SCIM bearer token
 
 **Operation ID:** `rotateScimToken`
 
-**Permissions:** Requires the native IAM administer permission on the Installation, the current expectedVersion and either a current human session with trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups, issuing or rotating a token, and restoring enrollment also require every unscoped bootstrap administrator grant and a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
+**Permissions:** Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -2082,8 +1989,7 @@ Example request
 | `data.status.capabilities.users` | `true` | Yes | — |
 | `data.status.configured` | `boolean` | Yes | — |
 | `data.status.enabled` | `boolean` | Yes | — |
-| `data.status.enrollmentBlocked` | `boolean` | Yes | — |
-| `data.status.lastOperation` | `null or "enable" or "disable" or "issue" or "rotate" or "revoke" or "groups.enable" or "groups.disable" or "enrollment.restore"` | Yes | — |
+| `data.status.lastOperation` | `null or "enable" or "disable" or "issue" or "rotate" or "revoke" or "groups.enable" or "groups.disable"` | Yes | — |
 | `data.status.oidc` | `object or null` | Yes | — |
 | `data.status.providerId` | `string or null` | Yes | — |
 | `data.status.sourceId` | `string or null` | Yes | — |
@@ -2110,11 +2016,14 @@ Example response
       },
       "configured": true,
       "enabled": true,
-      "enrollmentBlocked": true,
       "lastOperation": "rotate",
       "oidc": {
         "clientId": "example-client",
         "displayName": "Example identity provider",
+        "enrollment": {
+          "assignGroups": true,
+          "createAccount": true
+        },
         "issuer": "https://identity.example.com"
       },
       "providerId": "oidc:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -11314,7 +11223,7 @@ Read policy suggestions for the requested Agent revision
 | `data.recommendations` | `array<object>` | Yes | max items: 32 |
 | `data.recommendations[].grant` | `object` | Yes | — |
 | `data.recommendations[].grant.binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
-| `data.recommendations[].grant.host` | `string` | Yes | min length: 1; max length: 253; pattern: `^(\*\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`; DNS hostname or permitted single-label wildcard. Grants allow access; omitted destinations stay denied. |
+| `data.recommendations[].grant.host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
 | `data.recommendations[].grant.id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
 | `data.recommendations[].grant.ports` | `array<object>` | Yes | min items: 1; max items: 16 |
 | `data.recommendations[].grant.ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
@@ -11570,7 +11479,7 @@ Read one Agent sandbox policy and delegation ceiling
 | `data.capability` | `null or object` | Yes | — |
 | `data.ceiling` | `array<object>` | Yes | max items: 16384 |
 | `data.ceiling[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
-| `data.ceiling[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^(\*\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`; DNS hostname or permitted single-label wildcard. Grants allow access; omitted destinations stay denied. |
+| `data.ceiling[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
 | `data.ceiling[].id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
 | `data.ceiling[].ports` | `array<object>` | Yes | min items: 1; max items: 16 |
 | `data.ceiling[].ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
@@ -11608,7 +11517,7 @@ Read one Agent sandbox policy and delegation ceiling
 | `data.policy` | `object` | Yes | — |
 | `data.policy.additions` | `array<object>` | Yes | max items: 16384 |
 | `data.policy.additions[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
-| `data.policy.additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^(\*\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`; DNS hostname or permitted single-label wildcard. Grants allow access; omitted destinations stay denied. |
+| `data.policy.additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
 | `data.policy.additions[].id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
 | `data.policy.additions[].ports` | `array<object>` | Yes | min items: 1; max items: 16 |
 | `data.policy.additions[].ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
@@ -11710,7 +11619,7 @@ Replace one Agent network policy additions
 | --- | --- | --- | --- |
 | `additions` | `array<object>` | Yes | max items: 16384 |
 | `additions[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
-| `additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^(\*\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`; DNS hostname or permitted single-label wildcard. Grants allow access; omitted destinations stay denied. |
+| `additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
 | `additions[].id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
 | `additions[].ports` | `array<object>` | Yes | min items: 1; max items: 16 |
 | `additions[].ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
@@ -11755,7 +11664,7 @@ Example request
 | `data` | `object` | Yes | — |
 | `data.additions` | `array<object>` | Yes | max items: 16384 |
 | `data.additions[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
-| `data.additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^(\*\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`; DNS hostname or permitted single-label wildcard. Grants allow access; omitted destinations stay denied. |
+| `data.additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
 | `data.additions[].id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
 | `data.additions[].ports` | `array<object>` | Yes | min items: 1; max items: 16 |
 | `data.additions[].ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
@@ -11838,7 +11747,7 @@ Queue policy application to the running Agent revision, optionally replacing sav
 | --- | --- | --- | --- |
 | `additions` | `array<object>` | No | max items: 16384 |
 | `additions[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
-| `additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^(\*\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`; DNS hostname or permitted single-label wildcard. Grants allow access; omitted destinations stay denied. |
+| `additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
 | `additions[].id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
 | `additions[].ports` | `array<object>` | Yes | min items: 1; max items: 16 |
 | `additions[].ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |
@@ -11876,7 +11785,7 @@ Example request
 | `data` | `object` | Yes | — |
 | `data.additions` | `array<object>` | Yes | max items: 16384 |
 | `data.additions[].binary` | `string` | Yes | min length: 2; max length: 512; pattern: `^/[^\s\x00-\x1f]+$`; Absolute path of the executable receiving access. |
-| `data.additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^(\*\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`; DNS hostname or permitted single-label wildcard. Grants allow access; omitted destinations stay denied. |
+| `data.additions[].host` | `string` | Yes | min length: 1; max length: 253; pattern: `^[a-z0-9*.-]+$`; DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied. |
 | `data.additions[].id` | `string` | Yes | pattern: `^[a-z][a-z0-9-]{0,47}$` |
 | `data.additions[].ports` | `array<object>` | Yes | min items: 1; max items: 16 |
 | `data.additions[].ports[].from` | `integer` | Yes | minimum: 1; maximum: 65535 |

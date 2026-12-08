@@ -62,6 +62,11 @@ test(
       OCC_SCIM_SOURCE: "scim-console",
       OCC_SCIM_ANCHOR: "sub",
       OCC_AUTH_OIDC_SCOPES: "openid email",
+      OCC_AUTH_OIDC_ENROLLMENT: JSON.stringify({
+        admission: { groupsClaim: "groups", anyOf: ["admitted"] },
+        createAccount: { enabled: true, role: null },
+        groupIds: [],
+      }),
     });
     resources.app = app;
     const upstream = new URL(await app.listen({ host: "127.0.0.1", port: 0 }));
@@ -118,14 +123,14 @@ test(
     );
     await accessWarning.waitFor();
 
-    // Simulate a limited administrator's write refusal. The status read still reaches the API.
+    // Simulate a refused write. The status read still reaches the API.
     await page.route(
       origin + "/api/auth/scim/enable",
       (route) => route.fulfill({ status: 403, json: { error: { code: "FORBIDDEN" } } }),
       { times: 1 },
     );
     await action("Enable SCIM").click();
-    await section.getByText(/permission denied.*administrator with full access/i).waitFor();
+    await section.getByText(/permission denied.*administer this installation/i).waitFor();
 
     // The administrator configures the real PostgreSQL-backed source through the Console.
     await action("Enable SCIM").click();
@@ -217,15 +222,22 @@ test(
     assert.equal((await scim("GET", userPath, first)).status, 401);
     assert.equal((await scim("GET", userPath, second)).status, 200);
 
+    // Only account creation resumes. Canceling must leave the directory and bearer usable.
     await action("Disable SCIM").click();
+    const confirmation = page.getByRole("dialog", { name: "Disable SCIM?" });
+    await confirmation
+      .getByText(/OIDC rules can again create accounts for eligible users/)
+      .waitFor();
+    await confirmation.getByRole("button", { name: "Cancel" }).click();
+    await confirmation.waitFor({ state: "detached" });
+    assert.equal((await scim("GET", userPath, second)).status, 200);
+    await action("Disable SCIM").click();
+    await confirmation.getByRole("button", { name: "Disable SCIM" }).click();
     await section.locator(".scim-status").filter({ hasText: "Disabled" }).waitFor();
     assert.equal((await scim("GET", userPath, second)).status, 401);
     assert.equal(await action("Generate bearer token").count(), 0);
-    await action("Restore sign-in enrollment").click();
-    await section.getByText("Sign-in enrollment rules are restored.").waitFor();
     await action("Reload status").click();
     await accessWarning.waitFor();
-    assert.equal(await action("Restore sign-in enrollment").count(), 0);
     await action("Enable SCIM").click();
     await section.locator(".scim-status").filter({ hasText: "Enabled" }).waitFor();
     assert.equal((await scim("GET", userPath, second)).status, 401);

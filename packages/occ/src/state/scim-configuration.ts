@@ -5,7 +5,7 @@ import type {
   ScimConfigurationStatus,
   ScimTokenResult,
 } from "@openclaw-enterprise/contracts";
-import { coversInstallationAdministrator, evaluateAuthorization } from "@openclaw-enterprise/iam";
+import { evaluateAuthorization } from "@openclaw-enterprise/iam";
 import { AuthorizationDeniedError, ResourceStateConflictError } from "../errors.ts";
 import type { PlatformUnitOfWork } from "../ports/platform-unit-of-work.ts";
 import type {
@@ -32,11 +32,8 @@ export interface ScimOperatorConfiguration {
   readonly source?: {
     readonly id: string;
   };
-  readonly oidc?: {
+  readonly oidc?: Readonly<NonNullable<ScimConfigurationStatus["oidc"]>> & {
     readonly providerId: string;
-    readonly displayName: string;
-    readonly issuer: string;
-    readonly clientId: string;
   };
   readonly recoveryOnly: boolean;
 }
@@ -46,7 +43,6 @@ interface SourceRow {
   source_id: string;
   provider_id: string;
   groups_enabled: boolean;
-  enrollment_blocked: boolean;
   enabled: boolean;
   version: number;
   generation: number;
@@ -162,7 +158,6 @@ export class PostgresScimConfiguration {
       ));
     return {
       configured: source !== undefined,
-      enrollmentBlocked: source?.enrollment_blocked ?? false,
       lastOperation:
         receipt?.rows.length === 1 ? (receipt.rows[0] as { operation: Operation }).operation : null,
       enabled: source?.enabled ?? false,
@@ -171,7 +166,12 @@ export class PostgresScimConfiguration {
       providerId: source?.provider_id ?? null,
       baseUrl: this.operator.baseUrl,
       oidc: oidc
-        ? { displayName: oidc.displayName, issuer: oidc.issuer, clientId: oidc.clientId }
+        ? {
+            displayName: oidc.displayName,
+            issuer: oidc.issuer,
+            clientId: oidc.clientId,
+            enrollment: oidc.enrollment,
+          }
         : null,
       token: {
         active: source?.token_active ?? false,
@@ -257,17 +257,7 @@ export class PostgresScimConfiguration {
           "The SCIM configuration version changed. Read its current state before a new action.",
         );
       }
-      if (
-        ["enable", "issue", "rotate", "groups.enable", "enrollment.restore"].includes(operation)
-      ) {
-        // The same bearer can later manage membership of any Installation Group,
-        // including Groups created after the token was issued.
-        const policy = await this.state.loadNativeIAMStateInTransaction(unit, this.installationId);
-        if (!coversInstallationAdministrator(principalId, policy)) {
-          throw new AuthorizationDeniedError(
-            "Delegating provisioning requires every unscoped Installation administrator grant.",
-          );
-        }
+      if (["enable", "issue", "rotate", "groups.enable"].includes(operation)) {
         const availability = await this.availability(unit, previous);
         if (!availability.available) {
           throw new ResourceStateConflictError(`SCIM is unavailable: ${availability.reason}.`);
@@ -281,9 +271,6 @@ export class PostgresScimConfiguration {
         !previous?.enabled
       ) {
         throw new ResourceStateConflictError("SCIM is disabled.");
-      }
-      if (operation === "enrollment.restore" && previous?.enabled) {
-        throw new ResourceStateConflictError("Disable SCIM before restoring sign-in enrollment.");
       }
       if (
         (operation === "issue" && previous?.token_active) ||

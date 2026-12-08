@@ -6,7 +6,6 @@ export const ScimConfigurationStatusSchema = Type.Object(
   {
     configured: Type.Boolean(),
     enabled: Type.Boolean(),
-    enrollmentBlocked: Type.Boolean(),
     lastOperation: Type.Union([
       Type.Null(),
       Type.Literal("enable"),
@@ -16,7 +15,6 @@ export const ScimConfigurationStatusSchema = Type.Object(
       Type.Literal("revoke"),
       Type.Literal("groups.enable"),
       Type.Literal("groups.disable"),
-      Type.Literal("enrollment.restore"),
     ]),
     version: Type.Integer({ minimum: 0, maximum: 2147483647 }),
     sourceId: Type.Union([Type.String(), Type.Null()]),
@@ -24,7 +22,15 @@ export const ScimConfigurationStatusSchema = Type.Object(
     baseUrl: Type.String(),
     oidc: Type.Union([
       Type.Object(
-        { displayName: Type.String(), issuer: Type.String(), clientId: Type.String() },
+        {
+          displayName: Type.String(),
+          issuer: Type.String(),
+          clientId: Type.String(),
+          enrollment: Type.Object(
+            { createAccount: Type.Boolean(), assignGroups: Type.Boolean() },
+            strict,
+          ),
+        },
         strict,
       ),
       Type.Null(),

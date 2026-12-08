@@ -213,7 +213,7 @@ export function createAuthRouteSchemas() {
     return {
       ...installationAdminMetadata(
         operation,
-        "Requires the native IAM administer permission on the Installation, the current expectedVersion and either a current human session with trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups, issuing or rotating a token, and restoring enrollment also require every unscoped bootstrap administrator grant and a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.",
+        "Requires native IAM administer on this Installation and the current expectedVersion. Use a human session with a trusted Origin or an Installation-scoped key for a non-Agent ServicePrincipal. Enabling SCIM or Groups and issuing or rotating a token require a compatible source, OIDC provider and recovery account. Configuration and audit commit together. A new bearer is returned once. If the response is lost, inspect status before retrying.",
         "session_or_service_key",
       ),
       body: ScimConfigurationMutationSchema,

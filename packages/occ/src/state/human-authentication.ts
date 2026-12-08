@@ -742,9 +742,10 @@ export class PostgresHumanAuthentication {
   }
 
   private async blocksEnrollment(unit: PlatformUnitOfWork, providerId: string, subject: string) {
+    // Disabling the source releases the provider, but directory identities remain reserved.
     const [blocked] = await this.query(
       unit,
-      `SELECT 1 FROM occ.scim_source_status WHERE installation_id=$1 AND provider_id=$2 AND enrollment_blocked
+      `SELECT 1 FROM occ.scim_source_status WHERE installation_id=$1 AND provider_id=$2 AND enabled
        UNION ALL SELECT 1 FROM occ.scim_users WHERE installation_id=$1 AND provider_id=$2 AND directory_anchor=$3 LIMIT 1`,
       [this.installationId, providerId, subject],
     );

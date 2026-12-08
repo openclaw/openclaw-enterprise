@@ -180,14 +180,28 @@ func TestSandboxPolicyCeilingStaysSeparateFromDefaultGrants(t *testing.T) {
 			}
 		}
 	}
-	// Invalid ceiling input is rejected by the shared contract before infrastructure changes.
+	// Partial-label ceilings reach Driver admission without granting default access.
+	for _, host := range []string{"build-*.example.org", "a*.b*.example.org"} {
+		if err := os.WriteFile(path, []byte(strings.Replace(input, "example.org", host, 1)), 0600); err != nil {
+			t.Fatal(err)
+		}
+		patterns, err := r.loadSandboxNetworkPolicyCeiling(context.Background(), "openshell")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(patterns) != 1 || patterns[0].(map[string]any)["host"] != host {
+			t.Fatal("ceiling pattern was changed during preflight")
+		}
+	}
+	// Malformed ceiling input is still rejected before infrastructure changes.
+	// Supported wildcard semantics are qualified by Driver admission.
 	for _, invalid := range []struct {
 		input string
 		path  string
 		code  string
 	}{
-		// Quote the invalid wildcard so YAML does not treat it as an alias before Driver validation.
-		{strings.Replace(input, "example.org", `"**.example.org"`, 1), "/grants/0/host", "INVALID_FORMAT"},
+		// A question mark is outside the shared hostname shape.
+		{strings.Replace(input, "example.org", `"api?.example.org"`, 1), "/grants/0/host", "INVALID_FORMAT"},
 		{strings.Replace(input, "to: 443", "to: 442", 1), "/grants/0/ports/0/to", "INVALID_RANGE"},
 		{input + "unknown: true\n", "", ""},
 	} {

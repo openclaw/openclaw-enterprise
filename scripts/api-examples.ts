@@ -230,7 +230,6 @@ const authAccount = {
   methods: [{ methodId: "method-password", providerId: "credential", subject: userId }],
 };
 const scimStatus = {
-  enrollmentBlocked: true,
   lastOperation: "issue",
   configured: true,
   enabled: true,
@@ -242,6 +241,7 @@ const scimStatus = {
     displayName: "Example identity provider",
     issuer: "https://identity.example.com",
     clientId: "example-client",
+    enrollment: { createAccount: true, assignGroups: true },
   },
   token: { active: true, generation: 1 },
   capabilities: { users: true, groups: false },
@@ -589,7 +589,6 @@ export const requestExamples = {
   enableScim: { expectedVersion: 0 },
   enableScimGroups: { expectedVersion: 2 },
   disableScimGroups: { expectedVersion: 3 },
-  restoreScimEnrollment: { expectedVersion: 4 },
   issueScimToken: { expectedVersion: 1 },
   rotateScimToken: { expectedVersion: 2 },
   disableScim: { expectedVersion: 3 },
@@ -1091,16 +1090,6 @@ export const responseExamples = {
     },
   },
   disableScimGroups: { status: { ...scimStatus, version: 4, lastOperation: "groups.disable" } },
-  restoreScimEnrollment: {
-    status: {
-      ...scimStatus,
-      enabled: false,
-      version: 5,
-      enrollmentBlocked: false,
-      lastOperation: "enrollment.restore",
-      token: { active: false, generation: 3 },
-    },
-  },
   enableScim: {
     status: {
       ...scimStatus,

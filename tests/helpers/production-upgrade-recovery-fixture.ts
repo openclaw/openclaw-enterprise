@@ -709,9 +709,10 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
           },
         };
       }
-      if (agent && agentExecutionMode === "dedicated") {
-        // Automatic deployments need a Sandbox. Exercise the candidate image's
-        // actual OpenShell placement check without contacting an upstream provider.
+      if (agent && agentExecutionMode === "dedicated" && !executionCluster) {
+        // Automatic deployments need a Sandbox. Managed OpenShell is single-cluster
+        // and owns Harness identity, so Compute must not project ServicePrincipals.
+        compute.servicePrincipalCredentials = { mode: "disabled" };
         const { backend, drivers } = createCredentialProxyInstallationConfiguration();
         openShellTestToken = join(directory, "openshell-test-token");
         await writeFile(openShellTestToken, "fixture-only");

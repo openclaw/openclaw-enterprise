@@ -9,9 +9,7 @@ CREATE TABLE occ.scim_sources (
   enabled boolean NOT NULL DEFAULT true,
   version integer NOT NULL DEFAULT 1 CHECK (version > 0),
   groups_enabled boolean NOT NULL DEFAULT false,
-  enrollment_blocked boolean NOT NULL DEFAULT true,
-  CONSTRAINT scim_admission CHECK (identity_mode='reserved' AND (NOT enabled OR enrollment_blocked)
-    AND (enabled OR (token_digest IS NULL AND NOT groups_enabled))),
+  CONSTRAINT scim_admission CHECK (enabled OR (token_digest IS NULL AND NOT groups_enabled)),
   UNIQUE (installation_id, source_id),
   PRIMARY KEY (installation_id, source_id, provider_id)
 );
@@ -47,7 +45,7 @@ CREATE TRIGGER guard_scim_source BEFORE INSERT OR UPDATE ON occ.scim_sources
 FOR EACH ROW EXECUTE FUNCTION occ.guard_scim_source();
 --> statement-breakpoint
 CREATE VIEW occ.scim_source_status AS
-  SELECT installation_id,source_id,provider_id,enabled,groups_enabled,enrollment_blocked,
+  SELECT installation_id,source_id,provider_id,enabled,groups_enabled,
          version,generation,token_digest IS NOT NULL AS token_active FROM occ.scim_sources;
 --> statement-breakpoint
 REVOKE ALL ON occ.scim_source_status FROM PUBLIC,occ_app;
@@ -84,11 +82,10 @@ BEGIN
   END IF;
   IF existing.version IS DISTINCT FROM expected OR existing.provider_id IS DISTINCT FROM provider
      OR operation IS NULL OR operation NOT IN
-       ('enable','disable','issue','rotate','revoke','groups.enable','groups.disable','enrollment.restore')
+       ('enable','disable','issue','rotate','revoke','groups.enable','groups.disable')
      OR (operation IN ('issue','rotate','groups.enable','groups.disable') AND NOT existing.enabled)
      OR (operation='issue' AND existing.token_digest IS NOT NULL)
-     OR (operation='rotate' AND existing.token_digest IS NULL)
-     OR (operation='enrollment.restore' AND existing.enabled) THEN
+     OR (operation='rotate' AND existing.token_digest IS NULL) THEN
     RAISE EXCEPTION 'Source state changed' USING ERRCODE='23514';
   END IF;
   IF operation IN ('issue','rotate') THEN
@@ -103,8 +100,6 @@ BEGIN
     token_digest=CASE WHEN operation IN ('disable','revoke') THEN NULL
                      WHEN bearer IS NOT NULL THEN sha256(convert_to(bearer,'UTF8')) ELSE token_digest END,
     enabled=CASE operation WHEN 'enable' THEN true WHEN 'disable' THEN false ELSE enabled END,
-    enrollment_blocked=CASE operation WHEN 'enrollment.restore' THEN false
-                          WHEN 'enable' THEN true ELSE enrollment_blocked END,
     groups_enabled=CASE WHEN operation='groups.enable' THEN true
                         WHEN operation IN ('disable','groups.disable') THEN false ELSE groups_enabled END
     WHERE installation_id=inst AND source_id=src;

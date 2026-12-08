@@ -1,7 +1,7 @@
 ---
 created: "2026-11-20"
-updated: "2026-12-08 10:44"
-last_updated_session: "authoring-run/b2dc7963-e292-4224-b6fb-f450f8d51e2a"
+updated: "2026-12-08 18:27"
+last_updated_session: "authoring-run/d89c91f8-0c46-4e07-b3df-d1eddd9b3943"
 ---
 
 # SCIM provisioning flow
@@ -39,7 +39,10 @@ graph TD
   U --> M["Commit account or memberships with audit"]
   G --> M
   M --> N["Return SCIM response"]
-  O["OIDC callback"] --> I{"Signed identity bound to active account?"}
+  O["Verify OIDC identity and admission"] --> E{"SCIM enabled or identity reserved?"}
+  E -->|Yes| I{"Identity bound to active account?"}
+  E -->|No| F["Apply configured enrollment rules"]
+  F --> I
   I -->|No| J["Refuse sign-in"]
   I -->|Yes| L["Recheck method at session issuance"]
 ```
@@ -53,23 +56,23 @@ source, provider and advertised HTTPS endpoint. Resource links use that
 endpoint independently of forwarded headers. `apps/controller/src/http/auth-routes.ts:registerAuthRoutes`
 registers no-store administrator routes. Human mutations require a trusted
 Origin. A service key must be Installation-scoped and belong to a non-Agent
-ServicePrincipal. Both callers need Installation `administer`.
+ServicePrincipal. A grant of `installation.administer` scoped to this
+Installation ID suffices for either caller.
 
 `packages/occ/src/state/scim-configuration.ts:PostgresScimConfiguration.change`
 holds the recovery and source locks, checks native authority and compares
-`expectedVersion`. To enable SCIM or Groups, issue or rotate a token, or
-restore enrollment, the caller's combined grants must cover every
-[unscoped bootstrap administrator permission](../guides/deploy/scim-users.md#check-administrator-permissions).
-Reads, revocation and disabling Groups or SCIM need no additional grants.
+`expectedVersion`. Enabling SCIM or Groups and issuing or rotating a token
+also require a matching provider and a working recovery account.
 
 The first enable creates the source at version 1. OIDC
 enrollment stops creating accounts or changing memberships. Groups remain
 off. The recovery administrator cannot transfer the designation until SCIM
-is disabled. Enrollment requires a separate restore action.
+is disabled. The disable confirmation uses the provider's resolved
+enrollment settings to show which rules will resume.
 
 ### 2. Issue or retire a token
 
-`migrations/0133_scim_directory.sql:change_scim_source` generates the
+`migrations/0135_scim_directory.sql:change_scim_source` generates the
 bearer in PostgreSQL. The application can read status but cannot select or
 write the digest. Issue, rotation, revocation and disablement change admission
 in the same transaction as the administrator audit. Rotation replaces the
@@ -106,7 +109,7 @@ original sign-in anchor.
 blocks withdrawal. Deactivation ends sessions and preserves grants and
 ownership. DELETE retires the User ID and disables the account permanently.
 The controller withdraws sessions and methods. At commit,
-`migrations/0133_scim_directory.sql:retire_scim_user` checks withdrawal
+`migrations/0135_scim_directory.sql:retire_scim_user` checks withdrawal
 and removes memberships and direct grants other than Owner bindings.
 User, Group and configuration changes use `PostgresPlatformState.appendAuditReceipt`.
 If that receipt cannot be written, the change rolls back.
@@ -119,8 +122,13 @@ COMMITTED so each write sees reservations and grants committed while it waited.
 `apps/controller/src/auth/oidc.ts:exchangeOidcSubject` verifies the signed
 subject or tenant-specific Entra object ID. A configured admission claim
 still applies. `PostgresHumanAuthentication.snapshotExternal` looks up
-the provider and subject. Unknown identities cannot enroll through this
-provider while enrollment is blocked. An email match cannot create a binding.
+the provider and subject. An email match cannot create a binding.
+
+`PostgresHumanAuthentication.enrollExternal` checks `blocksEnrollment`
+under the shared recovery lock. While SCIM is enabled for this provider,
+sign-in cannot create accounts or add group memberships. Disabling SCIM
+resumes the configured rules for identities outside the directory.
+Directory accounts and retired identities remain excluded.
 
 `packages/occ/src/state/human-authentication.ts:directoryMethodAllowed`
 excludes alternate methods for directory accounts. Session issuance and
@@ -134,7 +142,7 @@ final member set and records intermediate additions for validation.
 `packages/occ/src/state/scim-groups.ts:PostgresScimGroups` serializes writes
 with User deletion and requires current SCIM IDs from the same source.
 
-`migrations/0133_scim_directory.sql:link_scim_group` matches the normalized
+`migrations/0135_scim_directory.sql:link_scim_group` matches the normalized
 name on first sync. It creates a native group if none matches and rejects
 ambiguity. Later renames use the saved ID. Statement triggers mirror direct
 memberships to native IAM and update resource timestamps. The group keeps
@@ -173,5 +181,6 @@ and reconciliation after re-enablement.
 
 ## Changelog
 
+- 2026-12-08 18:27: Document Installation-scoped administration and automatic OIDC enrollment resumption. (authoring-run/d89c91f8-0c46-4e07-b3df-d1eddd9b3943 - eadedc92dc2c24fc5b81c87a3897012b61c25d27)
 - 2026-12-08 10:44: Document permanent account retirement, ownership and transactional SCIM receipts. (authoring-run/b2dc7963-e292-4224-b6fb-f450f8d51e2a - e44cd0896119d802a3d8c24a8cc48089539beb9b)
 - 2026-12-02 22:19: Document SCIM request limits, account provisioning and group access. (authoring-run/24bb9076-be5a-4d90-b8de-b691d7eed0bb - 8282a54584409d47bd59a1fd49d595c624e923dc)

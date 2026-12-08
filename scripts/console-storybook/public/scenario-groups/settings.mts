@@ -49,7 +49,8 @@ export const settingsScenarios = {
       "Copy the endpoint and inspect the identity provider details.",
       "Rotate the bearer token, show and copy the simulated value, then close the dialog.",
       "Enable group provisioning. Reload the status and check that group provisioning is on.",
-      "Disable SCIM and enable it again. The token is inactive and group provisioning is off.",
+      "Select Disable SCIM. Check that the confirmation warns of account creation and group access at sign-in. Cancel and check that SCIM is still enabled.",
+      "Confirm Disable SCIM. The token is inactive and group provisioning is off. Re-enabling SCIM requires a new token.",
     ],
   },
   scimGroupsEnabled: {
@@ -61,6 +62,7 @@ export const settingsScenarios = {
     steps: [
       "Disable group provisioning. Check that members keep access and the token stays active.",
       "Enable group provisioning. Check the full sync reminder.",
+      "Select Disable SCIM. Automatic account creation and group assignment at sign-in stay off in this example. Cancel to keep provisioning.",
     ],
   },
   scimDisabled: {
@@ -69,9 +71,8 @@ export const settingsScenarios = {
     path: "/console/settings",
     scimState: "disabled",
     description:
-      "A disabled directory retains its source. Sign-in enrollment stays off until the administrator restores the rules. API responses are simulated.",
+      "A disabled directory retains its source. OIDC sign-in follows the configured enrollment rules. API responses are simulated.",
     steps: [
-      "Read the warning about account creation and group access at sign-in. Restore sign-in enrollment and reload. The restore action disappears.",
       "Review the warning about existing sessions and recovery before enabling SCIM. Provisioning requires a new token. Group provisioning and sign-in enrollment are off.",
     ],
   },
@@ -136,7 +137,7 @@ export const settingsScenarios = {
     rules: [{ path: "/api/auth/scim/enable", method: "POST", status: 403, code: "FORBIDDEN" }],
     actions: [{ selector: "[data-scim-toggle]", click: true }],
     description:
-      "The simulated administrator can read SCIM settings but cannot enable provisioning. The Console checks the unchanged status and explains the refusal.",
+      "The simulated API denies a change. The Console checks the unchanged status and explains the refusal.",
   },
   scimConfigurationConflict: {
     group: "Pages/Settings",
@@ -152,7 +153,10 @@ export const settingsScenarios = {
         once: true,
       },
     ],
-    actions: [{ selector: "[data-scim-toggle]", click: true }],
+    actions: [
+      { selector: "[data-scim-toggle]", click: true },
+      { selector: ".scim-administration dialog .button--danger", click: true },
+    ],
     description:
       "A simulated stale-version refusal causes a status reload and asks the administrator to review the latest configuration before another write.",
   },

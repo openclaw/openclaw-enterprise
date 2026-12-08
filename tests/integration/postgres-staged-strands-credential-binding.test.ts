@@ -1308,6 +1308,14 @@ test(
       });
     }
 
+    const settlementPool = (workerName: string) =>
+      new pg.Pool({
+        connectionString: databaseUrl,
+        max: 1,
+        application_name: workerName,
+        options: "-c default_transaction_isolation=repeatable\\ read",
+      });
+
     // Queue the real withdrawal behind the first scan. Hold its Source FK check until
     // the same Worker attempt waits for the Namespace held by that admission.
     const withdrawBehindRetirementScan = async ({
@@ -1317,7 +1325,7 @@ test(
       sourceId,
       app,
       harness,
-      workerName,
+      workerPool,
       workKey,
       whileBlocked,
     }: {
@@ -1327,7 +1335,7 @@ test(
       sourceId: string;
       app: typeof nativeApp;
       harness: Awaited<ReturnType<typeof attachStagedBoxKubernetesHarness>>;
-      workerName: string;
+      workerPool: pg.Pool;
       workKey: string;
       whileBlocked?: () => Promise<void>;
     }) => {
@@ -1361,15 +1369,23 @@ test(
             "late withdrawal waiting for the Namespace",
             { queryLike: "%FROM occ.namespaces%FOR UPDATE%" },
           );
-          await releaseScan();
-          scanHeld = false;
-          const inserting = await waitForLockWaiter(
-            pool,
-            held.rows[0]!.pid,
-            "admission checking the Source foreign key",
-            { queryLike: "%INSERT INTO occ.credential_withdrawals%" },
-          );
-          assert.equal(inserting, admission);
+          // A queued row lock does not reserve the Namespace. The Worker can reacquire
+          // it before admission wakes up. Borrow its only connection after the scan
+          // commits, then let settlement start once admission holds the Namespace.
+          const nextConnection = workerPool.connect();
+          try {
+            await releaseScan();
+            scanHeld = false;
+            const inserting = await waitForLockWaiter(
+              pool,
+              held.rows[0]!.pid,
+              "admission checking the Source foreign key",
+              { queryLike: "%INSERT INTO occ.credential_withdrawals%" },
+            );
+            assert.equal(inserting, admission);
+          } finally {
+            (await nextConnection).release();
+          }
           const settlement = await waitForLockWaiter(
             pool,
             admission,
@@ -1380,7 +1396,7 @@ test(
             "SELECT application_name FROM pg_stat_activity WHERE pid=$1",
             [settlement],
           );
-          assert.equal(rows[0].application_name, workerName);
+          assert.equal(rows[0].application_name, workerPool.options.application_name);
           // A new claim after a lost lease would already see the committed withdrawal.
           const blocked = await queue.findWork(workKey);
           assert.equal(blocked?.state, "claimed");
@@ -2299,15 +2315,9 @@ test(
         // the real PATCH owns the Namespace when failure publication reaches its locks.
         // A Repeatable Read snapshot from the heartbeat would lose the failure on that update.
         const retirementWorkerName = `retirement-${randomUUID()}`;
-        const retirementPool = () =>
-          new pg.Pool({
-            connectionString: databaseUrl,
-            application_name: retirementWorkerName,
-            options: "-c default_transaction_isolation=repeatable\\ read",
-          });
         const retirementKey = repositoryRetirementWorkKey(revision.id);
         const failedKey = await enqueueMaintenance(revision);
-        const failurePool = retirementPool();
+        const failurePool = settlementPool(retirementWorkerName);
         await assertCredentialFailureRetirement(subtest, {
           pool,
           compute: boxCompute,
@@ -2401,12 +2411,12 @@ test(
           [nativeSource.id],
         );
 
+        const workerPool = settlementPool(retirementWorkerName);
         const withRepeatableReadWorker = async <T>(
           drivers: InstallationRuntimeDrivers,
           run: () => Promise<T>,
           maxAttempts = 1,
         ) => {
-          const workerPool = retirementPool();
           return withWorker(
             drivers,
             async () => {
@@ -2467,7 +2477,7 @@ test(
               sourceId: stripeSource.id,
               app: box.app,
               harness,
-              workerName: retirementWorkerName,
+              workerPool,
               workKey: retirementKey,
             }).then((attemptId) => {
               blockedAttemptId = attemptId;
@@ -2838,12 +2848,7 @@ test(
         );
         assert.equal(stop.rowCount, 1);
         const key = stop.rows[0]!.id;
-        const workerName = `explicit-stop-${randomUUID()}`;
-        const workerPool = new pg.Pool({
-          connectionString: databaseUrl,
-          application_name: workerName,
-          options: "-c default_transaction_isolation=repeatable\\ read",
-        });
+        const workerPool = settlementPool(`explicit-stop-${randomUUID()}`);
         const blocker = await pool.connect();
         try {
           await blocker.query("BEGIN");
@@ -2867,7 +2872,7 @@ test(
                   sourceId: model.id,
                   app: box.app,
                   harness,
-                  workerName,
+                  workerPool,
                   workKey: key,
                   whileBlocked: async () => {
                     assert.equal((await read(direct.id))?.state, "revoked");
@@ -3452,12 +3457,7 @@ test(
           );
           assert.equal(stop.rowCount, 1);
           const stopKey = stop.rows[0]!.id;
-          const workerName = `stop-companion-${randomUUID()}`;
-          const workerPool = new pg.Pool({
-            connectionString: databaseUrl,
-            application_name: workerName,
-            options: "-c default_transaction_isolation=repeatable\\ read",
-          });
+          const workerPool = settlementPool(`stop-companion-${randomUUID()}`);
           const blocker = await pool.connect();
           try {
             await blocker.query("BEGIN");
@@ -3480,7 +3480,7 @@ test(
                     sourceId: model.id,
                     app: box.app,
                     harness: harnessR1,
-                    workerName,
+                    workerPool,
                     workKey: stopKey,
                   });
                   const stopped = await waitForStopWork(agent.id);
@@ -3595,12 +3595,7 @@ test(
           );
           const compute = box.drivers.computeDriver as KubernetesComputeDriver;
           const r2Key = `agent_revision:${r2.id}:reconcile`;
-          const workerName = `activate-predecessor-${randomUUID()}`;
-          const workerPool = new pg.Pool({
-            connectionString: databaseUrl,
-            application_name: workerName,
-            options: "-c default_transaction_isolation=repeatable\\ read",
-          });
+          const workerPool = settlementPool(`activate-predecessor-${randomUUID()}`);
           const blocker = await pool.connect();
           const scanReady = Promise.withResolvers<number>();
           const retireOriginal = compute.retireRevision.bind(compute);
@@ -3647,7 +3642,7 @@ test(
                     sourceId: model.id,
                     app: box.app,
                     harness: harnessR1,
-                    workerName,
+                    workerPool,
                     workKey: r2Key,
                   });
                   await waitForReconcileWork(agent.id, r2.id, "R2 activation to complete");

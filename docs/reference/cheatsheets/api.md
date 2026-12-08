@@ -60,13 +60,12 @@
 - [`getScimConfiguration`](../api.md#get-apiauthscim): Inspect SCIM configuration and prerequisites.
 - [`confirmGoogleSignIn`](../api.md#post-apiauthprovidersgoogleresult): Confirm which session a Google sign-in created.
 - [`confirmOidcSignIn`](../api.md#post-apiauthprovidersoidcresult): Confirm which session an OIDC sign-in created.
-- [`disableScim`](../api.md#post-apiauthscimdisable): Disable SCIM provisioning.
+- [`disableScim`](../api.md#post-apiauthscimdisable): Disable SCIM and resume the configured OIDC sign-in enrollment rules.
 - [`disableScimGroups`](../api.md#post-apiauthscimgroupsdisable): Pause group synchronization and retain memberships.
 - [`enableScim`](../api.md#post-apiauthscimenable): Enable SCIM provisioning.
 - [`enableScimGroups`](../api.md#post-apiauthscimgroupsenable): Enable directory group synchronization.
 - [`issueScimToken`](../api.md#post-apiauthscimtokenissue): Issue the first SCIM bearer token.
 - [`replaceAuthRecovery`](../api.md#post-apiauthrecovery): Move the recovery designation to another Installation administrator.
-- [`restoreScimEnrollment`](../api.md#post-apiauthscimenrollmentrestore): Restore configured sign-in enrollment rules after disabling SCIM.
 - [`revokeScimToken`](../api.md#post-apiauthscimtokenrevoke): Revoke the SCIM bearer token.
 - [`rotateScimToken`](../api.md#post-apiauthscimtokenrotate): Rotate the SCIM bearer token.
 - [`startGoogleSignIn`](../api.md#post-apiauthprovidersgooglestart): Start Google sign-in for an enrolled account.

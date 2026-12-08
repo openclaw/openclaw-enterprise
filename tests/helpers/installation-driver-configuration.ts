@@ -81,6 +81,7 @@ export function createInstallationDriverConfiguration() {
 /** A production-shaped Installation with the bundled OpenShell Sandbox and Credential Proxy. */
 export function createCredentialProxyInstallationConfiguration() {
   const configuration = createInstallationDriverConfiguration();
+  configuration.drivers.compute.configuration.servicePrincipalCredentials.mode = "disabled";
   const backend = [
     {
       id: "openshell",
@@ -97,13 +98,12 @@ export function createCredentialProxyInstallationConfiguration() {
   const sandbox = {
     id: "openshell-sandbox",
     configuration: {
-      integrationMode: "legacy",
       gateway: {},
       kubernetes: {
         serviceAccount: { mode: "gatewayConfigured" },
         sandboxDataMount: {
           subPath: "workspace",
-          mountPath: "/sandbox/enterprise",
+          mountPath: "/sandbox/oce/workspace",
           readOnly: false,
         },
       },
