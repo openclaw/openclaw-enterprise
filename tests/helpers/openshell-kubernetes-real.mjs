@@ -292,7 +292,6 @@ export function waitForOpenShellRevisionActivation(
    *   agentPath: string,
    *   revisionId: string,
    *   workerEvents?: readonly Readonly<Record<string, unknown>>[],
-   *   checkDeploymentBeforeActivation?: boolean,
    *   requireDeploymentSuccess?: boolean,
    *   reportDeploymentStatusOnTimeout?: boolean,
    * }} */
@@ -301,7 +300,6 @@ export function waitForOpenShellRevisionActivation(
     agentPath,
     revisionId,
     workerEvents = [],
-    checkDeploymentBeforeActivation = false,
     requireDeploymentSuccess = false,
     reportDeploymentStatusOnTimeout = false,
   },
@@ -319,11 +317,7 @@ export function waitForOpenShellRevisionActivation(
   };
   return waitFor(reportDeploymentStatusOnTimeout ? describeTimeout : description, async () => {
     const observed = requireDeploymentSuccess ? undefined : await readAgent();
-    if (
-      !requireDeploymentSuccess &&
-      observed.activeRevisionId === revisionId &&
-      !checkDeploymentBeforeActivation
-    ) {
+    if (!requireDeploymentSuccess && observed.activeRevisionId === revisionId) {
       return observed;
     }
     const deployment = await request("GET", `${agentPath}/deployments/${revisionId}`);
