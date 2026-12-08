@@ -150,7 +150,6 @@ import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import type { CredentialDeliveryPolicy } from "./agent-credential-delivery.ts";
 import { createProvisioningRequests } from "./agent-provisioning-requests.ts";
 import { createProvisioningWorker } from "./agent-provisioning-worker.ts";
-import { createSecretOperations } from "./secret-operations.ts";
 import { createConfigurationOperations } from "./configuration-operations.ts";
 import { createServiceAccountOperations } from "./service-account-operations.ts";
 
@@ -623,16 +622,6 @@ export function createControllerComposition(
     publicController,
   );
   const { platformState, transactions, authority, iamPolicy, resourceValues } = stateAndAuthority;
-  const secretOperations = createSecretOperations(admittedInstallation.id, {
-    transactions,
-    authority,
-    iamPolicy,
-    getNamespace,
-    selectDriver: () => publicController.selectedDriver("secret"),
-    nextIdentifier: resourceValues.nextIdentifier,
-    timestamp: resourceValues.timestamp,
-    registerRollback: (compensate) => publicController.registerRollback(compensate),
-  });
   const configurationOperations = createConfigurationOperations({
     transactions,
     authority,
@@ -1127,7 +1116,6 @@ export function createControllerComposition(
     runtimeCredentials,
     runtimeObservations,
     sandboxPolicyOperations,
-    secretOperations,
     serviceAccountOperations,
     setupDiscovery,
     transactions,

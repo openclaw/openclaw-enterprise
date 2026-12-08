@@ -69,7 +69,7 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
     );
   }
   if (driver.capability === "secret") {
-    return ["create", "update", "compareAndSwap", "delete", "resolve", "withValue"].every(
+    return ["create", "update", "compareAndSwap", "delete", "withValue"].every(
       (operation) => typeof candidate[operation] === "function",
     );
   }

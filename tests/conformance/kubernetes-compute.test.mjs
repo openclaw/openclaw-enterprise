@@ -55,7 +55,6 @@ import {
 import { fixtureRelease } from "../helpers/inspected-workspace-release.ts";
 import { backendFor } from "../integration/sandbox-driver-openshell-fixture.ts";
 import { FlakyConfigurationCoreV1Api } from "../helpers/kubernetes-configuration-core.ts";
-import { FakeSecretCoreV1Api } from "../helpers/kubernetes-secret-core.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { selection as stockBoxSelection } from "../fixtures/strands-box.ts";
 import { buildSandboxInstallation } from "../integration/sandbox-driver-installation-fixture.ts";
@@ -4470,20 +4469,15 @@ function stockTenantTransport() {
   return { driver, namespace, state };
 }
 
-test("composed storage rechecks the commissioned tenant before accessing ConfigMaps or Secrets", async (t) => {
-  const { configurationDriver, secretDriver } = await loadInstallationFile(t, stockInstallation());
+test("composed Configuration storage rechecks the commissioned tenant before accessing ConfigMaps", async (t) => {
+  const { configurationDriver } = await loadInstallationFile(t, stockInstallation());
   const configs = new FlakyConfigurationCoreV1Api();
-  const secrets = new FakeSecretCoreV1Api();
   configurationDriver.client = Promise.resolve(configs);
-  secretDriver.client = Promise.resolve(secrets);
   const { namespace } = stockTenantTransport();
   const name = namespace.metadata.name;
-  const clients = [configs, secrets];
   const reset = () => {
-    for (const client of clients) {
-      client.namespaces.clear();
-      client.namespaces.set(name, structuredClone(namespace));
-    }
+    configs.namespaces.clear();
+    configs.namespaces.set(name, structuredClone(namespace));
   };
   reset();
   const config = {
@@ -4494,35 +4488,11 @@ test("composed storage rechecks the commissioned tenant before accessing ConfigM
     createdAt: tenant.createdAt,
     values: {},
   };
-  const identity = {
-    namespaceId: tenant.id,
-    id: "sec_00000000-0000-4000-8000-000000000001",
-    name: "model-key",
-  };
-  const backendRef = await secretDriver.create(identity, "one");
-  assert.equal(backendRef.namespaceName, name);
-  const secret = {
-    ...identity,
-    driverId: secretDriver.id,
-    backendRef,
-    createdAt: tenant.createdAt,
-  };
-  const assertSecretValue = async (expected) => {
-    const ref = await secretDriver.resolve(secret);
-    assert.deepEqual(ref, backendRef);
-    assert.equal(
-      secrets.secrets.get(`${ref.namespaceName}/${ref.name}`)?.data[ref.key],
-      Buffer.from(expected).toString("base64"),
-    );
-  };
   assert.deepEqual(await configurationDriver.create(config), config);
   assert.deepEqual(await configurationDriver.read(config), config);
-  await assertSecretValue("one");
-
   const namespacedCalls = () => {
-    const { listNamespace: _c, ...configCalls } = configs.calls;
-    const { listNamespace: _s, ...secretCalls } = secrets.calls;
-    return { configCalls, secretCalls, secretReads: secrets.reads };
+    const { listNamespace: _list, ...calls } = configs.calls;
+    return calls;
   };
   const nextConfig = { ...config, generation: 2 };
   const assertBlocked = async (reason) => {
@@ -4534,14 +4504,6 @@ test("composed storage rechecks the commissioned tenant before accessing ConfigM
       () => configurationDriver.delete(config),
     ]) {
       await assert.rejects(run(), /Stock tenant identity/, reason);
-    }
-    for (const run of [
-      () => secretDriver.create({ ...identity, id: "sec_other" }, "unused"),
-      () => secretDriver.resolve(secret),
-      () => secretDriver.update(secret, "unused"),
-      () => secretDriver.delete(secret),
-    ]) {
-      await assert.rejects(run(), /Secret namespace verification failed/, reason);
     }
     assert.deepEqual(namespacedCalls(), before, reason);
   };
@@ -4561,64 +4523,48 @@ test("composed storage rechecks the commissioned tenant before accessing ConfigM
     ],
   ]) {
     reset();
-    for (const client of clients) {
-      drift(client.namespaces.get(name));
-    }
+    drift(configs.namespaces.get(name));
     await assertBlocked(reason);
   }
   // LIST still returns the commissioned UID. Only the later GET sees the replacement.
   reset();
-  const mocks = clients.map((client) => {
-    const read = client.readNamespace.bind(client);
-    return t.mock.method(client, "readNamespace", async (request) => {
-      const live = await read(request);
-      live.metadata.uid = replacementStockUid;
-      return live;
-    });
+  const read = configs.readNamespace.bind(configs);
+  const mock = t.mock.method(configs, "readNamespace", async (request) => {
+    const live = await read(request);
+    live.metadata.uid = replacementStockUid;
+    return live;
   });
   await assertBlocked("replacement between discovery and named read");
-  for (const mock of mocks) {
-    mock.mock.restore();
-  }
+  mock.mock.restore();
 
   // A different OCE ID cannot adopt the commissioned Kubernetes name as an external tenant.
   const otherId = "ns_00000000-0000-4000-8000-000000000002";
-  for (const client of clients) {
-    client.namespaces.clear();
-    const external = client.addNamespace(otherId, "adopted");
-    const alias = client.namespaces.get(external);
-    client.namespaces.delete(external);
-    alias.metadata.name = name;
-    client.namespaces.set(name, alias);
-  }
+  configs.namespaces.clear();
+  const external = configs.addNamespace(otherId, "adopted");
+  const alias = configs.namespaces.get(external);
+  configs.namespaces.delete(external);
+  alias.metadata.name = name;
+  configs.namespaces.set(name, alias);
   const beforeAlias = namespacedCalls();
   await assert.rejects(
     configurationDriver.create({ ...config, namespaceId: otherId }),
     /Stock tenant identity/,
   );
-  await assert.rejects(
-    secretDriver.create({ ...identity, namespaceId: otherId }, "unused"),
-    /Secret namespace verification failed/,
-  );
   assert.deepEqual(namespacedCalls(), beforeAlias);
 
   reset();
   assert.deepEqual(await configurationDriver.update(nextConfig), nextConfig);
-  await secretDriver.update(secret, "two");
-  await assertSecretValue("two");
   await configurationDriver.delete(nextConfig);
-  await secretDriver.delete(secret);
   assert.equal(configs.configMaps.size, 0);
-  assert.equal(secrets.secrets.size, 0);
 
   // Other managed tenants in the same Installation retain normal placement.
-  for (const client of clients) {
-    client.addNamespace(otherId);
-  }
+  configs.addNamespace(otherId);
   const otherConfig = { ...config, namespaceId: otherId };
   assert.deepEqual(await configurationDriver.create(otherConfig), otherConfig);
-  const otherRef = await secretDriver.create({ ...identity, namespaceId: otherId }, "other");
-  assert.equal(otherRef.namespaceName, kubernetesNamespaceName(otherId));
+  assert.equal(
+    [...configs.configMaps.values()][0].metadata.namespace,
+    kubernetesNamespaceName(otherId),
+  );
 });
 
 test("the stock tenant keeps its operator-owned PSA labels while Compute maintains tenant resources", async () => {

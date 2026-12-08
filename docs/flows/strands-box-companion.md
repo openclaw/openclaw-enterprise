@@ -80,7 +80,9 @@ and extracted binaries before building.
 
 Before deploying v0.3.3, verify admission, enforced `oce-strands-box-v0.3.1` AppArmor and seccomp profiles, restored procfs masks and the matching listener certificate receipt. Qualify the Agent and a child process. Artifacts alone are insufficient.
 
-On [EKS 1.36](../guides/deploy/strands-box-installation.md), use a dedicated key and keep the RuntimeClass exemption off. [Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts) verifies the managed tenant UID, Gateway membership and Pod Security labels; Configuration and Secrets verify the tenant before storage access. For [retirement](../guides/deploy/strands-box-installation.md#6-retire-or-recover), [`scripts/lib/stock-box-transition.ts:prepareStockBoxTransition`](../../scripts/lib/stock-box-transition.ts) checks bound inputs offline; only unbind accepts a saved zero Worker count after verifying a completed API-only bind, and all unbinds require verified Restricted enforcement first.
+On [EKS 1.36](../guides/deploy/strands-box-installation.md), use a dedicated key and keep the RuntimeClass exemption off. [Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts) and the Configuration Driver verify the managed tenant UID, Gateway membership and Pod Security labels. The Secret Driver keeps Source and Client values in a separate Installation namespace.
+
+For [retirement](../guides/deploy/strands-box-installation.md#6-retire-or-recover), [`scripts/lib/stock-box-transition.ts:prepareStockBoxTransition`](../../scripts/lib/stock-box-transition.ts) checks the bound inputs offline. Unbind requires verified Restricted enforcement. Only unbind accepts a saved Worker count of zero, after verifying a completed API-only bind.
 
 ### Self-managed admission
 
@@ -276,7 +278,7 @@ Inspect revision and Pod status. Keep bearer headers and Secret values out of lo
 ## Changelog
 
 - 2026-12-07 20:50: Describe public HTTPS and pinned endpoint policy adoption. (authoring-run/984eb01d-63a7-45ea-9d52-3e414c304022 - ff701c434235464ccc64ddc28a54793bab8bec8a)
-
+- 2026-12-07 18:29: Distinguish tenant Configuration checks from Installation credential storage. (authoring-run/8a94a2dd-de4d-4ba5-b630-14695ab40261 - e369f91b42961fd937bd3877534e20d5dbe400d3)
 - 2026-12-07 08:22: Shorten the default transport explanation and preserve earlier changes in the linked history. (authoring-run/a4a1615f-ddd8-45f0-bfa9-65a8fefdbc49 - 7779ccb03dd46b8ec15e11a22c136ccad964b015)
 - 2026-12-06 10:49: Document EKS stock Box installation and unbind after API-only bind. (authoring-run/f4b4d980-9513-4f58-a713-51830953c7f7 - 78554224a32d0471a84da89a17207f330bc34773)
 

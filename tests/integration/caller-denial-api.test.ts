@@ -100,12 +100,13 @@ test("a caller's own denial names the missing grant without disclosing what the 
   // A create refusal names the permission and any Namespace supplied by the request.
   assert.equal(
     (
-      await refusal("POST", `/namespaces/${namespace.id}/secrets`, {
+      await refusal("POST", `/namespaces/${namespace.id}/credential-sources`, {
         name: "Refused",
-        value: "synthetic-value",
+        type: "static",
+        secret: "synthetic-value",
       })
     ).message,
-    createDenied("Secret", namespace.id),
+    createDenied("CredentialSource", namespace.id),
   );
   assert.equal(
     (await refusal("POST", "/namespaces", { name: "Refused Namespace" })).message,
@@ -518,16 +519,18 @@ test("a create a Restriction denies names it only to an Installation administrat
   assert.equal((await fixture.request("POST", path, { body })).status, 201);
 });
 
-test("a permitted Namespace member can still create a Secret and delete an empty Namespace", async (t) => {
+test("a permitted Namespace member can still create a Credential Source and delete an empty Namespace", async (t) => {
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
   const writable = await fixture.createNamespace("Granted creation", { ready: true });
+  // Enrolling the first Source selects the installation’s credential owner for both Namespaces.
+  await fixture.createStaticSource(writable.id, "Existing", "synthetic-existing");
   const empty = await fixture.createNamespace("Granted deletion", { ready: true });
   const member = await fixture.createAccountWithPolicy("granted-member", ({ id }) => {
     grantConfiguredNamespaceRole(fixture.policy, id, {
-      name: "secret-creator",
+      name: "source-creator",
       namespaceId: writable.id,
-      permissions: { namespace: ["read"], secret: ["create"] },
+      permissions: { namespace: ["read"], credential_source: ["create"] },
     });
     grantConfiguredNamespaceRole(fixture.policy, id, {
       name: "namespace-deleter",
@@ -537,9 +540,9 @@ test("a permitted Namespace member can still create a Secret and delete an empty
   });
   const session = await fixture.signIn(member.credentials);
   assert.equal((await fixture.request("GET", "/installation", { session })).status, 403);
-  for (const [namespaceId, canCreateSecret, canDeleteNamespace] of [
-    [writable.id, true, false],
-    [empty.id, false, true],
+  for (const [namespaceId, canDeleteNamespace] of [
+    [writable.id, false],
+    [empty.id, true],
   ] as const) {
     const permissions = await fixture.request("GET", `/namespaces/${namespaceId}/permissions`, {
       session,
@@ -547,25 +550,29 @@ test("a permitted Namespace member can still create a Secret and delete an empty
     assert.equal(permissions.status, 200);
     assert.deepEqual(permissions.data, {
       agents: { create: false },
-      secrets: { create: canCreateSecret },
       installation: { administer: false },
       delete: canDeleteNamespace,
       publishPlugins: false,
     });
   }
-  const secret = { name: "Shared model", value: "synthetic-value" };
-  const deniedSecret = await fixture.request("POST", `/namespaces/${empty.id}/secrets`, {
+  const source = { name: "Shared model", type: "static", secret: "synthetic-value" };
+  const deniedSource = await fixture.request("POST", `/namespaces/${empty.id}/credential-sources`, {
     session,
-    body: secret,
+    body: source,
   });
-  assertApiError(deniedSecret, 403, "FORBIDDEN", "create a Secret outside the bound Namespace");
+  assertApiError(
+    deniedSource,
+    403,
+    "FORBIDDEN",
+    "create a Credential Source outside the bound Namespace",
+  );
   const deniedDelete = await fixture.request("DELETE", `/namespaces/${writable.id}`, { session });
   assertApiError(deniedDelete, 403, "FORBIDDEN", "delete outside the bound Namespace");
   assert.equal(
     (
-      await fixture.request("POST", `/namespaces/${writable.id}/secrets`, {
+      await fixture.request("POST", `/namespaces/${writable.id}/credential-sources`, {
         session,
-        body: secret,
+        body: source,
       })
     ).status,
     201,

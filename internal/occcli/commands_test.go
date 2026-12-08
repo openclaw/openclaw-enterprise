@@ -245,7 +245,6 @@ func TestResourceCommandsRejectNamesWithAHintBeforeCallingOCC(t *testing.T) {
 		{[]string{"--namespace", testNamespaceID, "agent", "get", "dogfood-agent"}, nameNotIDRefusal("dogfood-agent", "Agent", "agt_", inNamespace+" agent list")},
 		{[]string{"--namespace", "default", "agent", "list"}, "OCC_NAMESPACE or --namespace: " + nameNotIDRefusal("default", "Namespace", "ns_", "occ namespace list")},
 		{[]string{"namespace", "get", "default"}, nameNotIDRefusal("default", "Namespace", "ns_", "occ namespace list")},
-		{[]string{"--namespace", testNamespaceID, "secret", "get", "model-key"}, nameNotIDRefusal("model-key", "Secret", "sec_", inNamespace+" secret list")},
 		{[]string{"--namespace", testNamespaceID, "preset", "delete", "default-codex"}, nameNotIDRefusal("default-codex", "Preset", "pre_", inNamespace+" preset list")},
 		{[]string{"--namespace", testNamespaceID, "agent", "deployment-status", testAgentID, "1"}, nameNotIDRefusal("1", "deployment", "rev_", inNamespace+" agent revisions AGENT_ID")},
 		{[]string{"--namespace", testNamespaceID, "credential-source", "update", "openai"}, nameNotIDRefusal("openai", "credential source", "cs_", inNamespace+" credential-source list")},
@@ -276,7 +275,6 @@ func TestIDHintsKeepTheSelectedNamespace(t *testing.T) {
 		{[]string{"--namespace", testNamespaceID, "agent", "deployment-status", testAgentID, "1"}, nameNotIDRefusal("1", "deployment", "rev_", inNamespace+" agent revisions AGENT_ID")},
 		{[]string{"--namespace", testNamespaceID, "agent", "logs", testAgentID, "--source", "gateway", "--revision", "1"}, nameNotIDRefusal("1", "deployment", "rev_", inNamespace+" agent revisions AGENT_ID")},
 		{[]string{"--namespace", testNamespaceID, "configuration", "get", "base"}, nameNotIDRefusal("base", "Configuration", "cfg_", inNamespace+" agent get AGENT_ID")},
-		{[]string{"--namespace", testNamespaceID, "secret", "get", "model-key"}, nameNotIDRefusal("model-key", "Secret", "sec_", inNamespace+" secret list")},
 		// Namespaces are not Namespace-scoped, and a selection that is not a
 		// Namespace ID is left out rather than repeated into the hint.
 		{[]string{"--namespace", testNamespaceID, "namespace", "get", "default"}, nameNotIDRefusal("default", "Namespace", "ns_", "occ namespace list")},
@@ -321,7 +319,6 @@ func TestMalformedIDsAreRefusedBeforeAnyRequest(t *testing.T) {
 		{[]string{"agent", "get", "agt_22222222-2222-4222-8222-22222222222Z"}, malformedIDRefusal("agt_22222222-2222-4222-8222-22222222222Z", "Agent", "agt_")},
 		{[]string{"agent", "get", "agt_22222222-2222-5222-8222-222222222222"}, malformedIDRefusal("agt_22222222-2222-5222-8222-222222222222", "Agent", "agt_")},
 		{[]string{"agent", "get", "agt_22222222-2222-4222-7222-222222222222"}, malformedIDRefusal("agt_22222222-2222-4222-7222-222222222222", "Agent", "agt_")},
-		{[]string{"secret", "get", "sec_x\x00"}, malformedIDRefusal("sec_x\x00", "Secret", "sec_")},
 		{[]string{"agent", "deployment-status", testAgentID, "rev_../1"}, malformedIDRefusal("rev_../1", "deployment", "rev_")},
 		{[]string{"agent", "logs", testAgentID, "--source", "gateway", "--revision", "rev_1/"}, malformedIDRefusal("rev_1/", "deployment", "rev_")},
 		{[]string{"iam", "role", "get", "../roles"}, opaqueIDRefusal("../roles", "Role")},
@@ -362,47 +359,6 @@ func TestWellFormedIDsAreStillSent(t *testing.T) {
 	}, "--namespace", testNamespaceID, "iam", "role", "get", "role_custom.v2")
 	if err != nil || !slices.Equal(requested, []string{rolePath}) {
 		t.Fatalf("role get: err=%v requested=%v", err, requested)
-	}
-}
-
-func TestSecretListShowsNamespaceSecrets(t *testing.T) {
-	out, _, err := runOCC(t, map[string]string{
-		"GET /namespaces/" + testNamespaceID + "/secrets": `[{"id":"sec_55555555-5555-4555-8555-555555555555","name":"model-key","namespaceId":"` + testNamespaceID + `","ref":{}}]`,
-	}, "--namespace", testNamespaceID, "secret", "list")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out, "model-key") {
-		t.Fatalf("expected the Secret in the list:\n%s", out)
-	}
-}
-
-func TestSecretGetTableNamesConsumersAndCountsUnreadableOnes(t *testing.T) {
-	const secretID = "sec_55555555-5555-4555-8555-555555555555"
-	secret := `{"id":"` + secretID + `","name":"model-key","namespaceId":"` + testNamespaceID + `","ref":{},` +
-		`"consumers":{"agents":["` + testAgentID + `"],` +
-		`"credentialSources":[],"provisioningRequests":[],"unreadable":2,"truncated":true}}`
-	out, _, err := runOCC(t, map[string]string{
-		"GET /namespaces/" + testNamespaceID + "/secrets/" + secretID: secret,
-	}, "--namespace", testNamespaceID, "secret", "get", secretID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := "agent:" + testAgentID + ", 2 unreadable, more"
-	if !strings.Contains(out, "CONSUMERS") || !strings.Contains(out, want) {
-		t.Fatalf("expected the consumers column %q:\n%s", want, out)
-	}
-
-	unused := `{"id":"` + secretID + `","name":"model-key","namespaceId":"` + testNamespaceID + `","ref":{},` +
-		`"consumers":{"agents":[],"credentialSources":[],"provisioningRequests":[],"unreadable":0,"truncated":false}}`
-	out, _, err = runOCC(t, map[string]string{
-		"GET /namespaces/" + testNamespaceID + "/secrets/" + secretID: unused,
-	}, "--namespace", testNamespaceID, "secret", "get", secretID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if row := strings.Fields(strings.Split(out, "\n")[1]); len(row) != 3 || row[2] != "-" {
-		t.Fatalf("an unreferenced Secret must show no consumers:\n%s", out)
 	}
 }
 

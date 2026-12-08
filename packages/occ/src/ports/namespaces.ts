@@ -45,7 +45,6 @@ export interface NamespaceRepository extends NamespaceReadRepository {
   listConfigurationIds(namespaceId: string): Promise<readonly string[]>;
   hasPresets(namespaceId: string): Promise<boolean>;
   hasServiceAccounts(namespaceId: string): Promise<boolean>;
-  hasSecrets(namespaceId: string): Promise<boolean>;
   hasCredentialSources(namespaceId: string): Promise<boolean>;
   transitionNamespaceStatus(
     namespaceId: string,

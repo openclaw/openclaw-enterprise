@@ -132,7 +132,7 @@ export const previewCodexOAuthSource: OAuthSource = {
   },
 };
 
-const path = `/console/secrets?namespace=${namespaceId}`;
+const path = `/console/credentials?namespace=${namespaceId}`;
 const createInventorySource = [
   click("Create Credential Source"),
   { selector: "#credential-source-choice", value: "model:openai" },

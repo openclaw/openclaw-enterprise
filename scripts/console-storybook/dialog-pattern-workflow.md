@@ -7,10 +7,9 @@ the drawer, and at 760 px and below every dialog is a bottom sheet. Stories use
 simulated data.
 
 1. Open **Components / Dialogs / Stop confirmation**, **Delete confirmation**
-   and **Create Secret**. Each is a centred box with the same corners, edge,
+   and **Create Credential Source**. Each is a centred box with the same corners, edge,
    shadow and backdrop. Cancel is on the left and the confirming action on the
-   right. Focus starts inside the dialog (Cancel for Stop and Delete, Name for
-   Create Secret). In Stop and Delete, check the Agent name and ID before
+   right. In the Source dialog, select **OpenAI API key**. In Stop and Delete, check the Agent name and ID before
    confirming.
    In Delete, read what stays in the Namespace, then open **View separate cleanup
    commands**. Each command includes the Namespace ID. Press Enter on **Copy
@@ -42,24 +41,22 @@ simulated data.
 3. Open **Slack editor (drawer)**. The drawer floats 16 px from the right, top
    and bottom edges with the same corners, and slides in from the right.
 4. Press Escape in each dialog. It closes and focus returns to the button that
-   opened it (Stop Agent, Delete Agent, Configure plugins, Edit Slack, or the
-   Secret field). Escape and backdrop clicks behave as before: Stop and Delete
+   opened it (Stop Agent, Delete Agent, Configure plugins, Edit Slack, or
+   Create Credential Source). Escape and backdrop clicks behave as before: Stop and Delete
    ignore the backdrop, and a pending save keeps a dialog open.
 5. Open each **(phone)** story. The dialog is a full-width sheet on the bottom
-   edge with rounded top corners. Stop, Delete and Create Secret are only as tall
+   edge with rounded top corners. Stop, Delete and Create Credential Source are only as tall
    as their content. The drawer header keeps Close beside its title.
-   At short desktop and phone heights, open **Pages / Credentials / Secrets / Create** and
-   **Replace value** and use Tab and Shift+Tab to check that the focused control
+   At short desktop and phone heights, open **Pages / Credentials / Create Static Credential** and
+   **Replace Static Source Value** and use Tab and Shift+Tab to check that the focused control
    and its outline are fully visible.
 6. Turn on reduced motion (browser developer tools, Rendering, "Emulate CSS media
    feature prefers-reduced-motion: reduce") and reopen a dialog: it appears
    without the fade or slide.
-7. On a phone, open the **Create Secret (phone)** fixture in its own tab, not
-   inside Storybook, because an iframe's visible area does not follow the
-   page's keyboard: `/storybook-fixtures/frame.html?story=secretsCreate`.
-   Tap Name. The sheet rises with the on-screen keyboard, so Cancel and Create
-   Secret stay above it. A desktop browser has no on-screen keyboard; pinch
-   zoom shrinks the visible area the same way, and the sheet follows it.
+7. On a phone, open the replacement dialog in its own tab at
+   `/storybook-fixtures/frame.html?story=credentialsSourceReplaceValue`. An iframe does not follow the phone keyboard. Tap **New
+   credential value**. The sheet rises with the keyboard. On a short screen,
+   scroll within the sheet to reach **Cancel** and **Replace value**.
 
 ## Return after deferred plugin prefetch
 

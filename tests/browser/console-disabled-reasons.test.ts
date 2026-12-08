@@ -11,8 +11,6 @@ import {
   AGENT_CREATE_ACCESS_CHECK,
   AGENT_DEPLOY_NOT_INCLUDED,
   CHANNELS_NEED_DEDICATED,
-  SECRET_CREATE_DENIED,
-  SECRET_CREATE_MEMBER_DENIED,
   SLACK_SETUP_HINT,
 } from "../helpers/refusal-text.mjs";
 import { AGENT_CREATE_DENIED } from "../helpers/refusal-access.ts";
@@ -108,9 +106,9 @@ test("a reader's disabled Deploy and authentication controls name their reasons"
   await expectReachableReason(page, credential, reason);
 });
 
-// Finding 2899: the Agents list, Secrets and Slack token controls a reader cannot use were
+// Finding 2899: the Agents list and Slack token controls a reader cannot use were
 // natively disabled, so Tab skipped them and their reasons.
-test("a reader reaches the list, Secret and Slack token controls they cannot use, and why", async (t) => {
+test("a reader reaches the list and Slack token controls they cannot use, and why", async (t) => {
   const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
     t,
     "Reachable reader",
@@ -140,7 +138,6 @@ test("a reader reaches the list, Secret and Slack token controls they cannot use
   assertId(agent);
   const reader = await fixture.createNamespaceMember("reachable-reader", namespace.id, [
     ...AGENT_READ,
-    ["read", "secret"],
     ["read", "credential_source"],
   ]);
   const { page } = await newPage(t, fixture);
@@ -160,14 +157,6 @@ test("a reader reaches the list, Secret and Slack token controls they cannot use
     assert.match(reason, /Agent operate and Agent delete/);
     await expectReachableReason(page, icon, reason);
   }
-
-  // Secrets: Create Secret needs Secret create.
-  await page.goto(new URL(`/console/secrets?namespace=${namespace.id}`, fixture.origin).href);
-  await expectReachableReason(
-    page,
-    page.getByRole("button", { name: "Create Secret", exact: true }),
-    SECRET_CREATE_MEMBER_DENIED,
-  );
 
   // Credentials: each read-only Slack selector remains reachable and explains the editing
   // permission that makes it unavailable.
@@ -212,7 +201,6 @@ test("an appointed administrator without Namespace action grants gets neutral ac
   assert.deepEqual(permissions.data, {
     installation: { administer: true },
     agents: { create: false },
-    secrets: { create: false },
     publishPlugins: false,
     delete: false,
   });
@@ -247,12 +235,6 @@ test("an appointed administrator without Namespace action grants gets neutral ac
       .filter(({ path }) => /^\/namespaces\/[^/]+\/agents(?:[/?]|$)/.test(path))
       .map(({ path }) => path.split("?")[0]),
     [agentListPath],
-  );
-  await page.goto(`${fixture.origin}/console/secrets?namespace=${namespace.id}`);
-  await expectReachableReason(
-    page,
-    page.getByRole("button", { name: "Create Secret", exact: true }),
-    SECRET_CREATE_DENIED,
   );
   await page.goto(`${fixture.origin}/console/namespaces?namespace=${namespace.id}`);
   await expectReachableReason(

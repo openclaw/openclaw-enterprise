@@ -32,7 +32,6 @@ import {
   CredentialSourceResponse,
   InstallationResponse,
   NamespaceResponse,
-  SecretResponse,
 } from "../../packages/contracts/src/api/resources.ts";
 import { NAME_MAX_CHARACTERS } from "../../packages/contracts/src/api/plain-text.ts";
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
@@ -933,13 +932,6 @@ export async function createConsoleAppFixture(t, options = {}) {
    * @param {string} name
    * @param {string} value
    */
-  async function createSecret(namespaceId, name, value) {
-    const secret = await request("POST", `/namespaces/${namespaceId}/secrets`, {
-      body: { name, value },
-    });
-    return fixtureResponse(secret, 201, SecretResponse, "create Secret").data;
-  }
-
   /**
    * @param {string} label
    * @param {(principal: import("../../packages/contracts/src/index.ts").Principal) => void} configurePolicy
@@ -986,7 +978,6 @@ export async function createConsoleAppFixture(t, options = {}) {
     deployAgent,
     activateRevision,
     seedActiveAgentRevision,
-    createSecret,
     createStaticSource,
     createAccountWithPolicy,
     createNamespaceMember,

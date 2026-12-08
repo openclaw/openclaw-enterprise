@@ -289,7 +289,7 @@ test("Create Agent form fields", async (t) => {
       const { page } = await newPage(t, fixture, { browser });
       const invalidEvents = await countInvalidEvents(page);
       const requests = apiRequests(page, fixture.origin);
-      await login(page, fixture, `/console/secrets?namespace=${namespace.id}`);
+      await login(page, fixture, `/console/credentials?namespace=${namespace.id}`);
       await page.getByRole("button", { name: "Create Credential Source", exact: true }).click();
       const dialog = page.getByRole("dialog", { name: "Create Credential Source", exact: true });
       await dialog
@@ -491,7 +491,7 @@ for (const viewport of consoleViewports) {
 test("a refused Source creation clears the write-only value and prevents another submission", async (t) => {
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Source refusal", presets);
   const { page } = await newPage(t, fixture, { browser });
-  await login(page, fixture, `/console/secrets?namespace=${namespace.id}`);
+  await login(page, fixture, `/console/credentials?namespace=${namespace.id}`);
   await page.getByRole("button", { name: "Create Credential Source", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Create Credential Source", exact: true });
   await dialog

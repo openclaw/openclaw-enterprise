@@ -2096,7 +2096,7 @@ async function grantOperator(
   namespaceId: string,
   principalId: string,
   action: "operate" | "update" | "read" | "deploy",
-  resourceKind: "agent" | "credential_source" | "configuration" | "secret",
+  resourceKind: "agent" | "credential_source" | "configuration",
   resourceId: string,
 ) {
   const role = await controller.createIAMRole(actorId, {

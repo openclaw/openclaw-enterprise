@@ -187,7 +187,6 @@ import type {
   CredentialDeploymentConfiguration,
   SandboxWorkloadFile,
   SecretBindings,
-  SecretEnvironmentProjection,
   LoggingLevel,
   RuntimeDiagnosticCheck,
   RuntimeDiagnosticState,
@@ -738,6 +737,18 @@ interface GatewayConfigurationSnapshot {
   readonly nativeWorkerNodeId?: string;
   /** The skill list names the Box Pod's skills copy, so the Gateway Pod makes it too. */
   readonly boxSkills?: true;
+}
+
+interface SecretEnvironmentProjection {
+  readonly name: string;
+  readonly namespaceId: string;
+  readonly agentId: string;
+  readonly backendRef: {
+    readonly namespaceName: string;
+    readonly name: string;
+    readonly key: string;
+    readonly uid: string;
+  };
 }
 
 interface GatewaySecretEnvironmentProjection {
@@ -18476,7 +18487,6 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         name: environment.name,
         namespaceId: revision.namespaceId,
         agentId: revision.agentId,
-        secretId: name,
         backendRef: {
           namespaceName: sourceNamespace.name,
           name,
@@ -18519,7 +18529,6 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
           name: AGENT_TRANSPORT_TOKEN_KEY,
           namespaceId: revision.namespaceId,
           agentId: revision.agentId,
-          secretId: name,
           backendRef: {
             namespaceName: sourceNamespace.name,
             name,

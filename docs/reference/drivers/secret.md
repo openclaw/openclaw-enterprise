@@ -12,23 +12,21 @@ kind: reference/driver
   - [`update`](#method-update)
   - [`compareAndSwap`](#method-compareandswap)
   - [`delete`](#method-delete)
-  - [`resolve`](#method-resolve)
 
 ## Overview
 
-OpenClaw Control Plane (OCC) uses one `SecretDriver` for two kinds of storage.
+OCC TokenService uses the Secret Driver to store values for Credential Sources
+and Credential Clients. Operators manage the [Source](../credential-sources.md)
+or [Client](../connection-templates.md) in OCC. The stored value has no separate
+Console entry, HTTP resource or IAM grant.
 
-- **Credential Sources and Clients.** OCC TokenService stores each value at an
-  internal address. The Source or Client owns the value. This creates no
-  Namespace Secret that users can list or bind.
-- **Namespace Secrets.** OCC also manages these as separate API resources.
-  It assigns each Secret an ID, checks permissions and returns only metadata.
-  Agents use [Credential Sources](../credential-sources.md) for model access
-  and [Gateway bindings](../configuration/secrets.md). Neither accepts a
-  Namespace Secret.
+For example, an operator can bind a Slack bot Source to a Gateway. TokenService
+reads the token at its internal address. Compute creates a separate copy for
+that revision. Removing the revision removes the copy. The Source remains
+available for the next deployment.
 
-OpenShell TokenService uses OpenShell Providers and Workspace Secrets for its own credentials.
-Compute manages any copies it makes for an Agent revision separately.
+OpenShell TokenService manages its own Providers and Workspace Secrets.
+It does not use this Driver for those values.
 
 ## Interface
 
@@ -41,12 +39,11 @@ It uses the [common Driver properties](../../../packages/contracts/src/drivers/i
 
 | Method                                             | Requirement | Caller and behavior                                                                                                                          |
 | -------------------------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| <a id="method-create"></a>`create`                 | Required    | Store a new value without overwriting another one. For a Namespace Secret, also return the backend reference.                                |
+| <a id="method-create"></a>`create`                 | Required    | Store a new value without overwriting another one.                                                                                           |
 | <a id="method-withvalue"></a>`withValue`           | Required    | Read an internal TokenService address and pass its value to a trusted server callback.                                                       |
 | <a id="method-update"></a>`update`                 | Required    | Replace the value at its existing address.                                                                                                   |
 | <a id="method-compareandswap"></a>`compareAndSwap` | Required    | Replace a TokenService value only if it still matches the expected value. This prevents a late OAuth refresh from overwriting a newer grant. |
 | <a id="method-delete"></a>`delete`                 | Required    | Delete the owned value and confirm its absence. A retry succeeds if the value is already gone.                                               |
-| <a id="method-resolve"></a>`resolve`               | Required    | Check a Namespace Secret and return its backend reference. No Agent delivery path calls this method.                                         |
 
 ### Source and Client storage
 
@@ -66,94 +63,64 @@ finish if `update` reports `SecretBackendMissingError` for a confirmed absent ad
 An unknown outcome keeps retirement pending. For a GitHub App Source, OCC retains a revocation marker
 until the metadata transaction commits. Removing that marker afterward is best effort.
 
-### Namespace Secret storage
-
-OCC records the `SecretBackendRef` returned by `create`. It contains
-`namespaceName`, `name`, `key` and `uid`. Users cannot select a backend address.
-The public `SecretMetadata` contains only `id`, `namespaceId`, `name` and
-a platform `ref`. OCC rejects empty values, NUL, invalid text and values
-above 65,536 UTF-8 bytes.
-
 ## IAM
 
-OCC authorizes creation on the Namespace's Secret collection.
-`GET /namespaces/:namespaceId/secrets` requires Namespace `read` and returns
-only Secrets on which the caller also has exact-resource `read`. An empty list
-means no readable Secrets. Exact Secret reads, updates, and deletion require
-`read`, `update`, and `delete`, respectively. Reads return metadata from OCC;
-they do not call the Driver or return a value.
-
-Agent delivery checks [Source permissions](../authorization/default-users.md#grant-an-agent-its-credentials-at-deployment).
-Permission on a Namespace Secret gives no access to a Source. Operators
-manage Kubernetes permissions and encryption separately.
+OCC checks the caller's permission on the owning resource. Deployment also
+checks the Agent's access to each bound Source. The Driver checks storage
+identity. It cannot decide which credential a workload may receive.
 
 ## Lifecycle
 
-For a static Source, OCC TokenService keeps the registration until storage cleanup succeeds.
+For a static Gateway binding with OCC TokenService, delivery follows this sequence.
 
 ```mermaid
 sequenceDiagram
+    participant W as Worker
     participant T as OCC TokenService
     participant S as Secret Driver
-    T->>S: Store the Source value
-    T->>S: Read for an authorized operation
-    S-->>T: Supply the value to the callback
-    T->>S: Erase and delete on retirement
-    alt Address is absent
-        S-->>T: Confirm removal
-        T->>T: Remove registration
-    else Deletion is pending
-        S-->>T: Report incomplete deletion
-        T->>T: Keep registration for retry
-    end
+    participant C as Compute
+    W->>T: Resolve the authorized Source
+    T->>S: Read the Source value (withValue)
+    S->>T: Supply the value to the callback
+    T->>W: Return the usable key and version
+    W->>C: Stage the Gateway copy for this revision
+    W->>C: Retire the revision after use
+    C->>C: Remove the copy after the Gateway stops
 ```
 
-To create or update a Namespace Secret, OCC requires a ready Namespace.
-On creation, OCC records the backend reference. If the transaction fails,
-OCC requests cleanup. If the commit outcome is unknown, OCC keeps the value.
-An update replaces only that Namespace Secret. Deletion returns `409` if
-a stored reference remains. See [Find a Secret's consumers](kubernetes-secret.md#find-a-secrets-consumers).
-OCC removes the record after the Driver confirms deletion. If the selected
-Driver does not own the Secret, reads still work. Updates and deletion return
-`503`. Select the original Driver to finish cleanup.
-
-For model and Gateway delivery, the Worker checks the saved Source and
-permissions. It uses the selected TokenService to supply an authorized
-recipient. Compute manages [startup copies](kubernetes-compute/gateway-credentials.md)
-separately from the Source.
+Only trusted server code uses `withValue`. TokenService chooses the usable
+credential for the request. For example, it can use a refresh token to obtain an
+access token. The refresh token stays in storage. The Worker asks TokenService
+for the authorized credential and uses the selected
+[delivery path](../../flows/secret-storage-and-delivery.md).
 
 ## Configuration
 
 Trusted Installation YAML requires the bundled Kubernetes implementation,
-including when Compute is SSH; delivery to SSH hosts is unsupported. Default
+including when Compute is SSH. Delivery to SSH hosts is unsupported. Default
 Compose without Installation YAML selects no Secret Driver. See
 [Driver selection](selection.md) and the [Kubernetes implementation](kubernetes-secret.md).
 
 ## Limits
 
-- The Namespace Secret API exposes no value read, version history or rollback.
-- [Replace a Source](../credential-sources/managed-static.md#update-a-source)
-  through TokenService. Redeploy workloads that use a startup copy.
-- Kubernetes is the only selectable implementation. Arbitrary installed Secret
-  packages and SSH delivery are unsupported; selection alone does not enable them.
+The Driver has no inventory, value history or workload restart operation.
+[Replacing a Source](../credential-sources.md#update-a-source) affects a startup
+copy on the next managed deployment. Proxy refresh depends on the selected
+delivery mechanism.
 
 ## Troubleshooting
 
-| Symptom                | Check                                                            | Recovery and expected result                                                             |
-| ---------------------- | ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| Creation fails         | Check Namespace readiness and value limits.                      | Correct the input and retry to obtain the reference.                                     |
-| Deployment is denied   | Check caller and Agent permissions on the exact binding.         | Restore the required grants before retrying.                                             |
-| A value is stale       | Check when the workload started.                                 | [Redeploy](kubernetes-secret.md#update-and-redeploy) to use a replacement startup value. |
-| Deletion returns `409` | Look for active references.                                      | [Clear blockers](kubernetes-secret.md#find-a-secrets-consumers) and retry.               |
-| Deletion returns `503` | Check the selected Driver, object identity and pending deletion. | Retry through the original Driver when available. Never substitute a different object.   |
+| Symptom                                         | Check                                                | Recovery and expected result                                                       |
+| ----------------------------------------------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| The Driver refuses an address.                  | Verify the owner and Installation storage namespace. | Restore access to the original store and retry the operation.                      |
+| A pending deletion blocks reads or replacement. | Check the Kubernetes deletion status.                | Wait for deletion to finish. Retry cleanup at the same address to confirm absence. |
 
 ## Implementations
 
-- [Kubernetes Secret Driver](kubernetes-secret.md): backend configuration,
-  Kubernetes permissions, operator procedures, and diagnostics.
+- [Kubernetes Secret Driver](kubernetes-secret.md)
 
 ## Related
 
-- [Agent Harness authentication](../agents.md#harness-authentication) and [Configuration Secret bindings](../configuration/secrets.md)
-- [Secret storage and delivery flow](../../flows/secret-storage-and-delivery.md)
-- [OCC Secret operations](../../../packages/occ/src/secret-operations.ts) and [worker delivery](../../../apps/controller/src/worker.ts)
+- [Source lifecycle](../../flows/credential-source-lifecycle.md)
+- [Configuration bindings](../configuration/secrets.md)
+- [Worker delivery](../../../apps/controller/src/worker.ts)

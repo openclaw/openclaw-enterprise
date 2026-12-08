@@ -41,7 +41,7 @@ import type {
   HarnessAuthSnapshot,
   Namespace,
   RepositoryRevisionState,
-  SecretReference,
+  HistoricalSecretReference,
 } from "../../index.ts";
 
 /** Configuration generations never advance merely because Secret material rotates. */
@@ -64,7 +64,7 @@ export interface StaticEgressSource {
   readonly schemaVersion: 1;
   readonly adoption: "live";
   readonly materialRefId: string;
-  readonly secret: SecretReference;
+  readonly secret: HistoricalSecretReference;
   readonly secretDriver: EgressRef;
   readonly sender: EgressRef;
   readonly resolver: EgressRef;
@@ -271,7 +271,7 @@ export interface StaticMaterialEvidence {
   readonly isolationId: string;
   readonly adoption: "live";
   readonly materialRefId: string;
-  readonly secret: SecretReference;
+  readonly secret: HistoricalSecretReference;
   readonly secretDriver: EgressRef;
   readonly materialId: string;
   readonly materialVersion: string;
