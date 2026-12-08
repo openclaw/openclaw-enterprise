@@ -11,7 +11,16 @@ export async function observeFailedGatewayTurn(
   requestTurn: (options: { observeFailure: true }) => Promise<unknown>,
   credential: string,
 ) {
-  const result = await requestTurn({ observeFailure: true }).then(asRecord, () => undefined);
+  let result;
+  try {
+    result = asRecord(await requestTurn({ observeFailure: true }));
+  } catch (error) {
+    const stderr = asRecord(error)?.stderr;
+    return typeof stderr === "string" &&
+      stderr.includes("Codex accepted turn timed out before terminal")
+      ? "accepted turn timed out before terminal"
+      : "no turn result";
+  }
   if (!result) {
     return "no turn result";
   }

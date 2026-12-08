@@ -1243,10 +1243,9 @@ test("model outage requires an accepted turn and its own failed terminal", async
   const secret = 'synthetic-"model\\key';
   assert.equal(containsModelCredential({ assistant: secret }, secret), true);
   assert.equal(containsModelCredential({ assistant: "recovered" }, secret), false);
-  const run = () =>
+  const run = (timeoutMs = 10_000) =>
     observeFailedGatewayTurn(
-      (options) =>
-        requestCodexTurnFromGatewayPod({ ...gatewayProbe, ...options, timeoutMs: 10_000 }),
+      (options) => requestCodexTurnFromGatewayPod({ ...gatewayProbe, ...options, timeoutMs }),
       secret,
     );
   assert.equal(
@@ -1254,6 +1253,7 @@ test("model outage requires an accepted turn and its own failed terminal", async
     "missing accepted turn",
   );
   for (const [scenario, expected] of Object.entries({
+    stalled: "accepted turn timed out before terminal",
     disconnected: "no turn result",
     badSandbox: "no turn result",
     missingId: "no turn result",
@@ -1294,6 +1294,9 @@ test("model outage requires an accepted turn and its own failed terminal", async
           id,
           result: { turn: { id: scenario === "missingId" ? "" : "turn", status: "inProgress" } },
         });
+        if (scenario === "stalled") {
+          return;
+        }
         send({
           method: "turn/completed",
           params: {
@@ -1307,7 +1310,7 @@ test("model outage requires an accepted turn and its own failed terminal", async
         });
       });
     });
-    const result = await run();
+    const result = await run(scenario === "stalled" ? 2_000 : 10_000);
     assert.equal(result, expected, scenario);
   }
 });

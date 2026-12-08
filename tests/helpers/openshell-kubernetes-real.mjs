@@ -1913,7 +1913,8 @@ export function createOpenShellKubernetesFixture({
     observeFailure = false,
     timeoutMs = 300_000,
   }) {
-    assert.ok(Number.isSafeInteger(timeoutMs) && timeoutMs > 0 && timeoutMs <= 300_000);
+    const maxTurnMs = gatewayTurn && observeFailure ? 900_000 : 300_000;
+    assert.ok(Number.isSafeInteger(timeoutMs) && timeoutMs > 0 && timeoutMs <= maxTurnMs);
     // Keep the tag out of RPC payloads and separate from the marker in script source
     // so Node's own startup diagnostics cannot accidentally contain a valid frame.
     const nativeTag = gatewayTurn && commandTimeoutMs !== undefined ? randomUUID() : undefined;
@@ -2094,7 +2095,13 @@ export function createOpenShellKubernetesFixture({
       }
 
       // While a command's terminal is awaited, running out of time leaves its outcome unknown.
-      timeout = setTimeout(() => commandDeadline ? unknownCommandOutcome() : fail(new Error("Codex harness turn timed out")), ${timeoutMs});
+      timeout = setTimeout(() => {
+        if (commandDeadline) return unknownCommandOutcome();
+        if (${gatewayTurn && observeFailure} && lastAcknowledged === "turn/start" && turnId) {
+          require("node:fs").writeSync(2, "Codex accepted turn timed out before terminal\n");
+        }
+        fail(new Error("Codex harness turn timed out"));
+      }, ${timeoutMs});
       try {
         socket = new WebSocket(appServerUrl, {
           headers: { authorization: "Bearer " + appServerToken },

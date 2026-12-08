@@ -5594,6 +5594,9 @@ async function assertModelProviderOutageFailsClosed(topology, replacementId) {
           namespace: topology.gatewayPlacement,
           gatewayPod,
           providerModel,
+          // A Service without endpoints can drop connection attempts. Allow Codex to
+          // exhaust its own retries without treating the probe deadline as a failed turn.
+          timeoutMs: 900_000,
           prompt: `Reply with exactly OCC-OPENSHELL-OUTAGE-${randomUUID()}.`,
           ...options,
         }),
