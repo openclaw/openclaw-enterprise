@@ -100,6 +100,7 @@
     "tests/integration/strands-box-git.test.ts",
     "tests/conformance/strands-box-adoption.test.ts",
     "tests/conformance/strands-box-status.test.ts",
+    "tests/conformance/strands-box-restricted.test.ts",
     "tests/conformance/strands-box-stock.test.ts",
     "tests/conformance/strands-box-staged-lifecycle.test.ts",
     "tests/integration/secret-driver-startup.test.ts",
@@ -110,7 +111,7 @@
     "tests/conformance/configuration-model-policy.test.ts",
     "tests/conformance/kubernetes-real-kubectl.test.ts",
     "tests/conformance/k3d-failure-diagnostics.test.ts",
-    "tests/conformance/secret-occ.test.ts",
+    "tests/conformance/channel-directory.test.ts",
     "tests/conformance/http-errors.test.ts",
     "tests/conformance/http-error-details.test.ts",
     "tests/conformance/docker-compute.test.ts",
@@ -158,7 +159,8 @@
     "tests/conformance/kubernetes-prepared-repository.test.ts",
     "tests/integration/refusal-answers.test.ts",
     "tests/integration/namespace-deletion-console-api.test.ts",
-    "tests/integration/github-selected-repositories.test.ts"
+    "tests/integration/github-selected-repositories.test.ts",
+    "tests/integration/sandbox-policy-capacity.test.mjs"
   ],
   "files": [
     {
@@ -325,7 +327,7 @@
         "a cursor whose Pod is gone starts a new audited view of the Pod that is read",
         "runtime routes reject the Agent draft and unknown revisions without a Driver call",
         "log polls describe only the requested source and skip Event lists",
-        "runtime log failures are fixed, content-free and never read after an audit failure",
+        "permitted runtime log reads survive audit failure and keep driver errors private",
         "a version without a Sandbox names the log sources and policy suggestions it lacks",
         "runtime log reads retain allowance through backward and restored wall clocks",
         "runtime routes answer 501 when the Driver, its logging owner or the operator switch opts out",
@@ -404,9 +406,20 @@
       "path": "tests/conformance/strands-box-status.test.ts"
     },
     {
+      "path": "tests/conformance/strands-box-restricted.test.ts",
+      "expectedTests": [
+        "Restricted primary gate checks both Binding paths and only dry-run mutations",
+        "Restricted reserve gate checks both Binding paths and only dry-run mutations",
+        "Restricted overlap identifies the exact primary evidence still required on each request"
+      ]
+    },
+    {
       "path": "tests/conformance/strands-box-stock.test.ts",
       "expectedTests": [
         "only the stock supervisor receives the API key and unmasked procfs",
+        "stock Box keeps one workspace claim per Agent across revisions",
+        "stock workspace checks reject a visible peer",
+        "stock workspace receipt refuses a replaced audit path",
         "standalone stock Git renders only admitted repositories and refuses executable grants",
         "boxConfigFiles assigns unique Cedar @id annotations across combined model and Git routes",
         "gitRoute validates canonical repository grants and permits only none apiLimits",
@@ -423,13 +436,16 @@
         "stock-credsd serves rotating tokens over Unix socket and reloads renewals from tokens.json",
         "stock-credsd leases a rotating token for 30 seconds so Box asks again and gets a renewal",
         "httpDestinations deduplicates trailing-slash equivalent paths and retains the broader path in both orderings",
+        "stock tenant admission requires one explicit managed identity, version and operator registration",
+        "stock admission checker requires the API's exact denial and rejects ambiguous evidence",
         "admission policy renderer restricts stock-refresh Secret exclusively to staged box-workload",
         "admission check fails fast on TTY or empty stdin and runs checks for a piped manifest",
         "custom Dedicated Codex configurations reach the revision listener in stock and receiver modes",
         "staged Box routes static and rotating direct APIs via credsd://, permits /usr/bin/curl only with direct bindings, and refuses prefix overlaps",
         "strands-box-model rejects duplicate sourceId entries in revision.credentialSources",
         "stock-credsd uses Object.hasOwn when looking up refresh tokens and ignores prototype properties",
-        "the Box credential deployment hook returns false for a refusal it names"
+        "the Box credential deployment hook returns false for a refusal it names",
+        "Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-except egress, and compiles grouped GET-only Actions downloads without egress credential blocks"
       ]
     },
     {
@@ -463,7 +479,7 @@
       "path": "tests/conformance/secret-gateway-delivery.test.ts"
     },
     {
-      "path": "tests/conformance/secret-occ.test.ts"
+      "path": "tests/conformance/channel-directory.test.ts"
     },
     {
       "path": "tests/conformance/slack-configuration.test.ts"
@@ -529,7 +545,9 @@
       "path": "tests/integration/profile-renderer.test.ts",
       "expectedTests": [
         "preflight rejects noncanonical SHA-256 image digests",
-        "preflight refuses bootstrap Secret collisions as fresh Helm does"
+        "preflight refuses bootstrap Secret collisions as fresh Helm does",
+        "stock-box profile and admission pin the same Kubernetes image reference",
+        "stock transition CLI stages bind and unbind from the mounted bytes and effective values"
       ]
     },
     {
@@ -574,7 +592,7 @@
     {
       "path": "tests/integration/configuration-startup.test.mjs",
       "expectedTests": [
-        "closed Installation observes only its operator-bound Namespace, including Secret and Configuration custody"
+        "closed Installation limits Compute and Configuration to its operator-bound Namespace"
       ]
     },
     {
@@ -637,12 +655,11 @@
       "expectedTests": [
         "credential withdrawal routes authorize the Agent, not the credential source",
         "credential source registration checks Namespace readiness before TokenService availability",
-        "a duplicate Secret name answers 409 naming the taken Secret name",
-        "Secret values with an unpaired surrogate are refused as an invalid value",
+        "Source values with an unpaired surrogate are refused as an invalid value",
         "a state conflict names what blocks the request, after authorization only",
         "Create Agent's preflight refuses what Configuration and Agent create would, writing nothing",
         "OCC Fastify enforces strict schemas, canonical errors, and its real 64 KiB limit",
-        "Configuration and Agent writes reject invalid Secret bindings as invalid requests"
+        "Configuration and Agent writes reject invalid Source bindings"
       ]
     },
     {
@@ -681,7 +698,7 @@
         "OCC rejects Namespace lifecycle Role Permissions before any IAM Driver or State write",
         "Console share grants confer only the shared Agent and Namespace discovery",
         "Namespace IAM read routes serialize broad native policy without widening mutations",
-        "Namespace IAM routes fail closed without policy management and roll back audit failures"
+        "Namespace IAM writes require policy management and survive audit failures"
       ]
     },
     {
@@ -1000,6 +1017,9 @@
       "expectedTests": [
         "controller topology keeps API-only fixture inputs separate from the worker"
       ]
+    },
+    {
+      "path": "tests/integration/sandbox-policy-capacity.test.mjs"
     },
     {
       "path": "tests/integration/agent-http-chat.test.ts"

@@ -18,6 +18,7 @@ import {
   type ModelKubectl,
 } from "../../scripts/first-agent-model.ts";
 import {
+  directModelCapabilities,
   registerFirstAgentDeploymentCases,
   registerFirstAgentLockAndRecordCases,
 } from "./first-agent-startup-lifecycle-cases.ts";
@@ -152,7 +153,6 @@ test("first-Agent starts without installed workspace dependencies", async (t) =>
     "packages/occ/src/gateway-security-defaults.ts",
     firstAgentScript,
     "scripts/first-agent-api.ts",
-    "scripts/first-agent-database.ts",
     "scripts/first-agent-diagnostics.ts",
     "scripts/first-agent-model.ts",
     "scripts/lib/podman-compose-provider.ts",
@@ -502,8 +502,7 @@ test("first-Agent admits a native admin origin on the default HTTPS port", async
   }
 });
 
-// The k3d fixture refuses embedded Source discovery and fails the direct Codex
-// PostgreSQL lookup unless the case supplies its own response.
+// By default the local API refuses Source discovery. Individual cases supply their own responses.
 async function k3dFixture(t: TestContext, sandboxDriver = "none", handleRequest?: RequestListener) {
   const fixtureState = await fixture(t, sandboxDriver);
   const { directory } = fixtureState;
@@ -516,7 +515,7 @@ async function k3dFixture(t: TestContext, sandboxDriver = "none", handleRequest?
           return;
         }
         const routes: Fields = {
-          "/installation": { id: "ins_test" },
+          "/installation": { id: "ins_test", capabilities: directModelCapabilities },
           "/namespaces": [{ id: "ns_test", name: "default" }],
           "/namespaces/ns_test": { id: "ns_test", status: "ready" },
           "/namespaces/ns_test/agents": [],
@@ -581,15 +580,11 @@ case "$*" in
     "current-context": context,
     clusters: [{ cluster: { server: "https://127.0.0.1:6443" } }],
   })}' ;;
-  *" exec "*)
-    printf "%s\\n" "$*" > "$FIRST_AGENT_TEST_ENGINE_LOG"
-    if test "$FIRST_AGENT_TEST_DROP_PSQL_REPLY" = 1; then exit 0; fi
-    exit 23 ;;
   *) exit 64 ;;
 esac
 `,
   );
-  return { ...fixtureState, context, requests };
+  return { ...fixtureState, requests };
 }
 
 // spawnSync would block this process's fake controller, so wait asynchronously.
@@ -613,43 +608,6 @@ async function runFirstAgentAsync(env: NodeJS.ProcessEnv, ...args: string[]): Pr
 
 const lifecycleDependencies = { k3dFixture, runFirstAgentAsync, firstAgent, repository };
 registerFirstAgentDeploymentCases(lifecycleDependencies);
-
-test("first-Agent runs psql through the k3d PostgreSQL StatefulSet", async (t) => {
-  const { engineLog, env, context } = await k3dFixture(t);
-
-  const output = await runFirstAgentAsync(env, "--harness", "codex");
-  assert.match(output, /kubectl did not complete successfully \(exit 23\)/);
-  assert.match(
-    await readFile(engineLog, "utf8"),
-    new RegExp(
-      `^--kubeconfig \\S+ --context ${context} -n occ-system exec -i statefulset/postgres -c postgres -- psql `,
-    ),
-  );
-});
-
-test("first-Agent stops before credential enrollment when a successful PostgreSQL exec returns nothing", async (t) => {
-  const { engineLog, env, requests } = await k3dFixture(t);
-  const output = await runFirstAgentAsync(
-    {
-      ...env,
-      FIRST_AGENT_TEST_DROP_PSQL_REPLY: "1",
-      OPENAI_API_KEY: "test-model-key",
-      OPENAI_API_KEY_FILE: undefined,
-      CODEX_ACCESS_TOKEN: undefined,
-      CODEX_ACCESS_TOKEN_FILE: undefined,
-    },
-    "--harness",
-    "codex",
-  );
-
-  assert.match(await readFile(engineLog, "utf8"), /exec -i statefulset\/postgres/);
-  assert.deepEqual(
-    requests.filter((request) => !request.startsWith("GET ")),
-    [],
-  );
-  assert.doesNotMatch(output, /Saving the model credential/);
-  assert.match(output, /unexpected Secret lookup result/);
-});
 
 test("first-Agent refuses missing or mismatched confirmed Installation state", async (t) => {
   for (const scenario of ["missing", "mismatched"]) {

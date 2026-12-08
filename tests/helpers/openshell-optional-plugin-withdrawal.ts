@@ -61,7 +61,10 @@ function endpoints(policy: unknown) {
   return networkEntries(policy).map(({ endpoint }) => endpoint);
 }
 
-export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): Promise<void> {
+export async function verifyOpenShellOptionalPluginWithdrawal(
+  t: TestContext,
+  reportAt: "read" | "cleanup" = "read",
+): Promise<void> {
   assert.ok(
     databaseUrl,
     "The native withdrawal scenario requires a migrated disposable PostgreSQL database.",
@@ -95,6 +98,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   const resources: {
     tenantNamespace?: string;
     worker?: ReturnType<typeof createControllerWorker>;
+    finishActivation?: () => void;
   } = {};
   t.after(async () => {
     await resources.worker?.stop();
@@ -114,6 +118,9 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
       "--ignore-not-found=true",
       "--wait=false",
     );
+    if (!t.signal.aborted) {
+      resources.finishActivation?.();
+    }
   });
   await fixture.kubectl("create", "namespace", platformNamespace);
   const gateway = await createEnvoyWorkspaceGatewayPlan(t, { platformNamespace }, fixture);
@@ -166,6 +173,15 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   const backend = asRecord((startup.backend as unknown[])[0])!;
   const sandbox = asRecord(asRecord(drivers.sandbox)?.configuration)!;
   const sandboxKubernetes = asRecord(sandbox.kubernetes)!;
+  // The MCP and skill turns share a node with retained session workers. The second
+  // turn can OOM-kill the Harness at 2 GiB. OpenShell copies its budget from Compute.
+  const computeResources = configuration.drivers.compute.configuration.resources;
+  computeResources.agent.limits.memory = "6Gi";
+  const agentResources = asRecord(sandboxKubernetes.agentResources)!;
+  asRecord(agentResources.limits)!.memory = computeResources.agent.limits.memory;
+  // Allow 6 GiB for the Harness, 4 GiB for the Agent Gateway, 2 GiB for the
+  // OpenShell Gateway and 1 GiB for the supervisor.
+  Object.assign(computeResources.namespace.quota, { "limits.memory": "13Gi" });
   Object.assign(drivers, {
     plugin: [{ id: "occ-plugin", configuration: {} }],
   });
@@ -518,8 +534,15 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
       },
       agentPath,
       revisionId: revision.id,
+      // The Worker publishes the active ID before creating the credential-backed chat route.
+      requireDeploymentSuccess: true,
       reportDeploymentStatusOnTimeout: true,
     },
+    reportAt === "cleanup"
+      ? (report) => {
+          resources.finishActivation = report;
+        }
+      : undefined,
   );
   assert.ok(runtime.sandboxDriver.harnessResource);
   const target = runtime.sandboxDriver.harnessResource({

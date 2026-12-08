@@ -169,6 +169,64 @@ func TestComposeKubernetesClusterCreateDisablesImageGCAndRollbackVerifiesImageVo
 	}
 }
 
+func TestComposeKubernetesPreflightDoesNotRequireNode(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mode string
+	}{
+		{name: "default skips node", mode: ""},
+		{name: "workspace-write skips node", mode: "workspace-write"},
+		{name: "danger-full-access skips node", mode: "danger-full-access"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			state := filepath.Join(root, "state")
+			for _, key := range []string{"OCC_AUTH_COOKIE_DOMAIN", "OCC_DEVELOPMENT_AUTH_COOKIE_DOMAIN"} {
+				t.Setenv(key, "")
+				if err := os.Unsetenv(key); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, key := range []string{"OCC_DEVELOPMENT_SIGN_IN", "DOCKER_CONTEXT", "OCC_DEVELOPMENT_PROTECTED_EGRESS", "OCC_DEVELOPMENT_CHANNEL_EGRESS"} {
+				t.Setenv(key, "")
+			}
+			for key, value := range map[string]string{
+				"OCC_DEVELOPMENT_COMPUTE_DRIVER":          "kubernetes",
+				"OCC_DEVELOPMENT_CONTROL_PLANE":           "compose",
+				"OCC_DEVELOPMENT_SANDBOX_DRIVER":          "none",
+				"OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE": tc.mode,
+				"OCC_DEVELOPMENT_STATE_DIRECTORY":         state,
+				"OCC_DEVELOPMENT_KUBERNETES_CLUSTER":      "occ-dev-node",
+				"OCC_DEVELOPMENT_CONTAINER_ENGINE":        "docker",
+				"DOCKER_HOST":                             "unix:///fixture/docker.sock",
+				"OPENCLAW_DEV_PORT":                       "3000",
+				"OCC_DEVELOPMENT_KUBERNETES_API_PORT":     "6443",
+				"OCC_DEVELOPMENT_BROWSER_PORT":            "8443",
+			} {
+				t.Setenv(key, value)
+			}
+			t.Setenv("PATH", t.TempDir())
+			commands := fakeProfileCommands(t, map[string]string{
+				"k3d":     "",
+				"kubectl": "",
+				"docker":  `"version --format {{json .Server}}") exit 1 ;;`,
+			})
+			const want = "a running docker container engine with its Compose provider is required"
+			err := Up(context.Background(), Options{Repository: root})
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("got %v, want substring %q", err, want)
+			}
+			calls := commands()
+			if len(calls) != 1 || calls[0] != "docker version --format {{json .Server}}" {
+				t.Fatalf("expected preflight to advance to engine check without node, got %v", calls)
+			}
+			if _, statErr := os.Stat(state); !os.IsNotExist(statErr) {
+				t.Fatalf("preflight created state directory: %v", statErr)
+			}
+		})
+	}
+}
+
 // Sample the launcher's public output from inside each tool. A marker written
 // after the tool returns would be missing precisely when QA needs it.
 func TestPodmanComposeReportsStartupBeforeEachWait(t *testing.T) {

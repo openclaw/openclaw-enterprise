@@ -29,6 +29,7 @@ import {
   ownedOpenShellWorkspace,
   type OpenShellGateway,
 } from "../../../backends/openshell/backend.ts";
+import { workspaceCleanupIdentity } from "../../../backends/openshell/workspace.ts";
 import type {
   OpenShellGatewayClient,
   OpenShellProfileCredentialRefresh,
@@ -250,23 +251,37 @@ export class OpenShellProviderStore {
     }
   }
 
-  private async lookupWorkspace(
-    namespace: Readonly<Namespace>,
-    signal: AbortSignal,
-    expectedId?: string,
-    originalName?: string,
-  ) {
+  /** Namespace lifecycle and Source access must resolve the same store and placement. */
+  async workspacePlacement(namespace: Readonly<Namespace>, signal: AbortSignal) {
     signal.throwIfAborted();
     await this.checkStore(signal);
     const placed = await this.options.resolveNamespace(namespace);
     if (placed.id !== namespace.id || placed.status !== namespace.status) {
       ownershipConflict();
     }
-    const workspace = openShellWorkspaceName(placed);
+    const client = this.options.backend.client.clientForNamespace(placed.name);
+    return { namespace: placed, client };
+  }
+
+  cleanupIdentity(namespace: Readonly<Namespace>, signal: AbortSignal) {
+    return workspaceCleanupIdentity("token_service", this.options.backend.id, async () => {
+      const placed = await this.workspacePlacement(namespace, signal);
+      return { namespace: placed.namespace, gateway: { store: this.options.storeIdentity } };
+    });
+  }
+
+  private async lookupWorkspace(
+    namespace: Readonly<Namespace>,
+    signal: AbortSignal,
+    expectedId?: string,
+    originalName?: string,
+  ) {
+    const placement = await this.workspacePlacement(namespace, signal);
+    const { client } = placement;
+    const workspace = openShellWorkspaceName(placement.namespace);
     if (originalName !== undefined && workspace !== originalName) {
       ownershipConflict();
     }
-    const client = this.options.backend.client.clientForNamespace(workspace);
     const found = await client.getWorkspace(workspace, signal);
     if (!found) {
       // Only retirement has the saved name needed to confirm absence. Older Sources
@@ -280,7 +295,7 @@ export class OpenShellProviderStore {
     if (!owned) {
       ownershipConflict();
     }
-    return { namespace: placed, client, workspace, ...owned };
+    return { ...placement, workspace, ...owned };
   }
 
   async workspaceFor(

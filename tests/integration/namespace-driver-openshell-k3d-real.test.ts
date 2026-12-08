@@ -28,6 +28,7 @@ import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import { runNamespaceGatewayTurn } from "../helpers/namespace-gateway-turn.ts";
 import { boundedTeardown } from "../helpers/bounded-teardown.ts";
 import { createAuthenticatedControllerRequest } from "../helpers/auth-session.ts";
 import {
@@ -791,7 +792,7 @@ test(
 
     // Only now create Agents: both persisted zero-Agent checkpoints above have already proved
     // the shipped Namespace worker created healthy gateways and owned Workspaces independently.
-    const proveAgent = async (namespaceId: string, name: string) => {
+    const proveAgent = async (namespaceId: string, name: "default" | "later") => {
       const placement = kubernetesNamespaceName(namespaceId);
       const { client: provider } = await connected(placement);
       const workspaceBefore = await provider.getWorkspace(placement, AbortSignal.timeout(10_000));
@@ -933,123 +934,29 @@ test(
         120_000,
       );
       const { GatewayClient } = await import(require.resolve("@openclaw/gateway-client"));
-      const hello = Promise.withResolvers();
-      const client = new GatewayClient({
-        url: `wss://${workspaceGateway.routing.hostname}:${gatewayEndpointPort}${path}`,
-        edgeAuthHeaders: { "x-api-key": workspaceGateway.apiKey },
-        clientName: "gateway-client",
-        mode: "backend",
-        role: "operator",
-        scopes: [],
-        deviceIdentity: null,
-        onHelloOk: hello.resolve,
-        onConnectError: (error: { code?: string; details?: { httpStatus?: number } }) => {
-          // The real client retries startup admission; authentication refusals still fail immediately.
-          if (error.code === "UNAVAILABLE" && error.details?.httpStatus === 503) {
-            return;
-          }
-          hello.reject(error);
-        },
-      });
-      const timeout = setTimeout(
-        () => hello.reject(new Error("Agent gateway connection timed out")),
-        120_000,
-      );
-      try {
-        client.start();
-        await hello.promise;
-        // Runtime Pod readiness precedes native node enrollment. Use the live Gateway contract
-        // to wait for this revision's exact paired node before exercising its remote workspace.
-        await fixture.waitFor(
-          "the revision's native workspace node connection",
-          async () => {
-            const { nodes } = await client.request("node.list", {});
-            return nodes.some(
-              (node: { nodeId: string; paired: boolean; connected: boolean }) =>
-                node.nodeId === workspaceNodeId && node.paired && node.connected,
-            )
-              ? true
-              : undefined;
-          },
-          120_000,
-        );
-        const nonce = `namespace-proof-${randomUUID()}`;
-        const sessionKey = `agent:main:${nonce}`;
-        const turn = {
-          sessionKey,
-          idempotencyKey: randomUUID(),
-          message: `Reply with exactly this nonce and no other text: ${nonce}`,
-        };
-        // A paired worker can be visible before the Gateway admits chat. Retry only the
-        // Gateway's explicit startup refusal and keep the same turn identity.
-        const sent = await fixture.waitFor("Gateway chat admission", async () => {
-          try {
-            return await client.request("chat.send", turn);
-          } catch (error) {
-            const failure = asRecord(error);
-            if (
-              failure?.gatewayCode === "UNAVAILABLE" &&
-              failure.retryable === true &&
-              asRecord(failure.details)?.reason === "startup-sidecars"
-            ) {
-              return undefined;
-            }
-            throw error;
-          }
-        });
-        await fixture.waitFor(
-          "real Agent model turn completion",
-          async () => {
-            const outcome = await client.request("agent.wait", {
-              runId: sent.runId,
-              timeoutMs: 3_000,
-            });
-            if (["pending", "timeout"].includes(outcome.status) && outcome.endedAt === undefined) {
-              return undefined;
-            }
-            assert.equal(
-              outcome.status,
-              "ok",
-              `the real provider-backed Agent run must succeed: ${redactedQaTail(
-                JSON.stringify(outcome),
-                {
-                  ...environment,
-                  AUTH_SECRET: authSecret,
-                  BOOTSTRAP_PASSWORD: credentials.password,
-                  GATEWAY_API_KEY: workspaceGateway.apiKey,
-                },
-                { lines: 4, lineChars: 2000 },
-              ).join("\n")}`,
-            );
-            return true;
-          },
-          600_000,
-        );
-        const history = await client.request("chat.history", { sessionKey, limit: 20 });
-        assert.ok(
-          history.messages.some(
-            (message: { role: string; content: string | { type: string; text?: string }[] }) =>
-              message.role === "assistant" &&
-              (typeof message.content === "string"
-                ? message.content
-                : message.content
-                    .filter((part) => part.type === "text")
-                    .map((part) => part.text)
-                    .join("\n")
-              ).includes(nonce),
-          ),
-          "the real model must return the unique nonce",
-        );
-      } catch (error) {
-        const pods = await observedPods(placement);
-        const messages: string[] = [];
-        for (const pod of pods.filter(
-          (pod) =>
-            pod.metadata.labels?.["openclaw.dev/agent"] === agent.data.id &&
-            pod.metadata.labels?.["openclaw.dev/workload-role"] === "gateway",
-        )) {
-          const logs = String(
-            await fixture
+      await runNamespaceGatewayTurn({
+        name,
+        workspaceNodeId,
+        waitFor: fixture.waitFor,
+        createClient: (callbacks) =>
+          new GatewayClient({
+            url: `wss://${workspaceGateway.routing.hostname}:${gatewayEndpointPort}${path}`,
+            edgeAuthHeaders: { "x-api-key": workspaceGateway.apiKey },
+            clientName: "gateway-client",
+            mode: "backend",
+            role: "operator",
+            scopes: [],
+            deviceIdentity: null,
+            ...callbacks,
+          }),
+        async *gatewayLogs() {
+          const pods = await observedPods(placement);
+          for (const pod of pods.filter(
+            (pod) =>
+              pod.metadata.labels?.["openclaw.dev/agent"] === agent.data.id &&
+              pod.metadata.labels?.["openclaw.dev/workload-role"] === "gateway",
+          )) {
+            yield await fixture
               .kubectl(
                 "logs",
                 pod.metadata.name,
@@ -1059,36 +966,10 @@ test(
                 "gateway",
                 "--tail=150",
               )
-              .catch(() => "unavailable"),
-          );
-          messages.push(
-            ...logs
-              .split("\n")
-              .filter((line) =>
-                /unauthor|forbidden|denied|admission|origin|proxy|error|failed/iu.test(line),
-              )
-              .slice(-16),
-          );
-        }
-        // eslint-disable-next-line preserve-caught-error -- Raw gateway responses may contain credentials; retain only the redacted diagnostic.
-        throw new Error(
-          redactedQaTail(
-            `${error instanceof Error ? error.message : "Agent model turn failed"}\n${messages.join("\n")}`,
-            {
-              ...environment,
-              AUTH_SECRET: authSecret,
-              BOOTSTRAP_PASSWORD: credentials.password,
-              GATEWAY_API_KEY: workspaceGateway.apiKey,
-            },
-            { lines: 18, lineChars: 900 },
-          )
-            .join("\n")
-            .replace(/[A-Za-z0-9_+/.=-]{40,}/g, "[opaque]"),
-        );
-      } finally {
-        clearTimeout(timeout);
-        await client.stopAndWait();
-      }
+              .catch(() => undefined);
+          }
+        },
+      });
       // Teardown goes through the regular Agent operation before Namespace cleanup can run.
       assert.equal((await request("DELETE", path)).status, 202);
       await fixture.waitFor(

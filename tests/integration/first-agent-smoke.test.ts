@@ -28,7 +28,10 @@ import {
 } from "../../scripts/ci/first-agent-smoke.ts";
 import { diagnostics } from "../../scripts/ci/first-agent-smoke/reader.ts";
 import { readyGateway, waitForDeployment } from "../../scripts/ci/first-agent-smoke/agents.ts";
-import { startChannelProxies } from "../../scripts/ci/first-agent-smoke/channel-proxy.ts";
+import {
+  deployInitialChannelPair,
+  startChannelProxies,
+} from "../../scripts/ci/first-agent-smoke/channel-proxy.ts";
 import {
   channelProxyDeploymentStep,
   waitForChannelProxyReadiness,
@@ -302,8 +305,8 @@ test("smoke timing isolates channel proxy deployments from subsequent checks", a
   const parent = "controlled-channel-proxy";
   const proxy = smokeStep(parent, async () => {
     clock += 3;
-    const revisions = await smokeStep("channel-proxy-initial-deploy", () =>
-      Promise.all([Promise.resolve("revision-a"), peer.promise]),
+    const revisions = await deployInitialChannelPair(smokeStep, ["a", "b"], async (side) =>
+      side === "a" ? peer.promise : "revision-b",
     );
     assert.deepEqual(revisions, ["revision-a", "revision-b"]);
     // Advance time between waits to model follow-up checks owned by the parent.
@@ -323,7 +326,7 @@ test("smoke timing isolates channel proxy deployments from subsequent checks", a
   });
   // Only the slower peer holds the initial deployment open during this delay.
   clock += 47;
-  peer.resolve("revision-b");
+  peer.resolve("revision-a");
   await proxy;
   await writeTimingReport(directory);
   assert.deepEqual(
@@ -365,59 +368,106 @@ test("smoke timing isolates channel proxy deployments from subsequent checks", a
   );
 });
 
-test("initial deployment timing distinguishes concurrent callers and omits a pending peer", async (t) => {
+test("initial deployment timing stays open until the peer finishes verification", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "first-agent-timing-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  let clock = 1000;
+  let clock = 0;
   const { smokeStep, writeTimingReport } = createStepRecorder(() => clock);
-  const measureA = channelProxyDeploymentStep({
-    smokeStep,
-    context: "channel-proxy-initial-deploy-a",
-  });
-  const measureB = channelProxyDeploymentStep({
-    smokeStep,
-    context: "channel-proxy-initial-deploy-b",
-  });
-  const failingSubmit = Promise.withResolvers<never>();
-  const peerWait = Promise.withResolvers<void>();
   const failure = new Error("private deployment diagnostic");
+  const first = Promise.withResolvers<void>();
+  const verify = Promise.withResolvers<void>();
   const parent = "channel-proxy-initial-deploy";
-  let peer: Promise<void> | undefined;
-  const deployment = smokeStep(parent, () =>
-    Promise.all([
-      measureA("submit", () => failingSubmit.promise),
-      measureB("submit", () => Promise.resolve("private peer revision")).then(() => {
-        peer = measureB("wait", () => peerWait.promise);
-        return peer;
-      }),
-    ]),
-  );
+  let settled = false;
+  const deployment = deployInitialChannelPair(smokeStep, ["a", "b"], async (side, context) => {
+    assert.equal(context, `${parent}-${side}`);
+    const measure = channelProxyDeploymentStep({ smokeStep, context });
+    if (side === "a") {
+      return measure("submit", () => first.promise);
+    }
+    await measure("submit", async () => "private peer revision");
+    await measure("wait", async () => {});
+    await measure("verify", () => verify.promise);
+  }).finally(() => {
+    settled = true;
+  });
+  const rejected = assert.rejects(deployment, (error) => error === failure);
   try {
-    // Let B enter its wait before A's rejection closes the parent timing row.
-    clock += 7;
     await drainTurn();
-    assert.ok(peer);
-    clock += 12;
-    failingSubmit.reject(failure);
-    await assert.rejects(deployment, (rejection) => rejection === failure);
+    clock = 12;
+    first.reject(failure);
+    await drainTurn();
+    assert.equal(settled, false, "cleanup must wait for the pending verification");
+    clock = 19;
+    verify.resolve();
+    await rejected;
     await writeTimingReport(directory);
     assert.deepEqual(
       JSON.parse(await readFile(join(directory, "first-agent-smoke-timing-v2.json"), "utf8")),
       {
         version: 2,
         rows: [
-          { phase: `${parent}-b-submit`, parent, endMs: 7, status: "ok" },
-          { phase: `${parent}-a-submit`, parent, endMs: 19, status: "failed" },
+          { phase: `${parent}-b-submit`, parent, endMs: 0, status: "ok" },
+          { phase: `${parent}-b-wait`, parent, endMs: 0, status: "ok" },
+          { phase: `${parent}-a-submit`, parent, endMs: 12, status: "failed" },
+          { phase: `${parent}-b-verify`, parent, endMs: 19, status: "ok" },
           { phase: parent, parent: "controlled-channel-proxy", endMs: 19, status: "failed" },
         ].map((row) => ({ ...row, startMs: 0 })),
       },
     );
   } finally {
-    failingSubmit.reject(failure);
-    peerWait.resolve();
+    first.reject(failure);
+    verify.resolve();
     await deployment.catch(() => {});
-    await peer;
   }
+});
+
+test("a failed B stops further A polls without replacing the first rejection", async () => {
+  const reads: string[] = [];
+  let peer: Promise<unknown> | undefined;
+  const firstPoll = Promise.withResolvers<void>();
+  const failure = Promise.withResolvers<void>();
+  const signals: (AbortSignal | undefined)[] = [];
+  const { smokeStep } = createStepRecorder();
+  const deployment = deployInitialChannelPair(
+    smokeStep,
+    ["a", "b"],
+    async (side, _context, stopPolling) => {
+      if (side === "b") {
+        return failure.promise;
+      }
+      peer = waitForDeployment(
+        {
+          namespaceId: "smoke",
+          async api(method, path, _body, options) {
+            reads.push(`${method} ${path}`);
+            if (reads.length > 2) {
+              throw new Error("unexpected extra deployment poll");
+            }
+            signals.push(options?.signal);
+            await firstPoll.promise;
+            return {};
+          },
+        },
+        "embedded",
+        revision,
+        "embedded",
+        { ...virtualClock(), stopPolling },
+      );
+      return peer;
+    },
+  );
+  const outcome = Promise.allSettled([deployment]);
+  try {
+    failure.reject();
+    await drainTurn();
+  } finally {
+    firstPoll.resolve();
+  }
+  assert.deepEqual(await outcome, [{ status: "rejected", reason: undefined }]);
+  assert.ok(peer);
+  await assert.rejects(peer, { name: "AbortError" });
+  assert.deepEqual(reads, pairedReads);
+  assert.deepEqual(signals, [undefined, undefined], "keep the API client's own timeout");
 });
 
 test("smoke timing preserves a rejected proxy wait and omits unreached waits", async (t) => {
@@ -662,6 +712,7 @@ esac
     kubeconfig: join(directory, "kubeconfig"),
     context: "fixture",
     origin: "http://127.0.0.1",
+    namespaceId: "smoke",
     state: { keyPath, cluster: "fixture", apiPort: 0, platformNamespace: "fixture" },
     api: async () => assert.fail("gateway observation made an API call"),
   };
@@ -940,6 +991,7 @@ esac
       service: "occ-worker",
       event: "worker.completed",
       operation: "agent_revision.reconcile",
+      namespaceId: stack.namespaceId,
       agentId,
       revisionId: revision,
       workId: `agent_revision:${revision}:reconcile`,
@@ -977,13 +1029,15 @@ esac
     ownerRead: { stdout: ownerOutput },
     deployment: measuredDeployment,
   };
+  const revisionCreated = Date.parse(splitTiming.submitted.createdAt);
+  const stopping = { predecessorStoppingAtMs: revisionCreated + 400 };
   const preparation = {
     stdout:
       workerPass({
         revisionId: initialRevision,
         workId: `agent_revision:${initialRevision}:reconcile`,
         channelPrepareMs: 9000,
-      }) + workerPass({ channelPrepareMs: 1600, channelWaitInstalledMs: 1400 }),
+      }) + workerPass({ channelPrepareMs: 1600, channelWaitInstalledMs: 1400, ...stopping }),
     fields: "channelPrepareMs=1600 channelWaitInstalledMs=1400",
   };
   const invalidDeployments: [label: string, stdout: string, stderr?: string][] = [
@@ -1035,6 +1089,7 @@ esac
       error?: string;
       fields?: string;
       stopMs?: number;
+      stoppingOffsetMs?: number;
       passes?: string[];
     };
     node?: LogSample;
@@ -1217,7 +1272,7 @@ esac
       ...comparison,
       label: "clearing A's proxy still samples preparation",
       context: "channel-proxy-clear-deploy-a",
-      worker: preparation,
+      worker: { ...preparation, stoppingOffsetMs: 400 },
     },
     { ...comparison, label: "initial B skips logs", context: "channel-proxy-initial-deploy-b" },
     {
@@ -1309,6 +1364,46 @@ esac
       expireAfter: "sampled gateway ReplicaSet offsets",
     },
     ...[
+      {
+        label: "repeated stop records agree across passes and ignore unrelated work",
+        worker: {
+          stdout:
+            workerPass({ predecessorStoppingAtMs: revisionCreated + 1250 }) +
+            workerPass({}) +
+            workerPass({ predecessorStoppingAtMs: revisionCreated + 1250 }) +
+            workerPass({ namespaceId: "other", predecessorStoppingAtMs: revisionCreated }) +
+            workerPass({ workId: "other", predecessorStoppingAtMs: revisionCreated }),
+          stoppingOffsetMs: 1250,
+        },
+      },
+      {
+        label: "the stop record can share the revision creation millisecond",
+        worker: {
+          stdout: workerPass({ predecessorStoppingAtMs: revisionCreated }),
+          stoppingOffsetMs: 0,
+        },
+      },
+      ...[
+        String(revisionCreated),
+        revisionCreated + 0.5,
+        revisionCreated - 1,
+        revisionCreated + 3600001,
+      ].map((predecessorStoppingAtMs) => ({
+        label: "omit malformed or out-of-range stop records",
+        worker: { stdout: workerPass({ predecessorStoppingAtMs }) },
+      })),
+      ...[null, revisionCreated + 800].map((predecessorStoppingAtMs) => ({
+        label: "a conflicting stop record suppresses only the offset",
+        worker: {
+          ...preparation,
+          stdout: workerPass({ predecessorStoppingAtMs }) + preparation.stdout,
+        },
+      })),
+      {
+        label: "preparation exhausts the shared deadline before the stop offset",
+        worker: preparation,
+        expireAfter: "longest sampled Worker channel preparation",
+      },
       {
         label: "yielded Gateway removal and retry channel retirement stay on their own passes",
         worker: {
@@ -1714,6 +1809,11 @@ esac
           }
           for (const pass of observation.worker?.passes ?? []) {
             expected.push(`${prefix} ${pass}\n`);
+          }
+          if (observation.worker?.stoppingOffsetMs !== undefined) {
+            expected.push(
+              `${prefix} revisionToPredecessorStoppingRecordMs=${observation.worker.stoppingOffsetMs}\n`,
+            );
           }
           if (observation.node?.fields !== undefined) {
             expected.push(`${prefix} sampled file node connection ${observation.node.fields}\n`);

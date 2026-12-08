@@ -150,6 +150,7 @@ async function smoke() {
     OCC_DEVELOPMENT_COMPUTE_DRIVER: "kubernetes",
     OCC_DEVELOPMENT_CONTROL_PLANE: "kubernetes",
     OCC_DEVELOPMENT_SANDBOX_DRIVER: "none",
+    OCC_DEVELOPMENT_CHANNEL_EGRESS: "1",
     OCC_DEVELOPMENT_CONTAINER_ENGINE: "docker",
     OCC_DEVELOPMENT_STATE_DIRECTORY: join(await realpath(workDirectory), "local-setup"),
     OCC_DEVELOPMENT_KUBERNETES_CLUSTER: clusterName,
@@ -288,7 +289,7 @@ async function smoke() {
         runtimeSource: "codex",
         toolName: "exec",
         previousIds,
-        expected: "admitted-success",
+        expected: "succeeded",
       });
       const audit = JSON.stringify(events);
       assert.ok(!audit.includes(reader.marker), "command audit disclosed the tool output");
@@ -298,15 +299,15 @@ async function smoke() {
       );
       await expectPersistedRuntimeAudit(stack, codex.revisionId, await readCodexAudit());
     });
-    const retiredRevision = await smokeStep("reader-retirement", () =>
-      proveRetirement(stack, codex, control, reader, proofResults, retirementNotices),
-    );
     await smokeStep("agent-logs", () =>
       Promise.all([
         readLogs(stack, embedded.agent, "gateway"),
         readLogs(stack, codex.agent, "gateway"),
         readLogs(stack, codex.agent, "agent"),
       ]),
+    );
+    const retiredRevision = await smokeStep("reader-retirement", () =>
+      proveRetirement(stack, codex, control, reader, proofResults, retirementNotices),
     );
     const workspaceBeforeStop = `<!-- First Agent Smoke before stop ${randomUUID()} -->\n`;
     await step("write and read Codex workspace before stop", () =>
@@ -318,61 +319,71 @@ async function smoke() {
         await expectNoRuntimeAuditGrant(stack, revisionId);
       }
     });
-    const [embeddedRevision, codexRevision] = await smokeStep("start-agents", async () => {
-      await enableEmbeddedFileAuditTool(stack, embedded.agent);
-      return Promise.all([
-        deployAgent(stack, embedded.agent),
-        deployAgentRevision(stack, codex.agent),
-      ]);
-    });
-    assert.notEqual(embeddedRevision, embedded.revisionId, "start must admit a new revision");
-    assert.ok(codexRevision.id !== retiredRevision, "Codex start must admit a new revision");
-    // Read the previous edit before writing again so a fresh workspace cannot pass.
-    await step("read saved Codex workspace after start", () =>
-      checkCodexWorkspaceFile(stack, codex.agent, workspaceBeforeStop),
-    );
     const workspaceAfterStart = `<!-- First Agent Smoke after start ${randomUUID()} -->\n`;
-    await step("write and read Codex workspace after start", () =>
-      checkCodexWorkspaceFile(stack, codex.agent, workspaceAfterStart, { write: true }),
-    );
-    await smokeStep("chat-after-start", async () => {
-      await settleAll([
-        async () => {
-          await checkHttpTurnAudit(
-            stack,
-            embedded.agent,
-            embeddedRevision,
-            embeddedReader,
-            "embedded-openclaw",
-          );
-          await proveEmbeddedFileToolAudit(
-            stack,
-            embedded.agent,
-            embeddedRevision,
-            embeddedReader,
-            ["admitted-success", "admitted-failure"],
-          );
-        },
-        async () => {
-          await chatCodexWithAudit(
-            stack,
-            codex.agent,
-            codexRevision,
-            readCodexAudit,
-            "codex-after-stop",
-          );
-          if (linkedEventId) {
-            // A serving replacement must never supply history for its predecessor's audit event.
-            await assert.rejects(codexReader.readMessage(linkedEventId), /HTTP 404$/);
-          }
-          await expectPersistedRuntimeAudit(stack, codexRevision.id, await readCodexAudit());
-        },
-      ]);
-      // withRefusedToolAdmission alters occ.audit_events; run it only after Codex writes settle.
-      await proveEmbeddedFileToolAudit(stack, embedded.agent, embeddedRevision, embeddedReader, [
-        "admission-refused",
-      ]);
-      await expectPersistedRuntimeAudit(stack, embeddedRevision, await readEmbeddedAudit());
+    await embeddedReader.withCapture(async () => {
+      const [embeddedRevision, codexRevision] = await smokeStep("start-agents", async () => {
+        await enableEmbeddedFileAuditTool(stack, embedded.agent);
+        return Promise.all([
+          deployAgent(stack, embedded.agent),
+          deployAgentRevision(stack, codex.agent),
+        ]);
+      });
+      assert.notEqual(embeddedRevision, embedded.revisionId, "start must admit a new revision");
+      assert.ok(codexRevision.id !== retiredRevision, "Codex start must admit a new revision");
+      // Read the previous edit before writing again so a fresh workspace cannot pass.
+      await step("read saved Codex workspace after start", () =>
+        checkCodexWorkspaceFile(stack, codex.agent, workspaceBeforeStop),
+      );
+
+      await step("write and read Codex workspace after start", () =>
+        checkCodexWorkspaceFile(stack, codex.agent, workspaceAfterStart, { write: true }),
+      );
+      await smokeStep("chat-after-start", async () => {
+        await settleAll([
+          async () => {
+            await checkHttpTurnAudit(
+              stack,
+              embedded.agent,
+              embeddedRevision,
+              embeddedReader,
+              "embedded-openclaw",
+              { capture: true },
+            );
+            await proveEmbeddedFileToolAudit(
+              stack,
+              embedded.agent,
+              embeddedRevision,
+              embeddedReader,
+              ["succeeded", "failed"],
+              true,
+            );
+          },
+          async () => {
+            await chatCodexWithAudit(
+              stack,
+              codex.agent,
+              codexRevision,
+              codexReader,
+              "codex-after-stop",
+            );
+            if (linkedEventId) {
+              // A serving replacement must never supply history for its predecessor's audit event.
+              await assert.rejects(codexReader.readMessage(linkedEventId), /HTTP 404$/);
+            }
+            await expectPersistedRuntimeAudit(stack, codexRevision.id, await readCodexAudit());
+          },
+        ]);
+        // withDelayedToolAudit alters occ.audit_events; run it only after Codex writes settle.
+        await proveEmbeddedFileToolAudit(
+          stack,
+          embedded.agent,
+          embeddedRevision,
+          embeddedReader,
+          ["audit-delayed"],
+          true,
+        );
+        await expectPersistedRuntimeAudit(stack, embeddedRevision, await readEmbeddedAudit());
+      });
     });
     assert.deepEqual(await apiProcess(stack), servingApi, "the API restarted during enrollment");
     const controlWorkspace = `<!-- First Agent Smoke channel proxy control ${randomUUID()} -->\n`;
@@ -391,7 +402,15 @@ async function smoke() {
       },
     );
     await smokeStep("controlled-channel-proxy", async () => {
-      await proveControlledChannelProxy(stack, [codex, control], modelDirectory, workspaceReads);
+      await codexReader.withCapture(() =>
+        proveControlledChannelProxy(
+          stack,
+          [codex, control],
+          modelDirectory,
+          workspaceReads,
+          codexReader,
+        ),
+      );
       workspaceReads.assertComplete();
     });
   } catch (error) {

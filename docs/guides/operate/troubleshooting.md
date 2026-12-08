@@ -262,48 +262,52 @@ before another attempt; a failed hook does not prove an empty database.
 
 ## The Helm installation did not complete
 
-Use Helm and `kubectl` with read access to `openclaw-system`.
-Set `KUBECONFIG_FILE` and `CONTEXT` to the affected cluster. Replace the default
-release `oce` if needed.
-
-Start with the release and the initialization Job:
+Use Bash and read access to `openclaw-system`, including Pod logs.
+Set `KUBECONFIG_FILE` and `CONTEXT`. Replace `oce` with your release.
 
 ```bash
 HELM_RELEASE=oce
 helm status "$HELM_RELEASE" --namespace openclaw-system \
   --kubeconfig "$KUBECONFIG_FILE" --kube-context "$CONTEXT"
-kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" -n openclaw-system \
-  get jobs,pods,pvc
-INITIALIZATION_JOB=$(kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" -n openclaw-system \
-  get jobs --selector "app.kubernetes.io/instance=$HELM_RELEASE,app.kubernetes.io/component=initialization" \
-  -o name)
-kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" -n openclaw-system \
-  describe "$INITIALIZATION_JOB"
+kube=(kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" -n openclaw-system)
+"${kube[@]}" get jobs,pods,pvc
+cols='NAME:.metadata.name,UID:.metadata.uid,CREATED:.metadata.creationTimestamp'
+cols+=',HOOK:.metadata.annotations.helm\.sh/hook'
+cols+=',INSTALL:.metadata.annotations.openclaw\.dev/installation-attempt'
+cols+=',UPGRADE:.metadata.annotations.openclaw\.dev/upgrade-attempt'
+"${kube[@]}" get jobs \
+  -l "app.kubernetes.io/instance=$HELM_RELEASE,app.kubernetes.io/component=initialization" \
+  -o "custom-columns=$cols"
 ```
 
-Labels locate Jobs whose names were shortened for long releases. If no Job exists,
-inspect the Helm error before `describe` or `logs`; the hook may not exist.
+A migration Job can be the only row. Require `pre-install,pre-upgrade` in
+`HOOK`. Compare creation time, UID and any attempt ID with the failed attempt’s
+records. Unless exactly one hook matches, stop and check the Helm error.
 
-If the Job started, inspect the failing container:
+In the same shell, replace `HOOK_NAME` with its `NAME`. Helm can shorten or
+reuse names. If replacement is possible, list again and verify the UID before
+trusting the output. Read logs only for started containers.
 
 ```bash
-kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" -n openclaw-system \
-  logs "$INITIALIZATION_JOB" -c installation-check # upgrades only
-kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" -n openclaw-system \
-  logs "$INITIALIZATION_JOB" -c migration
-kubectl --kubeconfig "$KUBECONFIG_FILE" --context "$CONTEXT" -n openclaw-system \
-  logs "$INITIALIZATION_JOB" -c bootstrap
+"${kube[@]}" describe job HOOK_NAME
+"${kube[@]}" logs job/HOOK_NAME -c installation-check
+"${kube[@]}" logs job/HOOK_NAME -c migration
+"${kube[@]}" logs job/HOOK_NAME -c bootstrap
 ```
 
-On upgrades, `installation-check` first loads any Console theme bundle and the
-Installation as API startup does, naming refused settings or files. The API keeps serving.
-Migration precedes bootstrap; unstarted containers have no logs.
-For image, scheduling or storage errors, run `kubectl describe pod <pod-name>`
-with the same context and namespace, and resolve the reported Pod events.
-Follow [bootstrap recovery](../../reference/authentication/service-api-keys.md#recover-an-incomplete-bootstrap)
-before retrying bootstrap failures. Do not delete the database or credential
-volume to force a rerun. Confirm recovery with a successful authenticated
-`occ installation get`; a completed Job alone is insufficient.
+On install and upgrade these containers run in order. The first checks the
+Installation and optional Console theme. For Pod events, run
+`"${kube[@]}" describe pod POD_NAME`.
+
+Keep the database, bootstrap credentials and any older credential volume.
+Before retrying a failed upgrade, follow
+[upgrade recovery](../deploy/production-upgrade-recovery.md).
+The API may be stopped and migrations may have run. For bootstrap failures,
+follow [bootstrap recovery](../../reference/authentication/service-api-keys.md#recover-an-incomplete-bootstrap)
+before retrying.
+[Preflight cleanup](../deploy/production-preflight-cleanup.md#reconcile-unsupported-or-uncertain-evidence)
+requires originally recorded UIDs. Verify authenticated access with
+`occ installation get`.
 
 ## The control plane is unavailable or Namespaces do not become ready
 

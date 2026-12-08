@@ -103,6 +103,7 @@
     {
       "path": "tests/integration/sandbox-driver-installation-configuration.test.ts",
       "expectedTests": [
+        "guarded stock tenant admission refuses managed Source grants",
         "startup rejects OpenShell network values outside the v0.1 protocol enums",
         "startup refuses OpenShell filesystem modes that can weaken containment",
         "startup refuses OpenShell process identities the gateway refuses",

@@ -32,7 +32,7 @@ For stock OpenShell v0.1.11 operator mode, namespace selectors do not restrict
 that authority. Use a dedicated evaluation cluster when other tenants must
 remain outside this trust boundary.
 
-- An IPv4 EKS cluster running Kubernetes 1.35 or later, with private worker subnets and an API reachable by the operator and controller Pods. The chart uses exact IPv4 `/32` API and database egress rules; [IPv4 policies do not apply to IPv6 clusters](https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy.html).
+- An IPv4 EKS cluster running Kubernetes 1.35 or later, with private worker subnets and an API reachable by the operator and controller Pods. [IPv4 policies do not apply to IPv6 clusters](https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy.html). Check [egress scope and Service ports](eks-openshell-installation.md#check-network-policy-coverage) before choosing this setup.
 - Separate EC2 managed node groups labeled `oce-role=control` and `oce-role=agents`. OCC and Agent Gateways use the control group; Codex workloads use the Agent group. Reserve capacity for volume reattachment in each volume’s availability zone. Verify the [Codex node requirements](../../reference/drivers/kubernetes-compute.md#requirements), including the reviewed seccomp profile on replacement nodes. The EKS-managed Kubernetes control plane is separate from OCC’s Pods.
 - NetworkPolicy enforcement, encrypted EBS storage and narrowly scoped IAM permissions for their add-ons, as described below.
 - Private PostgreSQL with separate application and migrator roles. Permit traffic only from intended clients, using the security group of the actual source interface.
@@ -65,7 +65,7 @@ for the volume and time of the failed attach.
 
 ### Enable Console workspace files
 
-Private gateway routing is enabled by default. Prepare its controllers, CRDs, GatewayClass and service-key Secret before installing OCC; the Helm chart does not install these prerequisites.
+Private gateway routing is enabled by default. Before installing or reusing the controllers, check the [routing requirements and Envoy Gateway security advisory](workspace-routing.md#requirements). Prepare the controllers, CRDs, GatewayClass and service-key Secret separately before installing OCC.
 
 To add Slack, also [prepare managed channel egress](channel-egress.md) before
 installing OCC. It needs EnvoyPatchPolicy support and matching Helm and

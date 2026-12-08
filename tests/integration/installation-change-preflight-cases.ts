@@ -116,6 +116,127 @@ export async function renderPreflightChart(values: ChartValues, isUpgrade: boole
   return { job, hook: job.spec.template.spec, api: api.spec.template.spec };
 }
 
+export async function argoReconciliationCase() {
+  // Both revisions use Helm's install render, as Argo does even on subsequent syncs.
+  const id = "ins_11111111-1111-4111-8111-111111111111";
+  const bootstrap = {
+    "installation.argoCD.phase": "bootstrap",
+    "installation.argoCD.installationId": "",
+    "worker.replicaCount": 0,
+  };
+  const verify = {
+    "installation.argoCD.phase": "verify",
+    "installation.argoCD.installationId": id,
+  };
+  for (const [values, fresh] of [
+    [bootstrap, true],
+    [verify, false],
+  ] as const) {
+    const objects = await parseProductionChart((await renderProductionChart(values)).stdout);
+    const job = findInitializationJob(objects);
+    const pod = job.spec.template.spec;
+    const annotations = (wave: string) => ({ "argocd.argoproj.io/sync-wave": wave });
+    for (const [name, wave] of [
+      ["oce-bootstrap-isolation", "-30"],
+      ["openclaw-enterprise-initialization", "-20"],
+    ] as const) {
+      const resource = objects.find((item) => asRecord(asRecord(item)?.metadata)?.name === name);
+      assert.deepEqual(asRecord(asRecord(resource)?.metadata)?.annotations, annotations(wave));
+    }
+    // A missing volume alone would miss an env.valueFrom or another workload
+    // reading the reserved administrator Secret.
+    assert.equal(JSON.stringify(objects).includes('"occ-bootstrap-credentials"'), fresh);
+    const metadata = asRecord(job.metadata);
+    assert.equal(metadata?.name, fresh ? "oce-bootstrap" : "oce-verify");
+    assert.deepEqual(
+      metadata?.annotations,
+      fresh
+        ? {
+            ...annotations("-10"),
+            "argocd.argoproj.io/sync-options": "Prune=false,Delete=false",
+            "argocd.argoproj.io/compare-options": "IgnoreExtraneous",
+          }
+        : {
+            ...annotations("-10"),
+            "argocd.argoproj.io/hook": "Sync",
+            "argocd.argoproj.io/hook-delete-policy": "BeforeHookCreation",
+          },
+    );
+    const [check, migration] = pod.initContainers;
+    assert.equal(check?.name, "installation-check");
+    assert.ok(migration);
+    assert.equal(migration.name, "migration");
+    assert.deepEqual(migration.args, [
+      ...selectedImageMigrationEntry,
+      ...(fresh ? ["--expect-empty"] : ["--require-current-for-installation", id]),
+    ]);
+    assert.ok(
+      Check(
+        Type.Object({
+          containers: Type.Array(namedContainer),
+          volumes: Type.Array(Type.Object({ name: Type.String() })),
+        }),
+        pod,
+      ),
+    );
+    const [administrator] = pod.containers;
+    assert.ok(administrator);
+    assert.equal(administrator.name, "bootstrap");
+    assert.deepEqual(administrator.args, [
+      "scripts/bootstrap-installation.mjs",
+      ...(fresh ? ["--require-fresh"] : ["--verify-existing", id]),
+    ]);
+    assert.equal(
+      pod.volumes.some(({ name }) => name === "bootstrap-credentials"),
+      fresh,
+    );
+    assert.equal(
+      administrator.env?.some(({ name }) => name.endsWith("_INPUT_FILE")),
+      fresh,
+    );
+  }
+  // The Application pins the ID even if the site omits, misspells or reverts the phase.
+  const bound = { "installation.argoCD.installationId": id };
+  await assert.rejects(renderProductionChart(bound), /phase must be/);
+  await assert.rejects(
+    renderProductionChart({ ...bound, "installation.argocd.phase": "verify" }),
+    /phase must be/,
+  );
+  await assert.rejects(renderProductionChart({ ...bootstrap, ...bound }), /empty installationId/);
+  await assert.rejects(
+    renderProductionChart({ ...bootstrap, "worker.replicaCount": 1 }),
+    /replicaCount=0/,
+  );
+  await assert.rejects(
+    renderProductionChart({ ...verify, "installation.argoCD.installationId": "" }),
+    /recorded installation/,
+  );
+  await assert.rejects(
+    renderProductionChart({
+      ...verify,
+      "auth.secretName": "occ-bootstrap-credentials",
+      "auth.secretKey": "admin-service-key",
+    }),
+    /dedicated Secret/,
+  );
+  await assert.rejects(renderProductionChart(verify, { isUpgrade: true }), /dedicated Argo CD/);
+  await assert.rejects(
+    renderProductionChart({ ...bootstrap, "installation.attemptId": "install" }),
+    /dedicated Argo CD/,
+  );
+  await assert.rejects(
+    renderProductionChart({
+      ...verify,
+      "repositoryCredentials.enabled": "true",
+      "repositoryCredentials.registryConfigMapName": "repository-registry-v1",
+      "repositoryCredentials.appKeySecretName": "repository-app-key",
+      "repositoryCredentials.preparedCustodySecretName": "repository-custody",
+      "repositoryCredentials.image": `registry.example.invalid/controller@sha256:${"a".repeat(64)}`,
+    }),
+    /repositoryCredentials\.serviceName must be explicit during upgrades/,
+  );
+}
+
 export async function separateDatabaseUpgradeCase() {
   const values = { "database.upgradeMigration": "separate" };
   for (const isUpgrade of [false, true]) {

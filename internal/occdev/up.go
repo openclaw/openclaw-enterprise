@@ -54,6 +54,9 @@ func Up(ctx context.Context, opts Options) (result error) {
 	if _, err := r.selectedDevelopmentDatabase(controlPlane); err != nil {
 		return err
 	}
+	if err := r.checkChannelEgressProfile(profile); err != nil {
+		return err
+	}
 	networkPolicies, err := r.loadSandboxNetworkPolicies(ctx, sandboxDriver)
 	if err != nil {
 		return err
@@ -151,9 +154,7 @@ func Up(ctx context.Context, opts Options) (result error) {
 		return err
 	}
 	required := []string{"k3d", "kubectl"}
-	if sandboxDriver == "none" {
-		required = append(required, "node")
-	} else {
+	if sandboxDriver != "none" {
 		required = append(required, "helm")
 	}
 	for _, name := range required {

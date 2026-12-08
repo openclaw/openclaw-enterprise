@@ -110,6 +110,13 @@ is the Kubernetes namespace created by the driver during
 
 ## Configure the Agent runtime
 
+For production, use [Dedicated Codex with OpenShell](deploy-first-agent.md).
+Its Credential Proxy supplies the model key to approved requests. The
+examples below also cover two test placements. Embedded OpenClaw runs
+inside the Gateway, and plain Kubernetes runs Dedicated Codex without a
+Sandbox. Both give the model key to the workload and its tools. They require
+[development mode](../../reference/agents/deployment.md#development-mode).
+
 Both examples enable Control UI. Their explicit loopback origins allow the first
 version to start without trusting an arbitrary browser host. After deployment,
 [finish Control UI access](#open-control-ui) by adding this Agent's exact HTTPS
@@ -298,29 +305,15 @@ CONFIGURATION_ID="$(printf '%s' "$CONFIGURATION_RESPONSE" | python3 -c 'import j
 export CONFIGURATION_ID
 ```
 
-Choose the matching Agent.
-
-**Embedded OpenClaw** is for testing. Use Kubernetes Compute with
-[Gateway credential delivery](../../reference/drivers/kubernetes-compute/gateway-credentials.md). Register a static [OpenAI API key Source](../../reference/credential-sources/managed-static.md#openai-api-key)
-in the same Namespace. Use **Credentials** or follow `occ credential-source create --help`.
+Register a static [OpenAI API key Source](../../reference/credential-sources/managed-static.md#openai-api-key)
+in the same Namespace. Use **Credentials** or `occ credential-source create --help`.
+For a Dedicated Codex personal access token, select the `codex-pat` preset instead.
 Copy its `cs_` ID. The caller needs exact Source `operate`.
 
 ```bash
 MODEL_SOURCE_ID='<ready Source ID>'
 printf '{"name":"production-agent","configurationId":"%s","executionMode":"%s","harnessAuth":{"method":"credential_source","sourceId":"%s"},"credentialSources":[{"sourceId":"%s"}]}\n' \
   "$CONFIGURATION_ID" "$AGENT_EXECUTION_MODE" "$MODEL_SOURCE_ID" "$MODEL_SOURCE_ID" > agent.json
-```
-
-**Dedicated Codex** can use [OpenShell and a Credential Source](deploy-first-agent.md).
-For the configuration above without OpenShell, use a [Namespace Secret](../../reference/drivers/kubernetes-secret.md#create-a-namespace-owned-secret).
-The caller needs exact Secret `operate`.
-
-```bash
-: "${HARNESS_SECRET_ID:?set the OCC Secret ID containing the credential}"
-export HARNESS_SECRET_ID
-export HARNESS_AUTH_METHOD='api_key' # Or codex_pat for Dedicated Codex.
-printf '{"name":"production-agent","configurationId":"%s","executionMode":"%s","harnessAuth":{"method":"%s","source":{"kind":"secret","namespaceId":"%s","id":"%s"}}}\n' \
-  "$CONFIGURATION_ID" "$AGENT_EXECUTION_MODE" "$HARNESS_AUTH_METHOD" "$NAMESPACE_ID" "$HARNESS_SECRET_ID" > agent.json
 ```
 
 Save the Agent.
@@ -335,7 +328,7 @@ export AGENT_ID
 ### Check saved settings for local model verification
 
 For a local check with a reused or customized Configuration, check the saved
-settings before deployment or a manual grant. Otherwise, [deploy](#prepare-transport-credentials-and-deploy).
+settings before deployment. Then [check the Agent grant](#grant-the-agent-access-to-its-model-source).
 The caller needs `read` on the Agent and its Namespace Configuration. Set
 `AGENT_ID` to the saved Agent's ID and pass `tui` or `http`.
 
@@ -377,96 +370,16 @@ PYTHON
 After a match, [deploy](#prepare-transport-credentials-and-deploy) and
 [verify a model reply](#verify-production-workloads).
 
-### Grant the Agent access to its model Secret
+### Grant the Agent access to its model Source
 
-Only the Namespace Secret example needs this procedure.
+The deployer and the Agent service principal each need `operate` on the
+exact Source. With OCC-managed transactional Native IAM, deployment can add
+the missing Agent grant. Otherwise, ask the IAM administrator to authorize
+the saved Agent's `servicePrincipalId` on that `credential_source` before
+deployment. Kubernetes RoleBindings do not grant OCC access.
 
-With transactional native IAM, [deploy](#prepare-transport-credentials-and-deploy)
-to grant access. A refused deployment writes no grant. If the IAM Driver manages
-policy outside OCC, grant the Agent `operate` on the exact Secret before deployment. Check [policy-write support](../../reference/drivers/iam.md#namespace-policy-operations).
-
-For a manual native IAM grant, you need Installation `administer` and `read`
-on the Namespace, Agent, and exact Secret. The bootstrap service key has these grants unless a
-Restriction denies access. Otherwise, give `NAMESPACE_ID`, `AGENT_ID`, and
-`HARNESS_SECRET_ID` to an Installation administrator. Kubernetes RoleBindings
-do not grant OCC access.
-
-Find a Role with exactly this permission.
-
-```bash
-unset IAM_ROLE_ID
-export OCC_NAMESPACE="${NAMESPACE_ID:?}" &&
-occ iam role list --output json
-```
-
-On error, stop. Export a matching Role ID as `IAM_ROLE_ID`, or create one.
-
-```bash
-unset IAM_ROLE_ID
-export OCC_NAMESPACE="${NAMESPACE_ID:?}" &&
-cat > model-secret-role.json <<'JSON' &&
-{"name":"Use a model Secret","permissions":[{"action":"operate","resourceKind":"secret"}]}
-JSON
-IAM_ROLE_RESPONSE="$(occ iam role create --file model-secret-role.json --output json)" &&
-IAM_ROLE_ID="$(printf '%s' "$IAM_ROLE_RESPONSE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')" &&
-export IAM_ROLE_ID
-```
-
-Put `occ` on `PATH`. Python cannot use Bash aliases or functions.
-
-```bash
-(
-export OCC_NAMESPACE="${NAMESPACE_ID:?}" &&
-python3 - "${AGENT_ID:?}" "${IAM_ROLE_ID:?}" "${HARNESS_SECRET_ID:?}" <<'PYTHON'
-import json, os, subprocess, sys, tempfile
-
-agent_id, role_id, secret_id = sys.argv[1:]
-namespace = os.environ["OCC_NAMESPACE"]
-
-def occ(*args):
-    return json.loads(subprocess.check_output(["occ", *args, "--output", "json"]))
-
-agent = occ("agent", "get", agent_id)
-principal = agent["servicePrincipalId"]
-if (agent["id"] != agent_id or agent["namespaceId"] != namespace
-        or not isinstance(principal, str) or not principal.strip()):
-    sys.exit("Check the Agent ID, Namespace and service principal.")
-harness_auth = agent.get("harnessAuth")
-secret = {"kind": "secret", "namespaceId": namespace, "id": secret_id}
-if not isinstance(harness_auth, dict) or harness_auth.get("source") != secret:
-    sys.exit("The Agent does not name this model Secret.")
-
-role = occ("iam", "role", "get", role_id)
-if (role["id"] != role_id or role["namespaceId"] != namespace
-        or role["permissions"] != [{"action": "operate", "resourceKind": "secret"}]):
-    sys.exit("Check the Role ID, Namespace and permissions.")
-
-expected = {
-    "subjectKind": "identity",
-    "subjectId": principal,
-    "roleId": role_id,
-    "resourceKind": "secret",
-    "resourceId": secret_id,
-}
-with tempfile.TemporaryDirectory() as directory:
-    request_path = os.path.join(directory, "model-secret-binding.json")
-    with open(request_path, "w") as request:
-        json.dump(expected, request)
-    binding_id = occ("iam", "access-binding", "create", "--file", request_path)["id"]
-if not isinstance(binding_id, str) or not binding_id.strip():
-    sys.exit("Missing binding ID.")
-binding = occ("iam", "access-binding", "get", binding_id)
-expected.update(id=binding_id, namespaceId=namespace)
-if any(binding.get(key) != value for key, value in expected.items()):
-    sys.exit("Binding does not match this Agent and Secret.")
-print("Exact Agent Secret binding is stored")
-PYTHON
-)
-```
-
-Continue only after confirmation. Before retrying, check `occ iam role list` and
-`occ iam access-binding list` for this Agent service principal, Role and Secret.
-Duplicates can coexist; Restrictions still apply. See [Namespace IAM policy](../../reference/authorization.md#manage-namespace-policy).
+See [Agent grants](../../reference/authorization/default-users.md#grant-an-agent-its-credentials-at-deployment)
+and [Namespace IAM policy](../../reference/authorization.md#manage-namespace-policy).
 
 ### Prepare transport credentials and deploy
 
@@ -483,16 +396,14 @@ deployment. The caller needs `read` and `operate` on this Agent for that step.
 See [initial runtime credentials](../../reference/console/create-and-deploy.md#initial-runtime-credentials)
 to provision credentials separately or investigate a conflict.
 
-Model authentication comes from the saved `harnessAuth` binding and is projected
-only into the model-executing workload. Slack uses Gateway Credential
-Sources; see [Slack setup](../integrations/slack.md). Keep values
+The Agent selects its model Source in `harnessAuth`. The Gateway uses separate
+Sources for [Slack](../integrations/slack.md). Keep values
 out of Helm values, Installation YAML, Configurations, shell history, and this
 repository.
 
 You need `deploy` on this Agent and `read` on its saved Configuration.
 You and the [Agent's service principal](../../reference/authorization/default-users.md#grant-an-agent-its-credentials-at-deployment)
 need `operate` on the model credential and each exact `secretBindings` credential.
-Managed transactional Native IAM can grant access at admission. Otherwise grant access before deployment.
 
 For this new, stopped Agent, review the saved Configuration and note its
 `generation`. Keep the caller identity, Namespace ID, Agent ID, Configuration ID,
@@ -504,11 +415,12 @@ read -r -p 'Reviewed Configuration generation: ' CONFIGURATION_GENERATION
 FIRST_DEPLOYMENT_KEY=production-agent-first
 ```
 
-Submit the guarded first deployment once. OCC checks that the Agent has no
+For these two test placements, include `--development` on deployment and recovery.
+Omit it for an isolated production Agent. Submit the guarded first deployment once. OCC checks that the Agent has no
 revision history and still uses the Configuration and generation you reviewed.
 
 ```bash
-REVISION_RESPONSE="$(occ agent deploy-first "$AGENT_ID" --configuration "$CONFIGURATION_ID" \
+REVISION_RESPONSE="$(occ agent deploy-first "$AGENT_ID" --development --configuration "$CONFIGURATION_ID" \
   --generation "$CONFIGURATION_GENERATION" --key "$FIRST_DEPLOYMENT_KEY" --output json)" &&
 REVISION_ID="$(printf '%s' "$REVISION_RESPONSE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["revisionId"])')" &&
 export REVISION_ID &&

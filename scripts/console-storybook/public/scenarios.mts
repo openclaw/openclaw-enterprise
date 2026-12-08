@@ -3,7 +3,7 @@ import type {
   NamespaceStatus,
   RepositoryOption,
   RuntimeImage,
-  SecretDetailResponse,
+  CredentialSourceResponse,
 } from "@openclaw-enterprise/contracts";
 import type { WorkspaceFileResponse } from "../../../packages/contracts/src/api/resources.ts";
 import type { PluginFieldsOptions } from "../../../apps/controller/src/console/agents/plugin-fields.mts";
@@ -43,7 +43,6 @@ import {
   addSlackBotSource,
   click,
   create,
-  presetSecretsPath,
   provisionableForm,
 } from "./create-agent-form-data.mts";
 import {
@@ -55,9 +54,11 @@ import {
   pluginSetup,
 } from "./plugin-scenario-data.mts";
 import { namespacesScenarios } from "./scenario-groups/namespaces.mts";
-import { secretsScenarios } from "./scenario-groups/secrets.mts";
 import { connectionTemplateScenarios } from "./scenario-groups/connection-templates.mts";
-import { credentialSourceScenarios } from "./scenario-groups/credential-sources.mts";
+import {
+  credentialSourceScenarios,
+  previewCodexPatSource,
+} from "./scenario-groups/credential-sources.mts";
 import { settingsScenarios } from "./scenario-groups/settings.mts";
 import { signInScenarios } from "./scenario-groups/sign-in.mts";
 
@@ -127,7 +128,8 @@ type LocalScenario = Parameters<typeof createAgentLifecycle>[0] &
     fixturePluginCatalog?: true;
     fixturePluginCatalogMessage?: string;
     repositoryOptions?: readonly RepositoryOption[];
-    extraSecrets?: readonly Pick<SecretDetailResponse["data"], "id" | "name">[];
+    initialCredentialSources?: readonly CredentialSourceResponse["data"][];
+    dedicatedModelDelivery?: "proxy";
   };
 
 const deletionRetryDeniedAgentPath =
@@ -248,7 +250,7 @@ const devdayCreateCheckpoint: StoryAction[] = [
   { selector: "#agent-preset", value: "pre_swe_codex" },
   { selector: "#preset-variable-name", value: "devday claw" },
   click("Use Preset"),
-  { selector: "#provider-credential-secret", value: "sec_devday_model_token" },
+  { selector: "#agent-model-credential", value: previewCodexPatSource.id },
   click("Configure plugins"),
   { selector: 'button[aria-label="Linear"]', click: true },
   click("Add Linear"),
@@ -297,8 +299,6 @@ const deploymentRefocusSteps = [
 ];
 
 const authoredScenarios = {
-  ...secretsScenarios({ presetSecretsPath, click }),
-
   runtimeImages: {
     group: "Pages/Navigation",
     name: "Debug runtime images",
@@ -1505,14 +1505,14 @@ const authoredScenarios = {
   navigationDrawerScroll: {
     group: "Components/Navigation",
     name: "Compact drawer scroll position",
-    path: "/console/secrets?namespace=ns_00000000-0000-4000-8000-000000000001",
+    path: "/console/agents?namespace=ns_00000000-0000-4000-8000-000000000001",
     mobile: true,
     description:
       "The compact drawer keeps the document in place while its own contents scroll. API responses are simulated.",
     steps: [
-      "At 390×480, open navigation and press Page Down on the focused link. Wheel over the overlay: the Credentials page behind it stays in place.",
-      "Choose Namespaces, then use Back. The Credentials heading and Secret search return in view.",
-      "Open navigation and press Escape. Scroll Credentials normally. Reopen navigation, widen past 760px, and check that desktop scrolling is available.",
+      "At 390×480, open navigation and press Page Down on the focused link. Wheel over the overlay: the Agents page behind it stays in place.",
+      "Choose Namespaces, then use Back. The Agents heading and search return in view.",
+      "Open navigation and press Escape. Scroll Agents normally. Reopen navigation, widen past 760px, and check that desktop scrolling is available.",
     ],
   } satisfies LocalScenario,
   ...channelsScenarios({
@@ -2152,7 +2152,7 @@ const authoredScenarios = {
     description:
       "The confirmation names what will be permanently deleted and what stays in the Namespace. Open View separate cleanup commands to find the full resource IDs.",
     steps: [
-      "Review the Agent name and ID. Press Enter on Copy Configuration command, then on Copy Secret command if shown. Only the latest row shows feedback. If copying fails, its full command is selected. Choose Cancel.",
+      "Review the Agent name and ID. Press Enter on Copy Configuration command, then on Copy Credential Source command if shown. Only the latest row shows feedback. If copying fails, its full command is selected. Choose Cancel.",
     ],
   } satisfies LocalScenario,
   deleting: {
@@ -2337,11 +2337,11 @@ const authoredScenarios = {
       "Interactive walkthrough from Preset selection through first-time provisioning and deployment activation. Worker progress is simulated; it is not a live deployment.",
     steps: [
       "Choose Research assistant, fill Name, then Use Preset.",
-      "Review the Configuration, masked pre-existing model Secret reference, and four seeded workspace files; click Create Agent.",
+      "Review the Configuration, saved model Credential Source reference, and four seeded workspace files; click Create Agent.",
       "Wait for provisioning to finish; the Console opens Agent details with the queued deployment. Wait a few seconds or use Refresh deployment to finish simulated activation, then open Workspace files.",
       "Use Versions to inspect the immutable snapshot and Workspace files to inspect runtime files seeded during creation.",
     ],
-    gap: "The fixture supplies a ready Namespace, Preset, and model Secret. Set those up outside the console. Verify actual serving health and a model response outside this walkthrough.",
+    gap: "The fixture supplies a ready Namespace, Preset, and model Credential Source. Set those up outside the console. Verify actual serving health and a model response outside this walkthrough.",
   } satisfies LocalScenario,
   createHarnessFlow: {
     group: "Flows",
@@ -2378,7 +2378,7 @@ const authoredScenarios = {
     steps: [
       "Choose Start with default Preset and enter an Agent name.",
       "Select the Agents link, then choose Create Agent again: the form returns with the name.",
-      "Choose a listed model, create a model Secret, and select Create Agent: a simulated conflict refuses it once. Leave and return the same way: the name, model, and Secret return, ready to retry.",
+      "Choose a listed model and a compatible saved model Source, then select Create Agent: a simulated conflict refuses it once. Leave and return the same way; the name, model and Source return, ready to retry.",
       "Select Cancel and confirm Discard this draft. Choose Create Agent: a new form opens.",
     ],
     gap: "The fixture demonstrates simulated console state; it does not verify a live backend or deployment.",
@@ -2458,11 +2458,9 @@ const authoredScenarios = {
         allowedProfiles: ["git-read", "git-write"],
       },
     ],
-    extraSecrets: [
-      {
-        id: "sec_devday_model_token",
-        name: "DevDay Codex service account (simulated)",
-      },
+    dedicatedModelDelivery: "proxy",
+    initialCredentialSources: [
+      { ...previewCodexPatSource, name: "DevDay Codex account Source (simulated)" },
     ],
     nextStory: "devdayAdminFlow",
     description:
@@ -2470,8 +2468,8 @@ const authoredScenarios = {
     steps: [
       "Start on the Agents list with the already deployed oceclaw seed, then click Create Agent.",
       "The picker includes SWE Agent, Standard Codex, and Standard OpenClaw. Select SWE Agent and enter devday claw for its name.",
-      "Keep the default gpt-6-astra model and click Use Preset. Choose the existing DevDay Codex service account (simulated) Secret, or explicitly create a new simulated Secret. No credential is preselected. Review AGENTS.md: its opening sentence now says You are devday claw. Workspace defaults remain editable.",
-      "Open Configure plugins. The simulated curated catalog is available for every Preset and Secret choice in this Storybook flow; add Linear, set Linear default reviewer to Automatic review, and set Create issue approval to Ask for approval.",
+      "Keep the default model and click Use Preset. Choose the existing DevDay Codex account Source (simulated), or enter a new simulated PAT. No credential is preselected. Review AGENTS.md: its opening sentence now says You are devday claw. Workspace defaults remain editable.",
+      "Open Configure plugins. The simulated curated catalog is available for every Preset and Source choice in this Storybook flow; add Linear, set Linear default reviewer to Automatic review, and set Create issue approval to Ask for approval.",
       "Repository access offers openclaw/openclaw-enterprise and openclaw/openclaw. Select either or both with Contributor access, then turn off issue management to match the approved profiles.",
       "Open Edit Slack. Confirm no channels are prefilled. Add the simulated channel CDEMO123. Allow simulated user UDEMO123, then select existing simulated Slack Credential Sources and apply settings.",
       "Create Agent and wait for provisioning to open Agent details. Inspect Deployment activity; it finishes simulated activation after a few seconds, or use Refresh deployment.",
@@ -2507,11 +2505,9 @@ const authoredScenarios = {
         allowedProfiles: ["git-read", "git-write"],
       },
     ],
-    extraSecrets: [
-      {
-        id: "sec_devday_model_token",
-        name: "DevDay Codex service account (simulated)",
-      },
+    dedicatedModelDelivery: "proxy",
+    initialCredentialSources: [
+      { ...previewCodexPatSource, name: "DevDay Codex account Source (simulated)" },
     ],
     actions: devdayCreateCheckpoint,
     description:

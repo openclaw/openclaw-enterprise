@@ -7,23 +7,39 @@ import {
 type Activation = Parameters<typeof waitForOpenShellRevisionActivation>;
 type Completion = Readonly<Record<string, unknown>>;
 
-// Report the operation, even when the Gateway supplied no recognized reason.
-// Never project request values, arbitrary error names or provider text.
-function sandboxFailure(event: Completion) {
+type Observation = { operation: string } | { atCleanup: string };
+
+const multiple: Observation = {
+  atCleanup:
+    " At cleanup, the test had seen multiple matching Worker completions at the attempt limit.",
+};
+
+// Only a recognized operation and status may appear in the QA stage.
+// At cleanup we can also explain why the single completion was insufficient.
+function describeCompletion(event: Completion): Observation {
+  const prefix = " At cleanup, one Worker completion matched the attempt limit, but ";
   const { method, grpcStatus } = event;
   if (
     event.result !== "retry" ||
     (event.outcome !== "retry" && event.outcome !== "permanent") ||
-    event.code !== "DEPENDENCY_UNAVAILABLE" ||
-    (method !== "CreateSandbox" && method !== "AttachSandboxProvider") ||
+    event.code !== "DEPENDENCY_UNAVAILABLE"
+  ) {
+    return { atCleanup: prefix + "its result, outcome or code did not match a dependency retry." };
+  }
+  if (
+    typeof method !== "string" ||
+    !method.trim() ||
     typeof grpcStatus !== "number" ||
     !Number.isInteger(grpcStatus) ||
     grpcStatus < 1 ||
     grpcStatus > 16
   ) {
-    return undefined;
+    return { atCleanup: prefix + "its Gateway method or gRPC status was missing or invalid." };
   }
-  return `${method} (gRPC ${grpcStatus})`;
+  if (method !== "CreateSandbox" && method !== "AttachSandboxProvider") {
+    return { atCleanup: prefix + "the test does not report that Gateway method." };
+  }
+  return { operation: `${method} (gRPC ${grpcStatus})` };
 }
 
 // Only this fresh deployment's Worker calls emit. It reports the last ordinary
@@ -37,8 +53,7 @@ export function observeOptionalActivation(target: {
 }) {
   const { namespaceId, agentId, revisionId, maxAttempts } = target;
   const path = `/namespaces/${namespaceId}/agents/${agentId}/deployments/${revisionId}`;
-  let seen = false;
-  let observation: string | undefined;
+  let observation: Observation | undefined;
   return {
     emit(event: Completion) {
       if (
@@ -52,40 +67,63 @@ export function observeOptionalActivation(target: {
       ) {
         return;
       }
-      observation = seen ? undefined : sandboxFailure(event);
-      seen = true;
+      observation = observation ? multiple : describeCompletion(event);
     },
 
-    async wait(waitFor: Activation[0], options: Activation[1]) {
-      let detail: string | undefined;
+    async wait(
+      waitFor: Activation[0],
+      options: Activation[1],
+      afterCleanup?: (report: () => void) => void,
+    ) {
+      let atRead: Observation | undefined;
+      let matchingFailure = false;
       try {
         return await waitForOpenShellRevisionActivation(waitFor, {
           ...options,
           async request(method, url) {
             const response = await options.request(method, url);
             const data = asRecord(response.data);
-            // The status read can win the race with emit. Never wait for a diagnostic.
-            detail =
+            matchingFailure =
               url === path &&
               response.status === 200 &&
               data?.namespaceId === namespaceId &&
               data.agentId === agentId &&
               data.deploymentId === revisionId &&
               data.status === "failed" &&
-              asRecord(data.error)?.code === "DEPENDENCY_UNAVAILABLE"
-                ? observation
-                : undefined;
+              asRecord(data.error)?.code === "DEPENDENCY_UNAVAILABLE";
+            atRead = observation;
             return response;
           },
         });
       } catch (error) {
         if (
-          detail &&
-          detail === observation &&
+          matchingFailure &&
           error instanceof OpenShellDeploymentFailedError &&
           error.code === "DEPENDENCY_UNAVAILABLE"
         ) {
-          error.message += ` Worker observed ${detail}.`;
+          const report = () => {
+            if (
+              error.code !== "DEPENDENCY_UNAVAILABLE" ||
+              !Object.getOwnPropertyDescriptor(error, "message")?.writable
+            ) {
+              return;
+            }
+            if (observation && "operation" in observation) {
+              error.message += ` Worker observed ${observation.operation}.`;
+            } else if (afterCleanup) {
+              error.message +=
+                observation?.atCleanup ??
+                " At cleanup, the test had seen no matching Worker completion at the attempt limit.";
+            }
+          };
+          if (afterCleanup) {
+            // Node reports the standalone failure after its cleanup hooks.
+            afterCleanup(report);
+          } else if (atRead === observation) {
+            // The QA stage saves its reason before the parent stops the Worker.
+            // Use only evidence already present at the failed read.
+            report();
+          }
         }
         throw error;
       }

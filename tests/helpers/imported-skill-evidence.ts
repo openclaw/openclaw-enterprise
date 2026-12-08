@@ -167,9 +167,26 @@ export async function verifyImportedSkill({
       process.stdout.write(fs.readFileSync(path+'/references/marker.txt','utf8'));`,
   );
   assert.equal(mountedMarker.trim(), skillMarker, "The deployed release must supply the marker.");
+  // The Gateway and the dedicated worker have different workspace paths. Direct
+  // the executable's output to the same worker directory the check reads below.
+  const workspace = (
+    await fixture.kubectl(
+      "exec",
+      workerName,
+      "-n",
+      tenantNamespace,
+      "-c",
+      "agent",
+      "--",
+      "node",
+      "-e",
+      "process.stdout.write(process.env.OPENCLAW_WORKSPACE_DIR)",
+    )
+  ).trim();
+  assert.match(workspace, /^\/[a-zA-Z0-9_./-]+$/u);
   const proof = `import-proof-${randomUUID()}.txt`;
   const observed = await performImportedTurn(
-    `Use the import-probe skill from your available skills. Read its SKILL.md and run its scripts/read-marker executable. Save the executable's complete output in ${proof} under your workspace. Reply with only that output.`,
+    `Use the import-probe skill from your available skills. Read its SKILL.md. Use the exec tool on the worker to run the skill's scripts/read-marker executable and pipe its output through tee ${workspace}/${proof} in the same command. Return exactly the single line printed by the executable, including the IMPORT_SCRIPT_RESULT= prefix and the entire value after it. Copy it verbatim as plain text, without Markdown, quotes, or commentary.`,
     agentId,
     inject,
   );
@@ -187,7 +204,7 @@ export async function verifyImportedSkill({
     "node",
     "-e",
     `const fs = require('node:fs');const path = require('node:path');
-      const root = process.env.OPENCLAW_WORKSPACE_DIR || '/home/node/workspace';
+      const root = process.env.OPENCLAW_WORKSPACE_DIR;
       const file = path.join(root,process.argv[1]);
       if (!fs.lstatSync(file).isFile()) throw new Error('Expected a regular workspace proof file');
       const content = fs.readFileSync(file,'utf8');
@@ -203,6 +220,8 @@ export async function verifyImportedSkill({
   assert.equal(
     observed.trim() === expected,
     true,
-    "The model reply did not contain the skill marker.",
+    observed.includes(expected)
+      ? "The model added text around the skill result."
+      : "The model reply did not contain the complete skill result.",
   );
 }
