@@ -208,6 +208,9 @@ export async function installTokenServiceDriver(
     return owner;
   }
   const store = drivers.secretDriver;
+  if (!store) {
+    throw new Error("OCC TokenService requires a Secret Driver.");
+  }
   const role = options.role ?? "api";
   const storeIdentity = await credentialStoreIdentity(store, controller.installation.id, role);
   const instanceId = await controller.activateTokenServiceInstance(selection.id, storeIdentity);
