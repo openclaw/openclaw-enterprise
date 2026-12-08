@@ -207,12 +207,12 @@ administrator can provision space, raise `occ.control_plane_audit_max_bytes`
 (positive integer in bytes, up to 16 digits), restart the API and worker, and
 re-run the query.
 
-With collection enabled, administrators can call `GET /installation/audit-storage-status`
-for database usage and [archive capacity limits](../../reference/settings/audit-archive.md#check-availability).
-`GET /installation/audit-delivery-health` reports the responding controller's queue
-age, confirmed delivery rate, failures, drops, and unconfirmed writes. Unconfirmed
-writes may have committed. Installation throughput and database disk free space
-are unknown. Neither endpoint waits for an audit insert.
+With collection enabled, administrators can call `GET /installation/audit-storage-status` for audit usage and
+[archive capacity](../../reference/settings/audit-archive.md#check-availability). Send
+`Prefer: audit-monitoring=extended` for database size and archive metrics.
+The header adds queue age and delivery rate to `GET /installation/audit-delivery-health`.
+Default health reports queue depth, failures, drops, and unconfirmed writes, which may have committed.
+Installation throughput and database free space remain unknown. Neither endpoint waits for audit delivery.
 
 For private archive claims and availability checks, see [audit archive storage](../../reference/settings/audit-archive.md).
 

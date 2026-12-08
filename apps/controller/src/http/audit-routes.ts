@@ -158,6 +158,36 @@ function capturePolicyAuditDetails(
   };
 }
 
+function prefersExtendedMonitoring(header: unknown): boolean {
+  if (typeof header !== "string") {
+    return false;
+  }
+  let quoted = false;
+  let escaped = false;
+  let start = 0;
+  let selected = false;
+  const matches = (end: number) =>
+    header.slice(start, end).trim().toLowerCase() === "audit-monitoring=extended";
+  for (let index = 0; index < header.length; index++) {
+    const char = header[index];
+    if (quoted) {
+      if (escaped) {
+        escaped = false;
+      } else if (char === "\\") {
+        escaped = true;
+      } else if (char === '"') {
+        quoted = false;
+      }
+    } else if (char === '"') {
+      quoted = true;
+    } else if (char === ",") {
+      selected ||= matches(index);
+      start = index + 1;
+    }
+  }
+  return !quoted && !escaped && (selected || matches(header.length));
+}
+
 export function registerAuditRoutes(options: AuditRoutesOptions): AuditRoutes {
   const archiveSamples = new ArchiveCapacitySamples();
   const { app, auth, factory } = options;
@@ -201,11 +231,7 @@ export function registerAuditRoutes(options: AuditRoutesOptions): AuditRoutes {
     if (admitted?.method !== "session" || !auth) {
       throw failure(401, "UNAUTHENTICATED", "A human controller session is required.");
     }
-    const extended =
-      typeof request.headers.prefer === "string" &&
-      request.headers.prefer
-        .split(",")
-        .some((value) => value.trim().toLowerCase() === "audit-monitoring=extended");
+    const extended = prefersExtendedMonitoring(request.headers.prefer);
     const storageView = (
       status: Awaited<ReturnType<OpenClawController["installationAuditStorageStatus"]>> & {
         archive: ReturnType<typeof archiveSamples.observe>;

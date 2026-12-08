@@ -194,6 +194,33 @@ test(
       );
       assert.equal(opted.headers["preference-applied"], "audit-monitoring=extended");
     }
+    for (const [prefer, selected] of [
+      ['note="x,audit-monitoring=extended,y"', false],
+      ['note="x\\",audit-monitoring=extended,y"', false],
+      ['note="unterminated,audit-monitoring=extended', false],
+      ['audit-monitoring=extended, note="unterminated', false],
+      ['note="x,audit-monitoring=extended,y", audit-monitoring=extended', true],
+      ['note="x\\",y", wait=1, AUDIT-MONITORING=EXTENDED', true],
+    ] as const) {
+      const response = await inject("GET", "/installation/audit-delivery-health", undefined, app, {
+        prefer,
+      });
+      assert.equal(response.statusCode, 200, response.body);
+      assert.equal(
+        response.headers["preference-applied"] === "audit-monitoring=extended",
+        selected,
+        prefer,
+      );
+      assert.ok(
+        Check(
+          selected
+            ? InstallationAuditDeliveryHealthResponse
+            : (v1Monitoring.health.schema as TSchema),
+          response.json(),
+        ),
+        prefer,
+      );
+    }
     const archiveStatus = await monitored("/installation/audit-storage-status");
     assert.equal(archiveStatus.statusCode, 200, archiveStatus.body);
     assert.equal(archiveStatus.json().data.archive.state, "available");

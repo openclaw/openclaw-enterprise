@@ -3836,7 +3836,7 @@ Get this controller process's audit writer health
 
 **Operation ID:** `getInstallationAuditDeliveryHealth`
 
-**Permissions:** Requires a human session with administer permission on the Installation. Reports only this controller process's bounded audit queue, oldest queued observation, confirmed ordinary deliveries and average rate since process start, last failure, confirmed losses, and writes without confirmation. The rate is unknown during the first second. Counts exclude other controllers, workers, direct runtime writes, and generated gap records; a process crash can leave uncounted losses. Reporting does not wait for an audit insert.
+**Permissions:** Requires a human session with administer permission on the Installation. The default response reports this controller process's queue depth and bytes, failures, losses, and unconfirmed writes. Send Prefer: audit-monitoring=extended for queue age, confirmed ordinary deliveries, average rate since process start, and the last failure reason code. The rate is unknown during the first second. Counts exclude other processes, direct runtime writes, generated gap records, and deliberately purged events. A crash can leave uncounted losses. Reporting does not wait for an audit insert.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -3984,7 +3984,7 @@ Get current audit storage usage and effective writer thresholds
 
 **Operation ID:** `getInstallationAuditStorageStatus`
 
-**Permissions:** Requires a human session with administer permission on the Installation. Reports whole-database size, physical audit-event and descriptor relation sizes including indexes, effective writer limits, logical encrypted usage, and private archive filesystem capacity. Archive used space includes other files on that filesystem; available space excludes reserved blocks. Remaining days use comparable capacity samples from this API process and are unknown without measured consumption. Installation-wide event throughput and archive progress remain unknown unless independently measured. The API rechecks authority after archive status I/O. This measurement does not run on process health reads.
+**Permissions:** Requires a human session with administer permission on the Installation. The default response reports audit-event and descriptor relation sizes including indexes, writer limits, encrypted usage, and available and total archive capacity. Send Prefer: audit-monitoring=extended for whole-database size, archive used space, remaining-days estimates, and progress. Used space includes other filesystem users; available space excludes reserved blocks. Estimates require comparable samples from this API process. Installation-wide throughput and archive progress are unknown unless independently measured. Authority is rechecked after archive status I/O.
 
 | Action | Resource | Scope |
 | --- | --- | --- |

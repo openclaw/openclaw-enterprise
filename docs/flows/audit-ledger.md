@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-08"
-last_updated_session: "authoring-run/d4700ac2-c227-403e-8624-118f7ff34a5e"
+last_updated_session: "authoring-run/b64c40f7-caa4-4660-a71f-b680b2a9dfc8"
 ---
 
 # Audit ledger flow
@@ -224,8 +224,8 @@ trigger a second send. Earlier `egress_send` records came from the retired Proxy
 the native Credential Proxy does not issue those receipts.
 
 Installation status requires a human session and `administer`. Health remains independent
-of ledger writes. `Prefer: audit-monitoring=extended` opts into monitoring fields;
-default responses retain their legacy shape. Deleted-Agent discovery requires Namespace
+of ledger writes. Only a top-level `Prefer: audit-monitoring=extended` entry opts into monitoring;
+malformed quotes retain the legacy response. Deleted-Agent discovery requires Namespace
 read, exact `read_audit`, and retained denies; it returns no content.
 
 ### 8. Archive status does not gate Agent work
@@ -256,6 +256,8 @@ worker progress across local faults. `ArchiveCapacitySamples` retains one sample
 - 2026-12-08 20:04: Trace the opt-in StatefulSet and volume identity. (authoring-run/814f7680-dc71-475f-9ebd-62c0bfae5007 - 2d0f55d9a24ec524ca37f9a122fdc23164f1904b)
 
 - 2026-12-08 15:56: Identify the archive writer source. (authoring-run/a410938a-a4f9-4586-a39c-5bc78c430935 - fec61fe88f4812e562be58a1c35dcd97e8d452f1)
+
+- 2026-12-08 14:56: Clarify monitoring preference parsing. (authoring-run/b64c40f7-caa4-4660-a71f-b680b2a9dfc8 - 776530650a1e94ca3c68ff1085cb5f420a3aae62)
 
 - 2026-12-08 14:46: Trace suppression, negotiated monitoring and archive validation. (authoring-run/d4700ac2-c227-403e-8624-118f7ff34a5e - 559fd880392f7afc15cd49fc0a45eb647feb6cef)
 
