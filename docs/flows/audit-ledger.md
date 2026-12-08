@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-08"
-last_updated_session: "authoring-run/5b278c36-14c7-460c-a428-08faefee6040"
+last_updated_session: "authoring-run/afef62d4-fb41-4e9e-8627-62c969f4dec1"
 ---
 
 # Audit ledger flow
@@ -227,14 +227,10 @@ observation separately. Evidence failure cannot revoke a permitted receipt or
 trigger a second send. Earlier `egress_send` records came from the retired Proxy;
 the native Credential Proxy does not issue those receipts.
 
-`installationAuditDeliveryHealth`, `installationAuditRetentionPolicy`, and
-`installationAuditStorageStatus` require a human session and Installation
-administration. Health is process-local and independent of ledger writes.
-Retention reads policy without deleting evidence. Storage measures database
-and audit relation sizes, writer limits, and logical encrypted usage.
-`getDeletedAgent` and `listDeletedAgents` read durable tombstones independently.
-Discovery requires Namespace read and exact Agent `read_audit`; single lookup
-also enforces retained denies. Neither returns protected content.
+Installation status routes require a human session and `administer`. Health reports
+process-local counters independently of ledger writes; retention reads policy; storage
+measures database, audit, and encrypted usage. Deleted-Agent discovery reads durable
+tombstones with Namespace read, exact `read_audit`, and retained denies. It returns no content.
 
 ### 8. Archive status does not gate Agent work
 
@@ -264,6 +260,8 @@ also enforces retained denies. Neither returns protected content.
 - 2026-12-08 20:04: Trace the opt-in StatefulSet and volume identity. (authoring-run/814f7680-dc71-475f-9ebd-62c0bfae5007 - 2d0f55d9a24ec524ca37f9a122fdc23164f1904b)
 
 - 2026-12-08 15:56: Identify the archive writer source. (authoring-run/a410938a-a4f9-4586-a39c-5bc78c430935 - fec61fe88f4812e562be58a1c35dcd97e8d452f1)
+
+- 2026-12-08 12:05: Integrate archive Job safety with monitoring and status compatibility. (authoring-run/afef62d4-fb41-4e9e-8627-62c969f4dec1 - 631a86932dd8987f59a6d5f975d3c1cd93d88f7c)
 
 - 2026-12-08 12:09: Preserve retained identity and recover writer locks. (authoring-run/6bc1f6a8-04f9-43f4-b820-96e0f67fdcc8 - e94a6424fec7e8699a69cda231e428921fa36a6f)
 
