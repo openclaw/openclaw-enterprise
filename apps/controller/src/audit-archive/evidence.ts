@@ -101,6 +101,8 @@ export function createArchiveEvidenceClient(
           !value ||
           typeof value !== "object" ||
           !("records" in value) ||
+          !("identityCoverage" in value) ||
+          typeof value.identityCoverage !== "boolean" ||
           !Array.isArray(value.records)
         ) {
           return archiveUnavailable();

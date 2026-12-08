@@ -61,6 +61,7 @@ type Catalog = {
   batchId: string;
   exact: Branch;
   timeline: Branch;
+  identities?: Branch;
   correlations?: Branch;
 };
 type Index = {
@@ -410,6 +411,9 @@ async function readCatalog(reader: Reader, pointer: ArchivePointer): Promise<Cat
   }
   checkBranch(c.exact);
   checkBranch(c.timeline);
+  if (c.identities) {
+    checkBranch(c.identities);
+  }
   if (c.correlations) {
     checkBranch(c.correlations);
   }
@@ -557,6 +561,23 @@ export function createArchiveCatalogReader(reader: Reader, pointer: ArchivePoint
       const c = await get();
       const e = await find(reader, pointer.locationId, c.exact, exactKey(scope, id));
       if (e && (!sameScope(e.scope, scope) || e.id !== id)) {
+        return fail();
+      }
+      return e;
+    },
+    async identityCoverage() {
+      return Boolean((await get()).identities);
+    },
+    async findIdentity(id: string) {
+      if (typeof id !== "string" || id.length > 128) {
+        return fail();
+      }
+      const c = await get();
+      if (!c.identities) {
+        return undefined;
+      }
+      const e = await find(reader, pointer.locationId, c.identities, archiveSha256(id));
+      if (e && e.id !== id) {
         return fail();
       }
       return e;
@@ -724,6 +745,23 @@ export async function writeArchiveBatch(
     old?.exact,
     entries.map((e) => ({ key: exactKey(e.scope, e.id), value: e })),
   );
+  let identities: Branch | undefined;
+  if (!previous || old?.identities) {
+    if (old?.identities) {
+      for (const entry of entries) {
+        if (await find(writer, pointer.locationId, old.identities, archiveSha256(entry.id))) {
+          return fail();
+        }
+      }
+    }
+    identities = await rootInsert(
+      writer,
+      pointer.locationId,
+      directory,
+      old?.identities,
+      entries.map((e) => ({ key: archiveSha256(e.id), value: e })),
+    );
+  }
   const timeline = await rootInsert(
     writer,
     pointer.locationId,
@@ -787,6 +825,7 @@ export async function writeArchiveBatch(
       batchId: pointer.batchId,
       exact,
       timeline,
+      ...(identities ? { identities } : {}),
       ...(correlations ? { correlations } : {}),
     } satisfies Catalog),
   );

@@ -1464,6 +1464,11 @@ test(
           for (const id of ids) {
             assert.ok(await disk.catalog.find(scope, id));
           }
+          assert.ok(await disk.catalog.identityCoverage());
+          assert.equal(
+            (await disk.catalog.findIdentity(chatEventId))?.scope.agentId,
+            target.agent.id,
+          );
           assert.ok(await disk.catalog.find(gapScope, gapId));
           assert.equal(await disk.catalog.find(scope, gapId), undefined);
           availableCredential = undefined;
@@ -1537,6 +1542,7 @@ test(
             hotIds: [],
             relations: [],
           });
+          assert.equal(gapEvidence.identityCoverage, true);
           assert.equal(gapEvidence.records[0]?.action, "audit.collection_gap.observed");
           assert.equal(
             (await pool.query("SELECT 1 FROM occ.audit_events WHERE id=$1", [gapId])).rowCount,
@@ -1642,6 +1648,24 @@ test(
             `${base}?end=${encodeURIComponent(end)}&projectionVersion=6`,
           );
           assert.equal(conflict.statusCode, 503, conflict.body);
+          await removeRetry();
+          // The archived ID is globally bound even if a later SQL row claims a peer scope.
+          await pool.query(
+            `INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome,details) VALUES($1,$2,$3,$4,$5,$6,'agent',$7,$8,$9::jsonb)`,
+            [
+              retry.id,
+              retry.occurredAt,
+              retry.kind,
+              retry.actorId,
+              retry.action,
+              deleted.namespace_id,
+              deleted.agent_id,
+              retry.outcome,
+              retry.details,
+            ],
+          );
+          const peerCollision = await inject("GET", deletedPath);
+          assert.equal(peerCollision.statusCode, 503, peerCollision.body);
           await removeRetry();
           const entry = await disk.catalog.find(scope, ids[0]!);
           assert.ok(entry);

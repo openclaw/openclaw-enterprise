@@ -24,6 +24,8 @@ export interface ArchiveEvidenceRequest {
   readonly hotBoundary?: ArchivePosition;
 }
 export interface ArchiveEvidenceResponse {
+  /** Reclamation callers must require complete global event identity coverage. */
+  readonly identityCoverage: boolean;
   readonly records: readonly ArchiveRecord[];
   /** All candidates at or above this position were scanned; absent means the range is exhausted. */
   readonly boundary?: ArchivePosition;
@@ -146,8 +148,18 @@ export async function readArchiveEvidence(
   } else {
     add(await catalog.find(scope, eventId!));
   }
+  const globalIdentities = await catalog.identityCoverage();
   for (const id of hotIds) {
-    add(await catalog.find(scope, id));
+    const entry = globalIdentities ? await catalog.findIdentity(id) : await catalog.find(scope, id);
+    if (
+      entry &&
+      (entry.scope.installationId !== scope.installationId ||
+        entry.scope.namespaceId !== scope.namespaceId ||
+        entry.scope.agentId !== scope.agentId)
+    ) {
+      return archiveUnavailable();
+    }
+    add(entry);
   }
   relations.forEach(addRelation);
   const materialize = async () => {
@@ -177,5 +189,9 @@ export async function readArchiveEvidence(
     related.forEach(add);
   }
   await materialize();
-  return { records: [...records.values()], ...(boundary ? { boundary } : {}) };
+  return {
+    identityCoverage: globalIdentities,
+    records: [...records.values()],
+    ...(boundary ? { boundary } : {}),
+  };
 }
