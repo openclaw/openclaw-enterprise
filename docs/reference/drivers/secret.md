@@ -96,10 +96,10 @@ for the authorized credential and uses the selected
 
 ## Configuration
 
-Trusted Installation YAML requires the bundled Kubernetes implementation,
-including when Compute is SSH. Delivery to SSH hosts is unsupported. Default
-Compose without Installation YAML selects no Secret Driver. See
-[Driver selection](selection.md) and the [Kubernetes implementation](kubernetes-secret.md).
+Trusted Installation YAML requires the [Kubernetes Secret Driver](kubernetes-secret.md)
+unless you select [OpenShell TokenService](../credential-sources/openshell.md).
+With SSH Compute, the selection remains required. Delivery to SSH hosts is
+unsupported. Default Compose without Installation YAML selects no Secret Driver.
 
 ## Limits
 

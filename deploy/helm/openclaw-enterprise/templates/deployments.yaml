@@ -349,8 +349,10 @@ spec:
             {{- include "openclaw.resourceRequirements" (dict "name" "resources" "requirements" $.Values.resources) }}
             {{- toYaml $.Values.resources | nindent 12 }}
           env:
+            {{- if $.Values.installation.provisionSecretStore }}
             - name: OCC_INSTALLATION_SECRET_NAMESPACE
               value: {{ include "openclaw.installationSecretNamespace" $ | quote }}
+            {{- end }}
             - name: NODE_ENV
               value: production
             - name: OCC_CONTROL_PLANE_AUDIT_ENABLED
