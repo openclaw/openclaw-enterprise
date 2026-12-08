@@ -199,14 +199,12 @@ Stock OpenShell addresses detach by Sandbox name. A replacement with the same na
 With a managed OpenAI Source, Stop and withdrawal preserve the saved Git
 selection. Redeployment can restore writes. Pause automation and other edits
 or deployments until you verify the replacement. Leave shared Sources in
-place. Box enforces read access even with a write-capable token.
+place. Namespace grants remain. Shared tokens can stay valid. Box enforces
+read access even with a write-capable token.
 
 **Before Stop**, check your [permissions](../cheatsheets/permissions.md).
-To resume without Git, you need `installation:administer` to remove a
-Console-managed account. An Agent editor can set `repositories` to `[]`
-and keep both account IDs, but Box rejects deployment of that draft. Leave
-the Agent stopped until an administrator clears the account or an editor
-selects at least one eligible repository for read access.
+An Agent editor can remove all repositories and keep a Console-managed
+account. Clearing that assignment requires `installation:administer`.
 
 1. Run `occ --namespace NS agent get AGENT -o json`. Note the active revision,
    model Source and repository selection. Resolve any `configurationReadError`.
@@ -223,10 +221,13 @@ selects at least one eligible repository for read access.
      Set each remaining `access` to `read`. Preserve other fields, including
      `githubAppClientId`, `githubInstallationId`, `repository` and `review`
      when present.
-   - **Remove Git access.** Omit both account IDs. Use the current
-     Configuration ID and assignment version below. For a configured
-     registry, omit `expectedRepositoryAssignmentVersion`.
-     Namespace grants remain. Shared tokens can stay valid.
+   - **Keep the Console-managed account without Git.** Keep `githubAppClientId`
+     and `githubInstallationId`. Set `repositories` to `[]`. OCC checks the
+     model Source and adds no Git binding.
+   - **Remove Git and clear the assignment.** Omit `githubAppClientId` and
+     `githubInstallationId`. Use the current Configuration ID and assignment
+     version below. For a configured registry, also omit
+     `expectedRepositoryAssignmentVersion`.
 
      ```json
      {
