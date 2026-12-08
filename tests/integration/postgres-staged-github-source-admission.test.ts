@@ -5716,6 +5716,9 @@ for (const scenario of actionsAdmissionCases) {
             return result && first
               ? {
                   ...result,
+                  credentialRequests: result.credentialRequests.filter(
+                    ({ host }) => host !== "api.github.com",
+                  ),
                   deploymentNetworkGrants: storageHosts.map((host, index) => ({
                     ...first,
                     host,
@@ -5725,6 +5728,34 @@ for (const scenario of actionsAdmissionCases) {
               : result;
           },
         };
+      };
+
+      const assertActionsApi = (revision: Readonly<AgentRevision>, enabled: boolean) => {
+        const requests = revision
+          .credentialDeployment!.injectionPolicies.filter(
+            ({ bindingRef }) => bindingRef === "repository",
+          )
+          .flatMap(({ allowedRequests }) => allowedRequests)
+          .filter(({ host }) => host === "api.github.com");
+        assert.deepEqual(
+          requests,
+          enabled
+            ? ["runs", "jobs", "artifacts"].map((resource) => ({
+                ...(scenario.sandbox === "box"
+                  ? { subject: "agent" }
+                  : { binary: "/usr/local/bin/gh" }),
+                host: "api.github.com",
+                ports: [{ from: 443, to: 443 }],
+                requestPolicy: {
+                  type: "http",
+                  method: "GET",
+                  path: `/repos/${fixtureRepository}/actions/${resource}/**`,
+                },
+                presentation: { header: "authorization" },
+              }))
+            : [],
+          "real deployment persists only the eligible repository's read-only Actions API families",
+        );
       };
 
       const makeOpenShellRuntime = async (deploymentNetworkGrants?: boolean) => {
@@ -5955,6 +5986,7 @@ for (const scenario of actionsAdmissionCases) {
           unit.revisions.findRevision(namespaceId, osAgentId, osDeployRes.json().data.id),
         );
         assert.ok(osRev?.credentialDeployment);
+        assertActionsApi(osRev, !scenario.legacyInventory);
         assert.equal(osRev.sandboxPolicy?.deploymentGrants?.length, expectedGrantCount);
         assert.equal(osRev.sandboxPolicy?.additions.length, 0);
         // Exercise the database constraint's predicate on a real persisted revision.
@@ -6036,12 +6068,22 @@ for (const scenario of actionsAdmissionCases) {
           Object.hasOwn(asRecord(osWithdrawn.admitted.network_policies)!, osGroupRuleName!),
           false,
         );
+        assert.equal(
+          Object.values(asRecord(osWithdrawn.admitted.network_policies)!).some((value) =>
+            (asRecord(value)?.endpoints as Record<string, unknown>[]).some(
+              (endpoint) => endpoint.host === "api.github.com" && endpoint.credential_binding,
+            ),
+          ),
+          false,
+          "withdrawing the repository removes Actions API injection",
+        );
 
         // OpenShell explicit opt-out (deploymentNetworkGrants: false):
         // (a) Recovering the already-persisted osRev under the opt-out Worker preserves its 2 frozen hosts.
         // (b) Admitting a new revision under deploymentNetworkGrants: false persists 0 Actions download hosts.
         const openShellOptOut = await makeOpenShellRuntime(false);
         await reconcileSavedRevisionWithWorker(openShellOptOut.runtime, osRev);
+        assertActionsApi(osRev, !scenario.legacyInventory);
 
         const osOptOutAgent = await openShellOptOut.request("POST", `${base}/agents`, {
           name: `OpenShell Actions OptOut ${randomUUID()}`,
@@ -6070,6 +6112,7 @@ for (const scenario of actionsAdmissionCases) {
           ),
         );
         assert.ok(osOptOutRev?.credentialDeployment);
+        assertActionsApi(osOptOutRev, false);
         assert.equal(
           osOptOutRev.credentialDeployment.networkAccessPolicy.allowed.some((m) =>
             downloadHosts.has(m.host),
@@ -6263,6 +6306,7 @@ for (const scenario of actionsAdmissionCases) {
           ? 0
           : expectedGrantCount;
       assert.equal(boxPublicRev.sandboxPolicy?.deploymentGrants?.length ?? 0, expectedDownloads);
+      assertActionsApi(boxPublicRev, expectedDownloads > 0 && !scenario.legacyInventory);
       assert.equal(boxPublicRev.sandboxPolicy?.additions.length, 0);
       const boxActionsAllowed =
         boxPublicRev.credentialDeployment!.networkAccessPolicy.allowed.filter((m) =>
@@ -6281,6 +6325,11 @@ for (const scenario of actionsAdmissionCases) {
         false,
       );
       const compiledBox = compileStockRoutes(boxPublicRev.credentialDeployment!);
+      assert.equal(
+        compiledBox.expectedPhantomEnvs.includes("GITHUB_TOKEN"),
+        expectedDownloads > 0 && !scenario.legacyInventory,
+        "the admitted Actions API routes deliver a managed gh placeholder to the real launcher path",
+      );
       assert.equal(
         compiledBox.routes.some((r) =>
           r.policy.includes(
@@ -6315,6 +6364,7 @@ for (const scenario of actionsAdmissionCases) {
       assert.ok(optedOutBoxConfig);
       assert.equal(validateStockRevision(boxPublicRev, optedOutBoxConfig).sourceId, modelSourceId);
       await reconcileSavedRevisionWithWorker(boxOptOutForSameAgent.runtime, boxPublicRev);
+      assertActionsApi(boxPublicRev, !scenario.legacyInventory);
       // Simulate completed Stop on the active revision, then deploy a fresh revision of the
       // same Agent under allowActionsDownloads: false — the new revision must omit all 2 hosts.
       await pool.query(
@@ -6337,6 +6387,7 @@ for (const scenario of actionsAdmissionCases) {
         ),
       );
       assert.ok(boxSameAgentOptOutRev?.credentialDeployment);
+      assertActionsApi(boxSameAgentOptOutRev, false);
       assert.equal(
         boxSameAgentOptOutRev.credentialDeployment.networkAccessPolicy.allowed.some((m) =>
           downloadHosts.has(m.host),

@@ -1,7 +1,7 @@
 ---
 created: "2026-09-21"
-updated: 2026-12-06
-last_updated_session: authoring-run/8dddd2cc-4dab-4322-8ca1-1b3ca28649fd
+updated: 2026-12-07
+last_updated_session: authoring-run/ee959bb2-a3d1-4b9a-851a-338c8a4a642d
 ---
 
 # OpenShell Sandbox provisioning flow
@@ -106,6 +106,13 @@ archives, preserving existing files.
 The launcher enables `enable_gateway_service_routing` in the OpenShell chart.
 OCC and the Agent Gateway use this listener for HTTP and WebSocket connections
 to the Harness. OpenShell 0.1.11 disables the listener's service routes by default.
+
+After private routing is ready,
+[`configureOpenShellDestinationTrust`](../../internal/occdev/openshell_destination_trust.go)
+copies only its public CA into an immutable ConfigMap and selects it with
+`supervisor.network.additionalCaConfigMapName`. OpenShell distributes the CA to
+its supervisors for inspected upstream TLS. An invalid CA or failed chart
+upgrade stops startup. Workload trust alone cannot satisfy this connection.
 
 `prepareOpenShell`/[installAgentSandbox](../../scripts/ci/openshell.ts) validate cached/pulled native
 manifest/config/CRI identity before apply (`Never`); CRI misses retry. Overrides remain intact.
@@ -406,6 +413,8 @@ setup, retry and restart under setgid parents. It excludes Kubernetes and model 
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 22:54: Trace development Gateway CA delivery to OpenShell supervisors with the accompanying setup fix. (authoring-run/ee959bb2-a3d1-4b9a-851a-338c8a4a642d - 6e4e92a45ef58bb2311154916d43089dc30d14ac)
 
 - 2026-12-06 01:24: Trace managed GitHub configuration in fresh OpenShell quickstarts. (authoring-run/8dddd2cc-4dab-4322-8ca1-1b3ca28649fd - da40f288)
 

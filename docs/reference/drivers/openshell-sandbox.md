@@ -336,6 +336,19 @@ becomes `RUNTIME_LOGS_SANDBOX_NOT_FOUND`. See
 
 ### Private CAs for Gateway peers
 
+Inspected workspace-node traffic has a separate destination trust requirement.
+The OpenShell supervisor verifies the upstream OCE Gateway certificate. Its
+issuing CA must be in the public `ca.crt` bundle of the ConfigMap selected by
+the OpenShell chart's `supervisor.network.additionalCaConfigMapName`. Supplying
+the CA only to the workload does not configure the supervisor. Keep TLS
+inspection and certificate verification enabled.
+
+The Kubernetes-only `occ dev up` workflow configures this trust from its private
+routing CA before it returns ready. For an operator-managed installation,
+configure the [pinned chart's additional destination CAs](https://github.com/ai-openshell/openshell/blob/v0.1.11/deploy/helm/openshell/README.md#additional-destination-cas).
+After changing the bundle, restart the OpenShell Gateway and redeploy affected
+Agents so their supervisors receive it. Do not put private keys in the bundle.
+
 If both `pkiInitJob.enabled` and `certManager.enabled` are false and the Gateway container does not trust the issuing CA, set:
 
 ```yaml

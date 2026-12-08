@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
 updated: "2026-12-07"
-last_updated_session: "authoring-run/567d6ca4-7f2f-48e5-8b97-3147527d8f18"
+last_updated_session: "authoring-run/e2ac78c9-35ef-4fa7-92ec-bd588f840a63"
 ---
 
 # Agent repository credential flow
@@ -181,6 +181,12 @@ permissions. `admitGitHubRepositoryCredentials` owns shared eligibility and GitH
 request assembly for OpenShell and Box. Driver helpers select executable or
 whole-Agent subjects, API availability, egress mode and admission-only opt-outs.
 Native compilers retain enforcement and withdrawal.
+
+Eligible Actions downloads add `githubActionsReadRequests` from the GitHub
+registry module: credentialed GET run, job and artifact families for each
+verified repository. The same opt-outs govern API requests and storage grants.
+The API requests let `gh` obtain its own signed redirects; storage destinations
+remain outside the credential-injection policy.
 
 The [access-level reference](../reference/repository-credentials/access-levels.md)
 owns publication, issue, read and download conditions. OCC freezes the Source and
@@ -394,6 +400,8 @@ See [repository credential tests](../testing/repository-credentials.md).
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 22:53: Trace scoped Actions API admission and credential-free redirect downloads. (authoring-run/e2ac78c9-35ef-4fa7-92ec-bd588f840a63 - 5c41120ad24534abe0b1876ff70caaee45dba927)
 
 - 2026-12-07 17:12: Trace Driver wildcard admission and retention of saved exact grants. (authoring-run/567d6ca4-7f2f-48e5-8b97-3147527d8f18 - c9ae3a74883de99f8cd442c40d1fb2c42c981bca)
 

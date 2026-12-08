@@ -7242,6 +7242,10 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
   });
   assert.ok(withoutActions);
   assert.equal(withoutActions.deploymentNetworkGrants, undefined);
+  assert.equal(
+    withoutActions.credentialRequests.some(({ host }) => host === "api.github.com"),
+    false,
+  );
 
   // With actions: read, all 2 hosts are admitted by default (without sandboxNetworkPolicyCeiling).
   const actionsPerms = { metadata: "read", contents: "read", actions: "read" };
@@ -7261,6 +7265,22 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
   });
   assert.ok(withActions);
   assert.equal(withActions.deploymentNetworkGrants?.length, 2);
+  // The Agent must obtain signed log/artifact redirects with its own repository
+  // credential before the separate credential-free storage grants can be used.
+  const actionsApiRequests = withActions.credentialRequests.filter(
+    ({ host }) => host === "api.github.com",
+  );
+  assert.deepEqual(
+    actionsApiRequests.map(({ binary, requestPolicy }) => ({ binary, requestPolicy })),
+    ["runs", "jobs", "artifacts"].map((resource) => ({
+      binary: "/usr/local/bin/gh",
+      requestPolicy: {
+        type: "http",
+        method: "GET",
+        path: `/repos/acme/app/actions/${resource}/**`,
+      },
+    })),
+  );
 
   // A Namespace and an Agent must both permit the same repository. In particular,
   // allowing the Namespace on one and the Agent on another must not enable storage.
@@ -7303,6 +7323,17 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
     });
     assert.ok(result);
     assert.ok(result.credentialRequests.length > 0);
+    assert.deepEqual(
+      result.credentialRequests
+        .filter(({ host }) => host === "api.github.com")
+        .map(({ requestPolicy }) => requestPolicy?.path),
+      selected.some(
+        ({ repository, apiLimits }) => repository === "acme/app" && apiLimits?.default !== "none",
+      )
+        ? ["runs", "jobs", "artifacts"].map((resource) => `/repos/acme/app/actions/${resource}/**`)
+        : [],
+      "only the same verified repository permitted by Namespace and Agent receives API credentials",
+    );
     return result.deploymentNetworkGrants?.length ?? 0;
   };
   assert.deepEqual(
@@ -7522,6 +7553,10 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
         });
         assert.ok(current);
         assert.equal(current.deploymentNetworkGrants?.length ?? 0, count);
+        assert.equal(
+          current.credentialRequests.filter(({ host }) => host === "api.github.com").length,
+          count === 0 ? 0 : 3,
+        );
       }
     },
   );
@@ -7537,6 +7572,10 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
   });
   assert.ok(optedOut);
   assert.equal(optedOut.deploymentNetworkGrants, undefined);
+  assert.equal(
+    optedOut.credentialRequests.some(({ host }) => host === "api.github.com"),
+    false,
+  );
 
   // Saved-revision recovery (enforceAdmissionOptOut: false) preserves frozen download hosts while
   // Source + Namespace actions:read remain granted, and still revokes them if actions:read is removed.
@@ -7551,6 +7590,7 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
   });
   assert.ok(recoveredUnderOptOut);
   assert.equal(recoveredUnderOptOut.deploymentNetworkGrants?.length, 2);
+  assert.deepEqual(recoveredUnderOptOut.credentialRequests, withActions.credentialRequests);
   const revokedActionsRecovery = admitGitHubRepositoryCredentials(noActionsReg, {
     namespaceId: namespace.id,
     source: makeSource(noActionsPerms),
@@ -7562,6 +7602,10 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
   });
   assert.ok(revokedActionsRecovery);
   assert.equal(revokedActionsRecovery.deploymentNetworkGrants, undefined);
+  assert.equal(
+    revokedActionsRecovery.credentialRequests.some(({ host }) => host === "api.github.com"),
+    false,
+  );
 
   // OpenShell compiles all 2 hosts into ONE grouped oce-staged-http-* rule (GET-only + HEAD deny, omitted tls, no credential_binding).
   const repoBinding = {
@@ -7614,6 +7658,14 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
     credentialDeployment: deployment,
   };
   const baseline = { version: 1, network_policies: baselineDefaults };
+  assert.equal(
+    stagedRepositoryRequestsApproved(deployment, "repository", withActions.credentialRequests),
+    true,
+  );
+  assert.equal(
+    stagedRepositoryRequestsApproved(deployment, "repository", withoutActions.credentialRequests),
+    false,
+  );
   const compiled = compileOpenShellCredentialPolicy(deployment, snapshot.defaults, false);
   assert.equal(compiled.publicRoutes.length, 2);
 
@@ -7769,6 +7821,15 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
     record(record(f.state.policyStatus!.revision).policy).network_policies,
   );
   assert.equal(Object.hasOwn(loadedAfterWithdraw, groupRuleName!), false);
+  assert.equal(
+    Object.values(loadedAfterWithdraw).some((rule) =>
+      (record(rule).endpoints as Wire[]).some(
+        (endpoint) => endpoint.host === "api.github.com" && endpoint.credential_binding,
+      ),
+    ),
+    false,
+    "repository withdrawal removes Actions API credential injection as well as storage access",
+  );
   // Idempotent retry of repository withdrawal succeeds cleanly.
   await f.proxy.removeDeployment(repoContext, {
     targetRef: configuration.targetRef,

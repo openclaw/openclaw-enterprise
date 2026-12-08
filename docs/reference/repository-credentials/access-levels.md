@@ -261,8 +261,16 @@ OCC freezes the approved policy in the Agent revision, separately from ordinary
 Agent additions and credential injection. Overlap with any injected host, port
 and path fails admission. Operators do not add these hosts to the Agent ceiling.
 
-Finding runs, jobs and signed URLs requires separate authenticated GitHub API
-access. New deployments permit GET on any path at TCP 443 for:
+The same eligibility and opt-outs admit credentialed GET requests on
+`api.github.com:443` under `/repos/OWNER/REPO/actions/runs/**`,
+`/repos/OWNER/REPO/actions/jobs/**` and `/repos/OWNER/REPO/actions/artifacts/**`.
+`OWNER/REPO` is the verified repository name. Each family includes its root and
+descendants, so the Agent can list runs or artifacts, read their metadata and
+obtain download redirects. Other Actions families and all write methods remain
+excluded. OpenShell limits these requests to `/usr/local/bin/gh`; Box uses the
+whole-Agent subject. Use the managed `GITHUB_TOKEN` placeholder with `gh api`.
+The GitHub credential is injected only on these API requests, never on a
+storage redirect. New deployments permit credential-free GET on any path at TCP 443 for:
 `results-receiver.actions.githubusercontent.com` and
 `productionresultssa*.blob.core.windows.net`.
 The star matches zero or more characters within one DNS label, including the
