@@ -81,8 +81,9 @@ the runtime root and `/tmp`. Include `/opt/devtools` in `policy.filesystem.readO
 Redeploy to change launch policy.
 
 Startup rejects unknown Kubernetes, policy and Gateway readiness keys.
-Quote nonnegative `kubernetes.agentResources` quantities. Check rendered
-`spec.template.resources` for template overrides. Ephemeral storage defaults
+Quote nonnegative `kubernetes.agentResources` quantities. OCE submits
+`spec.template.resources`. Provider templates can override these values.
+Check requests and limits on the rendered Agent container. Ephemeral storage defaults
 to `256Mi` requested, `1Gi` limit. Keep operator mounts in
 `spec.template.driver_config`. Legacy adoption and maintenance reject sizing
 there. [Redeploy after upgrading](kubernetes-openshell-compute.md#lifecycle-and-retained-files).
