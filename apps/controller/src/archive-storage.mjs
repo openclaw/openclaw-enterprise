@@ -4,6 +4,7 @@ import {
   PostgresAuditArchiveWorker,
 } from "@openclaw-enterprise/occ";
 import { startArchiveService } from "./audit-archive/service.ts";
+import { createOccLogger, emitOccLogEvent } from "./logging.ts";
 
 const role = process.argv[2];
 if (role !== "reader" && role !== "writer") {
@@ -16,6 +17,7 @@ if (!locationId || !directory) {
 }
 let pool;
 let worker;
+const logger = createOccLogger({ component: "occ-audit-archive", destination: "stderr" });
 if (role === "writer" && process.env.OCC_AUDIT_ARCHIVE_PUBLISH === "true") {
   const url = process.env.OCC_DATABASE_URL;
   if (!url) {
@@ -34,7 +36,7 @@ if (role === "writer" && process.env.OCC_AUDIT_ARCHIVE_PUBLISH === "true") {
     pressurePercent: Number(process.env.OCC_AUDIT_ARCHIVE_PRESSURE_PERCENT),
     report: (progress) => {
       if (progress.reasonCode) {
-        process.stderr.write(`${JSON.stringify({ event: "audit.archive_health", ...progress })}\n`);
+        emitOccLogEvent(logger, { event: "audit.archive_health", ...progress });
       }
     },
   });

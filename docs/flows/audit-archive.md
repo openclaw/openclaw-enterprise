@@ -1,7 +1,7 @@
 ---
 created: "2026-12-08"
 updated: "2026-12-08"
-last_updated_session: "authoring-run/e41a1dae-5ced-41de-85dd-ea97e5c78bdd"
+last_updated_session: "authoring-run/3087b089-bdb6-4223-b25f-acdc284f4d55"
 ---
 
 # Audit archive publication flow
@@ -65,7 +65,7 @@ graph TD
 
 ## Debugging and Verification
 
-- Inspect `archive.progress` on the authorized storage status response and independent `audit.archive_health` logs. Counts are worker-process measurements.
+- Inspect `archive.progress` on the authorized storage status response and independent `audit.archive_health` WARN logs. The Collector classifies the archive writer from Kubernetes Pod labels as `occ-audit-archive` and exports only the fixed worker scope and archive reason code. Counts and timestamps remain on the authorized status response; paths, event contents and identifiers are never exported.
 - Run `tests/integration/postgres-agent-audit-read.test.ts` with its prepared PostgreSQL fixture for real Parquet, lost commit, corruption and lifecycle fencing. `tests/fixtures/audit-archive-disk.ts:publishedAuditArchiveDisk` opens the worker-published generation and real files for reader integration tests.
 - Run `tests/integration/audit-archive-storage.test.ts` for local Helm rendering and storage boundaries. These checks do not prove a deployed volume or restore.
 
@@ -80,6 +80,8 @@ graph TD
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-08 12:51: Trace guarded archive health logging and Collector source classification. (authoring-run/3087b089-bdb6-4223-b25f-acdc284f4d55 - 1fa86cf3fa32bc24a333ee3309b9825fe43266e8)
 
 - 2026-12-08 12:40: Trace exact reservation cursors and retryable catalog reads. (authoring-run/e41a1dae-5ced-41de-85dd-ea97e5c78bdd - ec14638560761000c968fa903cb6fd22c3f90da3)
 
