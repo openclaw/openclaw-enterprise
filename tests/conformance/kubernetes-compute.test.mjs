@@ -139,6 +139,8 @@ import {
 } from "./kubernetes-workspace-node-delivery-cases.ts";
 import {
   checkFirstDeployWorkloadStarts,
+  checkPendingManifestRechecks,
+  checkTerminatingHarnessSecretAvoidsReplace,
   checkActivationAwaitsPreparedNode,
   checkBoundedAcknowledgementAcrossActivations,
   checkAcknowledgementYieldsToDueWork,
@@ -4360,6 +4362,12 @@ test(
 
 test("an upgraded file-delivered node drops its leftover setup code and tolerates a missing Pod", () =>
   checkUpgradeRemovesSetupCode(dedicatedFirstDeployFixture));
+
+test("pending dedicated readiness passes do not reapply unchanged manifests", () =>
+  checkPendingManifestRechecks(dedicatedFirstDeployFixture));
+
+test("dedicated preparation rejects a terminating transport-only Harness Secret without replacing it", () =>
+  checkTerminatingHarnessSecretAvoidsReplace(dedicatedFirstDeployFixture));
 
 test("a first dedicated deploy pins its workload starts through activation", () =>
   checkFirstDeployWorkloadStarts(dedicatedFirstDeployFixture));
