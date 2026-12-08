@@ -30,6 +30,7 @@
     "tests/integration/configuration-startup.test.mjs",
     "tests/integration/installation-change-preflight.test.mjs",
     "tests/integration/installation-preflight-render.test.ts",
+    "tests/integration/argocd-values-promotion.test.ts",
     "tests/conformance/kubernetes-secret-driver.test.ts",
     "tests/docs/docs-site.test.ts",
     "tests/conformance/kubernetes-channel-egress-drain.test.ts",
@@ -597,6 +598,9 @@
     },
     {
       "path": "tests/integration/installation-change-preflight.test.mjs"
+    },
+    {
+      "path": "tests/integration/argocd-values-promotion.test.ts"
     },
     {
       "path": "tests/integration/installation-preflight-render.test.ts",
