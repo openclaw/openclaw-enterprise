@@ -1891,7 +1891,8 @@ test(
       [121, "preGitHubAssignmentVersion"],
       [122, "preStrandsBoxGitHubRepositoryReads"],
       [123, "preSandboxPolicyCapacity"],
-      [124, "preHarnessCredentialSources"],
+      [124, "preSandboxDeploymentNetworkGrants"],
+      [125, "preHarnessCredentialSources"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2299,7 +2300,7 @@ test(
   async (context) => {
     const fixture = await migrationHistoryFixture();
     for (const owner of ["draft", "queued", "revision", "preset"]) {
-      const db = await historyDatabase(context, fixture, `harness_${owner}`, { prefix: 124 });
+      const db = await historyDatabase(context, fixture, `harness_${owner}`, { prefix: 125 });
       const { namespaceId, revision, values, harnessAuth } = await seedCredentialMigration(db);
       if (owner === "preset") {
         // Namespace copies of the shipped template contain a prompt, never the user's key.
@@ -3805,7 +3806,8 @@ test(
       [121, "preGitHubAssignmentVersion"],
       [122, "preStrandsBoxGitHubRepositoryReads"],
       [123, "preSandboxPolicyCapacity"],
-      [124, "preHarnessCredentialSources"],
+      [124, "preSandboxDeploymentNetworkGrants"],
+      [125, "preHarnessCredentialSources"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6700,7 +6702,8 @@ test(
       [121, "preGitHubAssignmentVersion"],
       [122, "preStrandsBoxGitHubRepositoryReads"],
       [123, "preSandboxPolicyCapacity"],
-      [124, "preHarnessCredentialSources"],
+      [124, "preSandboxDeploymentNetworkGrants"],
+      [125, "preHarnessCredentialSources"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6870,7 +6873,8 @@ test(
       [121, "preGitHubAssignmentVersion"],
       [122, "preStrandsBoxGitHubRepositoryReads"],
       [123, "preSandboxPolicyCapacity"],
-      [124, "preHarnessCredentialSources"],
+      [124, "preSandboxDeploymentNetworkGrants"],
+      [125, "preHarnessCredentialSources"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7542,7 +7546,8 @@ test(
       [121, "preGitHubAssignmentVersion"],
       [122, "preStrandsBoxGitHubRepositoryReads"],
       [123, "preSandboxPolicyCapacity"],
-      [124, "preHarnessCredentialSources"],
+      [124, "preSandboxDeploymentNetworkGrants"],
+      [125, "preHarnessCredentialSources"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });

@@ -251,6 +251,9 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preSandboxPolicyCapacity";
   }
   if (count === 124 && completedCount > 124) {
+    return "preSandboxDeploymentNetworkGrants";
+  }
+  if (count === 125 && completedCount > 125) {
     return "preHarnessCredentialSources";
   }
   if (count === completedCount) {
