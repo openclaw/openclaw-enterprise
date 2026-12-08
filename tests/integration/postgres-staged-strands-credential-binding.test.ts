@@ -1551,8 +1551,9 @@ test(
             },
           );
         }
-        // Rotate after publication but before the first activation checks its held seed.
-        // A verified refresh supersedes the held seed and permits the first launch.
+        // Change a static credential in custody (alongside a rotating OAuth renewal that writes
+        // -refresh) after publication and before the first activation checks its held seed.
+        // The real Compute status failure must register retirement in the same commit as failure.
         {
           const { revision: held, harness: target } = await deployDirectBox();
           assert.equal(held.repositoryCredentials, undefined);
@@ -1560,6 +1561,7 @@ test(
           const activate = compute.activateRevision.bind(compute);
           const queue = new PostgresWorkQueue(pool);
           const reconcileKey = `agent_revision:${held.id}:reconcile`;
+          const retirementKey = repositoryRetirementWorkKey(held.id);
           const present = (suffix: string) =>
             target.hasObject("Secret", target.harnessName + suffix);
           let rotated = false;
@@ -1583,6 +1585,20 @@ test(
                     box.app,
                   );
                   assert.equal(present("-refresh"), true);
+                  const driftedStripe = `sk-stripe-drift-${randomUUID()}`;
+                  material.push(driftedStripe);
+                  await owner.updateSource(
+                    {
+                      sourceRef: {
+                        kind: "credential_source",
+                        namespaceId,
+                        id: stripeSource.id,
+                      },
+                      tokenServiceInstanceId: instanceId,
+                    },
+                    { secret: driftedStripe },
+                    subtest.signal,
+                  );
                   rotated = true;
                 } catch (error) {
                   rotationError = error;
@@ -1596,28 +1612,35 @@ test(
             await withWorker(
               box.drivers,
               async () => {
-                const result = await waitFor("first activation after OAuth rotation", async () => {
-                  if (rotationError) {
-                    throw rotationError;
-                  }
-                  const work = await queue.findWork(reconcileKey);
-                  return work?.state === "failed_permanent" || work?.state === "succeeded"
-                    ? work
-                    : undefined;
-                });
-                assert.equal(rotated, true);
-                assert.equal(result.state, "succeeded");
-                assert.equal(target.releaseCreates(), 1);
-                await request("POST", `${directAgentPath}/stop`, undefined, 202, box.app);
-                await waitUntil(
-                  "Stop removes the held launch and its refresh",
-                  async () =>
-                    !target.hasPod() &&
-                    !present("-material") &&
-                    !present("-refresh") &&
-                    !(await request("GET", directAgentPath, undefined, 200, box.app))
-                      .activeRevisionId,
+                const failed = await waitFor(
+                  "terminal first activation after static credential drift",
+                  async () => {
+                    if (rotationError) {
+                      throw rotationError;
+                    }
+                    const work = await queue.findWork(reconcileKey);
+                    return work?.state === "failed_permanent" || work?.state === "succeeded"
+                      ? work
+                      : undefined;
+                  },
                 );
+                assert.equal(rotated, true);
+                assert.equal(target.releaseCreates(), 0);
+                assert.equal(failed.state, "failed_permanent");
+                assert.equal(failed.reasonCode, "CREDENTIAL_SOURCE_VERSION_CHANGED");
+                const retirement = await queue.findWork(retirementKey);
+                if (!retirement) {
+                  const agent = await request("GET", directAgentPath, undefined, 200, box.app);
+                  assert.fail(
+                    `Missing ${retirementKey} after terminal activation failure: active=${agent.activeRevisionId === held.id}, pod=${target.hasPod()}, material=${present("-material")}, refresh=${present("-refresh")}`,
+                  );
+                }
+                await waitUntil(
+                  "published Box with a failed seed to retire",
+                  async () => (await queue.findWork(retirementKey))?.state === "succeeded",
+                );
+                const agent = await request("GET", directAgentPath, undefined, 200, box.app);
+                assert.equal(agent.activeRevisionId ?? undefined, undefined);
                 assert.equal(target.hasPod(), false);
                 assert.equal(target.hasObject("Deployment", target.harnessName), false);
                 assert.equal(present("-material"), false);
@@ -2691,6 +2714,767 @@ test(
           );
         } finally {
           blocker.release(true);
+        }
+      },
+    );
+
+    await t.test(
+      "Strands Box recovery retires immediately on configureDeployment drift",
+      async (subtest) => {
+        const model = await createStaticSource("Recovery drift model", {
+          config: { provider_preset: "openai" },
+        });
+        const template = await request(
+          "POST",
+          "/connection-templates",
+          {
+            namespaceId,
+            displayName: "Recovery drift direct source",
+            mode: "static",
+            destinations: [
+              { host: "api.stripe.com", port: 443, path: "/v1/charges", method: "POST" },
+            ],
+          },
+          201,
+        );
+        const direct = await createStaticSource("Recovery drift direct", {
+          connectionTemplateId: template.id,
+        });
+        const agent = await request(
+          "POST",
+          `${base}/agents`,
+          {
+            name: `Box recovery drift ${randomUUID()}`,
+            configurationId: codexConfiguration.id,
+            executionMode: "dedicated",
+            harnessAuth: { method: "credential_source", sourceId: model.id },
+            credentialSources: [
+              { sourceId: model.id },
+              { sourceId: direct.id, environment: "STRIPE_API_KEY" },
+            ],
+          },
+          201,
+        );
+        const path = `${base}/agents/${agent.id}`;
+        const box = await mountStockBox(
+          subtest,
+          stockBoxInstallation({
+            arch: "amd64",
+            providerHarness: "pod-spec",
+            managed: true,
+            endpoints: [
+              { host: "api.openai.com", ports: [443] },
+              { host: "api.stripe.com", ports: [443] },
+            ],
+          }),
+        );
+        const deployed = await request("POST", `${path}/deploy`, {}, 202, box.app);
+        const revision = await box.controller.transact((unit) =>
+          unit.revisions.findRevision(namespaceId, agent.id, deployed.id),
+        );
+        assert.ok(revision);
+        const harness = await attachStagedBoxKubernetesHarness(subtest, {
+          box: box.drivers,
+          namespaceId,
+          kubernetesNamespace,
+          namespaceObject,
+          placedNamespace,
+          agentId: agent.id,
+          revision,
+          core,
+        });
+        const compute = box.drivers.computeDriver as KubernetesComputeDriver;
+        const queue = new PostgresWorkQueue(pool);
+        const reconcileKey = `agent_revision:${revision.id}:reconcile`;
+        const retirementKey = repositoryRetirementWorkKey(revision.id);
+        // Pause activation after publication so the next reconcile pass enters
+        // repairActiveRevision(existingHarnessOnly=false) -> prepareRevision -> configureDeployment.
+        const waiting = subtest.mock.method(compute, "activateRevision", async () => {
+          throw new ActivationPendingError(
+            "CREDENTIAL_ACTIVATION_PENDING",
+            "Awaiting Box release.",
+          );
+        });
+        try {
+          await withWorker(
+            box.drivers,
+            () =>
+              waitUntil(
+                "published revision to defer activation",
+                async () =>
+                  (await queue.findWorkAttempt(reconcileKey, "CREDENTIAL_ACTIVATION_PENDING")) !==
+                    undefined &&
+                  (await request("GET", path, undefined, 200, box.app)).activeRevisionId ===
+                    revision.id,
+              ),
+            5,
+          );
+        } finally {
+          waiting.mock.restore();
+        }
+        const driftedSecret = `sk-recovery-drift-${randomUUID()}`;
+        material.push(driftedSecret);
+        await owner.updateSource(
+          {
+            sourceRef: { kind: "credential_source", namespaceId, id: direct.id },
+            tokenServiceInstanceId: instanceId,
+          },
+          { secret: driftedSecret },
+          subtest.signal,
+        );
+        await pool.query(
+          "UPDATE occ.controller_work SET available_at=clock_timestamp() WHERE idempotency_key=$1 AND state='queued'",
+          [reconcileKey],
+        );
+        // Normal convergence timeout: configureDeployment must throw CredentialDeploymentFailedError
+        // so repairActiveRevision retires immediately instead of looping until convergence deadline.
+        await withWorker(
+          box.drivers,
+          async () => {
+            const failed = await waitFor("immediate recovery credential failure", async () => {
+              const work = await queue.findWork(reconcileKey);
+              return work?.state === "failed_permanent" || work?.state === "succeeded"
+                ? work
+                : undefined;
+            });
+            assert.equal(failed.state, "failed_permanent");
+            assert.equal(failed.reasonCode, "CREDENTIAL_SOURCE_VERSION_CHANGED");
+            assert.equal(harness.releaseCreates(), 0);
+            await waitUntil(
+              "recovery-failed Box to retire",
+              async () => (await queue.findWork(retirementKey))?.state === "succeeded",
+            );
+          },
+          5,
+        );
+        const after = await request("GET", path, undefined, 200, box.app);
+        assert.equal(after.activeRevisionId ?? undefined, undefined);
+        assert.equal(harness.hasPod(), false);
+        assert.equal(harness.hasObject("Deployment", harness.harnessName), false);
+        assert.equal(harness.hasObject("Secret", `${harness.harnessName}-material`), false);
+      },
+    );
+
+    await t.test(
+      "unpublished companion candidate withdrawal retires held Pod and settles withdrawal before and at deadline without disturbing active R1",
+      async (subtest) => {
+        const model = await createStaticSource("Companion model", {
+          config: { provider_preset: "openai" },
+        });
+        const template = await request(
+          "POST",
+          "/connection-templates",
+          {
+            namespaceId,
+            displayName: "Companion direct source",
+            mode: "static",
+            destinations: [
+              { host: "api.stripe.com", port: 443, path: "/v1/charges", method: "POST" },
+            ],
+          },
+          201,
+        );
+        const direct = await createStaticSource("Companion direct", {
+          connectionTemplateId: template.id,
+        });
+        const queue = new PostgresWorkQueue(pool);
+
+        const setupCompanionCandidate = async (label: string) => {
+          const agent = await request(
+            "POST",
+            `${base}/agents`,
+            {
+              name: `Box companion candidate ${label} ${randomUUID()}`,
+              configurationId: codexConfiguration.id,
+              executionMode: "dedicated",
+              harnessAuth: { method: "credential_source", sourceId: model.id },
+              credentialSources: [
+                { sourceId: model.id },
+                { sourceId: direct.id, environment: "STRIPE_API_KEY" },
+              ],
+            },
+            201,
+          );
+          const path = `${base}/agents/${agent.id}`;
+          const box = await mountStockBox(
+            subtest,
+            stockBoxInstallation({
+              arch: "amd64",
+              providerHarness: "pod-spec",
+              managed: true,
+              endpoints: [
+                { host: "api.openai.com", ports: [443] },
+                { host: "api.stripe.com", ports: [443] },
+              ],
+            }),
+          );
+          // Admit R1 and successor candidate R2 before activation, then mark R1 active so R2
+          // runs as an unpublished companion candidate alongside active R1.
+          const deployedR1 = await request("POST", `${path}/deploy`, {}, 202, box.app);
+          const deployedR2 = await request("POST", `${path}/deploy`, {}, 202, box.app);
+          const [r1, r2] = await box.controller.transact(async (unit) => [
+            await unit.revisions.findRevision(namespaceId, agent.id, deployedR1.id),
+            await unit.revisions.findRevision(namespaceId, agent.id, deployedR2.id),
+          ]);
+          assert.ok(r1 && r2);
+          await deferReconcileWork(r1);
+          await activateRevisionDirectly(r1);
+          const harness = await attachStagedBoxKubernetesHarness(subtest, {
+            box: box.drivers,
+            namespaceId,
+            kubernetesNamespace,
+            namespaceObject,
+            placedNamespace,
+            agentId: agent.id,
+            revision: r2,
+            core,
+          });
+          const compute = box.drivers.computeDriver as KubernetesComputeDriver;
+          const reconcileKey = `agent_revision:${r2.id}:reconcile`;
+          const prepare = compute.prepareRevision.bind(compute);
+          const hold = subtest.mock.method(
+            compute,
+            "prepareRevision",
+            async (...args: Parameters<typeof prepare>) => {
+              const observation = await prepare(...args);
+              if (args[0].id === r2.id) {
+                return {
+                  ...observation,
+                  ready: false,
+                  preparedForCredentialActivation: undefined,
+                  pendingReason: "CREDENTIAL_ACTIVATION_PENDING",
+                };
+              }
+              return observation;
+            },
+          );
+          try {
+            await withWorker(
+              box.drivers,
+              () =>
+                waitUntil(
+                  `unpublished candidate (${label}) to stage held Pod and material Secret`,
+                  async () =>
+                    harness.hasPod() &&
+                    harness.hasObject("Secret", `${harness.harnessName}-material`) &&
+                    (await queue.findWorkAttempt(reconcileKey, "CREDENTIAL_ACTIVATION_PENDING")) !==
+                      undefined,
+                ),
+              5,
+            );
+          } finally {
+            hold.mock.restore();
+          }
+          assert.equal(
+            (await request("GET", path, undefined, 200, box.app)).activeRevisionId,
+            r1.id,
+          );
+          return { agent, path, box, compute, r1, r2, harness, reconcileKey };
+        };
+
+        // Case A: Withdrawal pending on unpublished companion candidate R2 before deadline.
+        {
+          const { agent, path, box, r1, r2, harness, reconcileKey } =
+            await setupCompanionCandidate("before-deadline");
+          await request(
+            "POST",
+            `${withdrawalPath(agent.id, direct.id)}/withdraw`,
+            undefined,
+            202,
+            box.app,
+          );
+          await pool.query(
+            "UPDATE occ.controller_work SET available_at=clock_timestamp() WHERE idempotency_key=$1 AND state='queued'",
+            [reconcileKey],
+          );
+          await withWorker(
+            box.drivers,
+            async () => {
+              const failed = await waitFor("unpublished candidate to fail withdrawn", async () => {
+                const work = await queue.findWork(reconcileKey);
+                return work?.state === "failed_permanent" || work?.state === "succeeded"
+                  ? work
+                  : undefined;
+              });
+              assert.equal(failed.state, "failed_permanent");
+              assert.equal(failed.reasonCode, "CREDENTIAL_WITHDRAWN");
+            },
+            5,
+          );
+          assert.equal(
+            (await request("GET", path, undefined, 200, box.app)).activeRevisionId,
+            r1.id,
+          );
+          assert.equal(harness.hasPod(), false);
+          assert.equal(harness.hasObject("Deployment", harness.harnessName), false);
+          assert.equal(harness.hasObject("Secret", `${harness.harnessName}-material`), false);
+          const settled = await state.read((view) =>
+            view.credentialSources.findCredentialWithdrawal(namespaceId, r2.id, direct.id),
+          );
+          assert.equal(settled?.state, "revoked");
+          assert.equal(settled.lastReason, "WITHDRAWAL_REVISION_RETIRED");
+        }
+
+        // Case B: Withdrawal commits concurrently on unpublished companion candidate R2's
+        // convergence-deadline pass (expired === true).
+        {
+          const { agent, path, box, compute, r1, r2, harness, reconcileKey } =
+            await setupCompanionCandidate("at-deadline");
+          const retirementKey = repositoryRetirementWorkKey(r2.id);
+          const prepare = compute.prepareRevision.bind(compute);
+          let withdrewDuringPass = false;
+          const raceHook = subtest.mock.method(
+            compute,
+            "prepareRevision",
+            async (...args: Parameters<typeof prepare>) => {
+              if (args[0].id === r2.id && !withdrewDuringPass) {
+                await request(
+                  "POST",
+                  `${withdrawalPath(agent.id, direct.id)}/withdraw`,
+                  undefined,
+                  202,
+                  box.app,
+                );
+                withdrewDuringPass = true;
+                return {
+                  namespaceId,
+                  agentId: agent.id,
+                  revisionId: r2.id,
+                  ready: false,
+                  pendingReason: "CREDENTIAL_ACTIVATION_PENDING",
+                };
+              }
+              return prepare(...args);
+            },
+          );
+          try {
+            await pool.query(
+              "UPDATE occ.controller_work SET available_at=clock_timestamp() WHERE idempotency_key=$1 AND state='queued'",
+              [reconcileKey],
+            );
+            // convergenceTimeoutMs = 1 triggers expired === true on R2's pass.
+            await withWorker(
+              box.drivers,
+              async () => {
+                const failed = await waitFor(
+                  "unpublished candidate to fail withdrawn at deadline",
+                  async () => {
+                    const work = await queue.findWork(reconcileKey);
+                    return work?.state === "failed_permanent" || work?.state === "succeeded"
+                      ? work
+                      : undefined;
+                  },
+                );
+                assert.equal(withdrewDuringPass, true);
+                assert.equal(failed.state, "failed_permanent");
+                assert.equal(failed.reasonCode, "CREDENTIAL_WITHDRAWN");
+                await waitUntil(
+                  "deadline-withdrawn unpublished candidate to retire",
+                  async () => (await queue.findWork(retirementKey))?.state === "succeeded",
+                );
+              },
+              5,
+              undefined,
+              undefined,
+              1,
+            );
+          } finally {
+            raceHook.mock.restore();
+          }
+          assert.equal(
+            (await request("GET", path, undefined, 200, box.app)).activeRevisionId,
+            r1.id,
+          );
+          assert.equal(harness.hasPod(), false);
+          assert.equal(harness.hasObject("Deployment", harness.harnessName), false);
+          assert.equal(harness.hasObject("Secret", `${harness.harnessName}-material`), false);
+          const settled = await state.read((view) =>
+            view.credentialSources.findCredentialWithdrawal(namespaceId, r2.id, direct.id),
+          );
+          assert.equal(settled?.state, "revoked");
+          assert.equal(settled.lastReason, "WITHDRAWAL_REVISION_RETIRED");
+        }
+      },
+    );
+
+    await t.test(
+      "explicit Stop settles late withdrawals on companion revisions and successor activation settles late withdrawals on retired predecessors",
+      async (subtest) => {
+        const makeDirectTemplate = async (displayName: string) =>
+          request(
+            "POST",
+            "/connection-templates",
+            {
+              namespaceId,
+              displayName,
+              mode: "static",
+              destinations: [
+                { host: "api.stripe.com", port: 443, path: "/v1/charges", method: "POST" },
+              ],
+            },
+            201,
+          );
+
+        // Part A: Explicit Stop settles late withdrawal on BOTH active R2 and companion R1.
+        {
+          const model = await createStaticSource("Stop companion model", {
+            config: { provider_preset: "openai" },
+          });
+          const template = await makeDirectTemplate("Stop companion direct");
+          const direct = await createStaticSource("Stop companion direct", {
+            connectionTemplateId: template.id,
+          });
+          const agent = await request(
+            "POST",
+            `${base}/agents`,
+            {
+              name: `Box stop companion ${randomUUID()}`,
+              configurationId: codexConfiguration.id,
+              executionMode: "dedicated",
+              harnessAuth: { method: "credential_source", sourceId: model.id },
+              credentialSources: [
+                { sourceId: model.id },
+                { sourceId: direct.id, environment: "STRIPE_API_KEY" },
+              ],
+            },
+            201,
+          );
+          const path = `${base}/agents/${agent.id}`;
+          const box = await mountStockBox(
+            subtest,
+            stockBoxInstallation({
+              arch: "amd64",
+              providerHarness: "pod-spec",
+              managed: true,
+              endpoints: [
+                { host: "api.openai.com", ports: [443] },
+                { host: "api.stripe.com", ports: [443] },
+              ],
+            }),
+          );
+          const deployedR1 = await request("POST", `${path}/deploy`, {}, 202, box.app);
+          const deployedR2 = await request("POST", `${path}/deploy`, {}, 202, box.app);
+          const [r1, r2] = await box.controller.transact(async (unit) => [
+            await unit.revisions.findRevision(namespaceId, agent.id, deployedR1.id),
+            await unit.revisions.findRevision(namespaceId, agent.id, deployedR2.id),
+          ]);
+          assert.ok(r1 && r2);
+          const harnessR1 = await attachStagedBoxKubernetesHarness(subtest, {
+            box: box.drivers,
+            namespaceId,
+            kubernetesNamespace,
+            namespaceObject,
+            placedNamespace,
+            agentId: agent.id,
+            revision: r1,
+            core,
+          });
+          await attachStagedBoxKubernetesHarness(subtest, {
+            box: box.drivers,
+            namespaceId,
+            kubernetesNamespace,
+            namespaceObject,
+            placedNamespace,
+            agentId: agent.id,
+            revision: r2,
+            core,
+          });
+          const compute = box.drivers.computeDriver as KubernetesComputeDriver;
+          const queue = new PostgresWorkQueue(pool);
+          const r2Key = `agent_revision:${r2.id}:reconcile`;
+          const holdActivate = subtest.mock.method(compute, "activateRevision", async () => {
+            throw new ActivationPendingError(
+              "CREDENTIAL_ACTIVATION_PENDING",
+              "Hold R2 after publication.",
+            );
+          });
+          try {
+            await withWorker(
+              box.drivers,
+              () =>
+                waitUntil(
+                  "R2 to publish while keeping R1 as companion",
+                  async () =>
+                    (await queue.findWorkAttempt(r2Key, "CREDENTIAL_ACTIVATION_PENDING")) !==
+                      undefined &&
+                    (await request("GET", path, undefined, 200, box.app)).activeRevisionId ===
+                      r2.id,
+                ),
+              5,
+            );
+          } finally {
+            holdActivate.mock.restore();
+          }
+          // Withdraw direct via API: records pending rows on BOTH active R2 and companion R1.
+          await withWorker(box.drivers, async () => {
+            await request(
+              "POST",
+              `${withdrawalPath(agent.id, direct.id)}/withdraw`,
+              undefined,
+              202,
+              box.app,
+            );
+            await waitUntil(
+              "companion direct withdrawals to settle pending",
+              async () =>
+                !(await state.read((view) =>
+                  view.operations.hasOutstandingCredentialWithdrawalWork(namespaceId, r1.id),
+                )) &&
+                !(await state.read((view) =>
+                  view.operations.hasOutstandingCredentialWithdrawalWork(namespaceId, r2.id),
+                )),
+            );
+          });
+          const read = (revisionId: string, sourceId: string) =>
+            state.read((view) =>
+              view.credentialSources.findCredentialWithdrawal(namespaceId, revisionId, sourceId),
+            );
+          assert.equal((await read(r1.id, direct.id))?.state, "pending");
+          assert.equal((await read(r2.id, direct.id))?.state, "pending");
+          // Hold R2's reconcile work so Stop runs cleanly as the active claim.
+          await pool.query(
+            "UPDATE occ.controller_work SET available_at=clock_timestamp() + interval '1 hour' WHERE idempotency_key=$1 AND state='queued'",
+            [r2Key],
+          );
+          await request("POST", `${path}/stop`, undefined, 202, box.app);
+          const stop = await pool.query<{ id: string }>(
+            "SELECT idempotency_key AS id FROM occ.controller_work WHERE namespace_id=$1 AND agent_id=$2 AND agent_target='stopped'",
+            [namespaceId, agent.id],
+          );
+          assert.equal(stop.rowCount, 1);
+          const stopKey = stop.rows[0]!.id;
+          const workerName = `stop-companion-${randomUUID()}`;
+          const workerPool = new pg.Pool({
+            connectionString: databaseUrl,
+            application_name: workerName,
+            options: "-c default_transaction_isolation=repeatable\\ read",
+          });
+          const blocker = await pool.connect();
+          try {
+            await blocker.query("BEGIN");
+            // Stop processes cleanup in [active R2, companion R1] order; blocking R1's scan
+            // holds right before finalizeAgentStop acquires the Namespace lock.
+            const locked = await blocker.query<{ pid: number }>(
+              `SELECT pg_backend_pid() AS pid FROM occ.credential_withdrawals
+               WHERE namespace_id=$1 AND revision_id=$2 AND credential_source_id=$3 AND state='pending' FOR UPDATE`,
+              [namespaceId, r1.id, direct.id],
+            );
+            assert.equal(locked.rowCount, 1);
+            await withWorker(
+              box.drivers,
+              async () => {
+                try {
+                  await withdrawBehindRetirementScan({
+                    pid: locked.rows[0]!.pid,
+                    releaseScan: () => blocker.query("ROLLBACK"),
+                    revision: r2,
+                    sourceId: model.id,
+                    app: box.app,
+                    harness: harnessR1,
+                    workerName,
+                    workKey: stopKey,
+                  });
+                  const stopped = await waitForStopWork(agent.id);
+                  assert.equal(stopped.id, stopKey);
+                  assert.equal(stopped.state, "succeeded", stopped.reason_code ?? "");
+                  const after = await request("GET", path, undefined, 200, box.app);
+                  assert.equal(after.activeRevisionId ?? undefined, undefined);
+                  for (const rev of [r1, r2]) {
+                    const late = await read(rev.id, model.id);
+                    assert.equal(
+                      late?.state,
+                      "revoked",
+                      `explicit Stop must settle late withdrawal on revision ${rev.id}`,
+                    );
+                    assert.equal(late.lastReason, "WITHDRAWAL_REVISION_RETIRED");
+                  }
+                } finally {
+                  await blocker.query("ROLLBACK");
+                }
+              },
+              1,
+              undefined,
+              workerPool,
+            );
+          } finally {
+            blocker.release(true);
+          }
+        }
+
+        // Part B: completeActivatedRevision settles a late withdrawal recorded on retired predecessor R1.
+        {
+          const model = await createStaticSource("Predecessor settle model", {
+            config: { provider_preset: "openai" },
+          });
+          const template = await makeDirectTemplate("Predecessor settle direct");
+          const direct = await createStaticSource("Predecessor settle direct", {
+            connectionTemplateId: template.id,
+          });
+          const agent = await request(
+            "POST",
+            `${base}/agents`,
+            {
+              name: `Box predecessor settle ${randomUUID()}`,
+              configurationId: codexConfiguration.id,
+              executionMode: "dedicated",
+              harnessAuth: { method: "credential_source", sourceId: model.id },
+              credentialSources: [
+                { sourceId: model.id },
+                { sourceId: direct.id, environment: "STRIPE_API_KEY" },
+              ],
+            },
+            201,
+          );
+          const path = `${base}/agents/${agent.id}`;
+          const box = await mountStockBox(
+            subtest,
+            stockBoxInstallation({
+              arch: "amd64",
+              providerHarness: "pod-spec",
+              managed: true,
+              endpoints: [
+                { host: "api.openai.com", ports: [443] },
+                { host: "api.stripe.com", ports: [443] },
+              ],
+            }),
+          );
+          // Admit R1 (model + direct), keep unpublished, then update draft to model-only and admit R2.
+          const deployedR1 = await request("POST", `${path}/deploy`, {}, 202, box.app);
+          await request(
+            "PATCH",
+            path,
+            {
+              configurationId: codexConfiguration.id,
+              harnessAuth: { method: "credential_source", sourceId: model.id },
+              credentialSources: [{ sourceId: model.id }],
+            },
+            200,
+            box.app,
+          );
+          const deployedR2 = await request("POST", `${path}/deploy`, {}, 202, box.app);
+          const [r1, r2] = await box.controller.transact(async (unit) => [
+            await unit.revisions.findRevision(namespaceId, agent.id, deployedR1.id),
+            await unit.revisions.findRevision(namespaceId, agent.id, deployedR2.id),
+          ]);
+          assert.ok(r1 && r2);
+          const harnessR1 = await attachStagedBoxKubernetesHarness(subtest, {
+            box: box.drivers,
+            namespaceId,
+            kubernetesNamespace,
+            namespaceObject,
+            placedNamespace,
+            agentId: agent.id,
+            revision: r1,
+            core,
+          });
+          await attachStagedBoxKubernetesHarness(subtest, {
+            box: box.drivers,
+            namespaceId,
+            kubernetesNamespace,
+            namespaceObject,
+            placedNamespace,
+            agentId: agent.id,
+            revision: r2,
+            core,
+          });
+          // Mark R1 delayed so only R2 runs; seed and lock R1's pending withdrawal inside
+          // compute.retireRevision(R1) (called only by retireEarlierRevisions right before
+          // completeActivatedRevision, after stopPredecessors and activateRevision have finished).
+          await pool.query(
+            "UPDATE occ.controller_work SET available_at=clock_timestamp() + interval '1 hour' WHERE idempotency_key=$1 AND state='queued'",
+            [`agent_revision:${r1.id}:reconcile`],
+          );
+          const compute = box.drivers.computeDriver as KubernetesComputeDriver;
+          const r2Key = `agent_revision:${r2.id}:reconcile`;
+          const workerName = `activate-predecessor-${randomUUID()}`;
+          const workerPool = new pg.Pool({
+            connectionString: databaseUrl,
+            application_name: workerName,
+            options: "-c default_transaction_isolation=repeatable\\ read",
+          });
+          const blocker = await pool.connect();
+          const scanReady = Promise.withResolvers<number>();
+          const retireOriginal = compute.retireRevision.bind(compute);
+          const retireHook = subtest.mock.method(
+            compute,
+            "retireRevision",
+            async (...args: Parameters<typeof retireOriginal>) => {
+              await retireOriginal(...args);
+              if (args[0].id === r1.id) {
+                await state.transact((unit) =>
+                  unit.credentialSources.requestCredentialWithdrawal({
+                    namespaceId,
+                    agentId: agent.id,
+                    revisionId: r1.id,
+                    credentialSourceId: direct.id,
+                    state: "pending",
+                    requestedBy: principal.id,
+                    requestedAt: new Date().toISOString(),
+                  }),
+                );
+                await blocker.query("BEGIN");
+                const locked = await blocker.query<{ pid: number }>(
+                  `SELECT pg_backend_pid() AS pid FROM occ.credential_withdrawals
+                   WHERE namespace_id=$1 AND revision_id=$2 AND credential_source_id=$3 AND state='pending' FOR UPDATE`,
+                  [namespaceId, r1.id, direct.id],
+                );
+                assert.equal(locked.rowCount, 1);
+                scanReady.resolve(locked.rows[0]!.pid);
+              }
+            },
+          );
+          try {
+            await withWorker(
+              box.drivers,
+              async () => {
+                try {
+                  const scanPid = await scanReady.promise;
+                  // While R2 is active and its reconcile work is still claimed, POST /withdraw
+                  // for model records pending rows on BOTH R2 and retired predecessor R1.
+                  await withdrawBehindRetirementScan({
+                    pid: scanPid,
+                    releaseScan: () => blocker.query("ROLLBACK"),
+                    revision: r2,
+                    sourceId: model.id,
+                    app: box.app,
+                    harness: harnessR1,
+                    workerName,
+                    workKey: r2Key,
+                  });
+                  await waitForReconcileWork(agent.id, r2.id, "R2 activation to complete");
+                  assert.equal(
+                    (await request("GET", path, undefined, 200, box.app)).activeRevisionId,
+                    r2.id,
+                  );
+                  const r1Late = await state.read((view) =>
+                    view.credentialSources.findCredentialWithdrawal(namespaceId, r1.id, model.id),
+                  );
+                  assert.equal(
+                    r1Late?.state,
+                    "revoked",
+                    "completeActivatedRevision must settle late withdrawal on retired predecessor R1",
+                  );
+                  assert.equal(r1Late.lastReason, "WITHDRAWAL_REVISION_RETIRED");
+                  const r2Own = await state.read((view) =>
+                    view.credentialSources.findCredentialWithdrawal(namespaceId, r2.id, model.id),
+                  );
+                  assert.equal(
+                    r2Own?.state,
+                    "pending",
+                    "newly activated R2 keeps its own model withdrawal pending",
+                  );
+                } finally {
+                  await blocker.query("ROLLBACK");
+                }
+              },
+              1,
+              undefined,
+              workerPool,
+            );
+          } finally {
+            retireHook.mock.restore();
+            blocker.release(true);
+          }
         }
       },
     );

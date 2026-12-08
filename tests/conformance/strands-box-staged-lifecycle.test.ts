@@ -37,6 +37,7 @@ import { installTokenServiceDriver } from "../../apps/controller/src/composition
 import { SandboxNetworkPolicyConfiguration } from "../../packages/contracts/src/index.ts";
 import { admitRepositoryNetworkPolicy } from "../../packages/contracts/src/repository-network-policy.ts";
 import {
+  CredentialDeploymentFailedError,
   DependencyUnavailableError,
   InMemoryPlatformState,
   InstalledDriver,
@@ -1578,7 +1579,7 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
 
   const modelKey = "sk-synthetic-model-key-1234";
   const repoToken = "ghs_initial_github_token_1234";
-  const { credentialProjections } = await proxy.configureDeployment(context, {
+  const configureInput = {
     ...expected,
     injectionPolicies: multiDeployment.injectionPolicies,
     bindings: [
@@ -1598,7 +1599,8 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
         }),
       },
     ],
-  });
+  };
+  const { credentialProjections } = await proxy.configureDeployment(context, configureInput);
 
   const data = (resources.get("ConfigMap/" + name) as V1ConfigMap).data!;
   const materialSecret = resources.get("Secret/" + name + "-material") as V1Secret;
@@ -1674,6 +1676,12 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
     state: "failed",
     code: "CREDENTIAL_SOURCE_VERSION_CHANGED",
   });
+  await assert.rejects(
+    proxy.configureDeployment(context, configureInput),
+    (error: unknown) =>
+      error instanceof CredentialDeploymentFailedError &&
+      error.code === "CREDENTIAL_SOURCE_VERSION_CHANGED",
+  );
   now = deadline - 60_001;
   assert.deepEqual(await proxy.getDeploymentStatus(context, expected), { state: "ready" });
   expireAtDispatch = true;
@@ -1735,6 +1743,35 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   assert.ok(listener.consume(JSON.parse(frames[1]!)));
   const released = (await listener.status(() => ({ state: "starting" }))).staged;
   assert.equal(released.released, true);
+  // Once the launcher flips released before activation re-enters configureDeployment, a
+  // pending renewal must not refuse configuration so getDeploymentStatus classifies pending;
+  // a terminally expired/changed projection must throw CredentialDeploymentFailedError.
+  {
+    const savedReceipt = receipt;
+    const savedNow = now;
+    receipt = released;
+    now = deadline - 1;
+    repoVer = randomUUID();
+    currentVersions[repoSourceId] = repoVer;
+    deliveryPending = true;
+    assert.deepEqual(
+      (await proxy.configureDeployment(context, configureInput)).credentialProjections,
+      credentialProjections,
+    );
+    assert.deepEqual(await proxy.getDeploymentStatus(context, expected), { state: "pending" });
+    deliveryPending = false;
+    now = deadline;
+    await assert.rejects(
+      proxy.configureDeployment(context, configureInput),
+      (error: unknown) =>
+        error instanceof CredentialDeploymentFailedError &&
+        error.code === "CREDENTIAL_SOURCE_VERSION_CHANGED",
+    );
+    repoVer = seedVersion;
+    currentVersions[repoSourceId] = seedVersion;
+    now = savedNow;
+    receipt = savedReceipt;
+  }
   // Compare secret-bearing results as booleans to keep values out of failure output.
   assert.ok(isDeepStrictEqual(env, { OPENAI_API_KEY: modelKey }));
   const initial = { version: repoVer, value: repoToken, expiresAt: sourceExpiry };
