@@ -37,6 +37,10 @@ logging:
       sizeLimit: 64Mi
 
 installation:
+  # For the experimental Argo CD workflow only. Omit for occ and Helm releases.
+  # Set phase in the site values. Pin installationId in the Application.
+  # Bootstrap once with zero workers, then verify the recorded ID on every full sync.
+  # argoCD: {phase: bootstrap, installationId: ""}
   # Set by occ installation install to bind retained initialization evidence.
   attemptId: ""
   # Set by upgrade-production-images for one actual Helm submission.
@@ -200,6 +204,8 @@ gatewayRouting:
   gatewayClassName: ""
   gatewayName: ""
   envoyNamespace: envoy-gateway-system
+  # Optional digest-pinned image for the private Envoy data plane.
+  # envoyImage: registry.example.invalid/envoy@sha256:...
   serviceType: ClusterIP
   tenantGatewayPort: 8080
   private:
