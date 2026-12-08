@@ -2240,8 +2240,14 @@ test("the upstream Git probe distinguishes a disconnected receiver, a new creden
       // Continuous progress defeats an idle timeout. Never complete the advertisement.
       const socket = response.socket;
       assert.ok(socket);
-      socket.write("HTTP/1.1 200 OK\r\nX-Progress: ");
-      const drip = setInterval(() => socket.write("."), 500);
+      // An incomplete header can look like an empty reply and trigger a second Git read.
+      // Declare the full body so closing the tunnel is always a truncated transfer.
+      response.writeHead(200, {
+        "content-type": "application/x-git-upload-pack-advertisement",
+        "content-length": "1024",
+      });
+      response.flushHeaders();
+      const drip = setInterval(() => response.write("."), 500);
       // Release even a broken relay so a failed regression cannot strand the Git subprocess.
       const release = setTimeout(() => {
         releasedByTest = true;
