@@ -67,6 +67,7 @@ console uses the current origin and has no separate environment settings.
 - `OCC_CHART_RUNTIME_AUDIT` — Chart-set service identity and ports for the private runtime audit listener when audit and Gateway routing are enabled; not an operator input. See [production settings](../settings/production.md#control-plane-audit).
 - `OCC_CHART_GATEWAY_ROUTING` — Helm supplies the routing mode and listener settings to the check Job, API and worker. Omit routing from the Installation. See [production settings](../settings/production.md).
 - `OCC_CHART_OPENSHELL_OPERATOR_DIR` — Helm sets the shared [OpenShell operator certificate directory](../backends.md#openshell-gateway) for startup checks. It is empty when `backend.openshell.operatorSecretName` is unset.
+- `OCC_CHART_OPENSHELL_OPERATOR_MOUNTED` — Helm sets this to `false` in the API when `backend.openshell.operatorWorkerOnly` is true. The API still validates the Worker’s paths and cannot use operator credentials.
 - `OCC_CHART_STRANDS_BOX_WORKER_READINESS` — Helm sets `enabled` when both `strandsBox.workerReadiness` and `gatewayRouting.enabled` are true. Otherwise it sets `disabled` and startup refuses the bundled [Strands Box Driver](../drivers/strands-box.md).
 
 ## PostgreSQL and migrations
@@ -121,6 +122,7 @@ for supported engines, images, and security restrictions.
 - `OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE` — `workspace-write` (default) or explicit `danger-full-access`; controls [workspace-write startup verification](../../guides/deploy/codex-sandbox.md#explicit-container-only-development-verification), without changing Agent presets.
 - `OCC_DEVELOPMENT_SANDBOX_DRIVER` — `none` (default) or `openshell`; OpenShell requires Kubernetes Compute.
 - `OCC_DEVELOPMENT_CONTROL_PLANE` — `kubernetes` or `compose`; the default follows the Compute Driver (`kubernetes` on Kubernetes Compute, `compose` on Docker Compute). Kubernetes control plane requires Kubernetes Compute. Compose mode keeps PostgreSQL and OCC in Compose while Kubernetes Compute runs in k3d.
+- `OCC_DEVELOPMENT_CHANNEL_EGRESS` — Optional `0` (default) or `1` for Kubernetes-only `occ dev up`; enables managed channel egress proxy when set to `1`.
 - `OCC_DEVELOPMENT_PROTECTED_EGRESS` — Unset, empty or `0` preserves ordinary startup; `1` is retired and rejected before effects, including with Kubernetes/OpenShell. Other values are invalid. See the [retirement notice](../../guides/deploy/local-openshell-images.md#select-the-protected-profile). Gateway authentication remains enabled independently.
 - `OCC_DEVELOPMENT_OPENSHELL_HOST_GATEWAY_IP` — Retired; any presence, including an empty value, is rejected. Remove it from the environment; see [development settings](../settings/development.md).
 - `OCC_DEVELOPMENT_DATABASE_NAME` — Optional disposable `openclaw_k8s_` database for the Kubernetes control plane; see [development settings](../settings/development.md).
@@ -135,7 +137,7 @@ for supported engines, images, and security restrictions.
 - `OCC_DOCKER_GATEWAY_IMAGE` — Docker gateway image when a shared image is not used.
 - `OCC_DOCKER_AGENT_IMAGE` — Docker Codex Agent image when a shared image is not used.
 - `OCC_KUBERNETES_RUNTIME_IMAGE` — Existing local or loopback-registry Kubernetes runtime image; Kubernetes-only startup requires a matching controller digest and checkout commit.
-- `OCC_DEVELOPMENT_BUILD_CA_FILE` — Optional host PEM trust bundle for HTTPS downloads during the local Kubernetes runtime image build.
+- `OCC_DEVELOPMENT_BUILD_CA_FILE` — Optional host public PEM trust bundle for HTTPS downloads during direct local Kubernetes runtime, controller, and repository image builds and `scripts/dev-up` direct runtime builds.
 - `OCC_DEVELOPMENT_CONTROLLER_IMAGE` — Existing local or loopback-registry OCE controller digest matching the runtime and checkout commit for the Kubernetes-only profile.
 - `OCC_DEVELOPMENT_REPOSITORY_INPUT_DIRECTORY` — Private local repository registry, App key, and approved upstream IPv4 `/32` endpoint inputs.
 - `OCC_DEVELOPMENT_REPOSITORY_IMAGE` — Optional matching immutable repository service image for the Kubernetes-only profile.

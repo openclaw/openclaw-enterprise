@@ -178,9 +178,9 @@ OCC_TEST_HARNESS_K3D_REAL=1 OCC_TEST_SLACK_LIVE=0 \
   node --env-file="$TEST_ENV_FILE" --test tests/integration/harness-topology-k3d-real.test.mjs
 ```
 
-Run all seven non-Slack cases. Embedded OpenClaw uses a static Credential
-Source. Dedicated Codex uses a Namespace Secret. Pod restarts retain the
-revision’s key. Each Agent gets the updated shared value on redeploy.
+Run all seven non-Slack cases. Embedded OpenClaw and plain Dedicated Codex
+use static Credential Sources. Pod restarts retain the revision’s key.
+Redeploy each Agent to pick up a replacement.
 
 The suite covers Default user deployment, startup failures with and without
 plugins, and Skill uploads (requires local `zip`). It skips unless selected,
@@ -463,9 +463,9 @@ Keep CP `authentication` and `network` in Compute. In Helm, set
 Supply public CA certificates only. Enable the CP chart's
 `executionCluster`, set `apiKubeconfigSecretName`,
 `workerKubeconfigSecretName`, `apiCidrs`, and `apiPort`, and set
-`gatewayRouting.private.remoteNodeCidrs` to the observed DP sources. Workloads do not
-receive kubeconfigs. Canonical model, channel, and transport Secrets stay in CP;
-selected model and transport material is delivered to data-plane Secrets for each Agent revision.
+`gatewayRouting.private.remoteNodeCidrs` to the observed DP sources. Workloads
+receive no kubeconfigs. Select OCC TokenService in CP. Compute copies the model
+and transport credentials into DP revision Secrets.
 
 Use a `coredns-custom` ConfigMap with a separate `*.server` zone. Resolve the CP
 Gateway hostname to its Service IP in CP and its reachable ingress address in DP,
@@ -475,10 +475,11 @@ from controller and runtime Pods before creating Agents.
 ### Install and exercise the platform
 
 Follow [production installation](../guides/deploy/production-installation.md)
-for PostgreSQL, restricted roles, bootstrap and the CP Helm release. Precreate
-the bootstrap Secret before initialization. If initialization fails, check
-commit state and follow bootstrap recovery; do not reset the database or delete
-protected inputs automatically.
+for CP. Precreate the bootstrap Secret. On failure, check commit state before
+recovery. Preserve the database and protected inputs.
+
+Request [development mode](../reference/agents/deployment.md#development-mode) on deployment. Use a test credential. Without a Sandbox, Codex and its
+tools can read it.
 
 Grant the DP tenant worker and API bindings and the three CP bindings in
 [Agent preparation](../guides/deploy/production-agents.md#grant-tenant-rolebindings).
@@ -488,22 +489,20 @@ Create a private JSON fixture with `apiUrl` (loopback), `serviceKeyFile`,
 `dockerContext` (an explicit local Unix-socket context), `agentConfiguration`
 (the dedicated native Configuration create body), and `control` and `execution`
 objects. Each object needs `kubeconfigPath`, `kubernetesContext`, `release`, and
-`systemNamespace`. Set `harnessAuthMethod` to `api_key` (default) or `codex_pat`;
-provide its credential through `OPENAI_API_KEY` or `CODEX_ACCESS_TOKEN`, not the
-fixture. The pass covers only the selected method.
+`systemNamespace`. The test enrolls one static Source. For `harnessAuthMethod`
+`api_key` (default), set `OPENAI_API_KEY`. For `codex_pat`, set
+`CODEX_ACCESS_TOKEN`. Keep both out of the fixture.
 
 ```sh
 OCC_TEST_TWO_CLUSTER_CONFIG=/private/path/two-cluster.json \
   node --test tests/integration/kubernetes-two-cluster-real.test.mjs
 ```
 
-The selected test fails on missing inputs. It checks real model turns, workspace
-RPC, replacement and recovery. It stops and restores the selected DP node; do
-not run other tests against it concurrently.
-A failed run retains its Namespace. Delete its Agent, Configuration, Secret and
-seeded Presets through the API before deleting the Namespace. The test does not
-establish recovery after worker retry exhaustion or an aged node reconnect after
-its pairing code expires. Remote Codex plugin installation needs a separate
+The test checks model turns, workspace RPC, replacement and recovery. It
+restarts the DP node. Run it exclusively. After failure, delete the Agent,
+Configuration, Source and seeded Presets before deleting the Namespace.
+Recovery after retry exhaustion and reconnect with an expired pairing code
+remain unverified. Remote Codex plugin installation needs a separate
 ChatGPT-backed credential and proof.
 
 ### Upgrade the execution chart

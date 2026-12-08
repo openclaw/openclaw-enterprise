@@ -19,9 +19,9 @@ See [private setup](../guides/deploy/workspace-routing.md#configure-private-rout
 | OCC API                   | Caller authorization, endpoint derivation through Compute, and native file RPCs using the mounted service key.                                                       |
 | OCC worker                | Compute enrolls native nodes with the mounted service key and that Agent revision's enrollment Secrets.                                                              |
 
-The proxy Pods inherit `controlPlane.nodeSelector` from Helm values, keeping
-credential verification on the trusted OCC pool. Install the separately managed
-Envoy Gateway and cert-manager controllers on trusted nodes as well.
+Proxy Pods inherit `controlPlane.nodeSelector`, keeping credential checks on the
+trusted OCC pool. Run Envoy Gateway and cert-manager controllers on trusted
+nodes too.
 
 The shared Gateway and certificate resources are in the Helm release namespace.
 Envoy's proxy Service and Pods are in `envoyNamespace`. Each Agent's HTTPRoute
@@ -170,10 +170,10 @@ cert-manager generates and renews key material.
 | Root CA     | 87,600 hours       | 720 hours           | ECDSA P-256; `isCA: true`; key rotation policy `Never`. |
 | Listener    | 2,160 hours        | 720 hours           | DNS name equals the routing hostname.                   |
 
-The API and worker Pods receive only the root Secret's public `tls.crt`, mounted
-as `ca.crt`, and load it through `NODE_EXTRA_CA_CERTS`. Each waits for the Secret
-before starting. The CA signing key is never mounted into OCC. Normal CA and
-hostname verification remain enabled; OCC does not pin the listener leaf.
+API and worker Pods mount only the root Secret's public `tls.crt` as `ca.crt`
+via `NODE_EXTRA_CA_CERTS`, waiting for the Secret before starting. The CA
+signing key is never mounted into OCC. Standard CA and hostname verification
+remain enabled without leaf pinning.
 
 For an external issuer, set `issuerRef.name`, `kind`, and `group`. For
 `tlsMode: existingSecret`, Helm omits Issuers and Certificates; supply
@@ -184,12 +184,16 @@ CA trust (otherwise Node uses default trust). Keep CA, listener, service-key,
 and credential Secrets distinct.
 
 OCC rereads the service-key file per operation, allowing projected Secret
-updates without an API restart after Envoy observes them (not atomic across
-both). Node loads extra CA trust at startup, so trust changes require restarting
-API and worker Pods and replacing Harness workloads, which capture a public CA
-snapshot at launch. Listener renewal under an existing CA needs no trust change.
+updates without API restart once Envoy observes them (not atomic across both).
+Node loads extra CA trust at startup, so CA changes require restarting
+API/worker Pods and replacing Harness workloads, which snapshot the CA at
+launch. Listener renewal under an existing CA needs no trust change.
 
 ## Routing configuration
+
+Set `gatewayRouting.envoyImage` to an approved digest reference to pin the
+Gateway data plane in the chart's EnvoyProxy. Omit it to leave image selection
+to Envoy Gateway. This setting is independent of the channel egress image.
 
 When Helm runs OCC, configure routing **only in Helm values**. Startup rejects
 `drivers.compute.configuration.gatewayRouting` in the Installation, even when

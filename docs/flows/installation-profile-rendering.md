@@ -1,7 +1,7 @@
 ---
 created: 2026-09-28
-updated: 2026-12-03
-last_updated_session: authoring-run/bade3596-b567-40b2-8c73-884e186a2a89
+updated: 2026-12-05
+last_updated_session: authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5
 ---
 
 # Installation Profile Rendering Flow
@@ -82,9 +82,10 @@ Rendering does not resolve hosted provider addresses.
 Closed sections reject unknown fields, including unused readiness flags;
 OpenClaw rejects Codex-only inputs.
 
-Startup consumes no discovery or runtime token values. Preflight directs
-operators to add `codex_pat` later through a same-Namespace Secret or the
-Console. Only `codex.managedServiceAccounts` enables optional managed issuance.
+The renderer does not enroll credentials. Codex preflight directs operators
+to select an account Source for hosted discovery and a static Source for
+direct model startup. Only `codex.managedServiceAccounts` enables optional
+managed issuance.
 
 Preflight enforces Helm's lowercase release-name syntax and 53-character limit
 for `controlPlane.releaseName`. `controlPlane.namespace`, optional
@@ -300,6 +301,7 @@ activation, and repository registry creation need separate evidence.
 
 ## Changelog
 
+- 2026-12-05 05:42: Explain when operators select Codex Sources. (authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5 - 4ee79c7f25f88d07c9a93c39a3d19b718457c843)
 - 2026-12-03 16:46: Keep routing in Helm values. (authoring-run/bade3596-b567-40b2-8c73-884e186a2a89 - fce5826eed04134aa78562459aac4635bbd83cdd)
 - 2026-11-24 10:41: Render unrestricted API and refresh Worker egress without provider CIDRs. (authoring-run/327102e0-6dec-42cc-b735-3c5cfe2874d3 - 219356409a900924f407bb247b6bc064710a218a)
 

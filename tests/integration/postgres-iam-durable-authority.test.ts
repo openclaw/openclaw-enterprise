@@ -45,13 +45,13 @@ const authorityPermissions: readonly Permission[] = [
 const ordinaryPermissions: readonly Permission[] = [
   { resourceKind: "namespace", action: "read" },
   { resourceKind: "configuration", action: "read" },
-  { resourceKind: "secret", action: "read" },
-  { resourceKind: "secret", action: "operate" },
   { resourceKind: "agent", action: "read" },
   { resourceKind: "agent", action: "update" },
   { resourceKind: "agent", action: "deploy" },
 ];
 const ownerPermissions: readonly Permission[] = [
+  { resourceKind: "credential_source", action: "read" },
+  { resourceKind: "credential_source", action: "operate" },
   { resourceKind: "preset", action: "read" },
   { resourceKind: "preset", action: "update" },
   { resourceKind: "preset", action: "delete" },
@@ -248,7 +248,8 @@ async function createFixture(t: TestContext) {
     );
     await authentication.provisionPasswordAccount(prepared, seed, audit, external);
   };
-  const instanceId = await controller.activateTokenServiceInstance("durable-oauth", randomUUID());
+  const storeIdentity = randomUUID();
+  const instanceId = await controller.activateTokenServiceInstance("durable-oauth", storeIdentity);
   const tokenOwner = new OCCTokenServiceDriver(
     "durable-oauth",
     controller.installation.id,
@@ -409,6 +410,7 @@ async function createFixture(t: TestContext) {
     iam,
     request,
     controllerWith,
+    storeIdentity,
     createApp,
     reset,
     withdraw,
@@ -767,6 +769,7 @@ test(
       const controller = f.controllerWith(
         policy(true),
         {
+          gatewayStartupSourceDelivery: (_, owner) => owner.implementation === "occ/token-service",
           backends: [
             {
               id: "durable-github",
@@ -777,6 +780,10 @@ test(
           ],
         },
         { policyMode: "built-in", policy: repo, backendId: "durable-github" },
+      );
+      await controller.activateTokenServiceInstance(
+        controller.selectedDriver("token_service").id,
+        f.storeIdentity,
       );
       const compute = repositoryCompute();
       controller.registerDriver(compute);
@@ -794,13 +801,14 @@ test(
         ),
         201,
       );
-      const secret = data<{ ref: { kind: "secret"; namespaceId: string; id: string } }>(
-        await f.inject(
+      const source = data<{ id: string }>(
+        await f.request(
           "POST",
-          `/namespaces/${namespaceId}/secrets`,
+          `/namespaces/${namespaceId}/credential-sources`,
           {
             name: "Durable repository model " + randomUUID(),
-            value: "fixture-model-" + randomUUID(),
+            type: "static",
+            secret: "fixture-model-" + randomUUID(),
           },
           app,
         ),
@@ -813,7 +821,8 @@ test(
           {
             name: "Durable repository approval",
             configurationId: configuration.id,
-            harnessAuth: { method: "api_key", source: secret.ref },
+            harnessAuth: { method: "credential_source", sourceId: source.id },
+            credentialSources: [{ sourceId: source.id }],
             repositoryAccess: {
               defaultProfile: "git-write",
               repositories: [{ repositoryRef: "fixture-repository", profile: "git-read" }],
@@ -925,7 +934,7 @@ test(
           await f.request(
             "POST",
             `/namespaces/${namespaceId}/agents/${candidate.agent.id}/deploy`,
-            undefined,
+            { development: true },
             candidate.app,
           ),
           202,
