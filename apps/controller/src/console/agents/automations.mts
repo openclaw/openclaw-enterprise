@@ -328,6 +328,7 @@ export function renderAgentAutomations(
     fallback,
     request,
     success,
+    unknownOutcome = "The change may have taken effect. Close this dialog and refresh automations to check the job. Do not retry while the outcome is unclear.",
   }: {
     modal: HTMLDialogElement;
     form: HTMLFormElement;
@@ -336,6 +337,7 @@ export function renderAgentAutomations(
     fallback: string;
     request: () => (() => Promise<void>) | undefined;
     success: string;
+    unknownOutcome?: string;
   }) {
     const result = element("div");
     const cancel = button("Cancel", () => modal.close());
@@ -406,7 +408,7 @@ export function renderAgentAutomations(
               ? "The Gateway rejected these values. Check the name, prompt, and schedule."
               : failure.status === 429
                 ? "Too many requests. Wait a moment and try again."
-                : "The change could have been saved. Close this dialog and refresh automations before trying again.";
+                : unknownOutcome;
         result.replaceChildren(
           statusBlock("danger", fallback, withRequestId(detail, failure.requestId)),
         );
@@ -435,6 +437,9 @@ export function renderAgentAutomations(
       opener,
       fallback: "Could not save automation",
       success: job ? "Automation updated." : "Automation created.",
+      unknownOutcome: job
+        ? undefined
+        : "The automation may have been created. Close this dialog, refresh automations, and check all pages for a match. An enabled one-time automation may already have run and been removed. Do not retry while the outcome is unclear.",
       request: () => {
         const fields = values();
         const changes = initial ? automationChanges(initial, fields) : fields;

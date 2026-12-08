@@ -15,6 +15,7 @@ export const AutomationsEmpty = story("agentAutomationsEmpty");
 export const AutomationsLoading = story("agentAutomationsLoading");
 export const AutomationsGatewayUnavailable = story("agentAutomationsUnavailable");
 export const AutomationsAccessDenied = story("agentAutomationsDenied");
+export const AutomationCreateOutcomeUnknown = story("agentAutomationCreateOutcomeUnknown");
 export const ChannelsAccessUnconfirmedOnRefocus = story("channelsAccessUnconfirmedOnRefocus", {
   openInNewTab: true,
 });

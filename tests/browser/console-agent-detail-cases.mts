@@ -2380,6 +2380,7 @@ export function registerSettingsRefocusAndTabsCases(detailApp: ReturnType<typeof
       "Repositories",
       "Credentials",
       "Workspace files",
+      "Automations",
       "Policy denials",
       "Deployment",
       "Access",

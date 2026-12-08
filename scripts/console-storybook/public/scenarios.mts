@@ -348,6 +348,20 @@ const authoredScenarios = {
     description: "A member can see the Agent but cannot operate its automations.",
     rules: [{ suffix: "/automations", status: 403, code: "FORBIDDEN" }],
   } satisfies LocalScenario,
+  agentAutomationCreateOutcomeUnknown: {
+    group: "Pages/Agent detail",
+    name: "Automation create outcome unknown",
+    path: `${revision}&tab=automations`,
+    deployed: true,
+    automations: "empty",
+    description: "The Gateway may have accepted an automation, but the list has no matching job.",
+    steps: [
+      "Choose New automation, enter a name and prompt, then create the automation.",
+      "Check that Create is disabled and the warning says not to retry while the outcome is unclear.",
+      "Close the dialog and refresh. An empty list does not confirm that the job did not run.",
+    ],
+    rules: [{ method: "POST", suffix: "/automations", status: 503, code: "UNKNOWN_OUTCOME" }],
+  } satisfies LocalScenario,
   runtimeImages: {
     group: "Pages/Navigation",
     name: "Debug runtime images",

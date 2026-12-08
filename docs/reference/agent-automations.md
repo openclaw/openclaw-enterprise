@@ -59,6 +59,8 @@ permission checks or qualify scheduled MCP use.
 Mutations use the existing Origin and CSRF protection. A stale revision returns
 a conflict. A stopped or unavailable Agent cannot serve these requests.
 
+## Unanswered automation mutations
+
 If you lose the response or OCC returns `UNKNOWN_OUTCOME`, the change may
 have taken effect. After POST, if you have no job ID, list the Agent's jobs,
 check all pages, and inspect possible matches. If none match, the create

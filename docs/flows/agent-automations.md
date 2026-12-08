@@ -60,9 +60,13 @@ loads the shared Gateway key and connects with the machine identity’s
 Native cron owns job IDs, schedule normalization, execution, and run history.
 OCC returns the result and audits successful mutations. It returns
 `UNKNOWN_OUTCOME` if the Gateway may have received a mutation but OCC could
-not verify the result. The Console asks the user to refresh the list before
-trying the write again. The native Control UI reads the same job from the
-Gateway for administrators.
+not verify the result. The Console keeps submit disabled in that dialog and
+warns the operator not to repeat the request while the outcome is unclear.
+After an unanswered create, the Console tells the operator to check all pages
+for a match. An empty list does not prove that the job did not run. See
+[Agent automations](../reference/agent-automations.md#unanswered-automation-mutations)
+for recovery guidance.
+The native Control UI reads the same job from the Gateway for administrators.
 
 ## Debugging and Verification
 
