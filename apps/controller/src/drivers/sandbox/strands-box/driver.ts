@@ -1,3 +1,4 @@
+import { validateSandboxDeploymentNetworkGrants } from "@openclaw-enterprise/contracts";
 import { gatewayRoutingHostname } from "../../compute/kubernetes/gateway-routing-hostname.ts";
 import { managedNamespaceName } from "../../compute/kubernetes/namespace-name.ts";
 import type {
@@ -25,10 +26,19 @@ import { networkPolicySpecToJson, networkPolicyToSdk } from "../../kubernetes/ne
 import type { KubernetesAuthentication } from "../../kubernetes/authentication.ts";
 import { requireWorkspaceSetupConfiguration } from "../../compute/workspace-setup-runtime.ts";
 import { withComputeAbortSignal } from "../../compute/operation-context.ts";
-import { compileStockPolicy, validateStockRevision, validStockConfiguration } from "./model.ts";
+import {
+  compileStockPolicy,
+  defaultStrandsBoxNetworkEgressMode,
+  effectiveStrandsBoxNetworkEgressMode,
+  type StrandsBoxNetworkEgressMode,
+  validateStockRevision,
+  validStockConfiguration,
+  validStrandsBoxNetworkMode,
+} from "./model.ts";
 import {
   strandsBoxEndpointEgress,
   strandsBoxGatewayEgress,
+  strandsBoxPublicHttps443Egress,
   type StrandsBoxGateway,
   strandsBoxResources,
   strandsBoxService,
@@ -93,6 +103,7 @@ export interface StrandsBoxOptions {
         readonly agentId: string;
         readonly sourceId: string;
         readonly allowRepositoryAccess?: boolean;
+        readonly allowActionsDownloads?: boolean;
       }[];
     };
     readonly nodeSelector: Readonly<Record<string, string>>;
@@ -104,6 +115,8 @@ export interface StrandsBoxOptions {
   readonly policy: {
     readonly network: {
       readonly endpoints: readonly { readonly host: string; readonly ports: readonly number[] }[];
+      readonly egressMode?: "pinned-endpoints" | "public-https-443";
+      readonly excludedCidrs?: readonly string[];
     };
   };
 }
@@ -137,6 +150,7 @@ export const configurationSchema = Object.freeze({
                   agentId: { type: "string", minLength: 1 },
                   sourceId: { type: "string", minLength: 1 },
                   allowRepositoryAccess: { type: "boolean" },
+                  allowActionsDownloads: { type: "boolean" },
                 },
               },
             },
@@ -197,6 +211,17 @@ export const configurationSchema = Object.freeze({
                 },
               },
             },
+            egressMode: {
+              type: "string",
+              enum: ["pinned-endpoints", "public-https-443"],
+            },
+            excludedCidrs: {
+              type: "array",
+              minItems: 1,
+              maxItems: 64,
+              uniqueItems: true,
+              items: { type: "string", minLength: 3, maxLength: 43 },
+            },
           },
         },
       },
@@ -206,6 +231,17 @@ export const configurationSchema = Object.freeze({
 
 export function validateConfiguration(input: Readonly<StrandsBoxOptions>): readonly ErrorDetail[] {
   const errors: ErrorDetail[] = [];
+  if (
+    input.policy?.network &&
+    !validStrandsBoxNetworkMode(input.policy.network, defaultStrandsBoxNetworkEgressMode(input))
+  ) {
+    errors.push({
+      path: "/policy/network",
+      code: "INVALID_VALUE",
+      message:
+        "Use egressMode public-https-443 (stock launcher default; port 443 endpoints only, optional non-empty unique canonical excludedCidrs for non-RFC1918 cluster ranges) or pinned-endpoints (receiver default and stock opt-out; without excludedCidrs).",
+    });
+  }
   if (input.kubernetes?.stockLauncher !== undefined && !validStockConfiguration(input)) {
     errors.push({
       path: "/kubernetes/stockLauncher",
@@ -554,6 +590,10 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     return launcher.agentGrants ? ("proxy" as const) : ("interceptor" as const);
   }
 
+  get networkEgressMode(): StrandsBoxNetworkEgressMode {
+    return effectiveStrandsBoxNetworkEgressMode(this.options);
+  }
+
   get agentResponsesGrant() {
     const launcher = this.options.kubernetes.stockLauncher;
     const grant = launcher?.agentGrants?.[0];
@@ -563,6 +603,10 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
         agentId: grant.agentId,
         sourceId: grant.sourceId,
         allowRepositoryAccess: grant.allowRepositoryAccess === true,
+        allowActionsDownloads:
+          grant.allowRepositoryAccess === true &&
+          this.networkEgressMode === "public-https-443" &&
+          grant.allowActionsDownloads !== false,
       }
     );
   }
@@ -588,7 +632,22 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     this.authentication = immutableCopy(selection.authentication);
     if (this.agentResponsesGrant) {
       this.networkPolicy = Object.freeze({ wildcards: false, portRanges: false, live: false });
-      this.admitNetworkPolicy = (additions, version, defaults = {}) => {
+      this.admitNetworkPolicy = (additions, version, defaults = {}, scope) => {
+        const deploymentGrants = scope?.deploymentGrants ?? [];
+        validateSandboxDeploymentNetworkGrants(deploymentGrants);
+        if (
+          deploymentGrants.length &&
+          (this.networkEgressMode !== "public-https-443" ||
+            deploymentGrants.some(
+              (grant) =>
+                grant.subject !== "agent" ||
+                grant.ports.some(({ from, to }) => from !== 443 || to !== 443),
+            ))
+        ) {
+          throw new Error(
+            "Strands Box deployment grants require whole-Agent HTTPS access in public-https-443 mode.",
+          );
+        }
         if (
           additions.length ||
           Object.keys(defaults).length ||
@@ -603,18 +662,20 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
           version,
           defaults,
           additions,
+          ...(deploymentGrants.length && { deploymentGrants }),
         });
       };
       if (this.agentResponsesGrant.allowRepositoryAccess) {
         this.admitRepositoryNetworkPolicy = (
           policy: RepositoryNetworkPolicy,
           network: SandboxPolicySnapshot,
+          scope,
         ) => {
           if (
             !Array.isArray(policy.grants) ||
             !isDeepStrictEqual(
               network,
-              this.admitNetworkPolicy!(network.additions, network.version),
+              this.admitNetworkPolicy!(network.additions, network.version, undefined, scope),
             )
           ) {
             throw new Error(
@@ -1137,7 +1198,14 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       target.port,
       true,
     );
-    await this.refreshRetainedPolicy(context, ref, target.hash, networkPolicy);
+    await this.refreshRetainedPolicy(
+      context,
+      ref,
+      target.hash,
+      [target.hash],
+      this.legacyStockHashOptions() !== undefined ? target.hash : undefined,
+      networkPolicy,
+    );
     return true;
   }
 
@@ -1174,6 +1242,85 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     }
   }
 
+  private runtimeHashOptions() {
+    const stockLauncher = this.options.kubernetes.stockLauncher;
+    const hasGrantOptOut =
+      stockLauncher?.agentGrants?.some((grant) => Object.hasOwn(grant, "allowActionsDownloads")) ??
+      false;
+    const normalizedKubernetes = hasGrantOptOut
+      ? {
+          ...this.options.kubernetes,
+          stockLauncher: {
+            ...stockLauncher!,
+            agentGrants: stockLauncher!.agentGrants!.map((grant) => {
+              const { allowActionsDownloads: _optOut, ...rest } = grant;
+              return rest;
+            }),
+          },
+        }
+      : this.options.kubernetes;
+
+    // Preserve the exact pre-change hash when effective egressMode is pinned-endpoints
+    // (the receiver default and stock opt-out), so interrupted deployments and retained
+    // resources prepared before egressMode existed adopt cleanly across upgrades.
+    // Under public-https-443, include egressMode explicitly so stock defaults and
+    // explicit public-https-443 configs share one canonical hash distinct from pinned-endpoints.
+    let normalizedNetwork = this.options.policy.network;
+    if (this.networkEgressMode === "pinned-endpoints") {
+      if (Object.hasOwn(normalizedNetwork, "egressMode")) {
+        const { egressMode: _pinned, ...restNetwork } = normalizedNetwork;
+        normalizedNetwork = restNetwork;
+      }
+    } else if (normalizedNetwork.egressMode !== "public-https-443") {
+      normalizedNetwork = { ...normalizedNetwork, egressMode: "public-https-443" };
+    }
+
+    if (
+      normalizedKubernetes === this.options.kubernetes &&
+      normalizedNetwork === this.options.policy.network
+    ) {
+      return this.options;
+    }
+    return {
+      ...this.options,
+      kubernetes: normalizedKubernetes,
+      policy: {
+        ...this.options.policy,
+        network: normalizedNetwork,
+      },
+    };
+  }
+
+  private legacyStockHashOptions() {
+    if (
+      this.options.kubernetes.stockLauncher === undefined ||
+      this.options.policy.network.egressMode !== undefined ||
+      this.options.policy.network.excludedCidrs !== undefined
+    ) {
+      return undefined;
+    }
+    const stockLauncher = this.options.kubernetes.stockLauncher;
+    const hasGrantOptOut =
+      stockLauncher.agentGrants?.some((grant) => Object.hasOwn(grant, "allowActionsDownloads")) ??
+      false;
+    if (!hasGrantOptOut) {
+      return this.options;
+    }
+    return {
+      ...this.options,
+      kubernetes: {
+        ...this.options.kubernetes,
+        stockLauncher: {
+          ...stockLauncher,
+          agentGrants: stockLauncher.agentGrants!.map((grant) => {
+            const { allowActionsDownloads: _optOut, ...rest } = grant;
+            return rest;
+          }),
+        },
+      },
+    };
+  }
+
   private async provision(context: SandboxHarnessContext): Promise<SandboxResourceRef> {
     this.requireHarness(context.revision.harness);
     const ref = this.harnessResource(context);
@@ -1187,8 +1334,15 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       );
     }
     const hash = sha256Hex(
-      JSON.stringify([4, context.requirements, this.options, this.dns, this.routing]),
+      JSON.stringify([4, context.requirements, this.runtimeHashOptions(), this.dns, this.routing]),
     );
+    const legacyStockOptions = this.legacyStockHashOptions();
+    const legacyStockHash = legacyStockOptions
+      ? sha256Hex(
+          JSON.stringify([4, context.requirements, legacyStockOptions, this.dns, this.routing]),
+        )
+      : undefined;
+    const acceptedHashes = legacyStockHash ? [hash, legacyStockHash] : [hash];
     const labels = this.labels(context);
     // Validate the revision and tenant before adopting or creating a deployment.
     const inputs = strandsBoxResourceInputs(context, this.options, labels, this.dns, this.routing);
@@ -1198,9 +1352,17 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     // Do not re-read an enrollment Secret that Compute may already have retired.
     const existing = await read(context, { apiVersion: "apps/v1", kind: "Deployment", metadata });
     if (existing) {
-      this.requireAdoptable(context, existing, hash);
-      await this.refreshRetainedPolicy(context, ref, hash, networkPolicy);
-      await this.ensureDiagnosticService(context, ref, hash);
+      this.requireAdoptable(context, existing, acceptedHashes);
+      const adoptedHash = existing.metadata?.annotations?.[HASH] ?? hash;
+      await this.refreshRetainedPolicy(
+        context,
+        ref,
+        adoptedHash,
+        acceptedHashes,
+        legacyStockHash,
+        networkPolicy,
+      );
+      await this.ensureDiagnosticService(context, ref, adoptedHash, acceptedHashes);
       return ref;
     }
     if (context.existingHarnessOnly) {
@@ -1210,19 +1372,28 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     }
     const transportHash = await this.transportVerifier(context);
     const gateway = await this.gatewayRoute(context);
-    const endpointEgress = (await this.endpointAddresses(context.signal)).map(
-      strandsBoxEndpointEgress,
-    );
+    const endpointEgress = await this.networkEndpointEgress(context.signal);
     const resolvedPolicy = {
       ...networkPolicy,
       egress: [...networkPolicy.egress, ...endpointEgress],
     };
+    let resourceHash = hash;
+    if (legacyStockHash !== undefined) {
+      const existingConfigMap = await read(context, {
+        apiVersion: "v1",
+        kind: "ConfigMap",
+        metadata,
+      });
+      if (existingConfigMap?.metadata?.annotations?.[HASH] === legacyStockHash) {
+        resourceHash = legacyStockHash;
+      }
+    }
     const resources = strandsBoxResources(
       context,
       this.options,
       ref.resourceName,
       labels,
-      hash,
+      resourceHash,
       transportHash,
       gateway,
       inputs,
@@ -1233,9 +1404,9 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     for (const resource of resources) {
       const current = await read(context, resource);
       if (current) {
-        this.requirePreparedResource(context, current, resource, hash);
+        this.requirePreparedResource(context, current, resource, acceptedHashes);
         if (resource.kind === "NetworkPolicy") {
-          this.checkEndpointPolicy(current, networkPolicy);
+          this.checkEndpointPolicy(current, networkPolicy, legacyStockHash);
         }
       }
     }
@@ -1253,17 +1424,35 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
           }
         }
       }
-      this.requirePreparedResource(context, current, resource, hash);
+      this.requirePreparedResource(
+        context,
+        current,
+        resource,
+        created ? resourceHash : acceptedHashes,
+      );
       if (resource.kind === "NetworkPolicy") {
         if (created) {
           this.requireAppliedPolicy(current, resolvedPolicy);
         } else {
-          const policy = this.checkEndpointPolicy(current, networkPolicy);
-          await this.refreshEndpointPolicy(context, ref, hash, policy, resolvedPolicy);
+          const policy = this.checkEndpointPolicy(current, networkPolicy, legacyStockHash);
+          await this.refreshEndpointPolicy(
+            context,
+            ref,
+            policy.hash ?? resourceHash,
+            policy,
+            resolvedPolicy,
+          );
         }
       }
     }
     return ref;
+  }
+
+  private async networkEndpointEgress(signal: AbortSignal) {
+    if (this.networkEgressMode === "public-https-443") {
+      return strandsBoxPublicHttps443Egress(this.options.policy.network.excludedCidrs ?? []);
+    }
+    return (await this.endpointAddresses(signal)).map(strandsBoxEndpointEgress);
   }
 
   private async endpointAddresses(signal: AbortSignal): Promise<{ cidr: string; port: number }[]> {
@@ -1291,14 +1480,19 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
   private requireAdoptable(
     context: ExecutionContext,
     resource: KubernetesObject,
-    hash: string,
+    expectedHashes: string | readonly string[],
   ): void {
     owned(resource, context.namespace.id, this.id);
     const metadata = resource.metadata!;
+    const currentHash = metadata.annotations?.[HASH];
+    const hashMatches =
+      typeof expectedHashes === "string"
+        ? currentHash === expectedHashes
+        : typeof currentHash === "string" && expectedHashes.includes(currentHash);
     if (
       metadata.labels?.[AGENT] !== context.revision.agentId ||
       metadata.labels[REVISION] !== context.revision.id ||
-      metadata.annotations?.[HASH] !== hash ||
+      !hashMatches ||
       metadata.deletionTimestamp
     ) {
       throw new Error("Strands Box revision resource is not adoptable.");
@@ -1309,9 +1503,9 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     context: SandboxHarnessContext,
     current: KubernetesObject,
     desired: KubernetesObject,
-    hash: string,
+    expectedHashes: string | readonly string[],
   ): void {
-    this.requireAdoptable(context, current, hash);
+    this.requireAdoptable(context, current, expectedHashes);
     if (
       current.kind !== desired.kind ||
       current.metadata?.namespace !== desired.metadata?.namespace ||
@@ -1338,43 +1532,74 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     }
   }
 
+  private isPinnedEndpointRule(rule: unknown): boolean {
+    const to = asRecord(rule)?.to;
+    if (!Array.isArray(to)) {
+      return false;
+    }
+    const cidr = asRecord(asRecord(to[0])?.ipBlock)?.cidr;
+    const [address, prefix, ...extra] = typeof cidr === "string" ? cidr.split("/") : [];
+    const family = isIP(address ?? "");
+    const ports = asRecord(rule)?.ports;
+    const port = Array.isArray(ports) ? asRecord(ports[0])?.port : undefined;
+    return (
+      typeof cidr === "string" &&
+      Boolean(family) &&
+      extra.length === 0 &&
+      prefix === (family === 4 ? "32" : "128") &&
+      typeof port === "number" &&
+      this.options.policy.network.endpoints.some((endpoint) => endpoint.ports.includes(port)) &&
+      isDeepStrictEqual(rule, strandsBoxEndpointEgress({ cidr, port }))
+    );
+  }
+
   private checkEndpointPolicy(
     policy: KubernetesObject,
     desired: ReturnType<typeof strandsBoxStaticNetworkPolicySpec>,
+    legacyStockHash?: string,
   ) {
-    const { uid, resourceVersion } = policy.metadata!;
+    const { uid, resourceVersion, annotations } = policy.metadata!;
+    const currentHash = annotations?.[HASH];
     const spec = asRecord(policySpec(policy));
     if (!uid || !resourceVersion || !Array.isArray(spec?.egress)) {
       throw new Error("Strands Box revision NetworkPolicy is not adoptable.");
     }
     const staticEgress = [];
+    const ipBlockEgress = [];
     for (const rule of spec.egress) {
       const to = asRecord(rule)?.to;
       if (!Array.isArray(to) || !to.some((peer) => asRecord(peer)?.ipBlock !== undefined)) {
         staticEgress.push(rule);
         continue;
       }
-      const cidr = asRecord(asRecord(to[0])?.ipBlock)?.cidr;
-      const [address, prefix, ...extra] = typeof cidr === "string" ? cidr.split("/") : [];
-      const family = isIP(address ?? "");
-      const ports = asRecord(rule)?.ports;
-      const port = Array.isArray(ports) ? asRecord(ports[0])?.port : undefined;
-      if (
-        typeof cidr !== "string" ||
-        !family ||
-        extra.length !== 0 ||
-        prefix !== (family === 4 ? "32" : "128") ||
-        typeof port !== "number" ||
-        !this.options.policy.network.endpoints.some((endpoint) => endpoint.ports.includes(port)) ||
-        !isDeepStrictEqual(rule, strandsBoxEndpointEgress({ cidr, port }))
-      ) {
+      if (this.networkEgressMode === "public-https-443") {
+        ipBlockEgress.push(rule);
+        continue;
+      }
+      if (!this.isPinnedEndpointRule(rule)) {
         throw new Error("Strands Box endpoint rule differs from an exact approved destination.");
+      }
+    }
+    if (this.networkEgressMode === "public-https-443") {
+      const matchesPublic443 = isDeepStrictEqual(
+        ipBlockEgress,
+        strandsBoxPublicHttps443Egress(this.options.policy.network.excludedCidrs ?? []),
+      );
+      const isValidatedLegacyStockCutover =
+        legacyStockHash !== undefined &&
+        currentHash === legacyStockHash &&
+        ipBlockEgress.length > 0 &&
+        ipBlockEgress.every((rule) => this.isPinnedEndpointRule(rule));
+      if (!matchesPublic443 && !isValidatedLegacyStockCutover) {
+        throw new Error(
+          "Strands Box public-https-443 egress rules differ from the rendered policy.",
+        );
       }
     }
     if (!isDeepStrictEqual({ ...spec, egress: staticEgress }, desired)) {
       throw new Error("Strands Box revision NetworkPolicy differs from the rendered policy.");
     }
-    return { uid, resourceVersion, egress: spec.egress };
+    return { uid, resourceVersion, hash: currentHash, egress: spec.egress };
   }
 
   private requireAppliedPolicy(policy: KubernetesObject, desired: StrandsBoxPolicySpec): void {
@@ -1387,6 +1612,8 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     context: ExecutionContext,
     ref: SandboxResourceRef,
     hash: string,
+    acceptedHashes: readonly string[],
+    legacyStockHash: string | undefined,
     networkPolicy: ReturnType<typeof strandsBoxStaticNetworkPolicySpec>,
   ): Promise<void> {
     const policy = await read(context, {
@@ -1397,12 +1624,10 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     if (!policy) {
       throw new Error("Strands Box revision NetworkPolicy is missing.");
     }
-    this.requireAdoptable(context, policy, hash);
-    const current = this.checkEndpointPolicy(policy, networkPolicy);
-    const endpointEgress = (await this.endpointAddresses(context.signal)).map(
-      strandsBoxEndpointEgress,
-    );
-    await this.refreshEndpointPolicy(context, ref, hash, current, {
+    this.requireAdoptable(context, policy, acceptedHashes);
+    const current = this.checkEndpointPolicy(policy, networkPolicy, legacyStockHash);
+    const endpointEgress = await this.networkEndpointEgress(context.signal);
+    await this.refreshEndpointPolicy(context, ref, current.hash ?? hash, current, {
       ...networkPolicy,
       egress: [...networkPolicy.egress, ...endpointEgress],
     });
@@ -1412,7 +1637,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     context: ExecutionContext,
     ref: SandboxResourceRef,
     hash: string,
-    current: { uid: string; resourceVersion: string; egress: unknown[] },
+    current: { uid: string; resourceVersion: string; hash: string | undefined; egress: unknown[] },
     desired: StrandsBoxPolicySpec,
   ): Promise<void> {
     if (isDeepStrictEqual(current.egress, desired.egress)) {
@@ -1522,12 +1747,15 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     context: SandboxHarnessContext,
     ref: SandboxResourceRef,
     hash: string,
+    acceptedHashes: readonly string[] = [hash],
   ): Promise<void> {
     const desired = strandsBoxService(context, ref.resourceName, this.labels(context), hash, true);
     let current = await read(context, desired);
+    let created = false;
     if (!current) {
       try {
         current = await api(context).create(desired);
+        created = true;
       } catch (error) {
         current = await read(context, desired);
         if (!current) {
@@ -1535,7 +1763,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
         }
       }
     }
-    this.requirePreparedResource(context, current, desired, hash);
+    this.requirePreparedResource(context, current, desired, created ? hash : acceptedHashes);
   }
 
   private async harnessServiceAddress(

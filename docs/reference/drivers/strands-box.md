@@ -25,7 +25,7 @@ providerHarness:
 Before deployment, check `/opt/oce/runtime/provenance.json` in the Gateway
 image. Verify that `source` is `https://github.com/openclaw/openclaw` and
 `commit` matches the controller checkout’s `deploy/runtime/openclaw-source.json`.
-Check the image directly. Gateway readiness alone does not verify its provenance.
+Gateway readiness does not verify image provenance.
 Pin the image by digest and use it as the base for the companion image.
 
 The first Gateway issues workspace-node setup. The trusted file node reports
@@ -253,6 +253,7 @@ agentGrants:
     sourceId: <OpenAI Source ID>
     profile: openai-responses
     allowRepositoryAccess: true # optional: GitHub App repository access
+    allowActionsDownloads: true # default under stock public-https-443; set false to opt out
 ```
 
 Under `v8` `standalone` admission, this Source grant covers every process
@@ -267,8 +268,15 @@ are proposed.
 - **Read issues and pull requests.** With that endpoint and [both read permissions](../repository-credentials/access-levels.md#reading-private-issues-and-pull-requests), any process in the Agent revision can read by repository name or ID. Box rejects paths containing `%`, `;`, or `//`. After `/issues/` or `/pulls/`, it also rejects `..` or `.+` followed by another dot. These checks ignore the query string.
 - **Issue creation.** With that endpoint, [Console-managed access](../repository-credentials/access-levels.md#console-managed-access) through OCC TokenService can also let any process in the Agent revision file issues (`POST /repos/{owner}/{repo}/issues`). The reviewed selection must permit issue creation. The App and Source must allow Issues write, and every repository on the token must have Write access.
 - **No repository access.** Omit `allowRepositoryAccess` and leave `repositoryNetworkPolicyCeiling` empty.
-- **Direct API Sources.** Attach `static` or configured `manual` OAuth Sources in `agent.credentialSources` with safe placeholder names, list each DNS host on port `443` in `policy.network.endpoints` (no IPv4 literals or wildcards), and make sure no path covers another binding's path or a public route on the same host, including `github.com`/`api.github.com` (prefer Repository Access for repository workflows); sibling paths such as `/v1/reports/**` and `/v1/reports-archive/**` do not overlap. Box admits `/usr/bin/curl` only with direct API or repository bindings and serves each over `credsd://api_<N>` (`secret-sources = true`), never the launcher environment. Static keys omit `expires_at` and `-refresh` (verified via `materialProof`); OAuth hot-reloads via `-refresh`. Adding endpoints stops refresh on running revisions until redeploy.
+- **Direct API Sources.** Bind `static` or configured `manual` OAuth Sources through `agent.credentialSources`. Use safe placeholder names and exact DNS endpoints on port 443; reject overlapping binding or public paths, including GitHub routes. Sibling prefixes such as `/v1/reports/**` and `/v1/reports-archive/**` remain disjoint. Box permits `/usr/bin/curl` with direct or repository bindings and serves credentials over `credsd://api_<N>` (`secret-sources = true`), outside the launcher environment. Static material omits expiry and refresh; OAuth hot-reloads through `-refresh`. Adding endpoints stops refresh until redeployment.
 - **Node seccomp profile.** Regenerate [stock node profiles](../../../deploy/runtime/strands-box/profiles/README.md) with `seccomp.py`; stock requires the private PID namespace and `0x1026` remount for `git`, `gh` and `curl`.
+- **Network mode.** Stock uses `policy.network.egressMode: public-https-443`:
+  TCP 443, excluding private, reserved and metadata ranges. Add canonical
+  `policy.network.excludedCidrs` for uncovered cluster ranges. Cedar enforces hosts
+  and methods. `pinned-endpoints` (receiver default) forbids `excludedCidrs`
+  and disables downloads. [Downloads](../repository-credentials/access-levels.md#github-actions-download-egress)
+  require `allowRepositoryAccess: true`; `allowActionsDownloads: false` disables
+  new admission.
 
 #### Rotation and retirement limits
 

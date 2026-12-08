@@ -129,6 +129,7 @@ export const CreatePresetMultiline = story("createPresetMultiline");
 export const CreatePresetMultilineApplied = story("createPresetMultilineApplied");
 export const ExistingCredentialSourceLoading = story("createExistingSourceLoading");
 export const ExistingCredentialSourceListFailure = story("createExistingSourceListFailure");
+export const DedicatedModelDeliveryUnavailable = story("createModelDeliveryUnavailable");
 export const ExistingCredentialSourceNoMatch = story("createExistingSourceNoMatch");
 export const CreateExistingCredentialSourceDenied = story("createExistingSourceDenied");
 export const CreateWithExistingCredentialSource = {

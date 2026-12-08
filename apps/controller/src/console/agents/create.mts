@@ -3111,6 +3111,19 @@ function renderAgentForm(
   }
   const usesModelSourcePicker = () => !binding;
   const dedicatedModelDelivery = () => installationCapabilities?.dedicatedModelDelivery;
+  function modelDeliveryRefusal() {
+    if (!capabilityDiscoveryDone) {
+      return "";
+    }
+    if (mode.value === "embedded") {
+      return installationCapabilities?.openclaw?.embeddedModelSources === true
+        ? ""
+        : "This Installation does not support Embedded model credential delivery.";
+    }
+    return dedicatedModelDelivery()
+      ? ""
+      : "This Installation does not support Dedicated model credential delivery. Ask an administrator to configure delivery before adding a credential.";
+  }
   const oauthDeliveryUnavailable = () =>
     !modelCredentialPolicy(mode.value, dedicatedModelDelivery(), "oauth").available;
   const usesNewStaticSource = () =>
@@ -3598,33 +3611,28 @@ function renderAgentForm(
     patOption.disabled = harness.value !== "codex" || dedicatedModelDelivery() === "interceptor";
     oauthOption.hidden = harness.value !== "codex";
     oauthOption.disabled = harness.value !== "codex" || oauthDeliveryUnavailable();
-    const newStatic = usesNewStaticSource();
     const existingSource = usesExistingModelSource();
     credentialLabel.textContent = usesPat ? "Service account token" : "API key";
-    transientCredentialField.hidden = usesOAuth || existingSource || !newStatic;
     let credentialMethod: "oauth" | "codex_pat" | "api_key" = "api_key";
     if (usesOAuth) {
       credentialMethod = "oauth";
     } else if (usesPat) {
       credentialMethod = "codex_pat";
     }
-    const modelSourcePurpose = modelCredentialPolicy(
-      mode.value,
-      dedicatedModelDelivery(),
-      credentialMethod,
-    ).purpose;
+    const policy = modelCredentialPolicy(mode.value, dedicatedModelDelivery(), credentialMethod);
+    const refusal = modelDeliveryRefusal();
+    const canEnroll = policy.available && !refusal;
+    const enteringKey = usesNewStaticSource() && canEnroll && !savedCredentialSource;
+    transientCredentialField.hidden = !enteringKey;
     modelSourcePicker.setAddNewLabel(usesOAuth ? "Sign in with OAuth" : "Add new credential…");
-    modelSourcePicker.setAddNewDisabled(
-      Boolean(savedConfiguration) || (usesOAuth && oauthDeliveryUnavailable()),
-    );
-    modelSourcePicker.setActive(usesModelSourcePicker(), modelSourcePurpose);
+    modelSourcePicker.setAddNewDisabled(Boolean(savedConfiguration) || !canEnroll);
+    modelSourcePicker.setActive(usesModelSourcePicker(), policy.purpose);
     modelSourcePicker.setDisabled(planLocked || Boolean(savedAgent || savedCredentialSource));
     let hint = "";
-    if (harness.value === "openclaw" && mode.value === "embedded") {
-      hint =
-        installationCapabilities?.openclaw?.embeddedModelSources === true
-          ? EMBEDDED_SOURCE_HINT
-          : "This Installation does not support Embedded model credential delivery.";
+    if (usesModelSourcePicker() && refusal) {
+      hint = refusal;
+    } else if (harness.value === "openclaw" && mode.value === "embedded") {
+      hint = EMBEDDED_SOURCE_HINT;
     } else if (usesOAuth && oauthDeliveryUnavailable()) {
       hint =
         dedicatedModelDelivery() === "interceptor"
@@ -3651,7 +3659,7 @@ function renderAgentForm(
     modelSourceHint.hidden = !hint;
     newCredentialHelp.textContent =
       "This credential will be saved as a Credential Source for reuse and bound to the Agent.";
-    savePatForDiscovery.hidden = !usesPat || !newStatic || Boolean(savedCredentialSource);
+    savePatForDiscovery.hidden = !usesPat || !enteringKey;
     updatePatEnrollment();
     if (usesPat) {
       apiKey.placeholder = "at-…";
@@ -3683,10 +3691,8 @@ function renderAgentForm(
       apiKey.placeholder = "sk-ant-…";
       credentialHelp.textContent = "Use an Anthropic API key for embedded OpenClaw.";
     }
-    apiKey.required = newStatic && !usesOAuth && !savedCredentialSource;
-    apiKey.disabled ||= Boolean(
-      savedCredentialSource || binding || usesOAuth || existingSource || !newStatic,
-    );
+    apiKey.required = enteringKey;
+    apiKey.disabled ||= !enteringKey;
     startOver.disabled = pending || outcomeUnknown || saved || Boolean(savedCredentialSource);
     // Shown only while it can act, so no unavailable action sits in the refusal.
     changePresetVariables.hidden = startOver.disabled;
@@ -3826,8 +3832,10 @@ function renderAgentForm(
 
   function modelSourceEnrollment() {
     const delivery = dedicatedModelDelivery();
-    if (mode.value === "dedicated" && delivery === undefined) {
+    const refusal = modelDeliveryRefusal();
+    if (refusal || (mode.value === "dedicated" && delivery === undefined)) {
       feedback.textContent =
+        refusal ||
         "The Installation's model credential delivery could not be checked. Retry after its capabilities are available.";
       return null;
     }

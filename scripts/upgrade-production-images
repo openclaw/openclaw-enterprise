@@ -4004,7 +4004,7 @@ poll_deployment_status() (
 # Match this run's last confirmed statuses to the recorded deployment order.
 # A saved reply on disk can be from a previous run.
 incomplete_agents() {
-  python3 - "$current" "$deployments" 3<&0 <<'PYTHON'
+  python3 - "$current" "$deployments" "$poll_remaining" "$timeout_seconds" 3<&0 <<'PYTHON'
 import json, os, re, stat, sys
 
 try:
@@ -4047,7 +4047,8 @@ with open(sys.argv[2], encoding="utf-8") as deployments, os.fdopen(3, encoding="
         label = "saved name " + json.dumps(name) if name else "name unavailable"
         observed = f"last confirmed status this run: {status}" if status else "no status confirmed this run"
         if i == current:
-            observed += ", polling stopped here"
+            remaining = max(0, int(sys.argv[3]))
+            observed += f", polling stopped here ({remaining} of {sys.argv[4]} seconds remained before this poll)"
         print(f"  - Agent {json.dumps(agent)} in Namespace {json.dumps(namespace)} ({label}), "
               f"deployment {json.dumps(deployment['deploymentId'])}: {observed}")
 PYTHON
@@ -4084,6 +4085,7 @@ fi
 last_statuses=("")
 while ((pending > 0)); do
   current=-1
+  poll_remaining=0
   ((SECONDS < deadline)) || deployment_timeout
   pending=0
   failed=0
@@ -4091,6 +4093,7 @@ while ((pending > 0)); do
   while IFS= read -r deployment; do
     json_fields "$deployment" namespace_id=namespaceId agent_id=agentId deployment_id=deploymentId
     status_file="$evidence_dir/status/$(json_file_name "$namespace_id--$agent_id--$deployment_id").json"
+    poll_remaining=$((deadline - SECONDS))
     status=$(poll_deployment_status "$namespace_id" "$agent_id" "$deployment_id" "$status_file")
     last_statuses[current]=$status
     ((++current))
