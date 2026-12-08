@@ -110,8 +110,8 @@ Uncertain creation retains evidence and lock.
 and live mappings. Invalid inputs or evidence yield `Cannot compare upgrade YAML`.
 `validate_candidate_inputs` rejects `slackProxy` and `api.channelDirectoryProxyUrl`
 before plan, apply or preflight. `scripts/upgrade-gateway-routing.py:validated_baseline`
-checks both files for equivalent routing. The helper compares the resulting
-copies and preserves the original files for recovery.
+checks both files for equivalent routing. The helper compares copies
+and preserves originals for recovery.
 Other exceptions cover curated Codex plugins, registration wrapping and
 retired `agentNativeAdmin.sharedCookieDomain`. Immutable switches require string keys.
 
@@ -130,7 +130,7 @@ Runtime upgrades record replacements and check draft images, sizes, baseline ver
 and Namespace readiness. Exclude stopped or deleting Agents. Allow pending repository cleanup.
 
 `deploymentInventorySnapshot` refuses missing or mismatched work in one State snapshot.
-Credential withdrawal is separate. It skips finished work. `findRevisionForBrowsing`
+Credential withdrawal skips finished work. `findRevisionForBrowsing`
 reports unreadable snapshots as unknown and propagates database or identity errors.
 `readDeploymentInventory` gives Compute ten seconds outside transactions, then
 rechecks fleet authorization and Driver selections. Owner failures return unknown.
@@ -174,13 +174,12 @@ commands run the migration's settlement check in a read-only transaction.
 The migration checks again before removing the old Sources. Cleanup advice
 requires a failed Job whose sole migration event confirms refusal.
 
-The API Job tests themes. Both Jobs check candidate startup with Helm routing
+The API Job tests themes. Both check candidate startup with Helm routing
 and token readability without database access.
 
 `connectionPlan` retains private OIDC CA mounts and database preload. A read-only
 `OCC_DATABASE_URL` query compares Installation IDs with OCC and the Secret
-(five seconds per statement or lock, 15 overall). Logs omit connection errors
-and rows.
+(five seconds per statement or lock, 15 overall). Logs omit connection errors and rows.
 
 `preflight_resume` checks history and writer identities before shutdown or Helm,
 even when stopped. Completed Helm releases skip these Jobs. Preflight verifies
