@@ -106,6 +106,8 @@
             ],
             "hidden": [
               "guides/deploy/eks-openshell-installation",
+              "guides/deploy/argocd-control-plane",
+              "guides/deploy/argocd-sync",
               "guides/README",
               "guides/repository-credentials/openshell-git-renewal",
               "guides/kubernetes-setup",
