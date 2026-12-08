@@ -438,6 +438,9 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     let tokenLifetimeMs = 3_600_000;
     let repeatedToken: string | undefined;
     let wrongRepository = false;
+    // GitHub answers each mint with this status while it is set.
+    let refuseMint: number | undefined;
+    let refusedMints = 0;
     let onRevokeRequest: (() => Promise<void>) | undefined;
     let abortAfterResponse: AbortController | undefined;
     let responseReady = false;
@@ -482,6 +485,13 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       createServer(tls, async (request, response) => {
         if (request.method === "DELETE" && request.url === "/installation/token") {
           await onRevokeRequest?.();
+        }
+        if (refuseMint && request.method === "POST" && request.url?.endsWith("/access_tokens")) {
+          refusedMints++;
+          request.resume();
+          response.writeHead(refuseMint, { "content-type": "application/json" });
+          response.end(JSON.stringify({ message: "Resource not accessible by integration" }));
+          return;
         }
         return github.handleRequest(request, response);
       }),
@@ -3547,6 +3557,50 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       assert.equal(github.issuesOfTokens.length, beforeRetry + 1);
       assert.equal(readRefreshSecretToken()?.version, retried.version);
 
+      // GitHub refuses a mint while a saved version waits for a broken recipient. The next
+      // mint waits 30 seconds while delivery continues to the recovered recipient.
+      recipientLabels["openclaw.dev/revision"] = otherId(revisionId);
+      try {
+        await advance(Date.parse(retried.expiresAt) - Date.now() - 40_000);
+        tokenLifetimeMs = 130_000;
+        assert.equal((await boxOwner.maintainGitSources(100)).deliveryFailed, true);
+        const saved = await readLatestMint();
+        assert.equal(saved.deliveryPending, true);
+        // Inside the 45-second window, delivery and minting alternate.
+        await advance(Date.parse(saved.expiresAt) - Date.now() - 40_000);
+        refuseMint = 403;
+        assert.equal((await boxOwner.maintainGitSources(100)).deliveryFailed, true);
+        await advance(1_000);
+        assert.equal((await boxOwner.maintainGitSources(100)).failed, true);
+        assert.equal(refusedMints, 1);
+        await advance(5_000);
+        assert.equal((await boxOwner.maintainGitSources(100)).deliveryFailed, true);
+        recipientLabels["openclaw.dev/revision"] = revisionId;
+        await advance(5_000);
+        // The mint turn during the wait delivers the saved version instead of asking GitHub.
+        const during = await boxOwner.maintainGitSources(100);
+        assert.equal(during.failed, false);
+        assert.equal(during.deliveryFailed, false);
+        assert.equal(refusedMints, 1);
+        assert.equal((await readReceipt()).deliveryPending, undefined);
+        assert.equal(readRefreshSecretToken()?.version, saved.version);
+      } finally {
+        recipientLabels["openclaw.dev/revision"] = revisionId;
+        refuseMint = undefined;
+        tokenLifetimeMs = 3_600_000;
+      }
+      // Two five-second scans have elapsed. Retry at 30 seconds, before the saved token expires.
+      const issuedBeforeWaitEnds = github.issuesOfTokens.length;
+      await advance(19_999);
+      await boxOwner.maintainGitSources(100);
+      assert.equal(github.issuesOfTokens.length, issuedBeforeWaitEnds);
+      await advance(1);
+      assert.ok(Date.parse((await readReceipt()).expiresAt) > Date.now());
+      await boxOwner.maintainGitSources(100);
+      assert.equal(github.issuesOfTokens.length, issuedBeforeWaitEnds + 1);
+      const resumed = await readLatestMint();
+      assert.equal(readRefreshSecretToken()?.version, resumed.version);
+
       const revocations = () =>
         github.trace.filter(
           ({ method, target }) => method === "DELETE" && target === "/installation/token",
@@ -3573,7 +3627,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         assert.ok(stillProjected?.value === earlier.credential);
         assert.equal(stillProjected.version, earlier.version);
         const seed = await rotateWithLifetime(300_000);
-        assert.ok(Date.parse(seed.expiresAt) < Date.parse(retried.expiresAt));
+        assert.ok(Date.parse(seed.expiresAt) < Date.parse(resumed.expiresAt));
         assert.equal(seed.renewalLeadMs, 120_000);
         assert.notEqual(seed.version, earlier.version);
         assert.equal(seed.deliveryPending, undefined);
