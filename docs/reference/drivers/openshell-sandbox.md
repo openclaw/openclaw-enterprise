@@ -76,33 +76,44 @@ drivers:
 
 Without `policy.filesystem`, read-only paths include `/bin`, `/usr`, `/lib`, `/proc`, `/dev/urandom`, `/etc`, `/var/log`, `/app`, and `/opt/devtools`. Writable paths include `/tmp`, `/dev/null`, the image workdir, approved mounts, and `/sandbox/.openclaw-runtime`.
 
-Explicit `policy.filesystem` replaces filesystem defaults. The Driver adds required mounts, the runtime root and `/tmp`. Include `/opt/devtools` in `policy.filesystem.readOnly` for packaged native tools. Deploy a new revision to change an existing Sandbox’s launch policy.
+Custom `policy.filesystem` replaces defaults. The Driver adds required mounts,
+the runtime root and `/tmp`. Include `/opt/devtools` in `policy.filesystem.readOnly` for packaged tools.
+Redeploy to change launch policy.
 
-Startup rejects unknown Kubernetes, policy, and Gateway readiness keys. Use quoted non-negative quantities in `kubernetes.agentResources`. Sizing uses `spec.template.resources`; operator mounts remain in `spec.template.driver_config`. Ephemeral-storage defaults are `256Mi` request and `1Gi` limit. Provider templates can override sizing; verify the rendered container resources. Legacy adoption and maintenance reject sizing in `driver_config`. Redeploy after upgrading. See [service-mode recovery](kubernetes-openshell-compute.md#lifecycle-and-retained-files).
+Startup rejects unknown Kubernetes, policy and Gateway readiness keys.
+Quote nonnegative `kubernetes.agentResources` quantities. Check rendered
+`spec.template.resources` for template overrides. Ephemeral storage defaults
+to `256Mi` requested, `1Gi` limit. Keep operator mounts in
+`spec.template.driver_config`. Legacy adoption and maintenance reject sizing
+there. [Redeploy after upgrading](kubernetes-openshell-compute.md#lifecycle-and-retained-files).
 
-In operator mode, `kubernetes.agentResourceOverrides` binds exact `namespaceId` and `agentId`
-pairs. Set `cpu` or `memory` in `requests` and `limits`. Omitted keys inherit
-`agentResources`. Startup rejects malformed IDs, duplicates, and requests above
-limits. Check scheduling before redeploying. Adoption requires an exact spec.
-Configure RuntimeClass in Kubernetes or OpenShell.
+Operator `kubernetes.agentResourceOverrides` sets `cpu` or `memory` in
+`requests` and `limits` per exact `namespaceId` and `agentId` pair.
+Omissions inherit `agentResources`. Startup rejects malformed IDs, duplicates
+and requests above limits. Check scheduling before redeploying. Adoption
+requires an exact spec. Configure RuntimeClass in Kubernetes or OpenShell.
 
-Set `policy.process.runAsUser` and `runAsGroup`. The pinned OpenShell runs
-Sandbox processes as the workload identity, normally `10001:10001`.
+Set `policy.process.runAsUser` and `runAsGroup` (normally `10001:10001`).
+Avoid uninspected `api.openai.com` rules that conflict with credential inspection.
 
-The credential provider already configures TLS inspection for `api.openai.com`.
-An uninspected rule for that host conflicts.
+Use unique policy names (reserve `workspace-node-enrollment`) and nonempty executable paths.
+Options include `enforcement` (`enforce|audit`) and `access` (`read_only|read_write|full`). Omit `tls` for inspection.
+`terminate` compiles identically. `skip` bypasses inspection. The Gateway
+rejects explicit `terminate` and `passthrough`.
 
-Use unique network policy names and nonempty executable paths (`workspace-node-enrollment` is reserved). Options: `enforcement: enforce|audit` and `access: read_only|read_write|full`. Omit `tls` for automatic TLS inspection (`tls: terminate` compiles identically; `tls: skip` bypasses inspection; the gateway rejects explicit `terminate`/`passthrough`). Endpoint `protocol` accepts `tcp`, `rest`, `websocket`, `graphql`, `sql` (lowercased), or omitted (`tcp` rejects `access`/`enforcement`; others require `access`; `sql` allows `audit` only; `json-rpc`/`mcp` are refused). `gatewayConfigured` is the only ServiceAccount mode and does not satisfy the per-Agent production requirement below.
+Omit endpoint `protocol` or use `tcp`, `rest`, `websocket`, `graphql` or
+`sql` (lowercased). TCP rejects access and enforcement. Other named protocols
+require access. SQL permits only audit. OpenShell rejects `json-rpc` and `mcp`.
+`gatewayConfigured` is the only ServiceAccount mode. It does not satisfy the
+per-Agent production requirement below.
 
 ### Public Git reads
 
 New revisions allow [public GitHub reads](../repository-credentials/access-levels.md#public-git-reads)
-even with `networkPolicies: []`. Set [`sandboxNetworkPolicyDefaults: []`](../sandbox-policies.md#authority-and-admission)
-at the Installation root to disable optional rules. Remove overlapping Agent additions or
-opt out before saving or deploying.
-
-Before downgrading, retire affected revisions. Restore a nonempty
-`networkPolicies` list and remove `sandboxNetworkPolicyDefaults`.
+even with `networkPolicies: []`. Remove overlaps before saving or deploying,
+or disable optional rules with [`sandboxNetworkPolicyDefaults: []`](../sandbox-policies.md#authority-and-admission).
+Before downgrading, retire affected revisions, restore nonempty `networkPolicies`
+and remove `sandboxNetworkPolicyDefaults`.
 
 ### Codex Plugin artifact rules
 
@@ -117,10 +128,21 @@ Omit `tls` for verified REST TLS inspection. Admission rejects explicit TLS
 modes, wildcards, IP addresses, GitHub repository hosts, reserved names,
 credential fields, and Provider fields.
 
-For a Dedicated Codex Agent without an enabled Plugin, OpenShell removes the
-declared artifact rules. When a hosted Plugin uses a staged PAT, package
-downloads use the admitted executable without a PAT. Other network defaults
-retain their scope.
+OpenShell removes the declared artifact rules for a Dedicated Codex Agent
+with no enabled Plugin. With a managed Codex account (OAuth or PAT), OpenShell
+keeps these rules only when OCC admits [hosted plugin requests](codex-plugin.md#hosted-plugin-requests).
+Each listed executable can download packages without the model credential.
+Other network defaults retain their scope.
+
+<a id="github-actions-download-egress"></a>
+
+### Integration deployment grants
+
+OpenShell renders [deployment grants](sandbox.md#optional-network-policy-operations)
+as inspected HTTP rules without credentials. Idle and withdrawn bindings have no rules.
+Baseline or Agent overlaps fail admission. `policy.deploymentNetworkGrants: false`
+disables new download admission; recovery retains authorized saved grants.
+[GitHub eligibility](../repository-credentials/access-levels.md#github-actions-download-egress).
 
 ### Gateway readiness and workspace
 

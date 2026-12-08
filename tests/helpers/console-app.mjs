@@ -277,6 +277,13 @@ export async function startHttpsIngress({
     });
     incoming.pipe(upstream);
   });
+  // The HTTP connection sweep misses sockets still negotiating TLS.
+  /** @type {Set<import("node:net").Socket>} */
+  const sockets = new Set();
+  ingress.on("connection", (socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+  });
   ingress.listen({ port, host: "127.0.0.1", reusePort });
   await once(ingress, "listening");
   return {
@@ -285,6 +292,9 @@ export async function startHttpsIngress({
       await new Promise((resolve, reject) => {
         ingress.close((error) => (error ? reject(error) : resolve()));
         ingress.closeAllConnections();
+        for (const socket of sockets) {
+          socket.destroy();
+        }
       });
     },
   };
@@ -695,15 +705,20 @@ export async function createConsoleAppFixture(t, options = {}) {
   /**
    * @param {string} method
    * @param {string} path
-   * @param {{session?: RequestSession | null | undefined, headers?: Record<string, string>, body?: unknown}} [options]
+   * @param {{session?: RequestSession | null | undefined, headers?: Record<string, string>, body?: unknown, timeout?: number}} [options]
    */
-  async function request(method, path, { session = adminSession, headers = {}, body } = {}) {
+  async function request(
+    method,
+    path,
+    { session = adminSession, headers = {}, body, timeout } = {},
+  ) {
     const result = await rawRequest(method, path, {
       headers:
         session === null
           ? headers
           : authenticatedHeaders(session, { origin: new URL(authBaseURL).origin, ...headers }),
       body,
+      ...(timeout === undefined ? {} : { timeout }),
     });
     const payload = result.response.status === 204 ? {} : parseJson(result);
     return {

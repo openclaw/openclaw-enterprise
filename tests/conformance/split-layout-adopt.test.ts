@@ -213,7 +213,7 @@ function mergePatch(target: unknown, patch: unknown): unknown {
 function fakeCluster() {
   const store = new Map<string, FixtureObject>();
   let serial = 0;
-  const calls: string[] = [];
+  const verbs: string[] = [];
   const failures: Failure[] = [];
   const applied: { manager: string | undefined; body: FixtureObject }[] = [];
   // Simulates an APIService that is down: kubectl prints the groups it reached and exits 1.
@@ -308,7 +308,7 @@ function fakeCluster() {
     return index === -1 ? undefined : args[index + 1];
   };
   const run = (args: string[], input?: string) => {
-    calls.push(args.join(" "));
+    verbs.push(args[0] ?? "<missing>");
     const failure = failures.findIndex((match) => match(args, input));
     if (failure !== -1) {
       failures.splice(failure, 1);
@@ -453,8 +453,19 @@ function fakeCluster() {
     deleteFixture,
     put,
     get,
+    namespace(name: string) {
+      const namespace = get("namespaces", undefined, name);
+      assert.ok(namespace, `missing Namespace ${name}`);
+      return namespace;
+    },
+    writer(component: string) {
+      const name = `openclaw-enterprise-${component}`;
+      const deployment = get("deployments.apps", "openclaw-system", name);
+      assert.ok(deployment, `missing Deployment openclaw-system/${name}`);
+      return deployment;
+    },
     items,
-    calls,
+    verbs,
     failures,
     applied,
     discovery,
@@ -707,18 +718,28 @@ function journalOf(namespace: FixtureObject): Record<string, unknown> {
   return record(JSON.parse(required(required(namespace.metadata.annotations)[JOURNAL_ANNOTATION])));
 }
 
+function assertReadOnly(verbs: readonly string[], scenario: string): void {
+  for (const verb of verbs) {
+    assert.ok(
+      verb === "get" || verb === "api-resources",
+      `${scenario} unexpectedly issued kubectl ${verb}`,
+    );
+  }
+}
+
+function assertNamespaceLabel(namespace: FixtureObject, expected: string | undefined): void {
+  const { name, labels } = namespace.metadata;
+  assert.ok(labels, `missing labels on Namespace ${name}`);
+  assert.equal(labels["openclaw.dev/namespace"], expected, `openclaw.dev/namespace on ${name}`);
+}
+
 function assertOccReplicas(
-  get: ReturnType<typeof fakeCluster>["get"],
+  { writer }: ReturnType<typeof fakeCluster>,
   expected: { api: number; worker: number },
 ): void {
-  for (const [name, replicas] of [
-    ["openclaw-enterprise-api", expected.api],
-    ["openclaw-enterprise-worker", expected.worker],
-  ] as const) {
-    assert.equal(
-      required(required(get("deployments.apps", "openclaw-system", name)).spec).replicas,
-      replicas,
-    );
+  for (const [component, replicas] of Object.entries(expected)) {
+    const spec = required(writer(component).spec);
+    assert.equal(spec.replicas, replicas, `${component} replicas`);
   }
 }
 
@@ -764,7 +785,7 @@ test("the adoption CLI refuses unconfirmed apply and unknown flags before callin
 });
 
 test("plan sorts the Harness namespace into moved, copied, archived and dropped objects", () => {
-  const { kubectl, calls } = releasedInstallation();
+  const { kubectl, verbs } = releasedInstallation();
   const { plans, adopted } = planAll(kubectl);
   assert.deepEqual(adopted, []);
   assert.equal(plans.length, 1);
@@ -780,11 +801,7 @@ test("plan sorts the Harness namespace into moved, copied, archived and dropped 
     "securitypolicies.gateway.envoyproxy.io",
   ]);
   assert.deepEqual(plan.running, ["agent-dedicated", "agent-embedded"]);
-  // Planning is read-only.
-  assert.equal(
-    calls.some((call) => /^(create|patch|delete) /u.test(call)),
-    false,
-  );
+  assertReadOnly(verbs, "plan");
 });
 
 test("apply adopts the storage namespace, moves claims by rebind and finalize removes the old namespace", async (t) => {
@@ -799,19 +816,9 @@ test("apply adopts the storage namespace, moves claims by rebind and finalize re
   await applyAdoption(kubectl, { archive, ...fast });
 
   // The old API serves again for the upgrade helper; the worker stays stopped.
-  assertOccReplicas(get, { api: 1, worker: 0 });
-  assert.equal(
-    required(required(get("namespaces", undefined, storage)).metadata.labels)[
-      "openclaw.dev/namespace"
-    ],
-    id,
-  );
-  assert.equal(
-    required(required(get("namespaces", undefined, tenantNamespace)).metadata.labels)[
-      "openclaw.dev/namespace"
-    ],
-    undefined,
-  );
+  assertOccReplicas(cluster, { api: 1, worker: 0 });
+  assertNamespaceLabel(cluster.namespace(storage), id);
+  assertNamespaceLabel(cluster.namespace(tenantNamespace), undefined);
   // Each claim keeps its volume, data and reclaim policy, now in the adopted namespace.
   for (const [name, pv] of [
     [`workspace-${dedicated}`, "pv-dedicated-workspace"],
@@ -858,30 +865,27 @@ test("apply adopts the storage namespace, moves claims by rebind and finalize re
     required(required(get("deployments.apps", storage, `gateway-${dedicated}`)).spec).replicas,
     1,
   );
-  const journal = journalOf(required(get("namespaces", undefined, storage)));
+  const journal = journalOf(cluster.namespace(storage));
   assert.equal(journal.state, "applied");
   assert.deepEqual(journal.running, ["agent-dedicated", "agent-embedded"]);
 
   // A second apply has nothing left to do, but brings back an API a killed run left stopped.
-  const api = () => required(get("deployments.apps", "openclaw-system", "openclaw-enterprise-api"));
-  required(api().spec).replicas = 0;
-  api().status = { replicas: 0, availableReplicas: 0 };
+  required(cluster.writer("api").spec).replicas = 0;
+  cluster.writer("api").status = { replicas: 0, availableReplicas: 0 };
   assert.deepEqual(await applyAdoption(kubectl, { archive, ...fast }), []);
-  assert.equal(required(api().spec).replicas, 1);
+  assert.equal(required(cluster.writer("api").spec).replicas, 1);
   await assert.rejects(finalizeAdoption(kubectl, fast), /upgrade it first/);
   // Only the archive apply used can bring the routes back; a wrong one changes nothing.
-  const adopted = structuredClone(required(get("namespaces", undefined, storage)));
+  const adopted = structuredClone(cluster.namespace(storage));
   await assert.rejects(
     revertAdoption(kubectl, { archive: `${archive}-other`, ...fast }),
     /was adopted with --archive/,
   );
-  assert.deepEqual(required(get("namespaces", undefined, storage)), adopted);
+  assert.deepEqual(cluster.namespace(storage), adopted);
 
   // The upgrade helper starts the new release.
   for (const component of ["api", "worker"]) {
-    const writer = required(
-      get("deployments.apps", "openclaw-system", `openclaw-enterprise-${component}`),
-    );
+    const writer = cluster.writer(component);
     writerContainer(writer).image = "controller@sha256:current";
     required(writer.spec).replicas = 1;
   }
@@ -899,12 +903,8 @@ test("apply adopts the storage namespace, moves claims by rebind and finalize re
   cluster.deleteFixture("secrets", tenantNamespace, "late-secret");
   await finalizeAdoption(kubectl, fast);
   assert.equal(get("namespaces", undefined, tenantNamespace), undefined);
-  assert.equal(
-    required(required(get("namespaces", undefined, storage)).metadata.annotations)[
-      JOURNAL_ANNOTATION
-    ],
-    undefined,
-  );
+  const annotations = required(cluster.namespace(storage).metadata.annotations);
+  assert.equal(annotations[JOURNAL_ANNOTATION], undefined);
   // Deleting the old namespace released no data: every volume moved before it went.
   assert.deepEqual(snapshot(cluster), before);
 });
@@ -923,35 +923,17 @@ test("revert before the upgrade restores the released layout exactly", async (t)
   const apiReplicasAtFirstChange: (number | undefined)[] = [];
   cluster.failures.push((args) => {
     if (args[0] === "patch" && args[1] === "namespaces") {
-      apiReplicasAtFirstChange.push(
-        required(
-          required(get("deployments.apps", "openclaw-system", "openclaw-enterprise-api")).spec,
-        ).replicas,
-      );
+      apiReplicasAtFirstChange.push(required(cluster.writer("api").spec).replicas);
     }
     return false;
   });
   await revertAdoption(kubectl, { archive, ...fast });
   assert.equal(apiReplicasAtFirstChange[0], 0);
 
-  assert.equal(
-    required(required(get("namespaces", undefined, storage)).metadata.labels)[
-      "openclaw.dev/namespace"
-    ],
-    undefined,
-  );
-  assert.equal(
-    required(required(get("namespaces", undefined, tenantNamespace)).metadata.labels)[
-      "openclaw.dev/namespace"
-    ],
-    id,
-  );
-  assert.equal(
-    required(required(get("namespaces", undefined, storage)).metadata.annotations)[
-      JOURNAL_ANNOTATION
-    ],
-    undefined,
-  );
+  assertNamespaceLabel(cluster.namespace(storage), undefined);
+  assertNamespaceLabel(cluster.namespace(tenantNamespace), id);
+  const annotations = required(cluster.namespace(storage).metadata.annotations);
+  assert.equal(annotations[JOURNAL_ANNOTATION], undefined);
   assert.deepEqual(
     items("persistentvolumeclaims", tenantNamespace)
       .map(({ metadata, spec, status }) => [
@@ -976,13 +958,13 @@ test("revert before the upgrade restores the released layout exactly", async (t)
       1,
     );
   }
-  assertOccReplicas(get, { api: 1, worker: 1 });
+  assertOccReplicas(cluster, { api: 1, worker: 1 });
 });
 
 test("an interrupted rebind resumes without releasing the volume", async (t) => {
   const archive = await withArchive(t);
   const cluster = releasedInstallation({ reclaimPolicy: "Delete" });
-  const { kubectl, get, failures } = cluster;
+  const { kubectl, failures } = cluster;
   const before = snapshot(cluster);
   // The old claim is gone and the new one not yet created when the run dies. With the
   // release's Delete policy this is the moment a missing Retain step would lose the data.
@@ -991,17 +973,12 @@ test("an interrupted rebind resumes without releasing the volume", async (t) => 
       args[0] === "create" && record(JSON.parse(required(input))).kind === "PersistentVolumeClaim",
   );
   await assert.rejects(applyAdoption(kubectl, { archive, ...fast }), /injected failure/);
-  const journal = journalOf(required(get("namespaces", undefined, storage)));
+  const journal = journalOf(cluster.namespace(storage));
   assert.equal(journal.state, "applying");
-  assert.equal(
-    required(required(get("namespaces", undefined, storage)).metadata.labels)[
-      "openclaw.dev/namespace"
-    ],
-    undefined,
-  );
+  assertNamespaceLabel(cluster.namespace(storage), undefined);
 
   await applyAdoption(kubectl, { archive, ...fast });
-  assert.equal(journalOf(required(get("namespaces", undefined, storage))).state, "applied");
+  assert.equal(journalOf(cluster.namespace(storage)).state, "applied");
   assert.deepEqual(snapshot(cluster), before);
   // The replicas recorded before the first stop survive the resumed run.
   assert.equal(record(record(journal.writers).api).replicas, 1);
@@ -1054,11 +1031,7 @@ test("a Pod that keeps mounting a claim stops apply before the claim is deleted"
   );
   // Revert brings the old release back even from this early stop.
   await revertAdoption(kubectl, { archive, ...fast });
-  assert.equal(
-    required(required(get("deployments.apps", "openclaw-system", "openclaw-enterprise-api")).spec)
-      .replicas,
-    1,
-  );
+  assert.equal(required(cluster.writer("api").spec).replicas, 1);
 });
 
 test("apply waits out the grace period of a Pod that is slow to stop", async (t) => {
@@ -1099,10 +1072,7 @@ test("apply returns only once the old API serves again", async (t) => {
     if (args[2] !== "openclaw-enterprise-api" || result.status !== 0) {
       return result;
     }
-    if (
-      args[0] === "patch" &&
-      required(cluster.get("deployments.apps", "openclaw-system", args[2])).spec?.replicas
-    ) {
+    if (args[0] === "patch" && cluster.writer("api").spec?.replicas) {
       restarted = true;
     }
     // The Deployment reports no available replica for its first reads after the restart.
@@ -1118,15 +1088,30 @@ test("apply returns only once the old API serves again", async (t) => {
   assert.equal(unavailableReads, 3);
 });
 
+function addWorkspaceOAuth({ put }: ReturnType<typeof fakeCluster>): void {
+  put("secrets", {
+    metadata: {
+      name: "oauth-source",
+      namespace: storage,
+      labels: owned().labels,
+      annotations: {
+        "openclaw.dev/oauth-volume-uid": "claim-pv-dedicated-workspace",
+        "openclaw.dev/oauth-agent-id": "agent-dedicated",
+      },
+    },
+    type: "Opaque",
+    data: {},
+  });
+}
+
 test("plan refuses tenants adoption cannot carry, and apply then changes nothing", async (t) => {
   const archive = await withArchive(t);
   const cases: [string, (cluster: ReturnType<typeof fakeCluster>) => unknown, RegExp][] = [
     [
       "an existing (external) tenant namespace",
-      ({ get }) => {
-        required(required(get("namespaces", undefined, tenantNamespace)).metadata.annotations)[
-          "openclaw.dev/namespace-lifecycle"
-        ] = "external";
+      ({ namespace }) => {
+        const annotations = required(namespace(tenantNamespace).metadata.annotations);
+        annotations["openclaw.dev/namespace-lifecycle"] = "external";
       },
       /split-layout-tenants\.ts/,
     ],
@@ -1188,27 +1173,13 @@ test("plan refuses tenants adoption cannot carry, and apply then changes nothing
     ],
     [
       "Codex OAuth bound to a moved claim",
-      ({ put }) =>
-        put("secrets", {
-          metadata: {
-            name: "oauth-source",
-            namespace: storage,
-            ...owned(),
-            annotations: {
-              "openclaw.dev/oauth-volume-uid": "claim-pv-dedicated-workspace",
-              "openclaw.dev/oauth-agent-id": "agent-dedicated",
-            },
-          },
-          type: "Opaque",
-          data: {},
-        }),
+      addWorkspaceOAuth,
       /agent-dedicated use Codex OAuth bound to a moved claim/,
     ],
     [
       "a terminating tenant namespace",
-      ({ get }) => {
-        required(get("namespaces", undefined, tenantNamespace)).metadata.deletionTimestamp =
-          "2026-10-09T00:00:00Z";
+      ({ namespace }) => {
+        namespace(tenantNamespace).metadata.deletionTimestamp = "2026-10-09T00:00:00Z";
       },
       /terminating/,
     ],
@@ -1218,23 +1189,20 @@ test("plan refuses tenants adoption cannot carry, and apply then changes nothing
     mutate(cluster);
     const plan = required(planAll(cluster.kubectl).plans[0]);
     assert.match(plan.refusals.join("\n"), expected, description);
-    const calls = cluster.calls.length;
-    await assert.rejects(applyAdoption(cluster.kubectl, { archive, ...fast }), AdoptError);
-    assert.equal(
-      cluster.calls.slice(calls).some((call) => /^(create|patch|delete) /u.test(call)),
-      false,
-      `${description}: apply must refuse before any change`,
+    const beforeApply = cluster.verbs.length;
+    await assert.rejects(
+      applyAdoption(cluster.kubectl, { archive, ...fast }),
+      AdoptError,
+      description,
     );
+    assertReadOnly(cluster.verbs.slice(beforeApply), `refused apply for ${description}`);
   }
 });
 
 test("an already shared or adopted tenant and another tenant's storage name are left alone", () => {
   const cluster = releasedInstallation();
-  const { put, get } = cluster;
-  required(required(get("namespaces", undefined, storage)).metadata.labels)[
-    "openclaw.dev/namespace"
-  ] = id;
-  put("namespaces", {
+  required(cluster.namespace(storage).metadata.labels)["openclaw.dev/namespace"] = id;
+  cluster.put("namespaces", {
     metadata: {
       name: "oce-shared",
       labels: {
@@ -1250,19 +1218,7 @@ test("an operator can accept OAuth reconnects and drop a confirmed resource kind
   const archive = await withArchive(t);
   const cluster = releasedInstallation();
   const { kubectl, put, get } = cluster;
-  put("secrets", {
-    metadata: {
-      name: "oauth-source",
-      namespace: storage,
-      ...owned(),
-      annotations: {
-        "openclaw.dev/oauth-volume-uid": "claim-pv-dedicated-workspace",
-        "openclaw.dev/oauth-agent-id": "agent-dedicated",
-      },
-    },
-    type: "Opaque",
-    data: {},
-  });
+  addWorkspaceOAuth(cluster);
   // An unmanaged object the operator confirmed is disposable, e.g. a Sandbox provider's.
   put("services", { metadata: { name: "sandbox-proxy", namespace: tenantNamespace } });
   const plan = required(
@@ -1280,9 +1236,7 @@ test("an operator can accept OAuth reconnects and drop a confirmed resource kind
     ...fast,
   });
   for (const component of ["api", "worker"]) {
-    writerContainer(
-      required(get("deployments.apps", "openclaw-system", `openclaw-enterprise-${component}`)),
-    ).image = "controller@sha256:current";
+    writerContainer(cluster.writer(component)).image = "controller@sha256:current";
   }
   // The confirmed kind does not stop finalize either; an object added after apply does.
   put("configmaps", { metadata: { name: "added-later", namespace: tenantNamespace } });
@@ -1366,46 +1320,29 @@ function addSecondTenant(put: ReturnType<typeof fakeCluster>["put"]) {
 test("a second tenant adopted later keeps the OCC replicas recorded before the first stop", async (t) => {
   const archive = await withArchive(t);
   const cluster = releasedInstallation();
-  const { kubectl, put, get } = cluster;
+  const { kubectl, put } = cluster;
   await applyAdoption(kubectl, { archive, namespaceIds: [id], ...fast });
   // Planned after OCC is already stopped.
   addSecondTenant(put);
   await applyAdoption(kubectl, { archive, namespaceIds: [other], ...fast });
-  const journal = journalOf(required(get("namespaces", undefined, otherStorage)));
+  const journal = journalOf(cluster.namespace(otherStorage));
   assert.equal(record(record(journal.writers).worker).replicas, 1);
   // Reverting one tenant keeps the worker stopped while the other stays adopted.
   await revertAdoption(kubectl, { archive, namespaceIds: [other], ...fast });
-  assert.equal(
-    required(
-      required(get("deployments.apps", "openclaw-system", "openclaw-enterprise-worker")).spec,
-    ).replicas,
-    0,
-  );
-  assert.equal(
-    required(required(get("deployments.apps", "openclaw-system", "openclaw-enterprise-api")).spec)
-      .replicas,
-    1,
-  );
+  assertOccReplicas(cluster, { worker: 0, api: 1 });
   // Reverting the rest brings OCC back at its original size, not the zero the second run saw.
   await revertAdoption(kubectl, { archive, ...fast });
-  assert.equal(
-    required(
-      required(get("deployments.apps", "openclaw-system", "openclaw-enterprise-worker")).spec,
-    ).replicas,
-    1,
-  );
+  assert.equal(required(cluster.writer("worker").spec).replicas, 1);
 });
 
 test("apply refuses to adopt more tenants once the controller runs other images", async (t) => {
   const archive = await withArchive(t);
   const cluster = releasedInstallation();
-  const { kubectl, put, get } = cluster;
+  const { kubectl, put } = cluster;
   await applyAdoption(kubectl, { archive, namespaceIds: [id], ...fast });
   // The control plane is upgraded before every tenant was adopted.
   for (const component of ["api", "worker"]) {
-    const deployment = required(
-      get("deployments.apps", "openclaw-system", `openclaw-enterprise-${component}`),
-    );
+    const deployment = cluster.writer(component);
     writerContainer(deployment).image = "controller@sha256:current";
     required(deployment.spec).replicas = 1;
     deployment.status = { replicas: 1, availableReplicas: 1 };
@@ -1416,9 +1353,9 @@ test("apply refuses to adopt more tenants once the controller runs other images"
     /openclaw-enterprise-api runs other images than apply recorded; roll the controller back/,
   );
   // The new release keeps serving and the second tenant is untouched.
-  assertOccReplicas(get, { api: 1, worker: 1 });
+  assertOccReplicas(cluster, { api: 1, worker: 1 });
   assert.equal(
-    required(get("namespaces", undefined, otherStorage)).metadata.annotations?.[JOURNAL_ANNOTATION],
+    cluster.namespace(otherStorage).metadata.annotations?.[JOURNAL_ANNOTATION],
     undefined,
   );
 });
@@ -1426,9 +1363,8 @@ test("apply refuses to adopt more tenants once the controller runs other images"
 test("each writer is compared with its own recorded images, and a rollback lets apply continue", async (t) => {
   const archive = await withArchive(t);
   const cluster = releasedInstallation();
-  const { kubectl, put, get } = cluster;
-  const worker = () =>
-    required(get("deployments.apps", "openclaw-system", "openclaw-enterprise-worker"));
+  const { kubectl, put } = cluster;
+  const worker = () => cluster.writer("worker");
   writerContainer(worker()).image = "worker@sha256:released";
   await applyAdoption(kubectl, { archive, namespaceIds: [id], ...fast });
   // Only the worker was upgraded.
@@ -1444,7 +1380,7 @@ test("each writer is compared with its own recorded images, and a rollback lets 
   // After a rollback to the recorded images (API and worker still differ), apply continues.
   writerContainer(worker()).image = "worker@sha256:released";
   await applyAdoption(kubectl, { archive, namespaceIds: [other], ...fast });
-  const journal = journalOf(required(get("namespaces", undefined, otherStorage)));
+  const journal = journalOf(cluster.namespace(otherStorage));
   assert.deepEqual(record(record(journal.writers).worker).images, ["worker@sha256:released"]);
   assert.equal(required(worker().spec).replicas, 0);
 });
@@ -1465,7 +1401,7 @@ test("a crash between copying a Secret and recording it still lets revert remove
   await assert.rejects(applyAdoption(kubectl, { archive, ...fast }), /injected failure/);
   assert.notEqual(get("secrets", storage, `transport-${embedded}`), undefined);
   await applyAdoption(kubectl, { archive, ...fast });
-  assertOccReplicas(get, { api: 1, worker: 0 });
+  assertOccReplicas(cluster, { api: 1, worker: 0 });
   await revertAdoption(kubectl, { archive, ...fast });
   assert.equal(get("secrets", storage, `transport-${embedded}`), undefined);
 });

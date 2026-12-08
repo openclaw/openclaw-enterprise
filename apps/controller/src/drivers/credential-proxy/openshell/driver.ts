@@ -1079,6 +1079,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
               expected,
               { ...scope, sandbox },
               new Set(bindings.map((binding) => this.providerName(binding))),
+              routes,
             ),
           );
         }
@@ -1325,6 +1326,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     expected: CredentialDeploymentConfiguration,
     target: Awaited<ReturnType<OpenShellCredentialProxyDriver["readSandboxTarget"]>>,
     providers: ReadonlySet<string>,
+    routes: readonly OpenShellCredentialRoute[],
   ): Promise<void> {
     const { client, workspace, name, sandbox } = target;
     const stopped = (value: OpenShellSandboxResponse) =>
@@ -1336,7 +1338,60 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     const { policy } = await client.getPolicyStatus(request, context.signal);
     const networks = asRecord(policy.network_policies) ?? {};
     const remaining = { ...networks };
-    for (const [name, value] of Object.entries(networks)) {
+    // Signed downloads have no Provider. Retire their exact admitted group with the Repository.
+    if (
+      context.revision.sandboxPolicy?.deploymentGrants?.some(
+        ({ bindingRef }) => bindingRef === "repository",
+      ) &&
+      routes.some(
+        (route) => route.binding.consumer.kind === "repository" && providers.has(route.provider),
+      )
+    ) {
+      let policies;
+      try {
+        policies = this.repositoryPolicies(context, sandbox, policy, routes);
+      } catch (error) {
+        if (!(error instanceof OpenShellCredentialDeliveryRefusedError)) {
+          throw error;
+        }
+        // A stored policy that fails the revision check is a withdrawal conflict.
+        throw new SandboxNetworkPolicyConflictError(
+          "The stored Repository download policy does not match the admitted revision.",
+        );
+      }
+      const { combined, repositoryPublicRuleNames } = policies;
+      const admitted = asRecord(combined.network_policies);
+      for (const name of repositoryPublicRuleNames) {
+        if (
+          !admitted ||
+          (Object.hasOwn(networks, name) && !sameOpenShellPolicy(networks[name], admitted[name]))
+        ) {
+          throw new SandboxNetworkPolicyConflictError(
+            "The stored Repository download rule differs from the revision.",
+          );
+        }
+        delete remaining[name];
+        const endpoints = asRecord(admitted[name])?.endpoints;
+        if (
+          !Array.isArray(endpoints) ||
+          endpoints.some((entry) => {
+            const host = asRecord(entry)?.host;
+            return (
+              typeof host !== "string" ||
+              !Array.isArray(asRecord(entry)?.ports) ||
+              (asRecord(entry)!.ports as number[]).some((port) =>
+                openShellNetworkRouteMayOverlap(remaining, { host, port }),
+              )
+            );
+          })
+        ) {
+          throw new SandboxNetworkPolicyConflictError(
+            "Another stored rule overlaps the withdrawn Repository download route.",
+          );
+        }
+      }
+    }
+    for (const [name, value] of Object.entries(remaining)) {
       const rule = asRecord(value);
       if (!rule || !Array.isArray(rule.endpoints)) {
         continue;
@@ -1385,12 +1440,12 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
     }
     const request = { workspace: target.workspace, sandbox: target.name };
     const current = await client.getPolicyStatus(request, context.signal);
-    const admitted = this.repositoryPolicies(
+    const { combined: admitted, deploymentRuleBindings } = this.repositoryPolicies(
       context,
       target.sandbox,
       current.policy,
       routes,
-    ).combined;
+    );
     const admittedNetworks = asRecord(admitted.network_policies);
     const currentNetworks = asRecord(asRecord(current.policy)?.network_policies);
     if (
@@ -1406,6 +1461,7 @@ export class OpenShellCredentialProxyDriver implements CredentialProxyDriver {
       current.policy,
       routes,
       bindingRef,
+      deploymentRuleBindings,
     );
     if (!sameOpenShellPolicy(current.policy, reduced)) {
       if (!target.sandbox.resourceVersion) {

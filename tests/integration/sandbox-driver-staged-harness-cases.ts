@@ -47,7 +47,7 @@ import {
   sandboxCommand,
 } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
-import { openShellRepositoryMetadataRequest } from "../../apps/controller/src/drivers/sandbox/openshell/git-network-policy.ts";
+import { githubRepositoryMetadataRequest } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import { workspaceNodePathFor } from "../../apps/controller/src/drivers/sandbox/openshell/workspace-node-policy.ts";
 import {
   admitRepositoryNetworkPolicy,
@@ -614,7 +614,7 @@ export async function verifyStagedModelPolicyObservation(
           // Also exercise an Installation ceiling that admits the optional public
           // metadata GET. Its generated HTTP rule belongs to the idle policy.
           ...(nativeSourceOwner
-            ? [openShellRepositoryMetadataRequest(repositoryGrants[0].repository)]
+            ? [githubRepositoryMetadataRequest(repositoryGrants[0].repository)]
             : []),
         ],
       },

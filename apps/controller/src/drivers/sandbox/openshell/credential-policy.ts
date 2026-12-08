@@ -198,7 +198,10 @@ function inheritSubtreeRules(
 }
 
 export function requestPaths(path: string): readonly string[] {
-  return path.endsWith("/**") ? [path.slice(0, -3) || "/", path] : [path];
+  if (path === "/**") {
+    return [path];
+  }
+  return path.endsWith("/**") ? [path.slice(0, -3), path] : [path];
 }
 
 type CheckedRequest =
@@ -607,7 +610,7 @@ export function compileOpenShellCredentialPolicy(
   };
 }
 
-interface OpenShellPublicRoute {
+export interface OpenShellPublicRoute {
   readonly binary: string;
   readonly host: string;
   readonly port: number;
