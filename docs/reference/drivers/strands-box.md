@@ -133,8 +133,8 @@ drivers:
 
 4. Store the invented key in a Secret. In the Agent's Harness authentication
    binding, set `method` to `api_key` and `source` to the Secret reference.
-5. Deploy the Agent. Verify that the model answers and that you can read and
-   write a workspace file.
+5. Deploy with [development mode](../agents/deployment.md#development-mode).
+   Verify that the model answers and that you can read and write a workspace file.
 
 #### Check network isolation
 
