@@ -11,7 +11,6 @@ import type { BrowserContextOptions, Locator, Page } from "playwright";
 
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { RESOURCE_CONFLICT } from "../helpers/refusal-text.mjs";
-import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import {
   apiRequests,
@@ -25,10 +24,12 @@ import {
   nativeValues,
   newPage,
   nonAuthWriteRequests,
-  shippedPreset,
   waitForEnabled,
 } from "./console-agents-browser-helpers.ts";
-import { routeInstallationWithoutProvisioning } from "./console-agents-test-support.ts";
+import {
+  createModelConsoleAppFixture,
+  routeInstallationWithoutProvisioning,
+} from "./console-agents-test-support.ts";
 
 // The forms #2907 left on the browser's check (finding 1979): Plugin selections, the
 // authentication source form and the workspace file editor. Each now checks its fields itself
@@ -38,8 +39,6 @@ import { routeInstallationWithoutProvisioning } from "./console-agents-test-supp
 // picker passes, so no supported state reaches its check.
 
 const browser = fileBrowser();
-
-const defaultCodexPreset = await shippedPreset("default-codex");
 
 // The control's error as a reader meets it: under the control, inside its field, in the danger
 // colour, linked to the control, which has focus.
@@ -361,7 +360,7 @@ test("Plugin selections JSON", async (t) => {
 
 // Create Agent checks supported fields before any write; the API remains authoritative.
 test("Create Agent refuses what the API would refuse before any write", async (t) => {
-  const fixture = await createConsoleAppFixture(t, { defaultPresets: [defaultCodexPreset] });
+  const fixture = await createModelConsoleAppFixture(t);
   await fixture.bootstrap();
   const NAME_RULE = "Remove tabs, line breaks and other control characters from the name.";
   // Complete the model credential fields before checking another field.

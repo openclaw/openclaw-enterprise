@@ -37,7 +37,10 @@ import {
   waitForEnabled,
 } from "./console-agents-browser-helpers.ts";
 import { fulfillPatchedJson } from "./console-patched-response.ts";
-import { routeInstallationProvisioning } from "./console-agents-test-support.ts";
+import {
+  directModelOptions,
+  routeInstallationProvisioning,
+} from "./console-agents-test-support.ts";
 import { refocus } from "./console-refocus-helpers.ts";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 
@@ -78,7 +81,7 @@ function assertAgentIdentity(agent: unknown): asserts agent is { id: string; nam
 async function firstRun(
   t: TestContext,
   names: readonly string[] = [],
-  fixtureOptions: {
+  fixtureOptions: Partial<typeof directModelOptions> & {
     computeDriver?: SshComputeDriver;
     state?: InMemoryPlatformState;
     defaultPresets?: readonly Pick<Preset, "name" | "template">[];
@@ -142,7 +145,7 @@ test("a first run's provisioning Namespace names its status and still offers dra
 });
 
 test("Create Agent names a provisioning Namespace's status before any start", async (t) => {
-  const { fixture, namespaceNamed } = await firstRun(t);
+  const { fixture, namespaceNamed } = await firstRun(t, [], directModelOptions);
   const { page } = await newPage(t, fixture, { browser });
   // An Installation that provisions Dedicated Agents as they are created.
   await routeInstallationProvisioning(page, fixture);

@@ -105,6 +105,7 @@ import { createRuntimeAuthFixture } from "./console-agents-runtime-auth-fixture.
 import { createProxyModelFixture } from "./console-proxy-model-fixture.ts";
 import {
   configurationPostRequests,
+  createModelConsoleAppFixture,
   routeInstallationWithoutProvisioning,
   agentPostRequests,
   raceAgentName,
@@ -4751,7 +4752,9 @@ test("a non-text Preset primary refuses application and retains chooser edits", 
 });
 
 test("unsaved Preset drafts retain unfinished edits across navigation until explicit discard", async (t) => {
-  const { fixture, namespace } = await presetNamespace(t, "Draft navigation");
+  const fixture = await createModelConsoleAppFixture(t);
+  await fixture.bootstrap();
+  const namespace = await fixture.createNamespace("Draft navigation", { ready: true });
   const artifact = structuredClone(standardCodexPreset);
   const preset = await createPreset(fixture, namespace.id, artifact);
 
