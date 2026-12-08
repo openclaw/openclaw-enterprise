@@ -912,6 +912,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
       if (!observed?.current || (acknowledged !== "lost" && observed.uid !== acknowledged.uid)) {
         throw new DependencyUnavailableError("Cannot confirm the Box credential projection.");
       }
+      await this.sandbox.nudgeLauncher(retained, "material");
     }
     return {
       credentialProjections: policy.bindings.map((binding) => stockCredentialProjection(binding)),
