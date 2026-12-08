@@ -12,13 +12,50 @@ import {
   RUNTIME_CLASS_NAME,
   SERVICE_ACCOUNT_RE,
   STOCK_RULE_MESSAGES,
+  type StockAdmissionPins,
+  type StockTenantAdmission,
   parseJsonObject,
   validateStockTenantAndPins,
-} from "./common.mjs";
+} from "./common.ts";
+
+interface ValidationRule {
+  message: string;
+  expression: string;
+}
+
+interface ValidatingAdmissionPolicy {
+  apiVersion: string;
+  kind: "ValidatingAdmissionPolicy";
+  metadata: { name: string };
+  spec: {
+    failurePolicy: "Fail";
+    matchConstraints: {
+      resourceRules: Array<{
+        apiGroups: string[];
+        apiVersions: string[];
+        resources: string[];
+        operations: string[];
+      }>;
+    };
+    matchConditions: Array<{ name: string; expression: string }>;
+    variables?: Array<{ name: string; expression: string }>;
+    validations: ValidationRule[];
+  };
+}
+
+interface ValidatingAdmissionPolicyBinding {
+  apiVersion: string;
+  kind: "ValidatingAdmissionPolicyBinding";
+  metadata: { name: string };
+  spec: { policyName: string; validationActions: string[] };
+}
 
 const [namespace, image, creator] = process.argv.slice(2);
 if (
   process.argv.length !== 5 ||
+  !namespace ||
+  !image ||
+  !creator ||
   !DNS_LABEL_RE.test(namespace) ||
   sha256ImageReferenceProblem(image) !== undefined ||
   !SERVICE_ACCOUNT_RE.test(creator)
@@ -31,22 +68,33 @@ if (
 const tenantInput = process.env.OCE_STOCK_TENANT_ADMISSION;
 const guardInput = process.env.OCE_STOCK_ADMISSION_PINS;
 const pinError = "Expected exact managed tenant registration and independent operator pins";
-const tenant = tenantInput === undefined ? undefined : parseJsonObject(tenantInput, pinError);
-const pins = guardInput === undefined ? undefined : parseJsonObject(guardInput, pinError);
+const rawTenant = tenantInput === undefined ? undefined : parseJsonObject(tenantInput, pinError);
+const rawPins = guardInput === undefined ? undefined : parseJsonObject(guardInput, pinError);
 const admissionSet = process.env.OCE_STOCK_ADMISSION_SET;
-if (admissionSet !== undefined && (admissionSet !== "reserve" || !tenant || !pins)) {
+if (admissionSet !== undefined && (admissionSet !== "reserve" || !rawTenant || !rawPins)) {
   throw new Error(
     "OCE_STOCK_ADMISSION_SET must be unset or reserve with tenant and admission pins",
   );
 }
-if (tenant !== undefined || pins !== undefined) {
-  validateStockTenantAndPins({ tenant, pins, namespace, creator, errorMessage: pinError });
+let bound: { tenant: StockTenantAdmission; pins: StockAdmissionPins } | undefined;
+if (rawTenant !== undefined || rawPins !== undefined) {
+  bound = validateStockTenantAndPins({
+    tenant: rawTenant,
+    pins: rawPins,
+    namespace,
+    creator,
+    errorMessage: pinError,
+  });
 }
 
 const enforce = `metadata.?labels.orValue({})[?"${PSA_PREFIX}enforce"].orValue('')`;
-function tenantIdentity(object) {
+function tenantIdentity(
+  object: string,
+  tenant: StockTenantAdmission,
+  pins: StockAdmissionPins,
+): string {
   const metadata = `${object}.metadata`;
-  const label = (key) => `${metadata}.?labels.orValue({})[?"${key}"].orValue('')`;
+  const label = (key: string) => `${metadata}.?labels.orValue({})[?"${key}"].orValue('')`;
   return [
     `${metadata}.name == '${namespace}'`,
     `dyn(${metadata})["uid"] == '${tenant.namespaceUid}'`,
@@ -72,7 +120,7 @@ const safeAnnotations = `object.metadata.?annotations.orValue({}).all(k,
     !k.startsWith('seccomp.security.alpha.kubernetes.io/') &&
     !k.startsWith('container.seccomp.security.alpha.kubernetes.io/'))`;
 
-const policy = {
+const policy: ValidatingAdmissionPolicy = {
   apiVersion,
   kind: "ValidatingAdmissionPolicy",
   metadata: { name },
@@ -111,11 +159,11 @@ const policy = {
     validations: [],
   },
 };
-function stockRule(message, expression) {
-  requireRule(message, tenant ? `variables.stock ? (${expression}) : true` : expression);
-}
-function requireRule(message, expression) {
+function requireRule(message: string, expression: string) {
   policy.spec.validations.push({ message, expression });
+}
+function stockRule(message: string, expression: string) {
+  requireRule(message, bound ? `variables.stock ? (${expression}) : true` : expression);
 }
 
 stockRule(
@@ -157,7 +205,7 @@ stockRule(
   STOCK_RULE_MESSAGES.profiles,
   `
   variables.box.securityContext.procMount == 'Unmasked' &&
-  ${tenant ? "has(variables.box.securityContext.appArmorProfile) && has(variables.box.securityContext.seccompProfile) &&" : ""}variables.box.securityContext.appArmorProfile.type == 'Localhost' &&
+  ${bound ? "has(variables.box.securityContext.appArmorProfile) && has(variables.box.securityContext.seccompProfile) &&" : ""}variables.box.securityContext.appArmorProfile.type == 'Localhost' &&
   variables.box.securityContext.appArmorProfile.localhostProfile == 'oce-strands-box-v0.3.1' &&
   variables.box.securityContext.seccompProfile.type == 'Localhost' &&
   variables.box.securityContext.seccompProfile.localhostProfile == 'oce-strands-box-v0.3.1.json' &&
@@ -171,7 +219,7 @@ stockRule(
   STOCK_RULE_MESSAGES.creator,
   `
   request.namespace == '${namespace}' &&
-  ${tenant ? `namespaceObject.${enforce} in ["restricted","baseline"]` : 'namespaceObject.metadata.labels["pod-security.kubernetes.io/enforce"] == "restricted"'} &&
+  ${bound ? `namespaceObject.${enforce} in ["restricted","baseline"]` : 'namespaceObject.metadata.labels["pod-security.kubernetes.io/enforce"] == "restricted"'} &&
 
   (request.operation != 'CREATE' || request.userInfo.username == '${creator}') &&
   variables.pod.containers.map(c, c.name) == ['agent', 'box-workload'] &&
@@ -269,24 +317,28 @@ stockRule(
        c.?volumeMounts.orValue([]).all(m, !(m.name in ['stock-material','stock-refresh','stock-release','box-state'])))))
 `,
 );
-const binding = {
+const binding: ValidatingAdmissionPolicyBinding = {
   apiVersion,
   kind: "ValidatingAdmissionPolicyBinding",
   metadata: { name },
   spec: { policyName: name, validationActions: ["Deny"] },
 };
-const items = [policy, binding];
-if (tenant) {
+const items: Array<ValidatingAdmissionPolicy | ValidatingAdmissionPolicyBinding> = [
+  policy,
+  binding,
+];
+if (bound) {
+  const { tenant, pins } = bound;
   const inTenant = `request.namespace == '${namespace}'`;
-  const stock = policy.spec.matchConditions[0].expression;
+  const stock = policy.spec.matchConditions[0]!.expression;
   policy.spec.matchConditions = [
     { name: "bound-tenant-or-stock-class", expression: `${inTenant} || (${stock})` },
   ];
-  policy.spec.matchConstraints.resourceRules[0].resources.push("pods/status");
-  policy.spec.variables.unshift({ name: "stock", expression: stock });
+  policy.spec.matchConstraints.resourceRules[0]!.resources.push("pods/status");
+  policy.spec.variables!.unshift({ name: "stock", expression: stock });
   policy.spec.validations.unshift({
     message: STOCK_RULE_MESSAGES.target,
-    expression: `${inTenant} && namespaceObject != null && ${tenantIdentity("namespaceObject")}`,
+    expression: `${inTenant} && namespaceObject != null && ${tenantIdentity("namespaceObject", tenant, pins)}`,
   });
   requireRule(
     STOCK_RULE_MESSAGES.alternateClass,
@@ -357,7 +409,14 @@ if (tenant) {
       c.securityContext.?procMount.orValue("Default") == "Default")`,
   );
 
-  function protect(suffix, resources, operations, match, message, expression) {
+  function protect(
+    suffix: string,
+    resources: string[],
+    operations: string[],
+    match: string,
+    message: string,
+    expression: string,
+  ) {
     const id = `${RUNTIME_CLASS_NAME}-${suffix}${setSuffix}`;
     items.push(
       {
@@ -395,7 +454,7 @@ if (tenant) {
     `request.name == '${namespace}' || (object != null && object.metadata.name == '${namespace}') ||
       (oldObject != null && oldObject.metadata.name == '${namespace}')`,
     STOCK_RULE_MESSAGES.tenant,
-    `request.operation == "UPDATE" && ${tenantIdentity("oldObject")} && ${tenantIdentity("object")} &&
+    `request.operation == "UPDATE" && ${tenantIdentity("oldObject", tenant, pins)} && ${tenantIdentity("object", tenant, pins)} &&
       (object.${enforce} == oldObject.${enforce} ||
         (request.userInfo.username == '${pins.operator}' && request.userInfo.uid == '${pins.operatorUid}'))`,
   );

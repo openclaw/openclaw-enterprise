@@ -407,7 +407,7 @@ function deploymentErrorMessage(code: string, agentId: string): string {
     case "DEVELOPMENT_MODE_REQUIRED":
       return "This deployment requires development mode. For testing, deploy a new revision with development enabled.";
     case "CREDENTIAL_WITHDRAWN":
-      return "The Harness credential source was withdrawn from this revision, so the revision cannot start. Bind a replacement source or another authentication method, then deploy again.";
+      return "A credential source was withdrawn from this revision, so the revision cannot finish starting. Bind a replacement source, remove the binding or choose another authentication method, then deploy again.";
     case "CREDENTIAL_GATEWAY_MISMATCH":
       return "The Installation no longer selects the Credential Gateway this revision was admitted with. Bind sources registered through the selected gateway, or remove them and change harnessAuth, then deploy again.";
     case "HARNESS_AUTH_SOURCE_UNAVAILABLE":

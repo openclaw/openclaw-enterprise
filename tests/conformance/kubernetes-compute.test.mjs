@@ -1406,6 +1406,7 @@ test("staged Repository Compute freezes and revalidates dedicated Harness runtim
       assert.doesNotMatch(prepare.args[0], /\.oce\/skills/u);
       // The Gateway replaces generic GitHub instructions only with a skill the Agent can use.
       assert.equal(baseConfig.skills.entries.github.enabled, false);
+      assert.equal(baseConfig.skills.allowBundled, undefined);
       // Only a Dedicated OpenClaw direct binding adds the direct credential reader skill.
       if (publicationAllowed) {
         assert.deepEqual(baseConfig.agents.defaults.skills, [
