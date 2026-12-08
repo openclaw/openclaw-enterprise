@@ -71,7 +71,10 @@ its runtime proof.
 Each Agent uses the shipped `gh api` with its managed placeholder to read run
 metadata, list artifacts, and download the selected log and ZIP. GitHub
 redirects stay inside that client: the test does not capture or print response
-headers or signed URLs. A fresh private workspace directory prevents reuse of
+headers or signed URLs. For the two raw downloads, `--allow-escape-sequences`
+preserves log control characters and ZIP bytes while stdout is redirected to
+private files; those bytes never go to the terminal or model response. A fresh
+private workspace directory prevents reuse of
 previous output. The observer checks the Pod and Agent revision before and after,
 reads the downloaded bytes, and extracts only the selected ZIP entry in memory.
 Expected digests come from the runner, not the model's response.

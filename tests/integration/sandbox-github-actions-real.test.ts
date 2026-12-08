@@ -79,6 +79,7 @@ if (action === "before") {
             ["timeout", /timed out|timeout/i],
             ["connection", /connection refused|connection reset|socket hang up|resolve host/i],
             ["authentication", /authentication|bad credentials|not logged|auth login/i],
+            ["terminal-output-guard", /response contains terminal escape sequences/i],
           ].filter(([, pattern]) => pattern.test(value)).map(([name]) => name),
         };
       }
@@ -315,14 +316,16 @@ for (const [driver, name] of [
       const output = posix.join(agent.workspacePath, directory);
       // gh follows GitHub's redirects internally. No Location header or signed URL
       // enters a prompt, argv, model response or evidence. Reference hashes stay here.
+      // gh guards terminal escapes even with redirected stdout. The two raw-byte
+      // downloads opt out only while stdout is bound to these private files.
       const script =
         `set -eu\nset +x\numask 077\nunset GH_DEBUG DEBUG\nmkdir '${output}'\nstep=placeholder\n` +
         `trap 'status=$?; printf "%s:%s" "$step" "$status" > "${output}/status"' EXIT\n` +
         `test -n "\${GITHUB_TOKEN:-}"\nstep=run\n` +
         `GH_TOKEN="$GITHUB_TOKEN" GH_PROMPT_DISABLED=1 /usr/local/bin/gh api --hostname github.com --method GET 'repos/${fixture.repository}/actions/runs/${fixture.runId}' > '${output}/run.json' 2> '${output}/run-error'\nstep=list\n` +
         `GH_TOKEN="$GITHUB_TOKEN" GH_PROMPT_DISABLED=1 /usr/local/bin/gh api --hostname github.com --method GET 'repos/${fixture.repository}/actions/artifacts?per_page=1' > '${output}/artifact-list.json' 2> '${output}/list-error'\nstep=log\n` +
-        `GH_TOKEN="$GITHUB_TOKEN" GH_PROMPT_DISABLED=1 /usr/local/bin/gh api --hostname github.com --method GET 'repos/${fixture.repository}/actions/jobs/${fixture.jobId}/logs' > '${output}/job.log' 2> '${output}/log-error'\nstep=artifact\n` +
-        `GH_TOKEN="$GITHUB_TOKEN" GH_PROMPT_DISABLED=1 /usr/local/bin/gh api --hostname github.com --method GET 'repos/${fixture.repository}/actions/artifacts/${fixture.artifactId}/zip' > '${output}/artifact.zip' 2> '${output}/artifact-error'\nstep=complete\n` +
+        `GH_TOKEN="$GITHUB_TOKEN" GH_PROMPT_DISABLED=1 /usr/local/bin/gh api --allow-escape-sequences --hostname github.com --method GET 'repos/${fixture.repository}/actions/jobs/${fixture.jobId}/logs' > '${output}/job.log' 2> '${output}/log-error'\nstep=artifact\n` +
+        `GH_TOKEN="$GITHUB_TOKEN" GH_PROMPT_DISABLED=1 /usr/local/bin/gh api --allow-escape-sequences --hostname github.com --method GET 'repos/${fixture.repository}/actions/artifacts/${fixture.artifactId}/zip' > '${output}/artifact.zip' 2> '${output}/artifact-error'\nstep=complete\n` +
         `printf '%s' '${proof}' > '${output}/complete'\nprintf '%s\\n' 'DOWNLOADS_COMPLETE'`;
       const reply = await request(`/agents/${agent.agentId}/chat`, {
         user: `ACTIONS_PROOF_${randomUUID()}`,

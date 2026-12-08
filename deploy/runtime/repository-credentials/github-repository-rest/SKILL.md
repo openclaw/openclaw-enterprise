@@ -37,12 +37,15 @@ GH_TOKEN="$marker" /usr/local/bin/gh api --hostname github.com --method GET \
   --jq '.artifacts[] | {id, name, expired}'
 ```
 
-Download a selected job's log and an unexpired artifact to local files:
+Download a selected job's log and an unexpired artifact to new files in a private
+directory. Preserve raw bytes with `--allow-escape-sequences` only when redirecting
+to these files; never send that output to the terminal or chat.
 
 ```sh
-GH_TOKEN="$marker" /usr/local/bin/gh api --hostname github.com --method GET \
+umask 077
+GH_TOKEN="$marker" /usr/local/bin/gh api --hostname github.com --method GET --allow-escape-sequences \
   "repos/$repo/actions/jobs/$job_id/logs" > "$log_file"
-GH_TOKEN="$marker" /usr/local/bin/gh api --hostname github.com --method GET \
+GH_TOKEN="$marker" /usr/local/bin/gh api --hostname github.com --method GET --allow-escape-sequences \
   "repos/$repo/actions/artifacts/$artifact_id/zip" > "$artifact_zip"
 ```
 
