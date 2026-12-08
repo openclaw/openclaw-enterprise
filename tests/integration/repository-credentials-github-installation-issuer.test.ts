@@ -438,16 +438,24 @@ test("GitHub App Source rejects and revokes Actions tokens for a transferred rep
   actions = "write";
   candidate = "elevated-candidate";
   await assert.rejects(mint(), /GitHub did not issue a usable installation token/);
-  // A 4xx (the App lost a permission) is a refusal that waits a minute. A throttle
-  // (429, or 403 with a quota or retry signal) waits as GitHub asks, at most an hour.
+  // A plain refusal leaves time for a retry in the 45-second renewal window.
+  // GitHub throttles without a deadline require at least a minute.
   // An outage stays an ordinary failure for the next scan.
   const reset = (seconds: number) => String(Math.floor(clock.wallNow() / 1000) + seconds);
   const waits: [number, string, Record<string, string>, number | undefined][] = [
-    [422, "refused", {}, 60_000],
-    [403, "Resource not accessible by integration", {}, 60_000],
+    [422, "refused", {}, 30_000],
+    [403, "Resource not accessible by integration", {}, 30_000],
+    [429, "refused", {}, 60_000],
+    [403, "refused", { "x-ratelimit-remaining": "0" }, 60_000],
     [429, "refused", { "retry-after": "7" }, 7_000],
     [403, "refused", { "x-ratelimit-remaining": "0", "x-ratelimit-reset": reset(120) }, 120_000],
-    [403, "refused", { "retry-after": "30" }, 30_000],
+    [403, "refused", { "retry-after": "90" }, 90_000],
+    [
+      403,
+      "refused",
+      { "retry-after": "90", "x-ratelimit-remaining": "0", "x-ratelimit-reset": reset(120) },
+      120_000,
+    ],
     [403, "You have exceeded a secondary rate limit.", {}, 60_000],
     [429, "refused", { "retry-after": "86400" }, 3_600_000],
     [503, "refused", { "retry-after": "7" }, undefined],

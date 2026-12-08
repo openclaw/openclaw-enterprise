@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: 2026-12-06
-last_updated_session: authoring-run/224db829-f9b8-4d7d-b806-2d825d094acc
+updated: 2026-12-08
+last_updated_session: authoring-run/248fd787-c236-4147-90d8-397997d42196
 ---
 
 # Credential source lifecycle flow
@@ -202,9 +202,9 @@ Before issuance, [OCC checks scope](../../apps/controller/src/connections/github
 - [OCC](../../apps/controller/src/drivers/token-service/occ/driver.ts) releases the DB connection before contacting GitHub; the [issuer](../../apps/controller/src/connections/github-app-issuer.ts) mints by ID or verifies installation owner before minting by name. OCC checks IDs, permissions, expiry and repository limits, attempts revocation after known refusal, and requires registration verification before retrying uncertain commits.
 - [OpenShell](../../apps/controller/src/drivers/token-service/openshell/github-app.ts) records Provider ownership, Workspace Secret reference, repository IDs and permissions; OCC rechecks the version before enabling independent Gateway renewal. [Deployment](../../apps/controller/src/drivers/token-service/openshell/provider.ts) waits on temporary failures, returns `GITHUB_APP_CONFIGURATION_REQUIRED` for configuration or reauthorization failures, and permits withdrawal.
 
-OCC scans every five seconds; refused mints wait a minute, throttled mints up to an hour. Box renews at half usable lifetime (45–120 seconds), otherwise 45 seconds. Locked renewal rechecks grants and limits and mints by verified ID. A new token needs 60 usable seconds; shorter-lived or insufficient tokens defer renewal to 45 seconds, preserving usable scoped tokens. Delivery may miss expiry. Pending retries alternate with due minting; [Box delivery](../../apps/controller/src/composition/token-service.ts) stays pending for excluded routes. Proxy checks recipients.
+OCC scans every five seconds. [GitHub retry intervals](../reference/repository-credentials/access-levels.md#github-retry-intervals) delay minting while authorized delivery continues. Box renews at half usable lifetime (45–120 seconds), otherwise 45 seconds. Under lock, OCC rechecks grants and limits before minting by verified ID. Short or insufficient grants defer renewal to 45 seconds, preserving usable tokens. New tokens need 60 usable seconds. Pending retries alternate with minting and can miss expiry. [Box delivery](../../apps/controller/src/composition/token-service.ts) stays pending for excluded routes. Proxy checks recipients.
 
-TokenService saves a shorter deadline for the same token even on cancellation, closes local access before revoking expired or rejected tokens, and Proxy sends an inert replacement. On receipt the Pod daemon retires the old version and refuses Git and API lookups at expiry; Box may use its cache until refresh or provider refusal.
+TokenService saves shortened deadlines even on cancellation and closes local access before revoking expired or rejected tokens. Proxy sends an inert replacement. The Pod daemon retires the old version on receipt and denies Git and API lookups at expiry. Box may cache tokens until refresh or provider refusal.
 
 A rejected grant blocks replacement (including manual rotation) until confirmed revocation or provider expiry plus skew, while other Sources continue. Upgrade verifiers first, drain old writers before enabling new ones, and settle rejected grants before rollback (older code can drop retry state or reject expired projections). Shutdown drains GitHub and [OAuth](connection-templates.md#5-renew-the-grant) scans before closing PostgreSQL.
 
@@ -248,6 +248,7 @@ Retry audit and `credential.resolution_failed` or `credential.delivery_failed` l
 
 ## Changelog
 
+- 2026-12-08 22:12: Clarify GitHub retries. (authoring-run/248fd787-c236-4147-90d8-397997d42196 - 3d1b695c3fbc324bbc21f4e84a98520b95a397c3)
 - 2026-12-06 00:42: Link the Box checks to their PostgreSQL suite. (authoring-run/224db829-f9b8-4d7d-b806-2d825d094acc - c97d2b6de3e8c320b21b124fa3fe3cfd4af6b33a)
 - 2026-12-04 23:33: Reconcile staged Box dispatch with pending withdrawal and serialized Worker claims. (authoring-run/d9fe46a7-38c7-43a7-8649-527a7740d868 - 242fc27b89d9f87b629bee77b8f5916ed0371dcc)
 - 2026-12-04 21:32: Document staged Box dispatch and the Stop limitation. (authoring-run/8e8cc703-1bba-4379-b538-c7aa1153dbfb - 30f9db8f151eb15bcab682c414e7dcd707abb132)

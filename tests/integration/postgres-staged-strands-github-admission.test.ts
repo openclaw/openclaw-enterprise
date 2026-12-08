@@ -2861,7 +2861,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       assert.equal(readRefreshSecretToken()?.version, retried.version);
 
       // GitHub refuses a mint while a saved version waits for a broken recipient. The next
-      // mint waits a minute, but delivery keeps its turns and reaches the recovered recipient.
+      // mint waits 30 seconds while delivery continues to the recovered recipient.
       recipientLabels["openclaw.dev/revision"] = otherId(revisionId);
       try {
         await advance(Date.parse(retried.expiresAt) - Date.now() - 40_000);
@@ -2892,9 +2892,13 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         refuseMint = undefined;
         tokenLifetimeMs = 3_600_000;
       }
-      // After the minute, the next due scan mints again.
+      // Two five-second scans have elapsed. Retry at 30 seconds, before the saved token expires.
       const issuedBeforeWaitEnds = github.issuesOfTokens.length;
-      await advance(60_000);
+      await advance(19_999);
+      await boxOwner.maintainGitSources(100);
+      assert.equal(github.issuesOfTokens.length, issuedBeforeWaitEnds);
+      await advance(1);
+      assert.ok(Date.parse((await readReceipt()).expiresAt) > Date.now());
       await boxOwner.maintainGitSources(100);
       assert.equal(github.issuesOfTokens.length, issuedBeforeWaitEnds + 1);
       const resumed = await readLatestMint();

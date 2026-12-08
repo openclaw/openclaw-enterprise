@@ -27,8 +27,8 @@ const requestTimeoutMs = 10_000;
 const responseLimitBytes = 256 * 1024;
 const minimumValidityMs = 60_000;
 
-/** A refused grant waits a minute before the next mint, like a refused OAuth client. */
-export const refusedMintRetryMs = 60_000;
+// Leave time for another scheduled attempt in the 45-second renewal window.
+export const refusedMintRetryMs = 30_000;
 
 /** GitHub refused (4xx) or throttled the mint, so retrying before `retryAfterMs` cannot help. */
 export class GitHubTokenRefusedError extends Error {
@@ -40,21 +40,25 @@ export class GitHubTokenRefusedError extends Error {
   }
 }
 
-/**
- * The wait after a 4xx mint: the later of GitHub's Retry-After and the reset of an exhausted
- * quota, or a minute when it names neither. At most one token lifetime (an hour, GitHub's
- * longest quota window), so a wrong value cannot park the Source.
- */
 function refusedMintWaitMs(
+  status: number,
   headers: Readonly<Record<string, string | string[] | undefined>>,
+  message: unknown,
   now: number,
 ): number {
-  const reset =
-    headers["x-ratelimit-remaining"] === "0"
-      ? Math.max(1, Number(headers["x-ratelimit-reset"]) - now / 1000)
-      : 0;
+  const exhausted = headers["x-ratelimit-remaining"] === "0";
+  const reset = exhausted ? Math.max(1, Number(headers["x-ratelimit-reset"]) - now / 1000) : 0;
   const seconds = Math.max(Number(headers["retry-after"]) || 0, reset || 0);
-  return Math.min(seconds * 1000 || refusedMintRetryMs, tokenLifetimeMs);
+  if (seconds > 0) {
+    // Honor the later deadline, capped at one installation token lifetime.
+    return Math.min(seconds * 1000, tokenLifetimeMs);
+  }
+  // GitHub can report a secondary rate limit with a 403 and no retry headers.
+  const throttled =
+    status === 429 ||
+    exhausted ||
+    (status === 403 && typeof message === "string" && /rate limit|abuse detection/i.test(message));
+  return throttled ? 60_000 : refusedMintRetryMs;
 }
 
 export interface GitHubAppIssuerOptions {
@@ -357,7 +361,12 @@ export function createGitHubAppSourceIssuer(options: GitHubAppIssuerOptions = {}
         const reply = await mint(scope.installationId, jwt, body, signal);
         candidate = reply.token;
         if (reply.status >= 400 && reply.status < 500) {
-          retryAfterMs = refusedMintWaitMs(reply.headers, now());
+          retryAfterMs = refusedMintWaitMs(
+            reply.status,
+            reply.headers,
+            reply.packet?.message,
+            now(),
+          );
         }
         if (
           projection?.expiresAt === invalidGitHubGrantExpiry &&

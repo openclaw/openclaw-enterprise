@@ -107,6 +107,15 @@ Never delete a Source because repositories match. Rotation can affect other
 Agents that share the ID. Before you [withdraw this Source from one Agent](../credential-sources/withdrawal.md),
 check that its selected revision uses the ID. Verify the withdrawal result.
 
+### GitHub retry intervals
+
+When OCC manages renewal, each API replica waits 30 seconds after a refused
+grant or token request before it tries to issue another token for that Source.
+For a rate limit without a retry time, OCC waits 60 seconds. If GitHub sends
+`Retry-After` or a reset time for an exhausted quota, OCC uses the later
+deadline, up to one hour. Git access can lapse if the current token expires
+before renewal succeeds. Manual rotation can retry immediately.
+
 ## Registry profiles
 
 For each repository and Namespace, the registry lists allowed profiles in

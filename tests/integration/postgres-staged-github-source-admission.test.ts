@@ -5418,8 +5418,7 @@ test(
     const revocationsBeforeBound = github.trace.filter(
       ({ method, target }) => method === "DELETE" && target === "/installation/token",
     ).length;
-    // Maintenance reports the failed Source once, then waits a minute before rechecking it:
-    // a grant that is no longer approved cannot recover on its own.
+    // Maintenance rechecks scope on each scan but reports a withdrawn grant once per wait.
     const scan = await owner.maintainGitSources(100);
     assert.equal(scan.failed, true);
     assert.ok(scan.failures.some(({ id }) => id === boundSourceId));
