@@ -1,3 +1,4 @@
+import { waitUntil } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
@@ -199,6 +200,10 @@ export async function persistGuardedDeployment(context: TestContext, databaseUrl
   assert.ok(refusal instanceof ResourceStateConflictError);
   assert.match(refusal.message, /already has revision history/);
   const receipt = winner.value;
+  await waitUntil(
+    "winning deployment record",
+    () => state.auditDelivery.health().queuedEvents === 0,
+  );
   assert.deepEqual(await count(), { revisions: 1, work: 1, audit: 1 });
   assert.ok(senderCalls >= 1 && senderCalls <= 2, "only the two fresh contenders can validate");
   const preparedSenderCalls = senderCalls;

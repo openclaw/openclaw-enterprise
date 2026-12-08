@@ -16610,6 +16610,1026 @@
         ]
       }
     },
+    "/installation/audit-capture-policy": {
+      "get": {
+        "description": "Requires administer permission on the requested Installation.",
+        "operationId": "getInstallationAuditCapturePolicy",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": {
+                    "summary": "Example response",
+                    "value": {
+                      "data": {
+                        "policy": {
+                          "allowAuditDeletion": false,
+                          "allowNamespaceOverride": false,
+                          "enabled": false
+                        },
+                        "version": "off"
+                      },
+                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
+                    }
+                  }
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "policy": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "allowAuditDeletion": { "type": "boolean" },
+                                "allowNamespaceOverride": { "type": "boolean" },
+                                "enabled": { "const": false, "type": "boolean" }
+                              },
+                              "required": [
+                                "enabled",
+                                "allowNamespaceOverride",
+                                "allowAuditDeletion"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "allowAuditDeletion": { "type": "boolean" },
+                                "allowNamespaceOverride": { "type": "boolean" },
+                                "capacityBytes": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "contentRetentionDays": {
+                                  "maximum": 3652424,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "enabled": { "const": true, "type": "boolean" },
+                                "maxItemBytes": {
+                                  "maximum": 8388608,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                }
+                              },
+                              "required": [
+                                "enabled",
+                                "allowNamespaceOverride",
+                                "allowAuditDeletion",
+                                "contentRetentionDays",
+                                "maxItemBytes",
+                                "capacityBytes"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "updatedAt": {
+                          "format": "date-time",
+                          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
+                          "type": "string"
+                        },
+                        "updatedBy": { "maxLength": 100, "type": "string" },
+                        "version": { "maxLength": 100, "minLength": 1, "type": "string" }
+                      },
+                      "required": ["version", "policy"],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "requestId": {
+                          "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["data", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INVALID_REQUEST" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request does not match the operation contract."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/UNAUTHENTICATED" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller did not provide valid credentials."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/FORBIDDEN" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller is not allowed to perform this operation."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/NOT_FOUND" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The requested platform resource was not found."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INTERNAL_ERROR" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The platform request could not be completed."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/NOT_IMPLEMENTED" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The selected Driver does not support this operation."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/DEPENDENCY_UNAVAILABLE" }
+                },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "A required dependency is unavailable."
+          }
+        },
+        "security": [{ "sessionCookie": [] }],
+        "summary": "Get the Installation audit capture policy",
+        "tags": ["Installation"],
+        "x-openclaw-permissions": [
+          { "action": "administer", "resourceKind": "installation", "scope": "requested" }
+        ]
+      },
+      "put": {
+        "description": "Requires administer permission on the requested Installation.",
+        "operationId": "updateInstallationAuditCapturePolicy",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "example": {
+                  "summary": "Example request",
+                  "value": {
+                    "allowAuditDeletion": false,
+                    "allowNamespaceOverride": true,
+                    "capacityBytes": 10485760,
+                    "contentRetentionDays": 7,
+                    "enabled": true,
+                    "maxItemBytes": 65536
+                  }
+                }
+              },
+              "schema": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "allowAuditDeletion": { "type": "boolean" },
+                      "allowNamespaceOverride": { "type": "boolean" },
+                      "enabled": { "const": false, "type": "boolean" }
+                    },
+                    "required": ["enabled", "allowNamespaceOverride", "allowAuditDeletion"],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "allowAuditDeletion": { "type": "boolean" },
+                      "allowNamespaceOverride": { "type": "boolean" },
+                      "capacityBytes": {
+                        "maximum": 9007199254740991,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "contentRetentionDays": {
+                        "maximum": 3652424,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "enabled": { "const": true, "type": "boolean" },
+                      "maxItemBytes": { "maximum": 8388608, "minimum": 1, "type": "integer" }
+                    },
+                    "required": [
+                      "enabled",
+                      "allowNamespaceOverride",
+                      "allowAuditDeletion",
+                      "contentRetentionDays",
+                      "maxItemBytes",
+                      "capacityBytes"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": {
+                    "summary": "Example response",
+                    "value": {
+                      "data": {
+                        "policy": {
+                          "allowAuditDeletion": false,
+                          "allowNamespaceOverride": true,
+                          "capacityBytes": 10485760,
+                          "contentRetentionDays": 7,
+                          "enabled": true,
+                          "maxItemBytes": 65536
+                        },
+                        "updatedAt": "2026-10-01T12:00:00.000Z",
+                        "updatedBy": "prn_123e4567-e89b-42d3-a456-426614174000",
+                        "version": "123e4567-e89b-42d3-a456-426614174000"
+                      },
+                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
+                    }
+                  }
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "policy": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "allowAuditDeletion": { "type": "boolean" },
+                                "allowNamespaceOverride": { "type": "boolean" },
+                                "enabled": { "const": false, "type": "boolean" }
+                              },
+                              "required": [
+                                "enabled",
+                                "allowNamespaceOverride",
+                                "allowAuditDeletion"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "allowAuditDeletion": { "type": "boolean" },
+                                "allowNamespaceOverride": { "type": "boolean" },
+                                "capacityBytes": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "contentRetentionDays": {
+                                  "maximum": 3652424,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                },
+                                "enabled": { "const": true, "type": "boolean" },
+                                "maxItemBytes": {
+                                  "maximum": 8388608,
+                                  "minimum": 1,
+                                  "type": "integer"
+                                }
+                              },
+                              "required": [
+                                "enabled",
+                                "allowNamespaceOverride",
+                                "allowAuditDeletion",
+                                "contentRetentionDays",
+                                "maxItemBytes",
+                                "capacityBytes"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "updatedAt": {
+                          "format": "date-time",
+                          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
+                          "type": "string"
+                        },
+                        "updatedBy": { "maxLength": 100, "type": "string" },
+                        "version": { "maxLength": 100, "minLength": 1, "type": "string" }
+                      },
+                      "required": ["version", "policy"],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "requestId": {
+                          "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["data", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INVALID_REQUEST" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request does not match the operation contract."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/UNAUTHENTICATED" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller did not provide valid credentials."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/FORBIDDEN" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller is not allowed to perform this operation."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/NOT_FOUND" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The requested platform resource was not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/RESOURCE_CONFLICT" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The requested operation conflicts with the current resource state."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/PAYLOAD_TOO_LARGE" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request body exceeds the permitted size."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/UNSUPPORTED_MEDIA_TYPE" }
+                },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request content type is not supported."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INTERNAL_ERROR" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The platform request could not be completed."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/NOT_IMPLEMENTED" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The selected Driver does not support this operation."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/DEPENDENCY_UNAVAILABLE" }
+                },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "A required dependency is unavailable."
+          }
+        },
+        "security": [{ "sessionCookie": [] }],
+        "summary": "Set explicit Installation audit capture bounds",
+        "tags": ["Installation"],
+        "x-openclaw-permissions": [
+          { "action": "administer", "resourceKind": "installation", "scope": "requested" }
+        ]
+      }
+    },
+    "/installation/audit-delivery-health": {
+      "get": {
+        "description": "Requires administer permission on the requested Installation.",
+        "operationId": "getInstallationAuditDeliveryHealth",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": {
+                    "summary": "Example response",
+                    "value": {
+                      "data": {
+                        "scope": "controller_process",
+                        "writer": {
+                          "failedDeliveries": 0,
+                          "lostContentItems": 0,
+                          "lostEvents": 0,
+                          "queuedBytes": 0,
+                          "queuedEvents": 0,
+                          "state": "healthy",
+                          "unconfirmedContentItems": 0,
+                          "unconfirmedEvents": 0
+                        }
+                      },
+                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
+                    }
+                  }
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "scope": { "const": "controller_process", "type": "string" },
+                        "writer": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "failedDeliveries": { "minimum": 0, "type": "integer" },
+                            "firstFailureAt": {
+                              "format": "date-time",
+                              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
+                              "type": "string"
+                            },
+                            "lastFailureAt": {
+                              "format": "date-time",
+                              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
+                              "type": "string"
+                            },
+                            "lostContentItems": { "minimum": 0, "type": "integer" },
+                            "lostEvents": { "minimum": 0, "type": "integer" },
+                            "queuedBytes": { "minimum": 0, "type": "integer" },
+                            "queuedEvents": { "minimum": 0, "type": "integer" },
+                            "reasonCode": { "maxLength": 64, "type": "string" },
+                            "state": { "enum": ["healthy", "delayed", "gap"] },
+                            "unconfirmedContentItems": { "minimum": 0, "type": "integer" },
+                            "unconfirmedEvents": { "minimum": 0, "type": "integer" }
+                          },
+                          "required": [
+                            "state",
+                            "queuedEvents",
+                            "queuedBytes",
+                            "failedDeliveries",
+                            "lostEvents",
+                            "unconfirmedEvents",
+                            "lostContentItems",
+                            "unconfirmedContentItems"
+                          ],
+                          "type": "object"
+                        }
+                      },
+                      "required": ["scope", "writer"],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "requestId": {
+                          "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["data", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INVALID_REQUEST" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request does not match the operation contract."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/UNAUTHENTICATED" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller did not provide valid credentials."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/FORBIDDEN" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller is not allowed to perform this operation."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/NOT_FOUND" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The requested platform resource was not found."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INTERNAL_ERROR" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The platform request could not be completed."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/NOT_IMPLEMENTED" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The selected Driver does not support this operation."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/DEPENDENCY_UNAVAILABLE" }
+                },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "A required dependency is unavailable."
+          }
+        },
+        "security": [{ "sessionCookie": [] }],
+        "summary": "Get this controller process's audit writer health",
+        "tags": ["Installation"],
+        "x-openclaw-permissions": [
+          { "action": "administer", "resourceKind": "installation", "scope": "requested" }
+        ]
+      }
+    },
+    "/installation/audit-retention-policy": {
+      "get": {
+        "description": "Requires administer permission on the requested Installation.",
+        "operationId": "getInstallationAuditRetentionPolicy",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": {
+                    "summary": "Example response",
+                    "value": {
+                      "data": {
+                        "metadata": { "retentionDays": null, "version": null },
+                        "protectedContent": {
+                          "capturePolicyVersion": "off",
+                          "newContentRetentionDays": null
+                        }
+                      },
+                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
+                    }
+                  }
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "metadata": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "retentionDays": {
+                              "anyOf": [{ "minimum": 1, "type": "integer" }, { "type": "null" }]
+                            },
+                            "updatedAt": {
+                              "format": "date-time",
+                              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
+                              "type": "string"
+                            },
+                            "updatedBy": { "maxLength": 100, "type": "string" },
+                            "version": {
+                              "anyOf": [
+                                { "maxLength": 100, "minLength": 1, "type": "string" },
+                                { "type": "null" }
+                              ]
+                            }
+                          },
+                          "required": ["retentionDays", "version"],
+                          "type": "object"
+                        },
+                        "protectedContent": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "capturePolicyVersion": {
+                              "maxLength": 100,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "newContentRetentionDays": {
+                              "anyOf": [{ "minimum": 1, "type": "integer" }, { "type": "null" }]
+                            }
+                          },
+                          "required": ["newContentRetentionDays", "capturePolicyVersion"],
+                          "type": "object"
+                        }
+                      },
+                      "required": ["metadata", "protectedContent"],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "requestId": {
+                          "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["data", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INVALID_REQUEST" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request does not match the operation contract."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/UNAUTHENTICATED" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller did not provide valid credentials."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/FORBIDDEN" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller is not allowed to perform this operation."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/NOT_FOUND" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The requested platform resource was not found."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INTERNAL_ERROR" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The platform request could not be completed."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/NOT_IMPLEMENTED" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The selected Driver does not support this operation."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/DEPENDENCY_UNAVAILABLE" }
+                },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "A required dependency is unavailable."
+          }
+        },
+        "security": [{ "sessionCookie": [] }],
+        "summary": "Get configured audit retention without changing evidence",
+        "tags": ["Installation"],
+        "x-openclaw-permissions": [
+          { "action": "administer", "resourceKind": "installation", "scope": "requested" }
+        ]
+      }
+    },
+    "/installation/audit-storage-status": {
+      "get": {
+        "description": "Requires a human session with administer permission on the Installation. Reports physical PostgreSQL audit-event and descriptor relation sizes including indexes, the controller connection's effective metadata cap and source-specific writer thresholds, and logical encrypted-payload usage against the current capture policy ceiling. Null byte counts mean unknown or unconfigured; disabling capture does not remove retained payloads. This separate database measurement does not run on the process health endpoint.",
+        "operationId": "getInstallationAuditStorageStatus",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": {
+                    "summary": "Example response",
+                    "value": {
+                      "data": {
+                        "metadata": {
+                          "auditEventsRelationBytes": 1048576,
+                          "descriptorsRelationBytes": 65536,
+                          "maxBytes": 1073741824,
+                          "maxBytesSource": "default",
+                          "totalRelationBytes": 1114112,
+                          "writerThresholdPercent": {
+                            "allEvents": 100,
+                            "descriptors": 90,
+                            "gatewayRuntime": 90,
+                            "openShell": 75
+                          }
+                        },
+                        "protectedContent": {
+                          "capacityState": "disabled",
+                          "capturePolicyVersion": "off",
+                          "policyCapacityBytes": null,
+                          "usedBytes": 0
+                        },
+                        "scope": "installation_database"
+                      },
+                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
+                    }
+                  }
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "metadata": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "auditEventsRelationBytes": {
+                              "anyOf": [
+                                { "maximum": 9007199254740991, "minimum": 0, "type": "integer" },
+                                { "type": "null" }
+                              ]
+                            },
+                            "descriptorsRelationBytes": {
+                              "anyOf": [
+                                { "maximum": 9007199254740991, "minimum": 0, "type": "integer" },
+                                { "type": "null" }
+                              ]
+                            },
+                            "maxBytes": {
+                              "anyOf": [
+                                { "maximum": 9007199254740991, "minimum": 0, "type": "integer" },
+                                { "type": "null" }
+                              ]
+                            },
+                            "maxBytesSource": { "enum": ["default", "configured", "unknown"] },
+                            "totalRelationBytes": {
+                              "anyOf": [
+                                { "maximum": 9007199254740991, "minimum": 0, "type": "integer" },
+                                { "type": "null" }
+                              ]
+                            },
+                            "writerThresholdPercent": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "allEvents": { "const": 100, "type": "number" },
+                                "descriptors": { "const": 90, "type": "number" },
+                                "gatewayRuntime": { "const": 90, "type": "number" },
+                                "openShell": { "const": 75, "type": "number" }
+                              },
+                              "required": [
+                                "openShell",
+                                "gatewayRuntime",
+                                "descriptors",
+                                "allEvents"
+                              ],
+                              "type": "object"
+                            }
+                          },
+                          "required": [
+                            "auditEventsRelationBytes",
+                            "descriptorsRelationBytes",
+                            "totalRelationBytes",
+                            "maxBytes",
+                            "maxBytesSource",
+                            "writerThresholdPercent"
+                          ],
+                          "type": "object"
+                        },
+                        "protectedContent": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "capacityState": { "enum": ["configured", "disabled"] },
+                            "capturePolicyVersion": {
+                              "maxLength": 100,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "policyCapacityBytes": {
+                              "anyOf": [
+                                { "maximum": 9007199254740991, "minimum": 0, "type": "integer" },
+                                { "type": "null" }
+                              ]
+                            },
+                            "usedBytes": {
+                              "anyOf": [
+                                { "maximum": 9007199254740991, "minimum": 0, "type": "integer" },
+                                { "type": "null" }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "usedBytes",
+                            "policyCapacityBytes",
+                            "capacityState",
+                            "capturePolicyVersion"
+                          ],
+                          "type": "object"
+                        },
+                        "scope": { "const": "installation_database", "type": "string" }
+                      },
+                      "required": ["scope", "metadata", "protectedContent"],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "requestId": {
+                          "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["data", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INVALID_REQUEST" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request does not match the operation contract."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/UNAUTHENTICATED" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller did not provide valid credentials."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/FORBIDDEN" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller is not allowed to perform this operation."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/NOT_FOUND" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The requested platform resource was not found."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INTERNAL_ERROR" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The platform request could not be completed."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/NOT_IMPLEMENTED" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The selected Driver does not support this operation."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/DEPENDENCY_UNAVAILABLE" }
+                },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "A required dependency is unavailable."
+          }
+        },
+        "security": [{ "sessionCookie": [] }],
+        "summary": "Get current audit storage usage and effective writer thresholds",
+        "tags": ["Installation"],
+        "x-openclaw-permissions": [
+          { "action": "administer", "resourceKind": "installation", "scope": "requested" }
+        ]
+      }
+    },
     "/installation/bootstrap": {
       "post": {
         "description": "Requires administer permission on the requested Installation.",
@@ -25580,9 +26600,452 @@
         ]
       }
     },
+    "/namespaces/{namespaceId}/agents/{agentId}/audit-deletion": {
+      "get": {
+        "description": "Requires delete_audit permission on the requested Agent.",
+        "operationId": "getAgentAuditDeletion",
+        "parameters": [
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "ns_123e4567-e89b-42d3-a456-426614174000"
+              }
+            },
+            "in": "path",
+            "name": "namespaceId",
+            "required": true,
+            "schema": {
+              "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          },
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "agt_123e4567-e89b-42d3-a456-426614174000"
+              }
+            },
+            "in": "path",
+            "name": "agentId",
+            "required": true,
+            "schema": {
+              "pattern": "^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": {
+                    "summary": "Example response",
+                    "value": {
+                      "data": {
+                        "agentId": "agt_123e4567-e89b-42d3-a456-426614174000",
+                        "blockedReason": null,
+                        "completedAt": "2026-10-01T12:00:00.000Z",
+                        "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
+                        "policyVersion": "123e4567-e89b-42d3-a456-426614174000",
+                        "previouslyReportedCompletedAt": null,
+                        "requestedAt": "2026-10-01T12:00:00.000Z",
+                        "requestedBy": "prn_123e4567-e89b-42d3-a456-426614174000"
+                      },
+                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
+                    }
+                  }
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "agentId": {
+                          "pattern": "^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        },
+                        "blockedReason": {
+                          "anyOf": [
+                            { "const": "LEGACY_HISTORY_INCOMPLETE", "type": "string" },
+                            { "type": "null" }
+                          ]
+                        },
+                        "completedAt": {
+                          "anyOf": [
+                            {
+                              "format": "date-time",
+                              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "namespaceId": {
+                          "maxLength": 256,
+                          "minLength": 1,
+                          "pattern": "^[A-Za-z0-9._:@/-]+$",
+                          "type": "string"
+                        },
+                        "policyVersion": { "format": "uuid", "type": "string" },
+                        "previouslyReportedCompletedAt": {
+                          "anyOf": [
+                            {
+                              "format": "date-time",
+                              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "requestedAt": {
+                          "format": "date-time",
+                          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
+                          "type": "string"
+                        },
+                        "requestedBy": {
+                          "maxLength": 256,
+                          "minLength": 1,
+                          "pattern": "^[A-Za-z0-9._:@/-]+$",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "agentId",
+                        "namespaceId",
+                        "requestedBy",
+                        "policyVersion",
+                        "requestedAt",
+                        "completedAt",
+                        "blockedReason",
+                        "previouslyReportedCompletedAt"
+                      ],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "requestId": {
+                          "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["data", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INVALID_REQUEST" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request does not match the operation contract."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/UNAUTHENTICATED" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller did not provide valid credentials."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/FORBIDDEN" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller is not allowed to perform this operation."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/NOT_FOUND" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The requested platform resource was not found."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INTERNAL_ERROR" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The platform request could not be completed."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/NOT_IMPLEMENTED" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The selected Driver does not support this operation."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/DEPENDENCY_UNAVAILABLE" }
+                },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "A required dependency is unavailable."
+          }
+        },
+        "security": [{ "sessionCookie": [] }],
+        "summary": "Read the status of a deleted Agent audit deletion request",
+        "tags": ["Agents"],
+        "x-openclaw-permissions": [
+          { "action": "delete_audit", "resourceKind": "agent", "scope": "requested" }
+        ]
+      },
+      "post": {
+        "description": "Requires delete_audit permission on the requested Agent.",
+        "operationId": "requestAgentAuditDeletion",
+        "parameters": [
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "ns_123e4567-e89b-42d3-a456-426614174000"
+              }
+            },
+            "in": "path",
+            "name": "namespaceId",
+            "required": true,
+            "schema": {
+              "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          },
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "agt_123e4567-e89b-42d3-a456-426614174000"
+              }
+            },
+            "in": "path",
+            "name": "agentId",
+            "required": true,
+            "schema": {
+              "pattern": "^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": {
+                    "summary": "Example response",
+                    "value": {
+                      "data": {
+                        "agentId": "agt_123e4567-e89b-42d3-a456-426614174000",
+                        "blockedReason": null,
+                        "completedAt": null,
+                        "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000",
+                        "policyVersion": "123e4567-e89b-42d3-a456-426614174000",
+                        "previouslyReportedCompletedAt": null,
+                        "requestedAt": "2026-10-01T12:00:00.000Z",
+                        "requestedBy": "prn_123e4567-e89b-42d3-a456-426614174000"
+                      },
+                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
+                    }
+                  }
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "agentId": {
+                          "pattern": "^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        },
+                        "blockedReason": {
+                          "anyOf": [
+                            { "const": "LEGACY_HISTORY_INCOMPLETE", "type": "string" },
+                            { "type": "null" }
+                          ]
+                        },
+                        "completedAt": {
+                          "anyOf": [
+                            {
+                              "format": "date-time",
+                              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "namespaceId": {
+                          "maxLength": 256,
+                          "minLength": 1,
+                          "pattern": "^[A-Za-z0-9._:@/-]+$",
+                          "type": "string"
+                        },
+                        "policyVersion": { "format": "uuid", "type": "string" },
+                        "previouslyReportedCompletedAt": {
+                          "anyOf": [
+                            {
+                              "format": "date-time",
+                              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "requestedAt": {
+                          "format": "date-time",
+                          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
+                          "type": "string"
+                        },
+                        "requestedBy": {
+                          "maxLength": 256,
+                          "minLength": 1,
+                          "pattern": "^[A-Za-z0-9._:@/-]+$",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "agentId",
+                        "namespaceId",
+                        "requestedBy",
+                        "policyVersion",
+                        "requestedAt",
+                        "completedAt",
+                        "blockedReason",
+                        "previouslyReportedCompletedAt"
+                      ],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "requestId": {
+                          "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["data", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INVALID_REQUEST" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request does not match the operation contract."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/UNAUTHENTICATED" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller did not provide valid credentials."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/FORBIDDEN" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller is not allowed to perform this operation."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/NOT_FOUND" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The requested platform resource was not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/RESOURCE_CONFLICT" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The requested operation conflicts with the current resource state."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INTERNAL_ERROR" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The platform request could not be completed."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/NOT_IMPLEMENTED" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The selected Driver does not support this operation."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/DEPENDENCY_UNAVAILABLE" }
+                },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "A required dependency is unavailable."
+          }
+        },
+        "security": [{ "sessionCookie": [] }],
+        "summary": "Request deletion of retained audit records for one deleted Agent",
+        "tags": ["Agents"],
+        "x-openclaw-permissions": [
+          { "action": "delete_audit", "resourceKind": "agent", "scope": "requested" }
+        ]
+      }
+    },
     "/namespaces/{namespaceId}/agents/{agentId}/audit-events": {
       "get": {
-        "description": "Requires a human session with a direct read_audit grant on the requested Agent. Returns selected lifecycle, HTTP chat, runtime, API read, and worker records for a 24-hour period. Use end on the first page to select a past period.",
+        "description": "Requires a human session with a direct read_audit grant on the requested Agent. Returns selected lifecycle, HTTP chat, runtime, API read, and worker records for a 24-hour period. Use end on the first page to select a past period. If the Installation requires disclosure receipts, OCC commits an access record before returning any page, including an empty one.",
         "operationId": "listAgentAuditEvents",
         "parameters": [
           {
@@ -25615,6 +27078,18 @@
               "pattern": "^[A-Za-z0-9_-]+$",
               "type": "string"
             }
+          },
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "6"
+              }
+            },
+            "in": "query",
+            "name": "projectionVersion",
+            "required": false,
+            "schema": { "enum": ["5", "6"] }
           },
           {
             "description": "UTC end of the 24-hour period. The default is the current time. Use this only on the first page.",
@@ -25744,6 +27219,479 @@
                               {
                                 "additionalProperties": false,
                                 "properties": {
+                                  "action": {
+                                    "enum": [
+                                      "agent.session.started",
+                                      "agent.session.ended",
+                                      "agent.turn.started",
+                                      "agent.turn.completed",
+                                      "agent.message.received",
+                                      "agent.message.sent",
+                                      "agent.message.saved",
+                                      "agent.model_call.started",
+                                      "agent.model_call.completed",
+                                      "agent.model_attempt.started",
+                                      "agent.model_attempt.completed",
+                                      "agent.model_attempt.observed",
+                                      "agent.model_input.observed",
+                                      "agent.model_response.observed",
+                                      "agent.model_error.observed",
+                                      "agent.tool_call.requested",
+                                      "agent.tool_call.result_observed",
+                                      "agent.tool_attempt.authorized",
+                                      "agent.tool_attempt.started",
+                                      "agent.tool_attempt.completed",
+                                      "agent.policy.decided",
+                                      "agent.approval.requested",
+                                      "agent.approval.resolved",
+                                      "agent.tool_content.linked",
+                                      "agent.channel_message.acknowledged",
+                                      "agent.channel_message.edited",
+                                      "agent.channel_message.deleted",
+                                      "agent.channel_message.failed",
+                                      "agent.deletion.completed"
+                                    ]
+                                  },
+                                  "actorId": {
+                                    "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
+                                    "type": "string"
+                                  },
+                                  "content": {
+                                    "items": {
+                                      "anyOf": [
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "capturePolicyVersion": {
+                                              "maxLength": 100,
+                                              "minLength": 1,
+                                              "type": "string"
+                                            },
+                                            "kind": {
+                                              "enum": [
+                                                "message_input",
+                                                "message_output",
+                                                "http_message_list",
+                                                "model_request",
+                                                "model_response",
+                                                "model_error",
+                                                "tool_arguments",
+                                                "tool_result",
+                                                "review_explanation",
+                                                "channel_message_edit",
+                                                "attachment_details"
+                                              ]
+                                            },
+                                            "ref": {
+                                              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                                              "type": "string"
+                                            },
+                                            "status": { "enum": ["captured", "truncated"] }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "capturePolicyVersion",
+                                            "status",
+                                            "ref"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "capturePolicyVersion": {
+                                              "maxLength": 100,
+                                              "minLength": 1,
+                                              "type": "string"
+                                            },
+                                            "kind": {
+                                              "enum": [
+                                                "message_input",
+                                                "message_output",
+                                                "http_message_list",
+                                                "model_request",
+                                                "model_response",
+                                                "model_error",
+                                                "tool_arguments",
+                                                "tool_result",
+                                                "review_explanation",
+                                                "channel_message_edit",
+                                                "attachment_details"
+                                              ]
+                                            },
+                                            "ref": {
+                                              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                                              "type": "string"
+                                            },
+                                            "status": { "const": "redacted", "type": "string" }
+                                          },
+                                          "required": ["kind", "capturePolicyVersion", "status"],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "capturePolicyVersion": {
+                                              "maxLength": 100,
+                                              "minLength": 1,
+                                              "type": "string"
+                                            },
+                                            "kind": {
+                                              "enum": [
+                                                "message_input",
+                                                "message_output",
+                                                "http_message_list",
+                                                "model_request",
+                                                "model_response",
+                                                "model_error",
+                                                "tool_arguments",
+                                                "tool_result",
+                                                "review_explanation",
+                                                "channel_message_edit",
+                                                "attachment_details"
+                                              ]
+                                            },
+                                            "status": {
+                                              "enum": ["disabled", "expired", "unavailable"]
+                                            }
+                                          },
+                                          "required": ["kind", "capturePolicyVersion", "status"],
+                                          "type": "object"
+                                        }
+                                      ]
+                                    },
+                                    "maxItems": 16,
+                                    "type": "array"
+                                  },
+                                  "details": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "accessBindingsRemoved": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "id": {
+                                              "maxLength": 256,
+                                              "minLength": 1,
+                                              "pattern": "^[A-Za-z0-9._:@/-]+$",
+                                              "type": "string"
+                                            },
+                                            "resourceId": {
+                                              "maxLength": 256,
+                                              "minLength": 1,
+                                              "pattern": "^[A-Za-z0-9._:@/-]+$",
+                                              "type": "string"
+                                            },
+                                            "resourceKind": {
+                                              "anyOf": [
+                                                { "const": "installation", "type": "string" },
+                                                { "const": "namespace", "type": "string" },
+                                                { "const": "configuration", "type": "string" },
+                                                { "const": "preset", "type": "string" },
+                                                { "const": "service_account", "type": "string" },
+                                                { "const": "agent", "type": "string" },
+                                                { "const": "agent_revision", "type": "string" },
+                                                { "const": "credential_source", "type": "string" },
+                                                { "const": "sandbox_policy", "type": "string" }
+                                              ]
+                                            },
+                                            "roleId": {
+                                              "maxLength": 256,
+                                              "minLength": 1,
+                                              "pattern": "^[A-Za-z0-9._:@/-]+$",
+                                              "type": "string"
+                                            },
+                                            "subjectId": {
+                                              "maxLength": 256,
+                                              "minLength": 1,
+                                              "pattern": "^[A-Za-z0-9._:@/-]+$",
+                                              "type": "string"
+                                            },
+                                            "subjectKind": { "enum": ["identity", "group"] }
+                                          },
+                                          "required": ["id", "subjectKind", "subjectId", "roleId"],
+                                          "type": "object"
+                                        },
+                                        "maxItems": 256,
+                                        "type": "array"
+                                      },
+                                      "agentRevisionId": {
+                                        "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                        "type": "string"
+                                      },
+                                      "approvalId": {
+                                        "maxLength": 256,
+                                        "minLength": 1,
+                                        "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                        "type": "string"
+                                      },
+                                      "attemptCount": { "minimum": 0, "type": "integer" },
+                                      "attemptId": {
+                                        "maxLength": 256,
+                                        "minLength": 1,
+                                        "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                        "type": "string"
+                                      },
+                                      "auditAttemptId": {
+                                        "maxLength": 256,
+                                        "minLength": 1,
+                                        "pattern": "^[A-Za-z0-9._:@/-]+$",
+                                        "type": "string"
+                                      },
+                                      "auditDisposition": {
+                                        "enum": ["keep", "delete_requested", "deleted"]
+                                      },
+                                      "channelId": {
+                                        "maxLength": 256,
+                                        "minLength": 1,
+                                        "pattern": "^[A-Za-z0-9._:@/-]+$",
+                                        "type": "string"
+                                      },
+                                      "coverage": {
+                                        "enum": ["complete", "partial", "unsupported", "unknown"]
+                                      },
+                                      "decision": {
+                                        "enum": [
+                                          "allow",
+                                          "allow-once",
+                                          "allow-always",
+                                          "allow-session",
+                                          "deny",
+                                          "require_approval",
+                                          "expired",
+                                          "cancelled",
+                                          "unavailable"
+                                        ]
+                                      },
+                                      "deletedAgentId": {
+                                        "pattern": "^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                        "type": "string"
+                                      },
+                                      "deletedAt": {
+                                        "format": "date-time",
+                                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
+                                        "type": "string"
+                                      },
+                                      "messageId": {
+                                        "maxLength": 256,
+                                        "minLength": 1,
+                                        "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                        "type": "string"
+                                      },
+                                      "model": {
+                                        "maxLength": 256,
+                                        "minLength": 1,
+                                        "pattern": "^[A-Za-z0-9._:@/-]+$",
+                                        "type": "string"
+                                      },
+                                      "modelCallId": {
+                                        "maxLength": 256,
+                                        "minLength": 1,
+                                        "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                        "type": "string"
+                                      },
+                                      "observationUnit": {
+                                        "enum": ["logical_call", "physical_request", "turn"]
+                                      },
+                                      "observedBy": {
+                                        "enum": ["gateway_hook", "runtime", "managed_mcp"]
+                                      },
+                                      "outcome": {
+                                        "enum": [
+                                          "succeeded",
+                                          "failed",
+                                          "cancelled",
+                                          "blocked",
+                                          "unknown"
+                                        ]
+                                      },
+                                      "policy": {
+                                        "enum": [
+                                          "tool_policy",
+                                          "gateway_tool_audit",
+                                          "exec_policy",
+                                          "codex_guardian",
+                                          "managed_mcp_policy",
+                                          "network_policy",
+                                          "repository_send",
+                                          "egress_send"
+                                        ]
+                                      },
+                                      "provenance": {
+                                        "enum": [
+                                          "llm_input_hook",
+                                          "llm_output_hook",
+                                          "message_received_hook",
+                                          "message_sent_hook",
+                                          "after_tool_call_hook",
+                                          "committed_user_message",
+                                          "committed_assistant_reply"
+                                        ]
+                                      },
+                                      "provider": {
+                                        "maxLength": 256,
+                                        "minLength": 1,
+                                        "pattern": "^[A-Za-z0-9._:@/-]+$",
+                                        "type": "string"
+                                      },
+                                      "providerUpdateKind": {
+                                        "maxLength": 256,
+                                        "minLength": 1,
+                                        "pattern": "^[A-Za-z0-9._:@/-]+$",
+                                        "type": "string"
+                                      },
+                                      "reasonCode": {
+                                        "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
+                                        "type": "string"
+                                      },
+                                      "removedBindingCount": { "minimum": 0, "type": "integer" },
+                                      "removedRestrictionCount": {
+                                        "minimum": 0,
+                                        "type": "integer"
+                                      },
+                                      "requestedByActorId": {
+                                        "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
+                                        "type": "string"
+                                      },
+                                      "restrictionsRemoved": {
+                                        "items": {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "action": {
+                                              "anyOf": [
+                                                { "const": "create", "type": "string" },
+                                                { "const": "read", "type": "string" },
+                                                { "const": "update", "type": "string" },
+                                                { "const": "delete", "type": "string" },
+                                                { "const": "deploy", "type": "string" },
+                                                { "const": "operate", "type": "string" },
+                                                { "const": "administer", "type": "string" },
+                                                { "const": "read_logs", "type": "string" },
+                                                { "const": "manage_policy", "type": "string" },
+                                                { "const": "read_audit", "type": "string" },
+                                                { "const": "publish_plugins", "type": "string" },
+                                                { "const": "read_audit_content", "type": "string" },
+                                                { "const": "delete_audit", "type": "string" }
+                                              ]
+                                            },
+                                            "effect": { "const": "deny", "type": "string" },
+                                            "id": {
+                                              "maxLength": 256,
+                                              "minLength": 1,
+                                              "pattern": "^[A-Za-z0-9._:@/-]+$",
+                                              "type": "string"
+                                            },
+                                            "namespaceId": {
+                                              "maxLength": 256,
+                                              "minLength": 1,
+                                              "pattern": "^[A-Za-z0-9._:@/-]+$",
+                                              "type": "string"
+                                            },
+                                            "resourceId": {
+                                              "maxLength": 256,
+                                              "minLength": 1,
+                                              "pattern": "^[A-Za-z0-9._:@/-]+$",
+                                              "type": "string"
+                                            },
+                                            "resourceKind": {
+                                              "anyOf": [
+                                                { "const": "installation", "type": "string" },
+                                                { "const": "namespace", "type": "string" },
+                                                { "const": "configuration", "type": "string" },
+                                                { "const": "preset", "type": "string" },
+                                                { "const": "service_account", "type": "string" },
+                                                { "const": "agent", "type": "string" },
+                                                { "const": "agent_revision", "type": "string" },
+                                                { "const": "credential_source", "type": "string" },
+                                                { "const": "sandbox_policy", "type": "string" }
+                                              ]
+                                            }
+                                          },
+                                          "required": ["id", "action", "resourceKind", "effect"],
+                                          "type": "object"
+                                        },
+                                        "maxItems": 256,
+                                        "type": "array"
+                                      },
+                                      "reviewerId": {
+                                        "maxLength": 256,
+                                        "minLength": 1,
+                                        "pattern": "^[A-Za-z0-9._:@/-]+$",
+                                        "type": "string"
+                                      },
+                                      "reviewerType": { "enum": ["auto", "human"] },
+                                      "sendSuccess": { "type": "boolean" },
+                                      "sessionId": {
+                                        "maxLength": 256,
+                                        "minLength": 1,
+                                        "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                        "type": "string"
+                                      },
+                                      "sessionKey": {
+                                        "maxLength": 256,
+                                        "minLength": 1,
+                                        "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                        "type": "string"
+                                      },
+                                      "toolCallId": {
+                                        "maxLength": 256,
+                                        "minLength": 1,
+                                        "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                        "type": "string"
+                                      },
+                                      "toolName": {
+                                        "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$",
+                                        "type": "string"
+                                      },
+                                      "turnId": {
+                                        "maxLength": 256,
+                                        "minLength": 1,
+                                        "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                        "type": "string"
+                                      },
+                                      "workId": {
+                                        "maxLength": 256,
+                                        "minLength": 1,
+                                        "pattern": "^[A-Za-z0-9._:@/-]+$",
+                                        "type": "string"
+                                      }
+                                    },
+                                    "type": "object"
+                                  },
+                                  "event": { "const": "agent_activity", "type": "string" },
+                                  "id": {
+                                    "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                    "type": "string"
+                                  },
+                                  "occurredAt": {
+                                    "format": "date-time",
+                                    "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{6}Z$",
+                                    "type": "string"
+                                  },
+                                  "outcome": { "enum": ["success", "denied", "failure"] },
+                                  "requestId": {
+                                    "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                    "type": "string"
+                                  },
+                                  "schemaVersion": { "const": 2, "type": "number" },
+                                  "source": { "enum": ["occ", "openclaw", "codex", "openshell"] }
+                                },
+                                "required": [
+                                  "id",
+                                  "occurredAt",
+                                  "outcome",
+                                  "event",
+                                  "schemaVersion",
+                                  "source",
+                                  "action",
+                                  "details",
+                                  "content"
+                                ],
+                                "type": "object"
+                              },
+                              {
+                                "additionalProperties": false,
+                                "properties": {
                                   "actorId": {
                                     "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
                                     "type": "string"
@@ -25860,6 +27808,113 @@
                                     "pattern": "^[a-f0-9]{64}$",
                                     "type": "string"
                                   },
+                                  "content": {
+                                    "items": {
+                                      "anyOf": [
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "capturePolicyVersion": {
+                                              "maxLength": 100,
+                                              "minLength": 1,
+                                              "type": "string"
+                                            },
+                                            "kind": {
+                                              "enum": [
+                                                "message_input",
+                                                "message_output",
+                                                "http_message_list",
+                                                "model_request",
+                                                "model_response",
+                                                "model_error",
+                                                "tool_arguments",
+                                                "tool_result",
+                                                "review_explanation",
+                                                "channel_message_edit",
+                                                "attachment_details"
+                                              ]
+                                            },
+                                            "ref": {
+                                              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                                              "type": "string"
+                                            },
+                                            "status": { "enum": ["captured", "truncated"] }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "capturePolicyVersion",
+                                            "status",
+                                            "ref"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "capturePolicyVersion": {
+                                              "maxLength": 100,
+                                              "minLength": 1,
+                                              "type": "string"
+                                            },
+                                            "kind": {
+                                              "enum": [
+                                                "message_input",
+                                                "message_output",
+                                                "http_message_list",
+                                                "model_request",
+                                                "model_response",
+                                                "model_error",
+                                                "tool_arguments",
+                                                "tool_result",
+                                                "review_explanation",
+                                                "channel_message_edit",
+                                                "attachment_details"
+                                              ]
+                                            },
+                                            "ref": {
+                                              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                                              "type": "string"
+                                            },
+                                            "status": { "const": "redacted", "type": "string" }
+                                          },
+                                          "required": ["kind", "capturePolicyVersion", "status"],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "capturePolicyVersion": {
+                                              "maxLength": 100,
+                                              "minLength": 1,
+                                              "type": "string"
+                                            },
+                                            "kind": {
+                                              "enum": [
+                                                "message_input",
+                                                "message_output",
+                                                "http_message_list",
+                                                "model_request",
+                                                "model_response",
+                                                "model_error",
+                                                "tool_arguments",
+                                                "tool_result",
+                                                "review_explanation",
+                                                "channel_message_edit",
+                                                "attachment_details"
+                                              ]
+                                            },
+                                            "status": {
+                                              "enum": ["disabled", "expired", "unavailable"]
+                                            }
+                                          },
+                                          "required": ["kind", "capturePolicyVersion", "status"],
+                                          "type": "object"
+                                        }
+                                      ]
+                                    },
+                                    "maxItems": 16,
+                                    "type": "array"
+                                  },
                                   "event": { "const": "http_chat", "type": "string" },
                                   "id": {
                                     "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -25872,6 +27927,7 @@
                                     "type": "string"
                                   },
                                   "outcome": { "enum": ["success", "denied", "failure"] },
+                                  "provenance": { "const": "occ_http_relay", "type": "string" },
                                   "requestId": {
                                     "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
                                     "type": "string"
@@ -25913,6 +27969,7 @@
                                       "openclaw.runtime.policy.decided",
                                       "openclaw.runtime.approval.requested",
                                       "openclaw.runtime.approval.resolved",
+                                      "agent.tool_attempt.authorized",
                                       "openclaw.runtime.tool_attempt.admitted",
                                       "openclaw.runtime.tool_attempt.started",
                                       "openclaw.runtime.tool_attempt.completed"
@@ -25921,6 +27978,113 @@
                                   "actorId": {
                                     "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
                                     "type": "string"
+                                  },
+                                  "content": {
+                                    "items": {
+                                      "anyOf": [
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "capturePolicyVersion": {
+                                              "maxLength": 100,
+                                              "minLength": 1,
+                                              "type": "string"
+                                            },
+                                            "kind": {
+                                              "enum": [
+                                                "message_input",
+                                                "message_output",
+                                                "http_message_list",
+                                                "model_request",
+                                                "model_response",
+                                                "model_error",
+                                                "tool_arguments",
+                                                "tool_result",
+                                                "review_explanation",
+                                                "channel_message_edit",
+                                                "attachment_details"
+                                              ]
+                                            },
+                                            "ref": {
+                                              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                                              "type": "string"
+                                            },
+                                            "status": { "enum": ["captured", "truncated"] }
+                                          },
+                                          "required": [
+                                            "kind",
+                                            "capturePolicyVersion",
+                                            "status",
+                                            "ref"
+                                          ],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "capturePolicyVersion": {
+                                              "maxLength": 100,
+                                              "minLength": 1,
+                                              "type": "string"
+                                            },
+                                            "kind": {
+                                              "enum": [
+                                                "message_input",
+                                                "message_output",
+                                                "http_message_list",
+                                                "model_request",
+                                                "model_response",
+                                                "model_error",
+                                                "tool_arguments",
+                                                "tool_result",
+                                                "review_explanation",
+                                                "channel_message_edit",
+                                                "attachment_details"
+                                              ]
+                                            },
+                                            "ref": {
+                                              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                                              "type": "string"
+                                            },
+                                            "status": { "const": "redacted", "type": "string" }
+                                          },
+                                          "required": ["kind", "capturePolicyVersion", "status"],
+                                          "type": "object"
+                                        },
+                                        {
+                                          "additionalProperties": false,
+                                          "properties": {
+                                            "capturePolicyVersion": {
+                                              "maxLength": 100,
+                                              "minLength": 1,
+                                              "type": "string"
+                                            },
+                                            "kind": {
+                                              "enum": [
+                                                "message_input",
+                                                "message_output",
+                                                "http_message_list",
+                                                "model_request",
+                                                "model_response",
+                                                "model_error",
+                                                "tool_arguments",
+                                                "tool_result",
+                                                "review_explanation",
+                                                "channel_message_edit",
+                                                "attachment_details"
+                                              ]
+                                            },
+                                            "status": {
+                                              "enum": ["disabled", "expired", "unavailable"]
+                                            }
+                                          },
+                                          "required": ["kind", "capturePolicyVersion", "status"],
+                                          "type": "object"
+                                        }
+                                      ]
+                                    },
+                                    "maxItems": 16,
+                                    "type": "array"
                                   },
                                   "details": {
                                     "anyOf": [
@@ -27004,6 +29168,87 @@
                                             "type": "string"
                                           },
                                           "observedBy": {
+                                            "const": "managed_mcp",
+                                            "type": "string"
+                                          },
+                                          "runtimeSource": { "enum": ["openclaw", "codex"] },
+                                          "sessionId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "toolCallId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "toolName": {
+                                            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,255}$",
+                                            "type": "string"
+                                          },
+                                          "turnId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "agentRevisionId",
+                                          "runtimeSource",
+                                          "toolCallId",
+                                          "toolName",
+                                          "observedBy",
+                                          "attemptId"
+                                        ],
+                                        "then": {
+                                          "not": { "required": ["messageId"], "type": "object" },
+                                          "properties": {
+                                            "runtimeSource": { "const": "openclaw" }
+                                          },
+                                          "type": "object"
+                                        },
+                                        "type": "object"
+                                      },
+                                      {
+                                        "additionalProperties": false,
+                                        "else": {
+                                          "required": ["sessionId", "turnId"],
+                                          "type": "object"
+                                        },
+                                        "if": {
+                                          "properties": {
+                                            "observedBy": { "const": "managed_mcp" }
+                                          },
+                                          "required": ["observedBy"],
+                                          "type": "object"
+                                        },
+                                        "properties": {
+                                          "agentRevisionId": {
+                                            "pattern": "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                            "type": "string"
+                                          },
+                                          "approvalId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "attemptId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "messageId": {
+                                            "maxLength": 256,
+                                            "minLength": 1,
+                                            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+                                            "type": "string"
+                                          },
+                                          "observedBy": {
                                             "enum": ["gateway_hook", "runtime", "managed_mcp"]
                                           },
                                           "runtimeSource": { "enum": ["openclaw", "codex"] },
@@ -27351,6 +29596,7 @@
                           "maxItems": 100,
                           "type": "array"
                         },
+                        "historyCoverage": { "enum": ["complete", "legacy_incomplete"] },
                         "nextCursor": {
                           "anyOf": [
                             {
@@ -27363,7 +29609,7 @@
                             { "type": "null" }
                           ]
                         },
-                        "projectionVersion": { "const": 5, "type": "number" },
+                        "projectionVersion": { "enum": [5, 6] },
                         "window": {
                           "additionalProperties": false,
                           "properties": {
@@ -27478,9 +29724,299 @@
         ]
       }
     },
+    "/namespaces/{namespaceId}/agents/{agentId}/audit-events/{auditEventId}/content/{ref}": {
+      "get": {
+        "description": "Requires a human session with direct read_audit and read_audit_content grants on the exact Agent. OCC checks the event, content reference, current authorization and retention state. If required, OCC commits an access record before releasing content.",
+        "operationId": "getAgentAuditEventContent",
+        "parameters": [
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "ns_123e4567-e89b-42d3-a456-426614174000"
+              }
+            },
+            "in": "path",
+            "name": "namespaceId",
+            "required": true,
+            "schema": {
+              "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          },
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "agt_123e4567-e89b-42d3-a456-426614174000"
+              }
+            },
+            "in": "path",
+            "name": "agentId",
+            "required": true,
+            "schema": {
+              "pattern": "^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          },
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "aud_019e8451-865d-4daf-a30d-b2be921186ce"
+              }
+            },
+            "in": "path",
+            "name": "auditEventId",
+            "required": true,
+            "schema": {
+              "pattern": "^aud_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          },
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "123e4567-e89b-42d3-a456-426614174000"
+              }
+            },
+            "in": "path",
+            "name": "ref",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": {
+                    "summary": "Example response",
+                    "value": {
+                      "data": {
+                        "content": "Summarize the release notes.",
+                        "descriptor": {
+                          "capturePolicyVersion": "123e4567-e89b-42d3-a456-426614174000",
+                          "kind": "message_input",
+                          "ref": "123e4567-e89b-42d3-a456-426614174000",
+                          "status": "captured"
+                        },
+                        "mediaType": "text/plain"
+                      },
+                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
+                    }
+                  }
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "content": { "maxLength": 8388608, "type": "string" },
+                        "descriptor": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "capturePolicyVersion": {
+                                  "maxLength": 100,
+                                  "minLength": 1,
+                                  "type": "string"
+                                },
+                                "kind": {
+                                  "enum": [
+                                    "message_input",
+                                    "message_output",
+                                    "http_message_list",
+                                    "model_request",
+                                    "model_response",
+                                    "model_error",
+                                    "tool_arguments",
+                                    "tool_result",
+                                    "review_explanation",
+                                    "channel_message_edit",
+                                    "attachment_details"
+                                  ]
+                                },
+                                "ref": {
+                                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                                  "type": "string"
+                                },
+                                "status": { "enum": ["captured", "truncated"] }
+                              },
+                              "required": ["kind", "capturePolicyVersion", "status", "ref"],
+                              "type": "object"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "capturePolicyVersion": {
+                                  "maxLength": 100,
+                                  "minLength": 1,
+                                  "type": "string"
+                                },
+                                "kind": {
+                                  "enum": [
+                                    "message_input",
+                                    "message_output",
+                                    "http_message_list",
+                                    "model_request",
+                                    "model_response",
+                                    "model_error",
+                                    "tool_arguments",
+                                    "tool_result",
+                                    "review_explanation",
+                                    "channel_message_edit",
+                                    "attachment_details"
+                                  ]
+                                },
+                                "ref": {
+                                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                                  "type": "string"
+                                },
+                                "status": { "const": "redacted", "type": "string" }
+                              },
+                              "required": ["kind", "capturePolicyVersion", "status"],
+                              "type": "object"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "capturePolicyVersion": {
+                                  "maxLength": 100,
+                                  "minLength": 1,
+                                  "type": "string"
+                                },
+                                "kind": {
+                                  "enum": [
+                                    "message_input",
+                                    "message_output",
+                                    "http_message_list",
+                                    "model_request",
+                                    "model_response",
+                                    "model_error",
+                                    "tool_arguments",
+                                    "tool_result",
+                                    "review_explanation",
+                                    "channel_message_edit",
+                                    "attachment_details"
+                                  ]
+                                },
+                                "status": { "enum": ["disabled", "expired", "unavailable"] }
+                              },
+                              "required": ["kind", "capturePolicyVersion", "status"],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "mediaType": { "enum": ["text/plain", "application/json"] }
+                      },
+                      "required": ["descriptor", "mediaType", "content"],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "requestId": {
+                          "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["data", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INVALID_REQUEST" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request does not match the operation contract."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/UNAUTHENTICATED" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller did not provide valid credentials."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/FORBIDDEN" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller is not allowed to perform this operation."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/NOT_FOUND" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The requested platform resource was not found."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INTERNAL_ERROR" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The platform request could not be completed."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/NOT_IMPLEMENTED" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The selected Driver does not support this operation."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/DEPENDENCY_UNAVAILABLE" }
+                },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "A required dependency is unavailable."
+          }
+        },
+        "security": [{ "sessionCookie": [] }],
+        "summary": "Read protected content for one exact Agent audit event",
+        "tags": ["Agents"],
+        "x-openclaw-permissions": [
+          { "action": "read_audit", "resourceKind": "agent", "scope": "requested" },
+          { "action": "read_audit_content", "resourceKind": "agent", "scope": "requested" }
+        ]
+      }
+    },
     "/namespaces/{namespaceId}/agents/{agentId}/audit-events/{auditEventId}/message": {
       "get": {
-        "description": "Requires a human session with direct read_audit and read_audit_content grants on the requested Agent. Returns a saved user message, selected tool arguments, or a review explanation from the active revision. OCC checks the event link and records disclosure before it returns the content.",
+        "description": "Requires a human session with direct read_audit and read_audit_content grants on the requested Agent. Returns a saved user message, selected tool arguments, or a review explanation from the active revision. OCC rechecks authority and the event link after lookup. If required, it commits an access record before releasing content.",
         "operationId": "getAgentAuditEventMessage",
         "parameters": [
           {
@@ -37957,10 +40493,10 @@
                                     "type": "string"
                                   },
                                   "host": {
-                                    "description": "DNS hostname or permitted single-label wildcard. Grants allow access; omitted destinations stay denied.",
+                                    "description": "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
                                     "maxLength": 253,
                                     "minLength": 1,
-                                    "pattern": "^(\\*\\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+                                    "pattern": "^[a-z0-9*.-]+$",
                                     "title": "Destination hostname",
                                     "type": "string"
                                   },
@@ -38740,10 +41276,10 @@
                                 "type": "string"
                               },
                               "host": {
-                                "description": "DNS hostname or permitted single-label wildcard. Grants allow access; omitted destinations stay denied.",
+                                "description": "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
                                 "maxLength": 253,
                                 "minLength": 1,
-                                "pattern": "^(\\*\\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+                                "pattern": "^[a-z0-9*.-]+$",
                                 "title": "Destination hostname",
                                 "type": "string"
                               },
@@ -38941,10 +41477,10 @@
                                     "type": "string"
                                   },
                                   "host": {
-                                    "description": "DNS hostname or permitted single-label wildcard. Grants allow access; omitted destinations stay denied.",
+                                    "description": "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
                                     "maxLength": 253,
                                     "minLength": 1,
-                                    "pattern": "^(\\*\\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+                                    "pattern": "^[a-z0-9*.-]+$",
                                     "title": "Destination hostname",
                                     "type": "string"
                                   },
@@ -39362,10 +41898,10 @@
                           "type": "string"
                         },
                         "host": {
-                          "description": "DNS hostname or permitted single-label wildcard. Grants allow access; omitted destinations stay denied.",
+                          "description": "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
                           "maxLength": 253,
                           "minLength": 1,
-                          "pattern": "^(\\*\\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+                          "pattern": "^[a-z0-9*.-]+$",
                           "title": "Destination hostname",
                           "type": "string"
                         },
@@ -39506,10 +42042,10 @@
                                 "type": "string"
                               },
                               "host": {
-                                "description": "DNS hostname or permitted single-label wildcard. Grants allow access; omitted destinations stay denied.",
+                                "description": "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
                                 "maxLength": 253,
                                 "minLength": 1,
-                                "pattern": "^(\\*\\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+                                "pattern": "^[a-z0-9*.-]+$",
                                 "title": "Destination hostname",
                                 "type": "string"
                               },
@@ -39866,10 +42402,10 @@
                           "type": "string"
                         },
                         "host": {
-                          "description": "DNS hostname or permitted single-label wildcard. Grants allow access; omitted destinations stay denied.",
+                          "description": "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
                           "maxLength": 253,
                           "minLength": 1,
-                          "pattern": "^(\\*\\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+                          "pattern": "^[a-z0-9*.-]+$",
                           "title": "Destination hostname",
                           "type": "string"
                         },
@@ -39971,10 +42507,10 @@
                                 "type": "string"
                               },
                               "host": {
-                                "description": "DNS hostname or permitted single-label wildcard. Grants allow access; omitted destinations stay denied.",
+                                "description": "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
                                 "maxLength": 253,
                                 "minLength": 1,
-                                "pattern": "^(\\*\\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+                                "pattern": "^[a-z0-9*.-]+$",
                                 "title": "Destination hostname",
                                 "type": "string"
                               },
@@ -41795,6 +44331,469 @@
         "tags": ["Agents"],
         "x-openclaw-permissions": [
           { "action": "operate", "resourceKind": "agent", "scope": "requested" }
+        ]
+      }
+    },
+    "/namespaces/{namespaceId}/audit-capture-policy": {
+      "get": {
+        "description": "Requires administer permission for Installation resources in the Installation. Requires read permission on the requested Namespace.",
+        "operationId": "getNamespaceAuditCapturePolicy",
+        "parameters": [
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "ns_123e4567-e89b-42d3-a456-426614174000"
+              }
+            },
+            "in": "path",
+            "name": "namespaceId",
+            "required": true,
+            "schema": {
+              "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": {
+                    "summary": "Example response",
+                    "value": {
+                      "data": {
+                        "effective": {
+                          "capacityBytes": 10485760,
+                          "contentRetentionDays": 7,
+                          "enabled": true,
+                          "maxItemBytes": 65536,
+                          "version": "123e4567-e89b-42d3-a456-426614174000"
+                        },
+                        "installationVersion": "123e4567-e89b-42d3-a456-426614174000",
+                        "override": null
+                      },
+                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
+                    }
+                  }
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "effective": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "enabled": { "const": false, "type": "boolean" },
+                                "version": { "maxLength": 100, "minLength": 1, "type": "string" }
+                              },
+                              "required": ["version", "enabled"],
+                              "type": "object"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "capacityBytes": { "minimum": 1, "type": "integer" },
+                                "contentRetentionDays": { "minimum": 1, "type": "integer" },
+                                "enabled": { "const": true, "type": "boolean" },
+                                "maxItemBytes": { "minimum": 1, "type": "integer" },
+                                "version": { "maxLength": 100, "minLength": 1, "type": "string" }
+                              },
+                              "required": [
+                                "version",
+                                "enabled",
+                                "contentRetentionDays",
+                                "maxItemBytes",
+                                "capacityBytes"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "installationVersion": {
+                          "maxLength": 100,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "override": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "policy": {
+                                  "additionalProperties": false,
+                                  "properties": { "enabled": { "type": "boolean" } },
+                                  "required": ["enabled"],
+                                  "type": "object"
+                                },
+                                "updatedAt": {
+                                  "format": "date-time",
+                                  "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
+                                  "type": "string"
+                                },
+                                "updatedBy": { "maxLength": 100, "type": "string" },
+                                "version": { "maxLength": 100, "minLength": 1, "type": "string" }
+                              },
+                              "required": ["version", "policy"],
+                              "type": "object"
+                            },
+                            { "type": "null" }
+                          ]
+                        }
+                      },
+                      "required": ["installationVersion", "override", "effective"],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "requestId": {
+                          "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["data", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INVALID_REQUEST" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request does not match the operation contract."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/UNAUTHENTICATED" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller did not provide valid credentials."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/FORBIDDEN" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller is not allowed to perform this operation."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/NOT_FOUND" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The requested platform resource was not found."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INTERNAL_ERROR" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The platform request could not be completed."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/NOT_IMPLEMENTED" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The selected Driver does not support this operation."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/DEPENDENCY_UNAVAILABLE" }
+                },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "A required dependency is unavailable."
+          }
+        },
+        "security": [{ "sessionCookie": [] }],
+        "summary": "Get the effective Namespace audit capture policy",
+        "tags": ["Namespaces"],
+        "x-openclaw-permissions": [
+          { "action": "administer", "resourceKind": "installation", "scope": "installation" },
+          { "action": "read", "resourceKind": "namespace", "scope": "requested" }
+        ]
+      },
+      "put": {
+        "description": "Requires administer permission for Installation resources in the Installation. Requires read permission on the requested Namespace.",
+        "operationId": "updateNamespaceAuditCapturePolicy",
+        "parameters": [
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "ns_123e4567-e89b-42d3-a456-426614174000"
+              }
+            },
+            "in": "path",
+            "name": "namespaceId",
+            "required": true,
+            "schema": {
+              "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "example": { "summary": "Example request", "value": { "enabled": false } }
+              },
+              "schema": {
+                "additionalProperties": false,
+                "properties": { "enabled": { "type": "boolean" } },
+                "required": ["enabled"],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": {
+                    "summary": "Example response",
+                    "value": {
+                      "data": {
+                        "effective": {
+                          "enabled": false,
+                          "version": "123e4567-e89b-42d3-a456-426614174000.123e4567-e89b-42d3-a456-426614174000"
+                        },
+                        "installationVersion": "123e4567-e89b-42d3-a456-426614174000",
+                        "override": {
+                          "policy": { "enabled": false },
+                          "updatedAt": "2026-10-01T12:00:00.000Z",
+                          "updatedBy": "prn_123e4567-e89b-42d3-a456-426614174000",
+                          "version": "123e4567-e89b-42d3-a456-426614174000"
+                        }
+                      },
+                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
+                    }
+                  }
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "effective": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "enabled": { "const": false, "type": "boolean" },
+                                "version": { "maxLength": 100, "minLength": 1, "type": "string" }
+                              },
+                              "required": ["version", "enabled"],
+                              "type": "object"
+                            },
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "capacityBytes": { "minimum": 1, "type": "integer" },
+                                "contentRetentionDays": { "minimum": 1, "type": "integer" },
+                                "enabled": { "const": true, "type": "boolean" },
+                                "maxItemBytes": { "minimum": 1, "type": "integer" },
+                                "version": { "maxLength": 100, "minLength": 1, "type": "string" }
+                              },
+                              "required": [
+                                "version",
+                                "enabled",
+                                "contentRetentionDays",
+                                "maxItemBytes",
+                                "capacityBytes"
+                              ],
+                              "type": "object"
+                            }
+                          ]
+                        },
+                        "installationVersion": {
+                          "maxLength": 100,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "override": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "policy": {
+                                  "additionalProperties": false,
+                                  "properties": { "enabled": { "type": "boolean" } },
+                                  "required": ["enabled"],
+                                  "type": "object"
+                                },
+                                "updatedAt": {
+                                  "format": "date-time",
+                                  "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
+                                  "type": "string"
+                                },
+                                "updatedBy": { "maxLength": 100, "type": "string" },
+                                "version": { "maxLength": 100, "minLength": 1, "type": "string" }
+                              },
+                              "required": ["version", "policy"],
+                              "type": "object"
+                            },
+                            { "type": "null" }
+                          ]
+                        }
+                      },
+                      "required": ["installationVersion", "override", "effective"],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "requestId": {
+                          "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["data", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INVALID_REQUEST" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request does not match the operation contract."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/UNAUTHENTICATED" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller did not provide valid credentials."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/FORBIDDEN" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller is not allowed to perform this operation."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/NOT_FOUND" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The requested platform resource was not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/RESOURCE_CONFLICT" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The requested operation conflicts with the current resource state."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/PAYLOAD_TOO_LARGE" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request body exceeds the permitted size."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/UNSUPPORTED_MEDIA_TYPE" }
+                },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request content type is not supported."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INTERNAL_ERROR" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The platform request could not be completed."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/NOT_IMPLEMENTED" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The selected Driver does not support this operation."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/DEPENDENCY_UNAVAILABLE" }
+                },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "A required dependency is unavailable."
+          }
+        },
+        "security": [{ "sessionCookie": [] }],
+        "summary": "Narrow capture in a permitted Namespace",
+        "tags": ["Namespaces"],
+        "x-openclaw-permissions": [
+          { "action": "administer", "resourceKind": "installation", "scope": "installation" },
+          { "action": "read", "resourceKind": "namespace", "scope": "requested" }
         ]
       }
     },
@@ -45692,6 +48691,438 @@
         ]
       }
     },
+    "/namespaces/{namespaceId}/deleted-agents": {
+      "get": {
+        "description": "Requires a human session with read permission on the Namespace and a direct read_audit grant on each returned Agent. Current restrictions filter the list. Each page scans at most 100 tombstones; an opaque continuation may follow an empty page. No protected content permission is required.",
+        "operationId": "listDeletedAgents",
+        "parameters": [
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "20"
+              }
+            },
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": { "pattern": "^(?:[1-9][0-9]?|100)$", "type": "string" }
+          },
+          {
+            "description": "Opaque continuation for this Namespace and session.",
+            "examples": {
+              "example": {
+                "summary": "Illustrative only: copy an actual cursor from the previous response.",
+                "value": "ZGVsZXRlZC1hZ2VudC1uZXh0LXBhZ2U"
+              }
+            },
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "maxLength": 1024,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            }
+          },
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "ns_123e4567-e89b-42d3-a456-426614174000"
+              }
+            },
+            "in": "path",
+            "name": "namespaceId",
+            "required": true,
+            "schema": {
+              "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": {
+                    "summary": "Example response",
+                    "value": {
+                      "data": {
+                        "agents": [
+                          {
+                            "agentId": "agt_123e4567-e89b-42d3-a456-426614174000",
+                            "auditDisposition": "keep",
+                            "auditHistoryCoverage": "complete",
+                            "deletedAt": "2026-10-01T12:00:00.000Z",
+                            "deletedByActorId": "prn_123e4567-e89b-42d3-a456-426614174000",
+                            "name": "Release analyst",
+                            "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
+                          }
+                        ],
+                        "nextCursor": null
+                      },
+                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
+                    }
+                  }
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "agents": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "agentId": {
+                                "pattern": "^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              },
+                              "auditDisposition": {
+                                "enum": ["keep", "delete_requested", "deleted"]
+                              },
+                              "auditHistoryCoverage": { "enum": ["complete", "legacy_incomplete"] },
+                              "deletedAt": {
+                                "format": "date-time",
+                                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
+                                "type": "string"
+                              },
+                              "deletedByActorId": {
+                                "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
+                                "type": "string"
+                              },
+                              "name": {
+                                "maxLength": 200,
+                                "minLength": 1,
+                                "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
+                                "type": "string"
+                              },
+                              "namespaceId": {
+                                "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "agentId",
+                              "namespaceId",
+                              "name",
+                              "deletedByActorId",
+                              "deletedAt",
+                              "auditDisposition",
+                              "auditHistoryCoverage"
+                            ],
+                            "type": "object"
+                          },
+                          "maxItems": 100,
+                          "type": "array"
+                        },
+                        "nextCursor": {
+                          "anyOf": [
+                            {
+                              "description": "Opaque continuation for this Namespace and session.",
+                              "maxLength": 1024,
+                              "minLength": 1,
+                              "pattern": "^[A-Za-z0-9_-]+$",
+                              "type": "string"
+                            },
+                            { "type": "null" }
+                          ]
+                        }
+                      },
+                      "required": ["agents", "nextCursor"],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "requestId": {
+                          "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["data", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INVALID_REQUEST" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request does not match the operation contract."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/UNAUTHENTICATED" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller did not provide valid credentials."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/FORBIDDEN" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller is not allowed to perform this operation."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/NOT_FOUND" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The requested platform resource was not found."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INTERNAL_ERROR" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The platform request could not be completed."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/NOT_IMPLEMENTED" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The selected Driver does not support this operation."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/DEPENDENCY_UNAVAILABLE" }
+                },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "A required dependency is unavailable."
+          }
+        },
+        "security": [{ "sessionCookie": [] }],
+        "summary": "Discover authorized deleted Agents from durable tombstones",
+        "tags": ["Agents"],
+        "x-openclaw-permissions": [
+          { "action": "read", "resourceKind": "namespace", "scope": "requested" },
+          { "action": "read_audit", "resourceKind": "agent", "scope": "each_returned" }
+        ]
+      }
+    },
+    "/namespaces/{namespaceId}/deleted-agents/{agentId}": {
+      "get": {
+        "description": "Requires a human session with a direct read_audit grant on the exact deleted Agent, subject to current restrictions. Returns durable deletion facts even when audit delivery failed or evidence is pending deletion. No protected content permission is required.",
+        "operationId": "getDeletedAgent",
+        "parameters": [
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "ns_123e4567-e89b-42d3-a456-426614174000"
+              }
+            },
+            "in": "path",
+            "name": "namespaceId",
+            "required": true,
+            "schema": {
+              "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          },
+          {
+            "examples": {
+              "example": {
+                "summary": "Example parameter; replace resource IDs with values from your Installation.",
+                "value": "agt_123e4567-e89b-42d3-a456-426614174000"
+              }
+            },
+            "in": "path",
+            "name": "agentId",
+            "required": true,
+            "schema": {
+              "pattern": "^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": {
+                    "summary": "Example response",
+                    "value": {
+                      "data": {
+                        "agentId": "agt_123e4567-e89b-42d3-a456-426614174000",
+                        "auditDisposition": "keep",
+                        "auditHistoryCoverage": "complete",
+                        "deletedAt": "2026-10-01T12:00:00.000Z",
+                        "deletedByActorId": "prn_123e4567-e89b-42d3-a456-426614174000",
+                        "name": "Release analyst",
+                        "namespaceId": "ns_123e4567-e89b-42d3-a456-426614174000"
+                      },
+                      "meta": { "requestId": "req_123e4567-e89b-42d3-a456-426614174000" }
+                    }
+                  }
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "agentId": {
+                          "pattern": "^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        },
+                        "auditDisposition": { "enum": ["keep", "delete_requested", "deleted"] },
+                        "auditHistoryCoverage": { "enum": ["complete", "legacy_incomplete"] },
+                        "deletedAt": {
+                          "format": "date-time",
+                          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
+                          "type": "string"
+                        },
+                        "deletedByActorId": {
+                          "pattern": "^(prn|spn)_[a-f0-9-]{36}$",
+                          "type": "string"
+                        },
+                        "name": {
+                          "maxLength": 200,
+                          "minLength": 1,
+                          "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$",
+                          "type": "string"
+                        },
+                        "namespaceId": {
+                          "pattern": "^ns_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "agentId",
+                        "namespaceId",
+                        "name",
+                        "deletedByActorId",
+                        "deletedAt",
+                        "auditDisposition",
+                        "auditHistoryCoverage"
+                      ],
+                      "type": "object"
+                    },
+                    "meta": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "requestId": {
+                          "pattern": "^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["data", "meta"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INVALID_REQUEST" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The request does not match the operation contract."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/UNAUTHENTICATED" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller did not provide valid credentials."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/FORBIDDEN" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The caller is not allowed to perform this operation."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/NOT_FOUND" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The requested platform resource was not found."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/INTERNAL_ERROR" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The platform request could not be completed."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "examples": { "example": { "$ref": "#/components/examples/NOT_IMPLEMENTED" } },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "The selected Driver does not support this operation."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "example": { "$ref": "#/components/examples/DEPENDENCY_UNAVAILABLE" }
+                },
+                "schema": { "$ref": "#/components/schemas/def-7" }
+              }
+            },
+            "description": "A required dependency is unavailable."
+          }
+        },
+        "security": [{ "sessionCookie": [] }],
+        "summary": "Read one authorized deleted Agent tombstone",
+        "tags": ["Agents"],
+        "x-openclaw-permissions": [
+          { "action": "read_audit", "resourceKind": "agent", "scope": "requested" }
+        ]
+      }
+    },
     "/namespaces/{namespaceId}/iam/access-bindings": {
       "get": {
         "description": "Requires administer permission on the requested Installation. Requires read permission on the requested Namespace.",
@@ -46604,7 +50035,8 @@
                                     { "const": "manage_policy", "type": "string" },
                                     { "const": "read_audit", "type": "string" },
                                     { "const": "publish_plugins", "type": "string" },
-                                    { "const": "read_audit_content", "type": "string" }
+                                    { "const": "read_audit_content", "type": "string" },
+                                    { "const": "delete_audit", "type": "string" }
                                   ]
                                 },
                                 "resourceKind": {
@@ -46775,7 +50207,8 @@
                             { "const": "manage_policy", "type": "string" },
                             { "const": "read_audit", "type": "string" },
                             { "const": "publish_plugins", "type": "string" },
-                            { "const": "read_audit_content", "type": "string" }
+                            { "const": "read_audit_content", "type": "string" },
+                            { "const": "delete_audit", "type": "string" }
                           ]
                         },
                         "resourceKind": {
@@ -46860,7 +50293,8 @@
                                   { "const": "manage_policy", "type": "string" },
                                   { "const": "read_audit", "type": "string" },
                                   { "const": "publish_plugins", "type": "string" },
-                                  { "const": "read_audit_content", "type": "string" }
+                                  { "const": "read_audit_content", "type": "string" },
+                                  { "const": "delete_audit", "type": "string" }
                                 ]
                               },
                               "resourceKind": {
@@ -47195,7 +50629,8 @@
                                   { "const": "manage_policy", "type": "string" },
                                   { "const": "read_audit", "type": "string" },
                                   { "const": "publish_plugins", "type": "string" },
-                                  { "const": "read_audit_content", "type": "string" }
+                                  { "const": "read_audit_content", "type": "string" },
+                                  { "const": "delete_audit", "type": "string" }
                                 ]
                               },
                               "resourceKind": {

@@ -3275,6 +3275,37 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
   });
   assert.equal(defaultStockDriver.networkEgressMode, "public-https-443");
   assert.equal(defaultStockDriver.deploymentNetworkGrantsEnabled, true);
+  const genericGrant = {
+    ...githubActionsDownloadGrants("agent")[0]!,
+    host: "assets-*.downloads.example.test",
+  };
+  assert.equal(
+    defaultStockDriver.admitNetworkPolicy!([], 1, undefined, { deploymentGrants: [genericGrant] })
+      .deploymentGrants?.[0]?.host,
+    genericGrant.host,
+  );
+  assert.throws(
+    () =>
+      defaultStockDriver.admitNetworkPolicy!([], 1, undefined, {
+        deploymentGrants: [{ ...genericGrant, host: "assets-**.example.test" }],
+      }),
+    { name: "Error", message: /whole-Agent HTTPS access/ },
+  );
+  assert.throws(
+    () =>
+      defaultStockDriver.admitNetworkPolicy!(
+        [
+          {
+            id: "ordinary",
+            binary: "/usr/bin/curl",
+            host: "assets-*.example.test",
+            ports: [{ from: 443, to: 443 }],
+          },
+        ],
+        1,
+      ),
+    { name: "Error", message: "Staged Box admits only its configured whole-Agent profile." },
+  );
 
   // Explicit egressMode: "public-https-443" also accepts omitted excludedCidrs (built-in ranges still apply).
   const explicitPublicNoCidrs = {
@@ -3586,7 +3617,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
     false,
   );
 
-  // Cedar groups all 141 uncredentialed Actions download hosts into ONE compact .contains() GET-only rule with ZERO [egress.*] blocks!
+  // The exact and wildcard storage routes share GET-only Cedar permits without credential blocks.
   const compiled = compileStockRoutes(policy);
   const files = boxConfigFiles({
     name: "actions-agent",
@@ -3601,7 +3632,8 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
   });
   const cedar = files["policy.dw"];
   const toml = files["box.toml"];
-  assert.ok(cedar.includes(".contains(context.input.host) && context.input.port == 443"));
+  assert.ok(cedar.includes('context.input.host like "productionresultssa*.blob.core.windows.net"'));
+  assert.ok(cedar.includes('!(context.input.host like "*.*.*.*.*.*")'));
   assert.ok(
     cedar.includes(
       'context.input.intercepted && context.input.method == "GET" && context.input.path like "/*"',
@@ -3710,7 +3742,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
   const renderedRecovered = render(savedContext, optedOutOptions);
   assert.ok(
     renderedRecovered.data["policy.dw"]!.includes(
-      ".contains(context.input.host) && context.input.port == 443",
+      'context.input.host like "productionresultssa*.blob.core.windows.net"',
     ),
   );
   assert.doesNotMatch(

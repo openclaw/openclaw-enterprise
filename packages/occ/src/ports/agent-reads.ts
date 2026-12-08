@@ -27,6 +27,8 @@ export interface AgentReadRepository {
   ): Promise<Readonly<AgentRead> | undefined>;
   listAgentsForBrowsing(namespaceId: string): Promise<readonly Readonly<AgentRead>[]>;
   findAgent(namespaceId: string, agentId: string): Promise<Readonly<Agent> | undefined>;
+  /** Retained exact identity after operational Agent teardown, when supported by State. */
+  hasDeletedAgent?(namespaceId: string, agentId: string): Promise<boolean>;
   listAgents(namespaceId: string): Promise<readonly Readonly<Agent>[]>;
   /**
    * Whether an Agent in the Namespace has exactly this name: the names the unique name

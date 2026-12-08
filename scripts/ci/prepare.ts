@@ -2480,6 +2480,7 @@ async function prepareFileWithState({
     });
     resourceIds.push(production.resourceId);
     env.OCC_PRODUCTION_WIREUP_DATABASE_URL = production.appUrl;
+    env.OCC_PRODUCTION_WIREUP_MIGRATION_DATABASE_URL = production.migrationUrl;
   }
 
   const defaults = laneDefaults(name, { ...state?.defaults, ...env });

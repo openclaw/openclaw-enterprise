@@ -152,6 +152,7 @@ import {
   type UpdateManagedCredentialSourceInput,
 } from "./managed-credential-sources.ts";
 
+import type { AgentAuditMessageDisclosure } from "./agent-audit-reader.ts";
 import type { AgentAuditSelection } from "./ports/agent-audit.ts";
 import {
   type AuthorityFence,
@@ -487,13 +488,179 @@ export class OpenClawController {
     );
   }
 
+  getDeletedAgent(
+    principalId: string,
+    namespaceId: string,
+    agentId: string,
+    holdSession: AuthorityFence,
+  ) {
+    return this.composition.agentAuditReader.getDeletedAgent(
+      principalId,
+      namespaceId,
+      agentId,
+      holdSession,
+    );
+  }
+
+  listDeletedAgents(
+    principalId: string,
+    namespaceId: string,
+    limit: number,
+    after: import("./ports/agent-audit.ts").DeletedAgentPosition | undefined,
+    holdSession: AuthorityFence,
+  ) {
+    return this.composition.agentAuditReader.listDeletedAgents(
+      principalId,
+      namespaceId,
+      limit,
+      after,
+      holdSession,
+    );
+  }
+
+  agentAuditDeletion(
+    principalId: string,
+    namespaceId: string,
+    agentId: string,
+    holdSession: AuthorityFence,
+    request: boolean,
+    observation?: (
+      decision: DeployAgentAuthorization,
+      job: import("./ports/agent-audit.ts").AgentAuditDeletionJob,
+    ) => AuditEvent,
+  ) {
+    return this.composition.agentAuditReader.agentAuditDeletion(
+      principalId,
+      namespaceId,
+      agentId,
+      holdSession,
+      request,
+      observation,
+    );
+  }
+
+  installationAuditDeliveryHealth(
+    principalId: string,
+    holdSession: AuthorityFence,
+    observation?: (
+      decision: DeployAgentAuthorization,
+      target: ResourceRef,
+      saved: unknown,
+    ) => AuditEvent,
+  ) {
+    return this.composition.agentAuditReader.installationAuditDeliveryHealth(
+      principalId,
+      holdSession,
+      observation,
+    );
+  }
+  installationAuditStorageStatus(principalId: string, holdSession: AuthorityFence) {
+    return this.composition.agentAuditReader.installationAuditStorageStatus(
+      principalId,
+      holdSession,
+    );
+  }
+
+  installationAuditRetentionPolicy(
+    principalId: string,
+    holdSession: AuthorityFence,
+    observation?: (
+      decision: DeployAgentAuthorization,
+      target: ResourceRef,
+      saved: unknown,
+    ) => AuditEvent,
+  ) {
+    return this.composition.agentAuditReader.installationAuditRetentionPolicy(
+      principalId,
+      holdSession,
+      observation,
+    );
+  }
+
+  installationCapturePolicy(
+    principalId: string,
+    holdSession: AuthorityFence,
+    policy?: import("@openclaw-enterprise/contracts").InstallationAuditCapturePolicy,
+    observation?: (
+      decision: DeployAgentAuthorization,
+      target: ResourceRef,
+      saved: unknown,
+    ) => AuditEvent,
+  ) {
+    return this.composition.agentAuditReader.installationCapturePolicy(
+      principalId,
+      holdSession,
+      policy,
+      observation,
+    );
+  }
+
+  namespaceCapturePolicy(
+    principalId: string,
+    namespaceId: string,
+    holdSession: AuthorityFence,
+    policy?: import("@openclaw-enterprise/contracts").NamespaceAuditCapturePolicy,
+    observation?: (
+      decision: DeployAgentAuthorization,
+      target: ResourceRef,
+      saved: unknown,
+    ) => AuditEvent,
+  ) {
+    return this.composition.agentAuditReader.namespaceCapturePolicy(
+      principalId,
+      namespaceId,
+      holdSession,
+      policy,
+      observation,
+    );
+  }
+
+  observeAgentAuditContent(
+    event: AuditEvent,
+    items: readonly import("./audit-capture-observer.ts").CaptureItem[],
+    secret: import("@openclaw-enterprise/audit").AuditContentSecret,
+  ): boolean {
+    return this.composition.agentAuditReader.observeContent(event, items, secret);
+  }
+  prewarmAgentAuditCapturePolicy(): Promise<void> {
+    return this.composition.agentAuditReader.prewarm();
+  }
+  stopAgentAuditCapturePolicyRefresh(): void {
+    this.composition.agentAuditReader.stopRefresh();
+  }
+  agentAuditCaptureMaximum(namespaceId: string): number | undefined {
+    return this.composition.agentAuditReader.captureMaximum(namespaceId);
+  }
+
+  async readAgentAuditContent<T>(
+    principalId: string,
+    namespaceId: string,
+    agentId: string,
+    auditEventId: string,
+    ref: string,
+    holdSession: AuthorityFence,
+    open: (payload: import("@openclaw-enterprise/audit").SealedAuditContent) => T,
+    disclosure: (decision: DeployAgentAuthorization) => AuditEvent,
+  ) {
+    return this.composition.agentAuditReader.readAgentAuditContent(
+      principalId,
+      namespaceId,
+      agentId,
+      auditEventId,
+      ref,
+      holdSession,
+      open,
+      disclosure,
+    );
+  }
+
   async selectAgentAuditMessage(
     principalId: string,
     namespaceId: string,
     agentId: string,
     auditEventId: string,
     holdSession: AuthorityFence,
-    disclosure?: (decision: DeployAgentAuthorization) => AuditEvent,
+    disclosure?: AgentAuditMessageDisclosure,
   ) {
     return this.composition.agentAuditReader.selectAgentAuditMessage(
       principalId,

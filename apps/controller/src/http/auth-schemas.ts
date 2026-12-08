@@ -2,7 +2,7 @@ import { ErrorDetail as ErrorDetailSchema } from "@openclaw-enterprise/contracts
 import { SERVICE_KEY_NAME_MAX_LENGTH } from "../auth/index.ts";
 import type { RequestOperation } from "./types.ts";
 
-interface AuthOperation extends RequestOperation {
+export interface AuthOperation extends RequestOperation {
   readonly path: string;
   readonly summary: string;
 }

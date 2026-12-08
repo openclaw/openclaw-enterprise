@@ -403,6 +403,7 @@ import {
 import {
   githubPullRequestCreationRequest,
   isGitHubIssueCreationRequest,
+  isGitHubActionsReadRequest,
   isGitHubRepositoryReadRequest,
 } from "../../repo/github/access/registry.ts";
 import { harnessWorkspacePreparationScript } from "./harness/workspace-preparation.ts";
@@ -3812,6 +3813,7 @@ function gatewayRuntimeAuditNames(agentId: string, revisionId: string) {
 
 function gatewayAuditPluginDocument(
   config: OpenClawConfigurationDocument,
+  rendering: "current" | "beforeConversationCapture",
 ): OpenClawConfigurationDocument {
   const id = RUNTIME_AUDIT_PLUGIN;
   const plugins = asRecord(config.plugins) ?? {};
@@ -3819,6 +3821,7 @@ function gatewayAuditPluginDocument(
   const deny = plugins.deny;
   const entries = asRecord(plugins.entries);
   const plugin = asRecord(entries?.[id]);
+  const hooks = asRecord(plugin?.hooks) ?? {};
   if (
     plugins.enabled === false ||
     plugin?.enabled === false ||
@@ -3837,7 +3840,21 @@ function gatewayAuditPluginDocument(
       ...plugins,
       ...(Array.isArray(allow) && allow.length > 0 ? { allow: [...new Set([...allow, id])] } : {}),
       load: { ...load, paths: [...new Set([...paths, "/app/oce-plugins/" + id])] },
-      entries: { ...entries, [id]: { ...plugin, enabled: true } },
+      entries: {
+        ...entries,
+        [id]: {
+          ...plugin,
+          enabled: true,
+          ...(rendering === "current"
+            ? {
+                hooks: {
+                  ...hooks,
+                  allowConversationAccess: hooks.allowConversationAccess !== false,
+                },
+              }
+            : {}),
+        },
+      },
     } as Record<string, OpenClawConfigurationValue>,
   };
 }
@@ -3846,7 +3863,6 @@ function gatewayConfigurationDocument(
   revision: AgentRevision,
   nativeRuntime: NativeRuntimeSnapshot | undefined,
   pluginRuntime?: PluginRuntimeSpec,
-  runtimeAudit = false,
 ): OpenClawConfigurationDocument {
   let document: OpenClawConfigurationDocument;
   if (nativeRuntime === undefined) {
@@ -3885,7 +3901,7 @@ function gatewayConfigurationDocument(
     }
     document = copy;
   }
-  return runtimeAudit ? gatewayAuditPluginDocument(document) : document;
+  return document;
 }
 
 // Until finding 996, Compute rendered an omitted or auto gateway.bind as submitted. A revision
@@ -4805,18 +4821,6 @@ export class KubernetesComputeDriver implements ComputeDriver {
           this.sandboxNamespaceForRevision(revision, namespace),
           namespace,
         ),
-      // A stop renders no Harness requirements; the status read needs only the Harness port.
-      harnessStatusContext: async ({ revision, namespace }) => ({
-        ...(await this.sandboxNamespaceContext(
-          this.sandboxNamespaceForRevision(revision, namespace),
-          namespace,
-        )),
-        revision,
-        requirements: {
-          environment: [{ name: "APP_SERVER_PORT", value: String(AGENT_TRANSPORT_PORT) }],
-        },
-        transportToken: await this.sandboxTransportTokenText(revision),
-      }),
     };
     this.nativeHarness = new KubernetesHarnessRuntime(harnessResources);
     this.selectedHarness = createHarnessRuntime(harnessResources, this.sandboxDriver);
@@ -7699,12 +7703,14 @@ export class KubernetesComputeDriver implements ComputeDriver {
     const runtimeAuditEnabled =
       this.options.runtime !== undefined &&
       this.runtimeAuditTargetInNamespace(gatewayNamespace) !== undefined;
-    const nativeDocument = gatewayConfigurationDocument(
+    const baseDocument = gatewayConfigurationDocument(
       admittedRevision,
       nativeRuntime,
       pluginRuntime?.runtime,
-      runtimeAuditEnabled,
     );
+    const nativeDocument = runtimeAuditEnabled
+      ? gatewayAuditPluginDocument(baseDocument, "current")
+      : baseDocument;
     const document = JSON.stringify(nativeDocument);
     // Before the prepared sender omitted the gh api skill, Compute rendered it into every
     // Dedicated Codex revision. A revision retained across the upgrade keeps that immutable document.
@@ -7712,11 +7718,16 @@ export class KubernetesComputeDriver implements ComputeDriver {
       ? this.projectGatewayRevision(revision, repositoryConsumer?.role, true).admittedRevision
       : undefined;
     const earlierDocuments: string[] = [];
+    // Re-preparing an immutable revision cannot grant new conversation access.
+    // Reconstruct the exact prior plugin entry, including any submitted hooks.
+    const previousDocument = (base: OpenClawConfigurationDocument) =>
+      runtimeAuditEnabled ? gatewayAuditPluginDocument(base, "beforeConversationCapture") : base;
+    if (runtimeAuditEnabled) {
+      earlierDocuments.push(JSON.stringify(previousDocument(baseDocument)));
+    }
     if (withRestSkill !== undefined) {
-      const rendering = gatewayConfigurationDocument(
-        withRestSkill,
-        nativeRuntime,
-        pluginRuntime?.runtime,
+      const rendering = previousDocument(
+        gatewayConfigurationDocument(withRestSkill, nativeRuntime, pluginRuntime?.runtime),
       );
       if (!isDeepStrictEqual(rendering, nativeDocument)) {
         earlierDocuments.push(JSON.stringify(rendering));
@@ -7732,11 +7743,8 @@ export class KubernetesComputeDriver implements ComputeDriver {
         !this.preparedRepositoryIngress,
         false,
       ).admittedRevision;
-      const rendering = gatewayConfigurationDocument(
-        withoutBundledDefault,
-        nativeRuntime,
-        pluginRuntime?.runtime,
-        runtimeAuditEnabled,
+      const rendering = previousDocument(
+        gatewayConfigurationDocument(withoutBundledDefault, nativeRuntime, pluginRuntime?.runtime),
       );
       if (!isDeepStrictEqual(rendering, nativeDocument)) {
         earlierDocuments.push(JSON.stringify(rendering));
@@ -15278,6 +15286,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
           injection?.allowedRequests.some(
             (rule) =>
               isGitHubIssueCreationRequest(injectionRequestMatch(rule)) ||
+              isGitHubActionsReadRequest(injectionRequestMatch(rule)) ||
               isGitHubRepositoryReadRequest(injectionRequestMatch(rule)),
           ) === true,
         skillsDirectory,
@@ -17101,12 +17110,9 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       );
     }
     const url = this.getGatewayEndpoint(revision) + "/node";
-    const mode =
-      this.selectedHarness instanceof ManagedOpenShellHarnessRuntime ? "service" : "legacy";
     const strandsBoxStaged = this.sandboxDriver?.implementation === "strands-box";
     const inspectedWorkspace =
-      !strandsBoxStaged &&
-      (revision.harness.id !== "openclaw" || mode === "service") &&
+      this.selectedHarness instanceof ManagedOpenShellHarnessRuntime &&
       admitsRepositoryWorkspace(revision, url);
     if (!strandsBoxStaged && !inspectedWorkspace) {
       throw new ConfigurationFailure(
@@ -17118,7 +17124,9 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       agent,
       compatibility: this.runtimeCompatibility(revision, revision.compute.admission),
       scope: "repository-policy",
-      ...(inspectedWorkspace && { workspace: { url, mode } }),
+      ...(inspectedWorkspace && {
+        workspace: { url, mode: "service" },
+      }),
     };
   }
 

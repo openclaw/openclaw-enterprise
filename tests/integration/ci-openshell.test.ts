@@ -50,7 +50,6 @@ import {
 } from "../helpers/openshell-model-outage.ts";
 import { hasOrderedDurableCommands } from "../helpers/openshell-durable-command-proof.ts";
 import {
-  createOpenShellInstallationConfiguration,
   createOpenShellKubernetesFixture,
   createOpenShellServiceLoopbackLookup,
   OpenShellDeploymentFailedError,
@@ -2065,21 +2064,6 @@ test("a turn the model answered at capacity runs again only for its own final er
 });
 
 test("OpenShell fixture networking admits the supervisor callback without granting tenant Pods", () => {
-  const configuration = createOpenShellInstallationConfiguration({
-    authentication: {},
-    platformNamespace: "openclaw-system",
-    gatewayImage: "gateway-fixture",
-    codexImage: "codex-fixture",
-    cluster: { name: "fixture" },
-  });
-  const drivers = configuration.drivers;
-  assert.ok("sandbox" in drivers);
-  const sandbox = asRecord(drivers.sandbox);
-  const sandboxConfig = asRecord(sandbox?.configuration);
-  const gateway = asRecord(sandboxConfig?.gateway);
-  const networkPolicyResources = gateway?.networkPolicyResources;
-  // Compute owns Harness DNS; the supervisor's egress comes from OpenShell's own policy.
-  assert.deepEqual(networkPolicyResources, []);
   const apiPeers = [{ ipBlock: { cidr: "192.0.2.10/32" } }];
   const policies = openShellGatewayNetworkPolicies("tenant-fixture", apiPeers).items;
   for (const policy of policies) {
@@ -2094,23 +2078,11 @@ test("OpenShell fixture networking admits the supervisor callback without granti
     "openshell.ai/managed-by": "openshell",
     "openshell.ai/boundary-role": "supervisor",
   };
-  const callbacks = policies.filter((policy) => matches(policy.spec.podSelector, supervisor));
-  assert.equal(callbacks.length, 1);
-  const [callback] = callbacks;
-  assert.ok(callback);
-  assert.equal(callback.metadata.name, "allow-openshell-sandbox-callback");
-  assert.deepEqual(callback.spec.policyTypes, ["Egress"]);
-  const callbackEgress = callback.spec.egress?.[0];
-  assert.ok(callbackEgress);
-  assert.deepEqual(callbackEgress.ports, [{ protocol: "TCP", port: 8080 }]);
-  const gatewayPeer = callbackEgress.to[0];
-  assert.ok(gatewayPeer && "podSelector" in gatewayPeer);
-  const gatewayLabels = gatewayPeer.podSelector.matchLabels;
-  const gatewayPolicies = policies.filter((policy) =>
-    matches(policy.spec.podSelector, gatewayLabels),
-  );
-  assert.equal(gatewayPolicies.length, 3);
-  const controlPlane = gatewayPolicies.find((policy) => policy.spec.egress !== undefined);
+  const controlPlane = policies.find((policy) => policy.spec.egress !== undefined);
+  assert.ok(controlPlane);
+  const gatewayLabels = controlPlane.spec.podSelector.matchLabels;
+  assert.equal(gatewayLabels["app.kubernetes.io/name"], "openshell");
+  assert.ok(policies.every((policy) => matches(policy.spec.podSelector, gatewayLabels)));
   const controlPlaneEgress = controlPlane?.spec.egress;
   assert.ok(controlPlaneEgress);
   assert.deepEqual(
@@ -2126,22 +2098,45 @@ test("OpenShell fixture networking admits the supervisor callback without granti
   );
   assert.deepEqual(controlPlaneEgress[1]?.to, apiPeers);
   assert.deepEqual(controlPlaneEgress[2]?.to, apiPeers);
-  const callbackIngress = gatewayPolicies.find(
+  // A matching workload label in the tenant or another Workspace must not
+  // grant callback access. OpenShell labels its own physical namespace.
+  const managedCallback = policies.find(
     (policy) => policy.metadata.name === "allow-openshell-gateway-callback",
   );
-  const supervisorRule = callbackIngress?.spec.ingress?.[0];
-  assert.ok(supervisorRule);
-  assert.deepEqual(supervisorRule.ports, [
-    { protocol: "TCP", port: 8080 },
-    { protocol: "TCP", port: 8081 },
-  ]);
-  assert.equal(supervisorRule.from.length, 1);
-  const [supervisorCaller] = supervisorRule.from;
-  assert.ok(supervisorCaller);
-  assert.equal(asRecord(supervisorCaller)?.namespaceSelector, undefined);
-  assert.equal(matches(supervisorCaller.podSelector, supervisor), true);
+  const managedRule = managedCallback?.spec.ingress?.[0];
+  assert.deepEqual(managedRule?.ports, [{ protocol: "TCP", port: 8080 }]);
+  assert.equal(managedRule?.from.length, 1);
+  const managedPeer = managedRule?.from[0];
+  assert.ok(managedPeer && "namespaceSelector" in managedPeer && managedPeer.namespaceSelector);
+  const managedNamespaceSelector = managedPeer.namespaceSelector;
+  const instance = gatewayLabels["app.kubernetes.io/instance"];
+  const workspace = {
+    "kubernetes.io/metadata.name": `openshell-${instance}-tenant-fixture`,
+    "openshell.ai/managed-by": "openshell",
+    "openshell.ai/gateway-id": instance,
+    "openshell.ai/sandbox-workspace": "tenant-fixture",
+  };
+  const allowedCaller = (namespaceLabels: Labels, labels: Labels) =>
+    matches(managedNamespaceSelector, namespaceLabels) && matches(managedPeer.podSelector, labels);
+  assert.equal(allowedCaller(workspace, supervisor), true);
+  assert.equal(
+    allowedCaller({ "kubernetes.io/metadata.name": "tenant-fixture" }, supervisor),
+    false,
+  );
+  assert.equal(
+    allowedCaller(
+      { ...workspace, "openshell.ai/sandbox-workspace": "other-workspace" },
+      supervisor,
+    ),
+    false,
+  );
+  assert.equal(
+    allowedCaller(workspace, { ...supervisor, "openshell.ai/boundary-role": "workload" }),
+    false,
+  );
+
   // Dedicated Agent Gateways reach the OpenShell-exposed Codex endpoint on the service port only.
-  const agentGatewayIngress = gatewayPolicies.find(
+  const agentGatewayIngress = policies.find(
     (policy) => policy.metadata.name === "allow-openshell-gateway-agent-gateways",
   );
   const agentGatewayRule = agentGatewayIngress?.spec.ingress?.[0];
@@ -2170,7 +2165,7 @@ test("OpenShell fixture networking admits the supervisor callback without granti
       "openclaw.dev/workload-role": "agent",
       ...(profile === undefined ? {} : { "openclaw.dev/network-profile": profile }),
     };
-    assert.equal(matches(supervisorCaller.podSelector, agent), false);
+    assert.equal(allowedCaller(workspace, agent), false);
     assert.equal(
       matches(agentGatewayCaller.podSelector, {
         "app.kubernetes.io/managed-by": "openclaw-enterprise",

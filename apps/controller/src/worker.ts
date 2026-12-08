@@ -1,3 +1,4 @@
+import { sandboxNetworkGrantsWithinCeiling } from "@openclaw-enterprise/contracts";
 import {
   admitGitHubRepositoryCredentials,
   resolveGitHubRepositorySourceBinding,
@@ -242,6 +243,7 @@ export interface ControllerWorkerOptions {
   readonly githubAppIssuerOptions?: GitHubAppIssuerOptions;
   readonly metrics?: OccMetrics;
   readonly pool: PostgresPool & PostgresQueryClient;
+  readonly auditPool?: PostgresPool;
   readonly mode?: "development" | "production";
   readonly controlPlaneAuditEnabled?: boolean;
   readonly drivers?: InstallationRuntimeDrivers;
@@ -1599,8 +1601,15 @@ export class ControllerWorker {
     };
     this.state = new PostgresPlatformState(options.pool, {
       workQueue: this.queueOptions,
+      ...(options.auditPool === undefined ? {} : { auditPool: options.auditPool }),
+      auditDelivery: {
+        report: (health) => this.emit({ event: "audit.delivery_health", ...health }),
+      },
     });
-    this.queue = new PostgresWorkQueue(options.pool, this.queueOptions);
+    this.queue = new PostgresWorkQueue(options.pool, {
+      ...this.queueOptions,
+      observeAudit: (observation) => this.state.observeWorkAudit(observation),
+    });
     this.backends = validateBackendDefinitions(drivers?.installation.backend ?? []);
     this.backendMap = backendDefinitionMap(this.backends);
     this.iamDriverId = drivers?.installation.drivers.iam.id ?? "native-iam";
@@ -4632,6 +4641,9 @@ export class ControllerWorker {
         });
         return;
       }
+      if (this.installation !== undefined) {
+        this.state.observeAgentDeletionCompletion(this.installation.id, claim, completed.rows);
+      }
     } else {
       await this.state.transactWithQueue(async (unit, queue) => {
         requireClaimRenewal(await queue.heartbeat(claim));
@@ -7472,9 +7484,7 @@ export class ControllerWorker {
 
       if (
         !stagedRepositoryRequestsApproved(policy, repositoryBinding.bindingRef, matches) ||
-        !savedActionsDownloads.every((saved) =>
-          approvedActionsDownloads.some((allowed) => isDeepStrictEqual(saved, allowed)),
-        )
+        !sandboxNetworkGrantsWithinCeiling(savedActionsDownloads, approvedActionsDownloads)
       ) {
         throw new DependencyUnavailableError("The staged Repository policy is no longer approved.");
       }

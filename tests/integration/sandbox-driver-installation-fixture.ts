@@ -6,10 +6,8 @@ import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/san
 import type { OpenClawController } from "../../packages/occ/src/index.ts";
 import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
 import type { OpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
-import {
-  OpenShellSandboxDriver,
-  type OpenShellSandboxDriverOptions,
-} from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
+import type { OpenShellSandboxDriverOptions } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
+import { ManagedOpenShellSandbox } from "../../apps/controller/src/drivers/sandbox/openshell/managed.ts";
 import {
   ConfigurationValidationError,
   type OpenShellBackendConfiguration,
@@ -21,7 +19,6 @@ type RefusalDetail = ConfigurationValidationError["error"]["details"][number];
 
 export function openShellWorkspaceHarnessConfiguration() {
   const configuration = {
-    integrationMode: "legacy" as NonNullable<OpenShellSandboxDriverOptions["integrationMode"]>,
     gateway: {},
     kubernetes: {
       userNamespaces: false,
@@ -30,7 +27,7 @@ export function openShellWorkspaceHarnessConfiguration() {
       } satisfies OpenShellSandboxDriverOptions["kubernetes"]["serviceAccount"],
       sandboxDataMount: {
         subPath: "workspace",
-        mountPath: "/sandbox/enterprise",
+        mountPath: "/sandbox/oce/workspace",
         readOnly: false,
       },
     },
@@ -227,7 +224,7 @@ export async function assertStartupRefusal(
 
 export function openShellAdmissionSandbox() {
   const installation = buildSandboxInstallation();
-  return new OpenShellSandboxDriver(installation.drivers.sandbox.configuration, {
+  return new ManagedOpenShellSandbox(installation.drivers.sandbox.configuration, {
     id: installation.drivers.sandbox.id,
     backend: createOpenShellBackend({ ...installation.backend[0]!, type: "openshell" }),
   });
