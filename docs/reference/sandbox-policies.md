@@ -205,7 +205,7 @@ policy update retains the saved list. To remove it, follow the
 [withdrawal and reset steps](#separately-saved-repository-grants).
 [Native Git access levels](repository-credentials/access-levels.md#native-git-delivery)
 
-Native Git requires a supported TokenService model Source, a dedicated Harness, and the paired OpenShell Sandbox and Credential Proxy. Dedicated OpenClaw requires service mode. Runtime images do not need build-time approval. [Native Git delivery](repository-credentials/access-levels.md#native-git-delivery)
+Native Git requires a supported TokenService model Source, a dedicated Harness, and the paired OpenShell Sandbox and Credential Proxy. Runtime images do not need build-time approval. [Native Git delivery](repository-credentials/access-levels.md#native-git-delivery)
 A dedicated Agent with only standalone TokenService model revisions can add
 native Git after Stop. An Agent with earlier unscoped Git needs a new Agent ID.
 Clear the Agent's repository selections to request withdrawal on its running

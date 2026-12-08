@@ -3,6 +3,7 @@ package occdev
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
@@ -430,9 +431,14 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 		return err
 	}
 	keyWritten = true
-	_, namespaceID, err := r.waitForDevelopmentKubernetesNamespace(ctx, timeout)
+	tenant, namespaceID, err := r.waitForDevelopmentKubernetesNamespace(ctx, timeout)
 	if err != nil {
 		return err
+	}
+	if state.SandboxDriver == "openshell" {
+		if err := r.configureManagedOpenShellTenant(ctx, state, tenant, namespaceID); err != nil {
+			return startupError("openshell-managed-tenant", err)
+		}
 	}
 	if err := waitForDevelopmentNamespace(ctx, client, namespaceID, timeout); err != nil {
 		return err
@@ -485,6 +491,9 @@ type developmentPlatformInputs struct {
 }
 
 func (r *runner) installDevelopmentPlatform(ctx context.Context, state *developmentState, inputs developmentPlatformInputs, timeout time.Duration) error {
+	if state.SandboxDriver == "openshell" && inputs.routingPodCIDR == "" {
+		return fmt.Errorf("managed OpenShell requires private Envoy routing")
+	}
 	if err := r.ensureKubernetesNamespace(ctx, state.PlatformNamespace); err != nil {
 		return startupError("platform-namespace", err)
 	}
@@ -1040,18 +1049,11 @@ func (r *runner) waitPodSucceeded(ctx context.Context, namespace, name string, t
 func (r *runner) installDevelopmentAPIProxy(ctx context.Context, state *developmentState, controllerImage string, timeout time.Duration) error {
 	namespace := state.PlatformNamespace
 	labels := map[string]string{"app.kubernetes.io/name": "occ-kubernetes-dev-client", "app.kubernetes.io/managed-by": "openclaw-development"}
-	roles := []any{
-		developmentClusterRoleBinding("openclaw-development-tenant-worker", "openclaw-enterprise-openclaw-tenant-worker", namespace, "openclaw-enterprise-worker", labels),
-		developmentClusterRoleBinding("openclaw-development-tenant-configuration", "openclaw-enterprise-openclaw-tenant-configuration", namespace, "openclaw-enterprise-api", labels),
-		developmentClusterRoleBinding("openclaw-development-tenant-secrets", "openclaw-enterprise-openclaw-tenant-api", namespace, "openclaw-enterprise-api", labels),
-	}
-	if state.SandboxDriver == "openshell" {
-		roles = append(roles, developmentOpenShellWorkspaceRole(labels),
-			developmentClusterRoleBinding("openclaw-development-openshell-workspace-rbac", "openclaw-development-openshell-workspace-rbac", namespace, "openclaw-enterprise-worker", labels))
-	}
-	bindings := map[string]any{"apiVersion": "v1", "kind": "List", "items": roles}
-	if err := r.writeAndApply(ctx, state, "development-tenant-access", bindings); err != nil {
-		return err
+	if state.SandboxDriver != "openshell" {
+		bindings := map[string]any{"apiVersion": "v1", "kind": "List", "items": developmentTenantBindings(namespace, "", labels)}
+		if err := r.writeAndApply(ctx, state, "development-tenant-access", bindings); err != nil {
+			return err
+		}
 	}
 	proxy := map[string]any{
 		"apiVersion": "apps/v1", "kind": "Deployment", "metadata": kubernetesMetadata("occ-development-api-proxy", namespace, labels),
@@ -1121,10 +1123,6 @@ func developmentOpenShellNetworkPolicies(namespace string, labels map[string]str
 		"app.kubernetes.io/name":     "openshell",
 		"app.kubernetes.io/instance": openShellGatewayService,
 	}
-	supervisorLabels := map[string]string{
-		openShellManagedByLabel:    openShellManagedByValue,
-		openShellBoundaryRoleLabel: openShellSupervisorRole,
-	}
 	port := []any{map[string]any{"protocol": "TCP", "port": 8080}}
 	networkPolicies := map[string]any{
 		"apiVersion": "v1", "kind": "List", "items": []any{
@@ -1144,13 +1142,6 @@ func developmentOpenShellNetworkPolicies(namespace string, labels map[string]str
 					"ingress": []any{map[string]any{
 						"from": []any{
 							map[string]any{"podSelector": controlPlaneClients},
-							map[string]any{
-								"namespaceSelector": map[string]any{
-									"matchLabels":      map[string]string{openShellOperatorNamespaceLabel: openShellOperatorNamespaceValue},
-									"matchExpressions": []any{map[string]any{"key": "openclaw.dev/namespace", "operator": "Exists"}},
-								},
-								"podSelector": map[string]any{"matchLabels": supervisorLabels},
-							},
 							// Dedicated Agent Gateways reach OpenShell-exposed Harness endpoints
 							// through this relay.
 							map[string]any{
@@ -1172,29 +1163,47 @@ func developmentOpenShellNetworkPolicies(namespace string, labels map[string]str
 	return networkPolicies
 }
 
-func developmentOpenShellWorkspaceRole(labels map[string]string) map[string]any {
-	return map[string]any{
-		"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole",
-		"metadata": map[string]any{"name": "openclaw-development-openshell-workspace-rbac", "labels": labels},
-		"rules": []any{
-			map[string]any{
-				"apiGroups": []string{"rbac.authorization.k8s.io"},
-				"resources": []string{"roles"},
-				"verbs":     []string{"get", "list", "create", "patch", "delete"},
-			},
-			map[string]any{
-				"apiGroups":     []string{"rbac.authorization.k8s.io"},
-				"resources":     []string{"roles"},
-				"resourceNames": []string{"openshell-workspace-sandbox"},
-				"verbs":         []string{"bind", "escalate"},
-			},
-			map[string]any{
-				"apiGroups": []string{"rbac.authorization.k8s.io"},
-				"resources": []string{"rolebindings"},
-				"verbs":     []string{"get", "list", "create", "patch", "delete"},
-			},
-		},
+// Bind workload access only in the initial OCE tenant Namespace, never in the
+// separate Namespace that OpenShell creates for its Workspace.
+func (r *runner) configureManagedOpenShellTenant(ctx context.Context, state *developmentState, tenant, namespaceID string) error {
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(namespaceID)))
+	if tenant != "oce-"+digest[:15] {
+		return fmt.Errorf("the bootstrap Kubernetes Namespace does not match its OCE Namespace ID")
 	}
+	const namespaceRole = "openclaw-enterprise-openclaw-namespace-worker"
+	patch, err := json.Marshal(map[string]any{"rules": []any{
+		map[string]any{"apiGroups": []string{""}, "resources": []string{"namespaces"}, "verbs": []string{"get", "list"}},
+		map[string]any{"apiGroups": []string{""}, "resources": []string{"namespaces"}, "resourceNames": []string{tenant}, "verbs": []string{"patch", "delete"}},
+		map[string]any{"nonResourceURLs": []string{"/version"}, "verbs": []string{"get"}},
+	}})
+	if err != nil {
+		return err
+	}
+	if err := r.run(ctx, "kubectl", "patch", "clusterrole/"+namespaceRole, "--type=merge", "--patch", string(patch)); err != nil {
+		return err
+	}
+	labels := map[string]string{"app.kubernetes.io/managed-by": "openclaw-development"}
+	items := developmentTenantBindings(state.PlatformNamespace, tenant, labels)
+	items = append(items, developmentManagedSupervisorPolicies(state.PlatformNamespace, state.PlatformNamespace, tenant, nil)...)
+	return r.writeAndApply(ctx, state, "managed-openshell-tenant-access", map[string]any{"apiVersion": "v1", "kind": "List", "items": items})
+}
+
+func developmentTenantBindings(platform, tenant string, labels map[string]string) []any {
+	var items []any
+	for _, binding := range []struct{ name, suffix, account string }{
+		{"worker", "worker", "worker"},
+		{"configuration", "configuration", "api"},
+		{"secrets", "api", "api"},
+	} {
+		name := "openclaw-development-tenant-" + binding.name
+		item := developmentClusterRoleBinding(name, "openclaw-enterprise-openclaw-tenant-"+binding.suffix, platform, "openclaw-enterprise-"+binding.account, labels)
+		if tenant != "" {
+			item["kind"] = "RoleBinding"
+			item["metadata"] = kubernetesMetadata(name, tenant, labels)
+		}
+		items = append(items, item)
+	}
+	return items
 }
 
 func developmentClusterRoleBinding(name, role, namespace, account string, labels map[string]string) map[string]any {

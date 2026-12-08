@@ -20,20 +20,8 @@ import {
   openShellBindingProviderName,
 } from "./credential-policy.ts";
 
-import { posix } from "node:path";
 import { randomUUID } from "node:crypto";
 import { namespaceIdentityRefusal } from "../../../backends/openshell/gateway-errors.ts";
-import {
-  ensureOpenShellWorkspace,
-  removeOpenShellWorkspace,
-} from "../../../backends/openshell/workspace.ts";
-import {
-  validateNamespaceGatewayResources,
-  reconcileNamespaceGateway,
-  managedGatewayNamespaceExists,
-  ensureNamespaceGatewayIdentity,
-  namespaceGatewayExists,
-} from "./namespace-gateway.ts";
 import { managedCredentialAliasesEnvironment } from "./plugin-runtime.ts";
 import {
   STAGED_HARNESS_ACTIVATE,
@@ -41,16 +29,7 @@ import {
   stagedHarnessSupervisor,
 } from "./staged-harness.ts";
 import {
-  isCoreNetworkPolicy,
-  networkPolicySpecToJson,
-  networkPolicyToSdk,
-} from "../../kubernetes/network-policy.ts";
-import { podQuotaFull, podQuotaRefusal } from "../../kubernetes/pod-quota.ts";
-import { unsentManifestFields } from "../../kubernetes/manifest-fields.ts";
-import {
-  AgentId,
   ConfigurationValidationError,
-  NamespaceId,
   SandboxNetworkPolicyConfiguration,
   requireConfiguration,
   type ErrorDetail,
@@ -98,16 +77,9 @@ import {
   type WorkspaceNodeSetupEnvelope,
   immutableCopy,
   isNonEmptyString,
-  MAX_TIMER_DELAY_MS,
   sha256Hex,
 } from "@openclaw-enterprise/utils";
-import {
-  KubernetesObjectApi,
-  type KubernetesObject,
-  type V1Deployment,
-  type V1NetworkPolicySpec,
-  PatchStrategy,
-} from "@kubernetes/client-node";
+import { KubernetesObjectApi } from "@kubernetes/client-node";
 import {
   ActivationFailedError,
   ActivationPendingError,
@@ -117,15 +89,12 @@ import {
   RuntimeLogsForbiddenByClusterError,
   RuntimeLogsSandboxNotFoundError,
   SandboxNamespaceRefusedError,
-  SandboxNamespacePendingError,
   SandboxNetworkPolicyConflictError,
-  SandboxPodQuotaExceededError,
   SandboxRevisionUnsupportedError,
   SandboxRepositoryRecipientUnverifiedError,
   SandboxWorkspaceSetupRefusedError,
   TransientDependencyError,
 } from "@openclaw-enterprise/occ";
-import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import type {
   AgentRevision,
@@ -133,7 +102,6 @@ import type {
   CredentialProjection,
   Backend,
   HarnessWorkloadRequirements,
-  KubernetesNamespacedResource,
   Namespace,
   OpenClawConfigurationDocument,
   OpenClawConfigurationValue,
@@ -153,7 +121,6 @@ import type {
 } from "@openclaw-enterprise/contracts";
 import {
   OpenShellBackendConfigurationFailure,
-  adoptedPlacementTooLong,
   isOpenShellProviderName,
   openShellProviderName,
   openShellSourceCredentialEnvironment,
@@ -171,9 +138,6 @@ import {
   type OpenShellStoredProviderProfile,
   type OpenShellSandboxCreateRequest,
   type OpenShellSandboxResponse,
-  OpenShellRequestReplayRefusedError,
-  OpenShellProviderAlreadyExistsError,
-  OpenShellSandboxAlreadyExistsError,
   toProtobufStruct,
 } from "../../../backends/openshell/gateway-client.ts";
 import { OpenShellServiceTransportError } from "../../../backends/openshell/service-transport.ts";
@@ -181,7 +145,6 @@ import {
   CODEX_SHELL_DIRECT_PLACEHOLDERS_ENVIRONMENT,
   RUNTIME_WRAPPER_COMMAND,
 } from "../../compute/kubernetes/runtime-entrypoints.ts";
-import { harnessWorkspacePreparationScript } from "../../compute/kubernetes/harness/workspace-preparation.ts";
 import {
   compareResourceQuantities,
   isNonNegativeResourceQuantity,
@@ -221,41 +184,16 @@ export interface OpenShellNetworkBinary {
   readonly path: string;
 }
 
-type AgentResourceQuantities = Readonly<Partial<Record<"cpu" | "memory", string>>>;
-
-interface OpenShellAgentResourceOverride {
-  readonly namespaceId: string;
-  readonly agentId: string;
-  readonly requests: AgentResourceQuantities;
-  readonly limits: AgentResourceQuantities;
-}
-
 export interface OpenShellSandboxDriverOptions {
-  /** OCE integration strategy; omitted selects legacy. */
-  readonly integrationMode?: "service" | "legacy";
-  /** Legacy workspace resources and readiness policy; the `openshell` Backend owns the gateway connection. */
-  readonly gateway: {
-    readonly operatorNamespaceLabels?: Readonly<Record<string, string>>;
-    readonly readiness?: {
-      readonly serviceName: string;
-      readonly podSelector: Readonly<Record<string, string>>;
-      readonly timeoutMs: number;
-      readonly pollIntervalMs?: number;
-    };
-    readonly operatorWorkspaceResources?: readonly KubernetesNamespacedResource[];
-    readonly namespaceGatewayResources?: readonly KubernetesNamespacedResource[];
-    readonly networkPolicyResources?: readonly KubernetesNamespacedResource[];
-  };
+  readonly gateway: Record<string, never>;
   readonly kubernetes: {
     readonly serviceAccount: { readonly mode: "gatewayConfigured" };
     readonly sandboxDataMount: {
-      readonly claimName?: string;
       readonly subPath: string;
       readonly mountPath: string;
       readonly readOnly: boolean;
     };
     readonly agentResources?: ConfigurationRecord;
-    readonly agentResourceOverrides?: readonly OpenShellAgentResourceOverride[];
     readonly userNamespaces?: boolean;
   };
   readonly policy: {
@@ -273,19 +211,11 @@ export interface OpenShellSandboxDriverOptions {
     readonly codexArtifactRuleNames?: readonly string[];
     readonly deploymentNetworkGrants?: boolean;
   };
-  readonly sandboxNamePrefix?: string;
-  readonly startupDelayMs?: number;
   readonly logLevel?: string;
   readonly providers?: readonly string[];
 }
 
 export interface OpenShellSandboxDriverSelection {
-  readonly runtimeAudit?: {
-    bind(revision: Readonly<AgentRevision>, sandboxId: string): Promise<void>;
-    unbind(revision: Readonly<AgentRevision>): Promise<void>;
-  };
-  readonly operatorOwnedKubernetesResources?: boolean;
-  readonly stagedRepositoryPolicy?: boolean;
   readonly id?: string;
   readonly implementation?: string;
   readonly backend: Backend<OpenShellGateway>;
@@ -295,7 +225,7 @@ const GRPC_NOT_FOUND = 5;
 const GRPC_PERMISSION_DENIED = 7;
 const GRPC_UNAUTHENTICATED = 16;
 
-function namespaceRefusal(error: unknown): unknown {
+export function namespaceRefusal(error: unknown): unknown {
   const reason =
     error instanceof OpenShellBackendConfigurationFailure
       ? error.message
@@ -311,10 +241,12 @@ const NETWORK_TLS_MODES: Readonly<
   // NETWORK_TLS_MODE_UNSPECIFIED (automatic TLS detection and termination).
   terminate: undefined,
 });
+
 const NETWORK_ENFORCEMENT_MODES = Object.freeze({
   enforce: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
   audit: "NETWORK_ENFORCEMENT_MODE_AUDIT",
 });
+
 const NETWORK_ACCESS_PRESETS = Object.freeze({
   read_only: "NETWORK_ACCESS_PRESET_READ_ONLY",
   read_write: "NETWORK_ACCESS_PRESET_READ_WRITE",
@@ -338,11 +270,7 @@ function optionalEnumValue(
   return values[key];
 }
 
-const DEFAULT_SANDBOX_NAME_PREFIX = "sb";
-const OPENSHELL_MAX_SANDBOX_NAME_LENGTH = 19;
-const OPENSHELL_MANAGED_BY_LABEL = "app.kubernetes.io/managed-by";
 const OPENSHELL_NAMESPACE_LABEL = "openclaw.dev/namespace";
-const OPENSHELL_NAMESPACE_ID_LABEL = "openclaw.dev/namespace-id";
 const OPENSHELL_MANAGED_BY = "openclaw-enterprise";
 /**
  * The gateway's Kubernetes driver `allowed_pod_labels` must admit every key this Driver
@@ -355,14 +283,8 @@ export const OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST: readonly string[] = Object.f
   "app.kubernetes.io/managed-by",
 ]);
 /** OpenShell's supervisor Pod labels (pinned `sandbox_runtime.rs` `control_labels`). */
-const OPENSHELL_SANDBOX_ID_LABEL = "openshell.ai/sandbox-id";
-const OPENSHELL_BOUNDARY_ROLE_LABEL = "openshell.ai/boundary-role";
-const KUBERNETES_LABEL_VALUE = /^[A-Za-z0-9](?:[-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$/;
 const OPENSHELL_RUNTIME_ROOT = "/sandbox/.openclaw-runtime";
-const SCRATCH_WORKSPACE_PATH = "/sandbox/scratch";
 const OPENSHELL_HOME = `${OPENSHELL_RUNTIME_ROOT}/home`;
-const OPENSHELL_WORKSPACE_MOUNTS = "/sandbox/.openclaw-mounts";
-const OPENSHELL_WORKSPACE_STATE_DIRECTORY = "state";
 // OpenShell probes TMPDIR before the Harness entrypoint can create a nested directory.
 const OPENSHELL_TEMPORARY = "/tmp";
 /**
@@ -405,17 +327,8 @@ const RUNTIME_PROFILE_IDS = {
 } as const;
 const RUNTIME_PROFILE_MANAGED_ANNOTATION = "openclaw.dev/managed-by";
 const RUNTIME_PROFILE_MANAGED_VALUE_PREFIX = `${OPENSHELL_MANAGED_BY}:`;
-const RUNTIME_PROVIDER_AGENT_LABEL = "openclaw.dev/agent-id";
-const RUNTIME_PROVIDER_REVISION_LABEL = "openclaw.dev/revision-id";
 const MAX_PROVIDER_FILE_BYTES = 65_536;
 const MAX_PROVIDER_FILES_BYTES = 262_144;
-const MAX_SANDBOX_STARTUP_DELAY_MS = 120_000;
-const OPERATOR_WORKSPACE_RESOURCE_VERSIONS = Object.freeze({
-  ServiceAccount: "v1",
-  Role: "rbac.authorization.k8s.io/v1",
-  RoleBinding: "rbac.authorization.k8s.io/v1",
-  NetworkPolicy: "networking.k8s.io/v1",
-});
 
 function nonempty(value: unknown, description: string): string {
   if (!isNonEmptyString(value)) {
@@ -481,139 +394,6 @@ function port(value: unknown, description: string): number {
     throw new OpenShellSandboxConfigurationFailure(`${description} must be a valid TCP port.`);
   }
   return Number(value);
-}
-
-function validateKubernetesResource(value: unknown, path: string): void {
-  const resource = asRecord(value);
-  const metadata = asRecord(resource?.metadata);
-  if (
-    resource === undefined ||
-    typeof resource.apiVersion !== "string" ||
-    typeof resource.kind !== "string" ||
-    metadata === undefined ||
-    typeof metadata.name !== "string" ||
-    metadata.name.trim().length === 0
-  ) {
-    throw new OpenShellSandboxConfigurationFailure(`${path} must be a Kubernetes resource object.`);
-  }
-  if (resource.kind === "Secret") {
-    throw new OpenShellSandboxConfigurationFailure(
-      `${path} must not contain OpenShell credential-bearing Secrets.`,
-    );
-  }
-}
-
-/** Configuration is a wire manifest: the client alias would drop or hide ingress sources. */
-function refuseIngressAlias(value: unknown, pointer: string): void {
-  const resource = asRecord(value);
-  const ingress = asRecord(resource?.spec)?.ingress;
-  if (resource === undefined || !isCoreNetworkPolicy(resource) || !Array.isArray(ingress)) {
-    return;
-  }
-  for (const [index, rule] of ingress.entries()) {
-    const fields = asRecord(rule);
-    if (fields === undefined) {
-      throw new ConfigurationValidationError([
-        {
-          path: `${pointer}/spec/ingress/${index}`,
-          code: "INVALID_VALUE",
-          message: "Write each NetworkPolicy ingress rule as an object.",
-        },
-      ]);
-    }
-    if (Object.hasOwn(fields, "_from")) {
-      throw new ConfigurationValidationError([
-        {
-          path: `${pointer}/spec/ingress/${index}/_from`,
-          code: "INVALID_VALUE",
-          message: "Name NetworkPolicy ingress sources with the Kubernetes field from.",
-        },
-      ]);
-    }
-  }
-}
-
-/** Refuse fields the client would drop or change, before they could widen a rule (finding 3111). */
-function refuseUnsentFields(value: unknown, list: string, index: number): void {
-  const fields = unsentManifestFields(value as KubernetesNamespacedResource);
-  if (fields.length === 0) {
-    return;
-  }
-  const item = `/gateway/${list}/${index}`;
-  throw new ConfigurationValidationError(
-    fields.map((field) => ({
-      // ErrorDetail bounds paths and messages to 512 characters.
-      path: item.length + field.length <= 512 ? `${item}${field}` : item,
-      code: "INVALID_VALUE",
-      // The write-only list is reported at its own path, so the message names the field.
-      message:
-        field === ""
-          ? `The Kubernetes client cannot serialize item ${index}. Use the Kubernetes field types.`
-          : `The Kubernetes client does not send item ${index} field ${field.length > 384 ? `${field.slice(0, 384)}...` : field} as written. Use the Kubernetes field name and type.`,
-    })) as [ErrorDetail, ...ErrorDetail[]],
-  );
-}
-
-function validateOperatorWorkspaceResource(value: unknown, path: string): void {
-  validateKubernetesResource(value, path);
-  const resource = value as KubernetesNamespacedResource;
-  const expected =
-    OPERATOR_WORKSPACE_RESOURCE_VERSIONS[
-      resource.kind as keyof typeof OPERATOR_WORKSPACE_RESOURCE_VERSIONS
-    ];
-  if (expected === undefined || resource.apiVersion !== expected) {
-    throw new OpenShellSandboxConfigurationFailure(
-      `${path} must be a workspace-chart ServiceAccount, Role, RoleBinding, or NetworkPolicy.`,
-    );
-  }
-}
-
-function validateWorkspaceMount(mount: {
-  readonly claimName: string;
-  readonly subPath: string;
-  readonly mountPath: string;
-  readonly readOnly: boolean;
-}): void {
-  nonempty(mount.claimName, "Workspace mount claimName");
-  const subPath = nonempty(mount.subPath, "Workspace mount subPath");
-  if (subPath === "/" || subPath.startsWith("/") || subPath.includes("..")) {
-    throw new OpenShellSandboxConfigurationFailure("Workspace mounts must use exact PVC subpaths.");
-  }
-  const mountPath = nonempty(mount.mountPath, "Workspace mount path");
-  if (!mountPath.startsWith("/")) {
-    throw new OpenShellSandboxConfigurationFailure("Workspace mount path must be absolute.");
-  }
-  if (typeof mount.readOnly !== "boolean") {
-    throw new OpenShellSandboxConfigurationFailure("Workspace mount readOnly must be explicit.");
-  }
-}
-
-function validateSandboxDataMount(mount: {
-  readonly claimName?: string;
-  readonly subPath: string;
-  readonly mountPath: string;
-  readonly readOnly: boolean;
-}): void {
-  if (mount.claimName !== undefined) {
-    nonempty(mount.claimName, "OpenShell sandboxDataMount claimName");
-  }
-  const subPath = nonempty(mount.subPath, "OpenShell sandboxDataMount subPath");
-  if (subPath === "." || subPath === "/" || subPath.startsWith("/") || subPath.includes("..")) {
-    throw new OpenShellSandboxConfigurationFailure(
-      "OpenShell sandboxDataMount must use an exact PVC subpath.",
-    );
-  }
-  const mountPath = nonempty(mount.mountPath, "OpenShell sandboxDataMount mountPath");
-  if (!mountPath.startsWith("/sandbox/")) {
-    throw new OpenShellSandboxConfigurationFailure(
-      "OpenShell sandboxDataMount must mount an approved PVC subpath under /sandbox.",
-    );
-  }
-  if (typeof mount.readOnly !== "boolean") {
-    throw new OpenShellSandboxConfigurationFailure(
-      "OpenShell sandboxDataMount readOnly must be explicit.",
-    );
-  }
 }
 
 function environment(
@@ -716,14 +496,6 @@ const ADOPTABLE_RESTART_POLICIES: ReadonlySet<string | number | undefined> = new
 ]);
 
 // A Sandbox in one of these phases never serves the revision again.
-const STOPPED_SANDBOX_PHASES: ReadonlySet<string | number> = new Set([
-  "SANDBOX_PHASE_STOPPING",
-  "SANDBOX_PHASE_STOPPED",
-  "SANDBOX_PHASE_COMPLETED",
-  6,
-  7,
-  9,
-]);
 
 // GetSandbox phases, by enum name and number, of a Sandbox that no longer serves its
 // revision. ERROR covers a deleted or evicted Pod and a failed Harness main process;
@@ -804,7 +576,6 @@ export function harnessObservation(
 // revision's create moves to its next request_id once the gateway refuses the current one
 // and no Sandbox exists. The gateway's own admission records are the attempt counter, and
 // the bound caps the records one revision can leave unresolved.
-const MAX_CREATE_REQUEST_IDS = 16;
 
 function revisionUuid(revisionId: string): string {
   const match = /^rev_([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/.exec(revisionId);
@@ -1107,16 +878,6 @@ function gatewayRequestUuid(input: string): string {
 }
 
 /** Attempt 0 is the revision UUID; later attempts are stable RFC 9562 version-8 UUIDs. */
-function createRequestIds(revisionId: string): readonly string[] {
-  const uuid = revisionUuid(revisionId);
-  return Array.from({ length: MAX_CREATE_REQUEST_IDS }, (_, attempt) => {
-    if (attempt === 0) {
-      return uuid;
-    }
-    return gatewayRequestUuid(`openclaw.dev/openshell-create-sandbox/v1\0${uuid}\0${attempt}`);
-  });
-}
-
 function validateHarnessServiceUrl(value: unknown): void {
   if (!isNonEmptyString(value)) {
     throw new OpenShellSandboxConfigurationFailure(
@@ -1159,68 +920,6 @@ function namespaceName(namespace: Readonly<Namespace>): string {
   return nonempty(namespace.name, "Kubernetes namespace name");
 }
 
-function resourceNamespace(resource: KubernetesNamespacedResource): string | undefined {
-  const namespace = asRecord(resource.metadata)?.namespace;
-  return typeof namespace === "string" && namespace.trim().length > 0 ? namespace : undefined;
-}
-
-function resourceReference(resource: KubernetesNamespacedResource, namespace: string) {
-  return {
-    apiVersion: nonempty(resource.apiVersion, "Kubernetes resource apiVersion"),
-    kind: nonempty(resource.kind, "Kubernetes resource kind"),
-    metadata: {
-      namespace,
-      name: nonempty(asRecord(resource.metadata)?.name, "Kubernetes resource name"),
-    },
-  };
-}
-
-function withNamespace(
-  resource: KubernetesNamespacedResource,
-  context: SandboxNamespaceContext,
-): KubernetesObject {
-  const namespace = namespaceName(context.namespace);
-  const current = resourceNamespace(resource);
-  if (current !== undefined && current !== namespace) {
-    throw new OpenShellSandboxConfigurationFailure(
-      `OpenShell resource ${resource.kind}/${asRecord(resource.metadata)?.name} targets namespace ${current}, not ${namespace}.`,
-    );
-  }
-  const metadata = asRecord(resource.metadata);
-  const resourceLabels = asRecord(metadata?.labels);
-  const resourceAnnotations = asRecord(metadata?.annotations);
-  const namespaceId = context.namespace.id;
-  if (
-    (resourceLabels?.["openclaw.dev/namespace"] !== undefined &&
-      resourceLabels["openclaw.dev/namespace"] !== namespaceId) ||
-    (resourceAnnotations?.["openclaw.dev/namespace-id"] !== undefined &&
-      resourceAnnotations["openclaw.dev/namespace-id"] !== namespaceId)
-  ) {
-    throw new OpenShellSandboxConfigurationFailure(
-      "OpenShell bootstrap resource belongs to another Namespace.",
-    );
-  }
-  return {
-    ...resource,
-    apiVersion: nonempty(resource.apiVersion, "Kubernetes resource apiVersion"),
-    kind: nonempty(resource.kind, "Kubernetes resource kind"),
-    metadata: {
-      ...metadata,
-      name: nonempty(metadata?.name, "Kubernetes resource name"),
-      namespace,
-      labels: {
-        ...resourceLabels,
-        "app.kubernetes.io/managed-by": "openclaw-enterprise",
-        "openclaw.dev/namespace": namespaceId,
-      },
-      annotations: {
-        ...resourceAnnotations,
-        "openclaw.dev/namespace-id": namespaceId,
-      },
-    },
-  };
-}
-
 function kubernetes(context: SandboxNamespaceContext): KubernetesObjectApi {
   if (!(context.kubernetes instanceof KubernetesObjectApi)) {
     throw new OpenShellSandboxConfigurationFailure(
@@ -1230,149 +929,9 @@ function kubernetes(context: SandboxNamespaceContext): KubernetesObjectApi {
   return context.kubernetes;
 }
 
-function missingResource(error: unknown): boolean {
-  const observed = asRecord(error);
-  const response = asRecord(observed?.response);
-  return [observed?.code, observed?.statusCode, response?.statusCode, response?.status].includes(
-    404,
-  );
-}
-
-async function applyResources(
-  context: SandboxNamespaceContext,
-  resources: readonly KubernetesNamespacedResource[] | undefined,
-): Promise<void> {
-  for (const resource of resources ?? []) {
-    await kubernetes(context).patch(
-      networkPolicyToSdk(withNamespace(resource, context)),
-      undefined,
-      undefined,
-      "openclaw-enterprise-sandbox",
-      false,
-      PatchStrategy.ServerSideApply,
-    );
-  }
-}
-
-async function applyOperatorNamespaceLabels(
-  context: SandboxNamespaceContext,
-  desired: Readonly<Record<string, string>> | undefined,
-): Promise<void> {
-  if (desired === undefined) {
-    return;
-  }
-  const name = namespaceName(context.namespace);
-  const existing = await kubernetes(context).read({
-    apiVersion: "v1",
-    kind: "Namespace",
-    metadata: { name },
-  });
-  if (existing === undefined) {
-    throw new OpenShellSandboxConfigurationFailure(
-      `OpenShell operator Namespace ${name} is unavailable.`,
-    );
-  }
-  const current = asRecord(existing.metadata?.labels) ?? {};
-  for (const [key, value] of Object.entries(desired)) {
-    if (current[key] !== undefined && current[key] !== value) {
-      throw new OpenShellSandboxConfigurationFailure(
-        `OpenShell operator Namespace label ${key} is owned with another value.`,
-      );
-    }
-  }
-  await kubernetes(context).patch(
-    {
-      apiVersion: "v1",
-      kind: "Namespace",
-      metadata: { name, labels: { ...desired } },
-    },
-    undefined,
-    undefined,
-    "openclaw-enterprise-sandbox",
-    false,
-    PatchStrategy.ServerSideApply,
-  );
-}
-
-function labelSelector(selector: Readonly<Record<string, string>>): string {
-  return Object.entries(selector)
-    .map(([key, value]) => `${key}=${value}`)
-    .join(",");
-}
-
-function podReady(pod: ConfigurationRecord): boolean {
-  const status = asRecord(pod.status);
-  const conditions = Array.isArray(status?.conditions) ? status.conditions : [];
-  return conditions.some((condition) => {
-    const value = asRecord(condition);
-    return value?.type === "Ready" && value.status === "True";
-  });
-}
-
-async function waitForGatewayReadiness(
-  context: SandboxNamespaceContext,
-  readiness: NonNullable<OpenShellSandboxDriverOptions["gateway"]["readiness"]>,
-): Promise<void> {
-  const namespace = namespaceName(context.namespace);
-  const deadline = Date.now() + readiness.timeoutMs;
-  const pollIntervalMs = readiness.pollIntervalMs ?? 1_000;
-  let unavailable = "OpenShell gateway Service is unavailable.";
-  for (;;) {
-    let service: KubernetesObject | undefined;
-    try {
-      service = await kubernetes(context).read({
-        apiVersion: "v1",
-        kind: "Service",
-        metadata: { namespace, name: readiness.serviceName },
-      });
-    } catch (error) {
-      if (!missingResource(error)) {
-        throw error;
-      }
-    }
-    if (service !== undefined) {
-      const pods = await kubernetes(context).list(
-        "v1",
-        "Pod",
-        namespace,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        labelSelector(readiness.podSelector),
-      );
-      if (pods.items.some((pod) => podReady(pod as ConfigurationRecord))) {
-        return;
-      }
-      unavailable = "OpenShell gateway Pod is not ready.";
-    }
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) {
-      throw new SandboxNamespacePendingError(unavailable);
-    }
-    // Check once more at the deadline rather than a whole poll interval past it.
-    await delay(Math.min(pollIntervalMs, remaining), undefined, { signal: context.signal });
-  }
-}
-
-function workspaceVolumeName(claimName: string): string {
-  return `workspace-${sha256Hex(claimName, 12)}`;
-}
-
 interface OpenShellWorkspaceLink {
   readonly path: string;
   readonly target: string;
-}
-
-function relocatedWorkspaceMountPath(mount: {
-  readonly claimName: string;
-  readonly subPath: string;
-  readonly mountPath: string;
-}): string {
-  return `${OPENSHELL_WORKSPACE_MOUNTS}/${sha256Hex(
-    JSON.stringify([mount.claimName, mount.subPath, mount.mountPath]),
-    16,
-  )}`;
 }
 
 export function sandboxCommand(
@@ -1520,540 +1079,9 @@ const OPENSHELL_CHATGPT_AUTH_BOOTSTRAP = String.raw`{
 }
 `;
 
-function workspaceVolumeMounts(
-  requirements: HarnessWorkloadRequirements,
-  dataMount: { readonly name: string; readonly mount_path: string; readonly sub_path: string },
-  revisionId: string,
-) {
-  const volumes = new Map<string, { readonly claimName: string; readOnly: boolean }>();
-  const links: OpenShellWorkspaceLink[] = [];
-  const environmentPaths = new Set(
-    requirements.environment.flatMap((entry) => ("value" in entry ? [entry.value] : [])),
-  );
-  const workspaceMountPaths = new Map<string, string>();
-  const runtimePaths: string[] = [];
-  const mounts = requirements.workspaceMounts.map((mount) => {
-    validateWorkspaceMount(mount);
-    const name = workspaceVolumeName(mount.claimName);
-    const existing = volumes.get(name);
-    if (existing === undefined) {
-      volumes.set(name, { claimName: mount.claimName, readOnly: mount.readOnly });
-    } else if (!mount.readOnly) {
-      volumes.set(name, { ...existing, readOnly: false });
-    }
-    const homeMount = mount.mountPath.match(/^\/home\/node\/(.+)$/u);
-    const isDataMount = name === dataMount.name && mount.subPath === dataMount.sub_path;
-    const mountPath = isDataMount
-      ? dataMount.mount_path
-      : homeMount === null
-        ? mount.mountPath
-        : relocatedWorkspaceMountPath(mount);
-    if (homeMount !== null) {
-      const runtimePath = `${OPENSHELL_HOME}/${homeMount[1]}`;
-      runtimePaths.push(runtimePath);
-      if (environmentPaths.has(mount.mountPath)) {
-        // OpenShell's user namespace presents the volume root as root-owned.
-        // Point chmod-sensitive application state at a process-created child,
-        // while retaining the admitted PVC subpath as its durable parent.
-        workspaceMountPaths.set(
-          mount.mountPath,
-          `${mountPath}/${OPENSHELL_WORKSPACE_STATE_DIRECTORY}`,
-        );
-      } else {
-        links.push({ path: runtimePath, target: mountPath });
-      }
-    }
-    return {
-      name,
-      mount_path: mountPath,
-      sub_path: mount.subPath,
-      read_only: mount.readOnly,
-    };
-  });
-  mounts.unshift({
-    name: dataMount.name,
-    mount_path: OPENSHELL_RUNTIME_ROOT,
-    sub_path: `openshell-runtime-${sha256Hex(revisionId, 16)}`,
-    read_only: false,
-  });
-  const distinctRuntimePaths = new Set(runtimePaths);
-  if (
-    distinctRuntimePaths.size !== runtimePaths.length ||
-    runtimePaths.some((path) =>
-      runtimePaths.some((candidate) => candidate !== path && candidate.startsWith(`${path}/`)),
-    )
-  ) {
-    throw new OpenShellSandboxConfigurationFailure(
-      "OpenShell workspace mounts must not overlap beneath the runtime home.",
-    );
-  }
-  return {
-    volumes: Array.from(volumes.values(), (volume) => ({
-      name: workspaceVolumeName(volume.claimName),
-      persistent_volume_claim: {
-        claim_name: volume.claimName,
-        read_only: volume.readOnly,
-      },
-    })),
-    mounts,
-    links,
-    workspaceMountPaths,
-  };
-}
-
-function workspacePreparationLabels(revision: Readonly<AgentRevision>): Record<string, string> {
-  return {
-    "app.kubernetes.io/managed-by": "openclaw-enterprise",
-    "openclaw.dev/namespace": revision.namespaceId,
-    "openclaw.dev/agent": revision.agentId,
-    "openclaw.dev/revision": revision.id,
-    "openclaw.dev/workload-role": "workspace-preparation",
-  };
-}
-
-async function cleanupNativeWorkspace(
-  context: SandboxNamespaceContext & { readonly revision: Readonly<AgentRevision> },
-  sandbox: SandboxResourceRef,
-  expectedUid?: string,
-): Promise<void> {
-  const api = kubernetes(context);
-  const labels = workspacePreparationLabels(context.revision);
-  const resource = {
-    apiVersion: "apps/v1",
-    kind: "Deployment",
-    metadata: { name: `${sandbox.resourceName}-workspace`, namespace: sandbox.namespaceName },
-  };
-  const readOwned = async () => {
-    context.signal.throwIfAborted();
-    let existing: V1Deployment;
-    try {
-      existing = await api.read<V1Deployment>(resource);
-    } catch (error) {
-      if (missingResource(error)) {
-        return undefined;
-      }
-      throw error;
-    }
-    context.signal.throwIfAborted();
-    if (
-      existing.metadata?.name !== resource.metadata.name ||
-      existing.metadata.namespace !== resource.metadata.namespace ||
-      Object.entries(labels).some(([key, value]) => existing.metadata?.labels?.[key] !== value)
-    ) {
-      throw new OpenShellSandboxConfigurationFailure(
-        "Refusing to delete a foreign workspace preparation Deployment.",
-      );
-    }
-    const uid = nonempty(existing.metadata.uid, "Workspace preparation Deployment UID");
-    if (expectedUid !== undefined && uid !== expectedUid) {
-      throw new OpenShellSandboxConfigurationFailure("Workspace preparation Deployment changed.");
-    }
-    return uid;
-  };
-  const deadline = Date.now() + 120_000;
-  const owned = await readOwned();
-  if (owned !== undefined) {
-    expectedUid = owned;
-    context.signal.throwIfAborted();
-    try {
-      await api.delete(resource, undefined, undefined, undefined, undefined, "Foreground", {
-        preconditions: { uid: owned },
-      });
-    } catch (error) {
-      // Another cleanup may already have removed this exact Deployment.
-      if (!missingResource(error)) {
-        throw error;
-      }
-    }
-  }
-  for (;;) {
-    const remaining = await readOwned();
-    const pods = await api.list(
-      "v1",
-      "Pod",
-      sandbox.namespaceName,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      labelSelector(labels),
-    );
-    context.signal.throwIfAborted();
-    // A missing Deployment is not enough: orphaned or terminating Pods can still
-    // write the PVC. Never delete Pods directly or accept a same-name replacement.
-    if (remaining === undefined && pods.items.length === 0) {
-      return;
-    }
-    if (Date.now() >= deadline) {
-      throw new OpenShellSandboxConfigurationFailure("Workspace preparation did not stop.");
-    }
-    await delay(1_000, undefined, { signal: context.signal });
-  }
-}
-
-/** The ServiceAccounts operator mode applies; native workspace preparation runs as at most one. */
-function sandboxServiceAccounts(
-  options: OpenShellSandboxDriverOptions,
-): readonly KubernetesNamespacedResource[] {
-  return (options.gateway.operatorWorkspaceResources ?? []).filter(
-    (resource) => resource.kind === "ServiceAccount",
-  );
-}
-
-// The Deployment controller copies a Pod create refusal onto the Deployment. A full Pod quota
-// refuses every retry, so waiting for the deadline would only delay the same answer. The
-// condition can outlive the refusal, so the named quota is read again and must be full now.
-async function preparationPodQuotaFull(
-  api: KubernetesObjectApi,
-  deployment: V1Deployment,
-  namespaceName: string,
-  signal: AbortSignal,
-): Promise<boolean> {
-  for (const item of deployment.status?.conditions ?? []) {
-    const condition = asRecord(item);
-    if (
-      condition?.type !== "ReplicaFailure" ||
-      condition.status !== "True" ||
-      condition.reason !== "FailedCreate"
-    ) {
-      continue;
-    }
-    const quotaName = podQuotaRefusal(condition.message);
-    if (quotaName === undefined) {
-      continue;
-    }
-    try {
-      const quota = await api.read({
-        apiVersion: "v1",
-        kind: "ResourceQuota",
-        metadata: { name: quotaName, namespace: namespaceName },
-      });
-      if (podQuotaFull(quota)) {
-        return true;
-      }
-    } catch {
-      // An unreadable or forbidden quota proves nothing: keep waiting until the deadline.
-      signal.throwIfAborted();
-    }
-  }
-  return false;
-}
-
-// TODO(openshell-private-subpath-preparation): Remove if OpenShell adds support for preparing private subpaths
-// and OCE adopts that support.
-// Use existing Deployment permissions; never grant OCC direct Pod creation for this.
-async function prepareNativeWorkspace(
-  context: SandboxHarnessContext,
-  options: OpenShellSandboxDriverOptions,
-  sandbox: SandboxResourceRef,
-): Promise<void> {
-  if (options.kubernetes.userNamespaces !== false) {
-    throw new OpenShellSandboxConfigurationFailure(
-      "Temporary native workspace preparation requires userNamespaces: false.",
-    );
-  }
-  const api = kubernetes(context);
-  const namespace = await api.read({
-    apiVersion: "v1",
-    kind: "Namespace",
-    metadata: { name: sandbox.namespaceName },
-  });
-  // Match the pinned OpenShell driver's namespace-derived runtime identity.
-  const annotations = namespace.metadata?.annotations ?? {};
-  const rangeStart = (value: string | undefined) => {
-    if (value === undefined) {
-      return undefined;
-    }
-    const first = value.split(",")[0]!.split("/")[0]!;
-    if (!/^\d+$/u.test(first) || !Number.isSafeInteger(Number(first))) {
-      throw new OpenShellSandboxConfigurationFailure("Invalid namespace runtime identity range.");
-    }
-    return Number(first);
-  };
-  const uid = rangeStart(annotations["openshift.io/sa.scc.uid-range"]) ?? 10001;
-  const gid = uid;
-  if (uid < 1 || gid < 1) {
-    throw new OpenShellSandboxConfigurationFailure("Workspace preparation requires non-root IDs.");
-  }
-  const accounts = sandboxServiceAccounts(options);
-  if (accounts.length > 1) {
-    throw new OpenShellSandboxConfigurationFailure(
-      "OpenShell workspace requires one Sandbox ServiceAccount.",
-    );
-  }
-  const data = sandboxDataMount(options, context.requirements);
-  const workspace = workspaceVolumeMounts(context.requirements, data, context.revision.id);
-  const claims = [
-    ...new Set(workspace.mounts.filter((mount) => !mount.read_only).map((mount) => mount.name)),
-  ];
-  const paths = workspace.mounts
-    .filter((mount) => !mount.read_only)
-    .map((mount) => `/workspace-preparation/${mount.name}/${mount.sub_path}`);
-  const scratchPaths = context.requirements.workspaceMounts
-    .filter(
-      (mount) => !mount.readOnly && posix.normalize(mount.mountPath) === SCRATCH_WORKSPACE_PATH,
-    )
-    .map(
-      (mount) => `/workspace-preparation/${workspaceVolumeName(mount.claimName)}/${mount.subPath}`,
-    );
-  const managedPaths = paths.filter((path) => !scratchPaths.includes(path));
-  const name = `${sandbox.resourceName}-workspace`;
-  const labels = workspacePreparationLabels(context.revision);
-  const program = `{
-    const fs = require("node:fs");
-    for (const path of ${JSON.stringify(paths)}) {
-      let current = "";
-      for (const component of path.split("/").filter(Boolean)) {
-        current += "/" + component;
-        const stat = fs.lstatSync(current, { throwIfNoEntry: false });
-        if (stat && !stat.isDirectory()) throw new Error("Preparation refuses non-directory ancestors.");
-      }
-    }
-  }
-  ${harnessWorkspacePreparationScript(managedPaths)}
-  {
-    const fs = require("node:fs");
-    // Scratch is operator-owned: create only its private child, and never migrate
-    // sibling directories or repair existing ownership and permissions.
-    for (const path of ${JSON.stringify(scratchPaths)}) {
-      const created = fs.mkdirSync(path, { recursive: true, mode: 0o700 });
-      // Clear inherited setgid only on the directory this invocation created.
-      if (created !== undefined) {
-        fs.chmodSync(path, 0o700);
-      }
-    }
-    for (const path of ${JSON.stringify(paths)}) {
-      const stat = fs.lstatSync(path);
-      const saved = require("node:path").join(require("node:path").dirname(path),
-        "." + require("node:path").basename(path) + ".kubelet-created");
-      if (stat.uid !== process.getuid() || (stat.mode & 0o7777) !== 0o700 ||
-          (${JSON.stringify(managedPaths)}.includes(path) &&
-            fs.lstatSync(saved, { throwIfNoEntry: false }))) {
-        throw new Error("Private workspace preparation did not complete.");
-      }
-    }
-    // As PID 1, acknowledge termination after the synchronous writes finish.
-    // Otherwise Kubernetes must wait for the grace period and force-kill us.
-    process.on("SIGTERM", () => process.exit(0));
-    fs.writeFileSync("/preparation-status/ready", "ready");
-    setInterval(() => {}, 1000);
-  }`;
-  const podSpec = {
-    restartPolicy: "Always",
-    automountServiceAccountToken: false,
-    serviceAccountName: nonempty(
-      context.requirements.workloadIdentity?.serviceAccountName ??
-        asRecord(accounts[0]?.metadata)?.name ??
-        "openshell-sandbox",
-      "OpenShell Sandbox ServiceAccount",
-    ),
-    securityContext: {
-      runAsUser: uid,
-      runAsGroup: gid,
-      runAsNonRoot: true,
-      fsGroup: gid,
-      fsGroupChangePolicy: "OnRootMismatch",
-      seccompProfile: { type: "RuntimeDefault" },
-    },
-    containers: [
-      {
-        name: "prepare",
-        image: context.requirements.image,
-        command: ["node", "-e", program],
-        readinessProbe: {
-          exec: {
-            command: ["node", "-e", 'require("node:fs").accessSync("/preparation-status/ready")'],
-          },
-          initialDelaySeconds: 1,
-          periodSeconds: 1,
-        },
-        securityContext: {
-          allowPrivilegeEscalation: false,
-          readOnlyRootFilesystem: true,
-          capabilities: { drop: ["ALL"] },
-        },
-        resources: {
-          requests: { cpu: "10m", memory: "64Mi" },
-          limits: { cpu: "500m", memory: "256Mi" },
-        },
-        volumeMounts: [
-          ...claims.map((claim) => ({ name: claim, mountPath: `/workspace-preparation/${claim}` })),
-          { name: "preparation-status", mountPath: "/preparation-status" },
-        ],
-      },
-    ],
-    volumes: [
-      ...workspace.volumes
-        .filter((volume) => claims.includes(volume.name))
-        .map((volume) => ({
-          name: volume.name,
-          persistentVolumeClaim: { claimName: volume.persistent_volume_claim.claim_name },
-        })),
-      { name: "preparation-status", emptyDir: { sizeLimit: "1Mi" } },
-    ],
-  };
-  const resource = {
-    apiVersion: "apps/v1",
-    kind: "Deployment",
-    metadata: { name, namespace: sandbox.namespaceName, labels },
-    spec: {
-      replicas: 1,
-      strategy: { type: "Recreate" },
-      selector: { matchLabels: labels },
-      template: { metadata: { labels }, spec: podSpec },
-    },
-  };
-  let existing: V1Deployment | undefined;
-  try {
-    existing = await api.read<V1Deployment>(resource);
-  } catch (error) {
-    if (!missingResource(error)) {
-      throw error;
-    }
-  }
-  if (existing === undefined) {
-    existing = await api.create<V1Deployment>(resource);
-  } else {
-    // Kubernetes reads contain SDK model instances and unset optional fields.
-    // Compare their JSON content without weakening the ownership or spec checks.
-    const observed = asRecord(JSON.parse(JSON.stringify(existing.spec?.template?.spec ?? {})));
-    const expected = asRecord(podSpec)!;
-    const observedContainer = asRecord((observed?.containers as unknown[])?.[0]);
-    const expectedContainer = asRecord((expected.containers as unknown[])[0]);
-    const observedSecurity = asRecord(observed?.securityContext);
-    if (
-      Object.entries(labels).some(([key, value]) => existing!.metadata?.labels?.[key] !== value) ||
-      existing.spec?.replicas !== 1 ||
-      existing.spec.strategy?.type !== "Recreate" ||
-      !isDeepStrictEqual(existing.spec.selector.matchLabels, labels) ||
-      !isDeepStrictEqual(existing.spec.template.metadata?.labels, labels) ||
-      observed?.initContainers !== undefined ||
-      (observed?.containers as unknown[])?.length !== 1 ||
-      observedContainer?.image !== expectedContainer?.image ||
-      observedContainer?.env !== undefined ||
-      observedContainer?.envFrom !== undefined ||
-      !isDeepStrictEqual(
-        asRecord(observedContainer?.readinessProbe)?.exec,
-        asRecord(expectedContainer?.readinessProbe)?.exec,
-      ) ||
-      !isDeepStrictEqual(observedContainer?.securityContext, expectedContainer?.securityContext) ||
-      !isDeepStrictEqual(observedContainer?.volumeMounts, expectedContainer?.volumeMounts) ||
-      observed?.serviceAccountName !== expected.serviceAccountName ||
-      observed?.automountServiceAccountToken !== false ||
-      !isDeepStrictEqual(observedSecurity, expected.securityContext) ||
-      !isDeepStrictEqual(
-        asRecord((observed?.containers as unknown[])?.[0])?.command,
-        asRecord((expected.containers as unknown[])[0])?.command,
-      ) ||
-      !isDeepStrictEqual(observed?.volumes, expected.volumes)
-    ) {
-      throw new OpenShellSandboxConfigurationFailure(
-        "Refusing a foreign workspace preparation Deployment.",
-      );
-    }
-  }
-  const preparationUid = nonempty(existing.metadata?.uid, "Workspace preparation Deployment UID");
-  const deadline = Date.now() + 120_000;
-  let preparationFailure: unknown;
-  try {
-    for (;;) {
-      if (
-        existing.status?.availableReplicas === 1 &&
-        existing.status.observedGeneration === existing.metadata?.generation
-      ) {
-        break;
-      }
-      // Compute reports this as the revision's NAMESPACE_POD_QUOTA_EXCEEDED wait.
-      if (await preparationPodQuotaFull(api, existing, sandbox.namespaceName, context.signal)) {
-        throw new SandboxPodQuotaExceededError(
-          `Native workspace preparation ${name} cannot create a Pod: the Namespace Pod quota is full.`,
-        );
-      }
-      if (Date.now() >= deadline) {
-        throw new OpenShellSandboxConfigurationFailure(
-          `Native workspace preparation ${name} did not complete.`,
-        );
-      }
-      await delay(1_000, undefined, { signal: context.signal });
-      existing = await api.read<V1Deployment>(resource);
-    }
-  } catch (error) {
-    preparationFailure = error;
-  }
-  await cleanupNativeWorkspace(context, sandbox, preparationUid);
-  if (preparationFailure !== undefined) {
-    throw preparationFailure;
-  }
-}
-
-function sandboxDataMount(
-  options: OpenShellSandboxDriverOptions,
-  requirements: HarnessWorkloadRequirements,
-) {
-  const mount = options.kubernetes.sandboxDataMount;
-  validateSandboxDataMount(mount);
-  const candidates = requirements.workspaceMounts.filter(
-    (candidate) =>
-      candidate.subPath === mount.subPath &&
-      (mount.claimName === undefined || candidate.claimName === mount.claimName),
-  );
-  const approvedClaimNames = Array.from(
-    new Set(candidates.map((candidate) => candidate.claimName)),
-  );
-  if (approvedClaimNames.length !== 1) {
-    throw new OpenShellSandboxConfigurationFailure(
-      "OpenShell sandboxDataMount must exactly match one approved Harness workspace mount.",
-    );
-  }
-  const claimName = approvedClaimNames[0]!;
-  const scratch = requirements.workspaceMounts.find(
-    (candidate) => posix.normalize(candidate.mountPath) === SCRATCH_WORKSPACE_PATH,
-  );
-  if (scratch !== undefined) {
-    const dataPath = posix.resolve(mount.mountPath);
-    if (
-      claimName === scratch.claimName ||
-      !dataPath.startsWith("/sandbox/") ||
-      dataPath === SCRATCH_WORKSPACE_PATH ||
-      dataPath.startsWith(`${SCRATCH_WORKSPACE_PATH}/`) ||
-      SCRATCH_WORKSPACE_PATH.startsWith(`${dataPath}/`)
-    ) {
-      throw new OpenShellSandboxConfigurationFailure(
-        "OpenShell sandboxDataMount must preserve durable storage separately from the scratch claim and path.",
-      );
-    }
-  }
-  const approvedMount = candidates.find((candidate) => candidate.claimName === claimName)!;
-  if (approvedMount.readOnly && !mount.readOnly) {
-    throw new OpenShellSandboxConfigurationFailure(
-      "OpenShell sandboxDataMount must not weaken an approved read-only workspace mount.",
-    );
-  }
-  if (!mount.mountPath.startsWith("/sandbox/")) {
-    throw new OpenShellSandboxConfigurationFailure(
-      "OpenShell sandboxDataMount must mount an approved PVC subpath under /sandbox.",
-    );
-  }
-  if (!requirements.workspaceMounts.some((candidate) => candidate.claimName === claimName)) {
-    throw new OpenShellSandboxConfigurationFailure(
-      "OpenShell sandboxDataMount must reuse an approved workspace PVC.",
-    );
-  }
-  return {
-    name: workspaceVolumeName(claimName),
-    mount_path: mount.mountPath,
-    sub_path: mount.subPath,
-    read_only: mount.readOnly,
-  };
-}
-
 const FILESYSTEM_PATH_RULE =
   "Use an absolute path that is not the filesystem root and has no .. segment.";
 
-/**
- * The gateway's filesystem path rule (`validate_filesystem_paths`), narrowed to exact
- * non-root paths: startup and Sandbox provisioning both apply it.
- */
 function isFilesystemPolicyPath(path: unknown): path is string {
   return (
     typeof path === "string" &&
@@ -2088,23 +1116,11 @@ function isSandboxIdentity(value: unknown): boolean {
   return id >= 1 && id <= MAX_SANDBOX_IDENTITY;
 }
 
-function agentResourceOverride(
-  options: OpenShellSandboxDriverOptions,
-  revision: Readonly<AgentRevision>,
-): OpenShellAgentResourceOverride | undefined {
-  return options.kubernetes.agentResourceOverrides?.find(
-    (entry) => entry.namespaceId === revision.namespaceId && entry.agentId === revision.agentId,
-  );
-}
-
-function agentResourceMaps(
-  options: OpenShellSandboxDriverOptions,
-  override?: OpenShellAgentResourceOverride,
-): { requests: ConfigurationRecord; limits: ConfigurationRecord } {
-  const defaults = options.kubernetes.agentResources;
+function agentResourceMaps(options: OpenShellSandboxDriverOptions) {
+  const configured = options.kubernetes.agentResources;
   return {
-    requests: { ...asRecord(defaults?.requests), ...override?.requests },
-    limits: { ...asRecord(defaults?.limits), ...override?.limits },
+    requests: asRecord(configured?.requests) ?? {},
+    limits: asRecord(configured?.limits) ?? {},
   };
 }
 
@@ -2174,38 +1190,7 @@ function validatePolicySettings(options: OpenShellSandboxDriverOptions): void {
       }
     });
   }
-  const dataMount = options.kubernetes.sandboxDataMount;
-  const writable = dataMount.readOnly
-    ? (filesystem?.readWrite?.indexOf(dataMount.mountPath) ?? -1)
-    : -1;
-  if (writable !== -1) {
-    details.push({
-      path: `/policy/filesystem/readWrite/${writable}`,
-      code: "INVALID_VALUE",
-      message: "The Sandbox data mount is read-only; remove it from readWrite.",
-    });
-  }
-  // The API server refuses the Sandbox Pod otherwise, after a deploy stopped its predecessors.
-  // Startup reports problems under each map's own path, so messages name the resource.
-  const resourceErrors = details.length;
   validateAgentResources(agentResourceMaps(options), "/kubernetes/agentResources", details);
-  const validDefaults = resourceErrors === details.length;
-  const scopes = new Set<string>();
-  for (const [index, override] of (options.kubernetes.agentResourceOverrides ?? []).entries()) {
-    const path = `/kubernetes/agentResourceOverrides/${index}`;
-    const scope = JSON.stringify([override.namespaceId, override.agentId]);
-    if (scopes.has(scope)) {
-      details.push({
-        path,
-        code: "INVALID_VALUE",
-        message: "An Agent can have only one resource override.",
-      });
-    }
-    scopes.add(scope);
-    if (validDefaults) {
-      validateAgentResources(agentResourceMaps(options, override), path, details);
-    }
-  }
   const policies: readonly OpenShellNetworkPolicyRule[] = Array.isArray(
     options.policy.networkPolicies,
   )
@@ -2371,58 +1356,6 @@ function assertNoRepositoryEnrollment(context: SandboxHarnessContext): void {
   }
 }
 
-function sandboxSpec(
-  options: OpenShellSandboxDriverOptions,
-  revision: Readonly<AgentRevision>,
-  requirements: HarnessWorkloadRequirements,
-  runtimeProvider?: string,
-  providerEnvironment: ReadonlySet<string> = new Set(),
-  workspaceNodeBinding?: WorkspaceNodeBinding,
-  mcpPolicies: ReturnType<typeof openShellManagedMcpPolicies> = [],
-) {
-  const dataMount = sandboxDataMount(options, requirements);
-  const workspace = workspaceVolumeMounts(requirements, dataMount, revision.id);
-  const volumeMounts = workspace.mounts;
-  const override = agentResourceOverride(options, revision);
-  const resources = agentResourceMaps(options, override);
-  const driverConfig = {
-    containers: {
-      agent: {
-        volume_mounts: volumeMounts,
-      },
-    },
-    volumes: workspace.volumes,
-  };
-  return sandboxLaunchSpec(
-    options,
-    revision,
-    requirements,
-    {
-      workspacePath: dataMount.mount_path,
-      workspaceMountPaths: workspace.workspaceMountPaths,
-      resources: {
-        requests: { ...resources.requests, "ephemeral-storage": "256Mi" },
-        limits: { ...resources.limits, "ephemeral-storage": "1Gi" },
-      },
-      driverConfig,
-      filesystem: filesystemPolicy(options, dataMount, volumeMounts),
-      command: sandboxCommand(
-        requirements.command,
-        workspace.links,
-        revision.harness.id === "openclaw",
-        requirements.loginMode,
-        requirements.workspaceSetup,
-        revision.sandboxPolicy?.repositoryNetworkPolicy !== undefined,
-        workspaceNodeBinding?.inspected,
-      ),
-    },
-    runtimeProvider,
-    providerEnvironment,
-    workspaceNodeBinding,
-    mcpPolicies,
-  );
-}
-
 interface OpenShellHarnessLayout {
   readonly harnessHome?: string;
   readonly templateLabels?: Readonly<Record<string, string>>;
@@ -2430,7 +1363,6 @@ interface OpenShellHarnessLayout {
   readonly workspaceMountPaths?: ReadonlyMap<string, string>;
   readonly environment?: Readonly<Record<string, string>>;
   readonly resources: Readonly<Record<string, unknown>>;
-  readonly driverConfig?: Readonly<Record<string, unknown>>;
   readonly filesystem: ReturnType<typeof filesystemPolicy>;
   readonly command: readonly string[];
 }
@@ -2467,9 +1399,6 @@ function sandboxLaunchSpec(
       image: requirements.image,
       labels: { ...(layout.templateLabels ?? requirements.labels) },
       resources: { fields: toProtobufStruct(layout.resources) },
-      ...(layout.driverConfig === undefined
-        ? {}
-        : { driver_config: { fields: toProtobufStruct({ kubernetes: layout.driverConfig }) } }),
       ...(options.kubernetes.userNamespaces === undefined
         ? {}
         : { user_namespaces: options.kubernetes.userNamespaces }),
@@ -2534,96 +1463,30 @@ function validateOptions(options: OpenShellSandboxDriverOptions): void {
   configurationObject(options.kubernetes.serviceAccount, "OpenShell ServiceAccount configuration");
   configurationObject(options.policy, "OpenShell policy configuration");
   configurationObject(options.policy.process, "OpenShell process policy");
-  if (
-    options.startupDelayMs !== undefined &&
-    (!Number.isSafeInteger(options.startupDelayMs) ||
-      options.startupDelayMs < 1 ||
-      options.startupDelayMs > MAX_SANDBOX_STARTUP_DELAY_MS)
-  ) {
-    throw new OpenShellSandboxConfigurationFailure(
-      `OpenShell startupDelayMs must be a positive safe integer no greater than ${MAX_SANDBOX_STARTUP_DELAY_MS}.`,
-    );
-  }
-  if (
-    options.integrationMode !== undefined &&
-    options.integrationMode !== "service" &&
-    options.integrationMode !== "legacy"
-  ) {
-    throw new OpenShellSandboxConfigurationFailure(
-      "OpenShell integrationMode must be service or legacy.",
-    );
-  }
-  for (const key of Object.keys(options.gateway)) {
-    if (
-      ![
-        "operatorNamespaceLabels",
-        "readiness",
-        "operatorWorkspaceResources",
-        "namespaceGatewayResources",
-        "networkPolicyResources",
-      ].includes(key)
-    ) {
-      throw new OpenShellSandboxConfigurationFailure(
-        `OpenShell gateway option ${key} belongs to the openshell Backend or is unsupported.`,
-      );
-    }
-  }
-  if (options.gateway.operatorNamespaceLabels !== undefined) {
-    labels(options.gateway.operatorNamespaceLabels, "OpenShell operator Namespace labels");
-    if (Object.keys(options.gateway.operatorNamespaceLabels).length === 0) {
-      throw new OpenShellSandboxConfigurationFailure(
-        "OpenShell operator Namespace labels must not be empty.",
-      );
-    }
-  }
-  if (options.gateway.readiness !== undefined) {
-    nonempty(options.gateway.readiness.serviceName, "OpenShell gateway Service name");
-    labels(options.gateway.readiness.podSelector, "OpenShell gateway Pod selector");
-    if (
-      !Number.isSafeInteger(options.gateway.readiness.timeoutMs) ||
-      options.gateway.readiness.timeoutMs < 1
-    ) {
-      throw new OpenShellSandboxConfigurationFailure(
-        "OpenShell gateway readiness timeout must be a positive safe integer.",
-      );
-    }
-    const pollIntervalMs = options.gateway.readiness.pollIntervalMs;
-    if (
-      pollIntervalMs !== undefined &&
-      (!Number.isSafeInteger(pollIntervalMs) ||
-        pollIntervalMs < 1 ||
-        pollIntervalMs > MAX_TIMER_DELAY_MS)
-    ) {
-      throw new OpenShellSandboxConfigurationFailure(
-        `OpenShell gateway readiness poll interval must be a positive safe integer no greater than ${MAX_TIMER_DELAY_MS}.`,
-      );
-    }
-  }
-  options.gateway.networkPolicyResources?.forEach((resource, index) => {
-    validateKubernetesResource(resource, `gateway.networkPolicyResources[${index}]`);
-    refuseIngressAlias(resource, `/gateway/networkPolicyResources/${index}`);
-    refuseUnsentFields(resource, "networkPolicyResources", index);
-  });
-  if (options.gateway.namespaceGatewayResources !== undefined) {
-    validateNamespaceGatewayResources(options.gateway.namespaceGatewayResources);
-    if (options.gateway.readiness === undefined || options.integrationMode === "service") {
-      throw new SandboxNamespaceRefusedError(
-        "Namespace gateway setup requires readiness settings and legacy integration mode.",
-      );
-    }
-  }
-  options.gateway.operatorWorkspaceResources?.forEach((resource, index) => {
-    validateOperatorWorkspaceResource(resource, `gateway.operatorWorkspaceResources[${index}]`);
-    refuseIngressAlias(resource, `/gateway/operatorWorkspaceResources/${index}`);
-    refuseUnsentFields(resource, "operatorWorkspaceResources", index);
-  });
   if (options.kubernetes.serviceAccount.mode !== "gatewayConfigured") {
     throw new OpenShellSandboxConfigurationFailure(
       "OpenShell serviceAccount mode must be gatewayConfigured.",
     );
   }
   configurationObject(options.kubernetes.sandboxDataMount, "OpenShell sandbox data mount");
-  validateSandboxDataMount(options.kubernetes.sandboxDataMount);
+  const mount = options.kubernetes.sandboxDataMount;
+  if (
+    mount.subPath !== "workspace" ||
+    mount.mountPath !== "/sandbox/oce/workspace" ||
+    mount.readOnly !== false ||
+    options.policy.filesystem?.readOnly?.some(
+      (path) => path === "/sandbox" || path.startsWith("/sandbox/"),
+    )
+  ) {
+    throw new ConfigurationValidationError([
+      {
+        path: "/kubernetes/sandboxDataMount",
+        code: "INVALID_VALUE",
+        message:
+          "OpenShell requires writable /sandbox and the logical workspace at /sandbox/oce/workspace.",
+      },
+    ]);
+  }
   if (
     options.policy.landlockCompatibility !== undefined &&
     options.policy.landlockCompatibility !== "hard_requirement"
@@ -2676,50 +1539,17 @@ function validateOptions(options: OpenShellSandboxDriverOptions): void {
       "OpenShell static providers must be nonempty names outside the OCC credential-source namespace.",
     );
   }
-  const prefix = nonempty(
-    options.sandboxNamePrefix ?? DEFAULT_SANDBOX_NAME_PREFIX,
-    "Sandbox name prefix",
-  );
-  if (prefix.length > OPENSHELL_MAX_SANDBOX_NAME_LENGTH - 17) {
-    throw new OpenShellSandboxConfigurationFailure(
-      "Sandbox name prefix is too long for OpenShell's 19-character limit.",
-    );
-  }
 }
-
-const agentResourceQuantitySchema = {
-  type: "object",
-  additionalProperties: false,
-  properties: { cpu: { type: "string" }, memory: { type: "string" } },
-} as const;
 
 export const configurationSchema = Object.freeze({
   type: "object",
   required: ["gateway", "kubernetes", "policy"],
   additionalProperties: false,
   properties: {
-    integrationMode: { type: "string", enum: ["service", "legacy"], default: "legacy" },
     gateway: {
       type: "object",
       additionalProperties: false,
-      properties: {
-        operatorNamespaceLabels: { type: "object", writeOnly: true },
-        operatorWorkspaceResources: { type: "array", writeOnly: true },
-        namespaceGatewayResources: { type: "array", writeOnly: true },
-        networkPolicyResources: { type: "array", writeOnly: true },
-        readiness: {
-          type: "object",
-          required: ["serviceName", "podSelector", "timeoutMs"],
-          additionalProperties: false,
-          properties: {
-            serviceName: { type: "string" },
-            podSelector: { type: "object", writeOnly: true },
-            timeoutMs: { type: "integer", minimum: 1 },
-            // A Node.js timer fires a longer delay after 1 ms.
-            pollIntervalMs: { type: "integer", minimum: 1, maximum: MAX_TIMER_DELAY_MS },
-          },
-        },
-      },
+      properties: {},
     },
     // Closed objects: an unknown key here is a typo the Driver would otherwise ignore.
     kubernetes: {
@@ -2735,7 +1565,6 @@ export const configurationSchema = Object.freeze({
           type: "object",
           additionalProperties: false,
           properties: {
-            claimName: { type: "string" },
             subPath: { type: "string" },
             mountPath: { type: "string" },
             readOnly: { type: "boolean" },
@@ -2749,20 +1578,6 @@ export const configurationSchema = Object.freeze({
           type: "object",
           additionalProperties: false,
           properties: { requests: { type: "object" }, limits: { type: "object" } },
-        },
-        agentResourceOverrides: {
-          type: "array",
-          items: {
-            type: "object",
-            additionalProperties: false,
-            required: ["namespaceId", "agentId", "requests", "limits"],
-            properties: {
-              namespaceId: NamespaceId,
-              agentId: AgentId,
-              requests: agentResourceQuantitySchema,
-              limits: agentResourceQuantitySchema,
-            },
-          },
         },
       },
     },
@@ -2833,8 +1648,6 @@ export const configurationSchema = Object.freeze({
         },
       },
     },
-    sandboxNamePrefix: { type: "string" },
-    startupDelayMs: { type: "integer", minimum: 1, maximum: MAX_SANDBOX_STARTUP_DELAY_MS },
     logLevel: { type: "string" },
     providers: { type: "array", items: { type: "string" } },
   },
@@ -2863,22 +1676,6 @@ function sandboxProviders(
     providers.push(runtimeProvider);
   }
   return providers;
-}
-
-function runtimeProviderName(revisionId: string): string {
-  return `oce-runtime-${sha256Hex(revisionId, 16)}`;
-}
-
-function runtimeProviderLabels(
-  namespace: Readonly<Namespace>,
-  revision: Readonly<AgentRevision>,
-): Readonly<Record<string, string>> {
-  return Object.freeze({
-    [OPENSHELL_MANAGED_BY_LABEL]: OPENSHELL_MANAGED_BY,
-    [OPENSHELL_NAMESPACE_ID_LABEL]: namespace.id,
-    [RUNTIME_PROVIDER_AGENT_LABEL]: revision.agentId,
-    [RUNTIME_PROVIDER_REVISION_LABEL]: revision.id,
-  });
 }
 
 function exactStringMap(
@@ -3120,7 +1917,7 @@ export function validateConfiguration(
 
 export const configurationContributions = Object.freeze([SandboxNetworkPolicyConfiguration]);
 
-export class OpenShellSandboxDriver implements SandboxDriver {
+export abstract class OpenShellSandboxDriver implements SandboxDriver {
   static readonly configurationSchema = configurationSchema;
 
   readonly id: string;
@@ -3133,12 +1930,9 @@ export class OpenShellSandboxDriver implements SandboxDriver {
   static readonly configurationContributions = configurationContributions;
   readonly networkPolicy = Object.freeze({ wildcards: true, portRanges: true, live: true });
   protected readonly options: OpenShellSandboxDriverOptions;
-  private readonly runtimeAudit: OpenShellSandboxDriverSelection["runtimeAudit"];
   private readonly backend: Backend<OpenShellGateway>;
-  private readonly operatorOwnedKubernetesResources: boolean;
-  private readonly stagedRepositoryPolicy: boolean;
 
-  private get nativeSourceOwner(): boolean {
+  protected get nativeSourceOwner(): boolean {
     return this.backend.drivers.token_service !== undefined;
   }
 
@@ -3153,7 +1947,6 @@ export class OpenShellSandboxDriver implements SandboxDriver {
   }
 
   constructor(options: OpenShellSandboxDriverOptions, selection: OpenShellSandboxDriverSelection) {
-    this.runtimeAudit = selection.runtimeAudit;
     requireConfiguration(OpenShellSandboxDriver, options);
     this.id = nonempty(selection.id ?? "sandbox-openshell-local", "OpenShell Sandbox Driver ID");
     this.implementation = nonempty(
@@ -3171,38 +1964,13 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       );
     }
     this.options = options;
-    let reason: string | undefined;
-    // Managed bootstrap prepares storage inside the Sandbox without the operator preparer.
-    if (options.integrationMode !== "service") {
-      if (options.kubernetes.userNamespaces !== false) {
-        reason =
-          "Dedicated OpenClaw needs kubernetes.userNamespaces: false in the OpenShell Sandbox Driver configuration. Select Codex, or ask an operator to set it.";
-      } else if (sandboxServiceAccounts(options).length > 1) {
-        reason =
-          "Dedicated OpenClaw needs at most one ServiceAccount in gateway.operatorWorkspaceResources of the OpenShell Sandbox Driver configuration. Select Codex, or ask an operator to remove the others.";
-      }
-    }
     this.supportsHarnessExecutionMode = Object.freeze({
       openclaw: Object.freeze({
         embedded: Object.freeze({ supported: false }),
-        dedicated: Object.freeze(
-          reason === undefined
-            ? { supported: true as const }
-            : { supported: false as const, reason },
-        ),
+        dedicated: Object.freeze({ supported: true }),
       }),
     });
     this.backend = selection.backend;
-    this.operatorOwnedKubernetesResources = selection.operatorOwnedKubernetesResources === true;
-    this.stagedRepositoryPolicy = selection.stagedRepositoryPolicy === true;
-    if (
-      this.operatorOwnedKubernetesResources &&
-      options.gateway.namespaceGatewayResources !== undefined
-    ) {
-      throw new SandboxNamespaceRefusedError(
-        "Operator-owned Kubernetes resources cannot select Namespace gateway creation.",
-      );
-    }
   }
 
   configureAgent(
@@ -3218,10 +1986,6 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       throw new OpenShellSandboxConfigurationFailure(
         "OpenShell SandboxDriver does not support the selected Harness runtime.",
       );
-    }
-    const support = this.supportsHarnessExecutionMode.openclaw.dedicated;
-    if (harness.id === "openclaw" && !support.supported) {
-      throw new ConfigurationHarnessError(support.reason);
     }
     const agents = optionalAgentConfiguration(
       configuration.agents,
@@ -3303,129 +2067,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     );
   }
 
-  async ensureNamespace(context: SandboxNamespaceContext): Promise<void> {
-    try {
-      this.requireLegacyIntegration("ensure a Namespace");
-      const name = workspaceName(context.namespace);
-      if (this.options.integrationMode !== "service") {
-        await this.ensureNamespaceWorkspace(context);
-      }
-      await ensureOpenShellWorkspace(
-        this.gatewayClientForNamespace(name),
-        context.namespace,
-        context.signal,
-      );
-    } catch (error) {
-      throw namespaceRefusal(error);
-    }
-  }
-
-  private async ensureNamespaceWorkspace(context: SandboxNamespaceContext): Promise<void> {
-    const namespace = namespaceName(context.namespace);
-    if (this.options.gateway.namespaceGatewayResources !== undefined) {
-      const placement = this.backend.client.placement(namespace);
-      if (
-        placement?.namespace !== namespace ||
-        placement.service !== this.options.gateway.readiness?.serviceName
-      ) {
-        throw new SandboxNamespaceRefusedError(
-          "Namespace gateway setup requires its own namespace-local Backend Service.",
-        );
-      }
-    }
-    if (this.operatorOwnedKubernetesResources) {
-      const api = kubernetes(context);
-      const observed = await api.read({
-        apiVersion: "v1",
-        kind: "Namespace",
-        metadata: { name: namespace },
-      });
-      for (const [key, value] of Object.entries(
-        this.options.gateway.operatorNamespaceLabels ?? {},
-      )) {
-        if (observed.metadata?.labels?.[key] !== value) {
-          throw new OpenShellSandboxConfigurationFailure(
-            "Operator Namespace labels do not match the OpenShell configuration.",
-          );
-        }
-      }
-      for (const resource of [
-        ...(this.options.gateway.operatorWorkspaceResources ?? []),
-        ...(this.options.gateway.networkPolicyResources ?? []),
-      ]) {
-        const expected = withNamespace(resource, context);
-        const actual = await api.read(resourceReference(resource, namespace));
-        const authorityFields = (value: KubernetesObject) =>
-          Object.fromEntries(
-            Object.entries(value).filter(
-              ([key, field]) => key !== "metadata" && key !== "status" && field !== undefined,
-            ),
-          );
-        const observedFields = authorityFields(actual);
-        const expectedFields = authorityFields(expected);
-        for (const [resource, fields] of [
-          [actual, observedFields],
-          [expected, expectedFields],
-        ] as const) {
-          if (isCoreNetworkPolicy(resource) && Object.hasOwn(fields, "spec")) {
-            fields.spec = networkPolicySpecToJson(fields.spec as V1NetworkPolicySpec);
-          }
-        }
-        if (
-          // SDK models carry prototypes; compare their full JSON content with the wire manifest.
-          !isDeepStrictEqual(JSON.parse(JSON.stringify(observedFields)), expectedFields) ||
-          actual.metadata?.name !== expected.metadata?.name ||
-          actual.metadata?.namespace !== namespace
-        ) {
-          throw new OpenShellSandboxConfigurationFailure(
-            "Operator workspace resource does not match the OpenShell configuration.",
-          );
-        }
-        for (const key of ["labels", "annotations"] as const) {
-          for (const [name, value] of Object.entries(expected.metadata?.[key] ?? {})) {
-            if (actual.metadata?.[key]?.[name] !== value) {
-              throw new OpenShellSandboxConfigurationFailure(
-                "Operator workspace resource ownership does not match.",
-              );
-            }
-          }
-        }
-        if (
-          actual.metadata?.deletionTimestamp ||
-          (actual.kind === "ServiceAccount" &&
-            Object.keys(actual.metadata?.annotations ?? {}).some(
-              (key) =>
-                !Object.hasOwn(expected.metadata?.annotations ?? {}, key) &&
-                key !== "meta.helm.sh/release-name" &&
-                key !== "meta.helm.sh/release-namespace",
-            ))
-        ) {
-          throw new OpenShellSandboxConfigurationFailure(
-            "Operator workspace resource is terminating or has unexpected credential configuration.",
-          );
-        }
-      }
-    } else {
-      await applyOperatorNamespaceLabels(context, this.options.gateway.operatorNamespaceLabels);
-      await applyResources(context, this.options.gateway.operatorWorkspaceResources);
-      await applyResources(context, this.options.gateway.networkPolicyResources);
-    }
-    if (this.options.gateway.namespaceGatewayResources !== undefined) {
-      await ensureNamespaceGatewayIdentity(
-        context,
-        `${this.options.gateway.readiness!.serviceName}-jwt-keys`,
-      );
-    }
-    if (
-      this.options.gateway.namespaceGatewayResources !== undefined &&
-      !(await reconcileNamespaceGateway(context, this.options.gateway.namespaceGatewayResources))
-    ) {
-      throw new SandboxNamespacePendingError();
-    }
-    if (this.options.gateway.readiness !== undefined) {
-      await waitForGatewayReadiness(context, this.options.gateway.readiness);
-    }
-  }
+  abstract ensureNamespace(context: SandboxNamespaceContext): Promise<void>;
 
   async provisionHarness(context: SandboxHarnessContext): Promise<SandboxResourceRef> {
     return this.provisionSandboxHarness(context, false);
@@ -3595,7 +2237,6 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     context: SandboxHarnessContext,
     staged: boolean,
   ): Promise<SandboxResourceRef> {
-    this.requireLegacyIntegration("provision a Harness");
     if (
       context.revision.executionAdmission.mode === "protected" ||
       context.revision.egressPlan !== undefined
@@ -3623,12 +2264,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       repositoryPolicy !== undefined &&
       (!workspaceRoute ||
         !("value" in workspaceRoute) ||
-        !admitsFrozenWorkspace(
-          context.revision,
-          context.requirements.image,
-          workspaceRoute.value,
-          this.options.integrationMode ?? "legacy",
-        ))
+        !admitsFrozenWorkspace(context.revision, context.requirements.image, workspaceRoute.value))
     ) {
       throw new SandboxRevisionUnsupportedError(
         "SANDBOX_HARNESS_UNSUPPORTED",
@@ -3835,23 +2471,13 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     return reconciled;
   }
 
-  protected harnessSpec(
+  protected abstract harnessSpec(
     context: SandboxHarnessContext,
     runtimeProvider: string,
     providerEnvironment: ReadonlySet<string>,
     binding?: WorkspaceNodeBinding,
-    mcpPolicies: ReturnType<typeof openShellManagedMcpPolicies> = [],
-  ) {
-    return sandboxSpec(
-      this.options,
-      context.revision,
-      context.requirements,
-      runtimeProvider,
-      providerEnvironment,
-      binding,
-      mcpPolicies,
-    );
-  }
+    mcpPolicies?: ReturnType<typeof openShellManagedMcpPolicies>,
+  ): ReturnType<typeof sandboxLaunchSpec>;
 
   protected harnessSpecForLayout(
     context: SandboxHarnessContext,
@@ -3880,220 +2506,18 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     return filesystemPolicy(this.options, { mount_path: workspacePath, read_only: false }, mounts);
   }
 
-  protected gitScopeAnnotations(_revision: Readonly<AgentRevision>): Record<string, string> {
-    return {};
-  }
+  protected abstract gitScopeAnnotations(revision: Readonly<AgentRevision>): Record<string, string>;
 
-  protected async reconcileHarness(
+  protected abstract reconcileHarness(
     context: SandboxHarnessContext,
     sandbox: SandboxResourceRef,
     create: Omit<OpenShellSandboxCreateRequest, "requestId" | "spec"> & {
       readonly spec: ReturnType<OpenShellSandboxDriver["harnessSpec"]>;
     },
-    mcpPolicies: ReturnType<typeof openShellManagedMcpPolicies> = [],
-  ): Promise<SandboxResourceRef> {
-    const client = this.gatewayClientForNamespace(sandbox.namespaceName);
-    const workspace = workspaceName(context.namespace);
-    const selector = { name: sandbox.resourceName, workspace };
-    const enrollForAudit = (live: OpenShellSandboxResponse) =>
-      this.enrollForAudit(context.revision, live);
-    const requestIds = createRequestIds(context.revision.id);
-    const codex = context.revision.harness.id === "codex";
-    const exposed = exposesHarnessPort(context.requirements, codex);
-    // Every reconcile pass reaches here. Re-sending CreateSandbox for a Sandbox that
-    // exists would hit the gateway's request_id replay, which refuses a changed spec
-    // (REQUEST_ID_PAYLOAD_MISMATCH) and forgets the create after 24 h (ALREADY_EXISTS).
-    // GetSandbox also answers NOT_FOUND for a Sandbox this identity may not see (finding
-    // 1676). That is safe here without a Workspace read: nothing is recorded as gone, and
-    // CreateSandbox keeps PERMISSION_DENIED for a non-member, so a hidden Sandbox is neither
-    // adopted nor created over; the create fails with SANDBOX_GATEWAY_UNAUTHORIZED below.
-    const refused = gatewayIdentityRefusal(
-      workspace,
-      `Sandbox ${sandbox.resourceName} cannot be created or adopted`,
-    );
-    let existing = await refused(() => client.getSandbox(selector, context.signal));
-    if (!codex && existing === undefined) {
-      await prepareNativeWorkspace(context, this.options, sandbox);
-    }
-    // A refused request_id ran nothing, but its earlier call may still create the Sandbox,
-    // so the next ID is tried only after GetSandbox finds none. The Sandbox name is unique
-    // per Workspace, so concurrent attempts yield one Sandbox and ALREADY_EXISTS adopts it.
-    let refusal: OpenShellRequestReplayRefusedError | undefined;
-    for (let attempt = 0; existing === undefined; attempt++) {
-      if (attempt === requestIds.length) {
-        // A last refusal of REQUEST_REPLAY_UNAVAILABLE can also mean unreadable gateway key
-        // material, which a new revision would not fix.
-        const remedy =
-          refusal?.reason === "REQUEST_REPLAY_UNAVAILABLE"
-            ? "check that the gateway's JWT or TLS key material is readable, or deploy a new revision"
-            : "deploy a new revision";
-        throw new OpenShellSandboxConfigurationFailure(
-          `OpenShell refused all ${requestIds.length} create request IDs for Sandbox ${sandbox.resourceName} (last: ${refusal?.message}); ${remedy}.`,
-        );
-      }
-      let created;
-      let alreadyExists = false;
-      try {
-        created = await refused(() =>
-          client.createSandbox({ ...create, requestId: requestIds[attempt]! }, context.signal),
-        );
-      } catch (error) {
-        if (error instanceof OpenShellRequestReplayRefusedError) {
-          refusal = error;
-        } else if (error instanceof OpenShellSandboxAlreadyExistsError) {
-          alreadyExists = true;
-        } else {
-          throw error;
-        }
-      }
-      if (created !== undefined) {
-        if (created.name !== sandbox.resourceName) {
-          throw new OpenShellSandboxConfigurationFailure(
-            "OpenShell returned a different Sandbox name than requested.",
-            "OPENSHELL_SANDBOX_IDENTITY_MISMATCH",
-          );
-        }
-        if (exposed) {
-          validateHarnessServiceUrl(created.serviceUrls[""]);
-          if (!codex && context.workspaceNodeEnrolled === true) {
-            // A Sandbox created again after the node enrolled (the stale one was removed)
-            // gets the exposure its immutable request carries and loses it at once: nothing
-            // of Compute's listens there any more (finding 1657).
-            await this.withdrawNativeExposure(
-              client,
-              workspace,
-              sandbox.resourceName,
-              context.signal,
-            );
-          }
-        } else if (Object.keys(created.serviceUrls).length !== 0) {
-          throw new OpenShellSandboxConfigurationFailure(
-            "OpenShell exposed an unexpected service for the native OpenClaw Harness.",
-            "OPENSHELL_HARNESS_SERVICE_INVALID",
-          );
-        }
-        await enrollForAudit(created);
-        if (this.options.startupDelayMs !== undefined) {
-          // TODO(openshell-service-readiness): Replace this bounded compatibility
-          // delay when OpenShell reports that an exposed Sandbox service is ready.
-          await delay(this.options.startupDelayMs, undefined, { signal: context.signal });
-        }
-        return sandbox;
-      }
-      existing = await refused(() => client.getSandbox(selector, context.signal));
-      if (existing === undefined && alreadyExists) {
-        throw new OpenShellSandboxConfigurationFailure(
-          `OpenShell Sandbox ${sandbox.resourceName} disappeared during creation.`,
-        );
-      }
-    }
-    let expectedSpec = create.spec;
-    const previousMcpRules = asRecord(asRecord(existing.spec?.policy)?.network_policies);
-    for (const install of managedMcpInstalls) {
-      // Native detach preserves the original launch policy. Reconstruct it from the revision.
-      const binding = managedMcpCredentialBinding(context.revision.plugins?.plugins, install);
-      const network = managedMcpNetwork(install, binding?.toolNames ?? []);
-      if (
-        !mcpPolicies.some((policy) => policy.install.id === install.id) &&
-        sameOpenShellPolicy(previousMcpRules?.[network.name], network)
-      ) {
-        expectedSpec = {
-          ...expectedSpec,
-          policy: {
-            ...expectedSpec.policy,
-            network_policies: { ...expectedSpec.policy.network_policies, [network.name]: network },
-          },
-        };
-      }
-    }
-    // Exact provider equality also verifies that a withdrawn provider is absent.
-    verifyExistingSandbox(existing, { ...create, spec: expectedSpec, requestId: requestIds[0]! });
-    if (existing.phase === "SANDBOX_PHASE_DELETING" || existing.phase === 4) {
-      throw new OpenShellSandboxConfigurationFailure(
-        `OpenShell Sandbox ${sandbox.resourceName} is being deleted; it can be created again once deletion finishes.`,
-      );
-    }
-    if (STOPPED_SANDBOX_PHASES.has(existing.phase ?? "")) {
-      throw new OpenShellSandboxConfigurationFailure(
-        `OpenShell Sandbox ${sandbox.resourceName} has stopped; remove the stale Sandbox before retrying.`,
-      );
-    }
-    if (exposed && !codex && context.workspaceNodeEnrolled === true) {
-      // The worker's node has enrolled: Compute reads nothing more through the exposure,
-      // so a Sandbox adopted after enrollment is without it (finding 1657). A withdrawal
-      // the enrolling pass could not finish is completed here.
-      await this.withdrawNativeExposure(client, workspace, sandbox.resourceName, context.signal);
-    } else if (exposed) {
-      // The spec match above already proves the live Sandbox was created with this
-      // exposure, so a missing service is an anomaly, not an older Sandbox.
-      const service = await client.getService(workspace, sandbox.resourceName, "", context.signal);
-      if (
-        service === undefined ||
-        service.targetPort !== harnessPort(context.requirements) ||
-        !["SERVICE_AUTHORIZATION_MODE_BEARER_PASSTHROUGH", 2].includes(service.authorizationMode)
-      ) {
-        const recovery =
-          !codex && service === undefined
-            ? "this revision has no verified workspace-node enrollment. Stop the Agent, wait for shutdown, then deploy a new revision."
-            : "remove the stale Sandbox before retrying.";
-        throw new OpenShellSandboxConfigurationFailure(
-          `OpenShell Sandbox ${sandbox.resourceName} exists without its exact bearer-passthrough Harness service; ${recovery}`,
-          "OPENSHELL_HARNESS_SERVICE_INVALID",
-        );
-      }
-      validateHarnessServiceUrl(service.url);
-    }
-    await enrollForAudit(existing);
-    return sandbox;
-  }
+    mcpPolicies?: ReturnType<typeof openShellManagedMcpPolicies>,
+  ): Promise<SandboxResourceRef>;
 
-  private async enrollForAudit(
-    revision: Readonly<AgentRevision>,
-    live: OpenShellSandboxResponse,
-  ): Promise<void> {
-    if (this.runtimeAudit === undefined) {
-      return;
-    }
-    if (
-      live.id === undefined ||
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(live.id) ||
-      live.annotations["openclaw.dev/namespace-id"] !== revision.namespaceId ||
-      live.annotations["openclaw.dev/agent-id"] !== revision.agentId ||
-      live.annotations["openclaw.dev/revision-id"] !== revision.id
-    ) {
-      throw new OpenShellSandboxConfigurationFailure(
-        "OpenShell returned no revision-owned Sandbox ID for audit.",
-      );
-    }
-    await this.runtimeAudit.bind(revision, live.id);
-  }
-
-  async enrollStagedHarnessAudit(context: SandboxHarnessContext, sandboxId: string): Promise<void> {
-    if (this.runtimeAudit === undefined) {
-      return;
-    }
-    this.requireStagedRevision(context);
-    const ref = this.sandboxRef(context);
-    const workspace = workspaceName(context.namespace);
-    const refused = gatewayIdentityRefusal(
-      workspace,
-      `Sandbox ${ref.resourceName} cannot be enrolled for audit`,
-    );
-    const live = await refused(() =>
-      this.gatewayClientForNamespace(ref.namespaceName).getSandbox(
-        { workspace, name: ref.resourceName },
-        context.signal,
-      ),
-    );
-    if (live === undefined || live.id !== sandboxId) {
-      throw new OpenShellSandboxConfigurationFailure("The staged Sandbox target is unavailable.");
-    }
-    await this.enrollForAudit(context.revision, live);
-  }
-
-  gitRuntimeProviderName(revision: Readonly<AgentRevision>): string {
-    return runtimeProviderName(revision.id);
-  }
+  abstract gitRuntimeProviderName(revision: Readonly<AgentRevision>): string;
 
   /**
    * Drops the dedicated OpenClaw worker's bearer-passthrough exposure once its node has
@@ -4103,7 +2527,6 @@ export class OpenShellSandboxDriver implements SandboxDriver {
    * (finding 1657). Fails closed: resolves only once OpenShell confirms the service gone.
    */
   async withdrawHarnessExposure(context: SandboxHarnessWithdrawalContext): Promise<void> {
-    this.requireLegacyIntegration("withdraw a Harness exposure");
     if (
       context.revision.harness.mode !== "dedicated" ||
       context.revision.harness.id !== "openclaw"
@@ -4161,9 +2584,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     }
   }
 
-  protected workspaceInitializationPath(context: SandboxHarnessContext): string {
-    return sandboxDataMount(this.options, context.requirements).mount_path;
-  }
+  protected abstract workspaceInitializationPath(context: SandboxHarnessContext): string;
 
   protected async initializeWorkspace(
     context: SandboxHarnessContext,
@@ -4277,7 +2698,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
         "OpenShell exposes a provider-owned Harness endpoint only for dedicated Codex revisions.",
       );
     }
-    const { service } = await this.exactHarnessService(context, "resolve a Harness endpoint");
+    const { service } = await this.exactHarnessService(context);
     const caBundle = this.backend.client.publicRootCertificate();
     return Object.freeze({
       url: harnessWebSocketUrl(service.advertisedUrl),
@@ -4309,7 +2730,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       );
     }
     try {
-      const { client, service } = await this.exactHarnessService(context, "observe a Harness");
+      const { client, service } = await this.exactHarnessService(context);
       context.signal.throwIfAborted();
       // Handshake first, so a serving app-server never receives a plain request. A
       // Harness wrapper holding a startup failure answers the upgrade 503 with the held
@@ -4403,12 +2824,10 @@ export class OpenShellSandboxDriver implements SandboxDriver {
    */
   private async exactHarnessService(
     context: OpenShellHarnessStatusContext | SandboxHarnessContext,
-    operation: string,
   ): Promise<{
     readonly client: OpenShellGatewayClient;
     readonly service: NonNullable<Awaited<ReturnType<OpenShellGatewayClient["getService"]>>>;
   }> {
-    this.requireLegacyIntegration(operation);
     const codex = context.revision.harness.id === "codex";
     if (
       context.revision.harness.mode !== "dedicated" ||
@@ -4447,178 +2866,9 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     return { client, service };
   }
 
-  async cleanup(
+  abstract cleanup(
     context: SandboxNamespaceContext & { readonly revision?: Readonly<AgentRevision> },
-  ): Promise<void> {
-    try {
-      await this.cleanupResources(context);
-    } catch (error) {
-      // Revision cleanup keeps its errors: only the Namespace steps classify a refusal.
-      throw context.revision === undefined ? namespaceRefusal(error) : error;
-    }
-  }
-
-  private async cleanupResources(
-    context: SandboxNamespaceContext & { readonly revision?: Readonly<AgentRevision> },
-  ): Promise<void> {
-    if (context.revision !== undefined) {
-      this.requireLegacyIntegration("clean up a revision");
-      if (
-        context.revision.namespaceId !== context.namespace.id ||
-        context.revision.sandboxDriverId !== this.id
-      ) {
-        throw new OpenShellSandboxConfigurationFailure(
-          "Refusing to delete a Sandbox outside its selected AgentRevision and Namespace.",
-        );
-      }
-      const sandbox = this.sandboxRef({ namespace: context.namespace, revision: context.revision });
-      if (
-        context.revision.harness.mode === "dedicated" &&
-        context.revision.harness.id === "openclaw"
-      ) {
-        // Creation can reach Kubernetes without returning a receipt or creating a Sandbox.
-        await cleanupNativeWorkspace({ ...context, revision: context.revision }, sandbox);
-      }
-      const client = this.gatewayClientForNamespace(sandbox.namespaceName);
-      const workspace = workspaceName(context.namespace);
-      const selector = { name: sandbox.resourceName, workspace };
-      // A stop, retire or delete records the Sandbox removed only once OpenShell confirms it.
-      // GetSandbox and DeleteSandbox answer NOT_FOUND alike for a Sandbox that is gone and for
-      // one this identity may not see (finding 1676), so an absent Sandbox counts as removed
-      // only after GetWorkspace proves the identity still sees the Workspace and a second read
-      // still finds none (finding 1692); a Sandbox the second read finds is deleted. A refusal
-      // on any call fails with SANDBOX_GATEWAY_UNAUTHORIZED, so the worker fails the stop or
-      // deletion with that code (a replay tries again) instead of recording a live Sandbox,
-      // with its exposure and credentials, as gone. The read also spares a DeleteSandbox per
-      // pass once the Sandbox is gone.
-      const unconfirmed = `Sandbox ${sandbox.resourceName} cannot be confirmed removed`;
-      const refused = gatewayIdentityRefusal(workspace, unconfirmed);
-      const read = () => client.getSandbox(selector, context.signal);
-      const present =
-        (await refused(read)) ??
-        (await confirmSandboxAbsent(
-          client,
-          workspace,
-          context.signal,
-          refused,
-          () =>
-            new OpenShellSandboxConfigurationFailure(
-              `OpenShell reports no Workspace ${workspace}, so ${unconfirmed}.`,
-            ),
-          read,
-        ));
-      if (present !== undefined) {
-        await refused(() => client.deleteSandbox(selector, context.signal));
-      }
-      await this.runtimeAudit?.unbind(context.revision);
-      const harnessId = context.revision.harness.id;
-      if (
-        context.revision.harness.mode === "dedicated" &&
-        (harnessId === "codex" || harnessId === "openclaw")
-      ) {
-        const provider = runtimeProviderName(context.revision.id);
-        const existing = await refused(() =>
-          client.getProvider(workspace, provider, context.signal),
-        );
-        if (existing !== undefined) {
-          verifyRuntimeProvider(
-            existing,
-            provider,
-            RUNTIME_PROFILE_IDS[harnessId],
-            runtimeProviderLabels(context.namespace, context.revision),
-          );
-          await client.deleteProvider(workspace, provider, context.signal);
-        }
-      }
-      return;
-    }
-    this.requireLegacyIntegration("clean up a Namespace");
-    if (adoptedPlacementTooLong(context.namespace)) {
-      return;
-    }
-    const namespace = namespaceName(context.namespace);
-    const managedResources = this.options.gateway.namespaceGatewayResources;
-    // Compute removes the backing namespace asynchronously after provider cleanup. Its
-    // absence also removes tenant RBAC and proves this namespace-owned gateway is gone.
-    if (managedResources !== undefined && !(await managedGatewayNamespaceExists(context))) {
-      return;
-    }
-    const client = this.gatewayClientForNamespace(namespace);
-    let gatewayAvailable = managedResources === undefined;
-    if (
-      managedResources !== undefined &&
-      (await namespaceGatewayExists(context, this.options.gateway.readiness!.serviceName))
-    ) {
-      const pods = await kubernetes(context).list(
-        "v1",
-        "Pod",
-        namespace,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        labelSelector(this.options.gateway.readiness!.podSelector),
-      );
-      context.signal.throwIfAborted();
-      gatewayAvailable = pods.items.some((pod) => podReady(pod as ConfigurationRecord));
-    }
-    if (gatewayAvailable) {
-      const removed = await removeOpenShellWorkspace(client, context.namespace, context.signal, {
-        namespaceOwnsGateway: managedResources !== undefined,
-        beforeDelete: async (name) => {
-          const providers = await client.listProviders(name, context.signal);
-          for (const provider of providers) {
-            if (
-              Object.values(RUNTIME_PROFILE_IDS).some((id) => provider.type === id) &&
-              provider.labels[OPENSHELL_MANAGED_BY_LABEL] === OPENSHELL_MANAGED_BY &&
-              provider.labels[OPENSHELL_NAMESPACE_ID_LABEL] === context.namespace.id
-            ) {
-              await client.deleteProvider(name, provider.name, context.signal);
-            }
-          }
-          for (const profileId of Object.values(RUNTIME_PROFILE_IDS)) {
-            await this.deleteRuntimeProfileIfUnused(client, name, profileId, context.signal);
-          }
-        },
-      });
-      if (!removed) {
-        throw new SandboxNamespacePendingError();
-      }
-    }
-    if (
-      this.options.gateway.namespaceGatewayResources !== undefined &&
-      !(await reconcileNamespaceGateway(
-        context,
-        [
-          {
-            apiVersion: "v1",
-            kind: "Secret",
-            metadata: { name: `${this.options.gateway.readiness!.serviceName}-jwt-keys` },
-          },
-          ...this.options.gateway.namespaceGatewayResources,
-        ],
-        true,
-      ))
-    ) {
-      throw new SandboxNamespacePendingError();
-    }
-    if (this.operatorOwnedKubernetesResources) {
-      return;
-    }
-    const resources = [
-      ...(this.options.gateway.operatorWorkspaceResources ?? []),
-      ...(this.options.gateway.networkPolicyResources ?? []),
-    ];
-    for (const resource of resources.reverse()) {
-      try {
-        await kubernetes(context).delete(resourceReference(resource, namespace));
-      } catch (error) {
-        if (!missingResource(error)) {
-          throw error;
-        }
-      }
-    }
-  }
+  ): Promise<void>;
 
   admitRepositoryNetworkPolicy(
     policy: RepositoryNetworkPolicy,
@@ -4626,7 +2876,6 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     scope?: SandboxNetworkPolicyScope,
   ): SandboxPolicySnapshot["defaults"] {
     if (
-      (this.options.integrationMode === "service" || this.stagedRepositoryPolicy) &&
       Array.isArray(policy.grants) &&
       isDeepStrictEqual(
         network,
@@ -4721,7 +2970,6 @@ export class OpenShellSandboxDriver implements SandboxDriver {
   }
 
   private async policyTarget(context: SandboxLogContext) {
-    this.requireLegacyIntegration("read or apply an Agent network policy");
     if (
       context.revision.namespaceId !== context.namespace.id ||
       context.revision.sandboxDriverId !== this.id
@@ -5020,20 +3268,14 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     );
   }
 
-  protected async networkPolicyBaseline(
-    _client: OpenShellGatewayClient,
-    _request: { readonly workspace: string; readonly sandbox: string },
+  protected abstract networkPolicyBaseline(
+    client: OpenShellGatewayClient,
+    request: { readonly workspace: string; readonly sandbox: string },
     sandbox: OpenShellSandboxResponse,
-    _revision: Readonly<AgentRevision>,
-    _signal: AbortSignal,
-    _operation?: "withdraw",
-  ): Promise<Readonly<Record<string, unknown>>> {
-    const baseline = asRecord(sandbox.spec?.policy);
-    if (baseline === undefined) {
-      throw new Error("Missing policy baseline.");
-    }
-    return baseline;
-  }
+    revision: Readonly<AgentRevision>,
+    signal: AbortSignal,
+    operation?: "withdraw",
+  ): Promise<Readonly<Record<string, unknown>>>;
 
   async readPolicyRecommendations(
     context: SandboxLogContext,
@@ -5153,7 +3395,6 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     context: SandboxLogContext,
     request: SandboxLogRequest,
   ): Promise<SandboxLogChunk> {
-    this.requireLegacyIntegration("read Sandbox logs");
     if (
       context.revision.namespaceId !== context.namespace.id ||
       context.revision.sandboxDriverId !== this.id
@@ -5204,7 +3445,6 @@ export class OpenShellSandboxDriver implements SandboxDriver {
    * 1676): an observation, not a removal, and no controller path acts on it today.
    */
   async observeHarness(context: SandboxLogContext): Promise<SandboxHarnessObservation> {
-    this.requireLegacyIntegration("observe a Harness");
     if (
       context.revision.namespaceId !== context.namespace.id ||
       context.revision.sandboxDriverId !== this.id ||
@@ -5231,52 +3471,6 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       );
     }
     return harnessObservation(existing);
-  }
-
-  /**
-   * The revision's supervisor Pod opens its workspace-node connection. OpenShell labels that
-   * Pod with the Sandbox's gateway-minted ID (`sandbox_runtime.rs` `control_labels`), a UUID
-   * distinct from the Sandbox name, so the ID is read from the gateway's own record. A Sandbox
-   * hidden from this identity (finding 1676) contributes no peer: the Gateway then admits its
-   * node connection from nowhere, which is restrictive, not a removal.
-   */
-  async workspaceNodePeerLabels(
-    context: SandboxNamespaceContext & { readonly revision: Readonly<AgentRevision> },
-  ): Promise<Readonly<Record<string, string>> | undefined> {
-    this.requireLegacyIntegration("resolve a workspace-node peer");
-    if (
-      context.revision.namespaceId !== context.namespace.id ||
-      context.revision.sandboxDriverId !== this.id ||
-      context.revision.harness.mode !== "dedicated"
-    ) {
-      throw new OpenShellSandboxConfigurationFailure(
-        "Refusing to resolve a workspace-node peer outside its selected dedicated AgentRevision and Namespace.",
-      );
-    }
-    const sandbox = this.sandboxRef(context);
-    const existing = await openShellSandboxObserver(
-      this.gatewayClientForNamespace(sandbox.namespaceName),
-    ).getSandbox(
-      { name: sandbox.resourceName, workspace: workspaceName(context.namespace) },
-      context.signal,
-    );
-    if (existing === undefined) {
-      return undefined;
-    }
-    if (existing.annotations["openclaw.dev/revision-id"] !== context.revision.id) {
-      throw new OpenShellSandboxConfigurationFailure(
-        `Refusing OpenShell Sandbox ${sandbox.resourceName} without exact AgentRevision ownership.`,
-      );
-    }
-    if (existing.id === undefined || !KUBERNETES_LABEL_VALUE.test(existing.id)) {
-      throw new OpenShellSandboxConfigurationFailure(
-        `OpenShell Sandbox ${sandbox.resourceName} has no ID usable as a supervisor Pod label.`,
-      );
-    }
-    return Object.freeze({
-      [OPENSHELL_SANDBOX_ID_LABEL]: existing.id,
-      [OPENSHELL_BOUNDARY_ROLE_LABEL]: "supervisor",
-    });
   }
 
   close(): void {
@@ -5330,7 +3524,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     }
   }
 
-  protected async ensureRuntimeProvider(
+  protected abstract ensureRuntimeProvider(
     client: OpenShellGatewayClient,
     workspace: string,
     context: SandboxHarnessContext,
@@ -5338,57 +3532,7 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     config: Readonly<Record<string, string>>,
     credentials: Readonly<Record<string, string>>,
     credentialExpirationTimes: Readonly<Record<string, string>>,
-  ): Promise<{ readonly name: string; readonly created: boolean }> {
-    const name = runtimeProviderName(context.revision.id);
-    const expectedLabels = runtimeProviderLabels(context.namespace, context.revision);
-    let provider = await client.getProvider(workspace, name, context.signal);
-    let created = false;
-    if (provider === undefined) {
-      try {
-        provider = await client.createProvider(
-          {
-            workspace,
-            name,
-            type: profileId,
-            labels: expectedLabels,
-            credentials,
-            credentialExpirationTimes,
-            config,
-          },
-          context.signal,
-        );
-        created = true;
-      } catch (error) {
-        if (!(error instanceof OpenShellProviderAlreadyExistsError)) {
-          throw error;
-        }
-        provider = await client.getProvider(workspace, name, context.signal);
-        if (provider === undefined) {
-          throw new OpenShellSandboxConfigurationFailure(
-            `OpenShell provider ${name} disappeared during creation.`,
-          );
-        }
-      }
-    }
-    const setupUpdate = runtimeProviderSetupUpdate(
-      provider,
-      name,
-      profileId,
-      expectedLabels,
-      config,
-    );
-    if (setupUpdate !== undefined) {
-      provider = await client.updateProviderConfig(
-        workspace,
-        name,
-        setupUpdate,
-        provider.resourceVersion,
-        context.signal,
-      );
-    }
-    verifyRuntimeProvider(provider, name, profileId, expectedLabels, config);
-    return Object.freeze({ name, created });
-  }
+  ): Promise<{ readonly name: string; readonly created: boolean }>;
 
   protected async deleteRuntimeProfileIfUnused(
     client: OpenShellGatewayClient,
@@ -5412,30 +3556,13 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     await client.deleteProviderProfile(workspace, profileId, signal);
   }
 
-  protected requireLegacyIntegration(operation: string): void {
-    if (this.options.integrationMode === "service") {
-      throw new OpenShellSandboxConfigurationFailure(
-        `OpenShell service integration requires the service Sandbox implementation; cannot ${operation}.`,
-      );
-    }
-  }
-
   harnessResource(
     context: Pick<SandboxHarnessContext, "namespace" | "revision">,
   ): SandboxResourceRef {
     return this.sandboxRef(context);
   }
 
-  protected sandboxRef(
+  protected abstract sandboxRef(
     context: Pick<SandboxHarnessContext, "namespace" | "revision">,
-  ): SandboxResourceRef {
-    const prefix = this.options.sandboxNamePrefix ?? DEFAULT_SANDBOX_NAME_PREFIX;
-    const hashLength = OPENSHELL_MAX_SANDBOX_NAME_LENGTH - prefix.length - 1;
-    return Object.freeze({
-      namespaceName: namespaceName(context.namespace),
-      resourceName: `${prefix}-${sha256Hex(context.revision.id, hashLength)}`,
-      agentId: context.revision.agentId,
-      revisionId: context.revision.id,
-    });
-  }
+  ): SandboxResourceRef;
 }

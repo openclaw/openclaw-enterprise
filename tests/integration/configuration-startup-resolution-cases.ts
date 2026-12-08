@@ -742,7 +742,11 @@ export function registerStartupDriverResolutionCases(
         environment: {
           OCC_CONFIG_PATH: await fixture(t, {
             ...base,
-            drivers: { ...base.drivers, ...drivers },
+            drivers: {
+              ...base.drivers,
+              ...(drivers.sandbox === undefined ? {} : { compute: paired.drivers.compute }),
+              ...drivers,
+            },
             backend: [{ ...paired.backend[0], drivers: backendDrivers }],
           }),
         },

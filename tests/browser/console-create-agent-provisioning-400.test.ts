@@ -245,7 +245,11 @@ async function modelSourceFixture(
   const sandboxDriver: SandboxDriver = runtime
     ? present(runtime.sandboxDriver)
     : nativeSandboxDriver();
-  const drivers = provisioningDrivers({ ...compute, sandboxDriver });
+  const drivers = provisioningDrivers({
+    ...compute,
+    ...(runtime && { gatewayRuntime: true }),
+    sandboxDriver,
+  });
   const computeDriver = selectedRuntimeCompute
     ? present(runtime).computeDriver
     : drivers.computeDriver;
