@@ -46,6 +46,12 @@ test(
       host: "api.openai.com",
       ports: [{ from: 443, to: 443 }],
     };
+    // Startup seeds cannot replace the fixture's saved ceiling. Delegate explicitly
+    // before the competing API replicas admit their Proxy-backed revisions.
+    const ceiling = await controller.getInstallationSandboxNetworkPolicyCeiling(principal.id);
+    await controller.updateInstallationSandboxNetworkPolicyCeiling(principal.id, ceiling.version, [
+      grant,
+    ]);
     const namespaceIds = new Map<string, string>();
     const createNamespace = async (name: string) => {
       const response = await inject("POST", "/namespaces", { name });

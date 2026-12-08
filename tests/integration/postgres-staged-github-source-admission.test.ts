@@ -4607,6 +4607,15 @@ test(
       );
     }
 
+    // Delegate executable access through the saved owner; restarting with a seed cannot
+    // replace the fixture's ceiling. Repository scope below remains separately configured.
+    const ceiling = await controller.getInstallationSandboxNetworkPolicyCeiling(principal.id);
+    await controller.updateInstallationSandboxNetworkPolicyCeiling(
+      principal.id,
+      ceiling.version,
+      installation.sandboxNetworkPolicyCeiling,
+    );
+
     // Helper to compose an API controller + TokenService with a specific Installation ceiling.
     const composeForCeiling = async (
       repositoryNetworkPolicyCeiling: readonly { repository: string; access: "read" | "write" }[],
