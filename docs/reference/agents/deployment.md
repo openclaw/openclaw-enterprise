@@ -46,21 +46,24 @@ OCC also checks Configuration bindings. See
 
 ## Development mode
 
-Opt in if the Agent, Harness or tools can obtain any usable application or
-service credential, even through a helper. Copies can work outside the approved
-path after Stop. Use disposable credentials and revoke them at the provider.
+Use development mode for Embedded or unsandboxed execution, even without
+credentials. Also opt in if the Agent, Harness or tools can obtain a usable
+application or service credential, even through a helper. Copies can work
+outside approved routes after Stop. Use disposable credentials. Revoke them at
+the provider.
 
-**Any Yes requires opt-in**, including a readable Git token with a protected model.
+Check every row. **One Yes requires opt-in.** A readable Git token counts
+even with a protected model.
 
-| Deployment                                                                             | Opt-in required? | Why                                                                                                                            |
-| -------------------------------------------------------------------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| Embedded, even without credentials                                                     | Yes              | Tools share the Gateway and its webhook tokens.                                                                                |
-| Dedicated without an execution Sandbox, even without credentials                       | Yes              | Agent code lacks isolation.                                                                                                    |
-| Direct model key or imported Codex token                                               | Yes              | The Harness can copy it. The [default Strands receiver](../drivers/strands-box.md#default-container-receiver) exposes the key. |
-| Readable Repository broker session                                                     | Yes              | Tools can reuse the short-lived token.                                                                                         |
-| Sandboxed OpenShell with Credential Proxy                                              | No               | Tools see only a placeholder.                                                                                                  |
-| [Stock Strands](../drivers/strands-box.md#stock-launcher-preview) Proxy or interceptor | No               | OCC assumes Box isolates the credential from Agent code.                                                                       |
-| Isolated Gateway or Envoy                                                              | No               | The Agent cannot retrieve that credential.                                                                                     |
+| Deployment                                                                             | Opt-in required? | Why                                                                                                           |
+| -------------------------------------------------------------------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------------- |
+| Embedded                                                                               | Yes              | Tools can read configured Gateway webhook tokens.                                                             |
+| Dedicated without an execution Sandbox                                                 | Yes              | Agent code lacks isolation.                                                                                   |
+| Harness receives the actual model key or token                                         | Yes              | The [default Strands receiver](../drivers/strands-box.md#default-container-receiver) lets Codex copy the key. |
+| Readable Repository broker session                                                     | Yes              | Tools can reuse it.                                                                                           |
+| Sandboxed OpenShell with Credential Proxy                                              | No               | Tools see only a placeholder.                                                                                 |
+| [Stock Strands](../drivers/strands-box.md#stock-launcher-preview) Proxy or interceptor | No               | OCC assumes Box isolates the credential from Agent code.                                                      |
+| Isolated Gateway or Envoy                                                              | No               | The Agent cannot retrieve that credential.                                                                    |
 
 OCC checks supported placements at admission. Verify isolation separately.
 Sharing a Pod alone cannot establish access.
@@ -71,7 +74,7 @@ apply. Direct delivery accepts only static Credential Sources. Proxy failure
 never enables direct delivery.
 
 Each deployment defaults to off, including Start after Stop. The Worker checks
-the choice saved on the revision before startup and recovery.
+the revision's saved choice before startup and recovery.
 
 <a id="revisions-and-deployment" class="anchor-alias"></a>
 
