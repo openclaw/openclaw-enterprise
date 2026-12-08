@@ -1521,10 +1521,19 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       const settledAfterChange = callbackGate<Readonly<Record<string, unknown>>>(
         "Worker settled after staged authority change",
       );
+      const withdrawalRelease = callbackGate<Promise<void>>("initial release before withdrawal");
       let draining: Promise<void> | undefined;
       const worker =
         liveWorker ??
         makeWorker((event) => {
+          if (
+            scenario.kind === "withdrawal" &&
+            event.event === "worker.completed" &&
+            event.workId === `agent_revision:${revisionId}:reconcile` &&
+            (event.outcome === "success" || event.outcome === "permanent")
+          ) {
+            withdrawalRelease.resolve(worker.stopLoop());
+          }
           if (
             changed &&
             event.event === "worker.completed" &&
@@ -2773,44 +2782,54 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         const compute = active.runtime.computeDriver;
         assert.ok(compute instanceof KubernetesComputeDriver);
         const prefix = `agent_revision:${revisionId}:`;
-        const maintenanceKey = async () => {
-          const due = await pool.query<{ idempotency_key: string }>(
-            `UPDATE occ.controller_work SET available_at=clock_timestamp()
-             WHERE namespace_id=$1 AND revision_id=$2
-               AND starts_with(idempotency_key,$3) AND state='queued'
-             RETURNING idempotency_key`,
-            [namespaceId, revisionId, `${prefix}maintenance:`],
-          );
-          assert.equal(due.rowCount, 1);
-          return due.rows[0]!.idempotency_key;
-        };
         const queue = new PostgresWorkQueue(pool);
+        const findWork = (key: string) => state.read((view) => view.operations.findWork(key));
         const maintain = async (
           observe: KubernetesComputeDriver["observeCredentialDeployment"],
           code: string,
           reads = true,
         ) => {
-          const since = Date.now();
+          // A retry can be due immediately. Stop claiming in the completion callback
+          // so each status belongs to one committed pass, even with zero backoff.
+          const key = await dueMaintenance();
+          const completed = callbackGate<Promise<unknown>>(
+            `maintenance behind the withdrawal (${code})`,
+          );
+          const maintenance = makeWorker((event) => {
+            if (event.event === "worker.completed" && event.workId === key) {
+              completed.resolve(maintenance.stopLoop().then(() => event.code));
+            }
+          });
           const observed = t.mock.method(compute, "observeCredentialDeployment", observe);
           const prepare = t.mock.method(compute, "prepareRevision");
           try {
-            const key = await maintenanceKey();
-            const attempt = await waitFor(
-              `maintenance behind the withdrawal (${code})`,
-              async () => {
-                const found =
-                  (!reads || observed.mock.callCount() > 0) && (await queue.findWorkAttempt(key));
-                return found && found.at.getTime() >= since ? found : undefined;
-              },
+            await maintenance.start();
+            assert.equal(await completed.reached(), code);
+            const work = await findWork(key);
+            assert.ok(work);
+            assert.equal(
+              work.state,
+              code === "DEPENDENCY_UNAVAILABLE" ? "queued" : "failed_permanent",
             );
-            assert.equal(attempt.code, code);
-            assert.equal(observed.mock.callCount() > 0, reads);
+            // Consecutive refusals have the same code. Require fresh persisted
+            // evidence for every claim, including the one that ends the revision.
+            const progress = await pool.query(
+              "SELECT id FROM occ.controller_work_progress WHERE work_id = $1",
+              [key],
+            );
+            assert.equal(progress.rowCount, work.attemptCount);
+            assert.equal((await queue.findWorkAttempt(key))?.code, code);
+            assert.equal(observed.mock.callCount(), reads ? 1 : 0);
             assert.ok(observed.mock.calls.every(({ arguments: [read] }) => read.id === revisionId));
             assert.equal(prepare.mock.callCount(), 0);
-            return state.read((view) => view.operations.findWork(key));
+            return work;
           } finally {
-            observed.mock.restore();
-            prepare.mock.restore();
+            try {
+              await maintenance.stop();
+            } finally {
+              observed.mock.restore();
+              prepare.mock.restore();
+            }
           }
         };
         const withdrawViaApi = async (credentialSourceId: string) => {
@@ -2823,10 +2842,9 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         };
         try {
           await worker.start();
-          const initial = await waitFor("the initial release", async () => {
-            const work = await state.read((view) => view.operations.findWork(`${prefix}reconcile`));
-            return work && work.state !== "queued" && work.state !== "claimed" ? work : undefined;
-          });
+          await withdrawalRelease.reached();
+          const initial = await findWork(`${prefix}reconcile`);
+          assert.ok(initial);
           assert.equal(initial.state, "succeeded", initial.reasonCode ?? "initial release");
           const expiredStatus = async () => ({
             state: "failed" as const,
