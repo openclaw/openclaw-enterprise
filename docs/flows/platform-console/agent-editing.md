@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: 2026-12-05
-last_updated_session: authoring-run/cd56a673-9691-46c3-8658-3994112d4d3e
+updated: 2026-12-07
+last_updated_session: authoring-run/18e3f57f-f405-4556-99ad-9fe40049c439
 ---
 
 # Console Agent editing and runtime requests
@@ -107,7 +107,9 @@ versions retain results.
 **Current observations** in `agents/deployment-diagnostics.mts` requests timestamped
 `succeeded`, `failed`, or `unknown` diagnostics without changing deployment status.
 Its bodyless POST requires Agent `read`/`operate` and exact Agent revision `read`.
-**Deploy new version** admits the saved draft's Configuration and plugins.
+**Deploy new version** sends the [development choice](../../reference/agents/deployment.md#development-mode)
+for this deployment. The checkbox starts clear. The saved version records the
+choice with the admitted Configuration and plugins.
 **Edit current Configuration** never copies historical values. Versions outside
 the newest page appear unreadable until an audited read (D758).
 
@@ -184,8 +186,8 @@ only the reader's edits, naming overlaps and skipped choices. Save and Cancel
 clear captures; pending saves retain recovery guards.
 
 `dom.mts:dismissOnBackdrop` requires press and click outside the topmost editor.
-Like Escape, cancellation discards channel drafts, clears Secret inputs, and
-retains plugin selections. Pending channel saves and Secret creation prevent dismissal.
+Like Escape, cancellation discards channel drafts, clears credential inputs, and
+retains plugin selections. Pending channel saves and Source enrollment prevent dismissal.
 
 `apps/controller/src/console/channels.mts:renderChannels` renders Slack settings;
 only **Open draft** permits editing. The
@@ -204,10 +206,7 @@ Editing returns once the required grants are confirmed.
 `agents/detail.mts:renderConfigurationTab` reads draft Harness authentication
 from the Agent, or admitted authentication and channel `secretBindings` from the
 version. Configuration bindings render Source references without retrieving credential values.
-For direct Harness Secrets, `agents/secret-picker.mjs:renderSecretReference` checks the Namespace
-and readable Secret list before exact metadata reads. Names link to Secret metadata and consumers;
-unlisted references show unavailable without an exact read. Loading and unavailable states stay
-distinct, failures retain IDs, stale responses are ignored, and current 401s expire the session.
+Model authentication renders the canonical Source reference. Source metadata discovery may supplement its display, but editing a known Source uses the exact Agent update and Source operate path without requiring discovery read.
 
 `apps/controller/src/console/channels/slack.mts:appendFields` separates channel
 senders from DMs. Wildcard, empty, or omitted channel `users` selects **Allow
@@ -229,7 +228,7 @@ Channel saves reread the Agent and Configuration. A changed Configuration, servi
 
 Source-bound Slack credentials require no Console IAM mutation. Deployment admission checks the deploying caller's exact Source `operate`. `agent-deployment-admission.ts` passes the saved Configuration bindings to `agent-credential-access.ts:grantDeployedAgentSources`. With OCC-managed transactional Native IAM, it can create missing exact grants for the Agent principal in the deploy unit. Otherwise, the selected IAM Driver must already authorize the Agent. Admission checks the Agent's authority. The Source owner and Compute must support Gateway startup delivery; selection metadata alone does not prove that capability.
 
-Still-supported Namespace Secret consumers use `agents/secret-picker.mts` and their existing exact Secret permissions and access recovery. These paths are separate from Slack Source selection. `agents/credentials.mts:missingChannelCredentialGroups` blocks deploy until each enabled Slack reference has a Source binding. A channel validation 400 names the affected setting. An uncertain PATCH blocks another write until Refresh. Disabling a draft channel changes Configuration but does not stop a running Agent.
+`agents/credentials.mts:missingChannelCredentialGroups` blocks deploy until each enabled Slack reference has a Source binding. A channel validation 400 names the affected setting. An uncertain PATCH blocks another write until Refresh. Disabling a draft channel changes Configuration but does not stop a running Agent.
 
 <span id="5-provision-initial-runtime-credentials"></span>
 
@@ -240,18 +239,7 @@ Still-supported Namespace Secret consumers use `agents/secret-picker.mts` and th
 `apps/controller/src/console/agents/detail.mts:renderAgentDetail` rereads the
 Agent and rejects changed bindings before saving authentication. PATCH replaces
 the prior Harness `credentialSources` entry, preserving unrelated entries without
-deleting the old source or revoking grants. After PATCH,
-`apps/controller/src/console/agents/credential-access.mts:ensureCredentialOperateBinding`
-grants the Agent service principal exact Secret (`api_key` or imported `codex_pat`)
-or CredentialSource `operate` through the actor's IAM authority. Managed
-ServiceAccount PATs and runtime authentication skip this grant.
-
-Grant failure preserves saved authentication and freezes controls. `credentials.mjs:grantWarning`
-names the outcome; members send no grant and get no retry. **Retry credential access**
-rechecks identity and bindings before granting. Uncertain PATCH requires **Reload authentication
-source**. Pending access survives navigation and holds deployment until confirmed or reloaded;
-members' unverified grants do not. Administrator Namespace IAM denials also hold deployment.
-Admission remains authoritative; confirmed access does not prove provider readiness.
+deleting the old source or revoking grants. After PATCH, deployment admission owns exact Source delegation for direct credentials when native IAM supports it. Existing managed Proxy Source grants use `credential-access.mts:ensureCredentialOperateBinding` and retain grant-failure/retry recovery. Console verifies the Agent principal before an explicit managed grant; retries never recreate the Agent or resave the binding. Admission remains authoritative.
 
 Direct Save refuses a changed list on reread and asks for **Reload direct API credentials**.
 After PATCH, known members skip grants. Refresh, deletion or session expiry (401) stops further
@@ -269,10 +257,6 @@ grant. The Agent's [permission response](../../reference/api.md#get-namespacesna
 names denied Source bindings for callers who can read the Configuration and
 either update it or deploy the Agent. Deploy checks each bound Source again.
 Deployment requires neither draft editing nor Source metadata read access.
-
-For direct Harness Secrets, `permissions/secrets` names readable Secrets and
-counts hidden ones (D756). After a generic deployment `403`, the Console
-checks that answer again and shows any missing grant in the alert.
 
 **Operator-managed credentials** saves `{ "method": "runtime" }` without a source,
 requiring readable version history and an unchanged draft. API authorization and
@@ -312,8 +296,7 @@ Moved to [Agent stop and deletion](agent-stop-and-deletion.md#8-confirm-deletion
 - Run `node --test tests/browser/console-deployment-activity.test.ts`: Controller-backed
   disclosure, overlap, and refusal checks, not runtime proof.
 
-- A denied Secret list requires collection `read`; a missing menu entry may lack
-  exact Secret `read`.
+- Source discovery requires Source `read`; a known binding uses exact Source `operate` without discovery.
 - After a partial save, inspect Configuration bindings, credential metadata, and Agent IAM
   before retrying; storage and binding do not prove runtime delivery.
 - After a plugin edit, compare saved `Agent.plugins` with the version's plugin
@@ -333,6 +316,7 @@ Moved to [Agent stop and deletion](agent-stop-and-deletion.md#8-confirm-deletion
 
 ## Changelog
 
+- 2026-12-07 22:26: Explain development mode for each new version. (authoring-run/18e3f57f-f405-4556-99ad-9fe40049c439 - cf05ac70fe37e165ddec22b873720724e2b373c3)
 - 2026-12-05 06:50: Explain missing Source grants for deployers. (authoring-run/cd56a673-9691-46c3-8658-3994112d4d3e - d28836c1a813a5f2b1c36c0bc7a9fd781a21aaef)
 
 [Console Agent editing documentation history](agent-editing/history.md) preserves the older dated entries.

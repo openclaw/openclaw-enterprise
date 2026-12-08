@@ -101,24 +101,6 @@ export function createServiceAccountOperations(deps: ServiceAccountOperationsDep
     }
   }
 
-  function hasServiceAccountDriver(): boolean {
-    return deps.hasSelection() || deps.configuredDriverId !== undefined;
-  }
-
-  function serviceAccountDriverId(): string | undefined {
-    const driver = serviceAccountDriver();
-    if (
-      driver !== undefined &&
-      deps.configuredDriverId !== undefined &&
-      driver.id !== deps.configuredDriverId
-    ) {
-      throw new DependencyUnavailableError(
-        "The selected ServiceAccount Driver does not match Installation configuration.",
-      );
-    }
-    return driver?.id ?? deps.configuredDriverId;
-  }
-
   async function getServiceAccount(
     principalId: string,
     namespaceId: string,
@@ -339,8 +321,6 @@ export function createServiceAccountOperations(deps: ServiceAccountOperationsDep
   }
 
   return {
-    hasServiceAccountDriver,
-    serviceAccountDriverId,
     getServiceAccount,
     listServiceAccounts,
     createServiceAccount,

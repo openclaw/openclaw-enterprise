@@ -480,10 +480,7 @@ async function admitLegacyRepositorySession(
   const beforeAdmission = Date.now();
   const revision = await legacy.deployAgent(
     fixture.actor.id,
-    {
-      namespaceId: fixture.namespace.id,
-      agentId: owner.id,
-    },
+    { development: true, namespaceId: fixture.namespace.id, agentId: owner.id },
     resolveApprovedHarness,
   );
   const snapshot = revision.repositoryCredentials;

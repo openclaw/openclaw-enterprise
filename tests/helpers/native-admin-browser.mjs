@@ -240,6 +240,7 @@ async function redeployWithNativeAdminAccess(topology, publicOrigin, nativeDomai
   const deployed = await topology.request(
     "POST",
     `/namespaces/${topology.agent.namespaceId}/agents/${topology.agent.id}/deploy`,
+    { development: true },
   );
   assert.equal(deployed.status, 202, JSON.stringify(deployed.error));
   await waitFor(`native-admin revision ${deployed.data.id} activation`, async () => {
@@ -545,7 +546,9 @@ async function assertStopRedeployPreservesWorkspaceFile(
   );
 
   const deployEventStart = topology.events.length;
-  const redeployed = await topology.request("POST", agentPath(topology, "/deploy"));
+  const redeployed = await topology.request("POST", agentPath(topology, "/deploy"), {
+    development: true,
+  });
   assert.equal(redeployed.status, 202, JSON.stringify(redeployed.error));
   assert.equal(redeployed.data.gatewayManagedMode, true);
   assert.notEqual(
@@ -1306,6 +1309,7 @@ async function assertRevisionDelegationBoundaries(context, topology) {
     {
       requestId: `req_${randomUUID()}`,
       name: `delegation-boundary-${randomUUID()}`,
+      development: true,
       executionMode: "dedicated",
       harnessAuth: topology.agent.harnessAuth,
       nativeAdmin: true,
@@ -1509,6 +1513,7 @@ export async function runNativeAdminScenario(context) {
       controlUi: { enabled: true },
     },
     workspaceGateway: true,
+    includeApprovedClient: false,
   });
   ingress.setUpstream(topology.controllerUrl);
   assert.equal(topology.revision.gatewayManagedMode, true);
@@ -1779,6 +1784,7 @@ export async function runSharedNativeScenario(context) {
     nativeAdmin: { enabled: true, domain: nativeDomain },
     nativeOptions: { controlUi: { enabled: true } },
     workspaceGateway: true,
+    includeApprovedClient: false,
   });
   ingress.setUpstream(topology.controllerUrl);
   const unadmittedTarget = expectedNativeAdminTarget(topology, ingress.origin, nativeDomain);
@@ -1847,7 +1853,12 @@ export async function runOidcAgentChatUpgradeScenario(
   // A disposable client admits this run's exact Console callback without changing
   // the separately prepared sign-in fixture or weakening redirect validation.
   const [preparedClient] = keycloakRealmRows(
-    await keycloakRealmAdmin(issuer, secrets.admin, "GET", `/clients?clientId=${secrets.clientId}`),
+    await keycloakRealmAdmin(
+      issuer,
+      secrets.admin,
+      "GET",
+      `/clients?clientId=${encodeURIComponent(secrets.clientId)}`,
+    ),
   );
   assert.ok(preparedClient);
   const clientId = `oce-native-${randomUUID()}`;
@@ -1909,6 +1920,7 @@ export async function runOidcAgentChatUpgradeScenario(
     nativeAdmin: { enabled: true, domain: nativeDomain },
     nativeOptions: { controlUi: { enabled: true } },
     workspaceGateway: true,
+    includeApprovedClient: false,
     oidc: {
       issuer,
       enrollment: {
@@ -2046,7 +2058,7 @@ export async function runOidcAgentChatUpgradeScenario(
   });
   assert.equal(created.status, 201, JSON.stringify(created.error));
   const agentPath = `${namespacePath}/agents/${created.data.id}`;
-  const deployed = await ownerRequest("POST", agentPath + "/deploy");
+  const deployed = await ownerRequest("POST", agentPath + "/deploy", { development: true });
   assert.equal(deployed.status, 202, JSON.stringify(deployed.error));
   await waitFor("the OIDC owner's first Agent revision", async () => {
     const observed = await ownerRequest("GET", agentPath);
@@ -2227,7 +2239,7 @@ export async function runOidcAgentChatUpgradeScenario(
       "controller rollout alone must not manufacture a new Agent deployment",
     );
     onUpgradeStage?.("agent-reactivation");
-    const next = await ownerRequest("POST", agentPath + "/deploy");
+    const next = await ownerRequest("POST", agentPath + "/deploy", { development: true });
     assert.equal(next.status, 202, JSON.stringify(next.error));
     assert.notEqual(next.data.id, deployed.data.id, "normal deploy must create the new revision");
     deployed.data = next.data;

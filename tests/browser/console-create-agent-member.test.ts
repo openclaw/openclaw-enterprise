@@ -16,7 +16,7 @@ import {
   type ConfigurationResponse,
   NamespaceListResponse,
   type NamespaceWire,
-  type SecretWire,
+  type CredentialSourceWire,
 } from "../../packages/contracts/src/api/resources.ts";
 
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
@@ -24,38 +24,23 @@ import { authorizationDenials, createConsoleAppFixture } from "../helpers/consol
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import { grantConfiguredNamespaceRole, liftRestriction, restrict } from "../helpers/iam-grants.ts";
 import {
-  deniedCreateSecretOption,
   focusedId,
-  grantMember,
-  grantSecretOperate,
   hasFocus,
   holdRequests,
   login,
   MEMBER_WRITE,
   memberWriteWithout,
   newPage,
-  operateDeniedSecretOption,
-  revokeMemberGrant,
-  selectSecret,
   settledView,
   shippedPreset,
-  waitForCondition,
   waitForEnabled,
 } from "./console-agents-browser-helpers.ts";
 import { fulfillPatchedJson } from "./console-patched-response.ts";
 import { responseTo } from "./console-action-helpers.ts";
 import { refocus } from "./console-refocus-helpers.ts";
 import {
-  GENERIC_DENIAL,
-  SECRET_CREATE_DENIED,
-  SECRET_OPERATE_DENIED,
-} from "../helpers/refusal-text.mjs";
-import {
-  ADMINISTRATOR_ACCESS_DENIED,
   AGENT_CREATE_DENIED,
   CONFIGURATION_CREATE_REFUSED,
-  NEW_SECRET_OPERATE_DENIED,
-  NEW_SECRET_OPERATE_REMEDY,
   AGENT_CREATE_PERMISSIONS_UNREAD,
 } from "../helpers/refusal-access.ts";
 
@@ -68,9 +53,7 @@ const defaultCodexPreset = await shippedPreset("default-codex");
 const ACCESS_FROM_PRESET =
   "You can create Agents in Member team. Installation-wide capabilities are not readable with your access, so the options below come from this Namespace's Presets.";
 const MEMBER_CREDENTIAL_ACCESS =
-  "Deploying the new Agent gives it access to the Secrets and credential sources it uses.";
-const MEMBER_GRANT_REFUSED =
-  "The Agent was created as a draft. Deploy it from its page to give it access to its model and channel credentials.";
+  "Deploying the new Agent gives it access to the Credential Sources it uses.";
 
 // Every console API answer, as "METHOD path status".
 function apiResponses(page: Page, origin: string) {
@@ -88,37 +71,60 @@ function apiResponses(page: Page, origin: string) {
 const repositoryReads = (answers: string[]) =>
   answers.filter((answer) => answer.includes("/repository-options "));
 
-const standardCodexPreset = await shippedPreset("standard-codex");
-
-// The shipped standard Preset, whose model Secret the member chooses or creates.
-async function createStandardPreset(
+function grantSourceOperate(
   fixture: Awaited<ReturnType<typeof createConsoleAppFixture>>,
   namespaceId: string,
+  principal: { id: string },
+  sourceId: string,
 ) {
-  const preset = await fixture.request("POST", `/namespaces/${namespaceId}/presets`, {
-    body: standardCodexPreset,
+  const roleId = `source-operate-${principal.id}`;
+  if (!fixture.policy.roles.some(({ id }) => id === roleId)) {
+    fixture.policy.roles.push({
+      id: roleId,
+      namespaceId,
+      permissions: [{ action: "operate", resourceKind: "credential_source" }],
+    });
+  }
+  const id = `${roleId}-${sourceId}`;
+  fixture.policy.bindings.push({
+    id,
+    namespaceId,
+    subjectKind: "identity",
+    subjectId: principal.id,
+    roleId,
+    resourceKind: "credential_source",
+    resourceId: sourceId,
   });
-  assert.equal(preset.status, 201, JSON.stringify(preset.body));
-  return preset;
+  return {
+    revoke() {
+      const index = fixture.policy.bindings.findIndex((binding) => binding.id === id);
+      assert.notEqual(index, -1);
+      fixture.policy.bindings.splice(index, 1);
+    },
+  };
 }
 
 async function setup(t: TestContext) {
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Member team", {
     defaultPresets: [defaultCodexPreset],
+    dedicatedModelDelivery: () => "direct",
   });
-  const secret = await fixture.createSecret(namespace.id, "Team OpenAI key", "sk-member-team");
-  return { fixture, namespace, secret };
+  const source = await fixture.createStaticSource(
+    namespace.id,
+    "Team OpenAI key",
+    "synthetic-member-team",
+  );
+  return { fixture, namespace, source };
 }
 
-// Start from the default Preset with the Namespace's model Secret and a manual model ID.
-async function fillDefaultPreset(page: Page, secret: SecretWire, name: string) {
+async function fillDefaultPreset(page: Page, source: CredentialSourceWire, name: string) {
   await useDefaultPreset(page);
-  await fillDefaultPresetFields(page, secret, name);
+  await fillDefaultPresetFields(page, source, name);
 }
 
-async function fillDefaultPresetFields(page: Page, secret: SecretWire, name: string) {
+async function fillDefaultPresetFields(page: Page, source: CredentialSourceWire, name: string) {
   await page.getByLabel("Agent name", { exact: true }).fill(name);
-  await selectSecret(page, "API key Secret", secret);
+  await page.getByLabel("Model credential", { exact: true }).selectOption(source.id);
   const model = page.getByLabel("Model ID", { exact: true });
   if (!(await model.isVisible())) {
     await page.getByRole("button", { name: "Enter model ID manually", exact: true }).click();
@@ -129,7 +135,7 @@ async function fillDefaultPresetFields(page: Page, secret: SecretWire, name: str
 }
 
 test("a member with Agent create completes the default Preset path without Installation access", async (t) => {
-  const { fixture, namespace, secret } = await setup(t);
+  const { fixture, namespace, source } = await setup(t);
   const writer = await fixture.createNamespaceMember("member-write", namespace.id, MEMBER_WRITE);
   const { page } = await newPage(t, fixture);
   const answers = apiResponses(page, fixture.origin);
@@ -137,7 +143,7 @@ test("a member with Agent create completes the default Preset path without Insta
   const open = page.getByRole("button", { name: "Create Agent", exact: true });
   await waitForEnabled(open);
   await open.click();
-  await fillDefaultPreset(page, secret, "Member Agent");
+  await fillDefaultPreset(page, source, "Member Agent");
 
   // The real API refused the Installation read; the form reads the Namespace's Agent
   // capabilities instead (RFC-0026), goes on, and says why, above the form.
@@ -163,7 +169,7 @@ test("a member with Agent create completes the default Preset path without Insta
   // The member cannot provision, so the line under the fields claims no deploy outcome.
   assert.equal(
     await page.locator("#create-agent-capability-status").textContent(),
-    "Agents you create here are saved as drafts for later deployment.",
+    "This Agent will be saved as a draft with its Credential Source. Deploy it from the Agent page after creation.",
   );
   assert.equal(await page.getByRole("button", { name: "Retry capability check" }).isHidden(), true);
   // The form names the Preset it started from.
@@ -185,7 +191,7 @@ test("a member with Agent create completes the default Preset path without Insta
   assert.equal(response.status(), 201);
   const { data: created }: AgentResponse = await response.json();
   assert.equal(created.name, "Member Agent");
-  assert.deepEqual(created.harnessAuth, { method: "api_key", source: secret.ref });
+  assert.deepEqual(created.harnessAuth, { method: "credential_source", sourceId: source.id });
   // The member's deploy grants the Agent its credential access (RFC-0026), so the form opens the
   // saved Agent's draft, where the member deploys it.
   await page.waitForURL(
@@ -218,7 +224,7 @@ test("a member with Agent create completes the default Preset path without Insta
 });
 
 test("composing an Agent name does not create a draft until the member presses Enter again", async (t) => {
-  const { fixture, namespace, secret } = await setup(t);
+  const { fixture, namespace, source } = await setup(t);
   const member = await fixture.createNamespaceMember(
     "member-write",
     namespace.id,
@@ -229,7 +235,7 @@ test("composing an Agent name does not create a draft until the member presses E
   const writes = () =>
     answers.filter((answer) => !answer.startsWith("GET ") && !answer.includes("/auth/"));
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`, member.credentials);
-  await fillDefaultPreset(page, secret, "Agent");
+  await fillDefaultPreset(page, source, "Agent");
   const name = page.getByLabel("Agent name", { exact: true });
   await name.press("End");
 
@@ -311,11 +317,11 @@ test("a member without Agent create never sees the form, and Create Agent names 
 });
 
 test("an administrator's form reads the Installation and shows no access note", async (t) => {
-  const { fixture, namespace, secret } = await setup(t);
+  const { fixture, namespace, source } = await setup(t);
   const { page } = await newPage(t, fixture);
   const answers = apiResponses(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await fillDefaultPreset(page, secret, "Administrator Agent");
+  await fillDefaultPreset(page, source, "Administrator Agent");
   // Once for the new form and once for the form Use Preset filled.
   assert.deepEqual(
     answers.filter((answer) => answer.startsWith("GET /installation ")),
@@ -337,8 +343,6 @@ const ACCESS_WITHOUT_PRESET =
 const PERMISSIONS_UNREAD = AGENT_CREATE_PERMISSIONS_UNREAD;
 const REPOSITORY_CHOICES_HELD = "Repository choices load after your permission check.";
 const CHECKING_PERMISSIONS = "Checking your permissions in this Namespace…";
-const CREDENTIAL_ACCESS_UNCONFIRMED =
-  "The Agent was created, but credential access is not confirmed.";
 
 function unavailable(route: Route) {
   return route.fulfill(apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "Try again."));
@@ -407,7 +411,7 @@ test("a member whose permission check failed is told so and retries only that ch
   assert.equal(await focusedId(page), "create-agent-access");
   assert.equal(
     await status.textContent(),
-    "Agents you create here are saved as drafts for later deployment.",
+    "This Agent will be saved as a draft with its Credential Source. Deploy it from the Agent page after creation.",
   );
   assert.equal(await retry.count(), 0);
   // Each form the page opened (with its default Preset, then No Preset) read it once.
@@ -479,7 +483,7 @@ test("a permission retry that refuses Agent create shows the fresh-load refusal 
 });
 
 test("a draft that saved its Configuration keeps it when a permission retry refuses Agent create", async (t) => {
-  const { fixture, namespace, secret } = await setup(t);
+  const { fixture, namespace, source } = await setup(t);
   const writer = await fixture.createNamespaceMember("member-write", namespace.id, MEMBER_WRITE);
   const { page } = await newPage(t, fixture);
   const answers = apiResponses(page, fixture.origin);
@@ -494,7 +498,7 @@ test("a draft that saved its Configuration keeps it when a permission retry refu
     },
   );
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`, writer.credentials);
-  await fillDefaultPreset(page, secret, "Kept member Agent");
+  await fillDefaultPreset(page, source, "Kept member Agent");
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
   const saved = page.getByText(/^Configuration saved: \S+\. Retries reuse/);
   await saved.waitFor();
@@ -552,18 +556,18 @@ async function dismissSavedConfigurationCancel(page: Page, id: string) {
 }
 
 for (const { persona, resource } of [
-  { persona: "member", resource: "Secret" },
-  { persona: "administrator", resource: "Secret" },
+  { persona: "member", resource: "Source" },
+  { persona: "administrator", resource: "Source" },
   { persona: "member", resource: "Configuration" },
   { persona: "administrator", resource: "Agent" },
 ] as const) {
   test(`${persona === "member" ? "a member" : "an administrator"} can retry an Agent save refused after saving its Configuration (${resource})`, async (t) => {
-    const { fixture, namespace, secret } = await setup(t);
+    const { fixture, namespace, source } = await setup(t);
     const member =
       persona === "member"
         ? await fixture.createAccountWithPolicy("agent-creator", (principal) => {
             // Create permissions come from Installation configuration. The member can use only
-            // the selected Secret, through the exact binding below.
+            // the selected Source, through the exact binding below.
             grantConfiguredNamespaceRole(fixture.policy, principal.id, {
               name: "agent-creator",
               namespaceId: namespace.id,
@@ -572,13 +576,13 @@ for (const { persona, resource } of [
                 preset: ["read"],
                 agent: ["read", "create"],
                 configuration: ["read", "create"],
-                secret: ["read"],
+                credential_source: ["read"],
               },
             });
           })
         : undefined;
     const memberOperate =
-      member && grantSecretOperate(fixture, namespace.id, member.principal, [secret.id]);
+      member && grantSourceOperate(fixture, namespace.id, member.principal, source.id);
     const { page } = await newPage(t, fixture);
     const answers = apiResponses(page, fixture.origin);
     const scope = `/namespaces/${namespace.id}`;
@@ -590,7 +594,7 @@ for (const { persona, resource } of [
       `/console/agents/new?namespace=${namespace.id}`,
       member?.credentials ?? fixture.credentials,
     );
-    await fillDefaultPreset(page, secret, "Kept Agent");
+    await fillDefaultPreset(page, source, "Kept Agent");
     if (member) {
       assert.ok(answers.includes("GET /installation 403"));
     }
@@ -621,20 +625,19 @@ for (const { persona, resource } of [
           message: `Not authorized: a Restriction in Namespace ${namespace.id} denies Agent create, even for Installation administrators. Check your access and the applicable IAM Restriction.`,
           reason: "You need Agent create in this Namespace.",
         },
-        Secret: {
+        Source: {
           action: "operate",
-          kind: "secret",
-          resourceId: secret.id,
-          message: `Not authorized: this needs Secret operate on Secret ${secret.id}. Ask an Installation administrator to grant it.`,
-          reason: "You need Secret operate on the selected model Secret.",
+          kind: "credential_source",
+          resourceId: source.id,
+          message: `Not authorized: this needs CredentialSource operate on CredentialSource ${source.id}. Ask an Installation administrator to grant it.`,
+          reason: "You need CredentialSource operate on a Credential Source used by this Agent.",
         },
       } as const
     )[resource];
     let restoreAccess: () => void;
-    if (resource === "Secret" && member && memberOperate) {
-      memberOperate.revoke(secret.id);
-      restoreAccess = () =>
-        grantSecretOperate(fixture, namespace.id, member.principal, [secret.id]);
+    if (resource === "Source" && member && memberOperate) {
+      memberOperate.revoke();
+      restoreAccess = () => grantSourceOperate(fixture, namespace.id, member.principal, source.id);
     } else {
       const denial = restrict(fixture.policy, action, kind, {
         namespaceId: namespace.id,
@@ -656,7 +659,9 @@ for (const { persona, resource } of [
       : "Review grants and IAM Restrictions.";
     assert.equal(
       await alert.innerText(),
-      `Agent creation was refused. ${reason} ${guidance} If access changes, select Create Agent again here. Request ID: ${meta.requestId}`,
+      resource === "Source"
+        ? `Agent creation was refused. ${message} If access changes, select Create Agent again here. Request ID: ${meta.requestId}`
+        : `Agent creation was refused. ${reason} ${guidance} If access changes, select Create Agent again here. Request ID: ${meta.requestId}`,
     );
     await page
       .getByRole("status")
@@ -664,7 +669,10 @@ for (const { persona, resource } of [
         hasText: `Configuration saved: ${configuration.id}. Retries reuse these resources.`,
       })
       .waitFor();
-    assert.equal(await page.getByLabel("API key Secret", { exact: true }).isDisabled(), true);
+    assert.equal(
+      await page.getByLabel("Model credential", { exact: true }).inputValue(),
+      source.id,
+    );
 
     await dismissSavedConfigurationCancel(page, configuration.id);
     restoreAccess();
@@ -675,7 +683,7 @@ for (const { persona, resource } of [
     assert.equal(agentResponse.status(), 201);
     const { data: agent }: AgentResponse = await agentResponse.json();
     assert.equal(agent.configurationId, configuration.id);
-    assert.deepEqual(agent.harnessAuth, { method: "api_key", source: secret.ref });
+    assert.deepEqual(agent.harnessAuth, { method: "credential_source", sourceId: source.id });
     await page.waitForURL((url) => url.pathname === `/console/agents/${agent.id}`);
     assert.deepEqual(
       answers.filter((answer) => /^POST .*\/(agents(?:\/validate)?|configurations) /.test(answer)),
@@ -690,23 +698,21 @@ for (const { persona, resource } of [
 }
 
 test("untrusted Agent denials stay generic and an interrupted retry keeps the draft locked", async (t) => {
-  const { fixture, namespace, secret } = await setup(t);
+  const { fixture, namespace, source } = await setup(t);
   const { page } = await newPage(t, fixture);
   const scope = `/namespaces/${namespace.id}`;
   const agentUrl = fixture.origin + scope + "/agents";
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await fillDefaultPreset(page, secret, "Restricted Agent");
+  await fillDefaultPreset(page, source, "Restricted Agent");
   const submit = page.getByRole("button", { name: "Create Agent", exact: true });
   const alert = page.getByRole("alert").filter({ hasText: "Agent creation was refused." });
   const configurationSaved = responseTo(page, "POST", fixture.origin + scope + "/configurations");
-  const unrelatedSecret = "sec_00000000-0000-4000-8000-000000000099";
+  const unrelatedSource = "cs_00000000-0000-4000-8000-000000000099";
   const unrelatedConfiguration = "cfg_00000000-0000-4000-8000-000000000099";
   const unrelatedNamespace = "ns_00000000-0000-4000-8000-000000000099";
   const generic = "Your access does not include this action. Review grants and IAM Restrictions.";
   const agentCreate =
     "You need Agent create in this Namespace. Review grants and IAM Restrictions. If access changes, select Create Agent again here.";
-  const unnamedSecret =
-    "You need Secret operate on a Secret this request uses. Review grants and IAM Restrictions. If access changes, select Create Agent again here.";
   // A different resource or extra advice cannot supply the reason or retry instruction.
   for (const [message, expected] of [
     [
@@ -722,16 +728,16 @@ test("untrusted Agent denials stay generic and an interrupted retry keeps the dr
       agentCreate,
     ],
     [
-      `Not authorized: this needs Secret operate on Secret ${unrelatedSecret}. Ask an Installation administrator to grant it.`,
+      `Not authorized: this needs CredentialSource operate on CredentialSource ${unrelatedSource}. Ask an Installation administrator to grant it.`,
       generic,
     ],
     [
-      `Not authorized: this needs Secret operate on Secret ${secret.id}. Ask an Installation administrator to grant it. Lift the Restriction.`,
+      `Not authorized: this needs CredentialSource operate on CredentialSource ${source.id}. Ask an Installation administrator to grant it. Lift the Restriction.`,
       generic,
     ],
     [
-      "Not authorized: this needs Secret operate on a Secret this request uses. Ask an Installation administrator to grant it.",
-      unnamedSecret,
+      "Not authorized: this needs CredentialSource operate on a CredentialSource this request uses. Ask an Installation administrator to grant it.",
+      generic,
     ],
   ] as const) {
     await page.route(
@@ -774,7 +780,7 @@ test("untrusted Agent denials stay generic and an interrupted retry keeps the dr
 });
 
 test("a malformed Agent success response leaves creation locked and names the Configuration on Cancel", async (t) => {
-  const { fixture, namespace, secret } = await setup(t);
+  const { fixture, namespace, source } = await setup(t);
   const { page } = await newPage(t, fixture);
   const scope = `/namespaces/${namespace.id}`;
   const agentUrl = fixture.origin + scope + "/agents";
@@ -791,7 +797,7 @@ test("a malformed Agent success response leaves creation locked and names the Co
   );
   const answers = apiResponses(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await fillDefaultPreset(page, secret, "Unconfirmed Agent");
+  await fillDefaultPreset(page, source, "Unconfirmed Agent");
   const submit = page.getByRole("button", { name: "Create Agent", exact: true });
   const configurationSaved = responseTo(page, "POST", fixture.origin + scope + "/configurations");
   const agentSaved = responseTo(page, "POST", agentUrl);
@@ -857,92 +863,6 @@ test("a temporary Installation read failure keeps an administrator off the membe
   ]);
 });
 
-test("a member's unconfirmed credential grant offers a retry until the API refuses it", async (t) => {
-  const { fixture, namespace, secret } = await setup(t);
-  const writer = await fixture.createNamespaceMember("member-write", namespace.id, MEMBER_WRITE);
-  const { page } = await newPage(t, fixture);
-  const answers = apiResponses(page, fixture.origin);
-  // The session never learns whether this account administers the Installation, so the form
-  // tries the grant: the page's permission answer and the probe both fail. The form's own
-  // permission retry then allows Agent create, but answers only for this Namespace.
-  await page.route(`${fixture.origin}/observability`, unavailable);
-  await page.route(`${fixture.origin}/namespaces/${namespace.id}/permissions`, unavailable, {
-    times: 1,
-  });
-  const rolesPath = `${fixture.origin}/namespaces/${namespace.id}/iam/roles`;
-  await page.route(rolesPath, unavailable);
-  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`, writer.credentials);
-  await useDefaultPreset(page);
-  const retryPermissions = page.getByRole("button", {
-    name: "Retry permission check",
-    exact: true,
-  });
-  await waitForEnabled(retryPermissions);
-  const namespaceCapabilities = responseTo(
-    page,
-    "GET",
-    `${fixture.origin}/namespaces/${namespace.id}/agent-capabilities`,
-  );
-  await retryPermissions.click();
-  await retryPermissions.waitFor({ state: "hidden" });
-  // The Namespace capability answer confirms this Preset uses a Secret. Until permission is
-  // known, the form cannot choose between the Secret and Credential Source paths.
-  assert.equal((await namespaceCapabilities).status(), 200);
-  await fillDefaultPresetFields(page, secret, "Member Agent");
-  await page.getByRole("button", { name: "Create Agent", exact: true }).click();
-  // An outage is not a refusal: the grant is unconfirmed and can be retried (finding 2113).
-  await page.getByRole("alert").filter({ hasText: CREDENTIAL_ACCESS_UNCONFIRMED }).waitFor();
-  assert.equal(await page.getByText(MEMBER_GRANT_REFUSED).count(), 0);
-  const saved = page.getByRole("status").filter({ hasText: "Agent saved:" });
-  assert.match(await saved.innerText(), /Retries reuse these resources/);
-  await page.unroute(rolesPath, unavailable);
-  await page.getByRole("button", { name: "Retry credential access", exact: true }).click();
-  // The API refuses it as Installation administration: no retry can succeed (finding 2109).
-  await page.getByRole("alert").filter({ hasText: MEMBER_GRANT_REFUSED }).waitFor();
-  assert.equal(await page.getByRole("button", { name: "Retry credential access" }).count(), 0);
-  assert.equal(
-    await page
-      .getByText(/retr(?:y|ies)/i)
-      .filter({ visible: true })
-      .count(),
-    0,
-  );
-  assert.deepEqual(
-    answers.filter((answer) => answer.includes("/iam/")),
-    [
-      `GET /namespaces/${namespace.id}/iam/roles 503`,
-      `GET /namespaces/${namespace.id}/iam/roles 403`,
-    ],
-  );
-});
-
-const ADMINISTRATOR_GRANT_REQUEST = "req_00000000-0000-4000-8000-000000002543";
-const ADMINISTRATOR_GRANT_REFUSED = `${CREDENTIAL_ACCESS_UNCONFIRMED} ${ADMINISTRATOR_ACCESS_DENIED} Retry credential access, or open the saved Agent and check access to its model and channel credentials. Request ID: ${ADMINISTRATOR_GRANT_REQUEST}`;
-
-test("an administrator's refused credential grant keeps the retry and the API's answer", async (t) => {
-  const { fixture, namespace, secret } = await setup(t);
-  const { page } = await newPage(t, fixture);
-  await page.route(`${fixture.origin}/namespaces/${namespace.id}/iam/roles`, (route) =>
-    route.fulfill(
-      apiErrorResponse(403, "FORBIDDEN", GENERIC_DENIAL, {
-        requestId: ADMINISTRATOR_GRANT_REQUEST,
-      }),
-    ),
-  );
-  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await fillDefaultPreset(page, secret, "Administrator Agent");
-  await page.getByRole("button", { name: "Create Agent", exact: true }).click();
-  // Only a member's refusal names an Installation administrator (finding 2113): the
-  // administrator is one, so the whole alert names nobody to ask for the grant (finding 2543).
-  const alert = page.getByRole("alert").filter({ hasText: CREDENTIAL_ACCESS_UNCONFIRMED });
-  await alert.waitFor();
-  const alertText = await alert.textContent();
-  assert.doesNotMatch(alertText ?? "", /Installation administrat/);
-  assert.equal(alertText, ADMINISTRATOR_GRANT_REFUSED);
-  assert.equal(await page.getByText(MEMBER_GRANT_REFUSED).count(), 0);
-  await waitForEnabled(page.getByRole("button", { name: "Retry credential access", exact: true }));
-});
-
 test("a member's form links Create Agent to why a Namespace that turned failed refuses it", async (t) => {
   const { fixture, namespace } = await setup(t);
   const writer = await fixture.createNamespaceMember("member-write", namespace.id, MEMBER_WRITE);
@@ -971,320 +891,16 @@ test("a member's form links Create Agent to why a Namespace that turned failed r
   assert.equal(await submit.getAttribute("aria-describedby"), "create-agent-capability-status");
 });
 
-test("a member's refused Configuration create and empty Secret list name the access they need", async (t) => {
-  const { fixture, namespace, secret } = await setup(t);
-  const noConfiguration = await fixture.createNamespaceMember(
+test("a member can be denied Configuration create while selecting a readable model Source", async (t) => {
+  const { fixture, namespace, source } = await setup(t);
+  const member = await fixture.createNamespaceMember(
     "member-no-configuration",
     namespace.id,
     memberWriteWithout(["create", "configuration"]),
   );
-  const noSecretRead = await fixture.createNamespaceMember(
-    "member-no-secret-read",
-    namespace.id,
-    memberWriteWithout(["read", "secret"]),
-  );
-
-  const { page } = await newPage(t, fixture);
-  await login(
-    page,
-    fixture,
-    `/console/agents/new?namespace=${namespace.id}`,
-    noConfiguration.credentials,
-  );
-  await fillDefaultPreset(page, secret, "Member Agent");
-  const configurationCreated = responseTo(
-    page,
-    "POST",
-    `${fixture.origin}/namespaces/${namespace.id}/configurations`,
-  );
-  await page.getByRole("button", { name: "Create Agent", exact: true }).click();
-  assert.equal((await configurationCreated).status(), 403);
-  // Not the generic "Access denied": the refused write and the grants it needs (finding 2111).
-  await page
-    .getByRole("alert")
-    .filter({
-      hasText: CONFIGURATION_CREATE_REFUSED,
-    })
-    .waitFor();
-
-  // The Secret list holds only readable Secrets, so an empty one is not "none exist".
-  const { page: other } = await newPage(t, fixture);
-  await login(
-    other,
-    fixture,
-    `/console/agents/new?namespace=${namespace.id}`,
-    noSecretRead.credentials,
-  );
-  await useDefaultPreset(other);
-  await other
-    .getByText(
-      "No Secrets you can read in this Namespace. Create a new Secret to bind this field, or ask an Installation administrator for Secret read and operate on an existing one.",
-      { exact: true },
-    )
-    .first()
-    .waitFor();
-  assert.equal(await other.getByText(/^No readable Secrets yet\./).count(), 0);
-});
-
-// The Secrets page disables Create Secret when the Namespace's permission answer denies Secret
-// create. Create Agent read the same answer but its inline Create Secret action still opened a
-// dialog whose write the API refused (finding 2442). It stays listed, disabled with the reason.
-test("a member without Secret create sees the inline Create Secret action disabled with the reason", async (t) => {
-  const { fixture, namespace } = await setup(t);
-  const noSecretCreate = await fixture.createNamespaceMember(
-    "member-no-secret-create",
-    namespace.id,
-    memberWriteWithout(["create", "secret"]),
-  );
-  const { page } = await newPage(t, fixture);
-  const answers = apiResponses(page, fixture.origin);
-  await login(
-    page,
-    fixture,
-    `/console/agents/new?namespace=${namespace.id}`,
-    noSecretCreate.credentials,
-  );
-  await useDefaultPreset(page);
-  const denial = SECRET_CREATE_DENIED;
-  await page.getByText(`Choose an existing Secret. ${denial}`, { exact: true }).first().waitFor();
-  await page.getByLabel("API key Secret", { exact: true }).fill("no matching Secret");
-  const action = page.getByRole("option", { name: `Create new Secret... ${denial}`, exact: true });
-  await action.waitFor();
-  assert.equal(await action.getAttribute("aria-disabled"), "true");
-  // A forced click skips the disabled check: choosing the action still opens nothing.
-  await action.click({ force: true });
-  assert.equal(await page.getByRole("dialog").count(), 0);
-  // Slack credentials use Credential Sources independently of the model Secret picker.
-  await openCreateTab(page, "channels");
-  await page.getByRole("button", { name: "Configure Slack", exact: true }).click();
-  const drawer = page.getByRole("dialog", { name: "Configure Slack" });
-  await drawer.getByLabel("Slack app token", { exact: true }).waitFor();
-  assert.equal(await drawer.getByText("Create new Secret...", { exact: true }).count(), 0);
-  await drawer
-    .getByText(
-      "Choose ready static Credential Sources or add new credentials for the Slack bot and app tokens. An enabled Slack channel requires both tokens.",
-      { exact: true },
-    )
-    .waitFor();
-  assert.deepEqual(
-    answers.filter((answer) => answer.startsWith("POST ") && answer.includes("/secrets")),
-    [],
-  );
-});
-
-// A Preset's Harness authentication Secret offered "Create new Secret" as its source, and said
-// "Create a new Secret instead", to a member the API would refuse Secret create (finding 2483).
-// The source is listed disabled with the reason, and the field binds an existing Secret.
-test("a Preset's Secret source follows the member's Secret create answer", async (t) => {
-  const { fixture, namespace, secret } = await setup(t);
-  const noSecretCreate = await fixture.createNamespaceMember(
-    "member-preset-no-secret-create",
-    namespace.id,
-    memberWriteWithout(["create", "secret"]),
-  );
-  const preset = await createStandardPreset(fixture, namespace.id);
-  const { page } = await newPage(t, fixture);
-  await login(
-    page,
-    fixture,
-    `/console/agents/new?namespace=${namespace.id}`,
-    noSecretCreate.credentials,
-  );
-  await page.getByLabel("Preset", { exact: true }).selectOption(preset.data.id);
-  const denial = SECRET_CREATE_DENIED;
-  await page
-    .locator(".create-preset")
-    .getByText(`Choose an existing Secret. ${denial}`, { exact: true })
-    .waitFor();
-  const source = page.getByLabel("Secret source for Model Secret", { exact: true });
-  assert.equal(await source.inputValue(), "existing");
-  const create = source.locator('option[value="new"]');
-  assert.equal(await create.isDisabled(), true);
-  assert.equal(await create.textContent(), `Create new Secret (${denial})`);
-  const existing = page.getByLabel("Existing Secret for Model Secret", { exact: true });
-  await waitForEnabled(existing);
-  await existing.selectOption(secret.id);
-  await page.getByLabel("Name", { exact: true }).fill("Preset choose-only Agent");
-  await page.locator(".create-preset").getByLabel("Model", { exact: true }).fill("gpt-5.1");
-  await page.getByRole("button", { name: "Use Preset" }).click();
-  await page
-    .getByText("Preset authentication: API key · Secret configured", { exact: true })
-    .waitFor();
-});
-
-// A failed permission read leaves the Secret create answer unknown, not refused: the Preset keeps
-// Create new Secret as its source, and the API decides when the Agent is created. Only a known
-// denial, as above, limits the field to existing Secrets.
-test("an unknown Secret create answer keeps a Preset's Create new Secret", async (t) => {
-  const { fixture, namespace } = await setup(t);
-  const preset = await createStandardPreset(fixture, namespace.id);
-  const { page } = await newPage(t, fixture);
-  // An administrator's form reads the Installation, so it goes on without the permission answer.
-  const permissionsUrl = `${fixture.origin}/namespaces/${namespace.id}/permissions`;
-  await page.route(permissionsUrl, unavailable);
-  const answered = page.waitForResponse(permissionsUrl);
-  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  assert.equal((await answered).status(), 503);
-  await page.getByLabel("Preset", { exact: true }).selectOption(preset.data.id);
-  const status = page.locator("#preset-variable-modelSecret-existing-secret-hint");
-  await waitForCondition(
-    async () => (await status.textContent()) !== "Loading existing Secrets…",
-    "the Preset's Secret list loads",
-    10_000,
-  );
-  assert.equal(
-    await status.textContent(),
-    "Existing Secrets in this Namespace are available. Secret values are never shown.",
-  );
-  const source = page.getByLabel("Secret source for Model Secret", { exact: true });
-  assert.equal(await source.inputValue(), "new");
-  const createNew = source.locator('option[value="new"]');
-  assert.equal(await createNew.isDisabled(), false);
-  assert.equal(await createNew.textContent(), "Create new Secret");
-  // The typed key reaches the form's API key field.
-  await page.getByLabel("Name", { exact: true }).fill("Unknown answer Agent");
-  await page.locator(".create-preset").getByLabel("Model", { exact: true }).fill("gpt-5.1");
-  await page.getByLabel("Model Secret", { exact: true }).fill("sk-unknown-answer");
-  await page.getByRole("button", { name: "Use Preset" }).click();
-  assert.equal(await page.getByLabel("API key", { exact: true }).inputValue(), "sk-unknown-answer");
-});
-
-// Agent create needs Secret operate on its Harness authentication Secret and on each Secret its
-// Configuration binds. A member with operate on only some readable Secrets was offered the others
-// in Create Agent and met a 403 after the click (finding 2469). Each Create Agent Secret field
-// lists them disabled with the reason and never stages one. The people search field, which only
-// a reader of the Installation sees, is covered in console-agent-plugin-approvers.
-// A member with every Create Agent grant except Secret operate, which it has on the team key
-// only.
-async function operateTeamKeySetup(t: TestContext) {
-  const { fixture, namespace, secret } = await setup(t);
-  const member = await fixture.createNamespaceMember(
-    "member-operate-some",
-    namespace.id,
-    memberWriteWithout(["operate", "secret"]),
-  );
-  const operate = grantSecretOperate(fixture, namespace.id, member.principal, [secret.id]);
-  const answerPath = `/namespaces/${namespace.id}/permissions/secrets`;
-  return { fixture, namespace, secret, member, operate, answerPath };
-}
-
-// That member, and a readable spare key it may not operate.
-async function operateSomeSetup(t: TestContext) {
-  const setupResult = await operateTeamKeySetup(t);
-  const { fixture, namespace } = setupResult;
-  const spare = await fixture.createSecret(namespace.id, "Spare key", "sk-member-spare");
-  return { ...setupResult, spare };
-}
-
-test("Create Agent's Secret fields refuse a readable Secret the member cannot operate", async (t) => {
-  const { fixture, namespace, secret, spare, member, answerPath } = await operateSomeSetup(t);
-  const { page } = await newPage(t, fixture);
-  const answers = apiResponses(page, fixture.origin);
-  // The first pick is made before the answer arrives: it waits for the answer.
-  const held = await holdRequests(t, page, `${fixture.origin}${answerPath}`, { once: true });
-  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`, member.credentials);
-  await useDefaultPreset(page);
-  await page.getByLabel("Agent name", { exact: true }).fill("Operate-some Agent");
-  const staged = page.getByText("Secret selected. Create Agent binds it.");
-  await selectSecret(page, "API key Secret", spare);
-  await held.requested;
-  held.release();
-  await page
-    .getByText(`${spare.name} cannot be chosen. ${SECRET_OPERATE_DENIED}`, { exact: true })
-    .waitFor();
-  assert.equal(await staged.count(), 0);
-  // Listed disabled with the reason. A forced click, Enter and the exact name on blur stage
-  // nothing either.
-  const denied = await operateDeniedSecretOption(page, "API key Secret", spare);
-  await denied.click({ force: true });
-  await page.getByLabel("API key Secret", { exact: true }).press("Enter");
-  await page.getByLabel("API key Secret", { exact: true }).fill(spare.name);
-  await page.getByLabel("API key Secret", { exact: true }).press("Tab");
-  assert.equal(await staged.count(), 0);
-  assert.notEqual(
-    await page.getByLabel("API key Secret", { exact: true }).inputValue(),
-    spare.name,
-  );
-  // The operable key stages as before.
-  await selectSecret(page, "API key Secret", secret);
-  await staged.waitFor();
-  // Operate is per Secret, so a new Secret would get none: Create new Secret is listed disabled
-  // with the reason the Preset's choice gives, before any Secret is created (finding 2500).
-  const create = await deniedCreateSecretOption(page, "API key Secret", NEW_SECRET_OPERATE_DENIED);
-  await create.click({ force: true });
-  assert.equal(await page.getByRole("dialog").count(), 0);
-  await page.getByLabel("API key Secret", { exact: true }).press("Escape");
-
-  // Namespace Secrets remain valid model inputs but never appear in Slack's Source pickers.
-  await openCreateTab(page, "channels");
-  await page.getByRole("button", { name: "Configure Slack" }).click();
-  const dialog = page.getByRole("dialog", { name: "Configure Slack" });
-  for (const label of ["Slack app token", "Slack bot token"]) {
-    const picker = dialog.getByLabel(label, { exact: true });
-    await picker.waitFor();
-    assert.equal(await picker.locator(`option[value="${spare.id}"]`).count(), 0);
-  }
-  await dialog.getByRole("button", { name: "Cancel" }).click();
-
-  // One answer served every field, and nothing was written.
-  assert.deepEqual(
-    answers.filter((answer) => answer.includes(answerPath)),
-    [`GET ${answerPath} 200`],
-  );
-  assert.deepEqual(
-    answers.filter((answer) => !answer.startsWith("GET ") && !answer.includes("/auth/")),
-    [],
-  );
-});
-
-// The Preset's "Use existing Secret" choice becomes the Agent's Harness authentication Secret,
-// which Agent create refuses without Secret operate on it (finding 2479). It lists the spare key
-// disabled with the reason, and Use Preset refuses it, naming why, instead of staging it.
-test("a Preset's existing Secret choice refuses a Secret the member cannot operate", async (t) => {
-  const { fixture, namespace, secret, spare, member } = await operateSomeSetup(t);
-  const preset = await createStandardPreset(fixture, namespace.id);
   const { page } = await newPage(t, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`, member.credentials);
-  await page.getByLabel("Preset", { exact: true }).selectOption(preset.data.id);
-  await page.getByLabel("Name", { exact: true }).fill("Preset member Agent");
-  await page.locator(".create-preset").getByLabel("Model", { exact: true }).fill("gpt-5.1");
-  await page.getByLabel("Secret source for Model Secret", { exact: true }).selectOption("existing");
-  const existing = page.getByLabel("Existing Secret for Model Secret", { exact: true });
-  await waitForEnabled(existing);
-  const spareOption = existing.locator(`option[value="${spare.id}"]`);
-  assert.equal(await spareOption.isDisabled(), true);
-  assert.equal(await spareOption.textContent(), `${spare.name} (${SECRET_OPERATE_DENIED})`);
-  assert.equal(await existing.locator(`option[value="${secret.id}"]`).isDisabled(), false);
-  // A choice the list cannot offer, as a restored or scripted value, is refused with the reason.
-  await existing.evaluate((select: HTMLSelectElement, id: string) => {
-    select.value = id;
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-  }, spare.id);
-  await page.getByRole("button", { name: "Use Preset" }).click();
-  await page
-    .getByText(`${spare.name} cannot be chosen. ${SECRET_OPERATE_DENIED}`, { exact: true })
-    .waitFor();
-  // The refused choice fills no form from the Preset.
-  assert.equal(await page.getByText("From Preset · Standard Codex").count(), 0);
-  // The operable key is used as before.
-  await existing.selectOption(secret.id);
-  await page.getByRole("button", { name: "Use Preset" }).click();
-  await page
-    .getByText("Preset authentication: API key · Secret configured", { exact: true })
-    .waitFor();
-});
-
-// A refused create can follow a revoked grant, so the form reads the Secret answer again when a
-// field next opens, as the Agent page does after a refused save.
-test("a refused Create reads the Secret answer again", async (t) => {
-  const { fixture, namespace, secret, member, operate, answerPath } = await operateSomeSetup(t);
-  const { page } = await newPage(t, fixture);
-  const answers = apiResponses(page, fixture.origin);
-  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`, member.credentials);
-  await fillDefaultPreset(page, secret, "Refused member Agent");
-  // Configuration create and operate on the chosen key are revoked after it is staged.
-  revokeMemberGrant(fixture, "member-operate-some", ["create", "configuration"]);
-  operate.revoke(secret.id);
+  await fillDefaultPreset(page, source, "Member Agent");
   const refused = responseTo(
     page,
     "POST",
@@ -1292,138 +908,44 @@ test("a refused Create reads the Secret answer again", async (t) => {
   );
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
   assert.equal((await refused).status(), 403);
-  // The field reads the answer again and now lists the key disabled with the reason.
-  await operateDeniedSecretOption(page, "API key Secret", secret);
-  assert.deepEqual(
-    answers.filter((answer) => answer.includes(answerPath)),
-    [`GET ${answerPath} 200`, `GET ${answerPath} 200`],
-  );
+  await page.getByRole("alert").filter({ hasText: CONFIGURATION_CREATE_REFUSED }).waitFor();
 });
 
-// Creating a Secret does not grant operate on it. The field read the operate answer when its list
-// opened, before the new Secret existed, so it staged the Secret and Agent create answered 403
-// (finding 2486). After an inline create the field reads the answer again and refuses the new
-// Secret in place, keeping the key it had. Operate covers every readable Secret, so the answer is
-// empty until the Secret exists and the create action stays enabled (finding 2499).
-test("a Secret created inline that the member cannot operate is not staged", async (t) => {
-  const { fixture, namespace, secret, member, answerPath } = await operateTeamKeySetup(t);
+test("a Source creation denial saves neither a Source nor an Agent", async (t) => {
+  const { fixture, namespace } = await setup(t);
+  const member = await fixture.createNamespaceMember(
+    "member-no-source-create",
+    namespace.id,
+    memberWriteWithout(["create", "credential_source"]),
+  );
   const { page } = await newPage(t, fixture);
   const answers = apiResponses(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`, member.credentials);
   await useDefaultPreset(page);
-  await page.getByLabel("Agent name", { exact: true }).fill("Inline member Agent");
-  await selectSecret(page, "API key Secret", secret);
-  const staged = page.getByText("Secret selected. Create Agent binds it.");
-  await staged.waitFor();
-  const field = page.getByLabel("API key Secret", { exact: true });
-  await field.fill("no matching Secret");
-  await page.getByRole("option", { name: "Create new Secret...", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Create model credential Secret" });
-  await dialog.getByLabel("Name", { exact: true }).fill("Inline member key");
-  await dialog.getByLabel("Value", { exact: true }).fill("sk-inline-member");
-  await dialog.getByRole("button", { name: "Create Secret", exact: true }).click();
-  await dialog.waitFor({ state: "detached" });
-  await page
-    .getByText(`Inline member key cannot be chosen. ${SECRET_OPERATE_DENIED}`, { exact: true })
-    .waitFor();
-  assert.equal(await field.inputValue(), secret.name);
-  // The answer was read when the list opened and again after the create.
+  await page.getByLabel("Agent name", { exact: true }).fill("Refused Source Agent");
+  await page.getByLabel("Model credential", { exact: true }).selectOption("new");
+  await page.getByLabel("API key", { exact: true }).fill("synthetic-refused-key");
+  const model = page.getByLabel("Model ID", { exact: true });
+  if (!(await model.isVisible())) {
+    await page.getByRole("button", { name: "Enter model ID manually", exact: true }).click();
+  }
+  await model.fill("gpt-5.1");
+  await page.getByRole("button", { name: "Create Agent", exact: true }).click();
+  const alert = page.getByRole("alert").filter({ visible: true }).first();
+  await alert.waitFor();
+  assert.ok(
+    answers.includes(`POST /namespaces/${namespace.id}/credential-sources 403`),
+    `${answers.join("\n")}\n${await alert.innerText()}`,
+  );
   assert.deepEqual(
-    answers.filter((answer) => answer.includes(answerPath)),
-    [`GET ${answerPath} 200`, `GET ${answerPath} 200`],
+    answers.filter((answer) => /POST .*\/(configurations|agents) /.test(answer)),
+    [],
   );
-  // The new Secret is listed disabled with the reason.
-  const list = await fixture.request("GET", `/namespaces/${namespace.id}/secrets`);
-  const created = (list.data as SecretWire[]).find((item) => item.name === "Inline member key");
-  assert.ok(created);
-  await operateDeniedSecretOption(page, "API key Secret", created);
-  await field.press("Escape");
-  // The only write is the Secret create.
-  assert.deepEqual(
-    answers.filter((answer) => !answer.startsWith("GET ") && !answer.includes("/auth/")),
-    [`POST /namespaces/${namespace.id}/secrets 201`],
-  );
-});
-
-// The Preset's Create new Secret choice saves the typed key as a new Secret when Create Agent is
-// pressed, and the next requests bind it. Creating a Secret grants no Secret operate on it, so
-// this member met a 403 from Agent create after the Secret and Configuration were saved
-// (finding 2492). Its operate is per Secret (one readable Secret is denied), so the choice is
-// listed disabled with the reason, and a typed key is refused before any write.
-test("a member whose Secret operate covers only some Secrets cannot save a typed model key", async (t) => {
-  const { fixture, namespace, member, answerPath } = await operateSomeSetup(t);
-  const preset = await createStandardPreset(fixture, namespace.id);
-  const { page } = await newPage(t, fixture);
-  const answers = apiResponses(page, fixture.origin);
-  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`, member.credentials);
-  await page.getByLabel("Preset", { exact: true }).selectOption(preset.data.id);
-  await page.getByLabel("Name", { exact: true }).fill("Typed key Agent");
-  await page.locator(".create-preset").getByLabel("Model", { exact: true }).fill("gpt-5.1");
-  const source = page.getByLabel("Secret source for Model Secret", { exact: true });
-  const status = page.locator("#preset-variable-modelSecret-existing-secret-hint");
-  await waitForCondition(
-    async () => (await status.textContent()) !== "Loading existing Secrets…",
-    "the Preset's Secret list loads",
-    10_000,
-  );
-  // Namespace Roles grant Secret operate per Secret, so the remedy names that grant, not one
-  // across the Namespace (finding 2507).
+  const list = await fixture.request("GET", `/namespaces/${namespace.id}/credential-sources`);
   assert.equal(
-    await status.textContent(),
-    `Choose an existing Secret. ${NEW_SECRET_OPERATE_DENIED} ${NEW_SECRET_OPERATE_REMEDY}`,
+    (list.data as CredentialSourceWire[]).some(
+      (item) => item.name === "Refused Source Agent model credential",
+    ),
+    false,
   );
-  const createNew = source.locator('option[value="new"]');
-  assert.equal(await createNew.isDisabled(), true);
-  assert.equal(await createNew.textContent(), `Create new Secret (${NEW_SECRET_OPERATE_DENIED})`);
-  assert.equal(await source.inputValue(), "existing");
-  // A choice the list cannot offer, as a scripted value, reaches the form's API key field; Create
-  // Agent refuses the typed key before the preflight or any write.
-  await source.evaluate((select: HTMLSelectElement) => {
-    select.value = "new";
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-  });
-  await page.getByLabel("Model Secret", { exact: true }).fill("sk-typed-key");
-  await page.getByRole("button", { name: "Use Preset" }).click();
-  assert.equal(await page.getByLabel("API key", { exact: true }).inputValue(), "sk-typed-key");
-  const submit = page.getByRole("button", { name: "Create Agent", exact: true });
-  const refusal = page.getByText(
-    `${NEW_SECRET_OPERATE_DENIED} Select Start over and use an existing Secret. ${NEW_SECRET_OPERATE_REMEDY}`,
-    { exact: true },
-  );
-  await submit.click();
-  await refusal.waitFor();
-  const writes = () =>
-    answers.filter((answer) => !answer.startsWith("GET ") && !answer.includes("/auth/"));
-  assert.deepEqual(writes(), []);
-
-  // A retry whose fresh read fails (an IAM outage answers 503) keeps the last answer and is
-  // refused too. The failed read used to stand for an unknown answer for the whole page, so the
-  // key was saved and Agent create answered 403, and every field forgot its marks (finding 2501).
-  const answerUrl = `${fixture.origin}${answerPath}`;
-  await page.route(answerUrl, unavailable);
-  const failedRead = page.waitForResponse((response) => response.url() === answerUrl);
-  await waitForEnabled(submit);
-  await submit.click();
-  assert.equal((await failedRead).status(), 503);
-  await refusal.waitFor();
-  assert.deepEqual(writes(), []);
-  // An administrator grants Secret operate across the Namespace, which covers a new Secret too.
-  // The next preflight can save the typed model key.
-  await page.unroute(answerUrl, unavailable);
-  grantMember(fixture, "member-operate-some", [["operate", "secret"]]);
-  // The retry reads the answer again, saves the key as a Secret, and Agent create binds it.
-  const createdResponse = responseTo(
-    page,
-    "POST",
-    `${fixture.origin}/namespaces/${namespace.id}/agents`,
-  );
-  await waitForEnabled(submit);
-  await submit.click();
-  const response = await createdResponse;
-  assert.equal(response.status(), 201);
-  const { data: created }: AgentResponse = await response.json();
-  const secrets = await fixture.request("GET", `/namespaces/${namespace.id}/secrets`);
-  const saved = (secrets.data as SecretWire[]).find((item) => item.name === "Typed key Agent");
-  assert.ok(saved);
-  assert.deepEqual(created.harnessAuth, { method: "api_key", source: saved.ref });
 });

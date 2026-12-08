@@ -76,7 +76,6 @@ const NAMESPACE_POLICY_RESOURCE_KINDS: ReadonlySet<ResourceKind> = new Set<Resou
   "credential_source",
   "sandbox_policy",
   "preset",
-  "secret",
   "service_account",
 ]);
 
@@ -416,25 +415,53 @@ export function createIAMPolicyOperations({
       );
     }
     const namespace = await admitIAMPolicyOperation(principalId, input.namespaceId);
-    await authority.authorize(principalId, "read", {
-      kind: resourceKind,
-      id: input.resourceId,
-      namespaceId: namespace.id,
-    });
-    const driver = iamPolicyDriver("createNamespaceAccessBinding");
-    const roles = iamPolicyDriver("getNamespaceRole");
-    return transactions.transact(async (state) => {
-      await holdIAMPolicyAuthority(state, principalId, namespace.id, {
+    const deletedTarget =
+      resourceKind === "agent" &&
+      (await transactions.read(
+        async (state) =>
+          (await state.agents.hasDeletedAgent?.(namespace.id, input.resourceId)) === true,
+      ));
+    if (!deletedTarget) {
+      await authority.authorize(principalId, "read", {
         kind: resourceKind,
         id: input.resourceId,
         namespaceId: namespace.id,
       });
+    }
+    const driver = iamPolicyDriver("createNamespaceAccessBinding");
+    const roles = iamPolicyDriver("getNamespaceRole");
+    return transactions.transact(async (state) => {
+      await holdIAMPolicyAuthority(
+        state,
+        principalId,
+        namespace.id,
+        deletedTarget
+          ? undefined
+          : {
+              kind: resourceKind,
+              id: input.resourceId,
+              namespaceId: namespace.id,
+            },
+      );
       await verifyNamespacePolicyResource(namespace.id, resourceKind, input.resourceId);
       const role = await iamPolicyOperation(() =>
         roles.getNamespaceRole!({ policy: state.iamPolicy }, namespace.id, input.roleId),
       );
       if (role !== undefined) {
         assertAccessBindingRoleApplies(role, resourceKind);
+        if (
+          deletedTarget &&
+          role.permissions.some(
+            (permission) =>
+              permission.resourceKind !== "agent" ||
+              !["read_audit", "read_audit_content", "delete_audit"].includes(permission.action),
+          )
+        ) {
+          throw new IAMPolicyValidationError(
+            "/roleId",
+            "A deleted Agent binding can grant only audit permissions.",
+          );
+        }
       }
       return iamPolicyOperation(() =>
         driver.createNamespaceAccessBinding!(
@@ -945,7 +972,10 @@ export function createIAMPolicyOperations({
         return;
       }
       if (resourceKind === "agent") {
-        if ((await state.agents.findAgent(namespaceId, resourceId)) === undefined) {
+        if (
+          (await state.agents.findAgent(namespaceId, resourceId)) === undefined &&
+          (await state.agents.hasDeletedAgent?.(namespaceId, resourceId)) !== true
+        ) {
           throw new IAMPolicyValidationError(
             "/resourceId",
             "The IAM target Agent does not belong to the Namespace.",
@@ -992,15 +1022,6 @@ export function createIAMPolicyOperations({
           throw new IAMPolicyValidationError(
             "/resourceId",
             "The IAM target Configuration does not belong to the Namespace.",
-          );
-        }
-        return;
-      }
-      if (resourceKind === "secret") {
-        if ((await state.secrets.findSecret(namespaceId, resourceId)) === undefined) {
-          throw new IAMPolicyValidationError(
-            "/resourceId",
-            "The IAM target Secret does not belong to the Namespace.",
           );
         }
         return;

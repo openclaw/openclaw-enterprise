@@ -67,11 +67,17 @@ spec:
   provider:
     type: Kubernetes
     kubernetes:
-      {{- with .Values.controlPlane.nodeSelector }}
+      {{- if or .Values.controlPlane.nodeSelector $routing.envoyImage }}
       envoyDeployment:
+        {{- with $routing.envoyImage }}
+        container:
+          image: {{ . | quote }}
+        {{- end }}
+        {{- with .Values.controlPlane.nodeSelector }}
         pod:
           nodeSelector:
             {{- toYaml . | nindent 12 }}
+        {{- end }}
       {{- end }}
       envoyService:
         name: {{ $serviceName | quote }}

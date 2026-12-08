@@ -63,6 +63,11 @@ If CI cannot verify a narrower selection, it runs all ordinary lanes.
 Manual CI also runs native image checks. See the [selection rules](ci/required-checks.md#trigger)
 and [lane coverage](ci/required-checks.md#scenarios).
 
+The manually prepared `sandbox-github-actions` QA scenario runs real OpenShell
+and Strands Box Agents against an authorized GitHub Actions job and artifact.
+It compares downloaded bytes with independent references and is not selected by
+ordinary CI or hosted advisory jobs. See [its prerequisites](sandbox-github-actions.md).
+
 ### When do separate integration workflows run?
 
 Ordinary CI in `full` mode does not start Full Integration. These separate

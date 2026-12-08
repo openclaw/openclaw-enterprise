@@ -5,7 +5,7 @@ grants. The Installation configuration declares ordinary Roles, Groups, and
 Group bindings. Each account created through the accounts API joins the
 configured default Groups. [OIDC enrollment](../authentication/team-enrollment.md)
 also uses these Groups unless its policy supplies `groupIds`. A Group binding can let members create Agents,
-Configurations, Secrets, and credential sources in the shared `default`
+Configurations, and credential sources in the shared `default`
 Namespace, or create Namespaces. When `ownerRole` is set, OCC binds the creator
 to that Role on the new resource. This page describes the `iam` configuration,
 Owner bindings, and the grants that OCC writes on Plugin save or deployment. See
@@ -42,7 +42,6 @@ iam:
       permissions:
         - agent:create
         - configuration:create
-        - secret:create
         - credential_source:create
         - namespace:read
         - preset:read
@@ -75,11 +74,6 @@ iam:
           service_account:read,
           service_account:update,
           service_account:delete,
-          secret:create,
-          secret:read,
-          secret:update,
-          secret:delete,
-          secret:operate,
           credential_source:create,
           credential_source:read,
           credential_source:update,
@@ -103,6 +97,13 @@ Do not bind the Owner Role to a Group. A Namespace-wide binding grants every
 member the Role's permissions throughout that Namespace, subject to Restrictions.
 
 ## How OCC applies the configuration
+
+OCC rejects obsolete Namespace Secret permissions such as `secret:operate` at
+startup. Removing stored policy rows does not edit your Installation file.
+Remove those permissions from `iam.roles`. If a Role is now empty, remove
+its bindings and the Role, and update `ownerRole` if it named that Role.
+Grant only the [Source access](#grant-an-agent-its-credentials-at-deployment)
+each caller needs. Save the configuration before retrying startup.
 
 At startup, and right after Installation bootstrap, OCC writes the configuration
 to IAM policy in one transaction:
@@ -183,7 +184,7 @@ containment when the Agent has already received credentials.
 
 Members of `default` share one Kubernetes namespace. Lists return only the
 resources that the caller can read. In the sample, Owner bindings grant members
-read access to the Agents, Configurations, Secrets, and credential sources they
+read access to the Agents, Configurations, and credential sources they
 create. Additional direct or Group bindings, including bindings to
 `default-user`, can grant read access to other resources. A matching Restriction
 denies the read. The
@@ -198,7 +199,7 @@ except in Namespaces they own.
 ## Creators own what they create
 
 When `ownerRole` is set and a principal creates a Namespace, Agent,
-Configuration, Secret, credential source, Preset, or ServiceAccount, OCC binds
+Configuration, credential source, Preset, or ServiceAccount, OCC binds
 that principal to the Owner Role in the same transaction. Guided provisioning
 binds the person who requested it to the Agent and Configuration it creates. The
 rule covers every creator, including administrators and ServiceAccounts:
@@ -231,26 +232,24 @@ transaction makes every create return `503` and write nothing.
 
 ## Grant an Agent its credentials at deployment
 
-The Agent's ServicePrincipal needs `operate` on each Secret and credential
-source it uses. With Native IAM, saving a Plugin selection can grant access to
-the selected Source. Deployment writes missing grants and checks these inputs.
+The Agent's ServicePrincipal needs `operate` on each Credential Source it uses. With transactional Native IAM, OCC can grant missing access
+when you save a Plugin selection or deploy the Agent. Otherwise the selected IAM
+policy must already allow access. Deployment checks the following inputs.
 
-- Secrets and credential sources in the Configuration's `secretBindings`.
-- The Secret or credential source in the Agent's `harnessAuth`.
-- The exact Secret in the Agent's Namespace for the
+- The Sources in the Configuration's `secretBindings`.
+- The Source in the Agent's `harnessAuth`.
+- The Source for the
   [Gateway channel proxy](../agents/network-proxy.md), if configured.
 - Each entry in the Agent's `credentialSources`.
 - The Source for the Agent's saved GitHub App repository access.
 - Each Source selected at a Plugin connection, even when it has no entry in `credentialSources`.
 
-For each source that the caller can `operate`, through any Role, and on which
-the Agent's ServicePrincipal does not have `operate`, OCC binds the
-ServicePrincipal to that exact source. In `default`, the sample Owner bindings
-grant members `operate` on the Secrets and credential sources they create.
+When OCC can manage grants, it binds the ServicePrincipal to each exact
+resource for which the caller has `operate` and the Agent lacks it. In `default`, the sample Owner bindings
+grant members `operate` on the Sources they create.
 Additional direct or Group bindings, including bindings to `default-user`, can
 grant `operate` on other sources. A matching Restriction denies `operate`. OCC uses
 the Role
-`role_<namespace-id>_agent_secret_operate` or
 `role_<namespace-id>_agent_credential_source_operate`, created on first use,
 and the binding ID `binding_<agent-id>_<source-id>_operate`. Each created binding
 records `openclaw.iam.access_bindings.create` with the source as resource and
@@ -259,8 +258,7 @@ records `openclaw.iam.access_bindings.create` with the source as resource and
 created at deployment records `reason: "agent_deploy"` and commits with the
 deployment. A refused save or deployment writes no grant.
 
-To create a revision, the caller needs `operate` on each referenced Secret and
-credential source even if the Agent already has access. Grant the caller the
+To create a revision, the caller needs `operate` on each referenced Source even if the Agent already has access. Grant the caller the
 missing permission or ask an authorized caller to deploy.
 OCC does not remove these grants when the Agent stops using a source. Deleting
 the Agent or the source removes them, as
