@@ -536,7 +536,10 @@ test("Storybook creation routes preserve persistence, recovery and malformed ter
         "data" in listed &&
         Array.isArray(listed.data),
     );
-    assert.equal(listed.data.length, 1);
+    assert.deepEqual(
+      listed.data.filter((source) => source.name === registration.name).map((source) => source.id),
+      [id("cs", 100)],
+    );
     assert.equal((await request(sourcePath, "DELETE")).status, 204);
     assert.equal((await request(sourcePath)).status, 404);
   });
@@ -625,47 +628,6 @@ test("Storybook creation routes preserve persistence, recovery and malformed ter
     });
   });
 
-  await t.test(
-    "Malformed Secret names return 400 without fallback or value disclosure",
-    async () => {
-      installFixture({}, evidence());
-      const before = await (await request("secrets")).text();
-      for (const body of [{ name: 17 }, {}, { name: null }, null, []]) {
-        await invalidRequest("secrets", "POST", body);
-      }
-      assert.equal(await (await request("secrets")).text(), before);
-      const valid = await request("secrets", "POST", {
-        name: "New model",
-        value: "simulated-private-value",
-      });
-      assert.equal(valid.status, 201);
-      const created: unknown = await valid.json();
-      assert.partialDeepStrictEqual(created, { data: { id: id("sec", 100), name: "New model" } });
-      // Secret material must never appear in create, list, or detail responses.
-      assert.equal(JSON.stringify(created).includes("simulated-private-value"), false);
-      assert.equal(
-        (await (await request("secrets")).text()).includes("simulated-private-value"),
-        false,
-      );
-      assert.equal(
-        (await (await request(`secrets/${id("sec", 100)}`)).text()).includes(
-          "simulated-private-value",
-        ),
-        false,
-      );
-      assert.equal((await request("secrets", "POST", { name: " New model " })).status, 409);
-
-      installFixture({ denySecretCreate: true }, evidence());
-      assert.equal((await request("secrets", "POST", null)).status, 403);
-      installFixture(
-        { rules: [{ method: "POST", suffix: "/secrets", status: 503, once: true }] },
-        evidence(),
-      );
-      assert.equal((await request("secrets", "POST", null)).status, 503);
-      await invalidRequest("secrets", "POST", null);
-    },
-  );
-
   await t.test("Null Credential Source registration returns 400 before allocation", async () => {
     installFixture({}, evidence());
     await invalidRequest("credential-sources", "POST", null);
@@ -696,7 +658,7 @@ test("Storybook creation routes preserve persistence, recovery and malformed ter
     installFixture({ harnessGrantMissing: true }, evidence());
     const role = {
       name: "Model access",
-      permissions: [{ action: "operate", resourceKind: "secret" }],
+      permissions: [{ action: "operate", resourceKind: "credential_source" }],
     };
     const createdRole = await request("iam/roles", "POST", role);
     assert.equal(createdRole.status, 201);
@@ -711,8 +673,8 @@ test("Storybook creation routes preserve persistence, recovery and malformed ter
       subjectKind: "identity",
       subjectId: "identity_demo_agent",
       roleId: roleWire.id,
-      resourceKind: "secret",
-      resourceId: "sec_demo_model",
+      resourceKind: "credential_source",
+      resourceId: id("cs", 100),
     };
     const createdBinding = await request("iam/access-bindings", "POST", binding);
     assert.equal(createdBinding.status, 201);
@@ -1211,12 +1173,16 @@ test("Storybook creation routes preserve persistence, recovery and malformed ter
       await request(`${agentPath}/workspace/files/AGENTS.md`, "PUT", {
         content: "Edited guidance",
       });
-      await request(`${agentPath}/deploy`, "POST", {});
+      assert.equal(
+        (await request(`${agentPath}/deploy`, "POST", { development: true })).status,
+        202,
+      );
       assert.partialDeepStrictEqual(
         await (await request(`${agentPath}/revisions/${firstRevision}`)).json(),
         {
           data: {
             revision: 1,
+            development: false,
             configurationGeneration: 1,
             harness: { mode: "dedicated" },
             configuration: { agents: { defaults: { model: "codex/gpt-4.1" } } },
@@ -1226,7 +1192,12 @@ test("Storybook creation routes preserve persistence, recovery and malformed ter
       assert.partialDeepStrictEqual(
         await (await request(`${agentPath}/revisions/${id("rev", 102)}`)).json(),
         {
-          data: { revision: 2, configurationGeneration: 2, harness: { mode: "embedded" } },
+          data: {
+            revision: 2,
+            development: true,
+            configurationGeneration: 2,
+            harness: { mode: "embedded" },
+          },
         },
       );
       assert.partialDeepStrictEqual(

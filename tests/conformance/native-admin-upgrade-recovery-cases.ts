@@ -10,11 +10,7 @@ import type { AdmittedCaller } from "../../apps/controller/src/admission/admissi
 import { createControllerAuth, type ControllerAuth } from "../../apps/controller/src/auth/index.ts";
 import { deriveNativeAdminHost } from "../../apps/controller/src/gateway/native-admin.ts";
 import { createNativeAdminAccess } from "../../apps/controller/src/http/native-admin.ts";
-import {
-  AuditEventFactory,
-  type AuditEvent,
-  type AuditEventCreationInput,
-} from "../../packages/audit/src/index.ts";
+import { AuditEventFactory, type AuditEvent } from "../../packages/audit/src/index.ts";
 import type { Agent } from "../../packages/contracts/src/index.ts";
 import { NativeIAMDriver, type NativeIAMState } from "../../packages/iam/src/index.ts";
 import { InMemoryPlatformState, OpenClawController } from "../../packages/occ/src/index.ts";
@@ -40,7 +36,7 @@ type AuthorizationInput = Selection & { readonly denied: Error };
 
 export interface DenialOverrides {
   readonly authorize?: (input: AuthorizationInput) => Promise<Selection>;
-  readonly append?: (event: AuditEventCreationInput) => Promise<void>;
+  readonly append?: (event: AuditEvent) => Promise<void>;
   readonly transport?: () => Promise<string>;
   readonly admissionError?: Error;
 }
@@ -69,7 +65,7 @@ export interface DenialOwner {
   readonly denied: Error;
   readonly warnings: readonly unknown[];
   readonly upstreams: readonly GatewayRequest[];
-  denials(): readonly AuditEventCreationInput[];
+  denials(): readonly AuditEvent[];
   request(): { method: string; url: string; headers: IncomingHttpHeaders };
   shutdown(): Promise<void>;
   upgrade(): UpgradeSocket;

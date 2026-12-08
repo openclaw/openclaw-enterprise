@@ -1,3 +1,4 @@
+import { waitUntil } from "../helpers/wait-for.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
@@ -21,7 +22,6 @@ export async function persistGuardedDeployment(context: TestContext, databaseUrl
     { SlackChannelDriver },
     { OCCTokenServiceDriver },
     { resolveApprovedHarness },
-    { grantAgentSecretOperate },
     { createHarnessConfiguration },
   ] = await Promise.all([
     import("pg"),
@@ -35,7 +35,6 @@ export async function persistGuardedDeployment(context: TestContext, databaseUrl
     import("../../apps/controller/src/drivers/channel/slack.ts"),
     import("../../apps/controller/src/drivers/token-service/occ/driver.ts"),
     import("../../apps/controller/src/composition/production-harness.ts"),
-    import("../helpers/postgres-harness-auth.ts"),
     import("../helpers/harness-configuration.ts"),
   ]);
   const pool = new Pool({ connectionString: databaseUrl });
@@ -139,22 +138,13 @@ export async function persistGuardedDeployment(context: TestContext, databaseUrl
       SLACK_BOT_TOKEN: { source: bot.ref },
     },
   });
-  const secret = await controller.createSecret(principalId, {
-    namespaceId: namespace.id,
-    name: "synthetic-harness",
-    value: "synthetic-test-key",
-  });
   const agent = await controller.createAgent(principalId, {
     namespaceId: namespace.id,
     name: "guarded-agent",
     executionMode: "dedicated",
     configurationId: configuration.id,
-    harnessAuth: {
-      method: "api_key",
-      source: { kind: "secret", namespaceId: namespace.id, id: secret.id },
-    },
+    harnessAuth: { method: "runtime" },
   });
-  await grantAgentSecretOperate(pool, agent, secret.id);
   const mutationEvent = ({ revision, authorization }: Readonly<AuthorizedAgentDeployment>) =>
     auditFactory.create({
       installationId: installation.id,
@@ -169,7 +159,7 @@ export async function persistGuardedDeployment(context: TestContext, databaseUrl
       details: { iamEvidence: authorization.decision.evidence },
       iamDriverId: authorization.decision.driverId,
     });
-  const input = { namespaceId: namespace.id, agentId: agent.id };
+  const input = { namespaceId: namespace.id, agentId: agent.id, development: true };
   const intent: FirstDeploymentIntent = {
     key: "reviewed-first",
     expectedConfigurationId: configuration.id,
@@ -188,10 +178,9 @@ export async function persistGuardedDeployment(context: TestContext, databaseUrl
     );
     return counts.rows[0];
   };
-  secretDriver.calls.length = 0;
   assert.equal(await controller.recoverAgentFirstDeployment(principalId, input, intent), null);
   assert.deepEqual(await count(), { revisions: 0, work: 0, audit: 0 });
-  assert.equal(secretDriver.calls.length, 0);
+  assert.equal(sourceResolutions, 0);
   const competing = { ...intent, key: "competing-first" };
   // Both reviewed intents race to admit revision one. The loser must see the winner's history.
   const deployFirst = (requested: FirstDeploymentIntent) =>
@@ -211,17 +200,19 @@ export async function persistGuardedDeployment(context: TestContext, databaseUrl
   assert.ok(refusal instanceof ResourceStateConflictError);
   assert.match(refusal.message, /already has revision history/);
   const receipt = winner.value;
+  await waitUntil(
+    "winning deployment record",
+    () => state.auditDelivery.health().queuedEvents === 0,
+  );
   assert.deepEqual(await count(), { revisions: 1, work: 1, audit: 1 });
-  assert.equal(secretDriver.calls.filter((call) => call.operation === "resolve").length, 1);
   assert.ok(senderCalls >= 1 && senderCalls <= 2, "only the two fresh contenders can validate");
   const preparedSenderCalls = senderCalls;
   const preparedSourceResolutions = sourceResolutions;
   assert.ok(preparedSourceResolutions > 0, "fresh admission must resolve the bot Source");
-  context.diagnostic(JSON.stringify({ senderCalls, resolve: 1, ...(await count()) }));
+  context.diagnostic(JSON.stringify({ senderCalls, sourceResolutions, ...(await count()) }));
 
   // Reopening the State adapter must recover the durable receipt without calling either Driver.
   const reopened = await createController(new PostgresPlatformState(pool));
-  secretDriver.calls.length = 0;
   assert.deepEqual(
     await reopened.recoverAgentFirstDeployment(principalId, input, winnerIntent),
     receipt,
@@ -243,7 +234,6 @@ export async function persistGuardedDeployment(context: TestContext, databaseUrl
     }),
     null,
   );
-  assert.equal(secretDriver.calls.length, 0);
   assert.equal(sourceResolutions, preparedSourceResolutions);
   assert.equal(senderCalls, preparedSenderCalls);
   assert.deepEqual(await count(), { revisions: 1, work: 1, audit: 1 });
@@ -266,7 +256,6 @@ export async function persistGuardedDeployment(context: TestContext, databaseUrl
     configurationId: configuration.id,
     harnessAuth: agent.harnessAuth,
   });
-  await grantAgentSecretOperate(pool, sibling, secret.id);
   // Revision updates are already forbidden by the immutable-row trigger. These new
   // rows keep the admitted snapshot and Namespace intact, and isolate each CHECK rule:
   // a malformed digest on revision one, then a well-formed digest on revision two.
@@ -277,9 +266,9 @@ export async function persistGuardedDeployment(context: TestContext, databaseUrl
     await assert.rejects(
       pool.query(
         `INSERT INTO occ.agent_revisions
-         (id, namespace_id, agent_id, revision_number, backend_id, admitted_spec,
+         (id, namespace_id, agent_id, revision_number, backend_id, admitted_spec, development,
           gateway_managed_mode, admitted_at, first_deployment_digest)
-         SELECT $1, namespace_id, $2, $3, backend_id, admitted_spec,
+         SELECT $1, namespace_id, $2, $3, backend_id, admitted_spec, development,
                 gateway_managed_mode, admitted_at, $4
          FROM occ.agent_revisions WHERE id = $5`,
         [`rev_${randomUUID()}`, agentId, revisionNumber, digest, receipt.revisionId],

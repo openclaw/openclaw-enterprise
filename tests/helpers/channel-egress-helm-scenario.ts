@@ -653,7 +653,13 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
       { name, type: "static", secret: value },
       201,
     );
-  const model = await saveSecret("model", process.env.OPENAI_API_KEY);
+  const model = await (upgrade ? saveSecret : saveSource)("model", process.env.OPENAI_API_KEY);
+  const modelBinding = upgrade
+    ? { harnessAuth: { method: "api_key", source: model.ref } }
+    : {
+        harnessAuth: { method: "credential_source", sourceId: model.id },
+        credentialSources: [{ sourceId: model.id }],
+      };
   // Every Agent in this proof is a dedicated Codex Agent that uses the same model key.
   const createChannelAgent = (name: string, configurationId: unknown) =>
     api(
@@ -663,7 +669,7 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
         name,
         configurationId,
         executionMode: "dedicated",
-        harnessAuth: { method: "api_key", source: model.ref },
+        ...modelBinding,
       },
       201,
     );
@@ -1237,7 +1243,12 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
       );
       break;
     } else {
-      revision = await api("POST", `${agentPath}/deploy`, undefined, 202);
+      revision = await api(
+        "POST",
+        `${agentPath}/deploy`,
+        upgrade ? undefined : { development: true },
+        202,
+      );
     }
     await waitFor(
       "the Helm worker's admitted revision to activate",
@@ -1408,7 +1419,12 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
     teamsAgentId = string(teamsAgent.id);
     const teamsPath = `/namespaces/${namespaceId}/agents/${teamsAgentId}`;
     await api("POST", `${teamsPath}/runtime-credentials`, {});
-    const teamsRevision = await api("POST", `${teamsPath}/deploy`, undefined, 202);
+    const teamsRevision = await api(
+      "POST",
+      `${teamsPath}/deploy`,
+      upgrade ? undefined : { development: true },
+      202,
+    );
     await waitForDeployment(
       "the Teams revision to finish activation",
       teamsPath,
@@ -1485,7 +1501,12 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
         },
       },
     );
-    const combined = await api("POST", `${teamsPath}/deploy`, undefined, 202);
+    const combined = await api(
+      "POST",
+      `${teamsPath}/deploy`,
+      upgrade ? undefined : { development: true },
+      202,
+    );
     await waitForDeployment(
       "the combined channel revision to finish activation",
       teamsPath,

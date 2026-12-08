@@ -269,12 +269,15 @@ test(
     assert.match(failedRetry.json().error.message, /already held by the source/);
     const failedRetryId = failedRetry.headers["x-request-id"];
     assert.equal(typeof failedRetryId, "string");
-    const retryAudit = await pool.query(
-      `SELECT outcome, details->'__occAuditMetadata'->>'reasonCode' AS reason
+    const retryAudit = await waitFor("delivery failure record", async () => {
+      const result = await pool.query(
+        `SELECT outcome, details->'__occAuditMetadata'->>'reasonCode' AS reason
        FROM occ.audit_events WHERE resource_id=$1 AND action='openclaw.credential_sources.rotate'
          AND details->'__occAuditMetadata'->>'requestId'=$2`,
-      [source.id, failedRetryId],
-    );
+        [source.id, failedRetryId],
+      );
+      return result.rowCount ? result : undefined;
+    });
     assert.deepEqual(retryAudit.rows, [
       { outcome: "failure", reason: "CREDENTIAL_DELIVERY_FAILED" },
     ]);
@@ -1131,13 +1134,16 @@ test(
     assert.equal(Object.hasOwn(listedSource, "connectionTemplateVersion"), false);
     assert.equal(Object.hasOwn(listedSource, "config"), false);
     // The saved source and its authorization must retain the Namespace consumed by the callback.
-    const completedEvents = (await state.transact((unit) => unit.audit.list())).filter(
-      (event) =>
-        event.action === "openclaw.namespaces.connections.complete" &&
-        event.outcome === "success" &&
-        event.namespaceId === namespaceId &&
-        event.resource.id === id,
-    );
+    const completedEvents = await waitFor("completed connection record", async () => {
+      const result = (await state.transact((unit) => unit.audit.list())).filter(
+        (event) =>
+          event.action === "openclaw.namespaces.connections.complete" &&
+          event.outcome === "success" &&
+          event.namespaceId === namespaceId &&
+          event.resource.id === id,
+      );
+      return result.length ? result : undefined;
+    });
     assert.equal(completedEvents.length, 1);
     const [completedEvent] = completedEvents;
     assert.ok(completedEvent);
@@ -1204,10 +1210,6 @@ test(
     const privateRef = custodyRow.secret_ref;
     assert.equal(privateRef.installationId, controller.installation.id);
     assert.equal(await secretDriver.withValue(privateRef, async () => true), true);
-    const tenantSecrets = await inject("GET", `${base}/secrets`);
-    assert.equal(tenantSecrets.statusCode, 200, tenantSecrets.body);
-    assert.deepEqual(tenantSecrets.json().data, []);
-    assert.deepEqual(secretDriver.calls, [], "OAuth consent creates no Namespace Secret");
     assert.deepEqual(
       [
         savedConsent.oauthClientId,

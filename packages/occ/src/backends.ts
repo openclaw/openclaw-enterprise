@@ -1,4 +1,3 @@
-import type { InstalledDriver } from "./installed-driver.ts";
 import { isAbsolute } from "node:path";
 import { isIP } from "node:net";
 import type {
@@ -407,8 +406,13 @@ function validateOpenShellBackend(
       throw new ScopeViolationError(path(id, `drivers.${key}`) + " is unsupported.");
     }
   }
-  if (!isNonEmptyString(drivers.sandbox)) {
-    throw new ScopeViolationError(path(id, "drivers") + " requires a sandbox member.");
+  if (drivers.sandbox === undefined && drivers.token_service === undefined) {
+    throw new ScopeViolationError(
+      path(id, "drivers") + " requires a sandbox or token_service member.",
+    );
+  }
+  if (drivers.sandbox !== undefined && !isNonEmptyString(drivers.sandbox)) {
+    throw new ScopeViolationError(path(id, "drivers.sandbox") + " must be a Driver ID.");
   }
   return deepFreeze({
     id,
@@ -427,7 +431,7 @@ function validateOpenShellBackend(
       ...(insecureTransport === undefined ? {} : { insecureTransport }),
     },
     drivers: {
-      sandbox: drivers.sandbox,
+      ...(drivers.sandbox === undefined ? {} : { sandbox: drivers.sandbox }),
       ...(drivers.token_service === undefined
         ? {}
         : { token_service: backendId(drivers.token_service, "TokenService Driver ID") }),
@@ -436,18 +440,7 @@ function validateOpenShellBackend(
 }
 
 function backendMembers(backend: BackendDefinition): readonly string[] {
-  if (backend.type === "chatgpt") {
-    return [`service_account:${backend.drivers.service_account}`];
-  }
-  if (backend.type === "github") {
-    return [`repo:${backend.drivers.repo}`];
-  }
-  return [
-    `sandbox:${backend.drivers.sandbox}`,
-    ...(backend.drivers.token_service === undefined
-      ? []
-      : [`token_service:${backend.drivers.token_service}`]),
-  ];
+  return Object.entries(backend.drivers).map(([capability, id]) => `${capability}:${id}`);
 }
 
 export function validateBackendDefinitions(value: unknown = []): readonly BackendDefinition[] {
@@ -517,7 +510,6 @@ export function resolveAgentBackendId(
 export function validateSelectedBackendDrivers(
   backends: readonly BackendDefinition[],
   selected: Readonly<Partial<Record<DriverCapability, Driver>>>,
-  proxyOwner?: InstalledDriver,
 ): void {
   const requires = (capability: DriverCapability, id: string, label: string): void => {
     const driver = selected[capability];
@@ -531,22 +523,13 @@ export function validateSelectedBackendDrivers(
     } else if (backend.type === "chatgpt") {
       requires("service_account", backend.drivers.service_account, "ServiceAccount Driver");
     } else {
-      requires("sandbox", backend.drivers.sandbox, "Sandbox Driver");
+      if (backend.drivers.sandbox !== undefined) {
+        requires("sandbox", backend.drivers.sandbox, "Sandbox Driver");
+      }
       if (backend.drivers.token_service !== undefined) {
         requires("token_service", backend.drivers.token_service, "TokenService Driver");
       }
     }
-  }
-  const proxy = selected.credential_proxy;
-  if (
-    proxy !== undefined &&
-    (!proxyOwner ||
-      proxyOwner.require("credential_proxy") !== proxy ||
-      proxyOwner.require("sandbox") !== selected.sandbox)
-  ) {
-    throw new DriverSelectionError(
-      "The selected Credential Proxy Driver and Sandbox must come from the same registered Driver.",
-    );
   }
 }
 

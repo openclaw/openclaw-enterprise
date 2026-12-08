@@ -19,16 +19,19 @@ import {
   type DeploymentCredentialBinding,
   type Namespace,
   type ResolvedCredential,
+  type SandboxDriver,
   type TokenServiceSourceInstance,
 } from "@openclaw-enterprise/contracts";
 import {
   ActivationPendingError,
+  CredentialDeploymentFailedError,
   CredentialWithdrawalRefusedError,
   DependencyUnavailableError,
   ResourceStateConflictError,
 } from "@openclaw-enterprise/occ";
 import { asRecord, numericErrorStatus } from "@openclaw-enterprise/utils";
 import { Check } from "typebox/value";
+import { requireGuardedCreate } from "../../kubernetes/client.ts";
 import { withComputeAbortSignal } from "../../compute/operation-context.ts";
 import type { StrandsBoxSandboxDriver } from "../../sandbox/strands-box/driver.ts";
 
@@ -380,12 +383,49 @@ async function createMaterial(
   requireOwner: () => undefined,
 ) {
   let reply: V1Secret;
-  // Keep local refusals outside the lost-reply path. Nothing has been sent yet.
-  requireOwner();
-  context.signal.throwIfAborted();
+  const dispatch = context.dispatchStagedWrite;
+  if (!dispatch) {
+    throw new DependencyUnavailableError("The Box material requires current Worker authority.");
+  }
+  const create = requireGuardedCreate(target.client);
+  // Keep Worker failures separate from an SDK rejection, even if the transaction
+  // fails after starting the write. The SDK may wrap a refusal at POST dispatch.
+  let refused: { error: unknown } | undefined;
+  let posted = false;
   try {
-    reply = await target.client.create(secret);
+    reply = await create(secret, async (send, stage) => {
+      const guarded = async () => {
+        context.signal.throwIfAborted();
+        requireOwner();
+        try {
+          const pending = send();
+          if (stage === "post") {
+            posted = true;
+          }
+          return { ok: true, value: await pending } as const;
+        } catch {
+          return { ok: false } as const;
+        }
+      };
+      let outcome: Awaited<ReturnType<typeof guarded>>;
+      try {
+        outcome = await dispatch(guarded);
+      } catch (error) {
+        refused = { error };
+        throw error;
+      }
+      if (!outcome.ok) {
+        throw new DependencyUnavailableError("Cannot create the Box credential projection.");
+      }
+      return outcome.value;
+    });
   } catch {
+    if (refused) {
+      throw refused.error;
+    }
+    if (!posted) {
+      throw new DependencyUnavailableError("Cannot create the Box credential projection.");
+    }
     return "lost" as const;
   }
   const acknowledged = reply && inspectMaterial(context, expected, target, reply, secret.data);
@@ -523,6 +563,7 @@ function stagedSourcesFromManifest(raw: string): readonly ManifestStagedSource[]
 /** Delivery only. Stock Box handles authorized provider requests inside the Pod. */
 export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
   readonly capability = "credential_proxy" as const;
+  readonly requiresRuntimeRetirementForWithdrawal = true as const;
   readonly id: string;
   readonly implementation: string;
   private readonly sandbox: StrandsBoxSandboxDriver;
@@ -540,6 +581,10 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     );
     this.id = sandbox.id;
     this.implementation = sandbox.implementation;
+  }
+
+  isPairedWith(sandbox: SandboxDriver): boolean {
+    return sandbox === this.sandbox && this.isPaired();
   }
 
   bindProjectionVerifier(verify: VerifyProjection) {
@@ -648,12 +693,23 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
         }
         continue;
       }
-      // A held launcher needs its exact immutable seed. Only a released launcher reloads Git.
-      if (
-        target.status?.released === true &&
-        isRotatingSourceType(bindingSourceType(context, delivery.sourceId))
-      ) {
+      const rotating = isRotatingSourceType(bindingSourceType(context, delivery.sourceId));
+      // Custody that still holds this token gives its own deadline, which a shortened
+      // or closed token has moved earlier.
+      const seedExpiry = Math.min(
+        Date.parse(delivery.expiresAt ?? ""),
+        status.expiresAt === undefined ? Infinity : Date.parse(status.expiresAt),
+      );
+      if (rotating && target.status?.released === true) {
         rotations.push({ sourceRef, delivery, before: status.gitDelivery });
+      } else if (rotating && seedExpiry > Date.now()) {
+        // A renewal of a rotating Source can land while the launcher is held. Custody
+        // verified this immutable seed when it was written, and the Source is still
+        // ready and in scope. Release before the seed expires; after release the
+        // refresh Secret delivers the renewal and custody verifies it.
+        if (releaseBefore !== "mismatch") {
+          releaseBefore = Math.min(releaseBefore, seedExpiry);
+        }
       } else {
         states.push("changed");
       }
@@ -771,8 +827,8 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     }
     const target = await this.sandbox.stagedTarget(context, input);
     const installed = await this.observedMaterial(context, input, target);
-    if (installed && !installed.current) {
-      refuse();
+    if (installed && !installed.current && !installed.pending) {
+      throw new CredentialDeploymentFailedError("CREDENTIAL_SOURCE_VERSION_CHANGED");
     }
     if (!installed) {
       if (target.status) {
@@ -827,11 +883,23 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
         if (!status.current) {
           refuse();
         }
+        if (status.expiresAt !== delivery.expiresAt) {
+          throw seedReleaseError("mismatch");
+        }
         ownerChecks.push(status.requireOwner);
       }
+      const expiresAt = Math.min(
+        ...deliveries.map(({ expiresAt }) =>
+          expiresAt === undefined ? Infinity : Date.parse(expiresAt),
+        ),
+      );
       const acknowledged = await createMaterial(context, input, target, secret, () => {
         for (const check of ownerChecks) {
           check();
+        }
+        const error = seedReleaseError(expiresAt);
+        if (error) {
+          throw error;
         }
         return undefined;
       });
@@ -846,6 +914,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
       if (!observed?.current || (acknowledged !== "lost" && observed.uid !== acknowledged.uid)) {
         throw new DependencyUnavailableError("Cannot confirm the Box credential projection.");
       }
+      await this.sandbox.nudgeLauncher(retained, "material");
     }
     return {
       credentialProjections: policy.bindings.map((binding) => stockCredentialProjection(binding)),
@@ -856,6 +925,11 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     context: CredentialDeploymentContext,
     expected: CredentialDeploymentConfiguration,
   ): Promise<CredentialDeploymentReadiness> {
+    const { sandboxId, ...deployment } = expected.targetRef;
+    this.requireDeployment(context, deployment);
+    if (!sandboxId) {
+      refuse();
+    }
     const target = await this.sandbox.stagedTarget(context, expected);
     const observed = target.status
       ? await this.observedMaterial(context, expected, target)

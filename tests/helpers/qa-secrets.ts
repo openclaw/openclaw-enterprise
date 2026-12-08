@@ -2,11 +2,7 @@ import assert from "node:assert/strict";
 import { constants, type PathLike } from "node:fs";
 import { open } from "node:fs/promises";
 import { inspect, types } from "node:util";
-import type {
-  Agent,
-  CreateIAMAccessBindingBody,
-  CreateIAMRoleBody,
-} from "@openclaw-enterprise/contracts";
+import type { CreateIAMAccessBindingBody, CreateIAMRoleBody } from "@openclaw-enterprise/contracts";
 import {
   failureSecrets,
   maskPrivateKeyLines,
@@ -298,6 +294,30 @@ export function redactQaError(error: unknown): unknown {
   }
 }
 
+// Only the Podman Compose launcher reports a single stage. Tools share its
+// stdout, so this is a hint about startup, never proof of a hang.
+export function qaStartupMarker(stdout: unknown, env: NodeJS.ProcessEnv): string | undefined {
+  if (
+    env.OCC_DEVELOPMENT_CONTAINER_ENGINE !== "podman" ||
+    env.OCC_DEVELOPMENT_CONTROL_PLANE !== "compose"
+  ) {
+    return undefined;
+  }
+  const output = String(stdout ?? "");
+  // Never fall back to a stale marker after a clear or a truncated replacement.
+  const tail = output.slice(output.lastIndexOf("\n") + 1);
+  if (tail && "[occ-dev-progress]".startsWith(tail)) {
+    return undefined;
+  }
+  const start = output.lastIndexOf("[occ-dev-progress");
+  if (start < 0 || (start > 0 && output[start - 1] !== "\n")) {
+    return undefined;
+  }
+  return /^\[occ-dev-progress\] stage=(engine-selection|setup|database|cluster-create|node-dns|kubeconfig|kubernetes-version|secrets-namespace|runtime-selected|runtime-source|runtime-inspect|runtime-build|runtime-import|openshell-assets|openshell-gateway|rollback)\n/.exec(
+    output.slice(start),
+  )?.[1];
+}
+
 // Command arguments and stdout can contain API payloads. Publish only a bounded
 // stderr tail, using the CI redactor plus dynamically generated fixture secrets.
 export function qaCommandFailureDetail(stderr: unknown, env?: NodeJS.ProcessEnv): string {
@@ -386,16 +406,17 @@ type QaIamTransport = {
   ): Promise<unknown>;
 };
 
-export async function grantQaCredential(
+export async function grantQaSource(
   f: QaIamTransport,
-  agent: Pick<Agent, "namespaceId" | "servicePrincipalId">,
-  credential: { kind: "secret" | "credential_source"; id: string },
+  namespaceId: string,
+  principalId: string,
+  sourceId: string,
   name: string,
 ): Promise<void> {
-  const base: `/namespaces/${string}` = `/namespaces/${agent.namespaceId}`;
+  const base: `/namespaces/${string}` = `/namespaces/${namespaceId}`;
   const roleBody: CreateIAMRoleBody = {
     name,
-    permissions: [{ action: "operate", resourceKind: credential.kind }],
+    permissions: [{ action: "operate", resourceKind: "credential_source" }],
   };
   const role = await f.api("POST", `${base}/iam/roles`, roleBody);
   const roleId = typeof role === "object" && role !== null && "id" in role ? role.id : undefined;
@@ -405,10 +426,10 @@ export async function grantQaCredential(
   );
   const bindingBody: CreateIAMAccessBindingBody = {
     subjectKind: "identity",
-    subjectId: agent.servicePrincipalId,
+    subjectId: principalId,
     roleId,
-    resourceKind: credential.kind,
-    resourceId: credential.id,
+    resourceKind: "credential_source",
+    resourceId: sourceId,
   };
   await f.api("POST", `${base}/iam/access-bindings`, bindingBody);
 }

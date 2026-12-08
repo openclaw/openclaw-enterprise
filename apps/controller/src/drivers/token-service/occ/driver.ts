@@ -182,7 +182,7 @@ type StaticUpdateGuard = (
   ref: CredentialSourceReference,
   agents: PlatformReadView["agents"],
   signal: AbortSignal,
-  revisions?: PlatformReadView["revisions"],
+  revisions: PlatformReadView["revisions"],
 ) => Promise<void>;
 
 export class OCCTokenServiceDriver implements TokenServiceDriver {
@@ -590,7 +590,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     return oauth.registerSource(this.oauthAccount(ref), source, input.grant, signal);
   }
 
-  /** Bundled recipients with immutable projections require a stopped Agent before rotation. */
+  /** Check delivery constraints under the same locks as Agent admission. */
   bindStaticUpdateGuard(check: StaticUpdateGuard) {
     this.staticUpdateGuard = check;
   }
@@ -634,6 +634,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
         signal.throwIfAborted();
         return found;
       },
+      { readCommitted: true },
     );
     if (version) {
       await this.notifyCredentialUpdated(source, version, signal);
@@ -743,10 +744,16 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
         this.store.withValue(this.storageRef(ref), async (value) => {
           const { credential, version, expiresAt, deliveryPending } =
             decodeGitHubAppSourceCredential(value);
+          const actual = Buffer.from(credential);
+          const candidate = Buffer.from(projected.credential);
+          const same = actual.length === candidate.length && timingSafeEqual(actual, candidate);
           if (projected.version !== version) {
+            // Shortening or closing a token keeps its bytes under a new version. Only
+            // then is the stored expiry this token's deadline.
             return {
               version: "changed" as const,
               gitDelivery: { version, pending: deliveryPending === true },
+              ...(same && { expiresAt }),
             };
           }
           if (
@@ -756,9 +763,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
           ) {
             return { version: "current" as const, expiresAt };
           }
-          const actual = Buffer.from(credential);
-          const candidate = Buffer.from(projected.credential);
-          if (actual.length !== candidate.length || !timingSafeEqual(actual, candidate)) {
+          if (!same) {
             return { conflict: "The projected GitHub credential does not match its Source." };
           }
           return { version: "current" as const, expiresAt };

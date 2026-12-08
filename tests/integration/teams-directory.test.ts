@@ -93,7 +93,9 @@ test("Teams rejects an invalid bot password before the Agent deploys", async (t)
     },
   );
   const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
-  const rejected = await fixture.request("POST", `${path}/deploy`);
+  const rejected = await fixture.request("POST", `${path}/deploy`, {
+    body: { development: true },
+  });
   assert.equal(rejected.status, 400);
   assert.equal(rejected.body.error.code, "CHANNEL_CREDENTIAL_CREDENTIALS_REJECTED");
   assert.doesNotMatch(
@@ -139,6 +141,7 @@ test("Teams deploy check without managed egress refuses before Microsoft", async
   const deploy = await fixture.request(
     "POST",
     `/namespaces/${namespace.id}/agents/${agent.id}/deploy`,
+    { body: { development: true } },
   );
   assert.equal(deploy.status, 409, JSON.stringify(deploy.body));
   assert.equal(deploy.body.error.message, SLACK_ROUTE_NOT_CONFIGURED);

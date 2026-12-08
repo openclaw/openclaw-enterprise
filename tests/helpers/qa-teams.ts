@@ -51,12 +51,17 @@ export async function verifyQaTeamsRejection(
   // The Helm update can finish before Envoy serves the reserved OCC listener.
   await waitFor("Microsoft OAuth to reject the Teams credential through Envoy", async () => {
     let unavailable = false;
-    await assert.rejects(fixture.api("POST", `${agentPath}/deploy`), (error: Error) => {
-      unavailable = error.message.endsWith("HTTP 503 (CHANNEL_CREDENTIAL_UNAVAILABLE)");
-      return (
-        unavailable || error.message.endsWith("HTTP 400 (CHANNEL_CREDENTIAL_CREDENTIALS_REJECTED)")
-      );
-    });
+    // QA Agents run without a Sandbox, which OCC admits only as a development deployment.
+    await assert.rejects(
+      fixture.api("POST", `${agentPath}/deploy`, { development: true }),
+      (error: Error) => {
+        unavailable = error.message.endsWith("HTTP 503 (CHANNEL_CREDENTIAL_UNAVAILABLE)");
+        return (
+          unavailable ||
+          error.message.endsWith("HTTP 400 (CHANNEL_CREDENTIAL_CREDENTIALS_REJECTED)")
+        );
+      },
+    );
     return !unavailable;
   });
   const current = await fixture.api("GET", agentPath);

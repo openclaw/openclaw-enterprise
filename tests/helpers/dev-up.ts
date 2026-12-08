@@ -121,7 +121,7 @@ type FakeState = {
   podmanSocket: string;
 };
 type Invocation = Omit<CommandRequest, "io">;
-type EngineOutput = Pick<Parameters<typeof projectOccCommand>[2], "stdout" | "exit">;
+type EngineOutput = Pick<Parameters<typeof projectOccCommand>[2], "stdout" | "stderr" | "exit">;
 type Fixture = Awaited<ReturnType<typeof createFixture>>;
 const fakes = new WeakMap<
   Fixture,
@@ -712,6 +712,7 @@ function lifecycleCommand(
       state,
       save,
       output,
+      stderr: io.stderr,
       fail,
     });
   }
@@ -919,12 +920,6 @@ async function prepareLifecycleCommands(
 ) {
   const engine = options.engine ?? "docker";
   const bin = join(fixture.directory, "bin");
-  // Isolate the launcher contract; real sandbox enforcement is covered by the
-  // real-cluster lifecycle suite, not this external-command fixture.
-  await writeFile(
-    join(fixture.fixtureRepository, "scripts", "prepare-development-codex-seccomp.ts"),
-    'process.stdout.write(JSON.stringify({ mode: "RuntimeDefault", profileName: "" }));\n',
-  );
   fixture.env.SAFETY_LOG = join(fixture.directory, "lifecycle.log");
   fixture.env.DEV_UP_RESOURCE_STATE = join(fixture.directory, "resources.json");
   fixture.env.DEV_UP_LIFECYCLE_SCENARIO = scenario;

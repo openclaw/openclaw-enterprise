@@ -40,8 +40,8 @@ and per-tool sandboxes are deferred.
 
 Select `drivers.sandbox` with Kubernetes Compute. The [`openshell` Backend](../backends.md#openshell-gateway)
 must list the Sandbox ID. Configure the Gateway service connection and WSS CA
-(`rootCertificatePath`) on that Backend. The Sandbox registration supplies
-`credential_proxy` for managed Sources.
+(`rootCertificatePath`) on that Backend. For managed Sources, select the
+[OpenShell Credential Proxy](selection.md#select-a-credential-proxy).
 
 ```yaml
 drivers:
@@ -115,10 +115,21 @@ Omit `tls` for verified REST TLS inspection. Admission rejects explicit TLS
 modes, wildcards, IP addresses, GitHub repository hosts, reserved names,
 credential fields, and Provider fields.
 
-For a Dedicated Codex Agent without an enabled Plugin, OpenShell removes the
-declared artifact rules. When a hosted Plugin uses a staged PAT, package
-downloads use the admitted executable without a PAT. Other network defaults
-retain their scope.
+OpenShell removes the declared artifact rules for a Dedicated Codex Agent
+with no enabled Plugin. With a managed Codex account (OAuth or PAT), OpenShell
+keeps these rules only when OCC admits [hosted plugin requests](codex-plugin.md#hosted-plugin-requests).
+Each listed executable can download packages without the model credential.
+Other network defaults retain their scope.
+
+<a id="github-actions-download-egress"></a>
+
+### Integration deployment grants
+
+OpenShell renders [deployment grants](sandbox.md#optional-network-policy-operations)
+as inspected HTTP rules without credentials. Idle and withdrawn bindings have no rules.
+Baseline or Agent overlaps fail admission. `policy.deploymentNetworkGrants: false`
+disables new download admission; recovery retains authorized saved grants.
+[GitHub eligibility](../repository-credentials/access-levels.md#github-actions-download-egress).
 
 ### Gateway readiness and workspace
 

@@ -1,3 +1,8 @@
+import {
+  resolveGitHubRepositorySourceBinding,
+  admitGitHubRepositoryCredentials,
+  stagedRepositoryRequestsApproved,
+} from "./github-repository-admission.ts";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
@@ -9,6 +14,7 @@ import {
   type Agent,
   type AgentRevision,
   type ComputeDriver,
+  type CredentialSourceReference,
   type GitHubAppInstallationCredentialSource,
   type SecretDriver,
   type StoredCredentialSource,
@@ -24,18 +30,16 @@ import {
   repositoryRemovalWorkKey,
   repositoryRetirementWorkKey,
   type OpenClawController,
+  type PlatformReadView,
   type PlatformStateStore,
 } from "@openclaw-enterprise/occ";
 import type { FastifyInstance } from "fastify";
 
 import { OAuthAccountTokens } from "../backends/token-service/oauth-connection.ts";
-import { OpenShellCredentialProxyDriver } from "../drivers/credential-proxy/openshell/driver.ts";
 import {
   kubernetesNamespaceName,
   sameStagedDriverAcrossConfiguration,
 } from "../drivers/compute/kubernetes/index.ts";
-import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box/driver.ts";
-import { StrandsBoxCredentialProxyDriver } from "../drivers/credential-proxy/strands-box/driver.ts";
 import { OCCTokenServiceDriver } from "../drivers/token-service/occ/driver.ts";
 import { KubernetesComputeDriver } from "../drivers/compute/kubernetes/index.ts";
 import { refreshCodexOAuthGrant } from "../drivers/token-service/codex-device-authorization.ts";
@@ -50,17 +54,13 @@ import {
 import { createGitHubDiscovery } from "../connections/github-app-discovery.ts";
 import { OpenShellTokenServiceDriver } from "../drivers/token-service/openshell/driver.ts";
 import type { InstallationRuntimeDrivers } from "./installation-config.ts";
-import {
-  resolveOpenShellRepositoryBinding,
-  admitOpenShellRepositoryCredentials,
-  stagedRepositoryRequestsApproved,
-} from "./openshell-credential-admission.ts";
-import { admitStrandsBoxRepositoryCredentials } from "./strands-box-credential-admission.ts";
+import { requireCredentialProxySelection } from "./sandbox-drivers.ts";
+
 import { emitOccLogEvent, type OccLogger } from "../logging.ts";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** The selected TokenService must be able to read the bound value for Compute. */
+/** The Worker must be able to read the bound value for Compute. */
 export function gatewayStartupSourceDelivery(
   drivers: InstallationRuntimeDrivers | undefined,
 ): (compute: ComputeDriver, owner: TokenServiceDriver) => boolean {
@@ -144,6 +144,7 @@ export async function installTokenServiceDriver(
     return;
   }
   const delivery = drivers.credentialDeliveryRegistration?.require("credential_proxy");
+  const pair = drivers.nativeCredentialDelivery;
   const live = drivers.repositoryAdmission?.live;
   const githubApp = drivers.repositoryRegistry && {
     registry: drivers.repositoryRegistry,
@@ -152,8 +153,17 @@ export async function installTokenServiceDriver(
   const policy = live ?? githubApp;
   if (selection.implementation === OpenShellTokenServiceDriver.implementation) {
     const backend = drivers.openShellTokenServiceBackend;
-    if (!backend || !(delivery instanceof OpenShellCredentialProxyDriver)) {
-      throw new Error("The OpenShell TokenService requires its paired native Credential Proxy.");
+    if (!backend || backend.drivers.token_service !== selection.id) {
+      throw new Error("The OpenShell TokenService requires its configured Backend.");
+    }
+    const proxy = pair?.kind === "openshell" ? pair.proxy : undefined;
+    if (
+      delivery !== proxy ||
+      (proxy && !proxy.canAttachNativeSources(drivers.sandboxDriver, backend))
+    ) {
+      throw new Error(
+        "OpenShell native delivery requires the Sandbox and Proxy on the same Backend.",
+      );
     }
     const storeIdentity = await OpenShellTokenServiceDriver.readStoreIdentity(
       backend,
@@ -169,7 +179,7 @@ export async function installTokenServiceDriver(
       backend,
       storeIdentity,
       state,
-      credentialProxy: delivery,
+      ...(proxy && { credentialProxy: proxy }),
       ...(options.githubAppIssuerOptions && {
         githubAppIssuerOptions: options.githubAppIssuerOptions,
       }),
@@ -185,7 +195,7 @@ export async function installTokenServiceDriver(
         return placed;
       },
     });
-    delivery.bindNativeSourceResolver((sourceRef, signal, purpose) =>
+    proxy?.bindNativeSourceResolver((sourceRef, signal, purpose) =>
       owner.resolveNativeProvider(
         { sourceRef, tokenServiceInstanceId: instanceId },
         signal,
@@ -242,14 +252,14 @@ export async function installTokenServiceDriver(
     ),
     options.githubAppIssuerOptions,
     policy,
-    delivery instanceof StrandsBoxCredentialProxyDriver,
+    pair?.kind === "strands-box",
   );
   controller.registerDriver(owner);
   controller.selectDriver("token_service", owner.id);
   bindGitHubApp(controller, owner, githubApp, options.githubAppIssuerOptions);
 
-  const resolveBinding = (input: Parameters<typeof resolveOpenShellRepositoryBinding>[1]) =>
-    resolveOpenShellRepositoryBinding(drivers.repositoryRegistry, input);
+  const resolveBinding = (input: Parameters<typeof resolveGitHubRepositorySourceBinding>[1]) =>
+    resolveGitHubRepositorySourceBinding(drivers.repositoryRegistry, input);
 
   // A repository can lose a route while the shared token's aggregate permissions stay
   // the same. Recompute the allowed requests before each delivery to a running revision.
@@ -258,7 +268,7 @@ export async function installTokenServiceDriver(
     revision: Readonly<AgentRevision>,
     source: Readonly<GitHubAppInstallationCredentialSource>,
     bindingRef: string,
-    sandbox: StrandsBoxSandboxDriver | "openshell",
+    sandbox: InstallationRuntimeDrivers["sandboxDriver"],
   ) {
     const current = live
       ? await state.read((view) =>
@@ -275,10 +285,11 @@ export async function installTokenServiceDriver(
       grants: revision.sandboxPolicy?.repositoryNetworkPolicy?.grants ?? [],
       ceiling: current.repositoryNetworkPolicyCeiling,
     };
-    const approved =
-      sandbox === "openshell"
-        ? admitOpenShellRepositoryCredentials(current.registry, selection)
-        : admitStrandsBoxRepositoryCredentials(current.registry, { ...selection, sandbox });
+    const approved = admitGitHubRepositoryCredentials(current.registry, {
+      ...selection,
+      sandbox,
+      enforceAdmissionOptOut: false,
+    });
     return stagedRepositoryRequestsApproved(
       revision.credentialDeployment,
       bindingRef,
@@ -286,13 +297,16 @@ export async function installTokenServiceDriver(
     );
   }
 
-  if (delivery instanceof StrandsBoxCredentialProxyDriver) {
-    const sandbox = drivers.credentialDeliveryRegistration!.require("sandbox");
-    const grant = sandbox instanceof StrandsBoxSandboxDriver && sandbox.agentResponsesGrant;
-    if (!grant) {
-      throw new DependencyUnavailableError("The selected delivery pair has no Agent grant.");
-    }
+  const checkProxySelection = (
+    source: CredentialSourceReference,
+    revisions: PlatformReadView["revisions"],
+  ) =>
+    requireCredentialProxySelection(revisions, drivers.credentialDeliveryRegistration?.ref, source);
+
+  if (pair?.kind === "strands-box") {
+    const { sandbox, proxy: delivery, grant } = pair;
     owner.bindStaticUpdateGuard(async (sourceRef, agents, signal, revisions) => {
+      await checkProxySelection(sourceRef, revisions);
       if (kubernetesNamespaceName(sourceRef.namespaceId) === grant.namespace) {
         const agent = await agents.findAgent(sourceRef.namespaceId, grant.agentId);
         if (agent?.desiredRuntimeState === "running" || agent?.activeRevisionId !== undefined) {
@@ -300,19 +314,11 @@ export async function installTokenServiceDriver(
             sourceRef.id === grant.sourceId ||
             agent.credentialSources?.some(({ sourceId }) => sourceId === sourceRef.id) === true;
           if (!referenced && agent.activeRevisionId !== undefined) {
-            const activeRevision = revisions
-              ? await revisions.findRevision(
-                  sourceRef.namespaceId,
-                  grant.agentId,
-                  agent.activeRevisionId,
-                )
-              : await state.read((view) =>
-                  view.revisions.findRevision(
-                    sourceRef.namespaceId,
-                    grant.agentId,
-                    agent.activeRevisionId!,
-                  ),
-                );
+            const activeRevision = await revisions.findRevision(
+              sourceRef.namespaceId,
+              grant.agentId,
+              agent.activeRevisionId,
+            );
             referenced =
               activeRevision?.credentialSources?.some(
                 ({ sourceId }) => sourceId === sourceRef.id,
@@ -420,7 +426,7 @@ export async function installTokenServiceDriver(
           revision?.servicePrincipalId !== agent.servicePrincipalId ||
           revision.executionAdmission.version !== 8 ||
           revision.executionAdmission.mode !== "standalone" ||
-          revision.sandboxDriverId !== delivery.id ||
+          revision.sandboxDriverId !== sandbox.id ||
           deployment?.proxyDriverId !== delivery.id ||
           !isDeepStrictEqual(deployment.driver, drivers.credentialDeliveryRegistration?.ref) ||
           deployment.bindings.some(
@@ -483,8 +489,14 @@ export async function installTokenServiceDriver(
         return true;
       });
     }
+  } else {
+    owner.bindStaticUpdateGuard((sourceRef, _agents, _signal, revisions) =>
+      checkProxySelection(sourceRef, revisions),
+    );
   }
-  if (delivery instanceof OpenShellCredentialProxyDriver) {
+  if (pair?.kind === "openshell") {
+    const { sandbox, proxy: delivery } = pair;
+    const sandboxId = sandbox.id;
     const { OpenShellCredentialDeliveryRefusedError } =
       await import("../drivers/credential-proxy/openshell/pushed-provider.ts");
     delivery.bindSourceVersionResolver((sourceRef, signal) =>
@@ -568,7 +580,7 @@ export async function installTokenServiceDriver(
             candidateRevision?.servicePrincipalId !== candidateAgent.servicePrincipalId ||
             candidateRevision.executionAdmission.version !== 8 ||
             candidateRevision.executionAdmission.mode !== "standalone" ||
-            candidateRevision.sandboxDriverId !== deliveryId ||
+            candidateRevision.sandboxDriverId !== sandboxId ||
             candidateDeployment?.proxyDriverId !== deliveryId ||
             // A Driver configuration change does not withdraw a running revision's authority.
             !sameStagedDriverAcrossConfiguration(candidateDeployment.driver, deliveryDriverRef) ||
@@ -717,7 +729,7 @@ export async function installTokenServiceDriver(
             resolved.revision,
             resolved.source,
             recipient.bindingRef,
-            "openshell",
+            drivers.sandboxDriver,
           );
           if (!approved) {
             refuseDelivery("repository_policy_changed");

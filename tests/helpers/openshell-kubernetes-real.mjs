@@ -1,5 +1,5 @@
 import { OPENSHELL_HARNESS_POD_LABEL_ALLOWLIST } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
-import { DEPLOYMENT_FAILURE_STEPS } from "../../packages/occ/src/deployment-failure-steps.ts";
+import { DEPLOYMENT_FAILURE_STEPS, runtimeFailureCause } from "../../packages/occ/src/index.ts";
 import { sha256Hex } from "../../packages/utils/src/index.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -20,7 +20,9 @@ import {
   withinDiagnosticDeadline,
 } from "./kubernetes-real.ts";
 import { readCodexPolicyThread } from "./codex-policy-thread-evidence.ts";
+import { diagnosticQuery } from "./openshell-worker-diagnostics.ts";
 import { runGatewayInstallation } from "./openshell-installation.ts";
+import { stockDestinationCa } from "./openshell-stock-destination-ca.ts";
 
 import { parseJson, record } from "./egress-observation-values.ts";
 import { appServerUrlShape, nativeFailureMarker } from "./egress-native-exec-observation.ts";
@@ -201,11 +203,17 @@ export function registerOpenShellInstallationCleanups(context, operations) {
 }
 
 export class OpenShellDeploymentFailedError extends Error {
-  constructor(revisionId, code, workerEvents = []) {
+  constructor(revisionId, code, { workerEvents = [], probeCause } = {}) {
     // Only emit codes from the controller's fixed deployment failure vocabulary.
     const reason =
       typeof code === "string" && Object.hasOwn(DEPLOYMENT_FAILURE_STEPS, code) ? code : undefined;
     let detail = reason;
+    if (reason === "RUNTIME_MODEL_PROBE_FAILED") {
+      const cause = runtimeFailureCause(probeCause);
+      if (cause) {
+        detail = `${reason}: ${cause.kind}${cause.detail ? ` ${cause.detail}` : ""}`;
+      }
+    }
     if (reason === "RUNTIME_CODEX_PERMISSION_POLICY_INCOMPATIBLE") {
       const completed = workerEvents.findLast(
         (event) =>
@@ -229,6 +237,67 @@ export class OpenShellDeploymentFailedError extends Error {
   }
 }
 
+/**
+ * @param {Parameters<typeof waitForOpenShellRevisionActivation>[0]} waitFor
+ * @param {{
+ *   description: string,
+ *   pool: import("pg").Pool,
+ *   namespaceId: string,
+ *   agentId: string,
+ *   revisionId: string,
+ *   events: readonly Readonly<Record<string, unknown>>[],
+ * }} options
+ */
+export function waitForOpenShellWorkerCompletion(waitFor, options) {
+  const { description, pool, namespaceId, agentId, revisionId, events } = options;
+  const workId = `agent_revision:${revisionId}:reconcile`;
+  const activated = (code) => code === "REVISION_ACTIVATED" || code === "REVISION_ALREADY_ACTIVE";
+  const completion = () =>
+    events.find(
+      (event) =>
+        event.event === "worker.completed" &&
+        event.namespaceId === namespaceId &&
+        event.agentId === agentId &&
+        event.revisionId === revisionId &&
+        event.workId === workId &&
+        event.outcome === "success" &&
+        activated(event.code),
+    );
+
+  // The pointer can appear before work finishes. Even the last retry can emit
+  // "retry", so only the original committed row can establish terminal failure.
+  let committed = false;
+  return waitFor(description, async () => {
+    const event = completion();
+    if (event || committed) {
+      return event;
+    }
+    const result = await diagnosticQuery(
+      pool,
+      `SELECT state, reason_code,
+              result_data #>> '{runtimeFailure,code}' AS runtime_code,
+              result_data #> '{runtimeFailure,cause}' AS runtime_cause
+       FROM occ.controller_work
+       WHERE namespace_id = $1 AND agent_id = $2 AND revision_id = $3
+         AND idempotency_key = $4 AND state IN ('failed_permanent', 'succeeded')`,
+      [namespaceId, agentId, revisionId, workId],
+    ).catch(() => undefined);
+    const row = result?.rows[0];
+    if (row) {
+      if (row.state !== "succeeded" || !activated(row.reason_code)) {
+        const probeCause =
+          row.state === "failed_permanent" && row.runtime_code === "MODEL_PROBE_FAILED"
+            ? row.runtime_cause
+            : undefined;
+        throw new OpenShellDeploymentFailedError(revisionId, row.reason_code, { probeCause });
+      }
+      committed = true;
+    }
+    // The event may arrive during the read. A successful row alone is insufficient.
+    return completion();
+  });
+}
+
 export function waitForOpenShellRevisionActivation(
   /** @type {(description: string | (() => string), read: () => Promise<unknown>) => Promise<unknown>} */ waitFor,
   /** @type {{
@@ -237,6 +306,7 @@ export function waitForOpenShellRevisionActivation(
    *   revisionId: string,
    *   workerEvents?: readonly Readonly<Record<string, unknown>>[],
    *   checkDeploymentBeforeActivation?: boolean,
+   *   requireDeploymentSuccess?: boolean,
    *   reportDeploymentStatusOnTimeout?: boolean,
    * }} */
   {
@@ -245,6 +315,7 @@ export function waitForOpenShellRevisionActivation(
     revisionId,
     workerEvents = [],
     checkDeploymentBeforeActivation = false,
+    requireDeploymentSuccess = false,
     reportDeploymentStatusOnTimeout = false,
   },
 ) {
@@ -254,28 +325,44 @@ export function waitForOpenShellRevisionActivation(
     lastDeploymentStatus === undefined
       ? description
       : `${description} (last deployment status: ${lastDeploymentStatus})`;
-  return waitFor(reportDeploymentStatusOnTimeout ? describeTimeout : description, async () => {
+  const readAgent = async () => {
     const observed = await request("GET", agentPath);
     assert.equal(observed.status, 200, "OpenShell Agent status read failed.");
-    if (observed.data.activeRevisionId === revisionId && !checkDeploymentBeforeActivation) {
-      return observed.data;
+    return observed.data;
+  };
+  return waitFor(reportDeploymentStatusOnTimeout ? describeTimeout : description, async () => {
+    const observed = requireDeploymentSuccess ? undefined : await readAgent();
+    if (
+      !requireDeploymentSuccess &&
+      observed.activeRevisionId === revisionId &&
+      !checkDeploymentBeforeActivation
+    ) {
+      return observed;
     }
     const deployment = await request("GET", `${agentPath}/deployments/${revisionId}`);
     assert.equal(deployment.status, 200, "OpenShell deployment status read failed.");
+    if (requireDeploymentSuccess) {
+      assert.ok(
+        deployment.data?.deploymentId === revisionId,
+        "Unexpected OpenShell deployment ID.",
+      );
+    }
     const status = deployment.data.status;
     if (status === "failed") {
-      throw new OpenShellDeploymentFailedError(
-        revisionId,
-        deployment.data.error?.code,
+      throw new OpenShellDeploymentFailedError(revisionId, deployment.data.error?.code, {
         workerEvents,
-      );
+      });
     }
     if (reportDeploymentStatusOnTimeout) {
       // Each completed read replaces the observation, including an unknown status.
       lastDeploymentStatus =
         status === "queued" || status === "running" || status === "succeeded" ? status : undefined;
     }
-    return observed.data.activeRevisionId === revisionId ? observed.data : undefined;
+    if (requireDeploymentSuccess && status !== "succeeded") {
+      return undefined;
+    }
+    const agent = requireDeploymentSuccess ? await readAgent() : observed;
+    return agent.activeRevisionId === revisionId ? agent : undefined;
   });
 }
 
@@ -746,6 +833,10 @@ function createOpenShellSandboxConfiguration({
 
 export function createOpenShellTokenServiceInstallationConfiguration(options) {
   const installation = createOpenShellSandboxConfiguration(options);
+  installation.drivers.credential_proxy = {
+    id: installation.drivers.sandbox.id,
+    implementation: "openshell",
+  };
   installation.drivers.token_service = { id: "occ", configuration: {} };
   return installation;
 }
@@ -1255,7 +1346,7 @@ export function createOpenShellKubernetesFixture({
    */
   async function installOpenShellGateway(
     namespace,
-    { sandboxServiceAccountName, extraTrustPem, upstreamProxy } = {},
+    { sandboxServiceAccountName, extraTrustPem, upstreamProxy, workspaceCaPem } = {},
   ) {
     await kubectl(
       "label",
@@ -1311,9 +1402,14 @@ export function createOpenShellKubernetesFixture({
         values.push("--set=sandboxServiceAccount.create=false");
         values.push(`--set-string=sandboxServiceAccount.name=${sandboxServiceAccountName}`);
       }
+      if (workspaceCaPem !== undefined) {
+        // Repository policy makes the supervisor verify the Workspace Gateway's certificate.
+        const name = "oce-workspace-gateway-ca";
+        const { configMap } = stockDestinationCa(namespace, name, workspaceCaPem);
+        await base.applyManifest(JSON.stringify(configMap));
+        values.push("--set-string=supervisor.network.additionalCaConfigMapName=" + name);
+      }
       if (upstreamProxy) {
-        // Only this disposable release trusts the controlled MCP provider. The supervisor still
-        // verifies the upstream TLS certificate and applies its normal request policy.
         const configMap = "test-mcp-provider-ca";
         await applyTrustBundle(namespace, configMap, upstreamProxy.caPem);
         values.push(
@@ -2018,7 +2114,13 @@ export function createOpenShellKubernetesFixture({
       }
 
       // While a command's terminal is awaited, running out of time leaves its outcome unknown.
-      timeout = setTimeout(() => commandDeadline ? unknownCommandOutcome() : fail(new Error("Codex harness turn timed out")), ${timeoutMs});
+      timeout = setTimeout(() => {
+        if (commandDeadline) return unknownCommandOutcome();
+        if (${gatewayTurn && observeFailure} && lastAcknowledged === "turn/start" && turnId) {
+          require("node:fs").writeSync(2, "Codex accepted turn timed out before terminal\n");
+        }
+        fail(new Error("Codex harness turn timed out"));
+      }, ${timeoutMs});
       try {
         socket = new WebSocket(appServerUrl, {
           headers: { authorization: "Bearer " + appServerToken },

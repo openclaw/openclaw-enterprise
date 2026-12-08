@@ -31,6 +31,7 @@ import {
 } from "../../apps/controller/src/drivers/plugin/managed-catalog.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
+import { waitFor, waitUntil } from "../helpers/wait-for.ts";
 import { deferred } from "../helpers/deferred.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { importedPluginPackage } from "../helpers/imported-plugin-package.mjs";
@@ -42,7 +43,7 @@ test(
   "saved Agent catalog discovery releases the database connection while reading Configuration",
   requiresPostgres,
   async (t) => {
-    const { controller, inject, pool, principal } = await createPostgresAgentApp(t, {
+    const { controller, inject, pool, principal, state } = await createPostgresAgentApp(t, {
       label: "plugin-discovery",
       authSecret: "plugin-discovery-postgres-auth-secret-minimum-32",
       poolOptions: { max: 1 },
@@ -65,6 +66,8 @@ test(
     });
     assert.equal(agent.statusCode, 201, agent.body);
 
+    // Isolate the connection check from asynchronous fixture creation records.
+    await waitUntil("setup audit delivery", () => state.auditDelivery.health().queuedEvents === 0);
     // A slow Configuration Driver must leave the only PostgreSQL connection available to other requests.
     const configuration = controller.selectedDriver("configuration");
     const read = configuration.read.bind(configuration);
@@ -456,7 +459,10 @@ test(
       ],
       runtime: { nativeWorkerSupport: "custom-image" },
     };
-    Object.assign(installation.drivers, { token_service: { id: owner.id, configuration: {} } });
+    Object.assign(installation.drivers, {
+      credential_proxy: { id: installation.drivers.sandbox.id, implementation: "openshell" },
+      token_service: { id: owner.id, configuration: {} },
+    });
     installation.drivers.compute.id = controller.selectedDriver("compute").id;
     Reflect.deleteProperty(installation.drivers.compute.configuration.network, "gatewayClients");
     Object.assign(installation.drivers.compute.configuration, {
@@ -510,7 +516,7 @@ test(
     assert.ok(delivery);
     const native = new OpenClawController(controller.installation, {
       state,
-      ...installationControllerOptions(runtime.installation),
+      ...installationControllerOptions(runtime),
       credentialSourceDelivery: delivery,
       namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
       backends: runtime.installation.backend,
@@ -776,13 +782,16 @@ test(
       });
     const denied = await memberPatch(body);
     assert.equal(denied.statusCode, 403, denied.body);
-    const deniedAudit = await pool.query(
-      `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
+    const deniedAudit = await waitFor("denied plugin update audit", async () => {
+      const observed = await pool.query(
+        `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
        FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND actor_id=$3
        AND action='openclaw.agents.update' AND kind='authorization_denial'
        AND details->'__occAuditMetadata'->>'requestId'=$4`,
-      [namespaceId, agentId, subjectId, denied.json().meta.requestId],
-    );
+        [namespaceId, agentId, subjectId, denied.json().meta.requestId],
+      );
+      return observed.rows.length >= 1 ? observed : undefined;
+    });
     assert.deepEqual(deniedAudit.rows, [
       {
         authorization: {

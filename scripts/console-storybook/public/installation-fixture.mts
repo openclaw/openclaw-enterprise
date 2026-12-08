@@ -13,6 +13,7 @@ type DriverConfigurationsScenario = {
 };
 
 type InstallationScenario = {
+  group?: string;
   nativeAdminSetup?: boolean;
   unsupportedProvisioning?: boolean;
   nativeWorkerSupport?: false | NonNullable<InstallationCapabilities["nativeWorkers"]>["support"];
@@ -21,6 +22,7 @@ type InstallationScenario = {
   openclawSettingRefusal?: string;
   sandboxDriverUnavailable?: boolean;
   deviceAuthorization?: true;
+  dedicatedModelDelivery?: "direct" | "interceptor" | "proxy" | null;
   modelCredentialSourcePresets?: InstallationCapabilities["modelCredentialSourcePresets"];
   pluginCatalogs?: InstallationCapabilities["pluginCatalogs"];
   pluginCapabilities?: NonNullable<
@@ -150,6 +152,21 @@ export function installationDriverConfigurations(scenario: DriverConfigurationsS
         actions: {},
       },
       {
+        capability: "credential_proxy",
+        driverId: "openshell-proxy",
+        implementation: "openshell",
+        scope: "installation",
+        key: "startup",
+        binding: "installation-startup",
+        configurationSchema: {
+          type: "object",
+          additionalProperties: false,
+          properties: {},
+        },
+        startupConfiguration: {},
+        actions: {},
+      },
+      {
         capability: "iam",
         driverId: "native-iam",
         implementation: "native",
@@ -180,6 +197,16 @@ export function installationFixture(
   scenario: InstallationScenario,
   createdAt: Installation["createdAt"],
 ): Installation {
+  const {
+    dedicatedModelDelivery = scenario.group === "Pages/Create Agent" ||
+    scenario.group === "Components/Credentials" ||
+    scenario.group === "Pages/Agent detail"
+      ? "proxy"
+      : undefined,
+  } = scenario;
+  const modelCredentialSourcePresets: InstallationCapabilities["modelCredentialSourcePresets"] =
+    scenario.modelCredentialSourcePresets ??
+    (dedicatedModelDelivery === "proxy" ? ["openai", "codex-pat"] : undefined);
   return {
     id: "ins_00000000-0000-4000-8000-000000000001",
     name: "Demo installation",
@@ -205,9 +232,8 @@ export function installationFixture(
             },
           }),
       ...(scenario.deviceAuthorization ? { deviceAuthorization: true } : {}),
-      ...(scenario.modelCredentialSourcePresets === undefined
-        ? {}
-        : { modelCredentialSourcePresets: scenario.modelCredentialSourcePresets }),
+      ...(dedicatedModelDelivery ? { dedicatedModelDelivery } : {}),
+      ...(modelCredentialSourcePresets ? { modelCredentialSourcePresets } : {}),
       pluginCatalogs:
         scenario.pluginCatalogs ??
         (scenario.pluginCapabilities
