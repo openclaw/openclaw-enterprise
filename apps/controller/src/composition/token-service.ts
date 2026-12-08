@@ -208,6 +208,9 @@ export async function installTokenServiceDriver(
     return owner;
   }
   const store = drivers.secretDriver;
+  if (!store) {
+    throw new Error("OCC TokenService requires a Secret Driver.");
+  }
   const role = options.role ?? "api";
   const storeIdentity = await credentialStoreIdentity(store, controller.installation.id, role);
   const instanceId = await controller.activateTokenServiceInstance(selection.id, storeIdentity);
@@ -852,11 +855,15 @@ async function maintainSources(
   while (!stop.aborted) {
     try {
       const result = await maintain(batchSize, cursor);
-      if (logger && (result.failed || result.deliveryFailed)) {
-        emitOccLogEvent(logger, {
-          event: `${kind}.maintenance-failed`,
-          code: result.failed ? renewalFailed : "CREDENTIAL_DELIVERY_FAILED",
-        });
+      for (const failure of result.failures) {
+        if (logger) {
+          emitOccLogEvent(logger, {
+            event: `${kind}.maintenance-failed`,
+            code: failure.delivery ? "CREDENTIAL_DELIVERY_FAILED" : renewalFailed,
+            namespaceId: failure.namespaceId,
+            credentialSourceId: failure.id,
+          });
+        }
       }
       cursor = result.cursor;
       if (cursor !== undefined) {

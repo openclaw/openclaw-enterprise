@@ -1195,6 +1195,8 @@ function openShellGitCase(mode: "configured" | "live") {
         repositoryAccess: writable(["write", "write"]),
       });
       assert.equal(wider.statusCode, 200, wider.body);
+      const undeployed = await create(writable(["write", "write"]));
+      assert.equal(undeployed.statusCode, 201, undeployed.body);
       await change("read");
       const rotate = () =>
         request("POST", `${base}/credential-sources/${binding.sourceRef.id}/rotate`);
@@ -1209,6 +1211,15 @@ function openShellGitCase(mode: "configured" | "live") {
       // A new Installation cap on the second repository still permits both
       // exact Read revisions, including renewal after the first loses access.
       await setLimit("read");
+      // Deploying a saved Write selection is refused with the lowered access as its cause.
+      const lowered = await request(
+        "POST",
+        `${base}/agents/${undeployed.json().data.id}/deploy`,
+        {},
+      );
+      assert.equal(lowered.statusCode, 409, lowered.body);
+      assert.equal(lowered.json().error.code, "RESOURCE_CONFLICT");
+      assert.match(lowered.json().error.message, /only Read access .* the Namespace grant/);
       const provider = await prepareOccTokenServiceProviderCopy({
         client: gatewayClient,
         workspace,
@@ -4740,13 +4751,18 @@ test(
       () => tightened.owner.resolveCredential(sharedSourceInstance, t.signal),
       /scope is no longer approved/,
     );
+    // The first refusal starts the wait. Check this Source before forcing rotation,
+    // since a forced refusal would suppress its next scheduled failure report.
+    assert.ok(tightened.owner instanceof OCCTokenServiceDriver);
+    const maintenance = await tightened.owner.maintainGitSources(100);
+    assert.equal(maintenance.failed, true);
+    assert.ok(maintenance.failures.some(({ id }) => id === sharedSourceId));
     await assert.rejects(
       () => tightened.owner.forceRefresh(sharedSourceInstance, t.signal),
       /scope is no longer approved/,
     );
-    assert.ok(tightened.owner instanceof OCCTokenServiceDriver);
-    const maintenance = await tightened.owner.maintainGitSources(10);
-    assert.equal(maintenance.failed, true);
+    const waiting = await tightened.owner.maintainGitSources(100);
+    assert.ok(!waiting.failures.some(({ id }) => id === sharedSourceId));
     assert.equal(github.issuesOfTokens.length, mintsBeforeTightenedCheck);
 
     // Also verify the earlier org-a/app ceiling rejects the org-b shared Source without minting.
@@ -5559,8 +5575,12 @@ test(
     const revocationsBeforeBound = github.trace.filter(
       ({ method, target }) => method === "DELETE" && target === "/installation/token",
     ).length;
-    // The scheduled maintenance loop logs GIT_SOURCE_RENEWAL_FAILED whenever this reports failed.
-    assert.equal((await owner.maintainGitSources(100)).failed, true);
+    // Maintenance rechecks scope on each scan but reports a withdrawn grant once per wait.
+    const scan = await owner.maintainGitSources(100);
+    assert.equal(scan.failed, true);
+    assert.ok(scan.failures.some(({ id }) => id === boundSourceId));
+    const waiting = await owner.maintainGitSources(100);
+    assert.ok(!waiting.failures.some(({ id }) => id === boundSourceId));
     await assert.rejects(
       () => owner.forceRefresh(boundInstance, t.signal),
       /The GitHub App Source scope is no longer approved\./,
@@ -6111,17 +6131,7 @@ for (const scenario of actionsAdmissionCases) {
         const workerPool = new pg.Pool({ connectionString: caseDatabaseUrl });
         const worker = createControllerWorker({
           pool: workerPool,
-          drivers: {
-            ...workerRuntime,
-            installation: {
-              ...workerRuntime.installation,
-              drivers: {
-                ...workerRuntime.installation.drivers,
-                secret: { ...workerRuntime.installation.drivers.secret, id: driver.id },
-              },
-            },
-            secretDriver: driver,
-          },
+          drivers: withInstallationSecret(workerRuntime, driver),
           githubAppIssuerOptions: { apiOrigin, ca: tls.ca, clock },
           pollIntervalMs: 15,
           maxAttempts: 1,
