@@ -16,6 +16,8 @@ On a fresh evaluation cluster, install in this order.
 
 ## Prepare the cluster
 
+Before installing or reusing Envoy Gateway, check the [routing requirements](workspace-routing.md#requirements). Use a supported controller with the [privilege escalation fix](https://github.com/envoyproxy/gateway/security/advisories/GHSA-gmx8-fhfh-mgjx). Keep optional channel egress disabled in this example.
+
 Follow [Amazon EKS](eks-openshell-setup.md) or [Kubernetes](kubernetes-setup.md) through the GatewayClass check in step 1. Return here before prerequisite diagnosis or step 2. Keep the protected Bash session, private kubeconfig and release checkout.
 
 - Skip the manual installs of Agent Sandbox and OpenShell. If either already has an owner, keep that owner. Skip that Application and verify the existing service.
@@ -23,7 +25,7 @@ Follow [Amazon EKS](eks-openshell-setup.md) or [Kubernetes](kubernetes-setup.md)
 
 Check these cluster requirements before syncing.
 
-- Prepare PostgreSQL, storage and enforced network policy. Install [cert-manager, Gateway API, Envoy Gateway and their custom resource definitions (CRDs)](workspace-routing.md#requirements) once. Check the Envoy Gateway controller against the [privilege escalation advisory](https://github.com/envoyproxy/gateway/security/advisories/GHSA-gmx8-fhfh-mgjx) before granting Argo access. Use `envoy-gateway-system` for Envoy Gateway and wait for it to accept GatewayClass `eg`. On EKS, check [service port and egress restrictions](eks-openshell-installation.md#check-network-policy-coverage). For k3d use a disposable cluster and test storage. Local success cannot establish EKS isolation.
+- Prepare PostgreSQL, storage and enforced network policy. Install [cert-manager, Gateway API, Envoy Gateway and their custom resource definitions (CRDs)](workspace-routing.md#requirements) once. Use `envoy-gateway-system` for Envoy Gateway and wait for it to accept GatewayClass `eg`. On EKS, check [service port and egress restrictions](eks-openshell-installation.md#check-network-policy-coverage). For k3d use a disposable cluster and test storage. Local success cannot establish EKS isolation.
 - Use Argo CD on the target cluster. For a new instance, follow [Argo CD setup and CLI login](https://argo-cd.readthedocs.io/en/stable/getting_started/) with the [3.6.4 manifest](https://github.com/argoproj/argo-cd/blob/v3.6.4/manifests/install.yaml), namespace `argocd` and matching CLI. Allow the Argo CD repository server to read the chart repositories. Restrict changes and sync access to trusted platform operators. Both dependency charts grant cluster permissions.
 - Use the example project or an equivalent policy. Review the cluster roles, bindings and CRDs. **If another team owns the Sandbox APIs or conversion webhook, skip the entire Agent Sandbox Application.** Its controller patches the conversion service and CA on all four webhook CRDs, even if you skip rendering CRDs. Leave extensions unused in this example.
 - Prepare `agent-sandbox-system` and `oce-system` before syncing. For each missing namespace, run `kubectl --kubeconfig "${KUBECONFIG:?}" --context "${CONTEXT:?}" create namespace NAME` with its name. Both Applications leave namespace creation off. Keep the names and the `cluster.local` DNS domain. The webhook, Gateway callback and certificates depend on them.
