@@ -187,9 +187,11 @@ comparison. For containerd, `scripts/upgrade-image-identity.py` exports the load
 manifest and config, verifies their hashes and matches the original config,
 including ordered layer diff IDs.
 
-Startup rehashes download clients. With fresh state and networking disabled, the
-default Agent user checks Rustup, compiles and runs Rust and Go, and runs
-JavaScript with Bun. Native runtime smoke fails if the Gateway restart tests
+Startup rehashes download clients. With fresh state and no network, the default
+Agent user runs selected tools (none by default) and checks that unselected
+tools are absent at their inventory paths.
+
+Native runtime smoke fails if the Gateway restart tests
 exceed the first-turn memory budget or cannot measure the peak in the expected
 cgroup. Ordinary local tests can skip unavailable readings. For earlier receipts,
 check both architectures’ logs. A skip leaves the budget unknown.
