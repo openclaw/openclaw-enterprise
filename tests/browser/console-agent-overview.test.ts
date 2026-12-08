@@ -5485,6 +5485,7 @@ test("Share Agent is on the Access tab, not the overview", async (t) => {
     "Plugins",
     "Channels",
     "Workspace files",
+    "Automations",
     "Policy denials",
     "Deployment",
     "Logs",

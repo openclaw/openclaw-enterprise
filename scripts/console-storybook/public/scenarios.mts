@@ -110,6 +110,7 @@ type LocalScenario = Parameters<typeof createAgentLifecycle>[0] &
     observabilityUrl?: string;
     observabilityDenied?: boolean;
     readOnlyPermissionSummary?: boolean;
+    automations?: "empty" | "populated";
     hideAgentRevisions?: boolean;
     agentCreateRestricted?: boolean;
     emptyNamespaces?: boolean;
@@ -299,6 +300,54 @@ const deploymentRefocusSteps = [
 ];
 
 const authoredScenarios = {
+  agentAutomations: {
+    group: "Pages/Agent detail",
+    name: "Automations",
+    path: `${revision}&tab=automations`,
+    deployed: true,
+    automations: "populated",
+    description: "Manage scheduled prompts for the running Agent.",
+    steps: [
+      "Choose New automation. Enter a name and prompt, and turn Enabled off before creating it.",
+      "Check that the new job is Paused. Open Run history, then close it and edit the job.",
+      "Delete the sample job and verify its row disappears.",
+    ],
+  } satisfies LocalScenario,
+  agentAutomationsEmpty: {
+    group: "Pages/Agent detail",
+    name: "Automations empty",
+    path: `${revision}&tab=automations`,
+    deployed: true,
+    automations: "empty",
+    description: "A running Agent has no scheduled prompts yet.",
+  } satisfies LocalScenario,
+  agentAutomationsLoading: {
+    group: "Pages/Agent detail",
+    name: "Automations loading",
+    path: `${revision}&tab=automations`,
+    deployed: true,
+    automations: "populated",
+    description: "The Gateway job list is still loading.",
+    rules: [{ suffix: "/automations", hold: true }],
+  } satisfies LocalScenario,
+  agentAutomationsUnavailable: {
+    group: "Pages/Agent detail",
+    name: "Automations Gateway unavailable",
+    path: `${revision}&tab=automations`,
+    deployed: true,
+    automations: "populated",
+    description: "The Agent's private Gateway route is temporarily unavailable.",
+    rules: [{ suffix: "/automations", status: 503, code: "DEPENDENCY_UNAVAILABLE", once: true }],
+  } satisfies LocalScenario,
+  agentAutomationsDenied: {
+    group: "Pages/Agent detail",
+    name: "Automations access denied",
+    path: `${revision}&tab=automations`,
+    deployed: true,
+    automations: "populated",
+    description: "A member can see the Agent but cannot operate its automations.",
+    rules: [{ suffix: "/automations", status: 403, code: "FORBIDDEN" }],
+  } satisfies LocalScenario,
   runtimeImages: {
     group: "Pages/Navigation",
     name: "Debug runtime images",

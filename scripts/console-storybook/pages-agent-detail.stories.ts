@@ -10,6 +10,11 @@ export const SelectImportedRelease = story("pluginImportAgent");
 export const Draft = story("draft");
 export const Layout = story("agentDetailLayout");
 export const NativeHeaderRefresh = story("nativeHeaderRefresh");
+export const Automations = story("agentAutomations");
+export const AutomationsEmpty = story("agentAutomationsEmpty");
+export const AutomationsLoading = story("agentAutomationsLoading");
+export const AutomationsGatewayUnavailable = story("agentAutomationsUnavailable");
+export const AutomationsAccessDenied = story("agentAutomationsDenied");
 export const ChannelsAccessUnconfirmedOnRefocus = story("channelsAccessUnconfirmedOnRefocus", {
   openInNewTab: true,
 });

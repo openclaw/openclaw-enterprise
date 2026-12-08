@@ -1751,7 +1751,10 @@ test("Agent stop keeps a used card for a viewer who reads no version", async (t)
   const tabs = page.getByRole("tablist", { name: "Agent configuration views" });
   // Agent operate keeps the live workspace and Stop available without AgentRevision read.
   await tabs.getByRole("tab", { name: "Workspace files", selected: true }).waitFor();
-  assert.deepEqual(await tabs.getByRole("tab").allTextContents(), ["Workspace files"]);
+  assert.deepEqual(await tabs.getByRole("tab").allTextContents(), [
+    "Workspace files",
+    "Automations",
+  ]);
   assert.equal(await page.getByRole("button", { name: "Open draft" }).count(), 0);
   assert.equal(await page.getByLabel("Viewing version", { exact: true }).isVisible(), false);
   assert.equal(
@@ -2657,6 +2660,7 @@ test("a reader without update views the version draft read-only", async (t) => {
     "Plugins",
     "Channels",
     "Workspace files",
+    "Automations",
     "Deployment",
   ]);
   await tabs.getByRole("tab", { name: "Workspace files" }).click();

@@ -1,8 +1,22 @@
-# Agent automation API
+# Agent automations
 
-Use the Agent automation API to create and manage native OpenClaw cron jobs.
+Use the Console or the Agent automation API to create and manage native
+OpenClaw cron jobs.
 The Agent must be running. Each request requires a human session with
 `operate` permission on that exact Agent. Service keys are not accepted.
+
+## Manage automations in the Console
+
+Open a running Agent, select **Automations**, then select **New automation**.
+Enter a name, prompt, and schedule. Clear **Enabled** to save a paused job.
+From the list, open **Run history** or edit, enable, pause, or delete a job.
+
+The Console saves jobs in the Agent's native Gateway. Teammates with
+`agent:administer` can see the same jobs in the OpenClaw Control UI's
+**Automations** tab. Scheduled jobs created through OCC use the Gateway's
+native execution policy under its machine identity.
+
+## API operations
 
 All paths start with
 `/namespaces/{namespaceId}/agents/{agentId}/automations`.
