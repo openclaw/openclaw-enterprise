@@ -19,7 +19,7 @@ const placementFromDescription = runInNewContext(
 const session = { key: "agent:main:identity-proof", sessionId: "owned-session" };
 const ownedPlacement = { state: "active", environmentId: "owned-environment" };
 
-test("only a verified provisioning session can tolerate a short gap in Gateway reads", () => {
+test("only a verified startup session can tolerate a short gap in Gateway reads", () => {
   const retry = runInNewContext(
     `(${nativePlacementReadRetryable.toString()})`,
   ) as typeof nativePlacementReadRetryable;
@@ -41,12 +41,22 @@ test("only a verified provisioning session can tolerate a short gap in Gateway r
       }).proofError,
     });
   const unavailable = { code: "UNAVAILABLE", message: "worker unavailable" };
-  for (const failures of [1, 2, 3]) {
-    assert.equal(canReadAgain(unavailable, true, "provisioning", failures), true);
+  for (const state of ["syncing", "provisioning", "requested", "starting"]) {
+    for (const failures of [1, 2, 3]) {
+      assert.equal(canReadAgain(unavailable, true, state, failures), true, state);
+    }
+    assert.equal(canReadAgain(unavailable, true, state, 4), false);
+    assert.equal(canReadAgain(unavailable, false, state, 1), false);
   }
-  assert.equal(canReadAgain(unavailable, true, "provisioning", 4), false);
-  assert.equal(canReadAgain(unavailable, false, "provisioning", 1), false);
-  for (const state of [undefined, "active", "failed", "reclaimed", "local"]) {
+  for (const state of [
+    undefined,
+    "active",
+    "failed",
+    "reclaimed",
+    "local",
+    "draining",
+    "reconciling",
+  ]) {
     assert.equal(canReadAgain(unavailable, true, state, 1), false);
   }
   for (const error of [
@@ -60,6 +70,10 @@ test("only a verified provisioning session can tolerate a short gap in Gateway r
     },
     { ...unavailable, message: "Native runtime credential is unavailable" },
     { ...unavailable, message: "HTTP 403" },
+    { ...unavailable, message: "permission denied" },
+    { ...unavailable, message: "Forbidden" },
+    { ...unavailable, message: "Session identity mismatch" },
+    { ...unavailable, message: "Missing credentials" },
     { ...unavailable, message: "Invalid API key" },
     {
       ...unavailable,

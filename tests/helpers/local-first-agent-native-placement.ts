@@ -305,10 +305,14 @@ export function nativePlacementReadRetryable(
   // Before a matching session is observed, only the explicit generation race
   // above permits another read. Surface typed refusals and recognized errors immediately.
   return (
-    read?.placementState === "provisioning" &&
+    typeof read?.placementState === "string" &&
+    ["requested", "provisioning", "syncing", "starting"].includes(read.placementState) &&
     read.proofError === "other" &&
     typeof message === "string" &&
-    message.length > 0 &&
+    message.trim().length > 0 &&
+    !/credential|permission|forbidden|unauthori[sz]ed|access denied|identity mismatch/i.test(
+      message,
+    ) &&
     message !== "Error: Session model catalog is unavailable; refresh and try again."
   );
 }
