@@ -716,13 +716,29 @@ async function callbackStatuses(
   ca: string,
 ): Promise<{ post: number; get: number }> {
   const namespace = stack.state.platformNamespace;
+  // Channel egress owns another Gateway in this namespace, so select the Envoy Service of the
+  // Gateway that has the public listener.
+  const { stdout: gateways } = await kubectl(stack, [
+    "-n",
+    routing.gatewayNamespace,
+    "get",
+    "gateway",
+    "-o",
+    "json",
+  ]);
+  const published = (
+    JSON.parse(gateways) as {
+      items: { metadata: { name: string }; spec?: { listeners?: { name?: string }[] } }[];
+    }
+  ).items.filter((item) => item.spec?.listeners?.some(({ name }) => name === "public"));
+  assert.equal(published.length, 1, "one Gateway must have the public listener");
   const { stdout: service } = await kubectl(stack, [
     "-n",
     routing.envoyNamespace,
     "get",
     "service",
     "-l",
-    `gateway.envoyproxy.io/owning-gateway-namespace=${routing.gatewayNamespace}`,
+    `gateway.envoyproxy.io/owning-gateway-namespace=${routing.gatewayNamespace},gateway.envoyproxy.io/owning-gateway-name=${published[0]!.metadata.name}`,
     "-o",
     "jsonpath={.items[0].metadata.name}",
   ]);
