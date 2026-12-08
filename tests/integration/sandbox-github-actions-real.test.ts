@@ -55,7 +55,36 @@ if (action === "before") {
   if (exists && (!fs.lstatSync(directory).isDirectory() || fs.lstatSync(directory).isSymbolicLink())) {
     throw Error("Unsafe proof directory");
   }
-  if (action === "cleanup") {
+  if (action === "diagnostic") {
+    const diagnostics = { directoryExists: exists, files: {}, errors: {}, step: "unknown", exitCode: null };
+    for (const name of ["run.json", "artifact-list.json", "job.log", "artifact.zip", "complete", "status", "run-error", "list-error", "log-error", "artifact-error"]) {
+      const file = path.join(directory, name);
+      const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+      diagnostics.files[name] = { exists: Boolean(stat), bytes: stat?.size ?? 0, regular: Boolean(stat?.isFile()) };
+      if (!stat?.isFile() || stat.isSymbolicLink() || stat.size > 16384 || !(name.endsWith("-error") || name === "status")) continue;
+      const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+      let value;
+      try { value = fs.readFileSync(fd, "utf8"); } finally { fs.closeSync(fd); }
+      if (name === "status") {
+        const match = /^(placeholder|run|list|log|artifact|complete):([0-9]{1,3})$/.exec(value.trim());
+        if (match && Number(match[2]) <= 255) { diagnostics.step = match[1]; diagnostics.exitCode = Number(match[2]); }
+      } else {
+        diagnostics.errors[name] = {
+          httpStatus: [...new Set([...value.matchAll(/HTTP[^0-9]{0,4}([45][0-9]{2})/gi)].map(m => Number(m[1])))],
+          hints: [
+            ["tls-trust", /unknown authority|unknown ca|certificate verify|certificate signed|unable to get local issuer/i],
+            ["policy-denial", /denied|forbidden|not allowed|policy/i],
+            ["command-missing", /not found|no such file|not recognized/i],
+            ["permission", /permission denied|operation not permitted/i],
+            ["timeout", /timed out|timeout/i],
+            ["connection", /connection refused|connection reset|socket hang up|resolve host/i],
+            ["authentication", /authentication|bad credentials|not logged|auth login/i],
+          ].filter(([, pattern]) => pattern.test(value)).map(([name]) => name),
+        };
+      }
+    }
+    console.log(JSON.stringify(diagnostics));
+  } else if (action === "cleanup") {
     fs.rmSync(directory, { recursive: true, force: true });
     console.log("removed");
   } else {
@@ -287,11 +316,13 @@ for (const [driver, name] of [
       // gh follows GitHub's redirects internally. No Location header or signed URL
       // enters a prompt, argv, model response or evidence. Reference hashes stay here.
       const script =
-        `set -eu\nset +x\numask 077\nunset GH_DEBUG DEBUG\nmkdir '${output}'\ntest -n "\${GITHUB_TOKEN:-}"\n` +
-        `GH_TOKEN="$GITHUB_TOKEN" GH_PROMPT_DISABLED=1 timeout 90 /usr/local/bin/gh api --hostname github.com --method GET 'repos/${fixture.repository}/actions/runs/${fixture.runId}' > '${output}/run.json' 2> '${output}/run-error'\n` +
-        `GH_TOKEN="$GITHUB_TOKEN" GH_PROMPT_DISABLED=1 timeout 90 /usr/local/bin/gh api --hostname github.com --method GET 'repos/${fixture.repository}/actions/artifacts?per_page=1' > '${output}/artifact-list.json' 2> '${output}/list-error'\n` +
-        `GH_TOKEN="$GITHUB_TOKEN" GH_PROMPT_DISABLED=1 timeout 90 /usr/local/bin/gh api --hostname github.com --method GET 'repos/${fixture.repository}/actions/jobs/${fixture.jobId}/logs' > '${output}/job.log' 2> '${output}/log-error'\n` +
-        `GH_TOKEN="$GITHUB_TOKEN" GH_PROMPT_DISABLED=1 timeout 90 /usr/local/bin/gh api --hostname github.com --method GET 'repos/${fixture.repository}/actions/artifacts/${fixture.artifactId}/zip' > '${output}/artifact.zip' 2> '${output}/artifact-error'\n` +
+        `set -eu\nset +x\numask 077\nunset GH_DEBUG DEBUG\nmkdir '${output}'\nstep=placeholder\n` +
+        `trap 'status=$?; printf "%s:%s" "$step" "$status" > "${output}/status"' EXIT\n` +
+        `test -n "\${GITHUB_TOKEN:-}"\nstep=run\n` +
+        `GH_TOKEN="$GITHUB_TOKEN" GH_PROMPT_DISABLED=1 /usr/local/bin/gh api --hostname github.com --method GET 'repos/${fixture.repository}/actions/runs/${fixture.runId}' > '${output}/run.json' 2> '${output}/run-error'\nstep=list\n` +
+        `GH_TOKEN="$GITHUB_TOKEN" GH_PROMPT_DISABLED=1 /usr/local/bin/gh api --hostname github.com --method GET 'repos/${fixture.repository}/actions/artifacts?per_page=1' > '${output}/artifact-list.json' 2> '${output}/list-error'\nstep=log\n` +
+        `GH_TOKEN="$GITHUB_TOKEN" GH_PROMPT_DISABLED=1 /usr/local/bin/gh api --hostname github.com --method GET 'repos/${fixture.repository}/actions/jobs/${fixture.jobId}/logs' > '${output}/job.log' 2> '${output}/log-error'\nstep=artifact\n` +
+        `GH_TOKEN="$GITHUB_TOKEN" GH_PROMPT_DISABLED=1 /usr/local/bin/gh api --hostname github.com --method GET 'repos/${fixture.repository}/actions/artifacts/${fixture.artifactId}/zip' > '${output}/artifact.zip' 2> '${output}/artifact-error'\nstep=complete\n` +
         `printf '%s' '${proof}' > '${output}/complete'\nprintf '%s\\n' 'DOWNLOADS_COMPLETE'`;
       const reply = await request(`/agents/${agent.agentId}/chat`, {
         user: `ACTIONS_PROOF_${randomUUID()}`,
@@ -307,6 +338,27 @@ for (const [driver, name] of [
       });
       assert.ok(reply.choices?.[0]?.message?.role === "assistant", "Expected a real Agent reply.");
       assert.equal(await identity(), uid, "The Harness Pod changed during the download.");
+      const response = reply.choices[0].message.content;
+      const diagnostics = JSON.parse(observe("diagnostic"));
+      // Diagnostics contain fixed file names, sizes, enums and HTTP status codes,
+      // never a model response, response body, error text or redirect URL.
+      t.diagnostic(
+        JSON.stringify({
+          driver,
+          assistantCompletion:
+            typeof response === "string" && response.trim() === "DOWNLOADS_COMPLETE",
+          assistantApprovalHint:
+            typeof response === "string" &&
+            /approval|approve|permission/.test(response.toLowerCase()),
+          ...diagnostics,
+        }),
+      );
+      assert.ok(
+        diagnostics.step === "complete" &&
+          diagnostics.exitCode === 0 &&
+          diagnostics.files.complete?.exists,
+        "The Agent download script did not complete; inspect its classified step diagnostics.",
+      );
       const files = JSON.parse(observe("read")) as Record<string, string>;
       assert.ok(
         Buffer.from(files.complete!, "base64").toString() === proof,
