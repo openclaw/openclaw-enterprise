@@ -34,6 +34,27 @@ Keep ordinary Slack user and channel IDs in Configuration.
 [ServiceAccounts](../../docs/reference/service-accounts.md) now store the issued Source ID.
 [#7347](https://github.com/openclaw/openclaw-enterprise/pull/7347) removed manual Secret attachments.
 
+## Development mode
+
+[#8235](https://github.com/openclaw/openclaw-enterprise/pull/8235) implements
+[per-deployment consent](../rfcs/20261205-development-mode.md). The
+[deployment reference](../../docs/reference/agents/deployment.md#development-mode)
+lists the three conditions. Plain Kubernetes Codex and the default Strands
+receiver can use a static Source with consent.
+
+- **Admission.** The SSH deployment test refuses a credential-free Embedded
+  Agent until the deployer opts in. The Console test does the same for Codex
+  without a Sandbox. PostgreSQL cases cover a shared webhook, the copyable Git
+  broker token and an isolated Gateway that needs no opt-in.
+- **Retries and changes.** First deployment and guided creation reject a changed
+  choice on replay. The Worker refuses a queued interceptor revision if the
+  Installation switches to the direct receiver. The original owner can finish
+  cleanup. Revoking Source access also blocks launch. Opting in cannot authorize
+  a renewable credential for direct delivery.
+- **Limits.** The Worker cases use real PostgreSQL and controlled runtime
+  services. Verify isolation in a confined Box before relying on the stock
+  interceptor. A failed Proxy request must never select direct delivery.
+
 ## Public Secret retirement
 
 - [x] [Model bindings](https://github.com/openclaw/openclaw-enterprise/pull/8235)

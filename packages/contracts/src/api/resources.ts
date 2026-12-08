@@ -934,8 +934,6 @@ export const AgentCallerPermissionsResponse = Type.Object(
   { additionalProperties: false },
 );
 
-// Kept apart from the Agent answer, which list pages read for each row: this one reads every
-// readable Secret in the Namespace.
 export const NamespaceAgentCapabilitiesResponse = Type.Object(
   {
     data: Type.Object(

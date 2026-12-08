@@ -421,6 +421,34 @@ test(
           assert.equal(stopped.state, "succeeded", stopped.reason_code ?? "");
           assert.equal(harness.hasObject("Secret", copyName), false);
         });
+
+        if (stockLauncher) {
+          // The operator changes placement after admission. A queued interceptor
+          // revision cannot give its key to the receiver without a new deployment.
+          const queued = await request("POST", `${path}/deploy`, {}, 202, box.app);
+          const receiver = await mountStockBox(
+            subtest,
+            stockBoxInstallation({ stockLauncher: false, providerHarness: "pod-spec" }),
+          );
+          const creates = core.calls.createNamespacedSecret;
+          const queue = new PostgresWorkQueue(pool);
+          const workId = `agent_revision:${queued.id}:reconcile`;
+          await withWorker(receiver.drivers, async () => {
+            const attempt = await waitFor("the queued deployment refusal", () =>
+              queue.findWorkAttempt(workId),
+            );
+            assert.equal(attempt.refusal, "DEVELOPMENT_MODE_REQUIRED");
+            assert.equal(core.calls.createNamespacedSecret, creates);
+          });
+          // Only the original owner can confirm cleanup and settle the refusal.
+          await withWorker(box.drivers, async () => {
+            const failed = await waitFor("the original owner to finish cleanup", async () => {
+              const work = await queue.findWork(workId);
+              return work?.state === "failed_permanent" ? work : undefined;
+            });
+            assert.equal(failed.reasonCode, "DEVELOPMENT_MODE_REQUIRED");
+          });
+        }
       });
     }
 

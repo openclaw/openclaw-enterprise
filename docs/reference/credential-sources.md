@@ -53,16 +53,16 @@ deployment on the merged code and a genuine Codex PAT turn remain unverified. [C
 
 ### Codex account model requests
 
-OCC adds the exact requests below for every Sandbox process; the
-Installation ceiling does not gate them. The built-in Codex account Source
-permits only `chatgpt.com:443`:
+For the built-in Codex device login, OCC grants every Sandbox process these
+base requests on `chatgpt.com:443`. The Installation ceiling does not restrict them.
 
 - `POST /backend-api/codex/responses`
 - `GET /backend-api/wham/accounts/check`
 - `GET /backend-api/wham/config/bundle`
 
-Alternate workspace origins are refused. The OpenShell HTTPS substitution limit
-above applies to these matches.
+Enabled hosted plugins add [selected requests](drivers/codex-plugin.md#hosted-plugin-requests)
+on the same origin. OCC refuses alternate workspace origins. The OpenShell
+HTTPS substitution limit above applies to all these requests.
 
 ## Register a source
 
@@ -130,11 +130,11 @@ OCC qualifies the complete policy against the selected OpenShell Sandbox and Cre
 
 ## Use a Codex PAT Source
 
-Bind a static `codex-pat` Source for model access. First deployment can use the
-[seven fixed PAT requests](credential-sources/managed-static.md#codex-pat) allowed
-by the Installation. A dedicated Agent with an enabled hosted plugin also receives its [selected plugin requests](drivers/codex-plugin.md#hosted-requests-with-a-managed-pat). The PAT reference describes the temporary transport exception.
-For hosted Apps, [enroll the PAT](../guides/deploy/credential-lifecycle.md#enroll-a-codex-pat-source)
-and grant the caller Source operate access. The Codex Plugin Driver verifies the account with the issuer. This covers Codex hosted Apps, which use their own catalog.
+A static `codex-pat` model Source grants [seven base requests](credential-sources/managed-static.md#codex-pat)
+with a temporary transport exception. Enabled hosted plugins add
+[selected requests](drivers/codex-plugin.md#hosted-plugin-requests).
+For hosted discovery, [enroll the PAT](../guides/deploy/credential-lifecycle.md#enroll-a-codex-pat-source)
+and grant the caller Source `operate`. The Codex Plugin Driver verifies the account with the issuer.
 
 ## Update a source
 

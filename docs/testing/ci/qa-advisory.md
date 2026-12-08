@@ -87,19 +87,19 @@ Use the [scratch fixture](../openshell.md#openshell-sandbox). TokenService delet
 
 ### Harness destination overrides
 
-`harness-overrides` runs dedicated Codex and OpenClaw on Kubernetes/OpenShell. It
-deploys two Agents with distinct authorized model endpoints and a third that inherits
-the default, runs real model turns, restarts controllers with changed and removed
-defaults, then withdraws one Agent's source while peers serve.
-
 Set `OCC_TEST_QA_INSTALLATION=kubernetes`, `OCC_TEST_QA_PRESET=all` and
-`OCC_TEST_QA_SCENARIOS=harness-overrides`. Supply two authorized HTTPS port-443
-endpoints (`OCC_TEST_QA_HARNESS_ENDPOINT_A` and `_B`), protected API-key paths
-(`OCC_TEST_QA_HARNESS_KEY_FILE_A` and `_B`) and a model authorized at both
-(`OCC_TEST_QA_HARNESS_MODEL`). Use normal source-built QA images and disposable
-cluster prerequisites. Missing inputs fail before setup. Select explicitly until
-both destinations have hosted credentials. PR checks cover HTTP and PostgreSQL
-overrides; no independent upstream access logs are collected.
+`OCC_TEST_QA_SCENARIOS=harness-overrides`. Supply distinct authorized HTTPS base
+URLs (DNS, port 443, ending in `/v1`) in `OCC_TEST_QA_HARNESS_ENDPOINT_A` and
+`_B`, protected key paths in `OCC_TEST_QA_HARNESS_KEY_FILE_A` and `_B`, and a
+shared model in `OCC_TEST_QA_HARNESS_MODEL`.
+
+On disposable OpenShell, QA grants each Agent use of a static Source restricted
+to its Responses endpoint. Dedicated Codex inherits the Installation default.
+Dedicated OpenClaw inherits its Configuration. QA checks overrides, real turns
+across restarts and refusal of unapproved defaults. It verifies that OCC reports
+withdrawal for the selected revision and that peer Agents still serve turns.
+QA does not inspect the Sandbox independently, attempt a turn on the withdrawn
+revision or collect upstream access logs.
 
 ### OpenShell file coverage
 

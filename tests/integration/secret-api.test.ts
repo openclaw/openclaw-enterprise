@@ -848,7 +848,7 @@ test("Gateway Source bindings use exact grants, preserve reusable static Sources
     { body: { development: true } },
   );
   assert.equal(unsupportedDeploy.status, 409, JSON.stringify(unsupportedDeploy.body));
-  assert.match(responseError(unsupportedDeploy).message, /do not support Gateway Source delivery/);
+  assert.match(responseError(unsupportedDeploy).message, /do not support direct Source delivery/);
   assert.equal(ownerReads.mock.callCount(), 0, "unqualified delivery must not read Source custody");
 });
 
