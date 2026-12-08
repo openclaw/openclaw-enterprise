@@ -162,8 +162,15 @@
 {{- if not (has $key (list "domains" "tlsSecretName" "listenerPort" "externalPort" "ingressPeers")) -}}{{- fail (printf "unknown gatewayRouting.public.%s" $key) -}}{{- end -}}
 {{- end -}}
 {{- range $key, $_ := $routing.private -}}
-{{- if not (has $key (list "hostname" "apiKeySecretName" "caSecretName" "caSecretKey" "tlsSecretName" "remoteNodeCidrs" "issuerRef" "listenerPort" "endpointPort")) -}}{{- fail (printf "unknown gatewayRouting.private.%s" $key) -}}{{- end -}}
+{{- if not (has $key (list "hostname" "apiKeySecretName" "caSecretName" "caSecretKey" "tlsSecretName" "remoteNodeCidrs" "issuerRef" "listenerPort" "endpointPort" "certificateProfile")) -}}{{- fail (printf "unknown gatewayRouting.private.%s" $key) -}}{{- end -}}
 {{- end -}}
+{{- $certificateProfile := "" -}}
+{{- if hasKey $routing.private "certificateProfile" -}}
+{{- $certificateProfile = $routing.private.certificateProfile -}}
+{{- end -}}
+{{- include "openclaw.requireString" (dict "label" "gatewayRouting.private.certificateProfile" "value" $certificateProfile) -}}
+{{- if not (has $certificateProfile (list "" "ecdsa-p384-sha384-v1")) -}}{{- fail "gatewayRouting.private.certificateProfile must be empty or ecdsa-p384-sha384-v1" -}}{{- end -}}
+{{- if and $certificateProfile (or (not $routing.enabled) (not $routing.private.issuerRef.name) (not $routing.private.caSecretName) (not $routing.private.caSecretKey)) -}}{{- fail "gatewayRouting.private.certificateProfile requires enabled private routing, an explicit issuerRef.name and an explicit public CA bundle" -}}{{- end -}}
 {{- if and (hasKey $public "domains") (not (kindIs "slice" $public.domains)) -}}{{- fail "gatewayRouting.public.domains must be a list" -}}{{- end -}}
 {{- if and $public.domains (not $routing.enabled) -}}{{- fail "gatewayRouting.public.domains requires gatewayRouting.enabled" -}}{{- end -}}
 {{- if $routing.enabled -}}

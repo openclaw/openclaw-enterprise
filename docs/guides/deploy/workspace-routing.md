@@ -152,6 +152,10 @@ Retain the Installation's other Compute settings. The worker requires tenant-loc
 HTTPRoute permissions from the chart's worker role; the API needs no route
 writes or gateway Pod/exec access.
 
+### Select the private certificate profile
+
+See the [external-issuer profile and recovery procedure](../../flows/private-gateway-certificate.md#configuration-and-recovery).
+
 ### Configure native gateway authentication
 
 These settings configure OCC's machine-identity route. Separate human identities

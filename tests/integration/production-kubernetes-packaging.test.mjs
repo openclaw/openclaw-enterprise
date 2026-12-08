@@ -47,6 +47,7 @@ import {
   registerExecutionGatewayHostnameCase,
   registerExecutionPortAndDnsCase,
   registerExternalGatewayTrustCase,
+  registerPrivateGatewayCertificateProfileCase,
   registerProductionGatewayHostnameCase,
   registerProductionGatewayNameCase,
   registerTenantGatewayPortCase,
@@ -3404,6 +3405,8 @@ registerExternalGatewayTrustCase({
   serviceName: gatewayServiceName("openclaw-system", "oce-agent-gateways"),
   rootSecret: rootSecretName("openclaw-system", "oce-agent-gateways"),
 });
+
+registerPrivateGatewayCertificateProfileCase();
 
 test("Collector exporter ports preserve decimal meaning in Kubernetes YAML", tooling, async () => {
   const field = "logging.collector.exporter.port";

@@ -1,0 +1,162 @@
+---
+created: "2026-12-07"
+updated: "2026-12-07"
+last_updated_session: "authoring-run/8ecd78ea-ceef-4be5-9fca-efac1d93082b"
+---
+
+# Private Gateway certificate flow
+
+## Overview
+
+Helm requests the private Envoy listener certificate from cert-manager. The
+optional external-issuer profile changes only the leaf's cryptographic request.
+The operator owns issuer custody, trust distribution and recovery; cert-manager
+owns issuance and renewal. This flow ends when Envoy serves the leaf and OCC
+can open a normally verified native Gateway connection.
+
+## Entry Points
+
+- Trigger: render or upgrade the Enterprise Helm release with
+  `gatewayRouting.private.certificateProfile`.
+- Source: `deploy/helm/openclaw-enterprise/templates/_gateway-routing.tpl:openclaw.gatewayRouting.validate`
+- Assumptions: Gateway API, Envoy Gateway, cert-manager, an admitted issuer and
+  the existing service-key Secret are available.
+
+## Flow
+
+```mermaid
+graph TD
+  A["Operator selects chart values"] --> B{"Profile is empty?"}
+  B -->|Yes| C["Keep existing issuer and leaf defaults"]
+  B -->|No| D["Require external issuer and public CA bundle"]
+  D --> E["Render P-384 / SHA-384 leaf request"]
+  C --> F["cert-manager writes the existing TLS Secret"]
+  E --> F
+  F --> G["Envoy serves the renewed leaf"]
+  G --> H["OCC verifies CA and hostname for native requests"]
+  H --> I["Operator verifies renewal or restores prior issuance"]
+```
+
+## Execution Trace
+
+### 1. Validate the chart-only selection
+
+`deploy/helm/openclaw-enterprise/templates/_gateway-routing.tpl:openclaw.gatewayRouting.validate`
+rejects unknown or non-string profiles. The named profile also requires routing,
+an explicit issuer and a public CA Secret/key pair. The existing issuer kind,
+group, DNS, Secret separation and routing checks still apply. No profile field
+is passed to the Compute Driver.
+
+### 2. Request the leaf and retain its identity
+
+`deploy/helm/openclaw-enterprise/templates/gateway-routing.yaml:142`
+renders the same leaf Certificate name, DNS SAN, issuer reference, TLS Secret,
+2,160-hour duration and 720-hour renewal window. The named profile adds ECDSA
+P-384, PKCS#8, `Always` key rotation, SHA-384 and server-auth usages. With an
+empty profile, the generated P-256 root and both issuer modes are unchanged.
+cert-manager must honor the request; unsupported issuer policy can leave the
+Certificate unready.
+
+### 3. Deliver public trust and serve the certificate
+
+`deploy/helm/openclaw-enterprise/templates/deployments.yaml:399`
+mounts the public CA bundle for the OCC API and worker. Node reads
+`NODE_EXTRA_CA_CERTS` at process startup. Envoy observes the existing leaf Secret;
+renewal under the same CA needs no OCC trust change. A CA transition requires a
+verifier-first overlapping bundle, OCC restarts and replacement of Harness nodes
+that hold the old public CA snapshot.
+
+### 4. Verify native access and recover
+
+`apps/controller/src/gateway/private-client.ts:withPrivateGatewayClient` opens
+private WSS connections with the existing service identity and normal CA and
+hostname verification. `apps/controller/src/gateway/workspace-files-client.ts:createNativeWorkspaceFilesAccess`
+checks native grants and handles file RPCs. The operator restores the previous
+issuer and empty profile if issuance or fresh native requests fail, retaining
+overlapping trust until recovery is proved. Root retirement is a separate
+operator decision.
+
+## Configuration and recovery
+
+After qualifying the issuer and every Gateway client, add the optional leaf
+profile to the existing Helm values:
+
+```yaml
+gatewayRouting:
+  private:
+    issuerRef:
+      name: organization-private-ca
+      kind: ClusterIssuer
+      group: cert-manager.io
+    caSecretName: occ-private-gateway-ca
+    caSecretKey: ca.crt
+    certificateProfile: ecdsa-p384-sha384-v1
+```
+
+The CA Secret contains the public bundle, not the signing key. First distribute
+a bundle that trusts both old and new issuers, restart OCC API and worker, and
+replace Harness nodes that received the old CA snapshot. Verify existing native
+workspace access before changing issuance. Keep the existing hostname, leaf
+Secret name and service-key Secret. Apply the reviewed Helm values, wait for the
+Certificate to become Ready, inspect the issued P-384/SHA-384 certificate and
+verify fresh native requests through Envoy. Force a renewal in an isolated
+qualification installation and verify that access survives the changed key.
+
+For recovery, restore the previous issuer and empty profile while retaining the
+overlapping CA bundle; wait for a usable leaf and verify fresh native access.
+Remove an old trust anchor only after every consumer has moved and the recovery
+window is closed. Changing the leaf profile alone never rotates the root CA.
+See the [lifecycle reference](../reference/gateway-routing.md#tls-and-certificate-lifecycle)
+and [qualification coverage](../testing/kubernetes.md#private-certificate-profile).
+
+## Debugging and Verification
+
+- Render the chart and inspect only the private leaf Certificate. Unknown or
+  incomplete profiles fail before any resources are applied.
+- Check Certificate Ready, issuer policy, the requested/issued signature and
+  public-key algorithms, Secret identity, and the certificate Envoy actually
+  serves. Never log a signing or leaf private key.
+- Run the chart test and the installed
+  [private certificate scenario](../testing/kubernetes.md#private-certificate-profile).
+  A chart render proves the request; only the installed scenario proves issuance,
+  Envoy adoption, native access, renewal and recovery for its recorded versions.
+
+The production chart test renders the complete default, external-issuer and
+`ecdsa-p384-sha384-v1` configurations. It checks unchanged non-leaf resources,
+Secret names and renewal times, and refuses incomplete or unknown profiles.
+
+```sh
+node --test tests/integration/production-kubernetes-packaging.test.mjs
+```
+
+The Kubernetes/Codex QA scenario `private-gateway-certificate` uses the shipped
+installation's real cert-manager CA issuer and public trust. It applies the
+chart-rendered leaf, checks the certificate served by Envoy with normal TLS
+verification, reads a native workspace file through OCC, renews with a different
+key, and restores the original Certificate spec in cleanup. Run it through the
+[QA matrix](../testing/ci.md#qa-matrix) with the installation and model prerequisites.
+It establishes compatibility for the exact images and supplier versions in that
+run; it does not designate a supported release or qualify a production CA.
+
+For a separately admitted secretless issuer proof, the native workspace test
+accepts `OCC_TEST_WORKSPACE_TLS_DIRECTORY` containing disposable `cert.pem`,
+`key.pem` and `ca.pem`. The certificate must cover `localhost`. Run the real
+native/Envoy image test once for each issued, renewed and recovered chain with
+the intended public bundle. The test copies only those run-owned leaf files,
+uses normal TLS verification and removes its copies during cleanup. The issuer
+proof owns and removes the original key files. This override is for direct
+qualification; ordinary CI continues to generate its local certificate.
+
+## Related docs
+
+- [Gateway routing reference](../reference/gateway-routing.md#tls-and-certificate-lifecycle)
+- [Operator transition procedure](../guides/deploy/workspace-routing.md#select-the-private-certificate-profile)
+- [Workspace file flow](workspace-files.md)
+
+## Manual Notes
+
+[keep this for the user to add notes. do not change between edits]
+
+## Changelog
+
+- 2026-12-07 21:11: Document the accompanying private leaf profile and unchanged native trust boundary (authoring-run/8ecd78ea-ceef-4be5-9fca-efac1d93082b - d57d8c537529bd9d7f59d4e4a571eff210ca80c8)

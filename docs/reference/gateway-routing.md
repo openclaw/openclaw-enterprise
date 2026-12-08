@@ -170,10 +170,9 @@ cert-manager generates and stores the key material.
 | Root CA     | 87,600 hours       | 720 hours           | ECDSA P-256; `isCA: true`; key rotation policy `Never`. |
 | Listener    | 2,160 hours        | 720 hours           | DNS name equals the routing hostname.                   |
 
-The API and worker Pods receive only the root Secret's public `tls.crt`, mounted
-as `ca.crt`, and load it through `NODE_EXTRA_CA_CERTS`. Each waits for the Secret
-before starting. The CA signing key is never mounted into OCC. Normal CA and
-hostname verification remain enabled; OCC does not pin the listener leaf.
+The API and worker wait for the root Secret and mount only public `tls.crt`
+as `ca.crt` through `NODE_EXTRA_CA_CERTS`. OCC keeps normal CA/hostname
+verification and does not pin the listener leaf.
 
 To use an existing issuer, set `issuerRef.name` and its kind/group. Set
 `caSecretName` and `caSecretKey` together if OCC needs an additional public
@@ -207,24 +206,25 @@ Under Helm `gatewayRouting`, `enabled` defaults to `true`. Disabling it omits
 the Gateway, requires empty public domains and retains direct client checks.
 With routing enabled, omit Compute `network.gatewayClients`.
 
-| Setting                                       | Default or requirement                                                                            |
-| --------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `gatewayClassName`                            | Required existing Envoy GatewayClass.                                                             |
-| `gatewayName`                                 | `<release>-agent-gateways`. Use a DNS-safe Kubernetes name up to 63 characters.                   |
-| `envoyNamespace`                              | `envoy-gateway-system`. One DNS label.                                                            |
-| `envoyGatewayPodLabels`                       | Select the Envoy Gateway controller for egress.                                                   |
-| `serviceType`                                 | `ClusterIP` by default. With `NodePort` or `LoadBalancer`, isolate the private listener.          |
-| `tenantGatewayPort`                           | `8080`. Must match Compute `network.gatewayPort`.                                                 |
-| `private.hostname`                            | Service DNS. Two clusters require an explicit DNS name.                                           |
-| `private.apiKeySecretName`                    | Required service-key Secret.                                                                      |
-| `private.tlsSecretName`                       | `<gatewayName>-tls`, truncated to 63 characters without trailing hyphens.                         |
-| `private.issuerRef`                           | Empty name generates the CA. External defaults are `ClusterIssuer` and `cert-manager.io`.         |
-| `private.caSecretName`, `private.caSecretKey` | Optional pair for external issuer trust.                                                          |
-| `private.remoteNodeCidrs`                     | No remote nodes. Use IPv4 or IPv6 CIDRs. No `/0`.                                                 |
-| `private.listenerPort`                        | Service port `443`. Helm derives the Pod port for NetworkPolicy.                                  |
-| `private.endpointPort`                        | Client port defaults to the listener port. Arrange external forwarding yourself.                  |
-| `public.listenerPort`                         | Service and Pod port `8443`. Use at least `1024`, distinct from both private listener and target. |
-| `public.externalPort`                         | Advertised HTTPS port `443`.                                                                      |
+| Setting                                       | Default or requirement                                                                                    |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `gatewayClassName`                            | Required existing Envoy GatewayClass.                                                                     |
+| `gatewayName`                                 | `<release>-agent-gateways`. Use a DNS-safe Kubernetes name up to 63 characters.                           |
+| `envoyNamespace`                              | `envoy-gateway-system`. One DNS label.                                                                    |
+| `envoyGatewayPodLabels`                       | Select the Envoy Gateway controller for egress.                                                           |
+| `serviceType`                                 | `ClusterIP` by default. With `NodePort` or `LoadBalancer`, isolate the private listener.                  |
+| `tenantGatewayPort`                           | `8080`. Must match Compute `network.gatewayPort`.                                                         |
+| `private.hostname`                            | Service DNS. Two clusters require an explicit DNS name.                                                   |
+| `private.apiKeySecretName`                    | Required service-key Secret.                                                                              |
+| `private.tlsSecretName`                       | `<gatewayName>-tls`, truncated to 63 characters without trailing hyphens.                                 |
+| `private.certificateProfile`                  | Empty; see [external-issuer profile](../flows/private-gateway-certificate.md#configuration-and-recovery). |
+| `private.issuerRef`                           | Empty name generates the CA. External defaults are `ClusterIssuer` and `cert-manager.io`.                 |
+| `private.caSecretName`, `private.caSecretKey` | Optional pair for external issuer trust.                                                                  |
+| `private.remoteNodeCidrs`                     | No remote nodes. Use IPv4 or IPv6 CIDRs. No `/0`.                                                         |
+| `private.listenerPort`                        | Service port `443`. Helm derives the Pod port for NetworkPolicy.                                          |
+| `private.endpointPort`                        | Client port defaults to the listener port. Arrange external forwarding yourself.                          |
+| `public.listenerPort`                         | Service and Pod port `8443`. Use at least `1024`, distinct from both private listener and target.         |
+| `public.externalPort`                         | Advertised HTTPS port `443`.                                                                              |
 
 Use decimal TCP ports from 1 to 65535 without leading zeros.
 Helm follows Envoy Gateway v1.6.7. For a private listener below 1024, it adds

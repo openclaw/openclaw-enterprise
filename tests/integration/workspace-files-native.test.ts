@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createPrivateKey, randomUUID, X509Certificate } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { get } from "node:https";
 import { tmpdir } from "node:os";
@@ -22,7 +22,8 @@ import {
 import { waitFor } from "../helpers/wait-for.ts";
 
 const envoyImage = process.env.OCC_TEST_WORKSPACE_ENVOY_IMAGE;
-const selected = image !== undefined || envoyImage !== undefined;
+const suppliedTls = process.env.OCC_TEST_WORKSPACE_TLS_DIRECTORY;
+const selected = image !== undefined || envoyImage !== undefined || suppliedTls !== undefined;
 // The limit grows with the readiness wait below on runners with fewer CPUs.
 const options = selected
   ? { timeout: cpuScaledImageTimeoutMs(180_000) }
@@ -170,23 +171,42 @@ test(
     });
     await runDocker(["network", "create", "--label", `oce.workspace-proof=${owner}`, network]);
     const subnet = networkSubnet((await runDocker(["network", "inspect", network])).stdout);
-    await execute("openssl", [
-      "req",
-      "-x509",
-      "-newkey",
-      "rsa:2048",
-      "-nodes",
-      "-days",
-      "1",
-      "-keyout",
-      join(directory, "key.pem"),
-      "-out",
-      join(directory, "cert.pem"),
-      "-subj",
-      "/CN=localhost",
-      "-addext",
-      "subjectAltName=IP:127.0.0.1,DNS:localhost",
-    ]);
+    if (suppliedTls) {
+      // A separately admitted issuer proof supplies disposable leaf material.
+      // The source test still starts the real Envoy and native Gateway images.
+      const [cert, key, ca] = await Promise.all([
+        readFile(join(suppliedTls, "cert.pem")),
+        readFile(join(suppliedTls, "key.pem")),
+        readFile(join(suppliedTls, "ca.pem")),
+      ]);
+      const leaf = new X509Certificate(cert);
+      assert.equal(leaf.checkHost("localhost"), "localhost");
+      assert.equal(leaf.checkPrivateKey(createPrivateKey(key)), true);
+      await Promise.all([
+        writeFile(join(directory, "cert.pem"), cert, { mode: 0o600 }),
+        writeFile(join(directory, "key.pem"), key, { mode: 0o600 }),
+        writeFile(join(directory, "ca.pem"), ca, { mode: 0o600 }),
+      ]);
+    } else {
+      await execute("openssl", [
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-days",
+        "1",
+        "-keyout",
+        join(directory, "key.pem"),
+        "-out",
+        join(directory, "cert.pem"),
+        "-subj",
+        "/CN=localhost",
+        "-addext",
+        "subjectAltName=IP:127.0.0.1,DNS:localhost",
+      ]);
+      await writeFile(join(directory, "ca.pem"), await readFile(join(directory, "cert.pem")));
+    }
     // The host directory stays private; only these owned leaf files enter containers.
     await chmod(join(directory, "key.pem"), 0o644);
     await writeFile(join(directory, "envoy.json"), JSON.stringify(envoyConfiguration()));
@@ -229,7 +249,7 @@ test(
     const port = Number(
       (await runDocker(["port", envoy, "8443/tcp"])).stdout.trim().split(":").at(-1),
     );
-    const ca = await readFile(join(directory, "cert.pem"));
+    const ca = await readFile(join(directory, "ca.pem"));
     const cases = [
       {
         entries: { researcher: { workspace: "/home/node/workspace" } },
@@ -350,7 +370,7 @@ test(
             assert.ok(remaining > 0, "Gateway did not become reachable through Envoy in time");
             const status = await new Promise<number | undefined>((resolve, reject) => {
               get(
-                `https://127.0.0.1:${port}/readyz`,
+                `https://localhost:${port}/readyz`,
                 { ca, agent: false, signal: AbortSignal.timeout(remaining) },
                 (response) => {
                   response.resume();
@@ -373,9 +393,9 @@ test(
             env: {
               PATH: process.env.PATH,
               HOME: join(directory, "client-home"),
-              NODE_EXTRA_CA_CERTS: join(directory, "cert.pem"),
+              NODE_EXTRA_CA_CERTS: join(directory, "ca.pem"),
               OCC_WORKSPACE_PROOF_KEY_PATH: join(directory, "api-key"),
-              OCC_WORKSPACE_PROOF_ENDPOINT: `wss://127.0.0.1:${port}`,
+              OCC_WORKSPACE_PROOF_ENDPOINT: `wss://localhost:${port}`,
             },
             timeout: 60_000,
           });
@@ -401,9 +421,9 @@ test(
               env: {
                 PATH: process.env.PATH,
                 HOME: join(directory, "client-home"),
-                NODE_EXTRA_CA_CERTS: join(directory, "cert.pem"),
+                NODE_EXTRA_CA_CERTS: join(directory, "ca.pem"),
                 OCC_WORKSPACE_PROOF_KEY_PATH: join(directory, "api-key"),
-                OCC_WORKSPACE_PROOF_ENDPOINT: `wss://127.0.0.1:${port}`,
+                OCC_WORKSPACE_PROOF_ENDPOINT: `wss://localhost:${port}`,
               },
               timeout: 60_000,
             },

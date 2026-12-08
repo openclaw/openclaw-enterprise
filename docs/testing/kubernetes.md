@@ -302,6 +302,10 @@ trusts the issuer, clean up and retry preparation with
 `node --use-system-ca scripts/ci/prepare.ts` and the same arguments.
 TLS and SHA-256 checks stay enabled.
 
+### Private certificate profile
+
+See [chart, installed QA and secretless qualification](../flows/private-gateway-certificate.md#debugging-and-verification).
+
 ### Native workspace identity
 
 Prepare native runtime and Envoy images, then set both `OCC_TEST_RUNTIME_IMAGE`

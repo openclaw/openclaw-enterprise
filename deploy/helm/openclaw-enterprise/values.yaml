@@ -223,6 +223,9 @@ gatewayRouting:
       name: ""
       kind: ClusterIssuer
       group: cert-manager.io
+    # Empty preserves the existing issuer/leaf request. The named profile requires
+    # an external issuer and an explicit public CA bundle.
+    certificateProfile: ""
     # Only with an external issuer. Mount public CA trust into the API and worker.
     caSecretName: ""
     caSecretKey: ""

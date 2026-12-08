@@ -1345,6 +1345,7 @@
               "flows/platform-startup",
               "flows/installation-preparation",
               "flows/production-startup",
+              "flows/private-gateway-certificate",
               "flows/coordinated-production-upgrade",
               "flows/coordinated-production-upgrade/preflight-cleanup",
               "flows/tenant-restore",

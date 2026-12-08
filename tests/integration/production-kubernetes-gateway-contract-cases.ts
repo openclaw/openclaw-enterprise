@@ -537,6 +537,83 @@ export function registerExternalGatewayTrustCase({
   );
 }
 
+export function registerPrivateGatewayCertificateProfileCase(): void {
+  test(
+    "private Gateway certificate profile preserves defaults and requests the external leaf",
+    tooling,
+    async (t) => {
+      const profile = "ecdsa-p384-sha384-v1";
+      const field = "gatewayRouting.private.certificateProfile";
+      const external = {
+        ...gatewayRoutingValues,
+        "gatewayRouting.private.hostname": "agents.example.internal",
+        "gatewayRouting.private.issuerRef.name": "private-ca",
+        "gatewayRouting.private.issuerRef.kind": "Issuer",
+        "gatewayRouting.private.caSecretName": "private-public-ca",
+        "gatewayRouting.private.caSecretKey": "bundle.pem",
+      };
+      // Compare whole real chart outputs. The opt-in must change only the leaf
+      // request; defaults, route authorization and controller trust stay intact.
+      for (const tlsSecretName of ["", "alternate-private-tls"]) {
+        const values = { ...external, "gatewayRouting.private.tlsSecretName": tlsSecretName };
+        const before = await resources((await render(values)).stdout);
+        const after = await resources((await render({ ...values, [field]: profile })).stdout);
+        const expected = structuredClone(before);
+        const certificate = findResource(
+          expected,
+          "Certificate",
+          tlsSecretName || `${productionGatewayName}-tls`,
+        );
+        assert.ok(certificate, "Expected the private leaf Certificate");
+        certificate.spec = {
+          ...asRecord(certificate.spec),
+          signatureAlgorithm: "ECDSAWithSHA384",
+          privateKey: {
+            algorithm: "ECDSA",
+            size: 384,
+            encoding: "PKCS8",
+            rotationPolicy: "Always",
+          },
+          usages: ["digital signature", "server auth"],
+        };
+        assert.deepEqual(after, expected);
+        assert.deepEqual(
+          await resources((await render({ ...values, [field]: "" })).stdout),
+          before,
+        );
+      }
+      assert.deepEqual(
+        await resources((await render({ ...gatewayRoutingValues, [field]: "" })).stdout),
+        await resources((await render(gatewayRoutingValues)).stdout),
+      );
+      for (const overrides of [
+        { [field]: "unknown" },
+        { [field]: profile, "gatewayRouting.enabled": "false" },
+        { [field]: profile, "gatewayRouting.private.issuerRef.name": "" },
+        { [field]: profile, "gatewayRouting.private.caSecretName": "" },
+        { [field]: profile, "gatewayRouting.private.caSecretKey": "" },
+      ]) {
+        await assert.rejects(
+          render({ ...external, ...overrides }),
+          /gatewayRouting\.private\.certificateProfile/,
+        );
+      }
+      const directory = await temporaryDirectory(t, "gateway-certificate-profile-");
+      for (const [index, invalid] of [false, 0, [], {}].entries()) {
+        const path = join(directory, `${index}.json`);
+        await writeFile(
+          path,
+          JSON.stringify({ gatewayRouting: { private: { certificateProfile: invalid } } }),
+        );
+        await assert.rejects(
+          render(external, { valuesFiles: [path] }),
+          /certificateProfile must be a string/,
+        );
+      }
+    },
+  );
+}
+
 export function registerExecutionGatewayHostnameCase(): void {
   test("execution chart refuses a harness hostname Compute refuses", tooling, async () => {
     // A later --set or --set-string replaces the helper's routing.hostname.

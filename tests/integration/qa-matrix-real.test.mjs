@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomUUID, X509Certificate } from "node:crypto";
 import { mkdir, mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -12,6 +12,160 @@ import { assertLinkedAgentAudit } from "../helpers/qa-agent-audit.ts";
 import { selectQaMatrix, validateQaInputs } from "../helpers/qa-selection.mjs";
 
 const selected = process.env.OCC_TEST_QA_MATRIX === "1";
+
+async function verifyPrivateGatewayCertificate(f, agent) {
+  const { installedQaGatewayRouting } = await import("../helpers/qa-installation.mjs");
+  const { parseProductionChart } = await import("../helpers/production-chart.ts");
+  assert.equal(f.controlPlane, "kubernetes");
+  const namespace = f.state.platformNamespace;
+  const routing = await installedQaGatewayRouting(f);
+  const valuesPath = join(f.stateDirectory, "helm-values.json");
+  const gateway = await f.resource("gateway", routing.gatewayName, namespace);
+  const name = gateway.spec.listeners.find(({ name }) => name === "https").tls.certificateRefs[0]
+    .name;
+  const original = await f.resource("certificate", name, namespace);
+  const issuer = await f.resource("issuer", original.spec.issuerRef.name, namespace);
+  assert.ok(issuer.spec.ca?.secretName, "The disposable installation must have its own CA issuer");
+  const publicCertificate = async (secret) =>
+    new X509Certificate(
+      Buffer.from(
+        await f.kubectl(
+          "-n",
+          namespace,
+          "get",
+          "secret",
+          secret,
+          "-o",
+          "jsonpath={.data.tls\\.crt}",
+        ),
+        "base64",
+      ),
+    );
+  const ca = await publicCertificate(issuer.spec.ca.secretName);
+  const originalLeaf = await publicCertificate(original.spec.secretName);
+  const servedCertificate = async () => {
+    const encoded = await f.kubectl(
+      "-n",
+      namespace,
+      "exec",
+      "deployment/openclaw-enterprise-api",
+      "--",
+      "node",
+      "-e",
+      `
+      const tls = require("node:tls");
+      const socket = tls.connect({host:process.argv[1],servername:process.argv[1],port:Number(process.argv[2])});
+      socket.setTimeout(10000,()=>socket.destroy(new Error("TLS timeout")));
+      socket.on("error",()=>{process.exitCode=1;});
+      socket.on("secureConnect",()=>{process.stdout.write(socket.getPeerCertificate().raw.toString("base64"));socket.end();});
+    `,
+      original.spec.dnsNames[0],
+      String(routing.endpointPort ?? 443),
+    );
+    return new X509Certificate(Buffer.from(encoded.trim(), "base64"));
+  };
+  const waitForLeaf = (previous, profile) =>
+    f.waitFor("private Gateway issued and served certificate", async () => {
+      try {
+        const certificate = await f.resource("certificate", name, namespace);
+        if (
+          !certificate.status?.conditions?.some(
+            ({ type, status }) => type === "Ready" && status === "True",
+          )
+        )
+          return undefined;
+        const leaf = await publicCertificate(original.spec.secretName);
+        if (
+          (previous && leaf.serialNumber === previous.serialNumber) ||
+          (await servedCertificate()).fingerprint256 !== leaf.fingerprint256
+        )
+          return undefined;
+        assert.equal(leaf.verify(ca.publicKey), true);
+        assert.equal(leaf.checkHost(original.spec.dnsNames[0]), original.spec.dnsNames[0]);
+        if (
+          !profile &&
+          (leaf.publicKey.asymmetricKeyType !== originalLeaf.publicKey.asymmetricKeyType ||
+            JSON.stringify(leaf.publicKey.asymmetricKeyDetails) !==
+              JSON.stringify(originalLeaf.publicKey.asymmetricKeyDetails) ||
+            leaf.signatureAlgorithmOid !== originalLeaf.signatureAlgorithmOid)
+        )
+          return undefined;
+        if (profile) {
+          assert.equal(leaf.publicKey.asymmetricKeyDetails?.namedCurve, "secp384r1");
+          assert.equal(leaf.signatureAlgorithmOid, "1.2.840.10045.4.3.3");
+        }
+        return leaf;
+      } catch (error) {
+        if (error instanceof assert.AssertionError) throw error;
+        return undefined;
+      }
+    });
+  const path = `/namespaces/${agent.namespaceId}/agents/${agent.id}/workspace/files/AGENTS.md`;
+  const before = await f.api("GET", path);
+  const restore = {
+    apiVersion: original.apiVersion,
+    kind: original.kind,
+    metadata: { name, namespace },
+    spec: original.spec,
+  };
+  let current = originalLeaf;
+  let renewed;
+  try {
+    const rendered = await f.run(process.env.OCC_HELM_BIN ?? "helm", [
+      "template",
+      "openclaw-enterprise",
+      "deploy/helm/openclaw-enterprise",
+      "--namespace",
+      namespace,
+      "--values",
+      valuesPath,
+      "--set-string",
+      `gatewayRouting.private.issuerRef.name=${original.spec.issuerRef.name}`,
+      "--set-string",
+      "gatewayRouting.private.issuerRef.kind=Issuer",
+      "--set-string",
+      `gatewayRouting.private.caSecretName=${issuer.spec.ca.secretName}`,
+      "--set-string",
+      "gatewayRouting.private.caSecretKey=tls.crt",
+      "--set-string",
+      "gatewayRouting.private.certificateProfile=ecdsa-p384-sha384-v1",
+      "--show-only",
+      "templates/gateway-routing.yaml",
+    ]);
+    const leaf = (await parseProductionChart(rendered)).find(
+      (object) => object?.kind === "Certificate" && object.metadata?.name === name,
+    );
+    assert.ok(leaf, "The actual chart must produce the selected private Certificate");
+    // Apply only this chart-produced leaf to the run-owned installation. Its
+    // original CA/Issuer remain available for recovery; no signing key is read.
+    await f.apply(leaf);
+    current = await waitForLeaf(current, true);
+    assert.deepEqual(await f.api("GET", path), before);
+    await f.kubectl("-n", namespace, "delete", "secret", original.spec.secretName);
+    renewed = await waitForLeaf(current, true);
+    assert.notEqual(
+      renewed.publicKey.export({ type: "spki", format: "der" }).toString("hex"),
+      current.publicKey.export({ type: "spki", format: "der" }).toString("hex"),
+    );
+    current = renewed;
+    assert.deepEqual(await f.api("GET", path), before);
+  } finally {
+    await f.apply(restore);
+    await waitForLeaf(current === originalLeaf ? undefined : current, false);
+  }
+  assert.deepEqual(await f.api("GET", path), before);
+  assert.equal(
+    (await publicCertificate(issuer.spec.ca.secretName)).fingerprint256,
+    ca.fingerprint256,
+  );
+  await f.record("private-gateway-certificate", {
+    agentId: agent.id,
+    originalSerial: originalLeaf.serialNumber,
+    renewedSerial: renewed?.serialNumber,
+    CAUnchanged: true,
+    restored: true,
+  });
+}
 
 async function verifyGatewayStartupCredentials(f, agent, stopQaAgent) {
   const { registerQaSecret } = await import("../helpers/qa-secrets.ts");
@@ -703,6 +857,15 @@ test(
                   ]);
                 } else {
                   scenarios.push(
+                    [
+                      "private-gateway-certificate",
+                      async (agent, step) => {
+                        await step(
+                          "chart-selected leaf, actual issuer, native workspace access, renewal and recovery",
+                          () => verifyPrivateGatewayCertificate(f, agent),
+                        );
+                      },
+                    ],
                     [
                       "gateway-startup-credentials",
                       async (agent, step) => {

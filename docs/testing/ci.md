@@ -78,7 +78,10 @@ workflows have their own triggers.
 - [QA Matrix Advisory](ci/qa-advisory.md#trigger) runs every six hours on `main`,
   manually on `main`, or on eligible labeled PRs. Pushes to `main` run QA only
   when `QA_ADVISORY_ON_PUSH=true`.
-  Coverage includes native rootful Podman.
+  Coverage includes native rootful Podman. The Kubernetes/Codex selection also runs
+  `private-gateway-certificate`: chart-selected issuance, native workspace access,
+  renewal and recovery on the disposable installation. See
+  [certificate coverage](kubernetes.md#private-certificate-profile).
 - [Observability Demo](ci/observability-demo.md) runs for relevant PR and `main`
   changes, merge groups and manual dispatches.
 - [Local k3d Quickstart](ci/k3d-quickstart.md) runs manually on protected `main`

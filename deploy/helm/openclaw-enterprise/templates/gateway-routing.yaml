@@ -149,6 +149,17 @@ spec:
   secretName: {{ $tlsSecretName | quote }}
   duration: 2160h
   renewBefore: 720h
+  {{- if eq (default "" $routing.private.certificateProfile) "ecdsa-p384-sha384-v1" }}
+  signatureAlgorithm: ECDSAWithSHA384
+  privateKey:
+    algorithm: ECDSA
+    size: 384
+    encoding: PKCS8
+    rotationPolicy: Always
+  usages:
+    - digital signature
+    - server auth
+  {{- end }}
   dnsNames:
     - {{ $hostname | quote }}
   issuerRef:
