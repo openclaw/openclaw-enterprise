@@ -529,9 +529,10 @@ test("production embedded replacements preserve their active Service across fail
       "info",
     ),
     harnessAuth: {
-      method: "api_key",
-      source: { kind: "secret", namespaceId, id: "sec_production-model" },
-      secretDriverId: "secret-kubernetes",
+      method: "credential_source",
+      sourceId: "cs_00000000-0000-4000-8000-000000000001",
+      sourceType: "static",
+      tokenServiceInstanceId: "00000000-0000-4000-8000-000000000002",
     },
     harness,
     compute: { id: computeDriver.id, implementation: computeDriver.implementation },
@@ -551,13 +552,13 @@ test("production embedded replacements preserve their active Service across fail
     revision: 2,
   };
   const authContext = {
-    harnessAuth: {
-      ...candidate.harnessAuth,
-      backendRef: {
-        namespaceName: kubernetesNamespaceName(namespaceId),
-        name: "model-key",
-        key: "value",
-        uid: "model-key-uid",
+    harnessAuth: candidate.harnessAuth,
+    gatewayStartupCredentials: {
+      async authorize() {
+        assert.fail("Stale activation must not launch a Gateway");
+      },
+      async resolve() {
+        assert.fail("Stale activation must not stage a model credential");
       },
     },
   };
@@ -720,10 +721,7 @@ test("production embedded replacements preserve their active Service across fail
     configuration: computeDriver.gatewayConfiguration(candidate),
     embedded: true,
     workloadServicePrincipalId: servicePrincipalId,
-    harnessAuth: computeDriver.harnessAuthForRevision(candidate, authContext, {
-      name: kubernetesNamespaceName(namespaceId),
-      plane: "control",
-    }),
+    harnessAuth: computeDriver.harnessAuthForRevision(candidate, authContext),
   });
   const originalGet = computeDriver.get;
   computeDriver.get = async (kind, requestedName) => {

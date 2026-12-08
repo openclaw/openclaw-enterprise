@@ -12,7 +12,6 @@ import {
   AgentRevisionResponse,
   ConfigurationResponse,
   ErrorResponse,
-  SecretResponse,
   type AgentWire,
   type ComputeDriver,
   type ErrorCode,
@@ -354,7 +353,11 @@ async function createSshAdmissionFixture(
     },
     network: { gatewayPortRange: { start: 18800, end: 18899 } },
   });
-  const controller = await createAdmissionController({ computeDriver, recordOperations });
+  const controller = await createAdmissionController({
+    computeDriver,
+    recordOperations,
+    gatewayStartupSourceDelivery: () => false,
+  });
   await bootstrapInstallation(controller);
   const namespace = await createNamespace(controller, namespaceName);
   // Set Namespace readiness directly so these tests can exercise API admission.
@@ -530,15 +533,18 @@ export function registerSshAdmissionCases(): void {
       namespace.id,
       createHarnessConfiguration("openclaw", "gpt-5.1"),
     );
-    const secretResponse = await controller.request("POST", `/namespaces/${namespace.id}/secrets`, {
-      body: { name: "model", value: "synthetic-model" },
-    });
-    const { data: secret } = checkedInjectedBody(secretResponse, 201, SecretResponse);
+    const { source } = await enrollStaticSource(
+      controller.fixture,
+      namespace.id,
+      "model",
+      "synthetic-model",
+    );
     const created = await controller.request("POST", `/namespaces/${namespace.id}/agents`, {
       body: {
         name: "API key Agent",
         configurationId: configuration.id,
-        harnessAuth: { method: "api_key", source: secret.ref },
+        harnessAuth: { method: "credential_source", sourceId: source.id },
+        credentialSources: [{ sourceId: source.id }],
       },
     });
     assert.equal(
@@ -703,7 +709,7 @@ export function registerSshAdmissionCases(): void {
 
     // Give the Agent access so deployment reaches the unsupported SSH delivery check.
     const { source } = await enrollStaticSource(
-      controller,
+      controller.fixture,
       namespace.id,
       "tool",
       "synthetic-tool-key",
@@ -726,7 +732,7 @@ export function registerSshAdmissionCases(): void {
     const deployed = await deploy(agent);
     assert.match(
       checkApiError(deployed, 409, "RESOURCE_CONFLICT").message,
-      /do not support Gateway Source delivery/,
+      /do not support direct Source delivery/,
     );
     assert.deepEqual(await readRevisions(controller, `${collection}/${agent.id}`), []);
   });

@@ -847,7 +847,6 @@ test("a deploy refused for SandboxPolicy read names the network policy in words"
       response.url() === `${fixture.origin}${path}/deploy` &&
       response.request().method() === "POST",
   );
-  await page.getByLabel("Development mode").check();
   await deploy.click();
   const response = await refused;
   assert.equal(response.status(), 403);

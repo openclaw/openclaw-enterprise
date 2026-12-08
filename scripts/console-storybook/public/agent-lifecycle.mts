@@ -102,7 +102,7 @@ type LifecycleScenario = Parameters<typeof createAgentRoutes>[0] & {
   agentId?: string;
   agentName?: string;
   agentExecutionMode?: "embedded";
-  withoutSandbox?: boolean;
+  dedicatedModelDelivery?: "direct" | "interceptor" | "proxy" | null;
   deleting?: boolean;
   stopped?: boolean;
   deployed?: boolean;
@@ -325,7 +325,8 @@ export function createAgentLifecycle(
       namespaceId,
       agentId: owner.id,
       revision,
-      development: owner.executionMode === "embedded" || scenario.withoutSandbox === true,
+      development:
+        owner.executionMode === "embedded" || scenario.dedicatedModelDelivery === "direct",
       backendId: owner.backendId ?? null,
       gatewayManagedMode: owner.gatewayManagedMode,
       ...(owner.networkProxy === undefined
@@ -705,7 +706,10 @@ export function createAgentLifecycle(
     }
     if (suffix === "/deploy" && method === "POST") {
       const development = optionalProperty(body, "development") === true;
-      if (!development && (saved.executionMode === "embedded" || scenario.withoutSandbox)) {
+      if (
+        !development &&
+        (saved.executionMode === "embedded" || scenario.dedicatedModelDelivery === "direct")
+      ) {
         const reason =
           saved.executionMode === "embedded"
             ? "Embedded Agents share the Gateway and its startup credentials."

@@ -2,18 +2,12 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
-import type { AuditEvent, CredentialSourceReference } from "../../packages/contracts/src/index.ts";
+import type { AuditEvent } from "../../packages/contracts/src/index.ts";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
-import type {
-  PlatformOperation,
-  PlatformStateStore,
-  PlatformUnitOfWork,
-} from "../../packages/occ/src/index.ts";
+import type { PlatformOperation, PlatformUnitOfWork } from "../../packages/occ/src/index.ts";
 import { assertApiError } from "../helpers/api-error.ts";
 import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
-import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { assertSameAnswer } from "../helpers/refusal-answers.ts";
 import {
   agentPrincipalDenied,
@@ -176,11 +170,11 @@ test("a caller's own denial names the missing grant without disclosing what the 
   );
 
   // A stored resource the caller may already read is named (finding 2594). Deploying reads the
-  // Agent's model Secret from its stored Harness binding; a deployer without Secret operate learns
-  // its ID only when it holds Secret read, which already shows that ID, and Agent read, which
+  // Agent's model Source from its stored Harness binding; a deployer without Source operate learns
+  // its ID only when it holds Source read, which already shows that ID, and Agent read, which
   // already shows that this Agent binds it.
-  assert.ok(agent.harnessAuth?.method === "api_key");
-  const secretId = agent.harnessAuth.source.id;
+  assert.ok(agent.harnessAuth?.method === "credential_source");
+  const sourceId = agent.harnessAuth.sourceId;
   const deployer: Grants = [
     ["read", "namespace"],
     ["read", "agent"],
@@ -195,26 +189,27 @@ test("a caller's own denial names the missing grant without disclosing what the 
       await memberSession(fixture, label, namespace.id, grants),
     );
   assert.equal(
-    (await deployRefusal("deployer-unread-secret", deployer)).message,
-    callerDenied("Secret operate", "a Secret this request uses"),
+    (await deployRefusal("deployer-unread-source", deployer)).message,
+    callerDenied("CredentialSource operate", "a CredentialSource this request uses"),
   );
   assert.equal(
-    (await deployRefusal("deployer-read-secret", [...deployer, ["read", "secret"]])).message,
-    callerDenied("Secret operate", `Secret ${secretId}`),
+    (await deployRefusal("deployer-read-source", [...deployer, ["read", "credential_source"]]))
+      .message,
+    callerDenied("CredentialSource operate", `CredentialSource ${sourceId}`),
   );
-  // Secret read without Agent read: the caller may read the Secret but not the Agent record that
-  // binds it, so the text names no Secret.
+  // Source read without Agent read: the caller may read the Source but not the Agent record that
+  // binds it, so the text names no Source.
   const withoutAgentRead = deployer.filter(
     ([action, kind]) => !(action === "read" && kind === "agent"),
   );
   assert.equal(
     (
-      await deployRefusal("deployer-read-secret-not-agent", [
+      await deployRefusal("deployer-read-source-not-agent", [
         ...withoutAgentRead,
-        ["read", "secret"],
+        ["read", "credential_source"],
       ])
     ).message,
-    callerDenied("Secret operate", "a Secret this request uses"),
+    callerDenied("CredentialSource operate", "a CredentialSource this request uses"),
   );
   // An Agent's SandboxPolicy ID derives from the Agent ID the path carries, so its denial names it.
   // Agent read without SandboxPolicy read, the same grants as the restricted reader above.
@@ -231,11 +226,11 @@ test("a caller's own denial names the missing grant without disclosing what the 
   );
 });
 
-// Finding 2592: when the Agent's own service principal lacks Secret operate on its model
-// credential, deploy is refused for the Agent, not the caller. That Secret comes from the Agent's
+// Finding 2592: when the Agent's own service principal lacks Source operate on its model
+// credential, deploy is refused for the Agent, not the caller. That Source comes from the Agent's
 // stored binding, so the refusal names it only to a caller who may read both it and the Agent,
-// and never names the principal. Secret read alone shows the Secret, not that this Agent uses it.
-test("an Agent principal's deploy refusal names its bound Secret only to a caller who may read it and the Agent", async (t) => {
+// and never names the principal. Source read alone shows the Source, not that this Agent uses it.
+test("an Agent principal's deploy refusal names its bound Source only to a caller who may read it and the Agent", async (t) => {
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
   const namespace = await fixture.createNamespace("Agent principal denials", { ready: true });
@@ -244,8 +239,8 @@ test("an Agent principal's deploy refusal names its bound Secret only to a calle
     "Principal denied Agent",
     createHarnessConfiguration("openclaw", "gpt-4.1"),
   );
-  assert.ok(agent.harnessAuth?.method === "api_key");
-  const secretId = agent.harnessAuth.source.id;
+  assert.ok(agent.harnessAuth?.method === "credential_source");
+  const sourceId = agent.harnessAuth.sourceId;
   // The Agent's principal loses its grant on the model credential; the callers below keep theirs.
   const agentGrants = fixture.policy.bindings.filter(
     (binding: { subjectId?: string }) => binding.subjectId === agent.servicePrincipalId,
@@ -263,7 +258,7 @@ test("an Agent principal's deploy refusal names its bound Secret only to a calle
     ["read", "namespace"],
     ["deploy", "agent"],
     ["read", "configuration"],
-    ["operate", "secret"],
+    ["operate", "credential_source"],
   ];
   const refusal = async (label: string, grants: Grants) => {
     const response = await fixture.request("POST", deployPath, {
@@ -274,97 +269,60 @@ test("an Agent principal's deploy refusal names its bound Secret only to a calle
     return response.body.error.message as string;
   };
 
-  // Deploy-only: the caller's own grants pass, but it cannot read the Secret, so the text names
-  // the Agent it sent and no Secret.
+  // Deploy-only: the caller's own grants pass, but it cannot read the Source, so the text names
+  // the Agent it sent and no Source.
   const hidden = await refusal("deploy-only", deployGrants);
-  assert.equal(hidden, agentPrincipalDenied(`Agent ${agent.id}`, "one of its bound Secrets"));
-  assert.equal(hidden.includes(secretId), false);
+  assert.equal(
+    hidden,
+    agentPrincipalDenied(
+      `Agent ${agent.id}`,
+      "one of its bound CredentialSources",
+      "CredentialSource operate",
+    ),
+  );
+  assert.equal(hidden.includes(sourceId), false);
   assert.equal(hidden.includes(agent.servicePrincipalId), false);
-  // Secret read or Agent read alone: the caller sees the Secret or the Agent record, never both,
-  // so it cannot already tell that this Agent binds this Secret and the text names none.
-  const generic = agentPrincipalDenied(`Agent ${agent.id}`, "one of its bound Secrets");
+  // Source read or Agent read alone: the caller sees the Source or the Agent record, never both,
+  // so it cannot already tell that this Agent binds this Source and the text names none.
+  const generic = agentPrincipalDenied(
+    `Agent ${agent.id}`,
+    "one of its bound CredentialSources",
+    "CredentialSource operate",
+  );
   for (const [label, grant] of [
-    ["deploy-and-secret-read", ["read", "secret"]],
+    ["deploy-and-source-read", ["read", "credential_source"]],
     ["deploy-and-agent-read", ["read", "agent"]],
   ] as const) {
     assert.equal(await refusal(label, [...deployGrants, grant]), generic, label);
   }
-  // Both reads: the caller can already see the Secret and the binding, so the Secret is named.
-  const named = await refusal("deploy-secret-and-agent-read", [
+  // Both reads: the caller can already see the Source and the binding, so the Source is named.
+  const named = await refusal("deploy-source-and-agent-read", [
     ...deployGrants,
-    ["read", "secret"],
+    ["read", "credential_source"],
     ["read", "agent"],
   ]);
-  assert.equal(named, agentPrincipalDenied(`Agent ${agent.id}`, `Secret ${secretId}`));
+  assert.equal(
+    named,
+    agentPrincipalDenied(
+      `Agent ${agent.id}`,
+      `CredentialSource ${sourceId}`,
+      "CredentialSource operate",
+    ),
+  );
 });
 
-test("a staged credential source refuses an ungranted Agent principal before revision delivery", async (t) => {
-  let sourceState: PlatformStateStore | undefined;
-  const fixture = await createConsoleAppFixture(t, {
-    recordOperations: true,
-    wrapState: (state: PlatformStateStore) => {
-      sourceState = state;
-      return state;
-    },
-  });
+test("a missing Agent Source grant records the exact denial before revision delivery", async (t) => {
+  const fixture = await createConsoleAppFixture(t, { recordOperations: true });
   await fixture.bootstrap();
-  assert.ok(sourceState);
-  const namespace = await fixture.createNamespace("Staged principal denial", { ready: true });
-  const { driver } = useInstallationSecretDriver(fixture.controller);
-  const instanceId = await fixture.controller.activateTokenServiceInstance(
-    "selected-owner",
-    randomUUID(),
-  );
-  const owner = new OCCTokenServiceDriver(
-    "selected-owner",
-    fixture.controller.installation.id,
-    driver,
-    instanceId,
-    sourceState,
-  );
-  fixture.controller.registerDriver(owner);
-  fixture.controller.selectDriver("token_service", owner.id);
-  const event = (ref: CredentialSourceReference, phase?: "registration_started"): AuditEvent => ({
-    id: `aud_${randomUUID()}`,
-    installationId: fixture.controller.installation.id,
-    namespaceId: namespace.id,
-    occurredAt: new Date().toISOString(),
-    kind: "mutation",
-    actorId: fixture.principal.id,
-    source: "occ",
-    action: phase
-      ? "openclaw.credential_sources.create.started"
-      : "openclaw.credential_sources.create",
-    resource: ref,
-    outcome: "success",
-    ...(phase ? { details: { phase } } : {}),
-  });
-  const source = await fixture.controller.createManagedCredentialSource(
-    fixture.principal.id,
-    namespace.id,
-    {
-      type: "static",
-      name: "Staged source",
-      lifecycleConfig: { settings: {} },
-      secret: randomUUID(),
-    },
-    event,
-  );
-  const configuration = await fixture.createConfiguration(
-    namespace.id,
-    createHarnessConfiguration("openclaw", "gpt-4.1"),
-  );
+  const namespace = await fixture.createNamespace("Agent principal denial", { ready: true });
+  const source = await fixture.createStaticSource(namespace.id, "Model key", "synthetic-model-key");
   const base = `/namespaces/${namespace.id}/agents`;
-  const created = await fixture.request("POST", base, {
-    body: {
-      name: "Staged Agent",
-      configurationId: configuration.id,
-      harnessAuth: { method: "credential_source", sourceId: source.id },
-      credentialSources: [{ sourceId: source.id }],
-    },
-  });
-  assert.equal(created.status, 201);
-  const agent = created.data;
+  const agent = await fixture.createAgent(
+    namespace.id,
+    "Ungranted Agent",
+    createHarnessConfiguration("openclaw", "gpt-4.1"),
+    { harnessAuth: { method: "credential_source", sourceId: source.id } },
+  );
   // This selected Native IAM evaluator reads the fixture's separate policy state. OCC cannot
   // safely write an automatic grant into that authority, so the Agent's real denial must surface.
   const denied = await fixture.request("POST", `${base}/${agent.id}/deploy`, {
@@ -451,7 +409,7 @@ test("a stored binding's denial names its Source only to a caller who may read t
 
 // Every Agent update checks the caller's grant on the Agent's current Harness authentication,
 // even an update that replaces it, so a member cannot swap out a credential she may not use. Her
-// denial says that this is the current one (finding D763), and names its Secret only when she may
+// denial says that this is the current one (finding D763), and names its Source only when she may
 // read it and the Agent.
 test("an Agent update's denial on the current Harness authentication says every update checks it", async (t) => {
   const fixture = await createConsoleAppFixture(t);
@@ -461,9 +419,9 @@ test("an Agent update's denial on the current Harness authentication says every 
   });
   const values = createHarnessConfiguration("openclaw", "gpt-4.1");
   const agent = await fixture.createAgent(namespace.id, "Harness Agent", values);
-  assert.ok(agent.harnessAuth?.method === "api_key");
-  const current = agent.harnessAuth.source.id;
-  const replacement = await fixture.createSecret(
+  assert.ok(agent.harnessAuth?.method === "credential_source");
+  const current = agent.harnessAuth.sourceId;
+  const replacement = await fixture.createStaticSource(
     namespace.id,
     "replacement-model-key",
     `synthetic-replacement-${randomUUID()}`,
@@ -475,23 +433,27 @@ test("an Agent update's denial on the current Harness authentication says every 
     ["read", "configuration"],
   ];
   const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
-  const replace = { method: "api_key", source: replacement.ref };
+  const replace = { method: "credential_source", sourceId: replacement.id };
   const cases: readonly [string, Grants, string][] = [
-    ["unread", editor, "a Secret this request uses"],
-    ["read", [...editor, ["read", "secret"]], `Secret ${current}`],
+    ["unread", editor, "a CredentialSource this request uses"],
+    ["read", [...editor, ["read", "credential_source"]], `CredentialSource ${current}`],
   ];
   for (const [label, grants, target] of cases) {
     const session = await memberSession(fixture, `harness-${label}`, namespace.id, grants);
     // A plain save and a save that replaces the credential get the same denial.
     for (const body of [
       { configurationId: agent.configurationId },
-      { configurationId: agent.configurationId, harnessAuth: replace },
+      {
+        configurationId: agent.configurationId,
+        harnessAuth: replace,
+        credentialSources: [{ sourceId: replacement.id }],
+      },
     ]) {
       const response = await fixture.request("PATCH", path, { session, body });
       assertApiError(response, 403, "FORBIDDEN", label);
       assert.equal(
         response.body.error.message,
-        currentHarnessAuthDenied("Secret operate", target),
+        currentHarnessAuthDenied("CredentialSource operate", target),
         label,
       );
     }
@@ -509,7 +471,7 @@ test("a create a Restriction denies names it only to an Installation administrat
     namespace.id,
     createHarnessConfiguration("openclaw", "gpt-4.1"),
   );
-  const secret = await fixture.createSecret(
+  const source = await fixture.createStaticSource(
     namespace.id,
     "restricted-model-key",
     `synthetic-restricted-${randomUUID()}`,
@@ -521,7 +483,8 @@ test("a create a Restriction denies names it only to an Installation administrat
   const body = {
     name: "Refused Agent",
     configurationId: configuration.id,
-    harnessAuth: { method: "api_key", source: secret.ref },
+    harnessAuth: { method: "credential_source", sourceId: source.id },
+    credentialSources: [{ sourceId: source.id }],
   };
   const withoutRestriction = await fixture.request("POST", path, { session: member, body });
   assertApiError(withoutRestriction, 403, "FORBIDDEN", "member without a grant or Restriction");

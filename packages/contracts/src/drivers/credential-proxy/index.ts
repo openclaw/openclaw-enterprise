@@ -1,6 +1,6 @@
 import { Type } from "typebox";
 import { Check } from "typebox/value";
-import { embeddedModelSourceAuth } from "../../harness-auth.ts";
+import { startupModelSourceAuth } from "../../harness-auth.ts";
 import {
   requestCovered,
   validateInjectionRules,
@@ -659,33 +659,35 @@ export function assertExecutionAdmission(revision: ExecutionAdmissionRevision): 
     if (
       auth?.method === "credential_source" &&
       auth.tokenServiceInstanceId !== undefined &&
-      (Object.hasOwn(auth, "credentialGatewayId") || Object.hasOwn(auth, "loginMode"))
+      (Object.hasOwn(auth, "credentialGatewayId") ||
+        Object.hasOwn(auth, "loginMode") ||
+        Object.hasOwn(auth, "startup"))
     ) {
       throw new Error("Invalid staged credential source snapshot.");
     }
     return;
   }
   const auth = revision.harnessAuth;
-  const embeddedModel = embeddedModelSourceAuth(revision.harness, auth);
-  const directEmbeddedModel =
+  const startupModel = startupModelSourceAuth(revision.harness, auth);
+  const directModel =
     admission.mode === "unprotected" &&
-    embeddedModel?.sourceType === "static" &&
-    !Object.hasOwn(embeddedModel, "credentialGatewayId") &&
-    !Object.hasOwn(embeddedModel, "loginMode")
-      ? embeddedModel
+    startupModel?.sourceType === "static" &&
+    !Object.hasOwn(startupModel, "credentialGatewayId") &&
+    !Object.hasOwn(startupModel, "loginMode")
+      ? startupModel
       : undefined;
   if (
     revision.credentialDeployment !== undefined ||
     (auth?.method === "credential_source" &&
       auth.tokenServiceInstanceId !== undefined &&
-      directEmbeddedModel === undefined) ||
+      directModel === undefined) ||
     revision.credentialSources?.some(
       (source) =>
         source.tokenServiceInstanceId !== undefined &&
-        (directEmbeddedModel === undefined ||
-          source.sourceId !== directEmbeddedModel.sourceId ||
+        (directModel === undefined ||
+          source.sourceId !== directModel.sourceId ||
           source.sourceType !== "static" ||
-          source.tokenServiceInstanceId !== directEmbeddedModel.tokenServiceInstanceId ||
+          source.tokenServiceInstanceId !== directModel.tokenServiceInstanceId ||
           Object.hasOwn(source, "credentialGatewayId") ||
           Object.hasOwn(source, "credentialProxyId") ||
           Object.hasOwn(source, "connectionTemplate")),

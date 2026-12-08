@@ -6,7 +6,9 @@ TokenService owns a managed static Source and its credential. OCC controls who m
 
 Open **Credentials**, select a Namespace, and select **Create Credential Source**. Choose **OpenAI API key**, **Codex PAT**, **Static credential**, or an approved Static Template; then enter the Source name and write-only value. Plain static includes no model preset or Template. Creation and usable Template discovery require Credential Source `create` in the Namespace. If Template discovery fails for another reason, built-in choices remain available; the API checks permission and TokenService support on submission. A `409` can occur after custody begins. Refresh the inventory; if the Source is absent, ask an operator to check the credential owner before retrying. For OAuth choices, see [connect an account](../connection-templates.md#connect-an-account).
 
-In Create Agent, **Model credential** lists ready static model Sources with a matching preset and no Template association. The draft Credentials tab offers the same compatible Sources. Use the HTTP API or CLI to bind a Source associated with a Static Template for model authentication. Agent save checks exact Source `operate`; listing establishes only `read`. Console refuses unsupported configured OpenClaw destinations. For Codex, deployment checks the effective Harness destination. When using an OpenAI Source, if the Installation default differs, set the Harness destination override to Provider base URL `https://api.openai.com/v1` and Provider protocol **Responses**. A Codex PAT Source uses a fixed destination. When Console can read its public preset, it excludes the previous model provider override and disables new model provider overrides. If the Agent has an active revision, complete Stop before deploying a managed Source from the saved draft.
+In **Create Agent** and the draft **Credentials** tab, **Model credential** lists readable, ready Sources compatible with the selected Harness and delivery profile. Direct API keys use static Sources without a Template. Trusted-interceptor API keys use plain static Sources without a model preset or Template. Managed Proxy uses the supported model presets, and Embedded can also use a Static Template Source where enabled. Agent save checks `operate` on the exact Source. A readable listing does not grant use. See [Create and deploy](../console/create-and-deploy.md) for selection and enrollment.
+
+For startup delivery, API keys use the Installation-configured provider destination; a Codex PAT keeps its fixed destination. Embedded OpenClaw uses its saved Configuration. These placements do not support a Harness model provider override. Save a new Source selection on the draft and deploy a new version to apply it. For managed Proxy, a compatible API-key Source can use a Harness provider override. Codex PAT and built-in OAuth Sources retain their fixed destination; Console disables an incompatible override when it can read the Source metadata. Complete Stop before deploying a replacement managed Source for an active revision.
 
 ## Native model requests
 
@@ -99,7 +101,14 @@ revoke access,
 
 Omit `connectionTemplateId` for a Source that uses a Harness provider preset, as in the example above. A Template-associated Source cannot also use `config.provider_preset`; POST or PATCH returns `409` before changing custody or configuration.
 
-`secret` is write-only and accepts one nonempty credential. Its field name does not grant destination authority. A static Source authorizes a model destination through either `config.provider_preset` or an associated Static Template; without either, the Source cannot authorize a model destination. The response contains sanitized Source metadata. OCC does not store a Namespace Secret reference or return the credential.
+Supply one nonempty credential in `secret`. OCC returns Source metadata and
+creates no Namespace Secret. For managed Credential Proxy delivery, a provider
+preset or an approved Static Template defines the model requests. The value
+alone authorizes no destination.
+
+[Direct startup](../harness-execution.md#harness-authentication) can use a plain
+static Source. It requires development mode because Agent tools can read the
+key. Check the model endpoint before deployment.
 
 If the private-store write cannot be confirmed, registration can fail while leaving orphaned material. A failure after TokenService commits can leave a Source without its creator IAM grant. See the [OCC custody flow](../../flows/token-service-static-custody.md) for failure handling.
 

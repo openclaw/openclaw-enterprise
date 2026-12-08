@@ -133,7 +133,7 @@ export async function runDirectReceiptAuthority(
   AuthorizationDeniedError: typeof AuthorizationDeniedErrorType,
   ResourceStateConflictError: typeof ResourceStateConflictErrorType,
 ) {
-  const { controller, namespace, agent, path, intent, work, secretDriver } =
+  const { controller, namespace, agent, path, intent, work, sourceReads } =
     await firstDeploymentFixture();
   const { fixture } = controller;
   const actorId = fixture.principal.id;
@@ -222,7 +222,7 @@ export async function runDirectReceiptAuthority(
   fixture.state.bindings.splice(fixture.state.bindings.indexOf(bindingA), 1);
   const beforeAudit = fixture.auditSink.events.length;
   const beforeWork = structuredClone(work());
-  const beforeSecrets = secretDriver.calls.length;
+  const beforeReads = sourceReads();
   const beforeRevisions = await fixture.platformState.read((view) =>
     view.revisions.listRevisions(namespace.id, agent.id),
   );
@@ -276,12 +276,12 @@ export async function runDirectReceiptAuthority(
     beforeRevisions,
   );
   assert.deepEqual(work(), beforeWork);
-  assert.equal(secretDriver.calls.length, beforeSecrets);
+  assert.equal(sourceReads(), beforeReads);
   assert.equal(fixture.auditSink.events.length, beforeAudit);
 }
 
 export async function runSnapshotReadFailure() {
-  const { controller, namespace, agent, intent, work, secretDriver } =
+  const { controller, namespace, agent, intent, work, sourceReads } =
     await firstDeploymentFixture();
   const state = controller.fixture.platformState;
   const read = state.read.bind(state);
@@ -307,7 +307,7 @@ export async function runSnapshotReadFailure() {
     ),
     { message: "synthetic snapshot read failure" },
   );
-  assert.equal(secretDriver.calls.length, 0);
+  assert.equal(sourceReads(), 0);
   assert.equal(work().length, 0);
 }
 
@@ -319,8 +319,7 @@ export async function runSlackLoopback(t: TestContext) {
   ];
   for (const [enabled, route] of cases) {
     const deployment = await slackFirstDeploymentFixture(enabled);
-    const { controller, namespace, path, intent, secretDriver, sourceReads, work, providerCalls } =
-      deployment;
+    const { controller, namespace, path, intent, sourceReads, work, providerCalls } = deployment;
     const app = controller.fixture.createApp(undefined, createFastifyApp);
     try {
       const url = await app.listen({ host: "127.0.0.1", port: 0 });
@@ -340,8 +339,7 @@ export async function runSlackLoopback(t: TestContext) {
       assert.equal(controller.fixture.auditSink.events.length - before, 1);
       assert.equal(providerCalls(), enabled ? 1 : 0);
       assert.equal(sourceReads(), enabled ? 1 : 0);
-      assert.equal(secretDriver.calls.filter((call) => call.operation === "resolve").length, 1);
-      const calls = structuredClone(secretDriver.calls);
+      const calls = sourceReads();
       if (route === "deploy-first") {
         const resultData = checkedInjectedBody(result, 202, FirstDeploymentReceiptResponse).data;
         assert.deepEqual(Object.keys(resultData).sort(), [
@@ -371,8 +369,7 @@ export async function runSlackLoopback(t: TestContext) {
           checkedInjectedBody(replay, 202, FirstDeploymentReceiptResponse).data,
           resultData,
         );
-        assert.deepEqual(secretDriver.calls, calls);
-        assert.equal(sourceReads(), enabled ? 1 : 0);
+        assert.equal(sourceReads(), calls);
         assert.equal(providerCalls(), enabled ? 1 : 0);
         assert.equal(work().length, 1);
         assert.equal(controller.fixture.auditSink.events.length - before, 1);
@@ -416,7 +413,7 @@ export async function runSlackLoopback(t: TestContext) {
             },
           });
         }
-        assert.deepEqual(secretDriver.calls, calls);
+        assert.equal(sourceReads(), calls);
         assert.equal(providerCalls(), enabled ? 1 : 0);
         assert.equal(work().length, 1);
         assert.deepEqual(await deployment.listRevisionMetadata(), revisions);
@@ -455,7 +452,7 @@ export async function runSlackLoopback(t: TestContext) {
         );
         assert.deepEqual(controller.fixture.platformState.pendingOperations(), deletionWork);
         assert.equal(controller.fixture.auditSink.events.length, deletionAuditCount);
-        assert.deepEqual(secretDriver.calls, calls);
+        assert.equal(sourceReads(), calls);
         assert.equal(providerCalls(), enabled ? 1 : 0);
       } else {
         assert.equal(checkedInjectedBody(result, 202, AgentRevisionResponse).data.revision, 1);
@@ -469,7 +466,6 @@ export async function runSlackLoopback(t: TestContext) {
           audit: controller.fixture.auditSink.events.length - before,
           sender: providerCalls(),
           sourceReads: sourceReads(),
-          resolve: calls.filter((call) => call.operation === "resolve").length,
         }),
       );
     } finally {
@@ -620,7 +616,7 @@ export async function runCliRecovery(t: TestContext, options: CliRecoveryOptions
     relay,
     automationId,
   } = options;
-  const { controller, namespace, agent, path, intent, work, secretDriver, providerCalls } =
+  const { controller, namespace, agent, path, intent, work, sourceReads, providerCalls } =
     deployment;
   const fixture = controller.fixture;
   let committed: FirstDeploymentReceipt | undefined;
@@ -735,7 +731,7 @@ export async function runCliRecovery(t: TestContext, options: CliRecoveryOptions
   assert(revision);
   assert.equal(revision.id, committed.revisionId);
   assert.equal(work().length, 1);
-  const calls = structuredClone(secretDriver.calls);
+  const calls = sourceReads();
   const audit = structuredClone(fixture.auditSink.events);
   const deployments = audit.filter(
     (event) => event.action === "openclaw.agents.deploy" && event.outcome === "success",
@@ -800,7 +796,7 @@ export async function runCliRecovery(t: TestContext, options: CliRecoveryOptions
   ]);
   assert.equal(work().length, 1);
   assert.deepEqual(await deployment.listRevisionMetadata(), revisions);
-  assert.deepEqual(secretDriver.calls, calls);
+  assert.equal(sourceReads(), calls);
   assert.equal(providerCalls(), 0);
   assert.deepEqual(fixture.auditSink.events, audit);
   t.diagnostic(

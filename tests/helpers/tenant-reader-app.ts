@@ -11,7 +11,11 @@ import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
 import { RequestId } from "../../packages/contracts/src/api/common.ts";
 import type { Identity, Permission, ResourceKind } from "../../packages/contracts/src/index.ts";
 import { NativeIAMDriver, type NativeIAMState } from "../../packages/iam/src/index.ts";
-import { InMemoryPlatformState, OpenClawController } from "../../packages/occ/src/index.ts";
+import {
+  type ControllerOptions,
+  InMemoryPlatformState,
+  OpenClawController,
+} from "../../packages/occ/src/index.ts";
 import {
   authenticatedHeaders,
   createTestAuthPrincipal,
@@ -59,6 +63,7 @@ type TenantReaderFixtureOptions<Overrides extends object> = {
   computeDriver: NonNullable<ControllerAppOptions["computeDriver"]>;
   secretDriver?: NonNullable<ControllerAppOptions["secretDriver"]>;
   recordOperations?: boolean;
+  gatewayStartupSourceDelivery?: ControllerOptions["gatewayStartupSourceDelivery"];
   appOptions?: (overrides: FixtureOverrides & Partial<Overrides>) => Partial<ControllerAppOptions>;
   options?: FixtureOverrides & Partial<Overrides>;
 };
@@ -89,6 +94,7 @@ export async function createTenantReaderFixture<Overrides extends object>({
   computeDriver,
   secretDriver,
   recordOperations = false,
+  gatewayStartupSourceDelivery,
   appOptions = () => ({}),
   options = {},
 }: TenantReaderFixtureOptions<Overrides>) {
@@ -141,6 +147,7 @@ export async function createTenantReaderFixture<Overrides extends object>({
   const auditSink = new InMemoryAuditSink();
   const configurationDriver = createTestConfigurationDriver({ id: `configuration-${label}` });
   const sessions = new Map<string, Session>();
+  const platformState = new InMemoryPlatformState({ auditSink });
   let controller: OpenClawController | undefined;
   let sequence = 0;
   let configurationSequence = 0;
@@ -164,8 +171,9 @@ export async function createTenantReaderFixture<Overrides extends object>({
         ? {
             createController(installation) {
               controller = new OpenClawController(installation, {
-                state: new InMemoryPlatformState({ auditSink }),
+                state: platformState,
                 recordOperations,
+                ...(gatewayStartupSourceDelivery && { gatewayStartupSourceDelivery }),
                 createId(kind) {
                   if (kind === "configuration") {
                     configurationSequence += 1;
@@ -215,6 +223,7 @@ export async function createTenantReaderFixture<Overrides extends object>({
     createApp,
     auth: adminAuth.auth,
     iamDriver,
+    platformState,
     state,
     session: (principal: SessionIdentity) => sessions.get(principal.id),
     get controller() {

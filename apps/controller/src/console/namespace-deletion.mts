@@ -253,7 +253,7 @@ export function createNamespaceDeletion(context: DeletionContext, namespace: Nam
       let page: "agents" | "secrets" | null = null;
       if (resource.kind === "Agents") {
         page = "agents";
-      } else if (resource.kind === "Secrets") {
+      } else if (resource.kind === "Secrets" || resource.kind === "credential sources") {
         page = "secrets";
       }
       if (page) {

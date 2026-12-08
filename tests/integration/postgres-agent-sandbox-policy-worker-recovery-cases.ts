@@ -474,6 +474,7 @@ export function registerSandboxPolicyWorkerRecovery(
           }),
           drivers: {
             installation: {
+              occ: { cluster: "policy-refusal" },
               drivers: {
                 iam: { id: iam.id, implementation: iam.implementation },
                 compute: { id: computeDriver.id, implementation: computeDriver.implementation },

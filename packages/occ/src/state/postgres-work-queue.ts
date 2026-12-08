@@ -1435,7 +1435,8 @@ export class PostgresWorkQueue {
     const found = await this.client.query(
       `SELECT event.occurred_at, event.details->>'reasonCode' AS reason_code,
          event.details->>'refusal' AS refusal,
-         event.details->'candidateNotStarted' = 'true'::jsonb AS candidate_not_started
+         event.details->'candidateNotStarted' = 'true'::jsonb AS candidate_not_started,
+         event.details->'candidateStopped' = 'true'::jsonb AS candidate_stopped
        FROM occ.controller_work AS work
        JOIN occ.audit_events AS event
          ON event.namespace_id = work.namespace_id AND event.actor_id = work.actor_id
@@ -1454,6 +1455,7 @@ export class PostgresWorkQueue {
           reason_code: string;
           refusal: string | null;
           candidate_not_started: boolean | null;
+          candidate_stopped: boolean | null;
         }
       | undefined;
     return row === undefined
@@ -1463,6 +1465,7 @@ export class PostgresWorkQueue {
           code: row.reason_code,
           ...(row.refusal === null ? {} : { refusal: row.refusal }),
           ...(row.candidate_not_started === true ? { candidateNotStarted: true as const } : {}),
+          ...(row.candidate_stopped === true ? { candidateStopped: true as const } : {}),
         });
   }
 
@@ -1677,11 +1680,19 @@ export class PostgresWorkQueue {
   async fail(
     claim: WorkClaim,
     failure: PermanentFailure,
-    options: { readonly continuingRevision?: true; readonly candidateNotStarted?: true } = {},
+    options: {
+      readonly continuingRevision?: true;
+      readonly candidateNotStarted?: true;
+      readonly candidateStopped?: true;
+    } = {},
   ): Promise<void> {
     validateClaim(claim);
     const failureCode = safeFailureCode(failure.code);
     const data = validateFailureData(failureCode, failure.data);
+    // A lost claimant can still complete an earlier write after this stop.
+    const candidateStopped =
+      options.candidateStopped === true &&
+      (await this.findWorkAttempt(claim.idempotencyKey, "LEASE_EXPIRED")) === undefined;
     const continuingRevision = options.continuingRevision === true;
     const maintenanceKey = MAINTENANCE_KEY.exec(claim.idempotencyKey);
     if (
@@ -1744,12 +1755,7 @@ export class PostgresWorkQueue {
            AND work.lease_expires_at > clock_timestamp()
          RETURNING work.*
        ), ${transferRepositoryCleanupSql("$7::boolean", "source.reason_code = 'REPOSITORY_CREDENTIAL_DEADLINE_EXCEEDED'", this.controlPlaneAuditEnabled)} ${SETTLE_PROVISIONING_FAILURE_SQL}
-       ${insertEvidenceCteSql({
-         details:
-           options.candidateNotStarted === true
-             ? "jsonb_build_object('candidateNotStarted', true)"
-             : "'{}'::jsonb",
-       })}
+       ${insertEvidenceCteSql({ details: "$8::jsonb" })}
        SELECT EXISTS (SELECT 1 FROM source) AS claim_current,
          EXISTS (SELECT 1 FROM transitioned) AS failed`,
       [
@@ -1760,6 +1766,10 @@ export class PostgresWorkQueue {
         failureCode,
         data === undefined ? null : JSON.stringify(data),
         continuingRevision,
+        JSON.stringify({
+          candidateNotStarted: options.candidateNotStarted,
+          ...(candidateStopped ? { candidateStopped: true } : {}),
+        }),
       ],
     );
     const result = failed.rows[0] as { claim_current: boolean; failed: boolean } | undefined;

@@ -2093,9 +2093,10 @@ func TestDeployRetainsRequestedOverridesInsteadOfResolvedDefaults(t *testing.T) 
 			"configuration": map[string]any{"agents": map[string]any{"defaults": map[string]any{"model": "codex/gpt-5"}}},
 			"harness": map[string]any{"id": "codex", "version": "fixture", "mode": "dedicated", "overrides": overrides,
 				"configuration": map[string]any{"modelProvider": map[string]any{"protocol": "openai-responses", "baseUrl": "https://previous.example.com/v1", "supportsStandaloneWebSearch": false}}},
-			"compute":     map[string]any{"id": "kubernetes", "implementation": "kubernetes"},
-			"harnessAuth": map[string]any{"method": "api_key", "source": map[string]any{"kind": "secret", "namespaceId": testNamespaceID, "id": "sec_44444444-4444-4444-8444-444444444444"}},
-			"createdAt":   "2026-11-06T00:00:00.000Z",
+			"compute":           map[string]any{"id": "kubernetes", "implementation": "kubernetes"},
+			"harnessAuth":       map[string]any{"method": "credential_source", "sourceId": "cs_44444444-4444-4444-8444-444444444444"},
+			"credentialSources": []any{map[string]any{"sourceId": "cs_44444444-4444-4444-8444-444444444444"}},
+			"createdAt":         "2026-11-06T00:00:00.000Z",
 		}
 	}
 	// OCC returns a revision whose saved settings it cannot decode as metadata and a

@@ -651,13 +651,16 @@ test("one-off checks original Harness overrides before stopping any Agent", asyn
   await t.test("a later legacy Slack binding refuses before any Agent Stop", async (t) => {
     const f = await lifecycleFixture(t);
     const [, later] = f.targets;
-    // The earlier target's unrelated model Secret remains valid. The later target's
-    // enabled Slack reference is bound to an old public Namespace Secret.
+    // Stop leaves the old binding in the admitted revision. The operator must
+    // retire it before attempting the upgrade.
     later.configuration.values = {
       channels: { slack: { enabled: true, botToken: { source: "env", id: "SLACK_BOT" } } },
     };
     later.configuration.secretBindings.SLACK_BOT = envBinding("secret", id("sec", 8));
-    await assert.rejects(f.run("stop"), /public Namespace Secret.*recreate.*Credential Sources/);
+    await assert.rejects(
+      f.run("stop"),
+      /public Namespace Secret.*Stop alone leaves saved revisions.*Credential Sources/,
+    );
     assert.equal(
       f.requests.some((wire) => wire.startsWith("POST")),
       false,

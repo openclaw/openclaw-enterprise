@@ -1,7 +1,6 @@
 import type { IAMPolicyOperations } from "./iam-policy-operations.ts";
 import {
   isName,
-  isSecretHarnessAuth,
   isServiceAccountHarnessAuth,
   type AuthorizationRequest,
   type Namespace,
@@ -450,9 +449,6 @@ export function createSecretOperations(installationId: string, deps: SecretOpera
       ...Object.values(plan.configuration.secretBindings ?? {}).map(
         (binding): [AuthorizationRequest["action"], ResourceRef] => ["operate", binding.source],
       ),
-      ...(isSecretHarnessAuth(harnessAuth)
-        ? [["operate", harnessAuth.source] as [AuthorizationRequest["action"], ResourceRef]]
-        : []),
       ...(harnessAuth?.method === "credential_source"
         ? [
             ["operate", { kind: "credential_source", namespaceId, id: harnessAuth.sourceId }] as [

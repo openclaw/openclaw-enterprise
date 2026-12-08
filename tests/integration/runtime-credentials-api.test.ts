@@ -23,7 +23,7 @@ import {
   AgentRuntimeCredentialResponse,
   ConfigurationResponse,
   NamespaceResponse,
-  SecretResponse,
+  CredentialSourceResponse,
 } from "../../packages/contracts/src/api/resources.ts";
 import { ErrorResponse } from "../../packages/contracts/src/api/common.ts";
 import type { NativeIAMState } from "../../packages/iam/src/index.ts";
@@ -44,7 +44,11 @@ import { createControllerAuth } from "../helpers/password-hasher.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { createFastifyApp } from "../../apps/controller/src/index.ts";
 import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
-import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import { ensureStaticTokenService } from "../helpers/static-token-service.ts";
+import {
+  KubernetesComputeDriver,
+  kubernetesNamespaceName,
+} from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { authenticatedHeaders, signInWithEmailPassword } from "../helpers/auth-session.ts";
 import { jsonRequestInit } from "../helpers/inject-json.ts";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
@@ -318,6 +322,10 @@ async function createSharedApp(implementation: string) {
     }),
     createController(installation) {
       controller = new OpenClawController(installation, {
+        gatewayStartupSourceDelivery: (compute, owner) =>
+          compute.id === running.computeDriver.id &&
+          running.computeDriver instanceof KubernetesComputeDriver &&
+          owner.implementation === "occ/token-service",
         state: platformState,
         recordOperations: true,
       });
@@ -394,11 +402,16 @@ async function createSharedApp(implementation: string) {
       namespaceData.id,
       "ready",
     );
-    const secret = await request("POST", `/namespaces/${namespaceData.id}/secrets`, {
-      body: { name: "Model API key", value: `model-key-${randomUUID()}` },
-    });
-    assert.equal(secret.status, 201);
-    const secretData = fixtureResponse(secret, 201, SecretResponse, "create Secret").data;
+    // Transport-only cases use runtime authentication. Kubernetes validates the
+    // actual model binding on both draft save and deployment.
+    let sourceId: string | undefined;
+    if (running.computeDriver instanceof KubernetesComputeDriver) {
+      await ensureStaticTokenService(initializedController, platformState);
+      const source = await request("POST", `/namespaces/${namespaceData.id}/credential-sources`, {
+        body: { name: "Model API key", type: "static", secret: `model-key-${randomUUID()}` },
+      });
+      sourceId = fixtureResponse(source, 201, CredentialSourceResponse, "create Source").data.id;
+    }
     const configuration = await request("POST", `/namespaces/${namespaceData.id}/configurations`, {
       body: {
         kind: "agent",
@@ -417,30 +430,35 @@ async function createSharedApp(implementation: string) {
         name: "Runtime credential Agent",
         configurationId: configurationData.id,
         executionMode: "embedded",
-        harnessAuth: { method: "api_key", source: secretData.ref },
+        ...(sourceId
+          ? {
+              harnessAuth: { method: "credential_source", sourceId },
+              credentialSources: [{ sourceId }],
+            }
+          : { harnessAuth: { method: "runtime" } }),
       },
     });
     assert.equal(agent.status, 201);
     const agentData = fixtureResponse(agent, 201, AgentResponse, "create Agent").data;
     const servicePrincipalId = `service-agent-${agentData.id}`;
-    const roleId = `auth-${agentData.id}`;
     policy.identities.push({
       id: servicePrincipalId,
       kind: "service_principal",
       namespaceId: namespaceData.id,
       agentId: agentData.id,
     });
-    grantRole(policy, servicePrincipalId, {
-      id: roleId,
-      namespaceId: namespaceData.id,
-      permissions: { secret: ["operate"] },
-      resource: { kind: "secret", id: secretData.id },
-    });
+    if (sourceId) {
+      grantRole(policy, servicePrincipalId, {
+        id: `auth-${agentData.id}`,
+        namespaceId: namespaceData.id,
+        permissions: { credential_source: ["operate"] },
+        resource: { kind: "credential_source", id: sourceId },
+      });
+    }
     return {
       namespace: namespaceData,
       configuration: configurationData,
       agent: agentData,
-      secret: secretData,
       agentPath: `/namespaces/${namespaceData.id}/agents/${agentData.id}`,
       credentialsPath: `/namespaces/${namespaceData.id}/agents/${agentData.id}/runtime-credentials`,
     };
@@ -1072,6 +1090,7 @@ test("Kubernetes deploy names an unconfigured Harness authentication model provi
       configurationId: storedData.configurationId,
       executionMode: "embedded",
       harnessAuth: storedData.harnessAuth,
+      credentialSources: storedData.credentialSources,
     },
   });
   assert.equal(created.status, 409, JSON.stringify(created.body));
@@ -1099,7 +1118,7 @@ test("Kubernetes names a model provider reference the startup model check cannot
     { body: { values } },
   );
   assert.equal(replaced.status, 200, JSON.stringify(replaced.body));
-  // Kubernetes probes the model with only the api_key binding's credential, so deploy and the
+  // Kubernetes probes the model with only the bound Source credential, so deploy and the
   // Agent's saves name the setting and the reason, not a generic topology conflict (finding 2828).
   const message =
     "Configuration setting models.providers.openai.baseUrl must not hold an environment or Secret reference: the startup model check on Kubernetes gets only the Harness credential.";
@@ -1123,6 +1142,7 @@ test("Kubernetes names a model provider reference the startup model check cannot
         configurationId: storedData.configurationId,
         executionMode: "embedded",
         harnessAuth: storedData.harnessAuth,
+        credentialSources: storedData.credentialSources,
       },
     }),
   );
@@ -1130,7 +1150,7 @@ test("Kubernetes names a model provider reference the startup model check cannot
 
 test("Kubernetes names a Harness authentication method the execution mode cannot use, at save and deploy", async () => {
   const fixture = await createFixture({ computeDriver: createKubernetesComputeDriver() });
-  const { namespace, agent, configuration, secret } = await fixture.bootstrapAgent();
+  const { namespace, agent, configuration } = await fixture.bootstrapAgent();
   const message = EMBEDDED_API_KEY_REQUIRED;
   const agentsPath = `/namespaces/${namespace.id}/agents`;
   const agentPath = `${agentsPath}/${agent.id}`;
@@ -1142,23 +1162,22 @@ test("Kubernetes names a Harness authentication method the execution mode cannot
     );
   };
   // The method alone decides it, so Agent create and update refuse it as deployment does.
-  for (const harnessAuth of [{ method: "runtime" }, { method: "codex_pat", source: secret.ref }]) {
-    refused(
-      await fixture.request("PATCH", agentPath, {
-        body: { configurationId: configuration.id, harnessAuth },
-      }),
-    );
-    refused(
-      await fixture.request("POST", agentsPath, {
-        body: {
-          name: `Embedded ${harnessAuth.method} Agent`,
-          configurationId: configuration.id,
-          executionMode: "embedded",
-          harnessAuth,
-        },
-      }),
-    );
-  }
+  const harnessAuth = { method: "runtime" };
+  refused(
+    await fixture.request("PATCH", agentPath, {
+      body: { configurationId: configuration.id, harnessAuth, credentialSources: [] },
+    }),
+  );
+  refused(
+    await fixture.request("POST", agentsPath, {
+      body: {
+        name: `Embedded ${harnessAuth.method} Agent`,
+        configurationId: configuration.id,
+        executionMode: "embedded",
+        harnessAuth,
+      },
+    }),
+  );
   // A Configuration that selects no model is a draft, so save admits the pair. Once it selects
   // one, deployment and the Agent's next update refuse the stored row with the same message.
   const draft = await fixture.request("POST", `/namespaces/${namespace.id}/configurations`, {
@@ -1195,7 +1214,8 @@ test("Kubernetes names a Harness authentication method the execution mode cannot
   const fixed = await fixture.request("PATCH", storedPath, {
     body: {
       configurationId: draftData.id,
-      harnessAuth: { method: "api_key", source: secret.ref },
+      harnessAuth: agent.harnessAuth,
+      credentialSources: agent.credentialSources,
     },
   });
   assert.equal(fixed.status, 200, JSON.stringify(fixed.body));
@@ -1219,7 +1239,6 @@ test("first deployment requires Agent read and operate only when generating cred
         permissions: {
           agent: ["deploy", ...agentActions],
           configuration: ["read"],
-          secret: ["operate"],
         },
       });
     });

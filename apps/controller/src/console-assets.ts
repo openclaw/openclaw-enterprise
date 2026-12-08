@@ -99,7 +99,6 @@ const CONSOLE_ASSETS = new Map([
       "agents/harness-auth.mts",
       "agents/device-login.mts",
       "agents/credential-access.mts",
-      "agents/secret-picker.mts",
       "agents/network-proxy.mts",
       "agents/configuration-credentials.mts",
       "agents/credentials.mts",

@@ -18,7 +18,6 @@ import { authenticatedHeaders } from "../helpers/auth-session.ts";
 import { selfSigned } from "../helpers/certificates.ts";
 import { fetchLoopback } from "../helpers/console-fixture-transport.ts";
 import { listen } from "../helpers/listen.ts";
-import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { createDevelopmentComputeDriver } from "../helpers/development.ts";
 import {
   createTenantReaderFixture,
@@ -26,7 +25,6 @@ import {
   type TenantReaderApp,
   type TenantRequestOptions,
 } from "../helpers/tenant-reader-app.ts";
-import { bindRole } from "../helpers/iam-grants.ts";
 import {
   workspaceVersionStarting,
   workspaceWithoutRunningVersion,
@@ -43,8 +41,6 @@ const administratorPermissions: Permission[] = [
   { action: "read", resourceKind: "namespace" },
   { action: "create", resourceKind: "configuration" },
   { action: "read", resourceKind: "configuration" },
-  { action: "create", resourceKind: "secret" },
-  { action: "operate", resourceKind: "secret" },
   { action: "create", resourceKind: "agent" },
   { action: "read", resourceKind: "agent" },
   { action: "update", resourceKind: "agent" },
@@ -118,7 +114,6 @@ async function createFixture({
       id: "compute-workspace-files",
       implementation: "deterministic-test",
     },
-    secretDriver: createTestSecretDriver(),
     appOptions: (overrides) => ({
       // An app built with `workspaceFilesUnconfigured` has no workspace file access at all.
       ...(overrides.workspaceFilesUnconfigured === true
@@ -222,42 +217,15 @@ async function createAgent(
     body: { kind: "agent", values: {} },
   });
   assert.equal(configuration.response.status, 201);
-  const secret = await fixture.controller.createSecret(fixture.administrator.id, {
-    namespaceId: namespace.id,
-    name: `key-${name}`,
-    value: "synthetic-workspace-model-key",
-  });
   const created = await request(fixture.app, `/namespaces/${namespace.id}/agents`, {
     body: {
       name,
       configurationId: resourceOf(configuration).id,
-      harnessAuth: { method: "api_key", source: secret.ref },
+      harnessAuth: { method: "runtime" },
     },
   });
   assert.equal(created.response.status, 201);
   const createdAgent = resourceOf(created);
-  // Workspace routes require an admitted Agent, with its own exact credential grant.
-  const agent = await fixture.controller.getAgent(
-    fixture.administrator.id,
-    namespace.id,
-    createdAgent.id,
-  );
-  fixture.state.identities.push({
-    kind: "service_principal",
-    id: agent.servicePrincipalId,
-    namespaceId: namespace.id,
-    agentId: agent.id,
-  });
-  fixture.state.roles.push({
-    id: `model-${agent.id}`,
-    permissions: [{ action: "operate", resourceKind: "secret" }],
-  });
-  bindRole(fixture.state, agent.servicePrincipalId, {
-    id: `model-${agent.id}`,
-    roleId: `model-${agent.id}`,
-    namespaceId: namespace.id,
-    resource: { kind: "secret", id: secret.id },
-  });
   if (stage === "draft") {
     return { agent: createdAgent };
   }

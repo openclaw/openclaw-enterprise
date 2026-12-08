@@ -590,7 +590,10 @@ export async function persistRepositoryNetworkPolicy(t: TestContext): Promise<vo
 }
 
 async function policyEditor({ deployAgent, inject, state, pool }: PolicyApp) {
-  const { namespace, agent, revision } = await deployAgent("Edit stored repository grants");
+  // These policy fixtures can reconcile with a Compute-only Worker.
+  const { namespace, agent, revision } = await deployAgent("Edit stored repository grants", {
+    development: true,
+  });
   const path = `/namespaces/${namespace.id}/agents/${agent.id}/sandbox-policy/networking`;
   const view = async () => {
     const response = await inject("GET", path);
@@ -1013,8 +1016,7 @@ export async function verifyScopedDeploymentTransition(fixture: PolicyApp) {
   const { inject, state } = fixture;
   const next = { ...original, version: original.version + 1, repositoryNetworkPolicy: [] };
   await state.transact((unit) => unit.sandboxPolicies.save(next, original.version));
-  const deploy = () =>
-    inject("POST", `/namespaces/${namespace.id}/agents/${agent.id}/deploy`, { development: true });
+  const deploy = () => inject("POST", `/namespaces/${namespace.id}/agents/${agent.id}/deploy`);
   const denied = async () => {
     const result = await deploy();
     assert.equal(result.statusCode, 409, result.body);
@@ -1109,7 +1111,7 @@ const testChannelToken = "xoxb-synthetic-channel";
 async function createChannelDeployment(fixture: PolicyApp) {
   const { controller, inject, state } = fixture;
   const starter = await fixture.deployAgent("setup");
-  const { namespace, secretRef } = starter;
+  const { namespace } = starter;
   const root = "/namespaces/" + namespace.id;
   const config = await inject("GET", root + "/configurations/" + starter.agent.configurationId);
   assert.equal(config.statusCode, 200);
@@ -1142,7 +1144,7 @@ async function createChannelDeployment(fixture: PolicyApp) {
     name: "channel deployment",
     executionMode: "dedicated",
     configurationId: bound.json().data.id,
-    harnessAuth: { method: "api_key", source: secretRef },
+    harnessAuth: { method: "runtime" },
   });
   assert.equal(created.statusCode, 201);
   const agent = created.json().data;
@@ -1151,7 +1153,7 @@ async function createChannelDeployment(fixture: PolicyApp) {
     agent,
     source,
     owner,
-    deploy: () => inject("POST", root + "/agents/" + agent.id + "/deploy", { development: true }),
+    deploy: () => inject("POST", root + "/agents/" + agent.id + "/deploy"),
   };
 }
 
