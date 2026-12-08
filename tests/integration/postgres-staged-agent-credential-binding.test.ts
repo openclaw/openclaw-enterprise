@@ -1622,6 +1622,14 @@ test(
       ],
       runtime: { nativeWorkerSupport: "custom-image" },
     };
+    // The fixture already saved its startup ceiling. Delegate these test routes
+    // explicitly before composing replicas; startup configuration cannot replace them.
+    const ceiling = await controller.getInstallationSandboxNetworkPolicyCeiling(principal.id);
+    await controller.updateInstallationSandboxNetworkPolicyCeiling(
+      principal.id,
+      ceiling.version,
+      installation.sandboxNetworkPolicyCeiling,
+    );
     const baseline = installation.drivers.sandbox.configuration.policy.networkPolicies[0]!;
     baseline.name = "baseline";
     baseline.endpoints[0]!.host = "baseline.example.test";
