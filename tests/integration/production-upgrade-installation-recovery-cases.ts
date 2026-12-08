@@ -425,50 +425,60 @@ export function registerInstallationRecoveryCases({
   });
 
   test("coordinated re-enablement accepts an unchanged classless retained claim", async (t) => {
-    const f = await immutableInstallationSwitch(fixture, t);
-    const disabled = {
-      enabled: false,
-      locationId: "custom-archive",
-      size: "24Gi",
-      storageClass: "-",
-      existingClaim: "",
-      _provisionClaim: false,
-    };
-    for (const name of ["values.json", "live-values"]) {
-      const path = join(f.directory, name);
-      const values = mapping(await yamlFile(path));
-      values.auditArchive = disabled;
-      await writeFile(path, JSON.stringify(values));
+    for (const storage of ["1Gi", "2Gi"]) {
+      await t.test(storage, async (child) => {
+        const f = await immutableInstallationSwitch(fixture, child);
+        const disabled = {
+          enabled: false,
+          locationId: "custom-archive",
+          size: "1024Mi",
+          storageClass: "-",
+          existingClaim: "",
+          _provisionClaim: false,
+        };
+        for (const name of ["values.json", "live-values"]) {
+          const path = join(f.directory, name);
+          const values = mapping(await yamlFile(path));
+          values.auditArchive = disabled;
+          await writeFile(path, JSON.stringify(values));
+        }
+        const candidateFile = join(f.directory, "immutable-values.json");
+        const candidate = mapping(await yamlFile(candidateFile));
+        candidate.auditArchive = { ...disabled, enabled: true };
+        await writeFile(candidateFile, JSON.stringify(candidate));
+        const state = await f.state();
+        state.retainedArchiveClaim = {
+          apiVersion: "v1",
+          kind: "PersistentVolumeClaim",
+          metadata: {
+            name: "openclaw-enterprise-audit-archive",
+            labels: {
+              "app.kubernetes.io/instance": "oce",
+              "app.kubernetes.io/component": "audit-archive",
+              "app.kubernetes.io/managed-by": "Helm",
+            },
+            annotations: { "openclaw.dev/archive-location-id": "custom-archive" },
+            uid: "retained-classless",
+          },
+          spec: { storageClassName: "", resources: { requests: { storage } } },
+        };
+        await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
+        if (storage === "2Gi") {
+          await assert.rejects(f.run(), /retained claim size|cannot resolve the archive settings/);
+          assert.deepEqual(await f.events(), []);
+          return;
+        }
+        await f.run();
+        const resolved = mapping(
+          mapping(await yamlFile(join(f.evidence, "candidate-values.yaml"))).auditArchive,
+        );
+        assert.equal(resolved.storageClass, "");
+        assert.equal(resolved.locationId, "custom-archive");
+        assert.equal(resolved.size, "1Gi");
+        assert.equal(resolved._provisionClaim, false);
+        assert.ok(existsSync(join(f.evidence, "completed")));
+      });
     }
-    const candidateFile = join(f.directory, "immutable-values.json");
-    const candidate = mapping(await yamlFile(candidateFile));
-    candidate.auditArchive = { ...disabled, enabled: true };
-    await writeFile(candidateFile, JSON.stringify(candidate));
-    const state = await f.state();
-    state.retainedArchiveClaim = {
-      apiVersion: "v1",
-      kind: "PersistentVolumeClaim",
-      metadata: {
-        name: "openclaw-enterprise-audit-archive",
-        labels: {
-          "app.kubernetes.io/instance": "oce",
-          "app.kubernetes.io/component": "audit-archive",
-          "app.kubernetes.io/managed-by": "Helm",
-        },
-        annotations: { "openclaw.dev/archive-location-id": "custom-archive" },
-        uid: "retained-classless",
-      },
-      spec: { storageClassName: "", resources: { requests: { storage: "24Gi" } } },
-    };
-    await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
-    await f.run();
-    const resolved = mapping(
-      mapping(await yamlFile(join(f.evidence, "candidate-values.yaml"))).auditArchive,
-    );
-    assert.equal(resolved.storageClass, "");
-    assert.equal(resolved.locationId, "custom-archive");
-    assert.equal(resolved._provisionClaim, false);
-    assert.ok(existsSync(join(f.evidence, "completed")));
   });
 
   test("coordinated archive identity drift is refused before stopping writers", async (t) => {
@@ -656,6 +666,79 @@ export function registerInstallationRecoveryCases({
       ).length,
       2,
     );
+    assert.ok(existsSync(join(f.evidence, "completed")));
+  });
+
+  test("a partially applied opt-in safely retries an exact candidate identity without the archive Job", async (t) => {
+    const f = await fixture(t, { recoveryHooks: true });
+    const args = await archiveOptIn(f);
+    const identity = {
+      apiVersion: "v1",
+      kind: "ConfigMap",
+      metadata: {
+        name: "openclaw-enterprise-audit-archive",
+        labels: {
+          "app.kubernetes.io/instance": "oce",
+          "app.kubernetes.io/component": "audit-archive",
+          "app.kubernetes.io/managed-by": "Helm",
+        },
+      },
+      data: {
+        claim: "openclaw-enterprise-audit-archive",
+        managed: "true",
+        locationId: "custom-archive",
+        size: "24Gi",
+        storageClass: "private",
+      },
+    };
+    const job = {
+      apiVersion: "batch/v1",
+      kind: "Job",
+      metadata: { name: "openclaw-enterprise-audit-archive-private" },
+      spec: {
+        template: { spec: { containers: [{ name: "writer" }], restartPolicy: "OnFailure" } },
+      },
+    };
+    const prepared = await f.state();
+    prepared.recoveryCandidateResources = [identity, job];
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(prepared));
+    await runWithInjectedFault(f, "fail-after-archive-identity", ...args);
+    const partial = await f.state();
+    assert.equal(partial.archiveJobPresent, false);
+    const events = await f.events();
+    for (const mutate of [
+      (s: RecoveryState) => {
+        mappingAt(s.liveArchiveIdentity, "data").locationId = "foreign";
+      },
+      (s: RecoveryState) => {
+        mappingAt(s.liveArchiveIdentity, "metadata", "labels")["app.kubernetes.io/instance"] =
+          "other";
+      },
+      (s: RecoveryState) => {
+        mappingAt(s.liveArchiveIdentity, "metadata", "annotations")["meta.helm.sh/release-name"] =
+          "other";
+      },
+      (s: RecoveryState) => {
+        mappingAt(s.retainedArchiveClaim, "metadata", "annotations")[
+          "openclaw.dev/upgrade-attempt"
+        ] = "wrong";
+      },
+    ]) {
+      const changed = structuredClone(partial);
+      mutate(changed);
+      await writeFile(join(f.directory, "state.json"), JSON.stringify(changed));
+      await assert.rejects(
+        f.run(...args, "--resume", "--migration-history-checked"),
+        /archive|hook/,
+      );
+      assert.deepEqual(await f.events(), events);
+      assert.equal((await f.state()).helmSubmissions, 1);
+    }
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(partial));
+    await f.run(...args, "--resume", "--migration-history-checked");
+    const final = await f.state();
+    assert.equal(final.helmSubmissions, 2);
+    assert.equal(final.archiveJobPresent, true);
     assert.ok(existsSync(join(f.evidence, "completed")));
   });
 

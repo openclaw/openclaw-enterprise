@@ -35,12 +35,16 @@ claim on reinstall or re-enablement. Managed claims record their location ID in
 `openclaw.dev/archive-location-id`; Helm verifies release ownership, restores that ID,
 size and class, and rejects conflicts. The no-class value `-` matches an empty Kubernetes
 StorageClass name. For an operator-owned claim, preserve its original location ID.
+Direct Helm re-enablement compares whole-byte sizes exactly (for example, `1024Mi`
+and `1Gi`). For an unsupported equivalent spelling, use the claim's canonical request.
 The managed claim name is reserved when no active identity exists; omit `existingClaim` to restore it.
 The coordinated upgrader freezes the
 resolved identity and provisioning choice in its candidate values before both renders.
 It refuses live identity drift before stopping writers. After an interrupted
 provisioning attempt, retries reuse a claim only when its original attempt, UID,
 ownership and specification can be confirmed; an uncertain outcome requires reconciliation.
+If the identity ConfigMap was applied before the archive Job, retry also verifies it
+against the exact interrupted release candidate and the claim receipt.
 Direct upgrades must keep an operator-owned claim explicitly configured. Reusing saved
 coordinated provisioning values also requires the managed PVC to identify that original attempt.
 Legacy `--reuse-values` releases without an archive map remain disabled. The API

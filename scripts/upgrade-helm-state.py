@@ -198,16 +198,49 @@ def verify_archive_identity(directory, candidate, release, namespace, kubeconfig
     records = [item for item in (documents(manifest.encode()) if manifest.strip() else []) if item.get("kind") == "ConfigMap"
                and item.get("metadata", {}).get("name") == ARCHIVE_NAME]
     require(len(records) <= 1, "archive predecessor contains duplicate identities")
+    receipt_path = candidate.parent / "archive-claim.json"
+    receipt = load(receipt_path) if receipt_path.exists() else None
+    if receipt:
+        desired = validate_archive_receipt(directory, receipt)
+        check_archive_claim(desired, receipt["sourceNonce"], release, kubeconfig, context, namespace, receipt["uid"])
     if records:
         check_live_archive_record(records[0], release, kubeconfig, context, namespace)
     else:
-        require(archive_get("configmap", kubeconfig, context, namespace) is None,
-                "an unexpected live archive identity appeared")
-    receipt_path = candidate.parent / "archive-claim.json"
-    if receipt_path.exists():
-        receipt = load(receipt_path)
-        desired = validate_archive_receipt(directory, receipt)
-        check_archive_claim(desired, receipt["sourceNonce"], release, kubeconfig, context, namespace, receipt["uid"])
+        live = archive_get("configmap", kubeconfig, context, namespace)
+        if live:
+            require(receipt is not None, "an unexpected live archive identity appeared")
+            verify_partial_archive_identity(directory, receipt, live, release, namespace)
+
+
+def verify_partial_archive_identity(directory, receipt, live, release, namespace):
+    source = directory / "helm-attempts" / receipt["sourceNonce"]
+    original = [item for item in documents(read(source / "rendered.yaml"))
+                if item.get("kind") == "ConfigMap" and item.get("metadata", {}).get("name") == ARCHIVE_NAME]
+    require(len(original) == 1, "original archive candidate identity is unconfirmed")
+    current = load(directory / "current-helm-status.json")
+    nonce = current.get("config", {}).get("installation", {}).get("upgradeAttemptId")
+    require(isinstance(nonce, str) and re.fullmatch(r"[0-9a-f-]{36}", nonce),
+            "partial archive identity has no submitted Helm attempt")
+    root = directory / "helm-attempts" / nonce
+    record, intent = load(root / "attempt.json"), load(root / "intent.json")
+    require(record.get("nonce") == nonce and intent.get("attempt") == record
+            and record.get("valuesSha256") == sha(read(root / "values.yaml"))
+            and record.get("renderedSha256") == sha(read(root / "rendered.yaml"))
+            and current.get("version") == intent.get("expectedRevision")
+            and current.get("info", {}).get("status") in ("failed", "pending-upgrade"),
+            "partial archive identity is not bound to an interrupted submitted candidate")
+    ordinary, _ = candidate_release_matches(current, root / "rendered.yaml", root / "values.yaml", release, namespace)
+    selected = [item for item in ordinary if item.get("kind") == "ConfigMap"
+                and item.get("metadata", {}).get("name") == ARCHIVE_NAME]
+    metadata = live.get("metadata", {})
+    annotations = metadata.get("annotations", {})
+    require(selected == original and metadata.get("uid") and not metadata.get("deletionTimestamp")
+            and metadata.get("namespace") == namespace
+            and annotations.get("meta.helm.sh/release-name") == release
+            and annotations.get("meta.helm.sh/release-namespace") == namespace
+            and contains(metadata.get("labels", {}), original[0].get("metadata", {}).get("labels", {}))
+            and live.get("data") == original[0].get("data"),
+            "partial archive identity differs from the original release-owned candidate")
 
 
 def resolve_archive(directory, candidate, release, namespace, kubeconfig, context):
@@ -294,7 +327,9 @@ def resolve_archive(directory, candidate, release, namespace, kubeconfig, contex
                     and isinstance(size, str) and size and isinstance(storage_class, str),
                     "retained archive claim release or location identity is unconfirmed")
             require(archive.get("locationId", "primary") in ("primary", location), "archive candidate changes the retained location")
-            require(archive.get("size", "10Gi") in ("10Gi", size), "archive candidate changes the retained claim size")
+            requested_size = archive.get("size", "10Gi")
+            require(requested_size == "10Gi" or resource_quantities_equal([[requested_size, size]]),
+                    "archive candidate changes the retained claim size")
             require(not archive.get("storageClass") or archive["storageClass"] == storage_class
                     or archive["storageClass"] == "-" and storage_class == "",
                     "archive candidate changes the retained StorageClass")

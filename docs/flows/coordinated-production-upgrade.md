@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
 updated: 2026-12-08
-last_updated_session: authoring-run/ff78a4b4-fc5e-40de-9ad5-68fdd975502f
+last_updated_session: authoring-run/7ac18159-d19e-468e-8626-00e7bbf867be
 ---
 
 # Production image upgrade flow
@@ -107,14 +107,14 @@ the read-only Job and requires recognized history and UID-bound cleanup.
 Uncertain creation retains evidence and lock.
 
 `matches_yaml` compares candidate, [baseline](../guides/deploy/upgrade-baseline.md#record-the-release-and-its-configuration)
-and live mappings; invalid inputs or evidence yield `Cannot compare upgrade YAML`.
+and live mappings; invalid evidence fails.
 `validate_candidate_inputs` rejects `slackProxy` and `api.channelDirectoryProxyUrl`.
-`scripts/upgrade-gateway-routing.py:validated_baseline` checks equivalent routing while preserving originals for recovery.
+`scripts/upgrade-gateway-routing.py:validated_baseline` checks routing and preserves originals.
 Exceptions cover curated Codex plugins, registration wrapping and retired
 `agentNativeAdmin.sharedCookieDomain`; immutable switches require string keys.
-`resolve_archive` freezes confirmed identity for both Helm renders. On retry,
-`reconcile_archive_retry` verifies the provisioned claim's UID, attempt and specification
-before omitting its PVC hook.
+`resolve_archive` freezes identity for both renders. `reconcile_archive_retry` checks
+the claim UID, attempt and specification before omitting its hook. `verify_partial_archive_identity`
+accepts only the interrupted release's exact ConfigMap with a receipted PVC.
 
 For distinct stock Strands Box images, `preview_inputs` refuses fresh runtime selection on the baseline. `check_stock_box_images` runs before evidence allocation and after matching the live Secret; controller-only upgrades and recovery continue. Preparation rejects extra active drain-selector Deployments or StatefulSets.
 
@@ -208,9 +208,8 @@ For pending mutable Installation Secret writes, preparation and resume call
 `check_installation_update_access` before stopping Agents or writers.
 Denials block. Inconclusive reviews warn.
 
-Before retry or preflight, verify migration mode. At the original separate revision,
-check handoff identities, ownership, zero replicas, no deletion or Pods, and the
-Worker receipt. Recheck Helm status and terminal initializers before submission.
+Before retry, verify migration mode, handoff identities, ownership, zero replicas,
+no deletion or Pods, and the Worker receipt. Recheck Helm status and initializers.
 
 For [same-candidate recovery](../guides/deploy/production-helm-recovery.md),
 `scripts/upgrade-helm-state.py:recover` checks the original Helm payload, release ownership, manifest namespaces,
@@ -377,6 +376,8 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-08 15:13: Verify partial archive opt-in. (authoring-run/7ac18159-d19e-468e-8626-00e7bbf867be - 233d051b4c9430ce51712c4f7c3c35c07681b2a3)
 
 - 2026-12-08 15:02: Verify archive claims across retry recovery. (authoring-run/ff78a4b4-fc5e-40de-9ad5-68fdd975502f - 2f30f83b836c39e0a0242201097586f6dc50e9d6)
 

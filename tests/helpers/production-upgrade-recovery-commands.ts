@@ -379,7 +379,8 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
         log("migration");
         state.version = journalInteger(state.version, "Helm revision", 1) + 1;
         copyFileSync(requiredArg("--values"), join(root, "live-values"));
-        if (take("fail-after-archive-claim")) {
+        const partialArchiveIdentity = take("fail-after-archive-identity");
+        if (partialArchiveIdentity || take("fail-after-archive-claim")) {
           const rendered = await standInChart(
             tools,
             requiredArg("--values"),
@@ -401,6 +402,50 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
               resourceVersion: "1",
             },
           };
+          if (partialArchiveIdentity) {
+            const docs = renderedDocuments(rendered);
+            const identity = docs.find(
+              (item) =>
+                optionalField(item, "kind") === "ConfigMap" &&
+                optionalField(optionalField(item, "metadata"), "name") ===
+                  "openclaw-enterprise-audit-archive",
+            );
+            assert.ok(identity, "the candidate must render an archive identity");
+            state.liveArchiveIdentity = {
+              ...properties(structuredClone(identity)),
+              metadata: {
+                ...record(field(identity, "metadata"), "archive identity metadata"),
+                namespace: "system",
+                uid: "archive-identity-uid",
+                resourceVersion: "1",
+                annotations: {
+                  "meta.helm.sh/release-name": state.release,
+                  "meta.helm.sh/release-namespace": "system",
+                },
+              },
+            };
+            const hooks = docs.filter((item) =>
+              optionalField(optionalField(field(item, "metadata"), "annotations"), "helm.sh/hook"),
+            );
+            state.recoveryRelease = {
+              manifest: docs
+                .filter((item) => !hooks.includes(item))
+                .map((item) => JSON.stringify(item))
+                .join("\n---\n"),
+              hooks: hooks.map((item) => ({
+                name: field(field(item, "metadata"), "name"),
+                manifest: JSON.stringify(item),
+                events: String(
+                  optionalField(
+                    optionalField(field(item, "metadata"), "annotations"),
+                    "helm.sh/hook",
+                  ),
+                ).split(","),
+                last_run: { phase: "Succeeded" },
+              })),
+            };
+            state.archiveJobPresent = false;
+          }
           state.helmStatus = "failed";
           save();
           return fail(9);
@@ -411,6 +456,11 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
           return fail(9);
         }
         state.helmStatus = "deployed";
+        if (state.archiveJobPresent === false) {
+          delete state.recoveryRelease;
+          state.archiveJobPresent = true;
+          state.recoveryBaselineResources = state.recoveryCandidateResources;
+        }
         const values = await yamlFile(requiredArg("--values"));
         state.controller = yqRaw(optionalField(optionalField(values, "images"), "controller"));
         state.checksum = yqRaw(

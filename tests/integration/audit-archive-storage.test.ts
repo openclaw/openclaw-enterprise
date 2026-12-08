@@ -444,6 +444,65 @@ test("a direct upgrade can reuse prepared provisioning values only for the origi
   await assert.rejects(upgradeWithLookup(identity, claim, prepared), /provisioning attempt/);
 });
 
+test("direct re-enablement validates a retained claim despite saved provisioning values", async () => {
+  const resources = await chart({
+    "auditArchive.locationId": "custom-archive",
+    "auditArchive.size": "1024Mi",
+  });
+  const name = "openclaw-enterprise-audit-archive";
+  const retained = named(resources, "PersistentVolumeClaim", name)!;
+  const attempt = "11111111-1111-4111-8111-111111111111";
+  retained.metadata.annotations!["openclaw.dev/upgrade-attempt"] = attempt;
+  retained.spec.resources.requests.storage = "1Gi";
+  for (const provision of [true, false]) {
+    const saved = {
+      "auditArchive.enabled": true,
+      "auditArchive.locationId": "custom-archive",
+      "auditArchive.size": "1024Mi",
+      "auditArchive._provisionClaim": provision,
+      "installation.upgradeAttemptId": attempt,
+    };
+    const enabled = await upgradeWithLookup(undefined, retained, saved);
+    assert.equal(named(enabled, "PersistentVolumeClaim", name), undefined);
+    assert.equal(named(enabled, "ConfigMap", name)?.data?.locationId, "custom-archive");
+    for (const mutate of [
+      (claim: Resource) => {
+        claim.metadata.labels!["app.kubernetes.io/instance"] = "other";
+      },
+      (claim: Resource) => {
+        claim.metadata.annotations!["openclaw.dev/archive-location-id"] = "other";
+      },
+      (claim: Resource) => {
+        claim.spec.resources.requests.storage = "2Gi";
+      },
+    ]) {
+      const changed = structuredClone(retained);
+      mutate(changed);
+      await assert.rejects(
+        upgradeWithLookup(undefined, changed, saved),
+        /retained archive claim|retained archive location/,
+      );
+    }
+  }
+  const fractional = structuredClone(retained);
+  fractional.spec.resources.requests.storage = "1536Mi";
+  await upgradeWithLookup(undefined, fractional, {
+    "auditArchive.enabled": true,
+    "auditArchive.locationId": "custom-archive",
+    "auditArchive.size": "1.5Gi",
+  });
+  const large = structuredClone(retained);
+  large.spec.resources.requests.storage = "9007199254740992";
+  await assert.rejects(
+    upgradeWithLookup(undefined, large, {
+      "auditArchive.enabled": true,
+      "auditArchive.locationId": "custom-archive",
+      "auditArchive.size": "9007199254740993",
+    }),
+    /retained archive claim/,
+  );
+});
+
 test("Argo bootstrap and verify auto renders stay within the supplied AppProject", async () => {
   const project = asRecord(
     loadYaml(await readFile("deploy/examples/argocd/occ/project.yaml", "utf8")),
