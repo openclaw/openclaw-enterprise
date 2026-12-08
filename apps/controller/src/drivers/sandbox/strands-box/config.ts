@@ -1,3 +1,4 @@
+import { isLabelGlob } from "@openclaw-enterprise/contracts";
 import { githubGitOperations } from "../../repo/github/access/registry.ts";
 import { isIP } from "node:net";
 import { isDeepStrictEqual } from "node:util";
@@ -12,7 +13,10 @@ import {
   type RepositoryNetworkGrant,
 } from "@openclaw-enterprise/contracts";
 import { BOX_SKILLS_DIRECTORY } from "../../compute/kubernetes/repository-native-configuration.ts";
-import { isGitHubRepositoryReadRequest } from "../../repo/github/access/registry.ts";
+import {
+  isGitHubActionsReadRequest,
+  isGitHubRepositoryReadRequest,
+} from "../../repo/github/access/registry.ts";
 import type { StrandsBoxOptions } from "./driver.ts";
 
 // Box's Shell names a path under the operator home (/home/node) as ~/...
@@ -160,6 +164,11 @@ export function parseStrandsBoxExcludedCidr(
     if (!groups) {
       return undefined;
     }
+    // Kubernetes validates IPv4-mapped IPv6 CIDRs (::ffff:0:0/96 and subsets) as IPv4 and
+    // rejects them under ::/0; exclude IPv4 ranges using IPv4 CIDR notation instead.
+    if (groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xffff) {
+      return undefined;
+    }
     let ipv6 = 0n;
     for (const group of groups) {
       ipv6 = (ipv6 << 16n) | BigInt(group);
@@ -209,8 +218,20 @@ export const STOCK_HTTP_METHODS: ReadonlySet<string> = new Set<StockHttpMethod>(
 
 type StockHttpRequest = { method: StockHttpMethod; path: string; guardRepositoryRead?: boolean };
 
+/** Cedar's * crosses dots. The negative match fixes the number of DNS labels. */
+function hostPredicate(host: string): string {
+  if (!isLabelGlob(host)) {
+    throw new Error("Strands Box grants require supported DNS-label globs.");
+  }
+  if (!host.includes("*")) {
+    return `context.input.host == ${JSON.stringify(host)}`;
+  }
+  const extraLabel = Array.from({ length: host.split(".").length + 1 }, () => "*").join(".");
+  return `(context.input.host like ${JSON.stringify(host)} && !(context.input.host like ${JSON.stringify(extraLabel)}))`;
+}
+
 function endpointPermit(index: number, host: string, port: number, requestScope: string): string {
-  const endpoint = `context.input.host == ${JSON.stringify(host)} && context.input.port == ${port}`;
+  const endpoint = `${hostPredicate(host)} && context.input.port == ${port}`;
   return `// Installation-approved destination, including its HTTP authorization.
 @id("connect_${index}_${port}")
 permit (principal, action == Box::Action::"net:connect", resource)
@@ -226,7 +247,10 @@ function multiHostEndpointPermit(
   port: number,
   requestScope: string,
 ): string {
-  const endpoint = `${JSON.stringify(hosts)}.contains(context.input.host) && context.input.port == ${port}`;
+  const destinations = hosts.some((host) => host.includes("*"))
+    ? `(${hosts.map(hostPredicate).join(" || ")})`
+    : `${JSON.stringify(hosts)}.contains(context.input.host)`;
+  const endpoint = `${destinations} && context.input.port == ${port}`;
   return `// Installation-approved destinations, including their HTTP authorization.
 @id("connect_${index}_${port}")
 permit (principal, action == Box::Action::"net:connect", resource)
@@ -465,7 +489,9 @@ export function compileStockRoutes(
   const repositoryReads = policy.injectionPolicies
     .find(({ bindingRef }) => bindingRef === repository?.bindingRef)
     ?.allowedRequests.map(injectionRequestMatch)
-    .filter(isGitHubRepositoryReadRequest);
+    .filter(
+      (request) => isGitHubRepositoryReadRequest(request) || isGitHubActionsReadRequest(request),
+    );
   // Group all admitted network requests by host:port preserving first-seen order.
   const endpointGroups = new Map<
     string,

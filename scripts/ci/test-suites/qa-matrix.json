@@ -21,7 +21,6 @@
     "OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE",
     "OCC_TEST_OPENSHELL_HELM",
     "OCC_TEST_OPENSHELL_HELM_CHART",
-    "OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART",
     "OCC_TEST_KUBERNETES_KUBECONFIG",
     "OCC_TEST_KUBERNETES_CONTEXT",
     "OCC_TEST_QA_SANDBOX_ENV",
@@ -87,14 +86,16 @@
     "OCC_TEST_CHANNEL_EGRESS_NEXT_CONTROLLER_IMAGE",
     "OCC_TEST_CHANNEL_EGRESS_DATABASE_MODE",
     "OCC_TEST_QA_CONTAINER_ENGINE",
-    "OCC_TEST_QA_SANDBOX_DRIVER"
+    "OCC_TEST_QA_SANDBOX_DRIVER",
+    "OCC_TEST_SANDBOX_ACTIONS_INPUT_FILE"
   ],
   "prepare": {
     "sourceBuildFiles": [
       "tests/integration/qa-matrix-real.test.mjs",
       "tests/integration/openshell-token-service-agent-real.test.ts",
       "tests/integration/channel-egress-disabled-helm-real.test.ts",
-      "tests/integration/channel-egress-upgrade-helm-real.test.ts"
+      "tests/integration/channel-egress-upgrade-helm-real.test.ts",
+      "tests/integration/sandbox-github-actions-real.test.ts"
     ]
   },
   "files": [

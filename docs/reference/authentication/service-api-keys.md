@@ -198,6 +198,13 @@ Fresh bootstrap reads and validates both input files before creating credentials
 A rejected input does not establish an empty database: migration may already
 have run. Correct invalid files only after checking the original attempt's state.
 
+If the Job reports `COMMIT_OUTCOME_UNKNOWN`, compare its attempt IDs with the
+Installation, IAM bindings and the `bootstrap` success row in `occ.audit_events`.
+The row identifies the original human Principal, service principal, key and
+default Namespace. It confirms the grant committed. Check current access
+separately. A missing row alone cannot prove rollback. Older installations
+may lack the row and metadata retention can remove it.
+
 Bootstrap makes one attempt. Better Auth writes and the Installation/IAM commit
 are separate. On failure, preserve logs, non-secret attempt IDs, and protected
 inputs. Confirm database commit state before changing anything. If the attempt
@@ -258,10 +265,9 @@ not revoke other keys issued through it or delete a principal or its bindings.
 
 HTTP issuance and revocation emit [audit events](../../guides/topics/audit-log.md)
 with the caller, the principal ID, and the key's ID (`serviceKeyId`) and name
-(`serviceKeyName`). OCC commits the key change and its audit event in one
-PostgreSQL transaction. If the audit write fails, OCC returns `503` and the
-transaction rolls back. A failed audit write during issuance returns no
-credential. A failed audit write during revocation leaves the key in storage.
+(`serviceKeyName`). PostgreSQL commits the key change before [audit delivery](../../flows/audit-ledger.md).
+A missing event cannot tell you whether issuance or revocation succeeded. Check
+the current keys before acting on an uncertain response.
 
 An audit event for an API request made with a service key names that key
 in `actorServiceKeyId`, so you can tell which of a principal's keys acted.
@@ -276,4 +282,4 @@ worker `reconcile` events, name only the principal.
 | Missing identity or exact grant, changed principal scope, cross-Namespace request, or matching Restriction | `403 FORBIDDEN`.                                                      |
 | Unknown, Agent-owned, or incorrectly scoped principal at issuance; invalid name, lifetime, or fields       | `400 INVALID_REQUEST`.                                                |
 | Unknown or removed key at revocation                                                                       | `404 NOT_FOUND`.                                                      |
-| Required authentication, IAM, or audit dependency unavailable                                              | `503 DEPENDENCY_UNAVAILABLE`; do not retry with a broader credential. |
+| Required authentication or IAM dependency unavailable                                                      | `503 DEPENDENCY_UNAVAILABLE`; do not retry with a broader credential. |

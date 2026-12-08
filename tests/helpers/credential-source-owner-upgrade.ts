@@ -45,15 +45,6 @@ export async function discardRetiredGatewaySourcesAcrossCutover(
       "retired Gateway Sources are discarded",
     );
     assert.deepEqual(
-      (
-        await app.query(
-          "SELECT secret_id FROM occ.credential_source_secrets WHERE credential_source_id = ANY($1)",
-          [ids],
-        )
-      ).rows,
-      [],
-    );
-    assert.deepEqual(
       (await readSecret()).rows,
       before.rows,
       "Source retirement preserves the Namespace Secret",
@@ -67,6 +58,7 @@ export async function discardRetiredGatewaySourcesAcrossCutover(
       ),
       { code: "23502", column: "owner_capability" },
     );
+    return secretId;
   };
 }
 

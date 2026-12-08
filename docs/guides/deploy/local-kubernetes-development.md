@@ -194,15 +194,15 @@ and `worker-kubernetes`, and records the node hostname and Envoy NodePort in the
 OCC enables native administration and serves Console and Agent hosts over loopback HTTPS.
 `OCC_DEVELOPMENT_BROWSER_PORT` must differ from Compose and k3d API ports.
 [Enable each Agent's browser origin](native-admin.md) to use its UI.
+Compose uses the disposable k3d cluster’s administrator kubeconfig. Do not use
+this profile with existing clusters or configure hybrid routing manually.
 
 Runtime changes need [explicit source verification](../../../deploy/runtime/README.md#verify-runtime-source).
 
 Image preparation requires [host registry access](../operate/troubleshooting.md#local-agent-sandbox-controller-image-pull-fails).
-Select reviewed local assets through absolute paths in
-`OCC_DEVELOPMENT_OPENSHELL_HELM_CHART`,
-`OCC_DEVELOPMENT_OPENSHELL_WORKSPACE_HELM_CHART`, and
-`OCC_DEVELOPMENT_OPENSHELL_AGENT_SANDBOX_MANIFEST`.
-For candidate releases, [select OpenShell images by digest](local-openshell-images.md).
+Set absolute paths in `OCC_DEVELOPMENT_OPENSHELL_HELM_CHART` and
+`OCC_DEVELOPMENT_OPENSHELL_AGENT_SANDBOX_MANIFEST`. For candidates,
+[select images by digest](local-openshell-images.md).
 
 See [startup network policy](local-sandbox-network-policy.md) for binary/endpoint rules.
 

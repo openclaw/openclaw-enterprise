@@ -1,3 +1,4 @@
+import { sandboxNetworkGrantsWithinCeiling } from "@openclaw-enterprise/contracts";
 import {
   admitGitHubRepositoryCredentials,
   resolveGitHubRepositorySourceBinding,
@@ -23,6 +24,8 @@ import {
   pluginRuntimeHarnessRequirement,
   credentialSourceMatchesSnapshot,
   embeddedModelSourceAuth,
+  startupModelSourceAuth,
+  startupCodexLogin,
   revisionCredentialSourceSnapshot,
 } from "@openclaw-enterprise/contracts";
 import type {
@@ -33,6 +36,7 @@ import { isDeepStrictEqual } from "node:util";
 import { closeDriverResources } from "./composition/close-resources.ts";
 import {
   credentialSourceDeliveryBinding,
+  dedicatedModelDelivery,
   installationControllerOptions,
   installationDriverConfigurations,
 } from "./composition/installation-config.ts";
@@ -46,7 +50,7 @@ import {
   type SandboxPolicyCompletion,
 } from "./worker/sandbox-policy.ts";
 import { timerDelayMs } from "./worker/timer-settings.ts";
-import { isSecretHarnessAuth, isServiceAccountHarnessAuth } from "@openclaw-enterprise/contracts";
+import { isServiceAccountHarnessAuth } from "@openclaw-enterprise/contracts";
 import { isPositiveSafeInteger, printableComputeFailureMessage } from "@openclaw-enterprise/utils";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -103,6 +107,7 @@ import {
   ActivationFailedError,
   ComputePreparationFailedError,
   ActivationPendingError,
+  developmentCredentialRefusal,
   CredentialDeploymentAuthorizationError as BaseCredentialDeploymentAuthorizationError,
   CredentialDeploymentFailedError,
   CredentialSourceRevisionError,
@@ -238,6 +243,7 @@ export interface ControllerWorkerOptions {
   readonly githubAppIssuerOptions?: GitHubAppIssuerOptions;
   readonly metrics?: OccMetrics;
   readonly pool: PostgresPool & PostgresQueryClient;
+  readonly auditPool?: PostgresPool;
   readonly mode?: "development" | "production";
   readonly controlPlaneAuditEnabled?: boolean;
   readonly drivers?: InstallationRuntimeDrivers;
@@ -729,6 +735,7 @@ function deniedAuthorization(authorization: AuthorizationRequest, decision: Auth
 
 interface RevisionDispatchResult extends DispatchResult {
   readonly candidateNotStarted?: true;
+  readonly candidateStopped?: true;
   /** Register terminal retirement of this exact revision in the failure transaction. */
   readonly retirement?: "preparation" | "credential";
   /** A transient dependency failure, retried until the convergence deadline. */
@@ -739,13 +746,10 @@ interface RevisionDispatchResult extends DispatchResult {
    * candidate serving with nothing left to stop it.
    */
   readonly refusedCandidate?: string;
-  /** A refused active release is terminal only after observing its admitted grant withdrawn. */
   /** How long the refused candidate's unfinished stop took; it lengthens the recheck. */
   readonly refusedStopMs?: number;
   /** That stop yielded to other Work; later rechecks do not count it as a failure. */
   readonly refusedStopYielded?: boolean;
-  /** This pass already ran the refused candidate's stop, so publishing does not run it again. */
-  readonly refusedCandidateStopped?: boolean;
   readonly data?: Readonly<Record<string, unknown>>;
   readonly resultData?: Readonly<Record<string, unknown>>;
   readonly revision?: Readonly<AgentRevision>;
@@ -1014,7 +1018,7 @@ function revisionCredentialSourceIds(revision: Readonly<AgentRevision>): readonl
   const harnessSourceId = revisionHarnessSourceId(revision);
   return [
     ...(harnessSourceId === undefined ||
-    embeddedModelSourceAuth(revision.harness, revision.harnessAuth) !== undefined
+    startupModelSourceAuth(revision.harness, revision.harnessAuth) !== undefined
       ? []
       : [harnessSourceId]),
     ...(revision.credentialSources ?? [])
@@ -1037,6 +1041,10 @@ function revisionStartupSourceIds(
   scope: "admitted" | "delivery" = "admitted",
 ): ReadonlySet<string> {
   const ids = gatewaySourceIds(revision);
+  const model = startupModelSourceAuth(revision.harness, revision.harnessAuth);
+  if (model) {
+    ids.add(model.sourceId);
+  }
   const proxy = revision.networkProxy?.credentialSourceId;
   // A dormant proxy needs authorization, but has no Envoy copy to retire.
   if (proxy && (scope === "admitted" || enabledChannelEntries(revision.configuration).length > 0)) {
@@ -1214,7 +1222,6 @@ function validSecretDriver(driver: SecretDriver): boolean {
     typeof driver.update === "function" &&
     typeof driver.compareAndSwap === "function" &&
     typeof driver.delete === "function" &&
-    typeof driver.resolve === "function" &&
     typeof driver.withValue === "function"
   );
 }
@@ -1466,7 +1473,6 @@ export class ControllerWorker {
   private readonly resolveRevisionSecretContext: ReturnType<
     typeof createRevisionCredentialResolver
   >;
-  private readonly secretDriverId: string | undefined;
   private readonly configuredServiceAccountDriverId: string | undefined;
   private readonly nativeWorkerSupport: NativeWorkerSupport | undefined;
   private readonly secretDriver: SecretDriver | undefined;
@@ -1483,6 +1489,7 @@ export class ControllerWorker {
     return this.credentialDeliveryRegistration?.require("credential_proxy");
   }
   private readonly githubAppIssuerOptions: GitHubAppIssuerOptions | undefined;
+  private readonly startupOptions: ReturnType<typeof installationControllerOptions>;
   private readonly tokenServiceDrivers: InstallationRuntimeDrivers | undefined;
   private readonly backends: readonly BackendDefinition[];
   private readonly backendMap: ReadonlyMap<string, BackendDefinition>;
@@ -1594,8 +1601,15 @@ export class ControllerWorker {
     };
     this.state = new PostgresPlatformState(options.pool, {
       workQueue: this.queueOptions,
+      ...(options.auditPool === undefined ? {} : { auditPool: options.auditPool }),
+      auditDelivery: {
+        report: (health) => this.emit({ event: "audit.delivery_health", ...health }),
+      },
     });
-    this.queue = new PostgresWorkQueue(options.pool, this.queueOptions);
+    this.queue = new PostgresWorkQueue(options.pool, {
+      ...this.queueOptions,
+      observeAudit: (observation) => this.state.observeWorkAudit(observation),
+    });
     this.backends = validateBackendDefinitions(drivers?.installation.backend ?? []);
     this.backendMap = backendDefinitionMap(this.backends);
     this.iamDriverId = drivers?.installation.drivers.iam.id ?? "native-iam";
@@ -1624,7 +1638,6 @@ export class ControllerWorker {
     const selectedSecretDriver = drivers?.secretDriver;
     this.secretDriver = selectedSecretDriver;
     const selectedSecretConfiguration = drivers?.installation.drivers.secret;
-    this.secretDriverId = selectedSecretDriver?.id ?? selectedSecretConfiguration?.id;
     if (selectedSecretConfiguration !== undefined) {
       if (selectedSecretDriver === undefined || !validSecretDriver(selectedSecretDriver)) {
         throw new Error("The selected Secret Driver is unavailable.");
@@ -1644,6 +1657,7 @@ export class ControllerWorker {
     this.sandboxRegistration = drivers?.sandboxRegistration;
     this.githubAppIssuerOptions = options.githubAppIssuerOptions;
     this.tokenServiceDrivers = drivers;
+    this.startupOptions = installationControllerOptions(drivers);
     this.sandbox = drivers?.sandboxDriver ?? options.sandboxDriver;
     if (
       (drivers?.installation.drivers.sandbox === undefined) !==
@@ -1766,14 +1780,19 @@ export class ControllerWorker {
     validatePersistedNativeIAMState(await this.loadIAMState());
     this.attachLifecycleDrivers(this.iam);
     const qualifyGatewayDelivery = gatewayStartupSourceDelivery(this.tokenServiceDrivers);
-    const { modelCredentialPreset, supportsCredentialDeployment } = installationControllerOptions(
-      this.tokenServiceDrivers,
-    );
+    const {
+      iamConfiguration,
+      modelCredentialPreset,
+      supportsCredentialDeployment,
+      dedicatedModelDelivery,
+    } = this.startupOptions;
     const provisioningOptions = {
+      ...(dedicatedModelDelivery && { dedicatedModelDelivery }),
       oauthIssuer: oauthIssuerOperations,
       namespaceLifecycleBindings: this.namespaceLifecycleBindings,
       credentialSourceDelivery: credentialSourceDeliveryBinding(this.tokenServiceDrivers),
       gatewayStartupSourceDelivery: qualifyGatewayDelivery,
+      ...(iamConfiguration === undefined ? {} : { iamConfiguration }),
       ...(modelCredentialPreset === undefined ? {} : { modelCredentialPreset }),
       ...(supportsCredentialDeployment === undefined ? {} : { supportsCredentialDeployment }),
       state: this.state,
@@ -2178,7 +2197,6 @@ export class ControllerWorker {
 
   private get revisionHarnessCredentialDependencies() {
     return {
-      secretDriverId: this.secretDriverId,
       currentTokenServiceInstanceId: () =>
         this.provisioningController?.currentTokenServiceInstanceId(),
     };
@@ -4017,7 +4035,7 @@ export class ControllerWorker {
   private async processAgentStop(claim: ClaimedWork): Promise<void> {
     let result: AgentStopDispatchResult;
     let stoppingRevisionId: string | undefined;
-    let stoppedActive: Readonly<AgentRevision> | undefined;
+    let stoppedRevisions: readonly Readonly<AgentRevision>[] = [];
     try {
       if (
         claim.agentId === undefined ||
@@ -4153,7 +4171,7 @@ export class ControllerWorker {
         stoppingRevisionId = revision.id;
         await this.stopYieldingDrain(claim, revision);
       }
-      stoppedActive = active;
+      stoppedRevisions = cleanup;
       result = {
         outcome: "success",
         code: active === undefined ? "AGENT_ALREADY_STOPPED" : "AGENT_STOPPED",
@@ -4166,7 +4184,7 @@ export class ControllerWorker {
           ? { outcome: "pending", code: "AGENT_STOP_YIELDED", revisionId: stoppingRevisionId }
           : agentTeardownFailure(error);
     }
-    await this.finalizeAgentStop(claim, result, stoppedActive);
+    await this.finalizeAgentStop(claim, result, stoppedRevisions);
   }
 
   /**
@@ -4256,14 +4274,56 @@ export class ControllerWorker {
   }
 
   private retiredWithdrawalSettlement(revision: Readonly<AgentRevision>) {
-    // Proxies that cannot detach staged credentials individually keep withdrawals pending
-    // until Compute confirms shutdown of the exact execution and its projections.
-    if (!this.requiresRuntimeRetirementForWithdrawal(revision)) {
+    const deployment = this.requiresRuntimeRetirementForWithdrawal(revision)
+      ? revision.credentialDeployment
+      : undefined;
+    const startupSources = revisionStartupSourceIds(revision);
+    if (!deployment && startupSources.size === 0) {
       return undefined;
     }
-    const deployment = revision.credentialDeployment!;
-    return (unit: PlatformUnitOfWork, claim: ClaimedWork) =>
-      this.settleRetiredCredentialWithdrawals(unit, claim, revision, deployment);
+    // A withdrawal can arrive after Compute removes the copies but before Stop clears
+    // the active revision. Both scans settle only requests that are still pending.
+    return async (unit: PlatformUnitOfWork, claim: ClaimedWork) => {
+      if (deployment) {
+        await this.settleRetiredStagedWithdrawals(unit, claim, revision, deployment);
+      }
+      const revoked: string[] = [];
+      for (const sourceId of startupSources) {
+        const updated = await unit.credentialSources.markCredentialWithdrawalRevoked(
+          revision.namespaceId,
+          revision.id,
+          sourceId,
+          new Date().toISOString(),
+        );
+        if (updated !== undefined) {
+          revoked.push(sourceId);
+        }
+      }
+      if (revoked.length > 0) {
+        await this.appendCredentialWithdrawalAudit(unit, claim, {
+          actorId: claim.actorId,
+          revisionId: revision.id,
+          outcome: "success",
+          code: "CREDENTIALS_WITHDRAWN",
+          credentialSourceIds: revoked,
+        });
+      }
+    };
+  }
+
+  private retiredWithdrawalsSettlement(revisions: readonly Readonly<AgentRevision>[]) {
+    const settlements = revisions.flatMap((revision) => {
+      const settle = this.retiredWithdrawalSettlement(revision);
+      return settle === undefined ? [] : [settle];
+    });
+    if (settlements.length === 0) {
+      return undefined;
+    }
+    return async (unit: PlatformUnitOfWork, claim: ClaimedWork) => {
+      for (const settle of settlements) {
+        await settle(unit, claim);
+      }
+    };
   }
 
   private queueOptionsForWithdrawalSettlement(
@@ -4282,13 +4342,11 @@ export class ControllerWorker {
     // Admission may have committed another withdrawal after the first retirement scan while this
     // transaction waited for the Namespace lock. Settle under the Namespace and Agent locks
     // (with a Read Committed snapshot) before clearing the active revision pointer.
-    if (agent.activeRevisionId === stoppedRevisionId) {
-      await settleWithdrawals?.(unit, claim);
-    }
+    await settleWithdrawals?.(unit, claim);
     await unit.agents.compareAndClearActiveRevision(claim.namespaceId, agent.id, stoppedRevisionId);
   }
 
-  private async settleRetiredCredentialWithdrawals(
+  private async settleRetiredStagedWithdrawals(
     unit: PlatformUnitOfWork,
     claim: ClaimedWork,
     revision: Readonly<AgentRevision>,
@@ -4352,7 +4410,6 @@ export class ControllerWorker {
         await settleWithdrawals(unit, claim);
       }, this.queueOptionsForWithdrawalSettlement(settleWithdrawals));
     }
-    const retirementSources = revisionStartupSourceIds(revision);
     if (revision.egressPlan !== undefined) {
       // Preserve the existing enrollment-retirement transaction for revisions without
       // Gateway exports, and retain the receipt used by policy cleanup.
@@ -4362,37 +4419,6 @@ export class ControllerWorker {
         await state.credentialSources.retireEgressInstallation(revision.namespaceId, revision.id);
       });
     }
-    if (retirementSources.size === 0) {
-      return;
-    }
-    // Compute has confirmed workload and staged-copy cleanup. Only now can a Gateway
-    // withdrawal be reported revoked, including a Source also used by the stopped Harness.
-    await this.state.transactWithQueue(async (state, queue) => {
-      await state.namespaces.lockNamespace(revision.namespaceId);
-      requireClaimRenewal(await queue.heartbeat(claim));
-      await state.agents.lockAgent(revision.namespaceId, revision.agentId);
-      const revoked: string[] = [];
-      for (const sourceId of retirementSources) {
-        const updated = await state.credentialSources.markCredentialWithdrawalRevoked(
-          revision.namespaceId,
-          revision.id,
-          sourceId,
-          new Date().toISOString(),
-        );
-        if (updated !== undefined) {
-          revoked.push(sourceId);
-        }
-      }
-      if (revoked.length > 0) {
-        await this.appendCredentialWithdrawalAudit(state, claim, {
-          actorId: claim.actorId,
-          revisionId: revision.id,
-          outcome: "success",
-          code: "CREDENTIALS_WITHDRAWN",
-          credentialSourceIds: revoked,
-        });
-      }
-    }, this.queueOptions);
   }
 
   /** When work whose stop yielded to other Work runs again: 1 s, growing with its age to 5 s. */
@@ -4615,6 +4641,9 @@ export class ControllerWorker {
         });
         return;
       }
+      if (this.installation !== undefined) {
+        this.state.observeAgentDeletionCompletion(this.installation.id, claim, completed.rows);
+      }
     } else {
       await this.state.transactWithQueue(async (unit, queue) => {
         requireClaimRenewal(await queue.heartbeat(claim));
@@ -4640,11 +4669,11 @@ export class ControllerWorker {
   private async finalizeAgentStop(
     claim: ClaimedWork,
     observed: AgentStopDispatchResult,
-    stoppedActive?: Readonly<AgentRevision>,
+    stoppedRevisions: readonly Readonly<AgentRevision>[] = [],
   ): Promise<void> {
     const settleWithdrawals =
-      observed.outcome === "success" && stoppedActive !== undefined
-        ? this.retiredWithdrawalSettlement(stoppedActive)
+      observed.outcome === "success"
+        ? this.retiredWithdrawalsSettlement(stoppedRevisions)
         : undefined;
     const result = await this.state.transactWithQueue(async (unit, queue) => {
       let settled = observed;
@@ -4657,17 +4686,19 @@ export class ControllerWorker {
           // A later deployment may retain the old active pointer while preparing.
           // Never clear it merely because the final exact stop call completed.
           settled = { ...observed, code: "STOP_SUPERSEDED" };
-        } else if (
-          observed.revisionId !== undefined &&
-          agent.activeRevisionId === observed.revisionId
-        ) {
-          await this.settleWithdrawalsAndClearActiveRevision(
-            unit,
-            claim,
-            agent,
-            observed.revisionId,
-            settleWithdrawals,
-          );
+        } else {
+          // Admission may have committed another withdrawal for the active revision or any
+          // companion revision stopped in this pass while this transaction waited for the
+          // Namespace lock. Settle every stopped revision under the Namespace and Agent locks
+          // (with a Read Committed snapshot) before clearing the active revision pointer.
+          await settleWithdrawals?.(unit, claim);
+          if (observed.revisionId !== undefined && agent.activeRevisionId === observed.revisionId) {
+            await unit.agents.compareAndClearActiveRevision(
+              claim.namespaceId,
+              agent.id,
+              observed.revisionId,
+            );
+          }
         }
       }
       await this.settleAgentTeardownAttempt(unit, queue, claim, {
@@ -5618,10 +5649,14 @@ export class ControllerWorker {
       refusalWaitRead = true;
       // Only explicit admission decisions before runtime handoff may certify an untouched candidate.
       const refuseAdmission = async (result: RevisionDispatchResult) => {
+        // A shared candidate refused on its first claim also leaves no runtime to stop.
+        // Keep the exclusive predecessor sweep and incompatible-history refusal unchanged.
         if (
           result.outcome === "permanent" &&
-          isScopedDeployment(claim, revision) &&
-          this.untouchedCandidate === claim
+          this.untouchedCandidate === claim &&
+          (isScopedDeployment(claim, revision) ||
+            (result.code !== INCOMPATIBLE_REPOSITORY_HISTORY &&
+              this.compute.requiresStoppedPredecessors?.(revision) !== true))
         ) {
           await this.finalizeRevision(claim, { ...result, candidateNotStarted: true });
         } else if (result.code === INCOMPATIBLE_REPOSITORY_HISTORY) {
@@ -5782,12 +5817,7 @@ export class ControllerWorker {
           });
           return;
         }
-        const refusal = this.refusalWait.refusal;
-        await this.stopRefusedCandidate(claim, refusal);
-        await this.finalizeRevision(claim, {
-          ...this.storedRefusalResult(refusal),
-          refusedCandidateStopped: true,
-        });
+        await this.finalizeRevision(claim, this.storedRefusalResult(this.refusalWait.refusal));
         return;
       }
       if (withdrawnExecutionWork) {
@@ -5813,19 +5843,55 @@ export class ControllerWorker {
       if (activeMaintenance) {
         await this.recoverPendingCredentialWithdrawals(claim, revision);
       }
-      // Deploy and repair work must never re-attach a withdrawn source.
-      const secretContext = historySupported
-        ? await this.resolveRevisionSecretContext(revision, "reconcile")
-        : { result: { outcome: "permanent", code: INCOMPATIBLE_REPOSITORY_HISTORY } as const };
+      // Stop and withdrawal above stay available even if launch is refused.
+      // A revision with no pinned Sandbox still runs on Compute after a Sandbox is installed.
+      const sandbox = revision.sandboxDriverId === this.sandbox?.id ? this.sandbox : undefined;
+      const placement = startupModelSourceAuth(revision.harness, revision.harnessAuth)?.startup;
+      const exposure = developmentCredentialRefusal(this.startupOptions, {
+        mode: revision.harness.mode,
+        sandbox,
+        harnessAuth: revision.harnessAuth,
+        development: revision.development,
+        repositorySession:
+          revision.repositoryCredentials !== undefined &&
+          revision.repositoryCredentials.authorization !== "credential_source",
+      });
+      let refusal: string | undefined;
+      if (!historySupported) {
+        refusal = INCOMPATIBLE_REPOSITORY_HISTORY;
+      } else if (exposure) {
+        refusal = "DEVELOPMENT_MODE_REQUIRED";
+      } else if (
+        placement &&
+        (revision.sandboxDriverId !== sandbox?.id ||
+          dedicatedModelDelivery(sandbox) !== placement.delivery)
+      ) {
+        // Refuse a changed recipient before replacing the serving revision.
+        refusal = "EXECUTION_ADMISSION_UNAVAILABLE";
+      }
+      const secretContext = refusal
+        ? { result: { outcome: "permanent", code: refusal } as const }
+        : await this.resolveRevisionSecretContext(revision, "reconcile");
       if ("result" in secretContext) {
         if (active) {
           await this.finalizeActiveRevision(claim, revision, secretContext.result.code);
+        } else if (
+          secretContext.result.code === "CREDENTIAL_WITHDRAWAL_PENDING" &&
+          this.requiresRuntimeRetirementForWithdrawal(revision)
+        ) {
+          // A Proxy that drops staged bindings only with the runtime cannot detach a pending
+          // withdrawal in place; fail and stop this unpublished candidate instead of waiting
+          // for the convergence deadline.
+          await this.finalizeRevision(claim, {
+            outcome: "permanent",
+            code: "CREDENTIAL_WITHDRAWN",
+          });
         } else {
           await refuseAdmission(secretContext.result);
         }
         return;
       }
-      const context = this.withNetworkProxyCredential(
+      const context = this.withStartupCredentials(
         claim,
         revision,
         this.withGatewayStartupCredentials(claim, revision, secretContext.context),
@@ -6133,6 +6199,7 @@ export class ControllerWorker {
     maintenance: boolean,
   ): Promise<void> {
     let resultData: Readonly<Record<string, unknown>> | undefined;
+    let retiredPredecessors: readonly Readonly<AgentRevision>[];
     try {
       const compute = this.compute;
       // Publishing the active pointer precedes activation. Reobserve even when
@@ -6194,7 +6261,7 @@ export class ControllerWorker {
         });
       }
       await this.assertRepositoryGitMaterial(claim, revision);
-      await this.retireEarlierRevisions(claim, revision);
+      retiredPredecessors = await this.retireEarlierRevisions(claim, revision);
     } catch (error) {
       // A yielded predecessor stop ends the pass pending below, like a candidate's.
       if (
@@ -6262,12 +6329,16 @@ export class ControllerWorker {
       });
       return;
     }
-    await this.completeActivatedRevision(claim, {
-      outcome: "success",
-      code: "REVISION_ALREADY_ACTIVE",
-      revision,
-      ...(resultData === undefined ? {} : { resultData }),
-    });
+    await this.completeActivatedRevision(
+      claim,
+      {
+        outcome: "success",
+        code: "REVISION_ALREADY_ACTIVE",
+        revision,
+        ...(resultData === undefined ? {} : { resultData }),
+      },
+      retiredPredecessors,
+    );
   }
 
   private async superviseUnverifiedRepositoryExecution(
@@ -6636,11 +6707,7 @@ export class ControllerWorker {
       return secretBindings.result;
     }
     const auth = revision.harnessAuth;
-    if (isSecretHarnessAuth(auth)) {
-      if (auth.source?.kind !== "secret" || auth.source.namespaceId !== revision.namespaceId) {
-        return { outcome: "permanent", code: "INVALID_HARNESS_AUTH" };
-      }
-    } else if (
+    if (
       !isServiceAccountHarnessAuth(auth) &&
       auth.method !== "credential_source" &&
       auth.method !== "runtime"
@@ -6671,15 +6738,15 @@ export class ControllerWorker {
       for (const id of revisionStartupSourceIds(revision)) {
         sourceIds.add(id);
       }
+    } else if (auth.method === "credential_source") {
+      // Withdrawing another binding can leave the model running. Its exact grants must still hold.
+      sourceIds.add(auth.sourceId);
     }
     const resources: ResourceRef[] = [];
     for (const id of sourceIds) {
       if (!withdrawnSourceIds.has(id)) {
         resources.push({ kind: "credential_source", namespaceId: revision.namespaceId, id });
       }
-    }
-    if (isSecretHarnessAuth(auth)) {
-      resources.push(auth.source);
     }
     for (const resource of resources) {
       for (const principalId of [claim.actorId, revision.servicePrincipalId]) {
@@ -6916,15 +6983,21 @@ export class ControllerWorker {
           readonly kind: "gateway";
           readonly source: CredentialSourceReference | undefined;
         }
-      | { readonly kind: "network_proxy"; readonly source: CredentialSourceReference },
+      | { readonly kind: "network_proxy" | "harness"; readonly source: CredentialSourceReference },
   ): Promise<{ readonly owner: TokenServiceDriver; readonly instanceId: string }> {
     const exactSource = target.source;
-    const model = embeddedModelSourceAuth(revision.harness, revision.harnessAuth);
-    const instanceId =
-      target.kind === "gateway"
-        ? (revision.gatewayTokenServiceInstanceId ?? model?.tokenServiceInstanceId)
-        : revision.networkProxyTokenServiceInstanceId;
-    const destination = target.kind === "gateway" ? "Gateway" : "Network proxy";
+    const model = startupModelSourceAuth(revision.harness, revision.harnessAuth);
+    const owners = {
+      gateway:
+        revision.gatewayTokenServiceInstanceId ??
+        (model?.startup ? undefined : model?.tokenServiceInstanceId),
+      network_proxy: revision.networkProxyTokenServiceInstanceId,
+      harness: model?.tokenServiceInstanceId,
+    };
+    const instanceId = owners[target.kind];
+    const destination = { gateway: "Gateway", network_proxy: "Network proxy", harness: "Harness" }[
+      target.kind
+    ];
     signal.throwIfAborted();
     if (
       claim.namespaceId !== revision.namespaceId ||
@@ -6951,15 +7024,11 @@ export class ControllerWorker {
         revision.agentId,
         revision.id,
       );
-      const newest = (
-        await view.revisions.listRevisionMetadata(revision.namespaceId, revision.agentId)
-      ).at(-1);
       if (
         namespace?.status !== "ready" ||
         agent?.status !== "active" ||
         agent.desiredRuntimeState !== "running" ||
         agent.servicePrincipalId !== revision.servicePrincipalId ||
-        (newest?.id !== revision.id && agent.activeRevisionId !== revision.id) ||
         stored?.configurationId !== revision.configurationId
       ) {
         return undefined;
@@ -6980,6 +7049,9 @@ export class ControllerWorker {
           value.type === "static" &&
           value.ownerCapability === "token_service" &&
           value.tokenServiceInstanceId === instanceId &&
+          (target.kind !== "harness" ||
+            (model?.startup !== undefined &&
+              startupCodexLogin(value, model.startup.delivery) === model.startup.loginMode)) &&
           withdrawal === undefined
         );
       };
@@ -6987,6 +7059,17 @@ export class ControllerWorker {
         if (
           stored.networkProxyTokenServiceInstanceId !== instanceId ||
           !isDeepStrictEqual(stored.networkProxy, revision.networkProxy) ||
+          !(await isCurrentSource(target.source.id))
+        ) {
+          return undefined;
+        }
+        return agent;
+      }
+      if (target.kind === "harness") {
+        if (
+          !model?.startup ||
+          model.sourceId !== target.source.id ||
+          !isDeepStrictEqual(stored.harnessAuth, revision.harnessAuth) ||
           !(await isCurrentSource(target.source.id))
         ) {
           return undefined;
@@ -7025,21 +7108,18 @@ export class ControllerWorker {
       throw new DependencyUnavailableError(
         target.kind === "gateway"
           ? "The Gateway credential revision or binding is no longer current."
-          : "The Network proxy credential revision or Source is no longer current.",
+          : `The ${destination} credential revision or Source is no longer current.`,
       );
     }
-    if (current.activeRevisionId === revision.id) {
-      const successor = await this.runtimeSuccessor(revision, true);
-      if (
-        successor.kind === "blocked" ||
-        successor.kind === "eligible" ||
-        (successor.kind === "legacy-held" &&
-          this.compute.requiresStoppedPredecessors?.(revision) === true)
-      ) {
-        throw new DependencyUnavailableError(
-          `A successor fences ${destination} credential delivery.`,
-        );
-      }
+    const successor = await this.runtimeSuccessor(
+      revision,
+      current.activeRevisionId === revision.id,
+      "startup",
+    );
+    if (successor.kind !== "none") {
+      throw new DependencyUnavailableError(
+        `A successor fences ${destination} credential delivery.`,
+      );
     }
     const denied =
       exactSource === undefined
@@ -7052,29 +7132,29 @@ export class ControllerWorker {
     return { owner: this.startupSourceOwner, instanceId };
   }
 
-  private withNetworkProxyCredential(
+  private withStartupCredentials(
     claim: ClaimedWork,
     revision: Readonly<AgentRevision>,
     context: ComputeRevisionContext,
   ): ComputeRevisionContext {
-    const id = revision.networkProxy?.credentialSourceId;
-    if (id === undefined) {
-      return context;
-    }
-    const sourceRef = { kind: "credential_source", namespaceId: revision.namespaceId, id } as const;
-    const authorize = (signal: AbortSignal) =>
-      this.authorizeStartupDelivery(claim, revision, signal, {
-        kind: "network_proxy",
-        source: sourceRef,
-      });
-    return {
-      ...context,
-      networkProxyCredential: {
-        authorize: async (signal) => {
+    const single = (kind: "harness" | "network_proxy", id: string) => {
+      const source = { kind: "credential_source", namespaceId: revision.namespaceId, id } as const;
+      const authorize = (signal: AbortSignal) =>
+        this.authorizeStartupDelivery(claim, revision, signal, { kind, source });
+      return {
+        authorize: async (signal: AbortSignal) => {
           await authorize(signal);
         },
-        resolve: (signal) => this.resolveStartupSource(sourceRef, signal, () => authorize(signal)),
-      },
+        resolve: (signal: AbortSignal) =>
+          this.resolveStartupSource(source, signal, () => authorize(signal)),
+      };
+    };
+    const model = startupModelSourceAuth(revision.harness, revision.harnessAuth);
+    const proxy = revision.networkProxy?.credentialSourceId;
+    return {
+      ...context,
+      ...(model?.startup && { harnessStartupCredential: single("harness", model.sourceId) }),
+      ...(proxy && { networkProxyCredential: single("network_proxy", proxy) }),
     };
   }
 
@@ -7404,9 +7484,7 @@ export class ControllerWorker {
 
       if (
         !stagedRepositoryRequestsApproved(policy, repositoryBinding.bindingRef, matches) ||
-        !savedActionsDownloads.every((saved) =>
-          approvedActionsDownloads.some((allowed) => isDeepStrictEqual(saved, allowed)),
-        )
+        !sandboxNetworkGrantsWithinCeiling(savedActionsDownloads, approvedActionsDownloads)
       ) {
         throw new DependencyUnavailableError("The staged Repository policy is no longer approved.");
       }
@@ -7899,7 +7977,7 @@ export class ControllerWorker {
       }
     }
     const outcome = this.outcomeWithAttemptLimit(claim, resolved.outcome);
-    // Stop a failed candidate before publishing failure if it could have staged a Gateway or Envoy copy.
+    // A failed candidate may still hold a staged startup credential, including a direct model key.
     let abandonedStartupCredential = false;
     if (
       outcome === "permanent" &&
@@ -7927,18 +8005,19 @@ export class ControllerWorker {
       }
     }
     // OCC refused this candidate (its authority, credentials or configuration), so its runtime
-    // must not keep serving. A runtime that failed by itself (a held startup failure, the
-    // convergence deadline, exhausted retries) stays for diagnosis on its version's Logs tab.
+    // must not keep serving. Held startup failures stay for diagnosis. A deadline or
+    // exhausted retry also keeps the runtime unless this candidate needs credential cleanup.
     // A permanent activation failure also lands here, but no bundled Driver activates before
     // commit, so it only reaches a published (active) revision, which the stop skips.
     if (
       ((resolved.outcome === "permanent" && !expired) || abandonedStartupCredential) &&
       heldFailureCode === undefined &&
       resolved.retirement === undefined &&
-      resolved.candidateNotStarted !== true &&
-      resolved.refusedCandidateStopped !== true
+      resolved.candidateNotStarted !== true
     ) {
-      await this.stopRefusedCandidate(claim, resolved.code);
+      if (await this.stopRefusedCandidate(claim, resolved.code)) {
+        resolved = { ...resolved, candidateStopped: true };
+      }
     }
     const refusedStopRecheckMs =
       resolved.refusedCandidate === undefined
@@ -7950,16 +8029,22 @@ export class ControllerWorker {
         ...(await this.finishYieldedPredecessorStops(claim, "wait")),
       };
     }
+    const stagedWithdrawalCheck: "override" | "retire" | undefined =
+      outcome === "permanent" &&
+      isCandidateDeployment(claim) &&
+      this.credentialDeploymentProxy?.requiresRuntimeRetirementForWithdrawal === true &&
+      resolved.retirement === undefined
+        ? expired || resolved.outcome === "retry"
+          ? "override"
+          : "retire"
+        : undefined;
     const transition = await this.commitRevisionTransition(
       claim,
       resolved,
       refusedStopRecheckMs,
-      // A blocked activation without Repository access waits (it never exhausts retries), so
-      // its deadline failure reads the staged withdrawals in the transaction that records it.
-      expired &&
-        isCandidateDeployment(claim) &&
-        this.credentialDeploymentProxy?.requiresRuntimeRetirementForWithdrawal === true &&
-        resolved.retirement === undefined,
+      // A blocked activation or unpublished candidate with a staged withdrawal must read
+      // pending withdrawals under admission's locks in the transaction that records failure.
+      stagedWithdrawalCheck,
     );
     await this.finishRevisionTransition(
       claim,
@@ -8010,6 +8095,7 @@ export class ControllerWorker {
     if (transition.kind === "published") {
       const activated = transition.revision;
       const compute = this.compute;
+      let retiredPredecessors: readonly Readonly<AgentRevision>[];
       try {
         const current = await this.state.read((view) =>
           view.agents.findAgent(claim.namespaceId, claim.agentId!),
@@ -8051,7 +8137,7 @@ export class ControllerWorker {
           });
         }
         await this.assertRepositoryGitMaterial(claim, activated);
-        await this.retireEarlierRevisions(claim, activated);
+        retiredPredecessors = await this.retireEarlierRevisions(claim, activated);
       } catch (error) {
         if (error instanceof WorkClaimLostError) {
           throw error;
@@ -8101,6 +8187,7 @@ export class ControllerWorker {
         resolved.code === "CREDENTIAL_ACTIVATION_PENDING"
           ? { ...resolved, code: "REVISION_ACTIVATED" }
           : resolved,
+        retiredPredecessors,
       );
       return;
     }
@@ -8171,13 +8258,13 @@ export class ControllerWorker {
     claim: ClaimedWork,
     observed: RevisionDispatchResult,
     refusedStopRecheckMs: number | undefined,
-    deadlineWithdrawal = false,
+    stagedWithdrawalCheck?: "override" | "retire",
   ): Promise<RevisionTransition> {
     // A concurrent draft save can update the Agent while retirement waits for its lock.
     // Keep the observed credential failure even on pools that default to Repeatable Read.
     const options = this.revisionQueueOptions(
       observed.revision,
-      deadlineWithdrawal || observed.retirement === "credential",
+      stagedWithdrawalCheck !== undefined || observed.retirement === "credential",
     );
     return this.state.transactWithQueue(async (unit, queue) => {
       let resolved = observed;
@@ -8273,14 +8360,21 @@ export class ControllerWorker {
               : {},
         );
       } else if (resolved.outcome === "permanent" || claim.attemptCount >= this.maxAttempts) {
-        if (deadlineWithdrawal) {
+        if (stagedWithdrawalCheck !== undefined) {
           // The withdrawal API takes the same locks: a withdrawal either commits before this
           // read and is named and retired here, or waits until the failure is recorded.
-          const continuing = await this.lockContinuingRevision(unit, queue, claim);
-          const withdrawn =
-            continuing && (await this.withdrawnActivationFailure(unit, continuing.revision));
+          const candidate = await this.lockCandidateWithdrawalRevision(unit, queue, claim);
+          const withdrawn = candidate && (await this.withdrawnActivationFailure(unit, candidate));
           if (withdrawn) {
-            resolved = { outcome: "permanent", ...withdrawn };
+            resolved =
+              stagedWithdrawalCheck === "override"
+                ? { outcome: "permanent", ...withdrawn }
+                : {
+                    ...resolved,
+                    ...(withdrawn.retirement === undefined
+                      ? {}
+                      : { retirement: withdrawn.retirement }),
+                  };
           }
         }
         if (resolved.retirement !== undefined) {
@@ -8292,7 +8386,10 @@ export class ControllerWorker {
             code: resolved.code,
             ...(resolved.data === undefined ? {} : { data: resolved.data }),
           },
-          resolved.candidateNotStarted ? { candidateNotStarted: true } : {},
+          {
+            ...(resolved.candidateNotStarted ? { candidateNotStarted: true } : {}),
+            ...(resolved.candidateStopped ? { candidateStopped: true } : {}),
+          },
         );
       } else {
         await queue.retry(claim, {
@@ -8371,7 +8468,7 @@ export class ControllerWorker {
    * the Agent is unavailable until a new revision activates. A refused active revision is left
    * alone: its workload is the one recorded, and active maintenance owns it.
    */
-  private async stopRefusedCandidate(claim: ClaimedWork, refusal: string): Promise<void> {
+  private async stopRefusedCandidate(claim: ClaimedWork, refusal: string): Promise<boolean> {
     const compute = this.compute;
     // Only the deployment's own work can leave a candidate serving: maintenance exists only for
     // revisions that activated, and their retirement already stopped them.
@@ -8382,7 +8479,7 @@ export class ControllerWorker {
       claim.agentTarget !== undefined ||
       claim.idempotencyKey !== `agent_revision:${claim.revisionId}:reconcile`
     ) {
-      return;
+      return false;
     }
     const { namespace, agent, revision } = await this.state.read(async (view) => ({
       namespace: await view.namespaces.findNamespace(claim.namespaceId),
@@ -8405,13 +8502,13 @@ export class ControllerWorker {
       revision.compute.implementation !== compute.implementation ||
       agent.activeRevisionId === revision.id
     ) {
-      return;
+      return false;
     }
     if (compute.requiresStoppedPredecessors?.(revision) !== true) {
       // The active revision can still use resources shared with the candidate.
       // Leave cleanup to the next deployment, stop or delete.
       if (agent.activeRevisionId !== undefined) {
-        return;
+        return false;
       }
       // Only a candidate Compute prepared can have a runtime: this pass prepared it, or an
       // earlier pass that recorded evidence may have (stopping an unprepared one is idempotent).
@@ -8421,7 +8518,7 @@ export class ControllerWorker {
         this.refusalWait?.idempotencyKey !== claim.idempotencyKey &&
         (await this.queue.findWorkAttempt(claim.idempotencyKey)) === undefined
       ) {
-        return;
+        return false;
       }
     }
     const started = Date.now();
@@ -8469,6 +8566,7 @@ export class ControllerWorker {
     }
     // Like a swept predecessor, the next deployment need not stop it again within a lease.
     this.recordStopped(revision.id, this.leaseDurationMs);
+    return true;
   }
 
   /**
@@ -8673,7 +8771,7 @@ export class ControllerWorker {
   private async retireEarlierRevisions(
     claim: ClaimedWork,
     revision: Readonly<AgentRevision>,
-  ): Promise<void> {
+  ): Promise<readonly Readonly<AgentRevision>[]> {
     const earlier = await this.state.read(async (view) =>
       (await view.revisions.listRevisions(revision.namespaceId, revision.agentId)).filter(
         (candidate) => candidate.revision < revision.revision,
@@ -8684,71 +8782,81 @@ export class ControllerWorker {
       await this.withClaimHeartbeat(claim, () => this.compute.retireRevision(previous));
       await this.retireRevisionCredentials(claim, previous);
     }
+    return earlier;
   }
 
   private async completeActivatedRevision(
     claim: ClaimedWork,
     result: RevisionDispatchResult,
+    retiredPredecessors: readonly Readonly<AgentRevision>[] = [],
   ): Promise<void> {
     const revision = result.revision;
     if (revision === undefined) {
       throw new Error("The activated Agent revision is unavailable.");
     }
-    const transition = await this.state.transactWithQueue(async (unit, queue) => {
-      requireClaimRenewal(await queue.heartbeat(claim));
-      const agent = await this.lockClaimAgent(unit, claim);
-      if (
-        agent === undefined ||
-        agent.id !== revision.agentId ||
-        agent.servicePrincipalId !== revision.servicePrincipalId ||
-        agent.activeRevisionId !== revision.id
-      ) {
-        await queue.retry(claim, { code: "ACTIVE_REVISION_CHANGED" });
-        return "active-revision-changed" as const;
-      }
-      // Activation has completed under this claim. A later stop waits for its
-      // acknowledgement instead of making this work repeat the stop itself.
-      const repositoryWithdrawal = await queue.repositoryExpiryState({
-        namespaceId: revision.namespaceId,
-        agentId: revision.agentId,
-        revisionId: revision.id,
-      });
-      if (
-        repositoryWithdrawal === "retiring" ||
-        (!isCandidateDeployment(claim) && repositoryWithdrawal === "removal")
-      ) {
-        // Maintenance observed the old Git admission. Its next pass must supervise withdrawal.
-        // An original deployment reaching this method has already completed activation and
-        // predecessor retirement; its completion does not consume the separate removal work.
-        await queue.defer(claim, { code: "REPOSITORY_WITHDRAWAL_UNCONFIRMED" });
-        return "withdrawal-pending" as const;
-      }
-      const setup = await unit.workspaceSetups.find(revision.namespaceId, revision.agentId);
-      if (setup !== undefined && !setup.completed) {
-        await unit.workspaceSetups.complete(revision.namespaceId, revision.agentId, setup.id);
-      }
-      await this.appendRevisionObservation(unit, claim, result);
-      if (isCandidateDeployment(claim)) {
-        await this.queueActivatedRevisionWithdrawal(unit, revision);
-      }
-      await queue.complete(claim, {
-        code: result.code,
-        ...(result.resultData === undefined ? {} : { resultData: result.resultData }),
-      });
-      // Removal owns follow-through if Stop or deletion intervenes. Without it,
-      // preserve maintenance: a later deployment can supersede Stop without replacing
-      // this active revision, leaving no other owner to resume its observation.
-      if (
-        this.revisionMaintenanceInterval(revision) !== undefined &&
-        (repositoryWithdrawal !== "removal" ||
-          (agent.status === "active" &&
-            agent.desiredRuntimeState === "running" &&
-            (await unit.namespaces.findNamespace(claim.namespaceId))?.status === "ready"))
-      ) {
-        await this.enqueueMaintenance(queue, claim, revision);
-      }
-      return "completed" as const;
-    }, this.revisionQueueOptions(revision));
+    const settlePredecessorWithdrawals = this.retiredWithdrawalsSettlement(retiredPredecessors);
+    const transition = await this.state.transactWithQueue(
+      async (unit, queue) => {
+        requireClaimRenewal(await queue.heartbeat(claim));
+        const agent = await this.lockClaimAgent(unit, claim);
+        if (
+          agent === undefined ||
+          agent.id !== revision.agentId ||
+          agent.servicePrincipalId !== revision.servicePrincipalId ||
+          agent.activeRevisionId !== revision.id
+        ) {
+          await queue.retry(claim, { code: "ACTIVE_REVISION_CHANGED" });
+          return "active-revision-changed" as const;
+        }
+        // Activation has completed under this claim. A later stop waits for its
+        // acknowledgement instead of making this work repeat the stop itself.
+        const repositoryWithdrawal = await queue.repositoryExpiryState({
+          namespaceId: revision.namespaceId,
+          agentId: revision.agentId,
+          revisionId: revision.id,
+        });
+        if (
+          repositoryWithdrawal === "retiring" ||
+          (!isCandidateDeployment(claim) && repositoryWithdrawal === "removal")
+        ) {
+          // Maintenance observed the old Git admission. Its next pass must supervise withdrawal.
+          // An original deployment reaching this method has already completed activation and
+          // predecessor retirement; its completion does not consume the separate removal work.
+          await queue.defer(claim, { code: "REPOSITORY_WITHDRAWAL_UNCONFIRMED" });
+          return "withdrawal-pending" as const;
+        }
+        const setup = await unit.workspaceSetups.find(revision.namespaceId, revision.agentId);
+        if (setup !== undefined && !setup.completed) {
+          await unit.workspaceSetups.complete(revision.namespaceId, revision.agentId, setup.id);
+        }
+        await this.appendRevisionObservation(unit, claim, result);
+        // Admission may have recorded a late withdrawal on a retired predecessor while this
+        // transaction waited for the Namespace lock. Settle under the Namespace and Agent locks
+        // (with a Read Committed snapshot) before completing activation.
+        await settlePredecessorWithdrawals?.(unit, claim);
+        if (isCandidateDeployment(claim)) {
+          await this.queueActivatedRevisionWithdrawal(unit, revision);
+        }
+        await queue.complete(claim, {
+          code: result.code,
+          ...(result.resultData === undefined ? {} : { resultData: result.resultData }),
+        });
+        // Removal owns follow-through if Stop or deletion intervenes. Without it,
+        // preserve maintenance: a later deployment can supersede Stop without replacing
+        // this active revision, leaving no other owner to resume its observation.
+        if (
+          this.revisionMaintenanceInterval(revision) !== undefined &&
+          (repositoryWithdrawal !== "removal" ||
+            (agent.status === "active" &&
+              agent.desiredRuntimeState === "running" &&
+              (await unit.namespaces.findNamespace(claim.namespaceId))?.status === "ready"))
+        ) {
+          await this.enqueueMaintenance(queue, claim, revision);
+        }
+        return "completed" as const;
+      },
+      this.revisionQueueOptions(revision, settlePredecessorWithdrawals !== undefined),
+    );
     if (transition === "withdrawal-pending") {
       this.passOutcome = "pending";
       this.emit({
@@ -8966,6 +9074,54 @@ export class ControllerWorker {
   }
 
   /**
+   * The claim's revision, under Namespace then Agent locks, when a permanent candidate failure
+   * checks for pending staged withdrawals: either an active revision eligible to continue (same
+   * rules as lockContinuingRevision) or an unpublished candidate whose Agent and Namespace still
+   * own it.
+   */
+  private async lockCandidateWithdrawalRevision(
+    unit: PlatformUnitOfWork,
+    queue: Pick<PostgresWorkQueue, keyof PostgresWorkQueue>,
+    claim: ClaimedWork,
+  ): Promise<Readonly<AgentRevision> | undefined> {
+    requireClaimRenewal(await queue.heartbeat(claim));
+    const agent = await this.lockClaimAgent(unit, claim);
+    if (agent === undefined) {
+      return undefined;
+    }
+    const namespace = await unit.namespaces.findNamespace(claim.namespaceId);
+    const revision = await unit.revisions.findRevision(
+      claim.namespaceId,
+      claim.agentId!,
+      claim.revisionId!,
+    );
+    if (
+      namespace?.status !== "ready" ||
+      revision === undefined ||
+      revision.servicePrincipalId !== agent.servicePrincipalId
+    ) {
+      return undefined;
+    }
+    if (agent.activeRevisionId === claim.revisionId) {
+      if (agent.desiredRuntimeState !== "running") {
+        return undefined;
+      }
+      const repository = revision.repositoryCredentials;
+      if (
+        repository &&
+        (revision.executionAdmission.mode === "standalone"
+          ? !isNativeStagedRepositoryRevision(revision)
+          : repository.authorization === "credential_source" ||
+            (repository.standingApprovalId === undefined &&
+              Date.now() >= repository.deadlineWallMs))
+      ) {
+        return undefined;
+      }
+    }
+    return revision;
+  }
+
+  /**
    * The claim's revision, under Namespace then Agent locks, if it may keep running after its
    * work fails: the running Agent's active revision, of the Agent's service principal, in a
    * ready Namespace with valid Repository authority. The queue checks legacy session deadlines
@@ -9073,13 +9229,20 @@ export class ControllerWorker {
   private async runtimeSuccessor(
     revision: Readonly<AgentRevision>,
     active: boolean,
+    purpose: "reconcile" | "startup" = "reconcile",
   ): Promise<RuntimeSuccessor> {
+    // Before an unpublished candidate receives credentials, account for every newer
+    // deployment. Only a confirmed stop or refusal before launch can rule out live work.
+    const requireRetired = purpose === "startup" && !active;
     const { namespaceId, agentId } = revision;
     return this.state.read(async (view) => {
       const {
         revisions: [newest],
       } = await view.revisions.pageRevisionSummaries(namespaceId, agentId, { limit: 1 });
-      if (newest === undefined || newest.revision <= revision.revision) {
+      if (newest === undefined) {
+        return { kind: requireRetired ? "blocked" : "none" };
+      }
+      if (newest.revision <= revision.revision) {
         return { kind: "none" };
       }
       const later =
@@ -9104,7 +9267,7 @@ export class ControllerWorker {
         const runtimeAcknowledged =
           deployment?.state === "succeeded" &&
           (deployment.reasonCode === "REVISION_STOPPED" ||
-            controllerWorkDeploymentStatus(deployment) === "succeeded");
+            (!requireRetired && controllerWorkDeploymentStatus(deployment) === "succeeded"));
         if (
           runtimeAcknowledged &&
           !predecessorStopping &&
@@ -9118,6 +9281,9 @@ export class ControllerWorker {
           candidate.compute.id !== this.compute.id ||
           candidate.compute.implementation !== this.compute.implementation
         ) {
+          if (requireRetired) {
+            return { kind: "blocked" };
+          }
           continue;
         }
         const exclusive = this.compute.requiresStoppedPredecessors?.(candidate) === true;
@@ -9138,13 +9304,24 @@ export class ControllerWorker {
           if (held && !active && candidate.id === newest.id && !candidate.repositoryCredentials) {
             legacyHeld = candidate;
           }
-          continue;
+          if (!requireRetired) {
+            continue;
+          }
         }
-        // Placement can change after a lost claim. Only a terminal admission
-        // refusal attested by the first claimant rules out an outstanding write.
         if (!predecessorStopping && deployment?.state === "failed_permanent") {
           const attempt = await view.operations.findWorkAttempt(deployment.idempotencyKey);
-          if (attempt?.candidateNotStarted === true && attempt.code === deployment.reasonCode) {
+          // A confirmed stop settles a shared candidate for startup. It cannot undo
+          // a repository policy change or reverse an exclusive handoff.
+          const sharedStop =
+            requireRetired &&
+            !exclusive &&
+            candidate.sandboxPolicy?.repositoryNetworkPolicy === undefined &&
+            attempt?.candidateStopped === true;
+          if (
+            attempt &&
+            attempt.code === deployment.reasonCode &&
+            (attempt.candidateNotStarted || sharedStop)
+          ) {
             continue;
           }
         }

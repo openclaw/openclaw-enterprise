@@ -258,6 +258,32 @@ describe("CI preparation", { concurrency }, () => {
     }
   });
 
+  test("hosted Podman prepares runtime layers and keeps the installer on its source path", async (t) => {
+    for (const lane of ["dev-up-podman", "qa-matrix"]) {
+      const commands = await fixtureImageCommands(t, "podman-success", lane, {
+        GITHUB_ACTIONS: "true",
+        OCC_TEST_QA_CONTAINER_ENGINE: "podman",
+        OCC_TEST_QA_INSTALLATION: "compose",
+      });
+      const prepared = await commands.prepare();
+      assert.equal(prepared.status, 0, prepared.stderr);
+      const state = await commands.readState();
+      const tag = state.resources.find(({ kind }) => kind === "image-tag")?.name;
+      assert.ok(tag, `${lane} must own its temporary runtime tag`);
+      assert.ok(state.env);
+      assert.equal(state.env.OCC_TEST_QA_RUNTIME_IMAGE, undefined);
+      const builds = (await commands.commands()).filter(
+        ({ command, args }) => command === "podman" && args[0] === "build",
+      );
+      assert.equal(builds.length, 1, lane);
+      const { args } = builds[0]!;
+      assert.ok(args.includes(join(repositoryRoot, "deploy/runtime/Dockerfile")));
+      assert.ok(args.includes(tag));
+      await commands.cleanupSuccessfully();
+      assert.deepEqual(await removedTags(commands), [tag]);
+    }
+  });
+
   test("installer preparation populates its builder even when the engine holds the images", async (t) => {
     for (const file of [undefined, "tests/integration/qa-matrix-real.test.mjs"]) {
       const commands = await fixtureImageCommands(t, "engine-holds-images", "qa-matrix", {

@@ -13,10 +13,9 @@ share a Configuration, but you must deploy each Agent that should use the change
 
 Use the [OCC CLI](../cli.md#connect-to-your-installation) with an identity that
 can read the Agent, read and update its Configuration, and deploy the exact
-Agent. Deploying also needs `operate` on each bound Secret or credential source,
-including an API-key or token model Secret; other
-[model credentials](../../reference/agents.md#harness-authentication) have their
-own requirements. Deployment status and version history need `agent_revision`
+Agent. Deployment requires `operate` on each bound Credential Source,
+including the [model Source](../../reference/agents.md#harness-authentication).
+Deployment status and version history need `agent_revision`
 `read` on each Agent revision by ID. Without a broader Role, an administrator
 must bind it after each deployment. OCC refuses a Namespace-scoped binding of a
 Role that grants access only to Agent revisions. The Namespace must be `ready`.
@@ -163,6 +162,11 @@ that the revision list records for it. For a revision that predates saved
 overrides, the CLI prints a notice and deploys without an override. See
 [provider overrides](../../reference/drivers/kubernetes-compute/model-provider.md#deployment-overrides)
 for authentication and network limits.
+
+To opt in to [development mode](../../reference/agents/deployment.md#development-mode),
+pass `--development` for each new deployment. Retaining Harness overrides
+does not retain this choice. If the first deployment used `--development`,
+include it on receipt recovery.
 
 For `deploy-first`, use the same `--harness-overrides` file on
 `recover-first-deployment`. Normalized overrides are part of the intent identity;
