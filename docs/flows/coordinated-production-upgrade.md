@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
 updated: 2026-12-08
-last_updated_session: authoring-run/ff33f2e8-13a8-49f2-97a2-9e7942dab616
+last_updated_session: authoring-run/becb3b6a-cbe6-4bb6-8dc5-e62dbf78768a
 ---
 
 # Production image upgrade flow
@@ -114,33 +114,20 @@ checks both files for equivalent routing. The helper compares the resulting
 copies and preserves the original files for recovery.
 Other exceptions cover curated Codex plugins, registration wrapping and
 retired `agentNativeAdmin.sharedCookieDomain`. Immutable switches require string keys.
+`upgrade-helm-state.py:resolve_archive` freezes archive identity and provisioning in candidate values before both Helm renders.
 
-For distinct stock Strands Box images, `preview_inputs` refuses fresh runtime selection
-(explicit or published) on the local baseline. `check_stock_box_images` checks before
-allocating evidence and again after matching the live Secret. Controller-only upgrades
-and prepared recovery continue.
+For distinct stock Strands Box images, `preview_inputs` refuses fresh runtime selection on the baseline. `check_stock_box_images` runs before evidence allocation and after matching the live Secret; controller-only upgrades and recovery continue. Preparation rejects extra active drain-selector Deployments or StatefulSets.
 
-Preparation rejects extra active Deployments or StatefulSets matching the drain selector.
+`read_restart_inventory` requires authorized inventory without nonterminal deployments. Running revisions need Harness settings and an accepted [restart assessment](../reference/repository-credentials/worker-replacement.md); unknown assessments block rehearsal. Runtime upgrades check replacement draft images, sizes, baseline versions and Namespace readiness, excluding stopped/deleting Agents and allowing pending repository cleanup.
 
-`read_restart_inventory` requires full authorized inventory without nonterminal deployments.
-Running revisions need saved Harness settings and an accepted
-[restart assessment](../reference/repository-credentials/worker-replacement.md).
-Standalone preflight records original-worker requirements. Unknown assessments from the incumbent API block rehearsal.
-Runtime upgrades record replacements and check draft images, sizes, baseline versions
-and Namespace readiness. Exclude stopped or deleting Agents. Allow pending repository cleanup.
-
-`deploymentInventorySnapshot` refuses missing or mismatched work in one State snapshot. `findRevisionForBrowsing`
-reports unreadable snapshots as unknown and propagates database or identity errors.
-`readDeploymentInventory` gives Compute ten seconds outside transactions, then
-rechecks fleet authorization and Driver selections. Owner failures return unknown.
+`deploymentInventorySnapshot` rejects mismatched work in one State snapshot. `findRevisionForBrowsing` reports unreadable snapshots as unknown and propagates database/identity errors. `readDeploymentInventory` limits Compute to ten seconds outside transactions, then rechecks fleet authorization and Driver selections; owner failures return unknown.
 
 `scripts/upgrade-evidence.py:validate_compatibility` checks [PostgreSQL results](../guides/deploy/production-upgrade.md#upgrade-the-control-plane)
 and image digests. With reports, preview and preflight warn unless the sole history
 result is `current`. `unsupported` wins. Warnings never block.
-Qualify recovery separately. Resume verifies hashes.
+Recovery is separately qualified; resume verifies hashes.
 
-Authorized Agent reads bracket runtime inspection. `verify_agent_continuity`
-records revision and Driver roles (`agent-continuity.json`).
+Authorized reads bracket runtime inspection; `verify_agent_continuity` records revision and Driver roles.
 
 Repository credentials require immutable images and common node architecture.
 `scripts/upgrade-image-identity.py:read_platform` verifies OCI hashes (2 MiB per
@@ -396,6 +383,8 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-08 11:53: Resolve archive identity before preparing Helm attempts. (authoring-run/becb3b6a-cbe6-4bb6-8dc5-e62dbf78768a - 6c6704ae30c21dcdff3d6a1b1ad7b0300a2dd9ec)
 
 - 2026-12-08 02:28: Check development requirements before automatic redeployment. (authoring-run/ff33f2e8-13a8-49f2-97a2-9e7942dab616 - d57d8c537529bd9d7f59d4e4a571eff210ca80c8)
 - 2026-12-07 09:21: Keep the fleet read deadline and current recovery checks together. (authoring-run/642e8ef9-2aab-43b5-a799-41aaf0cc7d14 - 5dfd8a5771e3fda23b7dd586bca6d8a7fec51eb6)

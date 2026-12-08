@@ -1,15 +1,66 @@
+{{- define "openclaw.auditArchive.podSpec" -}}
+automountServiceAccountToken: false
+restartPolicy: OnFailure
+securityContext:
+  {{- include "openclaw.podSecurity" . | nindent 2 }}
+  fsGroupChangePolicy: OnRootMismatch
+{{- with .Values.controlPlane.nodeSelector }}
+nodeSelector:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+containers:
+  {{- range $role := list "writer" "reader" }}
+  - name: {{ $role }}
+    image: {{ $.Values.images.controller | quote }}
+    {{- if eq $role "writer" }}
+    command: ["/usr/bin/flock"]
+    args: ["-F", "-x", "/var/lib/openclaw/audit-archive/.writer.lock", "node", "apps/controller/src/archive-storage.mjs", "writer"]
+    {{- else }}
+    args: [apps/controller/src/archive-storage.mjs, reader]
+    {{- end }}
+    securityContext:
+      {{- include "openclaw.containerSecurity" $ | nindent 6 }}
+    resources:
+      {{- toYaml $.Values.resources | nindent 6 }}
+    env:
+      - name: OCC_AUDIT_ARCHIVE_LOCATION_ID
+        value: {{ include "openclaw.auditArchive.location" $ | quote }}
+      - name: OCC_AUDIT_ARCHIVE_DIRECTORY
+        value: /var/lib/openclaw/audit-archive
+    volumeMounts:
+      - name: archive
+        mountPath: /var/lib/openclaw/audit-archive
+        readOnly: {{ eq $role "reader" }}
+    {{- if eq $role "reader" }}
+    ports:
+      - name: status
+        containerPort: 8080
+    {{- end }}
+  {{- end }}
+volumes:
+  - name: archive
+    persistentVolumeClaim:
+      claimName: {{ include "openclaw.auditArchive.claim" . | quote }}
+{{- end -}}
 {{- if include "openclaw.auditArchive.enabled" . }}
 {{- $claim := include "openclaw.auditArchive.claim" . }}
 {{- $managed := include "openclaw.auditArchive.managed" . }}
 {{- $size := include "openclaw.auditArchive.size" . }}
 {{- $class := include "openclaw.auditArchive.storageClass" . }}
-{{- if $managed }}
+{{- if include "openclaw.auditArchive.provisionClaim" . }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: openclaw-enterprise-audit-archive
   annotations:
     helm.sh/resource-policy: keep
+    # Explicit policy prevents Helm's destructive default before-hook-creation policy.
+    # Helm 3.19.2 returns immediately for PVC hooks after creation; it never waits for binding.
+    helm.sh/hook: {{ ternary "post-install" "pre-upgrade" .Release.IsInstall | quote }}
+    helm.sh/hook-delete-policy: hook-failed
+    {{- if and .Release.IsUpgrade .Values.installation.upgradeAttemptId }}
+    openclaw.dev/upgrade-attempt: {{ .Values.installation.upgradeAttemptId | quote }}
+    {{- end }}
   labels:
     {{- include "openclaw.labels" (dict "root" . "component" "audit-archive") | nindent 4 }}
 spec:
@@ -24,66 +75,34 @@ spec:
       storage: {{ $size | quote }}
 ---
 {{- end }}
-apiVersion: apps/v1
-kind: Deployment
+apiVersion: v1
+kind: ConfigMap
 metadata:
   name: openclaw-enterprise-audit-archive
-  annotations:
-    openclaw.dev/archive-size: {{ $size | quote }}
-    openclaw.dev/archive-storage-class: {{ $class | quote }}
-    openclaw.dev/archive-claim-managed: {{ ternary "true" "false" (not (empty $managed)) | quote }}
+  labels:
+    {{- include "openclaw.labels" (dict "root" . "component" "audit-archive") | nindent 4 }}
+data:
+  claim: {{ $claim | quote }}
+  managed: {{ ternary "true" "false" (not (empty $managed)) | quote }}
+  size: {{ $size | quote }}
+  storageClass: {{ $class | quote }}
+  locationId: {{ include "openclaw.auditArchive.location" . | quote }}
+---
+{{- $podSpec := include "openclaw.auditArchive.podSpec" . }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: openclaw-enterprise-audit-archive-{{ $podSpec | sha256sum | trunc 12 }}
   labels:
     {{- include "openclaw.labels" (dict "root" . "component" "audit-archive") | nindent 4 }}
 spec:
-  replicas: 1
-  strategy:
-    type: Recreate
-  selector:
-    matchLabels:
-      app.kubernetes.io/name: openclaw-enterprise
-      app.kubernetes.io/instance: {{ .Release.Name | quote }}
-      app.kubernetes.io/component: audit-archive
+  backoffLimit: 6
   template:
     metadata:
       labels:
         {{- include "openclaw.labels" (dict "root" . "component" "audit-archive") | nindent 8 }}
     spec:
-      automountServiceAccountToken: false
-      securityContext:
-        {{- include "openclaw.podSecurity" . | nindent 8 }}
-        fsGroupChangePolicy: OnRootMismatch
-      {{- with .Values.controlPlane.nodeSelector }}
-      nodeSelector:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      containers:
-        {{- range $role := list "writer" "reader" }}
-        - name: {{ $role }}
-          image: {{ $.Values.images.controller | quote }}
-          args: [apps/controller/src/archive-storage.mjs, {{ $role }}]
-          securityContext:
-            {{- include "openclaw.containerSecurity" $ | nindent 12 }}
-          resources:
-            {{- toYaml $.Values.resources | nindent 12 }}
-          env:
-            - name: OCC_AUDIT_ARCHIVE_LOCATION_ID
-              value: {{ include "openclaw.auditArchive.location" $ | quote }}
-            - name: OCC_AUDIT_ARCHIVE_DIRECTORY
-              value: /var/lib/openclaw/audit-archive
-          volumeMounts:
-            - name: archive
-              mountPath: /var/lib/openclaw/audit-archive
-              readOnly: {{ eq $role "reader" }}
-          {{- if eq $role "reader" }}
-          ports:
-            - name: status
-              containerPort: 8080
-          {{- end }}
-        {{- end }}
-      volumes:
-        - name: archive
-          persistentVolumeClaim:
-            claimName: {{ $claim | quote }}
+      {{- $podSpec | nindent 6 }}
 ---
 apiVersion: v1
 kind: Service

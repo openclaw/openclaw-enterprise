@@ -1018,7 +1018,10 @@ export async function checkInitializationHookNames(t: TestContext): Promise<void
       let installedName: string | undefined;
       for (const isUpgrade of [false, true]) {
         const objects = await renderObjects({}, { release, isUpgrade });
-        const job = objects.find(({ kind }) => kind === "Job");
+        const job = objects.find(
+          ({ kind, metadata }) =>
+            kind === "Job" && metadata.labels?.["app.kubernetes.io/component"] === "initialization",
+        );
         assert.ok(job, "Expected an initialization Job");
         const spec = resourceSpec(job, jobTemplateLabelsSpec);
         // The real Helm hook must survive admission before migration/bootstrap can run.

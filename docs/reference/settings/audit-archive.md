@@ -1,22 +1,36 @@
 # Audit archive storage
 
 On a new single-node Helm installation, `auditArchive.enabled: auto` requests a private
-`ReadWriteOnce` claim and runs a separate archive Pod. This prepares storage only:
+`ReadWriteOnce` claim and runs a separate archive Job. This prepares storage only:
 audit collection remains off by default, and no events are archived or removed.
 
-| Helm value                   | Default   | Behavior                                                                                                                                                                                                             |
-| ---------------------------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `auditArchive.enabled`       | `auto`    | New installs enable storage. On upgrade, Helm preserves a chart-owned archive Deployment found by live lookup; a legacy installation remains disabled until explicitly set to `true`. `false` disables the workload. |
-| `auditArchive.size`          | `10Gi`    | Positive claim request; this packaging default is not a measured retention budget.                                                                                                                                   |
-| `auditArchive.storageClass`  | empty     | Use the cluster default. Select a class by name, or use `-` for no class.                                                                                                                                            |
-| `auditArchive.existingClaim` | empty     | Use an operator-owned claim instead of creating one. Preserve its identity on upgrades.                                                                                                                              |
-| `auditArchive.locationId`    | `primary` | Stable internal ID for the private directory. Keep it unchanged while files refer to it.                                                                                                                             |
+| Helm value                   | Default   | Behavior                                                                                                                                                                                                           |
+| ---------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `auditArchive.enabled`       | `auto`    | New installs enable storage. On upgrade, Helm preserves the archive identity ConfigMap found by live lookup; a legacy installation remains disabled until explicitly set to `true`. `false` disables the workload. |
+| `auditArchive.size`          | `10Gi`    | Positive claim request; this packaging default is not a measured retention budget.                                                                                                                                 |
+| `auditArchive.storageClass`  | empty     | Use the cluster default. Select a class by name, or use `-` for no class.                                                                                                                                          |
+| `auditArchive.existingClaim` | empty     | Use an operator-owned claim instead of creating one. Preserve its identity on upgrades.                                                                                                                            |
+| `auditArchive.locationId`    | `primary` | Stable internal ID for the private directory. Keep it unchanged while files refer to it.                                                                                                                           |
 
-The generated claim has Helm's `keep` policy. Disabling or uninstalling the
-workload does not authorize deleting the claim or its data. Helm needs permission
-to look up the archive Deployment during an ordinary upgrade. For offline
-renderers or GitOps, set `enabled: true` explicitly for an existing archive setup.
-The API and ordinary worker have no archive mount or startup check. Helm supplies
+The claim is a retained provisioning hook: after mandatory install readiness, or
+ahead of an explicitly opted-in upgrade. Helm 3.19.2 does not wait for a PVC hook
+to bind. The archive Job is an ordinary release resource, so Helm's normal
+`--wait` continues to check mandatory services without waiting for archive readiness.
+Do not use `--wait-for-jobs`: the archive Job is intentionally long-running.
+
+Disabling or uninstalling the release removes the Job and its writer; the claim
+and data remain. A rollback selects the target revision's Job (or no Job) and keeps
+the claim. Kubernetes garbage collection can finish pod termination after Helm returns.
+The writer holds a filesystem lock, so replacement Jobs cannot write concurrently.
+A failed provisioning API request is still a Helm failure; reconcile its receipt
+rather than repeating an uncertain install. Pending, missing, full or read-only
+storage affects archive status only.
+
+For ordinary upgrades Helm needs read access to the archive identity ConfigMap and,
+when re-enabling storage, the retained claim. The coordinated upgrader freezes the
+resolved identity and provisioning choice in its candidate values before both renders.
+Legacy `--reuse-values` releases without an archive map remain disabled. The API
+and ordinary worker have no archive mount or startup check. Helm supplies
 `OCC_CHART_AUDIT_ARCHIVE` to the API for on-demand status; it is not an operator input.
 
 Back up the claim separately from PostgreSQL; a volume alone is not a recovery plan.

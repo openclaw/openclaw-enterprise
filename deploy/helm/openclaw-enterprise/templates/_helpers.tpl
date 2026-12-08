@@ -1,13 +1,22 @@
 {{- define "openclaw.auditArchive.existing" -}}
 {{- if .Release.IsUpgrade -}}
+{{- $record := lookup "v1" "ConfigMap" .Release.Namespace "openclaw-enterprise-audit-archive" -}}
+{{- if $record -}}
+{{- $labels := $record.metadata.labels | default dict -}}
+{{- if not (and (eq (index $labels "app.kubernetes.io/instance") .Release.Name) (eq (index $labels "app.kubernetes.io/component") "audit-archive") (eq (index $labels "app.kubernetes.io/managed-by") "Helm")) -}}{{- fail "the archive identity ConfigMap is not owned by this release" -}}{{- end -}}
+{{- $record.data | toJson -}}
+{{- else -}}
+{{- /* Preserve a claim created by an earlier archive chart. */ -}}
 {{- $deployment := lookup "apps/v1" "Deployment" .Release.Namespace "openclaw-enterprise-audit-archive" -}}
 {{- if $deployment -}}
 {{- $labels := $deployment.metadata.labels | default dict -}}
 {{- if and (eq (index $labels "app.kubernetes.io/instance") .Release.Name) (eq (index $labels "app.kubernetes.io/component") "audit-archive") (eq (index $labels "app.kubernetes.io/managed-by") "Helm") -}}
-{{- $deployment | toJson -}}
-{{- end -}}
-{{- end -}}
-{{- end -}}
+{{- $annotations := $deployment.metadata.annotations | default dict -}}
+{{- $claim := "" -}}{{- $location := "" -}}
+{{- range $volume := $deployment.spec.template.spec.volumes -}}{{- if eq $volume.name "archive" -}}{{- $claim = $volume.persistentVolumeClaim.claimName -}}{{- end -}}{{- end -}}
+{{- range $container := $deployment.spec.template.spec.containers -}}{{- if eq $container.name "writer" -}}{{- range $env := $container.env -}}{{- if eq $env.name "OCC_AUDIT_ARCHIVE_LOCATION_ID" -}}{{- $location = $env.value -}}{{- end -}}{{- end -}}{{- end -}}{{- end -}}
+{{- dict "claim" $claim "locationId" $location "managed" (index $annotations "openclaw.dev/archive-claim-managed") "size" (index $annotations "openclaw.dev/archive-size") "storageClass" (index $annotations "openclaw.dev/archive-storage-class") | toJson -}}
+{{- end -}}{{- end -}}{{- end -}}{{- end -}}
 {{- end -}}
 {{- define "openclaw.auditArchive.enabled" -}}
 {{- $archive := .Values.auditArchive | default dict -}}
@@ -17,76 +26,32 @@
 {{- end -}}
 {{- end -}}
 {{- define "openclaw.auditArchive.claim" -}}
-{{- $configured := .Values.auditArchive.existingClaim -}}
-{{- $claim := default "openclaw-enterprise-audit-archive" $configured -}}
-{{- $existing := include "openclaw.auditArchive.existing" . -}}
-{{- if $existing -}}
-{{- $deployment := fromJson $existing -}}
-{{- $found := false -}}
-{{- range $volume := $deployment.spec.template.spec.volumes -}}
-{{- if eq $volume.name "archive" -}}
-{{- $found = true -}}
-{{- $active := $volume.persistentVolumeClaim.claimName -}}
-{{- if and $configured (ne $active $configured) -}}{{- fail "auditArchive.existingClaim cannot change the active archive claim; preserve the current claim identity" -}}{{- end -}}
-{{- $claim = $active -}}
-{{- end -}}
-{{- end -}}
-{{- if not $found -}}{{- fail "the active archive Deployment has no archive claim" -}}{{- end -}}
-{{- end -}}
-{{- $claim -}}
+{{- $configured := .Values.auditArchive.existingClaim -}}{{- $claim := default "openclaw-enterprise-audit-archive" $configured -}}
+{{- $existing := include "openclaw.auditArchive.existing" . -}}{{- if $existing -}}
+{{- $active := (fromJson $existing).claim -}}{{- if not $active -}}{{- fail "the active archive has no confirmed claim" -}}{{- end -}}
+{{- if and $configured (ne $active $configured) -}}{{- fail "auditArchive.existingClaim cannot change the active archive claim; preserve the current claim identity" -}}{{- end -}}{{- $claim = $active -}}{{- end -}}{{- $claim -}}
 {{- end -}}
 {{- define "openclaw.auditArchive.managed" -}}
-{{- $existing := include "openclaw.auditArchive.existing" . -}}
-{{- if $existing -}}
-{{- $deployment := fromJson $existing -}}
-{{- $managed := index ($deployment.metadata.annotations | default dict) "openclaw.dev/archive-claim-managed" -}}
-{{- if not (has $managed (list "true" "false")) -}}{{- fail "the active archive Deployment has no confirmed claim ownership" -}}{{- end -}}
-{{- if eq $managed "true" -}}true{{- end -}}
-{{- else if not .Values.auditArchive.existingClaim -}}true
-{{- end -}}
+{{- $existing := include "openclaw.auditArchive.existing" . -}}{{- if $existing -}}
+{{- $managed := (fromJson $existing).managed -}}{{- if not (has $managed (list "true" "false")) -}}{{- fail "the active archive has no confirmed claim ownership" -}}{{- end -}}{{- if eq $managed "true" -}}true{{- end -}}
+{{- else if not .Values.auditArchive.existingClaim -}}true{{- end -}}
 {{- end -}}
 {{- define "openclaw.auditArchive.size" -}}
-{{- $size := toString .Values.auditArchive.size -}}
-{{- $existing := include "openclaw.auditArchive.existing" . -}}
-{{- if and $existing (eq $size "10Gi") -}}
-{{- $annotations := (fromJson $existing).metadata.annotations | default dict -}}
-{{- $size = default $size (index $annotations "openclaw.dev/archive-size") -}}
-{{- end -}}
-{{- $size -}}
+{{- $size := toString .Values.auditArchive.size -}}{{- $existing := include "openclaw.auditArchive.existing" . -}}{{- if and $existing (eq $size "10Gi") -}}{{- $size = default $size (fromJson $existing).size -}}{{- end -}}{{- $size -}}
 {{- end -}}
 {{- define "openclaw.auditArchive.storageClass" -}}
-{{- $class := .Values.auditArchive.storageClass -}}
-{{- $existing := include "openclaw.auditArchive.existing" . -}}
-{{- if $existing -}}
-{{- $annotations := (fromJson $existing).metadata.annotations | default dict -}}
-{{- $active := index $annotations "openclaw.dev/archive-storage-class" | default "" -}}
-{{- if and $class (ne $class $active) -}}{{- fail "auditArchive.storageClass cannot change for an active archive claim" -}}{{- end -}}
-{{- $class = $active -}}
-{{- end -}}
-{{- $class -}}
+{{- $class := .Values.auditArchive.storageClass -}}{{- $existing := include "openclaw.auditArchive.existing" . -}}{{- if $existing -}}{{- $active := (fromJson $existing).storageClass | default "" -}}{{- if and $class (ne $class $active) -}}{{- fail "auditArchive.storageClass cannot change for an active archive claim" -}}{{- end -}}{{- $class = $active -}}{{- end -}}{{- $class -}}
 {{- end -}}
 {{- define "openclaw.auditArchive.location" -}}
-{{- $location := .Values.auditArchive.locationId -}}
-{{- $existing := include "openclaw.auditArchive.existing" . -}}
-{{- if $existing -}}
-{{- $deployment := fromJson $existing -}}
-{{- $found := false -}}
-{{- range $container := $deployment.spec.template.spec.containers -}}
-{{- if eq $container.name "writer" -}}
-{{- range $env := $container.env -}}
-{{- if eq $env.name "OCC_AUDIT_ARCHIVE_LOCATION_ID" -}}
-{{- $found = true -}}
-{{- if and (ne $location "primary") (ne $location $env.value) -}}{{- fail "auditArchive.locationId cannot change an active archive location" -}}{{- end -}}
-{{- $location = $env.value -}}
+{{- $location := .Values.auditArchive.locationId -}}{{- $existing := include "openclaw.auditArchive.existing" . -}}{{- if $existing -}}{{- $active := (fromJson $existing).locationId -}}{{- if not $active -}}{{- fail "the active archive has no confirmed location ID" -}}{{- end -}}{{- if and (ne $location "primary") (ne $location $active) -}}{{- fail "auditArchive.locationId cannot change an active archive location" -}}{{- end -}}{{- $location = $active -}}{{- end -}}{{- $location -}}
 {{- end -}}
+{{- define "openclaw.auditArchive.provisionClaim" -}}
+{{- if and (include "openclaw.auditArchive.managed" .) (not (include "openclaw.auditArchive.existing" .)) -}}
+{{- $archive := .Values.auditArchive -}}{{- if hasKey $archive "_provisionClaim" -}}{{- if not (kindIs "bool" $archive._provisionClaim) -}}{{- fail "auditArchive._provisionClaim must be a boolean" -}}{{- end -}}{{- if $archive._provisionClaim -}}true{{- end -}}
+{{- else -}}{{- $claim := lookup "v1" "PersistentVolumeClaim" .Release.Namespace "openclaw-enterprise-audit-archive" -}}
+{{- if $claim -}}{{- $labels := $claim.metadata.labels | default dict -}}{{- if not (and (eq (index $labels "app.kubernetes.io/instance") .Release.Name) (eq (index $labels "app.kubernetes.io/component") "audit-archive")) -}}{{- fail "the retained archive claim is not confirmed for this release; select it explicitly as an existing claim" -}}{{- end -}}
+{{- else -}}true{{- end -}}{{- end -}}{{- end -}}
 {{- end -}}
-{{- end -}}
-{{- end -}}
-{{- if not $found -}}{{- fail "the active archive Deployment has no confirmed location ID" -}}{{- end -}}
-{{- end -}}
-{{- $location -}}
-{{- end -}}
-{{- /* One IPv4 host. Go's ParseCIDR rejects an octet above 255 and a leading zero. */ -}}
 {{- define "openclaw.ipv4Host32" -}}^(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9][0-9]|[0-9])(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9][0-9]|[0-9])){3}/32${{- end -}}
 {{- /* IPv4 CIDR with prefix 1 through 32; rejects leading-zero octets the API and profile preflight refuse. */ -}}
 {{- define "openclaw.ipv4Cidr" -}}^(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9][0-9]|[0-9])(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9][0-9]|[0-9])){3}/([1-9]|[12][0-9]|3[0-2])${{- end -}}

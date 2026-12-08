@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-08"
-last_updated_session: "authoring-run/f8525417-f12f-45dd-b2fc-230ee67dd9e1"
+last_updated_session: "authoring-run/becb3b6a-cbe6-4bb6-8dc5-e62dbf78768a"
 ---
 
 # Audit ledger flow
@@ -227,14 +227,11 @@ observation separately. Evidence failure cannot revoke a permitted receipt or
 trigger a second send. Earlier `egress_send` records came from the retired Proxy;
 the native Credential Proxy does not issue those receipts.
 
-`OpenClawController.installationAuditDeliveryHealth` and `installationAuditRetentionPolicy` check current Installation administration and human session authority. The health endpoint returns only this controller process's writer State, including confirmed and unconfirmed content counts; it does not aggregate other controllers or workers or wait for audit delivery. The retention endpoint reads the current metadata and new-content settings without deleting evidence. `installationAuditStorageStatus` separately measures PostgreSQL event/descriptor relation sizes, the effective metadata budget and writer thresholds, and logical encrypted usage against capture policy; it does not run on process health reads. `OpenClawController.getDeletedAgent` and `listDeletedAgents` read durable deletion tombstones independently of audit delivery. Discovery requires Namespace read and filters each row through its current exact `read_audit` decision; the single lookup checks the same Agent grant and retained denies. Neither exposes protected content.
+`installationAuditDeliveryHealth` and `installationAuditRetentionPolicy` require current Installation administration and session authority. Health reports this process's writer State and confirmed/unconfirmed content counts without waiting or aggregating. Retention reads metadata and new-content settings without deletion. On demand, `installationAuditStorageStatus` measures PostgreSQL event/descriptor sizes, metadata budget, writer thresholds and logical encrypted usage. `getDeletedAgent` and `listDeletedAgents` read durable tombstones independently of delivery. Discovery requires Namespace read and each Agent's exact `read_audit` grant; retained denies apply. Neither exposes protected content.
 
 ### 8. Archive status does not gate Agent work
 
-`deploy/helm/openclaw-enterprise/templates/audit-archive.yaml` isolates writer and reader mounts.
-`apps/controller/src/archive-storage.mjs` serves status.
-`packages/occ/src/state/audit-archive-storage.ts:createArchiveWriter` probes capacity. `apps/controller/src/http/audit-routes.ts:handleAuditPolicyOperation`
-queries status, then rechecks authority. Failures affect status only.
+`deploy/helm/openclaw-enterprise/templates/audit-archive.yaml` retains the claim and manages a separate Job with locked writer and read-only reader mounts. Normal Helm readiness excludes that Job and claim binding. Disabling or uninstalling retires the writer. `createArchiveWriter` syncs a private temporary file and publishes it without replacing a key; readers see complete files. `handleAuditPolicyOperation` queries status, then rechecks authority. Failures affect status only.
 
 ## Debugging and Verification
 
@@ -254,6 +251,8 @@ queries status, then rechecks authority. Failures affect status only.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-08 11:53: Separate archive readiness and publish immutable files atomically. (authoring-run/becb3b6a-cbe6-4bb6-8dc5-e62dbf78768a - 6c6704ae30c21dcdff3d6a1b1ad7b0300a2dd9ec)
 
 - 2026-12-08 11:29: Trace isolated archive storage and on-demand status. (authoring-run/f8525417-f12f-45dd-b2fc-230ee67dd9e1 - 68f0a7c9894ed50cbd3931d362c4b3ac01f175a7)
 

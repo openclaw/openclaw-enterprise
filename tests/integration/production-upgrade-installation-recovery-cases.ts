@@ -295,6 +295,46 @@ export function registerInstallationRecoveryCases({
     assert.ok(existsSync(join(deployment.evidence, "completed")));
   });
 
+  test("auto archive settings are frozen before a staged Installation upgrade and match the deployed release", async (t) => {
+    const f = await immutableInstallationSwitch(fixture, t);
+    const identity = {
+      apiVersion: "v1",
+      kind: "ConfigMap",
+      metadata: {
+        name: "openclaw-enterprise-audit-archive",
+        labels: {
+          "app.kubernetes.io/instance": "oce",
+          "app.kubernetes.io/component": "audit-archive",
+          "app.kubernetes.io/managed-by": "Helm",
+        },
+      },
+      data: {
+        claim: "openclaw-enterprise-audit-archive",
+        managed: "true",
+        size: "24Gi",
+        storageClass: "private",
+        locationId: "primary",
+      },
+    };
+    const state = await f.state();
+    state.recoveryBaselineResources = [identity];
+    state.recoveryCandidateResources = [identity];
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
+    await f.run();
+    const candidate = mapping(await yamlFile(join(f.evidence, "candidate-values.yaml")));
+    assert.deepEqual(candidate.auditArchive, {
+      enabled: true,
+      existingClaim: "",
+      size: "24Gi",
+      storageClass: "private",
+      locationId: "primary",
+      _provisionClaim: false,
+    });
+    assert.equal((await f.state()).helmSubmissions, 1);
+    assert.ok(existsSync(join(f.evidence, "completed")));
+    await assertImmutableInstallationRetained(f);
+  });
+
   test("immutable Installation reference refuses an unavailable or mismatched successor before stopping writers", async (t) => {
     const changes: [string, (state: RecoveryState) => void, RegExp][] = [
       ["missing", (state) => delete state.installationSuccessor, /not found/],

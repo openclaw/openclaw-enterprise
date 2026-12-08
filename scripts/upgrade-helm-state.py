@@ -137,6 +137,108 @@ def attempt(directory, nonce=None):
     return root, record
 
 
+def validate_archive_transition(baseline, candidate):
+    before = documents(read(baseline))[0].get("auditArchive")
+    after = documents(read(candidate))[0].get("auditArchive")
+    require(before is None or isinstance(before, dict), "installed archive settings are invalid")
+    require(isinstance(after, dict) and type(after.get("enabled")) is bool,
+            "archive transitions require an explicit boolean enabled setting")
+    allowed = {"enabled", "locationId", "size", "storageClass", "existingClaim", "_provisionClaim"}
+    require(not (set(after) - allowed), "archive transition contains unknown settings")
+    require(after.get("_provisionClaim") == (before or {}).get("_provisionClaim"),
+            "archive provisioning evidence cannot be changed by an operator candidate")
+    if after["enabled"] is False:
+        require({key: value for key, value in after.items() if key != "enabled"} ==
+                {key: value for key, value in (before or {}).items() if key != "enabled"},
+                "disabling archive storage may change only enabled")
+    else:
+        require((before or {}).get("enabled", "auto") in (False, "auto"),
+                "archive settings on an enabled installation are protected")
+
+
+def resolve_archive(directory, candidate, release, namespace, kubeconfig, context):
+    values = documents(read(candidate))[0]
+    configured = values.get("auditArchive")
+    if configured is not None:
+        require(isinstance(configured, dict), "archive candidate settings are not a map")
+    before = load(directory / "before-helm-status.json")
+    manifest = before.get("manifest", "")
+    require(isinstance(manifest, str), "archive predecessor has no release manifest")
+    objects = documents(manifest.encode()) if manifest.strip() else []
+    records = [item for item in objects if item.get("kind") == "ConfigMap"
+               and item.get("metadata", {}).get("name") == "openclaw-enterprise-audit-archive"]
+    deployments = [item for item in objects if item.get("kind") == "Deployment"
+                   and item.get("metadata", {}).get("name") == "openclaw-enterprise-audit-archive"]
+    require(len(records) + len(deployments) <= 1, "archive predecessor contains duplicate identities")
+    active = records[0] if records else deployments[0] if deployments else None
+    if configured is None and active is None:
+        return  # An untouched legacy release stays disabled, including --reuse-values.
+    archive = dict(configured or {})
+    mode = archive.get("enabled", "auto")
+    require(mode in (True, False, "auto"), "archive candidate mode is invalid")
+    if mode is False:
+        return
+    require(before.get("name") == release and before.get("namespace") == namespace
+            and before.get("info", {}).get("status") == "deployed", "archive predecessor is not the selected deployed release")
+    if active:
+        labels = active["metadata"].get("labels", {})
+        require(labels.get("app.kubernetes.io/instance") == release
+                and labels.get("app.kubernetes.io/component") == "audit-archive"
+                and labels.get("app.kubernetes.io/managed-by") == "Helm",
+                "archive predecessor ownership is unconfirmed")
+        if records:
+            identity = active.get("data", {})
+        else:
+            annotations = active["metadata"].get("annotations", {})
+            pod = active["spec"]["template"]["spec"]
+            volumes = [volume for volume in pod.get("volumes", []) if volume.get("name") == "archive"]
+            writers = [container for container in pod.get("containers", []) if container.get("name") == "writer"]
+            require(len(volumes) == 1 and len(writers) == 1, "archive predecessor writer or claim is unconfirmed")
+            locations = [entry.get("value") for entry in writers[0].get("env", [])
+                         if entry.get("name") == "OCC_AUDIT_ARCHIVE_LOCATION_ID"]
+            require(len(locations) == 1, "archive predecessor location is unconfirmed")
+            identity = {"claim": volumes[0].get("persistentVolumeClaim", {}).get("claimName"),
+                        "locationId": locations[0], "managed": annotations.get("openclaw.dev/archive-claim-managed"),
+                        "size": annotations.get("openclaw.dev/archive-size"),
+                        "storageClass": annotations.get("openclaw.dev/archive-storage-class")}
+        claim, location = identity.get("claim"), identity.get("locationId")
+        managed, size, storage_class = identity.get("managed"), identity.get("size"), identity.get("storageClass")
+        require(isinstance(claim, str) and claim and isinstance(location, str) and location
+                and managed in ("true", "false") and isinstance(size, str) and size
+                and isinstance(storage_class, str), "archive predecessor settings are unconfirmed")
+        require(managed != "true" or claim == "openclaw-enterprise-audit-archive",
+                "archive predecessor managed claim identity is unsupported")
+        require(not archive.get("existingClaim") or archive["existingClaim"] == claim,
+                "archive candidate changes the active claim")
+        require(not archive.get("storageClass") or archive["storageClass"] == storage_class,
+                "archive candidate changes the active StorageClass")
+        require(archive.get("size", "10Gi") in ("10Gi", size), "archive candidate changes the active claim size")
+        require(archive.get("locationId", "primary") in ("primary", location),
+                "archive candidate changes the active location")
+        archive.update(enabled=True, existingClaim="" if managed == "true" else claim,
+                       size=size, storageClass=storage_class, locationId=location, _provisionClaim=False)
+    elif mode == "auto":
+        archive["enabled"] = False
+    elif not archive.get("existingClaim"):
+        raw = command(["kubectl", "--kubeconfig", kubeconfig, "--context", context,
+                       "--namespace", namespace, "get", "persistentvolumeclaim/openclaw-enterprise-audit-archive",
+                       "--ignore-not-found", "--output=json"])
+        if raw.strip():
+            claim = json.loads(raw)
+            labels = claim.get("metadata", {}).get("labels", {})
+            require(labels.get("app.kubernetes.io/instance") == release
+                    and labels.get("app.kubernetes.io/component") == "audit-archive"
+                    and not claim["metadata"].get("deletionTimestamp"),
+                    "retained archive claim ownership is unconfirmed")
+        archive["_provisionClaim"] = not bool(raw.strip())
+    output = command(["yq", '.auditArchive = env(OCE_RESOLVED_ARCHIVE)', str(candidate)],
+                     env={**os.environ, "OCE_RESOLVED_ARCHIVE": json.dumps(archive)})
+    staged = candidate.with_name(candidate.name + ".resolved")
+    write(staged, output)
+    os.replace(staged, candidate)
+    sync_directory(candidate.parent)
+
+
 def new_attempt(directory, release, values_path, helm_args):
     nonce = str(uuid.uuid4())
     root = directory / "helm-attempts" / nonce
@@ -386,8 +488,24 @@ def release_matches(state, rendered, values, release, namespace):
     ordinary, actual_hooks = candidate_release_matches(state, rendered, values, release, namespace)
     hooks = state.get("hooks", [])
     require(sum(item["kind"] == "Job" for item in actual_hooks) == 1
-            and all(item["kind"] in ("Job", "ServiceAccount", "NetworkPolicy") for item in actual_hooks),
-            "recovery requires one initializer Job and only ServiceAccount or NetworkPolicy companion hooks")
+            and sum(item["kind"] == "PersistentVolumeClaim" for item in actual_hooks) <= 1
+            and all(item["kind"] in ("Job", "ServiceAccount", "NetworkPolicy", "PersistentVolumeClaim") for item in actual_hooks),
+            "recovery requires one initializer Job and only approved companion hooks")
+    for hook, item in zip(hooks, actual_hooks):
+        if item["kind"] != "PersistentVolumeClaim":
+            continue
+        metadata = item.get("metadata", {})
+        annotations = metadata.get("annotations", {})
+        labels = metadata.get("labels", {})
+        require(item.get("apiVersion") == "v1" and metadata.get("name") == "openclaw-enterprise-audit-archive"
+                and labels.get("app.kubernetes.io/instance") == release
+                and labels.get("app.kubernetes.io/component") == "audit-archive"
+                and annotations.get("helm.sh/hook") == "pre-upgrade"
+                and annotations.get("helm.sh/hook-delete-policy") == "hook-failed"
+                and annotations.get("helm.sh/resource-policy") == "keep"
+                and hook.get("events") == ["pre-upgrade"]
+                and hook.get("last_run", {}).get("phase") == "Succeeded",
+                "archive claim hook is not the confirmed retained pre-upgrade provisioner")
     require(hooks and all(set(item.get("events", [])) <= {"pre-install", "pre-upgrade"}
                           and "pre-upgrade" in item.get("events", []) for item in hooks),
             "recovery requires only completed pre-upgrade hooks; other hook events are unsupported")
@@ -677,7 +795,11 @@ def verify_recovery(directory, release, kubeconfig, context, namespace):
 def main():
     action, location, *args = sys.argv[1:]
     directory = Path(location)
-    if action == "new":
+    if action == "validate-archive-transition":
+        validate_archive_transition(Path(args[0]), Path(args[1]))
+    elif action == "resolve-archive":
+        resolve_archive(directory, Path(args[0]), *args[1:])
+    elif action == "new":
         new_attempt(directory, args[0], Path(args[1]), args[2:])
     elif action == "select":
         print(attempt(directory)[1]["nonce"])

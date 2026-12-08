@@ -34,10 +34,16 @@ function close(server: Server): Promise<void> {
   });
 }
 type Volume = { name: string; persistentVolumeClaim?: { claimName: string } };
-type Container = { name: string; volumeMounts: { readOnly: boolean }[] };
+type Container = {
+  name: string;
+  command?: string[];
+  args?: string[];
+  volumeMounts: { readOnly: boolean }[];
+};
 type Resource = {
   kind: string;
   metadata: { name: string; annotations?: Record<string, string> };
+  data?: Record<string, string>;
   spec: {
     accessModes: string[];
     storageClassName?: string;
@@ -55,16 +61,44 @@ async function chart(values = {}, isUpgrade = false): Promise<Resource[]> {
     await parseProductionChart((await renderProductionChart(values, { isUpgrade })).stdout)
   ).filter(Boolean) as Resource[];
 }
+function archiveJob(resources: Resource[]): Resource | undefined {
+  return resources.find(
+    (resource) =>
+      resource.kind === "Job" &&
+      resource.metadata.name.startsWith("openclaw-enterprise-audit-archive-"),
+  );
+}
 function named(resources: Resource[], kind: string, name: string): Resource | undefined {
   return resources.find((resource) => resource.kind === kind && resource.metadata.name === name);
 }
 
-async function upgradeWithLookup(deployment: Resource): Promise<Resource[]> {
+async function upgradeWithLookup(identity: Resource): Promise<Resource[]> {
   const directory = await mkdtemp(join(tmpdir(), "oce-helm-lookup-"));
   const server = createServer((request, reply) => {
     const path = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
     let value: unknown;
-    if (path === "/apis/apps/v1") {
+    if (path === "/api/v1") {
+      value = {
+        kind: "APIResourceList",
+        groupVersion: "v1",
+        resources: [
+          {
+            name: "configmaps",
+            singularName: "configmap",
+            namespaced: true,
+            kind: "ConfigMap",
+            verbs: ["get"],
+          },
+          {
+            name: "persistentvolumeclaims",
+            singularName: "persistentvolumeclaim",
+            namespaced: true,
+            kind: "PersistentVolumeClaim",
+            verbs: ["get"],
+          },
+        ],
+      };
+    } else if (path === "/apis/apps/v1") {
       value = {
         kind: "APIResourceList",
         groupVersion: "apps/v1",
@@ -79,10 +113,9 @@ async function upgradeWithLookup(deployment: Resource): Promise<Resource[]> {
         ],
       };
     } else if (
-      path ===
-      "/apis/apps/v1/namespaces/openclaw-system/deployments/openclaw-enterprise-audit-archive"
+      path === "/api/v1/namespaces/openclaw-system/configmaps/openclaw-enterprise-audit-archive"
     ) {
-      value = deployment;
+      value = identity;
     } else {
       reply.writeHead(404).end();
       return;
@@ -132,9 +165,10 @@ test("archive chart isolates the retained claim and separates writer and reader 
   assert.deepEqual(claim.spec.accessModes, ["ReadWriteOnce"]);
   assert.equal(claim.spec.resources.requests.storage, "10Gi");
   assert.equal("storageClassName" in claim.spec, false);
-  const archive = named(resources, "Deployment", "openclaw-enterprise-audit-archive")!;
-  assert.equal(archive.spec.replicas, 1);
-  assert.equal(archive.spec.strategy.type, "Recreate");
+  assert.equal(claim.metadata.annotations?.["helm.sh/hook"], "post-install");
+  assert.equal(claim.metadata.annotations?.["helm.sh/hook-delete-policy"], "hook-failed");
+  const archive = archiveJob(resources)!;
+  assert.equal(archive.metadata.annotations?.["helm.sh/hook"], undefined);
   const containers = archive.spec.template.spec.containers;
   assert.deepEqual(
     containers.map((container: Container) => [container.name, container.volumeMounts[0]!.readOnly]),
@@ -143,6 +177,8 @@ test("archive chart isolates the retained claim and separates writer and reader 
       ["reader", true],
     ],
   );
+  assert.deepEqual(containers[0]!.command, ["/usr/bin/flock"]);
+  assert.ok(containers[0]!.args?.includes("-F"));
   for (const component of ["api", "worker"]) {
     const pod = named(resources, "Deployment", `openclaw-enterprise-${component}`)!.spec.template
       .spec;
@@ -169,50 +205,39 @@ test("archive chart isolates the retained claim and separates writer and reader 
 
 test("archive chart upgrades opt in and selected or existing claims preserve ownership", async () => {
   const fresh = await chart();
-  const active = named(fresh, "Deployment", "openclaw-enterprise-audit-archive")!;
-  // Helm performs a real read-only lookup against a disposable loopback API fixture.
+  const active = named(fresh, "ConfigMap", "openclaw-enterprise-audit-archive")!;
   const ordinary = await upgradeWithLookup(active);
   assert.equal(
-    named(ordinary, "Deployment", active.metadata.name)!.spec.template.spec.volumes[0]!
-      .persistentVolumeClaim!.claimName,
+    archiveJob(ordinary)!.spec.template.spec.volumes[0]!.persistentVolumeClaim!.claimName,
     "openclaw-enterprise-audit-archive",
   );
-  assert.ok(named(ordinary, "PersistentVolumeClaim", "openclaw-enterprise-audit-archive"));
+  assert.equal(named(ordinary, "PersistentVolumeClaim", active.metadata.name), undefined);
   const sizedFresh = await chart({
     "auditArchive.size": "24Gi",
     "auditArchive.storageClass": "fast-private",
   });
   const sizedUpgrade = await upgradeWithLookup(
-    named(sizedFresh, "Deployment", active.metadata.name)!,
+    named(sizedFresh, "ConfigMap", active.metadata.name)!,
   );
-  const sizedClaim = named(
-    sizedUpgrade,
-    "PersistentVolumeClaim",
-    "openclaw-enterprise-audit-archive",
-  )!;
-  assert.equal(sizedClaim.spec.resources.requests.storage, "24Gi");
-  assert.equal(sizedClaim.spec.storageClassName, "fast-private");
+  assert.deepEqual(
+    named(sizedUpgrade, "ConfigMap", active.metadata.name)!.data,
+    named(sizedFresh, "ConfigMap", active.metadata.name)!.data,
+  );
   const selectedFresh = await chart({
     "auditArchive.existingClaim": "retained-archive",
     "auditArchive.locationId": "loc-a",
   });
-  const selectedActive = named(selectedFresh, "Deployment", "openclaw-enterprise-audit-archive")!;
-  const selectedOrdinary = await upgradeWithLookup(selectedActive);
-  assert.equal(
-    named(selectedOrdinary, "PersistentVolumeClaim", "openclaw-enterprise-audit-archive"),
-    undefined,
+  const selectedOrdinary = await upgradeWithLookup(
+    named(selectedFresh, "ConfigMap", active.metadata.name)!,
   );
+  assert.equal(named(selectedOrdinary, "PersistentVolumeClaim", active.metadata.name), undefined);
   assert.equal(
-    named(selectedOrdinary, "Deployment", selectedActive.metadata.name)!.spec.template.spec
-      .volumes[0]!.persistentVolumeClaim!.claimName,
+    archiveJob(selectedOrdinary)!.spec.template.spec.volumes[0]!.persistentVolumeClaim!.claimName,
     "retained-archive",
   );
   const legacy = await chart({}, true);
-  assert.equal(
-    named(legacy, "PersistentVolumeClaim", "openclaw-enterprise-audit-archive"),
-    undefined,
-  );
-  assert.equal(named(legacy, "Deployment", "openclaw-enterprise-audit-archive"), undefined);
+  assert.equal(named(legacy, "PersistentVolumeClaim", active.metadata.name), undefined);
+  assert.equal(archiveJob(legacy), undefined);
   const selected = await chart(
     {
       "auditArchive.enabled": true,
@@ -221,34 +246,34 @@ test("archive chart upgrades opt in and selected or existing claims preserve own
     },
     true,
   );
-  const claim = named(selected, "PersistentVolumeClaim", "openclaw-enterprise-audit-archive")!;
+  const claim = named(selected, "PersistentVolumeClaim", active.metadata.name)!;
   assert.equal(claim.spec.storageClassName, "fast-private");
   assert.equal(claim.spec.resources.requests.storage, "24Gi");
+  assert.equal(claim.metadata.annotations?.["helm.sh/hook"], "pre-upgrade");
   const existing = await chart(
     { "auditArchive.enabled": true, "auditArchive.existingClaim": "retained-archive" },
     true,
   );
+  assert.equal(named(existing, "PersistentVolumeClaim", active.metadata.name), undefined);
   assert.equal(
-    named(existing, "PersistentVolumeClaim", "openclaw-enterprise-audit-archive"),
-    undefined,
-  );
-  assert.equal(
-    named(existing, "Deployment", "openclaw-enterprise-audit-archive")!.spec.template.spec
-      .volumes[0]!.persistentVolumeClaim!.claimName,
+    archiveJob(existing)!.spec.template.spec.volumes[0]!.persistentVolumeClaim!.claimName,
     "retained-archive",
   );
+  const disabled = await chart({ "auditArchive.enabled": false }, true);
+  assert.equal(archiveJob(disabled), undefined);
+  assert.equal(named(disabled, "ConfigMap", active.metadata.name), undefined);
+  assert.equal(named(disabled, "PersistentVolumeClaim", active.metadata.name), undefined);
   await assert.rejects(
     renderProductionChart({ "auditArchive.locationId": "../escape" }),
     /locationId/,
   );
-  for (const size of ["0Gi", "00Gi", ".0Gi", "0e2"]) {
+  for (const size of ["0Gi", "00Gi", ".0Gi", "0e2"])
     await assert.rejects(renderProductionChart({ "auditArchive.size": size }), /positive/);
-  }
 });
 
 test("legacy upgrade reused values may omit the archive map", async () => {
   const resources = await chart({ auditArchive: "null" }, true);
-  assert.equal(named(resources, "Deployment", "openclaw-enterprise-audit-archive"), undefined);
+  assert.equal(archiveJob(resources), undefined);
   assert.equal(
     named(resources, "PersistentVolumeClaim", "openclaw-enterprise-audit-archive"),
     undefined,

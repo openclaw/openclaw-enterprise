@@ -782,7 +782,7 @@ test("production settings coexist in fresh and upgrade chart renders", tooling, 
         isUpgrade ? settings["installation.upgradeAttemptId"] : undefined,
       );
     }
-    const initializer = objects.find(({ kind }) => kind === "Job");
+    const initializer = findResourceByComponent(objects, "Job", "initialization");
     assert.equal(
       initializer.metadata.annotations["openclaw.dev/installation-attempt"],
       isUpgrade ? undefined : settings["installation.attemptId"],
@@ -1894,10 +1894,22 @@ test(
   async () => {
     const { stdout } = await render(controlPlaneSelectorValues);
     const objects = await resources(stdout);
-    // The chart exposes exactly one internal controller Service and no public ingress surface.
+    // Only the controller API and isolated archive status are reachable within the cluster.
+    // Neither service may expose a public ingress or select the other workload.
     const services = objects.filter(({ kind }) => kind === "Service");
-    assert.equal(services.length, 1);
-    assert.equal(services[0].spec.type, "ClusterIP");
+    assert.deepEqual(
+      services
+        .map(({ metadata, spec }) => [
+          metadata.name,
+          spec.type,
+          spec.selector["app.kubernetes.io/component"],
+        ])
+        .sort(),
+      [
+        ["openclaw-enterprise-api", "ClusterIP", "api"],
+        ["openclaw-enterprise-audit-archive", "ClusterIP", "audit-archive"],
+      ],
+    );
     assert.ok(!objects.some(({ metadata }) => metadata.name.includes("repository-credentials")));
     for (const deployment of objects.filter(({ kind }) => kind === "Deployment")) {
       const { containers, volumes } = deployment.spec.template.spec;
