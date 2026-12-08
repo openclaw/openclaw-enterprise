@@ -134,17 +134,21 @@ For either release, collect the remaining records in Bash:
   jq -r '.[].id' "$BASELINE/occ-namespaces.json" | while read -r ns; do
     "${occ_json[@]}" --namespace "$ns" agent list >"$BASELINE/occ-$ns-agents.json"
     jq -e 'all(.[]; .configurationReadError == null)' "$BASELINE/occ-$ns-agents.json" >/dev/null
-    "${occ_json[@]}" --namespace "$ns" secret list >"$BASELINE/occ-$ns-secrets.json"
+    "${occ_json[@]}" --namespace "$ns" credential-source list >"$BASELINE/occ-$ns-credential-sources.json"
     "${occ_json[@]}" --namespace "$ns" iam role list >"$BASELINE/occ-$ns-roles.json"
     "${occ_json[@]}" --namespace "$ns" iam access-binding list >"$BASELINE/occ-$ns-access-bindings.json"
   done
 )
 ```
 
-Treat a failed command or unreadable saved configuration as an incomplete
-baseline. Even on success, ordinary Namespace and Agent lists omit resources
-the caller cannot read. Reconcile IDs and states with the expected inventory;
-matching counts alone do not establish coverage. `secret list` returns metadata only.
+A failed command or unreadable Configuration leaves the baseline incomplete.
+Lists omit resources the caller cannot read. Compare IDs and states with the
+expected inventory. The Source files contain metadata. Record Client IDs
+separately if you use them. Keep credential values out of the baseline.
+
+If the installed release still manages Namespace Secrets, follow the
+[cleanup procedure](one-off-upgrades.md#prepare-the-maintenance-window)
+on that release before upgrading.
 
 ## Record the database
 

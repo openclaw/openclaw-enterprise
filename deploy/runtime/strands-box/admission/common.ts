@@ -4,6 +4,70 @@ import { lstat, realpath } from "node:fs/promises";
 import http from "node:http";
 import { dirname, isAbsolute } from "node:path";
 
+export type JsonObject = Record<string, unknown>;
+
+export interface StockTenantAdmission {
+  namespaceId: string;
+  namespaceName: string;
+  namespaceUid: string;
+  policyVersion: "v1.36";
+}
+
+export interface StockAdmissionPins {
+  creatorUid: string;
+  operator: string;
+  operatorUid: string;
+  gatewayMembership: string;
+  nodeSelectorKey: string;
+  nodeSelectorValue: string;
+}
+
+export interface ImpersonationActor {
+  name: string;
+  uid: string;
+}
+
+export interface UnixJsonRequestOptions {
+  method: "GET" | "POST" | "PUT";
+  path: string;
+  body?: unknown;
+  impersonate?: ImpersonationActor | undefined;
+  timeoutMs?: number | undefined;
+  maxBytes?: number | undefined;
+}
+
+export interface UnixJsonResponse {
+  code: number;
+  data: JsonObject;
+  auditIds: readonly string[];
+}
+
+export interface OrdinaryPodSpec {
+  automountServiceAccountToken: false;
+  hostUsers: false;
+  securityContext: {
+    runAsNonRoot: boolean;
+    runAsUser: number;
+    seccompProfile?: { type: string; localhostProfile?: string };
+    appArmorProfile?: { type: string; localhostProfile?: string };
+  };
+  containers: Array<{
+    name: string;
+    image: string;
+    command: string[];
+    lifecycle?: Record<string, unknown>;
+    securityContext: {
+      allowPrivilegeEscalation: boolean;
+      procMount?: string;
+      capabilities: { drop?: string[]; add?: string[] };
+      appArmorProfile?: { type: string; localhostProfile?: string };
+      seccompProfile?: { type: string; localhostProfile?: string };
+    };
+  }>;
+  initContainers?: OrdinaryPodSpec["containers"];
+  volumes?: JsonObject[];
+}
+
 export const PSA_PREFIX = "pod-security.kubernetes.io/";
 export const RUNTIME_CLASS_NAME = "oce-strands-box";
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -35,11 +99,14 @@ export const STOCK_RULE_MESSAGES = Object.freeze({
   tenant: "Keep the managed tenant pinned and reserve PSA transitions for its operator",
 });
 
-export function isPlainObject(value) {
+export function isPlainObject(value: unknown): value is JsonObject {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-export function hasExactStringFields(value, keys) {
+export function hasExactStringFields<K extends string>(
+  value: unknown,
+  keys: readonly K[],
+): value is Record<K, string> {
   return (
     isPlainObject(value) &&
     Object.keys(value).length === keys.length &&
@@ -47,11 +114,11 @@ export function hasExactStringFields(value, keys) {
   );
 }
 
-export function managedNamespaceName(namespaceId) {
+export function managedNamespaceName(namespaceId: string): string {
   return `oce-${createHash("sha256").update(namespaceId).digest("hex").slice(0, 15)}`;
 }
 
-export function isNodeRestrictionKey(key) {
+export function isNodeRestrictionKey(key: unknown): key is string {
   if (typeof key !== "string") {
     return false;
   }
@@ -77,8 +144,8 @@ export function isNodeRestrictionKey(key) {
     .every((label) => DNS_LABEL_RE.test(label));
 }
 
-export function parseJsonObject(raw, errorMessage) {
-  let parsed;
+export function parseJsonObject(raw: string, errorMessage: string): JsonObject {
+  let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
@@ -90,7 +157,7 @@ export function parseJsonObject(raw, errorMessage) {
   return parsed;
 }
 
-const TENANT_KEYS = ["namespaceId", "namespaceName", "namespaceUid", "policyVersion"];
+const TENANT_KEYS = ["namespaceId", "namespaceName", "namespaceUid", "policyVersion"] as const;
 const PIN_KEYS = [
   "creatorUid",
   "operator",
@@ -98,11 +165,19 @@ const PIN_KEYS = [
   "gatewayMembership",
   "nodeSelectorKey",
   "nodeSelectorValue",
-];
+] as const;
 
-export function validateStockTenantAndPins({ tenant, pins, namespace, creator, errorMessage }) {
+export function validateStockTenantAndPins(input: {
+  tenant: unknown;
+  pins: unknown;
+  namespace?: string | undefined;
+  creator: string;
+  errorMessage?: string | undefined;
+}): { tenant: StockTenantAdmission; pins: StockAdmissionPins } {
   const message =
-    errorMessage ?? "Expected exact managed tenant registration and independent operator pins";
+    input.errorMessage ??
+    "Expected exact managed tenant registration and independent operator pins";
+  const { tenant, pins, namespace, creator } = input;
   if (
     !hasExactStringFields(tenant, TENANT_KEYS) ||
     !tenant.namespaceId.startsWith("ns_") ||
@@ -123,23 +198,30 @@ export function validateStockTenantAndPins({ tenant, pins, namespace, creator, e
   ) {
     throw new Error(message);
   }
+  return {
+    tenant: { ...tenant, policyVersion: "v1.36" },
+    pins: { ...pins },
+  };
 }
 
-export function guardObjectName(role, reserve) {
+export function guardObjectName(role: "" | "-tenant" | "-scheduling", reserve: boolean): string {
   return `${RUNTIME_CLASS_NAME}${role}${reserve ? "-reserve" : ""}`;
 }
 
-export function vapDenialMessage(policyName, rule) {
+export function vapDenialMessage(policyName: string, rule: string): string {
   return `ValidatingAdmissionPolicy '${policyName}' with binding '${policyName}' denied request: ${rule}`;
 }
 
-export async function verifyPrivateSocket(socketPath, errorMessage = "Expected a private Unix socket") {
+export async function verifyPrivateSocket(
+  socketPath: unknown,
+  errorMessage = "Expected a private Unix socket",
+): Promise<string> {
   if (typeof socketPath !== "string" || !isAbsolute(socketPath)) {
     throw new Error(errorMessage);
   }
-  let resolved;
-  let dir;
-  let socket;
+  let resolved: string;
+  let dir: Awaited<ReturnType<typeof lstat>>;
+  let socket: Awaited<ReturnType<typeof lstat>>;
   try {
     resolved = await realpath(socketPath);
     dir = await lstat(dirname(socketPath));
@@ -159,15 +241,23 @@ export async function verifyPrivateSocket(socketPath, errorMessage = "Expected a
   ) {
     throw new Error(errorMessage);
   }
+  return socketPath;
 }
 
 export function requestUnixJson(
-  socketPath,
-  { method, path, body, impersonate, timeoutMs = 15_000, maxBytes = 1_048_576 },
-) {
+  socketPath: string,
+  {
+    method,
+    path,
+    body,
+    impersonate,
+    timeoutMs = 15_000,
+    maxBytes = 1_048_576,
+  }: UnixJsonRequestOptions,
+): Promise<UnixJsonResponse> {
   return new Promise((resolve, reject) => {
     let settled = false;
-    const fail = (message) => {
+    const fail = (message: string) => {
       if (!settled) {
         settled = true;
         reject(new Error(message));
@@ -188,9 +278,9 @@ export function requestUnixJson(
         },
       },
       (res) => {
-        const chunks = [];
+        const chunks: Buffer[] = [];
         let total = 0;
-        res.on("data", (chunk) => {
+        res.on("data", (chunk: Buffer) => {
           total += chunk.length;
           if (total > maxBytes) {
             res.destroy();
@@ -206,7 +296,7 @@ export function requestUnixJson(
           }
           try {
             const raw = Buffer.concat(chunks, total).toString("utf8");
-            const data = JSON.parse(raw);
+            const data: unknown = JSON.parse(raw);
             if (!isPlainObject(data) || typeof res.statusCode !== "number") {
               fail("Admission API returned an unreadable response");
               return;
@@ -234,16 +324,28 @@ export function requestUnixJson(
   });
 }
 
-export function extractUniqueAuditId(auditIds, seen, label) {
+export function extractUniqueAuditId(
+  auditIds: readonly string[],
+  seen: Set<string>,
+  label: string,
+): string {
   const [auditId] = auditIds;
-  if (auditIds.length !== 1 || !UUID_RE.test(auditId) || seen.has(auditId)) {
+  if (auditIds.length !== 1 || !auditId || !UUID_RE.test(auditId) || seen.has(auditId)) {
     throw new Error(`${label}: expected a unique Audit-ID`);
   }
   seen.add(auditId);
   return auditId;
 }
 
-export function isValidManagedNamespace(data, { tenant, gatewayMembership, expectedEnforce }) {
+export function isValidManagedNamespace(
+  data: unknown,
+  options: {
+    tenant: StockTenantAdmission;
+    gatewayMembership: string;
+    expectedEnforce: string;
+  },
+): boolean {
+  const { tenant, gatewayMembership, expectedEnforce } = options;
   if (
     !isPlainObject(data) ||
     data.kind !== "Namespace" ||
@@ -272,7 +374,7 @@ export function isValidManagedNamespace(data, { tenant, gatewayMembership, expec
   ) {
     return false;
   }
-  for (const mode of ["enforce", "audit", "warn"]) {
+  for (const mode of ["enforce", "audit", "warn"] as const) {
     if (
       labels[`${PSA_PREFIX}${mode}`] !== (mode === "enforce" ? expectedEnforce : "restricted") ||
       labels[`${PSA_PREFIX}${mode}-version`] !== "v1.36"
@@ -283,7 +385,7 @@ export function isValidManagedNamespace(data, { tenant, gatewayMembership, expec
   return true;
 }
 
-export function ordinaryRestrictedPodSpec(image) {
+export function ordinaryRestrictedPodSpec(image: string): OrdinaryPodSpec {
   return {
     automountServiceAccountToken: false,
     hostUsers: false,

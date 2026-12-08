@@ -431,6 +431,13 @@ export interface CredentialDeploymentContext {
 /** Credential delivery for staged Agent deployments. */
 export interface CredentialProxyDriver extends Driver {
   readonly capability: "credential_proxy";
+  /**
+   * True when this Proxy cannot detach individual staged bindings from a running execution.
+   * Pending withdrawals wait until runtime retirement, active maintenance behind a pending
+   * non-model withdrawal observes retained status when Compute supports it, and terminal
+   * credential failure or withdrawal-blocked first activation retires the published execution.
+   */
+  readonly requiresRuntimeRetirementForWithdrawal?: true;
   /** Prepare staged proxy resources for this exact Namespace and Agent revision. */
   deployProxy(
     context: CredentialDeploymentContext,
