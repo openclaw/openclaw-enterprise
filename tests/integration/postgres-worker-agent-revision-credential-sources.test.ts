@@ -3652,7 +3652,7 @@ cases.revisionTest(
 );
 
 cases.revisionTest(
-  "Deploy rechecks the saved proxy Source grant and withdrawal needs no Stop without channels",
+  "Deploy rechecks the proxy grant and Stop settles a late model withdrawal",
   async (fixture, context) => {
     const scenario = await gatewaySourceWorkerFixture(fixture, context, { channelRuntime: true });
     const { compute, controller, transport, namespace, namespaceId, enroll } = scenario;
@@ -3795,6 +3795,40 @@ cases.revisionTest(
       (await controller.getAgent(actorId, namespaceId, agent.id)).activeRevisionId,
       revision.id,
     );
+
+    // Stop removes the serving model copy before it retires older revisions. During
+    // that cleanup OCC still accepts withdrawals against the serving revision.
+    const stop = compute.stopRevision.bind(compute);
+    context.mock.method(compute, "stopRevision", async (retiring: AgentRevision) => {
+      if (retiring.id === failed.id) {
+        await controller.withdrawAgentCredentialSource(actorId, {
+          ...target,
+          credentialSourceId: model.id,
+        });
+      }
+      await stop(retiring);
+    });
+    await controller.stopAgent(actorId, namespaceId, agent.id, revision.id);
+    const late = await waitFor("Stop and the withdrawal to finish", () =>
+      fixture.state.read(async (view) => {
+        if (
+          (await view.agents.findAgent(namespaceId, agent.id))?.activeRevisionId ||
+          (await view.operations.hasOutstandingCredentialWithdrawalWork(namespaceId, revision.id))
+        ) {
+          return undefined;
+        }
+        return view.credentialSources.findCredentialWithdrawal(namespaceId, revision.id, model.id);
+      }),
+    );
+    assert.equal(transport.objects.has(transport.key("Secret", current, namespace)), false);
+    assert.equal(late.state, "revoked");
+    const audit = await fixture.observerPool.query(
+      `SELECT outcome FROM occ.audit_events
+       WHERE namespace_id=$1 AND resource_id=$2 AND action='openclaw.agents.lifecycle.credentials_withdraw'
+         AND details->>'revisionId'=$3 AND details->'credentialSourceIds' ? $4`,
+      [namespaceId, agent.id, revision.id, model.id],
+    );
+    assert.deepEqual(audit.rows, [{ outcome: "success" }]);
   },
 );
 
