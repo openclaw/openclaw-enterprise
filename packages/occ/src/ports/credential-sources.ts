@@ -1,12 +1,9 @@
 import type { CredentialPolicyReductionState } from "./credential-policy-reduction.ts";
 import type {
-  StoredCredentialSource as CredentialSource,
-  CredentialSource as TokenServiceCredentialSource,
+  CredentialSource,
   CredentialWithdrawal,
   EgressInstallation,
   EgressMaterialEvidence,
-  ProtectedEgressSource,
-  SecretReference,
 } from "@openclaw-enterprise/contracts";
 
 /** Allow deployment to save its first reference, or interrupted registration to finish. */
@@ -38,7 +35,7 @@ export interface CredentialSourceReadRepository {
   listCredentialSources(namespaceId: string): Promise<readonly Readonly<CredentialSource>[]>;
   /** Page across ready Namespaces by Source ID for maintenance by the selected owner. */
   scanReadyTokenServiceSourceIds(
-    type: TokenServiceCredentialSource["type"],
+    type: CredentialSource["type"],
     tokenServiceInstanceId: string,
     limit: number,
     afterId?: string,
@@ -69,13 +66,6 @@ export interface CredentialSourceRepository extends CredentialSourceReadReposito
     expected: CredentialPolicyReductionState | undefined,
     next: CredentialPolicyReductionState,
   ): Promise<boolean>;
-  admitEgressSource(
-    namespaceId: string,
-    sourceId: string,
-    expectedGeneration: number,
-    egress: ProtectedEgressSource,
-  ): Promise<Readonly<CredentialSource> | undefined>;
-
   lockCredentialSource(
     namespaceId: string,
     credentialSourceId: string,
@@ -97,15 +87,6 @@ export interface CredentialSourceRepository extends CredentialSourceReadReposito
     source: CredentialSource,
     deployment?: boolean,
   ): Promise<Readonly<CredentialSource>>;
-  /**
-   * Points each existing Secret input field at a replacement same-Namespace Secret. The field
-   * set is fixed by the source type; only the referenced Secret IDs change.
-   */
-  replaceCredentialSourceSecrets(
-    namespaceId: string,
-    credentialSourceId: string,
-    secrets: Readonly<Record<string, SecretReference>>,
-  ): Promise<Readonly<CredentialSource> | undefined>;
   /** Moves a registering source to `ready` after the owner confirms registration. */
   markCredentialSourceReady(
     namespaceId: string,

@@ -181,7 +181,7 @@ without recreating the Secret or using machine access. The same signed-in health
 request must succeed before removal and after recovery. A `finally` block restores its
 original ownership metadata, immutability and credential bytes. Reconnection
 must resolve the same native profile. These probes pass credentials on stdin;
-their results contain no credential values. They do not modify model Secrets.
+their results contain no credential values. They leave model Sources unchanged.
 
 The existing topology starts production controller and worker entrypoints in
 Kubernetes. Its test ingress terminates local browser TLS. The API reaches the

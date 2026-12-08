@@ -8,11 +8,8 @@ import type pg from "pg";
 import { OPENSHELL_AUDIT_BYTES } from "../../apps/controller/src/http/openshell-network-audit.ts";
 import type { startGatewayRuntimeAuditListener } from "../../apps/controller/src/http/runtime-audit.ts";
 import { runtimeAuditReplayVerifier } from "../../packages/audit/src/index.ts";
-import {
-  ScopeViolationError,
-  appendReceiptAuthorization,
-  type PostgresPlatformState,
-} from "../../packages/occ/src/index.ts";
+import { ScopeViolationError, type PostgresPlatformState } from "../../packages/occ/src/index.ts";
+import { waitUntil } from "../helpers/wait-for.ts";
 import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
 import { readAllAuditEvents } from "../helpers/runtime-audit-harness.ts";
 
@@ -22,6 +19,7 @@ type Post = (
   token: string,
   source?: string,
   path?: string,
+  extraHeaders?: Record<string, string>,
 ) => Promise<number | undefined>;
 type PostResponse = (
   event: unknown,
@@ -242,7 +240,12 @@ export async function checkSandboxAudit(
   warned({ status: 400, reason: "invalid_record", records: 1, sandboxId });
   assert.equal(await send(Buffer.from([0xff])), 400);
   warned({ status: 400, reason: "undecodable" });
-  assert.equal(await send(Buffer.alloc(OPENSHELL_AUDIT_BYTES + 64)), 413);
+  assert.equal(
+    await post(Buffer.alloc(0), token, "openshell", route, {
+      "content-length": String(OPENSHELL_AUDIT_BYTES + 64),
+    }),
+    413,
+  );
   warned({
     event: "openshell_audit.batch_rejected",
     status: 413,
@@ -473,9 +476,7 @@ export async function checkOpenShellHeadroom(input: {
   pool: pg.Pool;
   state: PostgresPlatformState;
   revision: AgentRevision;
-  startCapped: (
-    maxBytes: bigint,
-  ) => Promise<{ post: Post; postResponse: PostResponse; pool: pg.Pool }>;
+  startCapped: () => Promise<{ postResponse: PostResponse; state: PostgresPlatformState }>;
   post: Post;
   gateway: { token: string; event: () => unknown };
   warnings: () => readonly Readonly<Record<string, unknown>>[];
@@ -491,16 +492,14 @@ export async function checkOpenShellHeadroom(input: {
         [id],
       )
     ).rowCount;
-  const used = await pool.query<{ size: string }>(
-    "SELECT pg_total_relation_size('occ.audit_events')::text AS size",
-  );
-  const capped = await input.startCapped((BigInt(used.rows[0]!.size) * 5n) / 4n);
+  const capped = await input.startCapped();
   // Pair the decision with a loss report so we verify records_dropped is suppressed on 503.
   const decisionWithLoss = otlpEnvelope(sandboxId, [
     decisionRecord(sandboxId, randomUUID(), 2),
     lossRecord(3),
   ]);
-  assert.equal(await capped.post(decisionWithLoss, token, "openshell", route), 503);
+  const shell = await capped.postResponse(decisionWithLoss, token, "openshell", route);
+  assert.equal(shell.status, 503, shell.body);
   assert.equal(await stored(sandboxId), 0);
   const refused = input
     .warnings()
@@ -523,13 +522,13 @@ export async function checkOpenShellHeadroom(input: {
       );
   assert.equal(droppedLogs().length, 0, "records_dropped must be suppressed on 503 failure");
 
-  // The same table still admits a Gateway row and a repository send receipt.
-  assert.equal(await capped.post(input.gateway.event(), input.gateway.token), 204);
+  // The same cap still admits a Gateway row and a repository send receipt.
+  const gateway = await capped.postResponse(input.gateway.event(), input.gateway.token);
+  assert.equal(gateway.status, 204, gateway.body);
   const installation = await state.loadInstallation();
   assert.ok(installation);
   const receiptId = randomUUID();
-  await appendReceiptAuthorization(
-    capped.pool,
+  capped.state.observeReceiptAuthorization(
     {
       installationId: installation.id,
       namespaceId: revision.namespaceId,
@@ -538,14 +537,15 @@ export async function checkOpenShellHeadroom(input: {
     },
     { policy: "repository_send", receiptId },
   );
-  assert.equal(
-    (
-      await pool.query(
-        "SELECT 1 FROM occ.audit_events WHERE kind = 'runtime_activity' AND details->>'receiptId' = $1",
-        [receiptId],
-      )
-    ).rowCount,
-    1,
+  await waitUntil(
+    "the receipt observation to reach PostgreSQL",
+    async () =>
+      (
+        await pool.query(
+          "SELECT 1 FROM occ.audit_events WHERE kind = 'runtime_activity' AND details->>'receiptId' = $1",
+          [receiptId],
+        )
+      ).rowCount === 1,
   );
   // Retrying below the tier persists the decision and emits records_dropped once.
   assert.equal(await input.post(decisionWithLoss, token, "openshell", route), 200);

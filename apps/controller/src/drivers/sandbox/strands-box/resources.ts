@@ -136,10 +136,10 @@ export const STRANDS_BOX_PUBLIC_HTTPS_443_IPV4_EXCEPT = Object.freeze([
   "240.0.0.0/4",
 ] as const);
 
+// Omit ::ffff:0:0/96: Kubernetes validates IPv4-mapped IPv6 CIDRs as IPv4 and rejects them under ::/0; IPv4 private/reserved ranges are excluded by the 0.0.0.0/0 rule.
 export const STRANDS_BOX_PUBLIC_HTTPS_443_IPV6_EXCEPT = Object.freeze([
   "::/128",
   "::1/128",
-  "::ffff:0:0/96",
   "64:ff9b::/96",
   "64:ff9b:1::/48",
   "100::/64",

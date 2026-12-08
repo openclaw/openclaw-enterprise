@@ -2,9 +2,11 @@
 
 Select OpenShell TokenService to keep each Source in a Workspace Provider.
 
-- For [Embedded OpenClaw](../drivers/kubernetes-compute/gateway-credentials.md#embedded-openclaw),
-  the Worker reads a static model key. Kubernetes Compute stages it for the
-  revision. This testing setup needs no Sandbox or Credential Proxy.
+- For direct model delivery, select [Development mode](../agents/deployment.md#development-mode)
+  on each deployment. The Worker needs [operator access](../drivers/kubernetes-compute/gateway-credentials.md#openshell-operator-access)
+  to read the static Source. With Embedded OpenClaw, the Gateway and Harness
+  share the copy. With [plain Kubernetes Codex](../harness-execution.md#harness-authentication),
+  only the Dedicated Harness gets the model key.
 - For native Dedicated delivery, the matching OpenShell Sandbox and Credential
   Proxy attach the Provider. Without that pair, OCC refuses native delivery.
 
@@ -73,7 +75,8 @@ cannot grant this access, [remove the operator settings](../../guides/deploy/pro
 Clear `operatorSecretName` and `operatorWorkerOnly` in Helm and remove
 `operatorTls` from the Backend.
 
-For Embedded model delivery alone, set `backend.openshell.operatorWorkerOnly: true`.
+If only the Worker reads model keys, set `backend.openshell.operatorWorkerOnly: true`.
+This works for Embedded OpenClaw and Dedicated Codex without a Sandbox.
 The API then lacks operator mTLS for Provider reads, Slack validation,
 authenticated MCP tool listing and confidential Client or GitHub App registration.
 

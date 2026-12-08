@@ -1,3 +1,4 @@
+import { isLabelGlob, hostPatternsMayOverlap } from "@openclaw-enterprise/contracts";
 import {
   ANY_EXECUTABLE,
   importedPluginDigest,
@@ -213,7 +214,7 @@ function requireExecutable(request: DeploymentRequestMatch): asserts request is 
   }
 }
 
-function checkedRequest(request: ExecutableRequest): CheckedRequest {
+function checkedRequest(request: ExecutableRequest, publicHost = false): CheckedRequest {
   const selector = request.requestPolicy;
   const port = request.ports[0]?.from;
   const path = selector?.path;
@@ -222,7 +223,9 @@ function checkedRequest(request: ExecutableRequest): CheckedRequest {
     // A credentialed route may name every executable; any other glob stays refused.
     (request.binary !== ANY_EXECUTABLE && /[\0*?[\]]/.test(request.binary)) ||
     request.binary.split("/").includes("..") ||
-    !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i.test(request.host) ||
+    !(publicHost
+      ? isLabelGlob(request.host)
+      : /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i.test(request.host)) ||
     !/[a-z]/i.test(request.host) ||
     request.ports.length !== 1 ||
     !Number.isInteger(port) ||
@@ -255,8 +258,8 @@ function checkedRequest(request: ExecutableRequest): CheckedRequest {
   };
 }
 
-function checkedHttpRequest(request: ExecutableRequest) {
-  const checked = checkedRequest(request);
+function checkedHttpRequest(request: ExecutableRequest, publicHost = false) {
+  const checked = checkedRequest(request, publicHost);
   if (checked.protocol !== "rest") {
     credentialPolicyFailure();
   }
@@ -330,7 +333,7 @@ export function compileOpenShellCredentialPolicy(
   for (const network of policy.networkAccessPolicy.allowed) {
     requireExecutable(network);
     if (network.requestPolicy !== undefined) {
-      checkedRequest(network);
+      checkedRequest(network, true);
     }
   }
   for (const binding of policy.bindings) {
@@ -441,7 +444,7 @@ export function compileOpenShellCredentialPolicy(
       }
       for (const route of routes.values()) {
         if (
-          route.host.toLowerCase() === request.host.toLowerCase() &&
+          hostPatternsMayOverlap(route.host.toLowerCase(), request.host.toLowerCase()) &&
           route.port === port &&
           (route.binding.bindingRef !== binding.bindingRef ||
             route.binary !== request.binary ||
@@ -619,11 +622,11 @@ function openShellPublicRoutes(
   >();
   for (const request of networkOnly) {
     requireExecutable(request);
-    const { method, path, port } = checkedHttpRequest(request);
+    const { method, path, port } = checkedHttpRequest(request, true);
     if (
       routes.some(
         (route) =>
-          route.host.toLowerCase() === request.host.toLowerCase() &&
+          hostPatternsMayOverlap(route.host.toLowerCase(), request.host.toLowerCase()) &&
           route.port === port &&
           openShellCredentialPathsOverlap(route.path, path),
       )

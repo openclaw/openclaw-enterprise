@@ -182,7 +182,6 @@ test("service API keys authenticate scoped automation without replacing sessions
     permissions: {
       namespace: ["read"],
       configuration: ["create", "delete"],
-      secret: ["create", "read", "update", "delete"],
       preset: ["read"],
       agent: ["read", "operate", "delete"],
     },

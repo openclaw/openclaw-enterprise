@@ -204,7 +204,7 @@ Compute, and the paired OpenShell Sandbox and Credential Proxy.
 [Installation and Agent setup](../../guides/repository-credentials.md#set-github-app-access-for-an-openshell-agent)
 
 Dedicated Codex and Dedicated OpenClaw use the configured runtime images without
-build-time image approval. Dedicated OpenClaw requires service mode. The
+build-time image approval. The
 administrator is responsible for trusting those images. OCC still checks the
 managed Workspace route, the selected Sandbox and Credential Proxy, the saved
 runtime images, and each repository grant.
@@ -253,37 +253,46 @@ grant to remove the rule.
 
 ### GitHub Actions download egress
 
-OCC admits storage access when the GitHub App Source and Namespace registry
-permit Actions read or write, and Namespace and Agent API limits allow the same
-verified repository. Deployment enrollment requests only Actions read. The repository
-integration declares generic GET-only [deployment grants](../drivers/sandbox.md#optional-network-policy-operations).
-OCC freezes the approved policy in the Agent revision, separately from ordinary
-Agent additions and credential injection. Overlap with any injected host, port
-and path fails admission. Operators do not add these hosts to the Agent ceiling.
+OCC admits Actions access when the Source and Namespace registry permit Actions
+read or write, and Namespace and Agent API limits allow the same verified
+repository. Enrollment requests Actions read only.
 
-Finding runs, jobs and signed URLs requires separate authenticated GitHub API
-access. Storage grants permit GET on any path of 141 exact hosts at TCP 443:
-`results-receiver.actions.githubusercontent.com` and
-`productionresultssa{0..19, 30..49, 100..199}.blob.core.windows.net`.
-They require no preceding redirect and do not bind a request to a run or
-repository. GitHub and its storage service authorize the download.
+Credentialed GET requests use `api.github.com:443`:
+`/repos/OWNER/REPO/actions/runs/**`, `/repos/OWNER/REPO/actions/jobs/**` and
+`/repos/OWNER/REPO/actions/artifacts/**`. The verified `OWNER/REPO` scopes each
+family's root and descendants: metadata, discovery and download redirects.
+Other Actions families and writes remain excluded. Use the
+managed `GITHUB_TOKEN` placeholder with `gh api`. No GitHub credential is injected
+on storage redirects.
 
-[OpenShell](../drivers/openshell-sandbox.md#integration-deployment-grants) uses
-`/usr/local/bin/gh`, inspected HTTP and explicit HEAD denial. Use verified HTTPS:
-[OpenShell #6138](https://github.com/ai-openshell/openshell/pull/6138) tracks
-plaintext HTTP accepted on inspected port 443. Set
-`policy.deploymentNetworkGrants: false` to disable new admission.
+GET-only [deployment grants](../drivers/sandbox.md#optional-network-policy-operations)
+permit any path on TCP 443 at `results-receiver.actions.githubusercontent.com`
+and `productionresultssa*.blob.core.windows.net`. Revisions freeze these separately
+from additions and credential injection. Overlap with an injected host, port and
+path fails admission; no Agent ceiling entry is needed.
 
-[Stock Strands Box](../drivers/strands-box.md) uses the whole-Agent subject,
-GET-only Cedar rules and no credential blocks. It requires
-`allowRepositoryAccess: true` and `public-https-443` mode. Set
-`allowActionsDownloads: false` to disable new admission; `pinned-endpoints`
+The star matches zero or more characters within one DNS label, including the
+unsuffixed `productionresultssa` account, but excludes extra labels. The prefix
+extends the former inventory; GitHub's exclusive ownership is unverified.
+Access requires no preceding redirect and is not bound to a run or repository.
+GitHub storage authorizes downloads.
+
+[OpenShell](../drivers/openshell-sandbox.md#integration-deployment-grants) restricts
+API and storage requests to `/usr/local/bin/gh`, with HTTP inspection and HEAD
+denial. Use verified HTTPS: [OpenShell #6138](https://github.com/ai-openshell/openshell/pull/6138)
+tracks plaintext HTTP accepted on inspected port 443.
+`policy.deploymentNetworkGrants: false` disables new admission.
+
+[Stock Strands Box](../drivers/strands-box.md) uses the whole-Agent subject and
+GET-only Cedar rules. It requires `api.github.com:443` for API access,
+`allowRepositoryAccess: true` and `public-https-443` mode.
+`allowActionsDownloads: false` disables new admission; `pinned-endpoints`
 disables downloads entirely.
 
-Rules remain absent while idle and are removed with the repository binding,
+Rules stay absent while idle and are removed with the repository binding,
 including Stop. Admission-only opt-outs preserve saved grants during recovery
-while Source, Namespace and Agent authority still covers the same repository.
-Recovery never expands the saved hosts or subject.
+while Source, Namespace and Agent authority covers that repository.
+Recovery preserves older exact grants and never expands saved requests or subjects.
 
 <a id="api-limits"></a>
 <a id="preview-namespace-limits"></a>

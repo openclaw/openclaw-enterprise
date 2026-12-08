@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import test, { type TestContext } from "node:test";
 import type { Page, Response } from "playwright";
 import { OpenClawController, type PlatformStateStore } from "../../packages/occ/src/index.ts";
-import type { Restriction } from "../../packages/contracts/src/index.ts";
+import type { Restriction, SecretDriver } from "../../packages/contracts/src/index.ts";
 
 import { OCCPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { InMemoryAuditSink } from "../../packages/audit/src/index.ts";
@@ -68,8 +68,21 @@ const selections = JSON.stringify({
 });
 
 async function pluginFixture(t: TestContext, options: Record<string, unknown> = {}) {
-  const fixture = await createConsoleAppFixture(t, options);
+  const secretDriver = (options.secretDriver ?? createTestSecretDriver()) as SecretDriver;
+  const wrap = options.wrapState as ((store: PlatformStateStore) => PlatformStateStore) | undefined;
+  let state: PlatformStateStore | undefined;
+  const fixture = await createConsoleAppFixture(t, {
+    ...(options.sandboxDriver === undefined && { dedicatedModelDelivery: () => "direct" }),
+    ...options,
+    secretDriver,
+    wrapState(store: PlatformStateStore) {
+      state = wrap?.(store) ?? store;
+      return state;
+    },
+  });
   await fixture.bootstrap();
+  assert.ok(state);
+  await installDeviceTokenService(controller(fixture), state, secretDriver, "plugin-model-tokens");
   const driver = new OCCPluginDriver();
   controller(fixture).registerDriver(driver);
   controller(fixture).selectDriver("plugin", driver.id);
@@ -116,11 +129,13 @@ async function filledCreateForm(
   {
     width = 1280,
     selected = selections,
+    catalogOnly = false,
     harness = "openclaw",
     options = {},
   }: {
     width?: number;
     selected?: string;
+    catalogOnly?: boolean;
     harness?: "openclaw" | "codex";
     options?: Record<string, unknown>;
   } = {},
@@ -151,8 +166,12 @@ async function filledCreateForm(
   await page.getByLabel("Preset", { exact: true }).selectOption({ label: text(preset.name) });
   await page.getByLabel("Name", { exact: true }).fill(name.toLowerCase().replaceAll(" ", "-"));
   await page.locator(".create-preset").getByLabel("Model", { exact: true }).fill("gpt-4.1");
-  await page.getByLabel("Model Secret", { exact: true }).fill("synthetic-model-key");
   await page.getByRole("button", { name: "Use Preset" }).click();
+  // Browsing the Plugin catalog needs no model credential or delivery path.
+  if (!catalogOnly) {
+    await page.getByLabel("Model credential", { exact: true }).selectOption("new");
+    await page.getByLabel("API key", { exact: true }).fill("synthetic-model-key");
+  }
   await openAdvancedSettings(page);
   const configuration = page.getByLabel("Configuration JSON");
   const parsed = record(JSON.parse(await configuration.inputValue()));
@@ -189,7 +208,7 @@ async function submitWithKeyboard(page: Page) {
   await page.keyboard.press("Enter");
 }
 
-// The form above, refused by Agent create after it saved its Secret and Configuration. The
+// The form above, refused by Agent create after it saved its Source and Configuration. The
 // first attempt, without the plugin, passes the preflight and is then denied Agent create,
 // which leaves the Configuration saved. The retry selects the plugin; with the Configuration
 // saved there is no preflight, and Agent create refuses the pair. Returns the page and the
@@ -235,7 +254,7 @@ async function refusedCreateForm(
   return { page, pluginJson, isAgentPost };
 }
 
-// Nothing reached the API but the preflight: no Secret, Configuration or Agent exists.
+// Nothing reached the API but the preflight: no Source, Configuration or Agent exists.
 async function assertNothingSaved(form: Awaited<ReturnType<typeof filledCreateForm>>) {
   const { fixture, audit, namespace, writes, since } = form;
   assert.deepEqual(writes().slice(since.writes), [
@@ -246,7 +265,7 @@ async function assertNothingSaved(form: Awaited<ReturnType<typeof filledCreateFo
     [],
   );
   assert.deepEqual(
-    record(await fixture.request("GET", `/namespaces/${namespace.id}/secrets`)).data,
+    record(await fixture.request("GET", `/namespaces/${namespace.id}/credential-sources`)).data,
     [],
   );
   assert.deepEqual(
@@ -269,6 +288,7 @@ test("Create Agent retires denied plugin choices until an explicit reload", asyn
     {
       width: 390,
       selected: draft,
+      catalogOnly: true,
       options: { sandboxDriver: createProviderSandboxDriver().driver },
     },
   );
@@ -346,6 +366,7 @@ test("Create Agent ignores account consent across a denied catalog refresh", asy
     {},
     {
       selected: draft,
+      catalogOnly: true,
       options: {
         sandboxDriver: createProviderSandboxDriver().driver,
         secretDriver,
@@ -537,7 +558,7 @@ test("Create Agent keeps the form ready to retry when the configuration check ti
   await assertNothingSaved(form);
 });
 
-// Create Agent saved its Secret and Configuration before Agent create refused the plugin pair,
+// Create Agent saved its Source and Configuration before Agent create refused the plugin pair,
 // and the saved Configuration locked its editor, so the refusal's own fix (edit the setting)
 // was out of reach (finding 1863). The form now asks the API first and saves nothing. A long
 // setting path must still wrap at phone width (finding 1868).
@@ -585,11 +606,11 @@ test("Create Agent refuses a plugin pair before saving anything and keeps the fo
 });
 
 // Kubernetes Compute with runtime storage but no gateway routing cannot place a Dedicated Agent.
-// The preflight passed, so the form saved its Secret and Configuration before Agent create
+// The preflight passed, so the form saved its Source and Configuration before Agent create
 // refused, and the saved Configuration locked the harness (finding 2391). The preflight now
-// names the binding Agent create will use (only the method of the Secret the Preset saves next)
+// names the authentication method Agent create will use before enrolling its Source
 // and refuses first. Kubernetes Compute offers Agent provisioning for every Dedicated Agent, which
-// skipped the preflight and saved the Secret before provisioning refused (finding 2395), so this
+// skipped the preflight and saved the credential before provisioning refused (finding 2395), so this
 // fixture keeps provisioning.
 test("Create Agent refuses a Dedicated Agent the Installation cannot place before saving anything", async (t) => {
   const form = await filledCreateForm(
@@ -607,6 +628,7 @@ test("Create Agent refuses a Dedicated Agent the Installation cannot place befor
   assert.deepEqual(record(responseData(installation).capabilities).agentProvisioning, {
     executionModes: ["dedicated"],
   });
+  await page.getByLabel("Development mode").check();
   const refused = page.waitForResponse(isPreflight);
   await submitWithKeyboard(page);
   const response = await refused;
@@ -694,28 +716,7 @@ test("Create Agent completes after deselecting the plugin a refusal names", asyn
 
 // Without a plugin in the refusal the form adds nothing: the API's sentence stands alone.
 test("Create Agent adds no plugin guidance to a refusal that names no selected plugin", async (t) => {
-  const preset = record(
-    JSON.parse(
-      await readFile(
-        new URL("../../deploy/presets/standard-openclaw.json", import.meta.url),
-        "utf8",
-      ),
-    ),
-  );
-  const fixture = await pluginFixture(t, { defaultPresets: [preset] });
-  const namespace = entity(await fixture.createNamespace("Plain refusal create", { ready: true }));
-  const { page } = await newPage(t, fixture, { browser });
-  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByLabel("Preset", { exact: true }).selectOption({ label: "Standard OpenClaw" });
-  await page.getByLabel("Name", { exact: true }).fill("plain-refusal");
-  await page.locator(".create-preset").getByLabel("Model", { exact: true }).fill("gpt-4.1");
-  await page.getByLabel("Model Secret", { exact: true }).fill("synthetic-model-key");
-  await page.getByRole("button", { name: "Use Preset" }).click();
-  await openAdvancedSettings(page);
-  await openCreateTab(page, "plugins");
-  await page.locator("summary", { hasText: "Plugin selections JSON" }).first().click();
-  await page.getByLabel("Plugin selections JSON").fill(selections);
-  const agentsUrl = `${fixture.origin}/namespaces/${namespace.id}/agents`;
+  const { page, agentsUrl } = await filledCreateForm(t, "Plain refusal create", {});
   const reason = "Agent name is reserved for this test.";
   await page.route(agentsUrl, (route) =>
     route.request().method() === "POST"

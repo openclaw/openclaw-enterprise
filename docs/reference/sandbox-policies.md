@@ -139,9 +139,9 @@ clear the application record.
 `pending` means enforcement is unconfirmed. `applied` requires the provider's
 complete desired policy to match the admitted candidate and its active, loaded
 version to match. `failed` includes an unconfirmed outcome: the provider may have
-accepted a request before a connection or worker was lost. Exhausted stale work,
-its failed application, and audit evidence commit in one transaction; interruption
-rolls back all three so a later worker can retry recovery. Refresh, inspect, and
+accepted a request before a connection or worker was lost. The worker commits exhausted stale work and
+its failed application together. Rollback leaves both recoverable.
+[Audit delivery](../flows/audit-ledger.md) follows confirmed commit. Refresh, inspect, and
 retry explicitly. Failure never triggers automatic redeployment.
 
 For `failed` applications, the Console explains `reason`. The worker rechecks
@@ -205,7 +205,7 @@ policy update retains the saved list. To remove it, follow the
 [withdrawal and reset steps](#separately-saved-repository-grants).
 [Native Git access levels](repository-credentials/access-levels.md#native-git-delivery)
 
-Native Git requires a supported TokenService model Source, a dedicated Harness, and the paired OpenShell Sandbox and Credential Proxy. Dedicated OpenClaw requires service mode. Runtime images do not need build-time approval. [Native Git delivery](repository-credentials/access-levels.md#native-git-delivery)
+Native Git requires a supported TokenService model Source, a dedicated Harness, and the paired OpenShell Sandbox and Credential Proxy. Runtime images do not need build-time approval. [Native Git delivery](repository-credentials/access-levels.md#native-git-delivery)
 A dedicated Agent with only standalone TokenService model revisions can add
 native Git after Stop. An Agent with earlier unscoped Git needs a new Agent ID.
 Clear the Agent's repository selections to request withdrawal on its running

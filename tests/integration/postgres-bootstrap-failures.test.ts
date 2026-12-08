@@ -15,11 +15,7 @@ import {
   type InstallationRuntimeDrivers,
 } from "../../apps/controller/src/composition/installation-config.ts";
 import type { createFastifyApp } from "../../apps/controller/src/index.ts";
-import {
-  ConfigurationValues,
-  JsonValue,
-  SecretReference,
-} from "../../packages/contracts/src/api/common.ts";
+import { ConfigurationValues, JsonValue } from "../../packages/contracts/src/api/common.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { composePostgresDevelopment } from "../helpers/password-hasher.ts";
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
@@ -35,12 +31,10 @@ import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 import {
   admittedLoggingLevel,
-  type ComputeDriver,
   type OpenClawConfigurationDocument,
 } from "../../packages/contracts/src/index.ts";
-import { createReadyComputeDriver } from "../helpers/development.ts";
+import { createDevelopmentComputeDriver } from "../helpers/development.ts";
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
-import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
 import {
   bootstrapInstallationInProcess,
   developmentBootstrapEnvironment,
@@ -147,7 +141,6 @@ const RESET_TABLES = [
   "occ.agent_revisions",
   "occ.agents",
   "occ.configurations",
-  "occ.secrets",
   "occ.service_account_driver_bindings",
   "occ.service_accounts",
   "occ.namespaces",
@@ -208,6 +201,9 @@ function validatedFailureDatabaseUrl() {
 async function resetFailureDatabase() {
   validatedFailureDatabaseUrl();
   await withPool(migratorDatabaseUrl(), async (pool: Pool) => {
+    await pool.query(
+      "ALTER TABLE occ.audit_events DROP CONSTRAINT IF EXISTS reject_bootstrap_receipt",
+    );
     await pool.query("DROP TRIGGER IF EXISTS bootstrap_known_failure ON occ.installation");
     await pool.query("DROP FUNCTION IF EXISTS occ.bootstrap_known_failure()");
     await pool.query("DROP TRIGGER IF EXISTS bootstrap_failure_delay ON occ.installation");
@@ -358,6 +354,20 @@ async function runBootstrapScript(
   return { ok: result.ok, stdout, stderr };
 }
 
+async function assertPrivateInputs(environment: BootstrapEnvironment, result: BootstrapResult) {
+  for (const path of [
+    environment.OCC_BOOTSTRAP_ADMIN_PASSWORD_INPUT_FILE,
+    environment.OCC_BOOTSTRAP_SERVICE_KEY_INPUT_FILE,
+  ]) {
+    const credential = (await readFile(path, "utf8")).trim();
+    assert.ok(
+      credential && !(result.stdout + result.stderr).includes(credential),
+      "credential disclosed",
+    );
+    assert.ok(!(result.stdout + result.stderr).includes(path), "credential path disclosed");
+  }
+}
+
 async function bootstrapWithLostCommitAcknowledgement(environment: BootstrapEnvironment) {
   // The child completes the real SQL COMMIT before its preload injects SQLSTATE 08006.
   const result = await runBootstrapScript({
@@ -370,13 +380,16 @@ async function bootstrapWithLostCommitAcknowledgement(environment: BootstrapEnvi
   assert.equal(result.ok, false);
   const failure = jsonEvent(result.stderr, "installation.bootstrap-failed");
   assert.equal(failure.code, "COMMIT_OUTCOME_UNKNOWN");
+  assert.equal(result.stdout.includes("installation.bootstrapped"), false);
+  await assertPrivateInputs(environment, result);
   const attempt = jsonRecord(failure.attempt);
   await assertStoredAttempt(attempt);
   // The logged attempt keeps the IDs the run assigned, each in its OCC format (finding 2246).
   assert.match(stringField(attempt, "installationId"), /^ins_[0-9a-f-]{36}$/);
   assert.match(stringField(attempt, "principalId"), /^prn_[0-9a-f-]{36}$/);
   assert.match(stringField(attempt, "servicePrincipalId"), /^spn_[0-9a-f-]{36}$/);
-  assert.deepEqual(await rowCounts(), {
+  const counts = await rowCounts();
+  assert.deepEqual(counts, {
     installations: 1,
     bootstrap_audits: 1,
     principals: 1,
@@ -387,7 +400,49 @@ async function bootstrapWithLostCommitAcknowledgement(environment: BootstrapEnvi
     namespaces: 1,
     namespace_work: 1,
   });
-  return { attempt };
+  // Match both committed administrator bindings and the initial Namespace to the
+  // failed attempt. The receipt identifies the grant even without a success reply.
+  const receipt = () =>
+    withPool(failureDatabaseUrl, async (pool: Pool) => {
+      const { rows } = await pool.query<{
+        id: string;
+        namespace_id: string;
+        details: unknown;
+      }>(
+        `SELECT e.id, n.id AS namespace_id, e.details
+         FROM occ.audit_events e
+         JOIN occ.installation i ON e.resource_kind = 'installation' AND e.resource_id = i.id
+         JOIN occ.iam_access_bindings human ON human.identity_subject_id = e.actor_id
+         JOIN occ.iam_access_bindings service ON service.role_id = human.role_id
+         JOIN occ.namespaces n ON n.id = e.details->>'defaultNamespaceId'
+        WHERE e.kind = 'bootstrap' AND e.outcome = 'success' AND e.action = 'administer'
+          AND i.id = $1 AND e.actor_id = $2 AND service.identity_subject_id = $3`,
+        [attempt.installationId, attempt.principalId, attempt.servicePrincipalId],
+      );
+      assert.equal(rows.length, 1);
+      const [row] = rows;
+      assert.ok(row);
+      assert.match(row.id, /^aud_[0-9a-f-]{36}$/);
+      assert.deepEqual(row.details, {
+        kind: "bootstrap",
+        source: `${environment.NODE_ENV}-installation-job`,
+        servicePrincipalId: attempt.servicePrincipalId,
+        serviceKeyId: attempt.serviceKeyId,
+        defaultNamespaceId: row.namespace_id,
+        __occAuditMetadata: { source: "occ" },
+      });
+      return row.id;
+    });
+  const id = await receipt();
+  const verified = await runBootstrapScript(
+    environment,
+    environment.NODE_ENV === "production"
+      ? ["--verify-existing", stringField(attempt, "installationId")]
+      : [],
+  );
+  assert.equal(verified.ok, true, verified.stderr);
+  assert.equal(await receipt(), id);
+  assert.deepEqual(await rowCounts(), counts);
 }
 
 async function request(
@@ -415,18 +470,6 @@ async function markNamespaceReady(namespaceId: string) {
   });
 }
 
-function passiveComputeDriver(): ComputeDriver {
-  const harnessAuthDriver = createTestKubernetesComputeDriver(
-    "compute-bootstrap-failure-passive-auth",
-  );
-
-  return createReadyComputeDriver("compute-bootstrap-failure-passive", {
-    implementation: "bootstrap-failure-passive",
-    validateHarnessAuth: harnessAuthDriver.validateHarnessAuth.bind(harnessAuthDriver),
-    async preflight() {},
-  });
-}
-
 async function passiveDrivers(): Promise<InstallationRuntimeDrivers> {
   const configured = await loadInstallationConfiguration({
     mode: "production",
@@ -440,7 +483,7 @@ async function passiveDrivers(): Promise<InstallationRuntimeDrivers> {
   const { installation } = configured;
   return {
     installation,
-    computeDriver: passiveComputeDriver(),
+    computeDriver: createDevelopmentComputeDriver(),
     configurationDriver: createTestConfigurationDriver(),
     secretDriver: createTestSecretDriver({ id: installation.drivers.secret.id }),
     createIAMDriver(state) {
@@ -641,19 +684,7 @@ test(
       { kind: "agent", values: createHarnessConfiguration("openclaw", "gpt-4.1") },
     );
     const configurationId = stringField(configuration, "id");
-    const secret = await request(
-      reloaded,
-      "POST",
-      `/namespaces/${namespaceId}/secrets`,
-      apiKey,
-      201,
-      {
-        name: "bootstrap-logging-model-key",
-        value: "synthetic-bootstrap-logging-model-key",
-      },
-    );
-    const secretId = stringField(secret, "id");
-    assert.ok(Check(SecretReference, secret.ref));
+    // Verify the configured log level at admission. This bootstrap fixture runs no model.
     const agent = await request(
       reloaded,
       "POST",
@@ -663,32 +694,18 @@ test(
       {
         name: "Logging Agent",
         configurationId,
-        harnessAuth: { method: "api_key", source: secret.ref },
+        harnessAuth: { method: "runtime" },
         gatewayManagedMode: false,
       },
     );
     const agentId = stringField(agent, "id");
-    await withPool(failureDatabaseUrl, async (pool: Pool) => {
-      const roleId = `role-${randomUUID()}`;
-      await pool.query(
-        `INSERT INTO occ.iam_roles (id, namespace_id, name, permissions)
-         VALUES ($1, $2, 'Bootstrap logging model delivery', $3::jsonb)`,
-        [roleId, namespaceId, JSON.stringify([{ action: "operate", resourceKind: "secret" }])],
-      );
-      await pool.query(
-        `INSERT INTO occ.iam_access_bindings
-          (id, namespace_id, identity_subject_id, role_id, resource_kind, resource_id)
-         SELECT $1, namespace_id, service_principal_id, $4, 'secret', $5
-         FROM occ.agents WHERE namespace_id = $2 AND id = $3`,
-        [`binding-${randomUUID()}`, namespaceId, agentId, roleId, secretId],
-      );
-    });
     const revision = await request(
       reloaded,
       "POST",
       `/namespaces/${namespaceId}/agents/${agentId}/deploy`,
       apiKey,
       202,
+      { development: true },
     );
     assert.ok(isConfigurationDocument(revision.configuration));
     assert.equal(admittedLoggingLevel(revision.configuration), "warn");
@@ -812,52 +829,77 @@ test(
   },
 );
 
-test(
-  "known bootstrap failures preserve created artifacts and report safe diagnostics",
-  requiresFailurePostgres,
-  async (context) => {
-    const directory = await prepareBootstrapFailureFixture(context, "known-failure");
-    await installKnownInstallationFailure();
-
-    const environment = productionEnvironment({
-      directory,
-      email: `bootstrap-cleanup-${randomUUID()}@example.test`,
-      name: "Bootstrap cleanup diagnostics",
-    });
-    const result = await runBootstrapScript(environment);
-    assert.equal(result.ok, false);
-    const failure = jsonEvent(result.stderr, "installation.bootstrap-failed");
-    assert.equal(failure.code, "BOOTSTRAP_FAILED");
-    assert.equal("cleanupFailures" in failure, false);
-    assert.doesNotMatch(result.stderr, /^occ_/m);
-    const attempt = jsonRecord(failure.attempt);
-    await assertStoredAttempt(attempt);
-    assert.equal("passwordFile" in attempt, false);
-    assert.equal("serviceKeyFile" in attempt, false);
-    for (const path of [
-      environment.OCC_BOOTSTRAP_ADMIN_PASSWORD_INPUT_FILE,
-      environment.OCC_BOOTSTRAP_SERVICE_KEY_INPUT_FILE,
-    ]) {
-      assert.ok(
-        !(result.stdout + result.stderr).includes(await readFile(path, "utf8")),
-        "credential disclosed",
-      );
+async function bootstrapWithLockedLedger(environment: BootstrapEnvironment) {
+  return withPool(migratorDatabaseUrl(), async (pool: Pool) => {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("LOCK TABLE occ.audit_events IN SHARE MODE");
+      // The Job must report the refusal while the lock is still held.
+      // The harness killing a stalled Job cannot produce that diagnostic.
+      return await runBootstrapScript(environment);
+    } finally {
+      client.release(true);
     }
+  });
+}
 
-    const counts = await rowCounts();
-    assert.deepEqual(counts, {
-      installations: 0,
-      bootstrap_audits: 0,
-      principals: 0,
-      service_principals: 0,
-      bindings: 0,
-      service_keys: 1,
-      users: 1,
-      namespaces: 0,
-      namespace_work: 0,
-    });
-  },
-);
+for (const [fault, description] of [
+  ["installation", "a rejected Installation insert"],
+  ["receipt", "a rejected bootstrap receipt insert"],
+  ["lock", "a blocked bootstrap receipt insert"],
+] as const) {
+  test(
+    `${description} rolls back the grant and preserves credentials`,
+    requiresFailurePostgres,
+    async (context) => {
+      const directory = await prepareBootstrapFailureFixture(context, "known-failure");
+      if (fault === "installation") {
+        await installKnownInstallationFailure();
+      } else if (fault === "receipt") {
+        // Fail after IAM and Namespace creation to test rollback of the entire grant.
+        await withPool(migratorDatabaseUrl(), (pool: Pool) =>
+          pool.query(`ALTER TABLE occ.audit_events ADD CONSTRAINT reject_bootstrap_receipt
+          CHECK (kind <> 'bootstrap') NOT VALID`),
+        );
+      }
+
+      const environment = productionEnvironment({
+        directory,
+        email: `bootstrap-cleanup-${randomUUID()}@example.test`,
+        name: "Bootstrap cleanup diagnostics",
+      });
+      const result =
+        fault === "lock"
+          ? await bootstrapWithLockedLedger(environment)
+          : await runBootstrapScript(environment);
+      assert.equal(result.ok, false);
+      const failure = jsonEvent(result.stderr, "installation.bootstrap-failed");
+      assert.equal(failure.code, "BOOTSTRAP_FAILED");
+      assert.equal("cleanupFailures" in failure, false);
+      assert.doesNotMatch(result.stderr, /^occ_/m);
+      const attempt = jsonRecord(failure.attempt);
+      await assertStoredAttempt(attempt);
+      assert.equal("passwordFile" in attempt, false);
+      assert.equal("serviceKeyFile" in attempt, false);
+      assert.equal(result.stdout.includes("installation.bootstrapped"), false);
+      await assertPrivateInputs(environment, result);
+
+      const counts = await rowCounts();
+      assert.deepEqual(counts, {
+        installations: 0,
+        bootstrap_audits: 0,
+        principals: 0,
+        service_principals: 0,
+        bindings: 0,
+        service_keys: 1,
+        users: 1,
+        namespaces: 0,
+        namespace_work: 0,
+      });
+    },
+  );
+}
 
 test(
   "production and development bootstrap refuse an Installation name outside the Name rule before creating anything",
@@ -1109,6 +1151,9 @@ for (const { name, initiallyReady, extendTimeout = false, firstPass } of [
         ...drivers,
         computeDriver: {
           ...drivers.computeDriver,
+          async preflight() {
+            return { warnings: [] };
+          },
           async ensureNamespace(namespace) {
             observations.push(namespace.id);
             return { namespaceId: namespace.id, namespaceReady: ready };

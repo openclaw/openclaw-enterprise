@@ -1190,10 +1190,6 @@ p {
 .collection-toolbar > input[type="search"] {
   max-width: 360px;
 }
-.credential-inventories {
-  display: grid;
-  gap: var(--space-8);
-}
 .agent-list-toolbar {
   container-type: inline-size;
 }
@@ -2756,9 +2752,15 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   margin: var(--space-4) 0 0;
 }
 @media (max-width: 520px) {
-  /* Phone: Deploy is full width, its status under it. */
+  /* Phone: keep the next deployment action close to its checklist. */
+  .agent-draft-actions .card-actions {
+    column-gap: var(--space-2);
+    margin-top: var(--space-3);
+    padding-top: var(--space-3);
+  }
+  /* Keep the development choice beside Deploy when both fit. */
   .agent-draft-actions .card-actions > button {
-    flex: 1 1 100%;
+    flex: 1 1 auto;
   }
   .agent-draft-actions .card-actions > [role="status"] {
     order: 0;
@@ -2919,51 +2921,6 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   margin-top: var(--space-1);
   font-size: var(--text-md);
   color: var(--color-text-muted);
-}
-.secret-typeahead {
-  position: relative;
-}
-.secret-typeahead-listbox {
-  position: absolute;
-  z-index: 20;
-  inset: calc(100% + var(--space-1)) 0 auto;
-  max-height: 240px;
-  overflow: auto;
-  border: 1px solid var(--input-border);
-  border-radius: var(--radius);
-  background: var(--surface);
-  box-shadow: var(--shadow-1);
-}
-.channel-secrets .secret-typeahead-listbox {
-  position: static;
-  margin-top: var(--space-1);
-}
-.secret-typeahead-listbox [role="option"],
-.secret-typeahead-empty {
-  padding: var(--space-3);
-  overflow-wrap: anywhere;
-}
-.secret-typeahead-listbox [role="option"] {
-  cursor: pointer;
-}
-.secret-typeahead-listbox [role="option"][aria-selected="true"],
-.secret-typeahead-listbox [role="option"].secret-typeahead-active {
-  background: var(--accent-subtle);
-}
-.secret-typeahead-create {
-  font-weight: var(--weight-medium);
-}
-/* Secret create denied by the permission answer: listed with the reason, not chosen. */
-.secret-typeahead-listbox [role="option"][aria-disabled="true"] {
-  color: var(--muted);
-  cursor: not-allowed;
-}
-.secret-typeahead-create[aria-disabled="true"] small {
-  display: block;
-  font-weight: var(--weight-regular);
-}
-.secret-typeahead-empty {
-  color: var(--muted);
 }
 .form-actions {
   display: flex;
@@ -3917,10 +3874,6 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   gap: var(--space-2);
   margin-top: var(--space-5);
 }
-/* The Secret dialog's grid gap spaces its fields; their page margins would add to it. */
-.credential-secret-dialog .form-field {
-  margin: 0;
-}
 .secret-list-heading {
   display: flex;
   align-items: center;
@@ -3929,28 +3882,6 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
   padding: var(--space-3) var(--space-4);
   font-size: var(--text-lg);
   font-weight: var(--weight-semibold);
-}
-.secret-row {
-  scroll-margin-block: var(--space-1);
-  padding: var(--space-3) var(--space-10) var(--space-3) var(--space-4);
-}
-.secret-row::after {
-  content: "";
-  position: absolute;
-  inset: 50% var(--space-4) auto auto;
-  width: 6px;
-  height: 6px;
-  border: solid currentColor;
-  border-width: 1px 1px 0 0;
-  transform: translateY(-50%) rotate(45deg);
-  color: var(--color-link);
-  pointer-events: none;
-}
-.secret-consumers {
-  margin-block: 0 var(--space-4);
-  padding: var(--space-2) var(--space-3) var(--space-2) var(--space-6);
-  background: var(--color-surface-2);
-  border-radius: var(--radius-sm);
 }
 .secret-value-field {
   display: grid;

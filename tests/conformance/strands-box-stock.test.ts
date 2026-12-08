@@ -38,6 +38,7 @@ import {
   compileStockRoutes,
   gitRoute,
   httpDestinations,
+  parseStrandsBoxExcludedCidr,
   responsesRoute,
   workspacePolicy,
 } from "../../apps/controller/src/drivers/sandbox/strands-box/config.ts";
@@ -191,7 +192,9 @@ test("only the stock supervisor receives the API key and unmasked procfs", async
     /context\.input\.host == "api\.openai\.com" && context\.input\.port == 443 && context\.input\.intercepted && context\.input\.method == "POST" && context\.input\.path == "\/v1\/responses" \};/u,
   );
 
-  const receiver = render(context, selection());
+  // Replaying a supervisor binding on the direct receiver would give Codex the key.
+  assert.throws(() => render(context, selection()), { code: "SANDBOX_HARNESS_UNSUPPORTED" });
+  const receiver = render(await preparedHarness("direct"), selection());
   assert.deepEqual(receiver.workload.gateway, { ...gateway, egress: receiver.network.egress![0] });
   assert.equal(receiver.pod.runtimeClassName, undefined);
   assert.ok(receiver.pod.containers.every((c) => !c.securityContext?.procMount));
@@ -205,10 +208,7 @@ test("stock Box keeps one workspace claim per Agent across revisions", async () 
   async function claim(agentId: string, revision: number) {
     const id = "rev_" + randomUUID();
     const { context, objects } = await preparedHarnessFixture(undefined, undefined, {
-      agentId,
-      revision,
-      id,
-      servicePrincipalId: `service-agent-${agentId}`,
+      identity: { agentId, revision, id, servicePrincipalId: `service-agent-${agentId}` },
     });
     assert.equal(context.revision.id, id);
     const name = workspaceClaim(render(context).pod);
@@ -820,8 +820,7 @@ test("stock AMD64 grants the x86-64 library directory and the receiver stays ARM
   const context = await preparedHarness();
   const exec = (library: string) =>
     `exec = ["/usr/bin/tini", "/usr/bin/env", "/usr/local/bin/node", "${library}", "/app/node_modules", "/opt/oce/runtime"]\n`;
-  for (const namespace of [context.namespace.name, undefined]) {
-    const arm = render(context, selection(namespace, "arm64"));
+  for (const arm of [render(context), render(await preparedHarness("direct"), selection())]) {
     assert.ok(arm.data["box.toml"]!.includes(exec("/usr/lib/aarch64-linux-gnu")));
   }
   const amd = render(context, selection(context.namespace.name, "amd64"));
@@ -2608,7 +2607,10 @@ test("custom Dedicated Codex configurations reach the revision listener in stock
     assert.equal(stock.workload.stockTransport, true);
     assert.match(stock.data["box.toml"]!, /secret\.inject = "phantom"/u);
 
-    const receiver = render(context, selection());
+    const receiver = render(
+      (await preparedHarnessFixture(raw, driver, { delivery: "direct" })).context,
+      selection(),
+    );
     assert.match(receiver.data["box.toml"]!, /container-agent = true/u);
   }
 });
@@ -3331,6 +3333,37 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
   const defaultStockDriver = new StrandsBoxSandboxDriver(defaultStockWithRepo, driverSelection);
   assert.equal(defaultStockDriver.networkEgressMode, "public-https-443");
   assert.equal(defaultStockDriver.agentResponsesGrant?.allowActionsDownloads, true);
+  const genericGrant = {
+    ...githubActionsDownloadGrants("agent")[0]!,
+    host: "assets-*.downloads.example.test",
+  };
+  assert.equal(
+    defaultStockDriver.admitNetworkPolicy!([], 1, undefined, { deploymentGrants: [genericGrant] })
+      .deploymentGrants?.[0]?.host,
+    genericGrant.host,
+  );
+  assert.throws(
+    () =>
+      defaultStockDriver.admitNetworkPolicy!([], 1, undefined, {
+        deploymentGrants: [{ ...genericGrant, host: "assets-**.example.test" }],
+      }),
+    { name: "Error", message: /whole-Agent HTTPS access/ },
+  );
+  assert.throws(
+    () =>
+      defaultStockDriver.admitNetworkPolicy!(
+        [
+          {
+            id: "ordinary",
+            binary: "/usr/bin/curl",
+            host: "assets-*.example.test",
+            ports: [{ from: 443, to: 443 }],
+          },
+        ],
+        1,
+      ),
+    { name: "Error", message: "Staged Box admits only its configured whole-Agent profile." },
+  );
 
   // Explicit egressMode: "public-https-443" also accepts omitted excludedCidrs (built-in ranges still apply).
   const explicitPublicNoCidrs = {
@@ -3410,6 +3443,16 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
     /Invalid Strands Box excluded/u,
   );
 
+  // Built-in IPv4/IPv6 exclusions must each be a canonical strict subset under Kubernetes CIDR rules
+  // (no IPv4-mapped IPv6 CIDRs like ::ffff:0:0/96, which Kubernetes parses as IPv4 and rejects under ::/0).
+  assert.ok(!STRANDS_BOX_PUBLIC_HTTPS_443_IPV6_EXCEPT.some((cidr) => /ffff/iu.test(cidr)));
+  for (const cidr of STRANDS_BOX_PUBLIC_HTTPS_443_IPV4_EXCEPT) {
+    assert.deepEqual(parseStrandsBoxExcludedCidr(cidr), { family: 4, canonical: cidr });
+  }
+  for (const cidr of STRANDS_BOX_PUBLIC_HTTPS_443_IPV6_EXCEPT) {
+    assert.deepEqual(parseStrandsBoxExcludedCidr(cidr), { family: 6, canonical: cidr });
+  }
+
   // Built-in IPv4/IPv6 exclusions always render when excludedCidrs is omitted or empty.
   assert.deepEqual(strandsBoxPublicHttps443Egress(), [
     {
@@ -3456,7 +3499,20 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
     "fc00::1/7",
     "not-a-cidr",
     "10.0.0.0/33",
+    "::ffff:0:0/96",
+    "::ffff:0.0.0.0/96",
+    "::ffff:10.0.0.0/104",
+    "::FFFF:192.0.2.0/120",
+    "0:0:0:0:0:ffff:a00:0/104",
+    "::ffff:192.0.2.1/128",
+    "::ffff:0:0/32",
   ]) {
+    assert.equal(parseStrandsBoxExcludedCidr(badCidr), undefined, `expected ${badCidr} rejected`);
+    assert.throws(
+      () => strandsBoxPublicHttps443Egress([badCidr]),
+      /Invalid Strands Box excluded/u,
+      `expected ${badCidr} to throw in strandsBoxPublicHttps443Egress`,
+    );
     assert.ok(
       validateConfiguration({
         ...stockWithRepo,
@@ -3465,6 +3521,15 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
       `expected ${badCidr} to fail validation`,
     );
   }
+  // Non-IPv4-mapped IPv6 CIDRs adjacent to ::ffff:0:0/96 remain valid strict subsets of ::/0.
+  assert.deepEqual(parseStrandsBoxExcludedCidr("0:0:0:0:1:ffff:0:0/96"), {
+    family: 6,
+    canonical: "::1:ffff:0:0/96",
+  });
+  assert.deepEqual(parseStrandsBoxExcludedCidr("::fffe:0:0/96"), {
+    family: 6,
+    canonical: "::fffe:0:0/96",
+  });
   assert.ok(
     validateConfiguration({
       ...stockWithRepo,
@@ -3638,7 +3703,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
     false,
   );
 
-  // Cedar groups all 141 uncredentialed Actions download hosts into ONE compact .contains() GET-only rule with ZERO [egress.*] blocks!
+  // The exact and wildcard storage routes share GET-only Cedar permits without credential blocks.
   const compiled = compileStockRoutes(policy);
   const files = boxConfigFiles({
     name: "actions-agent",
@@ -3653,7 +3718,8 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
   });
   const cedar = files["policy.dw"];
   const toml = files["box.toml"];
-  assert.ok(cedar.includes(".contains(context.input.host) && context.input.port == 443"));
+  assert.ok(cedar.includes('context.input.host like "productionresultssa*.blob.core.windows.net"'));
+  assert.ok(cedar.includes('!(context.input.host like "*.*.*.*.*.*")'));
   assert.ok(
     cedar.includes(
       'context.input.intercepted && context.input.method == "GET" && context.input.path like "/*"',
@@ -3775,7 +3841,7 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
   const renderedRecovered = render(savedContext, optedOutOptions);
   assert.ok(
     renderedRecovered.data["policy.dw"]!.includes(
-      ".contains(context.input.host) && context.input.port == 443",
+      'context.input.host like "productionresultssa*.blob.core.windows.net"',
     ),
   );
   assert.doesNotMatch(

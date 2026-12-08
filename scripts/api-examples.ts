@@ -35,8 +35,8 @@ const agentId = id("agt");
 const configurationId = id("cfg");
 const revisionId = id("rev");
 const nativeBrowserOrigin = "https://agent-0123456789abcdef0123456789abcdef.agents.example.com";
-const secretRef = { kind: "secret", namespaceId, id: id("sec") };
-const harnessAuth = { method: "api_key", source: secretRef };
+const harnessAuth = { method: "credential_source", sourceId: id("cs") };
+const credentialSources = [{ sourceId: harnessAuth.sourceId }];
 
 export const configuration = {
   gateway: {
@@ -90,6 +90,7 @@ const agent = {
   servicePrincipalId: "principal-docs-agent",
   backendId: null,
   harnessAuth,
+  credentialSources,
   executionMode: "dedicated",
   gatewayManagedMode: true,
   desiredRuntimeState: "stopped",
@@ -109,6 +110,7 @@ const revision = {
   namespaceId,
   agentId,
   revision: 1,
+  development: true,
   configurationId,
   configurationKind: "agent",
   configurationGeneration: 1,
@@ -130,9 +132,9 @@ const revision = {
   },
   backendId: null,
   harnessAuth,
+  credentialSources,
   createdAt: time,
 };
-const secret = { id: secretRef.id, namespaceId, name: "model-api-key", ref: secretRef };
 const source = {
   id: id("cs"),
   namespaceId,
@@ -150,19 +152,19 @@ const codexAccountSource = {
 };
 const account = { id: id("sa"), namespaceId, name: "Model service account" };
 const role = {
-  id: "role-secret-operator",
+  id: "role-source-operator",
   namespaceId,
-  name: "Secret operator",
-  permissions: [{ action: "operate", resourceKind: "secret" }],
+  name: "Source operator",
+  permissions: [{ action: "operate", resourceKind: "credential_source" }],
 };
 const binding = {
-  id: "binding-agent-secret",
+  id: "binding-agent-source",
   namespaceId,
   subjectId: agent.servicePrincipalId,
   subjectKind: "identity",
   roleId: role.id,
-  resourceKind: "secret",
-  resourceId: secret.id,
+  resourceKind: "credential_source",
+  resourceId: source.id,
 };
 const principal = { id: agent.servicePrincipalId, namespaceId };
 const preset = {
@@ -370,6 +372,8 @@ const linkedTurn = {
 
 export const parameterExamples = {
   auditEventId: linkedTurn.id,
+  ref: uuid,
+  projectionVersion: "6",
   end: "2026-10-01T12:00:00.000Z",
   callbackId: "pna_exsFLTf_QoGvUipvvQ",
   automationId: "cron-example",
@@ -388,13 +392,13 @@ export const parameterExamples = {
   expectedConfigurationId: configurationId,
   expectedActiveRevisionId: revisionId,
   expectedGeneration: "1",
+  development: "true",
   harnessOverrides: "{}",
   namespaceId,
   agentId,
   configurationId,
   revisionId,
   deploymentId: revisionId,
-  secretId: secret.id,
   sessionId: device.session.id,
   credentialSourceId: source.id,
   serviceAccountId: account.id,
@@ -430,6 +434,15 @@ export const parameterExamples = {
 };
 
 export const requestExamples = {
+  updateInstallationAuditCapturePolicy: {
+    enabled: true,
+    allowNamespaceOverride: true,
+    allowAuditDeletion: false,
+    contentRetentionDays: 7,
+    maxItemBytes: 65536,
+    capacityBytes: 10485760,
+  },
+  updateNamespaceAuditCapturePolicy: { enabled: false },
   createAgentAutomation: {
     name: "Morning report",
     enabled: true,
@@ -465,8 +478,9 @@ export const requestExamples = {
   updateGitHubAppInstallations: { version: uuid, installations: [installation] },
   updateGitHubAppRepositories: { version: uuid, changes: [repoGrant] },
   rotateCredentialClient: { kind: "oauth2", clientSecret: "replacement-example-client-secret" },
-  deployAgent: {},
+  deployAgent: { development: true },
   deployAgentFirst: {
+    development: true,
     key: "review-1",
     expectedConfigurationId: configurationId,
     expectedGeneration: 1,
@@ -481,8 +495,9 @@ export const requestExamples = {
     modelProviderId: modelProvider.id,
     executionMode: "dedicated",
   },
-  updateAgent: { configurationId, executionMode: "dedicated", harnessAuth },
+  updateAgent: { configurationId, executionMode: "dedicated", harnessAuth, credentialSources },
   provisionAgent: {
+    development: true,
     name: agent.name,
     requestId: provisioning.requestId,
     configuration: { kind: "agent", values: configuration },
@@ -490,13 +505,12 @@ export const requestExamples = {
     harnessAuth,
   },
   validateAgentCreate: {
+    development: true,
     name: agent.name,
     configuration: { kind: "agent", values: configuration },
     executionMode: "dedicated",
     harnessAuth,
   },
-  createSecret: { name: secret.name, value: "replace-with-your-authorized-model-key" },
-  updateSecret: { value: "replace-with-your-rotated-model-key" },
   createCredentialSource: {
     name: source.name,
     type: source.type,
@@ -512,8 +526,8 @@ export const requestExamples = {
     subjectKind: "identity",
     subjectId: principal.id,
     roleId: role.id,
-    resourceKind: "secret",
-    resourceId: secret.id,
+    resourceKind: "credential_source",
+    resourceId: source.id,
   },
   createIAMServicePrincipal: {},
   createPreset: { name: preset.name, template: preset.template },
@@ -645,6 +659,71 @@ export const responseExamples = {
   updateGitHubAppRepositories: { version: uuid },
   rotateCredentialClient: oauthClient,
   getInstallation: { id: id("ins"), name: "Engineering", createdAt: time },
+  getInstallationAuditDeliveryHealth: {
+    scope: "controller_process",
+    writer: {
+      state: "healthy",
+      queuedEvents: 0,
+      queuedBytes: 0,
+      failedDeliveries: 0,
+      lostEvents: 0,
+      unconfirmedEvents: 0,
+      lostContentItems: 0,
+      unconfirmedContentItems: 0,
+    },
+  },
+  getInstallationAuditStorageStatus: {
+    scope: "installation_database",
+    metadata: {
+      auditEventsRelationBytes: 1048576,
+      descriptorsRelationBytes: 65536,
+      totalRelationBytes: 1114112,
+      maxBytes: 1073741824,
+      maxBytesSource: "default",
+      writerThresholdPercent: {
+        openShell: 75,
+        gatewayRuntime: 90,
+        descriptors: 90,
+        allEvents: 100,
+      },
+    },
+    protectedContent: {
+      usedBytes: 0,
+      policyCapacityBytes: null,
+      capacityState: "disabled",
+      capturePolicyVersion: "off",
+    },
+  },
+  getInstallationAuditRetentionPolicy: {
+    metadata: { retentionDays: null, version: null },
+    protectedContent: { newContentRetentionDays: null, capturePolicyVersion: "off" },
+  },
+  getInstallationAuditCapturePolicy: {
+    version: "off",
+    policy: { enabled: false, allowNamespaceOverride: false, allowAuditDeletion: false },
+  },
+  updateInstallationAuditCapturePolicy: {
+    version: uuid,
+    policy: requestExamples.updateInstallationAuditCapturePolicy,
+    updatedBy: id("prn"),
+    updatedAt: time,
+  },
+  getNamespaceAuditCapturePolicy: {
+    installationVersion: uuid,
+    override: null,
+    effective: {
+      version: uuid,
+      enabled: true,
+      contentRetentionDays: 7,
+      maxItemBytes: 65536,
+      capacityBytes: 10485760,
+    },
+  },
+  updateNamespaceAuditCapturePolicy: {
+    installationVersion: uuid,
+    override: { version: uuid, policy: { enabled: false }, updatedBy: id("prn"), updatedAt: time },
+    effective: { version: `${uuid}.${uuid}`, enabled: false },
+  },
   bootstrapInstallation: { id: id("ins"), name: "Engineering", createdAt: time },
   getInstallationDeploymentInventory: {
     installationId: id("ins"),
@@ -697,6 +776,59 @@ export const responseExamples = {
   },
   deployAgent: revision,
   getAgentRevision: revision,
+  listDeletedAgents: {
+    agents: [
+      {
+        agentId,
+        namespaceId,
+        name: "Release analyst",
+        deletedByActorId: id("prn"),
+        deletedAt: time,
+        auditDisposition: "keep",
+        auditHistoryCoverage: "complete",
+      },
+    ],
+    nextCursor: null,
+  },
+  getDeletedAgent: {
+    agentId,
+    namespaceId,
+    name: "Release analyst",
+    deletedByActorId: id("prn"),
+    deletedAt: time,
+    auditDisposition: "keep",
+    auditHistoryCoverage: "complete",
+  },
+  requestAgentAuditDeletion: {
+    agentId,
+    namespaceId,
+    requestedBy: id("prn"),
+    policyVersion: uuid,
+    requestedAt: time,
+    completedAt: null,
+    blockedReason: null,
+    previouslyReportedCompletedAt: null,
+  },
+  getAgentAuditDeletion: {
+    agentId,
+    namespaceId,
+    requestedBy: id("prn"),
+    policyVersion: uuid,
+    requestedAt: time,
+    completedAt: time,
+    blockedReason: null,
+    previouslyReportedCompletedAt: null,
+  },
+  getAgentAuditEventContent: {
+    descriptor: {
+      kind: "message_input",
+      status: "captured",
+      capturePolicyVersion: uuid,
+      ref: uuid,
+    },
+    mediaType: "text/plain",
+    content: "Summarize the release notes.",
+  },
   getAgentAuditEventMessage: {
     event: linkedTurn,
     message: { role: "user", text: "Summarize the release notes." },
@@ -745,6 +877,7 @@ export const responseExamples = {
       namespaceId,
       agentId,
       revision: 1,
+      development: revision.development,
       configurationId,
       configurationGeneration: 1,
       backendId: null,
@@ -837,10 +970,7 @@ export const responseExamples = {
     delete: true,
     agents: { create: true },
     installation: { administer: true },
-    secrets: { create: true },
   },
-  getAgentSecretPermissions: { operateDenied: [], unreadableOperateDenied: 0 },
-  getNamespaceSecretPermissions: { operateDenied: [] },
   startAgentDeviceAuthorization: device,
   startSavedAgentDeviceAuthorization: device,
   pollAgentDeviceAuthorization: device,
@@ -899,20 +1029,6 @@ export const responseExamples = {
     complete: true,
     workspaceId: "T0123456789",
     workspaceName: "Engineering",
-  },
-  listSecrets: [secret],
-  createSecret: secret,
-  updateSecret: secret,
-  getSecret: {
-    ...secret,
-    consumers: {
-      agents: [agentId],
-      credentialSources: [],
-      provisioningRequests: [],
-      unreadable: 0,
-      truncated: false,
-    },
-    callerPermissions: { update: true, delete: true },
   },
   listCredentialSources: [source, oauthSource],
   createCredentialSource: source,

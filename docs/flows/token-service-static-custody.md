@@ -48,8 +48,9 @@ graph TD
 `apps/controller/src/composition/token-service.ts:installTokenServiceDriver`
 
 At startup, OCC binds the selected TokenService instance to its store and
-the PostgreSQL Source catalog. Each Source keeps the instance that created it.
-Changing Driver selection does not transfer its credentials.
+the PostgreSQL Source catalog. OCC reads the owning TokenService instance
+from each Source record. No Namespace Secret lookup is needed. Changing the
+selected Driver does not transfer credentials.
 
 - OCC TokenService uses the selected [Secret Driver](../reference/drivers/secret.md#source-and-client-storage)
   directly. The API and Worker check the same store identity marker. TokenService
@@ -118,6 +119,8 @@ Run `node --test tests/integration/postgres-staged-agent-credential-binding.test
 ## Changelog
 
 - 2026-12-04 20:08: Trace Workspace ownership and Embedded startup without native attachment. (authoring-run/90646dab-8bfe-44f0-8ec0-f724552ef1ec - 3419b61ba44a048995c3f51d9510e5757dfc9bc4)
+
+- 2026-12-04 18:33: Explain how OCC finds the Source owner after removing obsolete Namespace Secret links. (authoring-run/09e2669e-000c-4e54-bf93-a5adec2a067c - 5627ba0d5c251b992ccb77f853b3b4f49f9faac3)
 
 - 2026-12-04 09:18: Trace the selected storage owner and the address OCC TokenService uses. (authoring-run/7da68317-7aca-421d-850a-0f9a8927ba74 - 327ce796f7ba2302759f79bed8789ee3392217b2)
 
