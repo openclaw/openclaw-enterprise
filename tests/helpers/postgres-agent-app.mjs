@@ -187,7 +187,7 @@ export async function createPostgresAgentApp(
     origin,
     cookie: cookieHeaderFromSetCookie(Array.isArray(setCookie) ? setCookie : [setCookie]),
   };
-  const inject = (method, url, body, selectedApp = app) =>
+  const inject = (method, url, body, selectedApp = app, additionalHeaders = {}) =>
     selectedApp.inject({
       method,
       url,
@@ -197,6 +197,7 @@ export async function createPostgresAgentApp(
             ? new URL(appOptions.publicOrigin).host
             : "127.0.0.1",
         ...authenticatedHeaders(session),
+        ...additionalHeaders,
         ...(body === undefined ? {} : { "content-type": "application/json" }),
       },
       ...(body === undefined ? {} : { payload: JSON.stringify(body) }),

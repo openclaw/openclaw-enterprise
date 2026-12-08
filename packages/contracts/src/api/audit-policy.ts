@@ -50,7 +50,7 @@ export const NamespaceAuditPolicyResponse = Type.Object(
   closed,
 );
 
-export const InstallationAuditDeliveryHealthResponse = Type.Object(
+const deliveryMonitoringResponse = Type.Object(
   {
     data: Type.Object(
       {
@@ -85,6 +85,36 @@ export const InstallationAuditDeliveryHealthResponse = Type.Object(
   closed,
 );
 
+const deliveryData = deliveryMonitoringResponse.properties.data;
+const legacyDeliveryResponse = Type.Object(
+  {
+    data: Type.Object(
+      {
+        scope: deliveryData.properties.scope,
+        writer: Type.Omit(
+          deliveryData.properties.writer,
+          [
+            "oldestQueuedAt",
+            "oldestQueuedAgeSeconds",
+            "deliveredEvents",
+            "observedSince",
+            "eventsPerSecond",
+            "lastFailureReasonCode",
+          ],
+          closed,
+        ),
+      },
+      closed,
+    ),
+    meta: Meta,
+  },
+  closed,
+);
+export const InstallationAuditDeliveryHealthResponse = Type.Union([
+  legacyDeliveryResponse,
+  deliveryMonitoringResponse,
+]);
+
 export const InstallationAuditRetentionPolicyResponse = Type.Object(
   {
     data: Type.Object(
@@ -117,7 +147,7 @@ const byteCount = Type.Union([
   Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
   Type.Null(),
 ]);
-export const InstallationAuditStorageStatusResponse = Type.Object(
+const storageMonitoringResponse = Type.Object(
   {
     data: Type.Object(
       {
@@ -197,3 +227,38 @@ export const InstallationAuditStorageStatusResponse = Type.Object(
   },
   closed,
 );
+
+const storageData = storageMonitoringResponse.properties.data;
+const legacyStorageData = Type.Omit(
+  storageData,
+  ["databaseBytes", "installationEventsPerSecond", "archive"],
+  closed,
+);
+const legacyStorageResponse = Type.Object(
+  {
+    data: Type.Object(
+      {
+        ...legacyStorageData.properties,
+        archive: Type.Omit(
+          storageData.properties.archive,
+          [
+            "usedBytes",
+            "capacityScope",
+            "estimatedDaysLeft",
+            "sampleWindowSeconds",
+            "estimateScope",
+            "progress",
+          ],
+          closed,
+        ),
+      },
+      closed,
+    ),
+    meta: Meta,
+  },
+  closed,
+);
+export const InstallationAuditStorageStatusResponse = Type.Union([
+  legacyStorageResponse,
+  storageMonitoringResponse,
+]);

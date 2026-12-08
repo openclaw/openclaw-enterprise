@@ -30,7 +30,8 @@ const timestamp = (value: unknown): value is string | null =>
   value === null ||
   (typeof value === "string" &&
     /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(value) &&
-    Number.isFinite(Date.parse(value)));
+    Number.isFinite(Date.parse(value)) &&
+    new Date(value).toISOString() === value);
 
 function safeProgress(value: unknown): ArchiveProgress | null {
   if (!value || typeof value !== "object") {
@@ -116,6 +117,12 @@ export async function fetchArchiveStatus(
       !validBytes(value.availableBytes) ||
       !validBytes(value.totalBytes) ||
       !validBytes(usedBytes) ||
+      (typeof value.totalBytes === "number" &&
+        ((typeof value.availableBytes === "number" && value.availableBytes > value.totalBytes) ||
+          (typeof usedBytes === "number" && usedBytes > value.totalBytes) ||
+          (typeof value.availableBytes === "number" &&
+            typeof usedBytes === "number" &&
+            usedBytes > value.totalBytes - value.availableBytes))) ||
       (rawProgress !== null && progress === null)
     ) {
       return unavailableArchive(locationId);
@@ -161,7 +168,10 @@ export function startArchiveService(options: ArchiveServiceOptions): Promise<Ser
         options.writerStatusUrl === undefined
           ? unavailableArchive(options.locationId)
           : await fetchArchiveStatus(options.writerStatusUrl, options.locationId);
-      status = writer.state === "unavailable" || status.state === "available" ? writer : status;
+      status =
+        writer.state === "unavailable" || status.state === "available"
+          ? writer
+          : { ...status, progress: writer.progress };
     }
     reply
       .writeHead(200, { "content-type": "application/json", "cache-control": "no-store" })

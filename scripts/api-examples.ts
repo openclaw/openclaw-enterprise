@@ -371,6 +371,7 @@ const linkedTurn = {
 };
 
 export const parameterExamples = {
+  prefer: "audit-monitoring=extended",
   auditEventId: linkedTurn.id,
   ref: uuid,
   projectionVersion: "6",
@@ -665,11 +666,6 @@ export const responseExamples = {
       state: "healthy",
       queuedEvents: 0,
       queuedBytes: 0,
-      oldestQueuedAt: null,
-      oldestQueuedAgeSeconds: null,
-      deliveredEvents: 120,
-      observedSince: time,
-      eventsPerSecond: 2,
       failedDeliveries: 0,
       lostEvents: 0,
       unconfirmedEvents: 0,
@@ -679,19 +675,11 @@ export const responseExamples = {
   },
   getInstallationAuditStorageStatus: {
     scope: "installation_database",
-    databaseBytes: 8388608,
-    installationEventsPerSecond: null,
     archive: {
       state: "available",
       locationId: "primary",
       availableBytes: 8589934592,
       totalBytes: 10737418240,
-      usedBytes: 2147483648,
-      capacityScope: "filesystem",
-      estimatedDaysLeft: null,
-      sampleWindowSeconds: null,
-      estimateScope: "controller_process",
-      progress: null,
     },
     metadata: {
       auditEventsRelationBytes: 1048576,
@@ -1124,6 +1112,34 @@ export const responseExamples = {
   confirmGoogleSignIn: { sessionKey },
   confirmOidcSignIn: { sessionKey },
   resolveAgentNativeAdminReturn: { agentId, namespaceId },
+};
+
+export const monitoringResponseExamples = {
+  getInstallationAuditDeliveryHealth: {
+    ...responseExamples.getInstallationAuditDeliveryHealth,
+    writer: {
+      ...responseExamples.getInstallationAuditDeliveryHealth.writer,
+      oldestQueuedAt: null,
+      oldestQueuedAgeSeconds: null,
+      deliveredEvents: 120,
+      observedSince: time,
+      eventsPerSecond: 2,
+    },
+  },
+  getInstallationAuditStorageStatus: {
+    ...responseExamples.getInstallationAuditStorageStatus,
+    databaseBytes: 8388608,
+    installationEventsPerSecond: null,
+    archive: {
+      ...responseExamples.getInstallationAuditStorageStatus.archive,
+      usedBytes: 2147483648,
+      capacityScope: "filesystem",
+      estimatedDaysLeft: null,
+      sampleWindowSeconds: null,
+      estimateScope: "controller_process",
+      progress: null,
+    },
+  },
 };
 
 export const errorExamples = {

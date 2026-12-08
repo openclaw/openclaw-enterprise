@@ -396,7 +396,7 @@ export function createBackgroundAuditDelivery(
       deliveryOptions?.onDisposition?.(event, outcome);
     },
     write: async (event, signal, content, replayRefs) => {
-      await withAuditClient(
+      return withAuditClient(
         auditPool,
         signal,
         async (lease) => {
@@ -454,6 +454,7 @@ export function createBackgroundAuditDelivery(
             for (let i = 0; i < lostContent; i++) {
               delivery.recordContentLoss("AUDIT_CONTENT_UNAVAILABLE");
             }
+            return retained ? undefined : ("suppressed" as const);
           } catch (error) {
             const transportError = lease.transportError();
             const uncertain =

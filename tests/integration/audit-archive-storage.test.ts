@@ -773,6 +773,26 @@ test("archive status preserves legacy full replies but rejects malformed new fie
     ["incomplete progress", { progress: {} }],
     ["non-string progress scope", { progress }],
     ["non-string archive state", { state: ["full"] }],
+    ["available exceeds total", { availableBytes: 65537 }],
+    ["used exceeds total", { usedBytes: 65537 }],
+    ["used overlaps available", { availableBytes: 900, totalBytes: 1000, usedBytes: 101 }],
+    [
+      "invalid oldest pending calendar date",
+      {
+        progress: {
+          ...progress,
+          scope: "installation",
+          pendingEvents: 1,
+          oldestPendingAt: "2026-02-30T00:00:00.000Z",
+        },
+      },
+    ],
+    [
+      "invalid last failure calendar date",
+      {
+        progress: { ...progress, scope: "installation", lastFailureAt: "2026-02-30T00:00:00.000Z" },
+      },
+    ],
   ] as const) {
     await t.test(name, async () => {
       body = {
@@ -785,6 +805,37 @@ test("archive status preserves legacy full replies but rejects malformed new fie
       assert.equal((await fetchArchiveStatus(url, "primary")).state, "unavailable");
     });
   }
+  body = {
+    state: "available",
+    locationId: "primary",
+    availableBytes: 800,
+    totalBytes: 1000,
+    usedBytes: 100,
+    progress: {
+      ...progress,
+      scope: "installation",
+      pendingEvents: 1,
+      oldestPendingAt: "2028-02-29T00:00:00.000Z",
+      lastFailureAt: "2028-02-29T01:00:00.000Z",
+    },
+  };
+  assert.equal(
+    (await fetchArchiveStatus(url, "primary")).state,
+    "available",
+    "reserved blocks are valid",
+  );
+  body = {
+    state: "available",
+    locationId: "primary",
+    availableBytes: null,
+    totalBytes: null,
+    usedBytes: null,
+  };
+  assert.equal(
+    (await fetchArchiveStatus(url, "primary")).state,
+    "available",
+    "unknown legacy capacity remains valid",
+  );
 });
 
 test("archive estimates require comparable, spaced capacity samples", () => {
@@ -825,14 +876,26 @@ test(
   async () => {
     // An owned, networkless tmpfs fixture reaches ENOSPC without filling the host disk.
     const source = join(process.cwd(), "packages/occ/src/state/audit-archive-storage.ts");
-    const script = `import { writeFileSync, statfsSync } from "node:fs";
+    const service = join(process.cwd(), "apps/controller/src/audit-archive/service.ts");
+    const script = `import { writeFileSync, statfsSync, mkdirSync } from "node:fs";
     import { createArchiveWriter } from "/storage.ts";
     try { writeFileSync("/archive/fill", Buffer.alloc(1024 * 1024)); } catch (e) { if (e.code !== "ENOSPC") throw e; }
     const status = await createArchiveWriter({ primary: "/archive" }).availability("primary");
     const fs = statfsSync("/archive", { bigint: true });
     if (status.state !== "full" || status.availableBytes !== Number(fs.bavail * fs.bsize) ||
         status.usedBytes !== Number((fs.blocks - fs.bfree) * fs.bsize) ||
-        status.totalBytes !== Number(fs.blocks * fs.bsize)) throw Error(JSON.stringify(status));`;
+        status.totalBytes !== Number(fs.blocks * fs.bsize)) throw Error(JSON.stringify(status));
+    mkdirSync("/work/node_modules/@openclaw-enterprise/occ", { recursive: true });
+    writeFileSync("/work/node_modules/@openclaw-enterprise/occ/package.json", JSON.stringify({ type: "module", exports: "./index.mjs" }));
+    writeFileSync("/work/node_modules/@openclaw-enterprise/occ/index.mjs", 'export * from "/storage.ts";');
+    const { startArchiveService, fetchArchiveStatus } = await import("/work/service.ts");
+    const progress = { scope: "archive_worker_process", pendingEvents: 2, oldestPendingAt: "2026-01-01T00:00:00.000Z", completedEvents: 3, lastFailureAt: "2026-01-02T00:00:00.000Z", reasonCode: "AUDIT_ARCHIVE_FULL" };
+    const writer = await startArchiveService({ role: "writer", directory: "/archive", locationId: "primary", host: "127.0.0.1", port: 0, progress: () => progress });
+    const writerUrl = "http://127.0.0.1:" + writer.address().port + "/internal/audit-archive/status";
+    const reader = await startArchiveService({ role: "reader", directory: "/archive", locationId: "primary", host: "127.0.0.1", port: 0, writerStatusUrl: writerUrl });
+    const observed = await fetchArchiveStatus("http://127.0.0.1:" + reader.address().port + "/internal/audit-archive/status", "primary");
+    if (observed.state !== "full" || JSON.stringify(observed.progress) !== JSON.stringify(progress)) throw Error(JSON.stringify(observed));
+    reader.closeAllConnections(); writer.closeAllConnections(); reader.close(); writer.close();`;
     await promisify(execFile)(
       "docker",
       [
@@ -844,6 +907,8 @@ test(
         "/archive:rw,size=64k",
         "--mount",
         `type=bind,src=${source},dst=/storage.ts,readonly`,
+        "--mount",
+        `type=bind,src=${service},dst=/work/service.ts,readonly`,
         process.env.NODE_BASE_IMAGE ?? "node:24-bookworm-slim",
         "node",
         "--input-type=module",

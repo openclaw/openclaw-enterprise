@@ -521,6 +521,21 @@ export async function checkDeletedAgentAudit(
       404,
       "the same retained item is permanently unavailable after purge",
     );
+    await waitUntil(
+      "the independent purge authorization record",
+      async () =>
+        (
+          await pool.query(
+            "SELECT 1 FROM occ.audit_events WHERE resource_kind='installation' AND action='audit.agent.deletion.requested' AND details->>'targetAgentId'=$1",
+            [agent.id],
+          )
+        ).rowCount === 1,
+    );
+    await waitUntil(
+      "the pre-measurement audit queue to drain",
+      () => fixture.state.auditDelivery.health().queuedEvents === 0,
+    );
+    const beforeLate = fixture.state.auditDelivery.health();
     const late = `aud_${randomUUID()}`;
     const barrier = `aud_${randomUUID()}`;
     for (const [id, resource] of [
@@ -544,6 +559,19 @@ export async function checkDeletedAgentAudit(
       async () =>
         (await pool.query("SELECT 1 FROM occ.audit_events WHERE id=$1", [barrier])).rowCount === 1,
     );
+    await waitUntil(
+      "the post-purge audit queue to drain",
+      () => fixture.state.auditDelivery.health().queuedEvents === 0,
+    );
+    const afterLate = fixture.state.auditDelivery.health();
+    assert.equal(
+      afterLate.deliveredEvents,
+      beforeLate.deliveredEvents + 1,
+      "only the retained barrier counts as confirmed delivery",
+    );
+    assert.equal(afterLate.lostEvents, beforeLate.lostEvents);
+    assert.equal(afterLate.unconfirmedEvents, beforeLate.unconfirmedEvents);
+    assert.equal(afterLate.failedDeliveries, beforeLate.failedDeliveries);
     assert.equal(
       (
         await pool.query("SELECT 1 FROM occ.audit_events WHERE id=ANY($1::text[])", [
@@ -552,16 +580,6 @@ export async function checkDeletedAgentAudit(
       ).rowCount,
       0,
       "queued or late writes cannot recreate purged evidence",
-    );
-    await waitUntil(
-      "the independent purge authorization record",
-      async () =>
-        (
-          await pool.query(
-            "SELECT 1 FROM occ.audit_events WHERE resource_kind='installation' AND action='audit.agent.deletion.requested' AND details->>'targetAgentId'=$1",
-            [agent.id],
-          )
-        ).rowCount === 1,
     );
   } finally {
     // Closing also rolls back the held insert if an earlier assertion failed.

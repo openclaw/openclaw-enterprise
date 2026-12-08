@@ -41,12 +41,12 @@ export interface BackgroundAuditDeliveryOptions {
     signal: AbortSignal,
     content?: readonly SealedAuditContent[],
     replayRefs?: readonly (string | null)[],
-  ) => Promise<void>;
+  ) => Promise<void | "suppressed">;
   readonly report?: (health: AuditDeliveryHealth) => void;
   /** One terminal disposition per ordinary event; callbacks cannot affect delivery. */
   readonly onDisposition?: (
     event: AuditEvent,
-    outcome: "delivered" | "lost" | "unconfirmed",
+    outcome: "delivered" | "suppressed" | "lost" | "unconfirmed",
   ) => void;
   readonly maxEvents?: number;
   readonly maxBytes?: number;
@@ -286,7 +286,10 @@ export class BackgroundAuditDelivery {
     return accepted;
   }
 
-  private disposition(event: AuditEvent, outcome: "delivered" | "lost" | "unconfirmed"): void {
+  private disposition(
+    event: AuditEvent,
+    outcome: "delivered" | "suppressed" | "lost" | "unconfirmed",
+  ): void {
     if (outcome === "delivered") {
       this.deliveredEvents++;
     }
@@ -463,13 +466,18 @@ export class BackgroundAuditDelivery {
     let delay = 0;
     try {
       item.attempts++;
-      await this.options.write(item.event, controller.signal, item.content, item.replayRefs);
+      const result = await this.options.write(
+        item.event,
+        controller.signal,
+        item.content,
+        item.replayRefs,
+      );
       if (this.closed || this.pending[0] !== item) {
         return;
       }
       this.remove(item);
       if (!item.gap) {
-        this.disposition(item.event, "delivered");
+        this.disposition(item.event, result === "suppressed" ? "suppressed" : "delivered");
       }
       this.queueGap(item.event.installationId);
       if (

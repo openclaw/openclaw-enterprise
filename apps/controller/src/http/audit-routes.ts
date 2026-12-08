@@ -201,6 +201,28 @@ export function registerAuditRoutes(options: AuditRoutesOptions): AuditRoutes {
     if (admitted?.method !== "session" || !auth) {
       throw failure(401, "UNAUTHENTICATED", "A human controller session is required.");
     }
+    const extended =
+      typeof request.headers.prefer === "string" &&
+      request.headers.prefer
+        .split(",")
+        .some((value) => value.trim().toLowerCase() === "audit-monitoring=extended");
+    const storageView = (
+      status: Awaited<ReturnType<OpenClawController["installationAuditStorageStatus"]>> & {
+        archive: ReturnType<typeof archiveSamples.observe>;
+      },
+    ) => {
+      if (extended) {
+        return status;
+      }
+      const {
+        databaseBytes: _database,
+        installationEventsPerSecond: _rate,
+        archive,
+        ...legacy
+      } = status;
+      const { state, locationId, availableBytes, totalBytes } = archive;
+      return { ...legacy, archive: { state, locationId, availableBytes, totalBytes } };
+    };
     const write = operation.method === "PUT";
     const namespace = operation.resourceKind === "namespace" ? params.namespaceId : undefined;
     const observe = (decision: DeployAgentAuthorization, target: ResourceRef, saved: unknown) =>
@@ -221,19 +243,19 @@ export function registerAuditRoutes(options: AuditRoutesOptions): AuditRoutes {
         if (operation.operationId === "getInstallationAuditStorageStatus") {
           if (options.auditArchiveStatus === undefined) {
             const initial = await controller.installationAuditStorageStatus(context.actorId, fence);
-            return {
+            return storageView({
               ...initial,
               archive: archiveSamples.observe(await archiveStatus(undefined), Date.now()),
-            };
+            });
           }
           await controller.authorizeInstallationAuditStatus(context.actorId, fence);
           const archive = await options.auditArchiveStatus();
           // Status I/O crosses the service boundary; check the session and exact grant again.
           const current = await controller.installationAuditStorageStatus(context.actorId, fence);
-          return { ...current, archive: archiveSamples.observe(archive, Date.now()) };
+          return storageView({ ...current, archive: archiveSamples.observe(archive, Date.now()) });
         }
         if (operation.operationId === "getInstallationAuditDeliveryHealth") {
-          return controller.installationAuditDeliveryHealth(
+          const health = await controller.installationAuditDeliveryHealth(
             context.actorId,
             fence,
             (decision, target, saved) =>
@@ -250,6 +272,19 @@ export function registerAuditRoutes(options: AuditRoutesOptions): AuditRoutes {
                 decision,
               ),
           );
+          if (extended) {
+            return health;
+          }
+          const {
+            oldestQueuedAt: _oldest,
+            oldestQueuedAgeSeconds: _age,
+            deliveredEvents: _delivered,
+            observedSince: _since,
+            eventsPerSecond: _rate,
+            lastFailureReasonCode: _lastReason,
+            ...writer
+          } = health.writer;
+          return { ...health, writer };
         }
         if (operation.operationId === "getInstallationAuditRetentionPolicy") {
           return controller.installationAuditRetentionPolicy(
@@ -286,6 +321,15 @@ export function registerAuditRoutes(options: AuditRoutesOptions): AuditRoutes {
             );
       });
       reply.header("cache-control", "no-store");
+      if (
+        operation.operationId === "getInstallationAuditDeliveryHealth" ||
+        operation.operationId === "getInstallationAuditStorageStatus"
+      ) {
+        reply.header("vary", "Prefer");
+        if (extended) {
+          reply.header("preference-applied", "audit-monitoring=extended");
+        }
+      }
       reply.send({ data, meta: { requestId: request.id } });
     } catch (error) {
       if (error instanceof RangeError) {

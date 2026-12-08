@@ -3842,6 +3842,12 @@ Get this controller process's audit writer health
 | --- | --- | --- |
 | `administer` | `installation` | `requested` |
 
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `prefer` | header | `string` | No | — | "audit-monitoring=extended" |
+
 ##### Responses
 
 | Status | Meaning |
@@ -3857,32 +3863,31 @@ Get this controller process's audit writer health
 
 **`200` response body:** `application/json`
 
-| Field | Type | Required | Constraints |
-| --- | --- | --- | --- |
-| `data` | `object` | Yes | — |
-| `data.scope` | `"controller_process"` | Yes | — |
-| `data.writer` | `object` | Yes | — |
-| `data.writer.deliveredEvents` | `integer` | Yes | minimum: 0 |
-| `data.writer.eventsPerSecond` | `number or null` | Yes | — |
-| `data.writer.failedDeliveries` | `integer` | Yes | minimum: 0 |
-| `data.writer.firstFailureAt` | `string (date-time)` | No | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
-| `data.writer.lastFailureAt` | `string (date-time)` | No | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
-| `data.writer.lastFailureReasonCode` | `string` | No | max length: 64 |
-| `data.writer.lostContentItems` | `integer` | Yes | minimum: 0 |
-| `data.writer.lostEvents` | `integer` | Yes | minimum: 0 |
-| `data.writer.observedSince` | `string (date-time)` | Yes | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
-| `data.writer.oldestQueuedAgeSeconds` | `number or null` | Yes | — |
-| `data.writer.oldestQueuedAt` | `string (date-time) or null` | Yes | — |
-| `data.writer.queuedBytes` | `integer` | Yes | minimum: 0 |
-| `data.writer.queuedEvents` | `integer` | Yes | minimum: 0 |
-| `data.writer.reasonCode` | `string` | No | max length: 64 |
-| `data.writer.state` | `"healthy" or "delayed" or "gap"` | Yes | — |
-| `data.writer.unconfirmedContentItems` | `integer` | Yes | minimum: 0 |
-| `data.writer.unconfirmedEvents` | `integer` | Yes | minimum: 0 |
-| `meta` | `object` | Yes | — |
-| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+Schema: `object or object`.
 
 Example response
+```json
+{
+  "data": {
+    "scope": "controller_process",
+    "writer": {
+      "failedDeliveries": 0,
+      "lostContentItems": 0,
+      "lostEvents": 0,
+      "queuedBytes": 0,
+      "queuedEvents": 0,
+      "state": "healthy",
+      "unconfirmedContentItems": 0,
+      "unconfirmedEvents": 0
+    }
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+Response with Prefer: audit-monitoring=extended
 ```json
 {
   "data": {
@@ -3985,6 +3990,12 @@ Get current audit storage usage and effective writer thresholds
 | --- | --- | --- |
 | `administer` | `installation` | `requested` |
 
+##### Parameters
+
+| Name | In | Type | Required | Constraints | Example |
+| --- | --- | --- | --- | --- | --- |
+| `prefer` | header | `string` | No | — | "audit-monitoring=extended" |
+
 ##### Responses
 
 | Status | Meaning |
@@ -4000,43 +4011,46 @@ Get current audit storage usage and effective writer thresholds
 
 **`200` response body:** `application/json`
 
-| Field | Type | Required | Constraints |
-| --- | --- | --- | --- |
-| `data` | `object` | Yes | — |
-| `data.archive` | `object` | Yes | — |
-| `data.archive.availableBytes` | `integer or null` | Yes | — |
-| `data.archive.capacityScope` | `"filesystem"` | Yes | — |
-| `data.archive.estimateScope` | `"controller_process"` | Yes | — |
-| `data.archive.estimatedDaysLeft` | `number or null` | Yes | — |
-| `data.archive.locationId` | `string or null` | Yes | — |
-| `data.archive.progress` | `object or null` | Yes | — |
-| `data.archive.sampleWindowSeconds` | `number or null` | Yes | — |
-| `data.archive.state` | `"disabled" or "available" or "missing" or "read_only" or "full" or "unavailable"` | Yes | — |
-| `data.archive.totalBytes` | `integer or null` | Yes | — |
-| `data.archive.usedBytes` | `integer or null` | Yes | — |
-| `data.databaseBytes` | `integer or null` | Yes | — |
-| `data.installationEventsPerSecond` | `null` | Yes | — |
-| `data.metadata` | `object` | Yes | — |
-| `data.metadata.auditEventsRelationBytes` | `integer or null` | Yes | — |
-| `data.metadata.descriptorsRelationBytes` | `integer or null` | Yes | — |
-| `data.metadata.maxBytes` | `integer or null` | Yes | — |
-| `data.metadata.maxBytesSource` | `"default" or "configured" or "unknown"` | Yes | — |
-| `data.metadata.totalRelationBytes` | `integer or null` | Yes | — |
-| `data.metadata.writerThresholdPercent` | `object` | Yes | — |
-| `data.metadata.writerThresholdPercent.allEvents` | `100` | Yes | — |
-| `data.metadata.writerThresholdPercent.descriptors` | `90` | Yes | — |
-| `data.metadata.writerThresholdPercent.gatewayRuntime` | `90` | Yes | — |
-| `data.metadata.writerThresholdPercent.openShell` | `75` | Yes | — |
-| `data.protectedContent` | `object` | Yes | — |
-| `data.protectedContent.capacityState` | `"configured" or "disabled"` | Yes | — |
-| `data.protectedContent.capturePolicyVersion` | `string` | Yes | min length: 1; max length: 100 |
-| `data.protectedContent.policyCapacityBytes` | `integer or null` | Yes | — |
-| `data.protectedContent.usedBytes` | `integer or null` | Yes | — |
-| `data.scope` | `"installation_database"` | Yes | — |
-| `meta` | `object` | Yes | — |
-| `meta.requestId` | `string` | Yes | pattern: `^req_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$` |
+Schema: `object or object`.
 
 Example response
+```json
+{
+  "data": {
+    "archive": {
+      "availableBytes": 8589934592,
+      "locationId": "primary",
+      "state": "available",
+      "totalBytes": 10737418240
+    },
+    "metadata": {
+      "auditEventsRelationBytes": 1048576,
+      "descriptorsRelationBytes": 65536,
+      "maxBytes": 1073741824,
+      "maxBytesSource": "default",
+      "totalRelationBytes": 1114112,
+      "writerThresholdPercent": {
+        "allEvents": 100,
+        "descriptors": 90,
+        "gatewayRuntime": 90,
+        "openShell": 75
+      }
+    },
+    "protectedContent": {
+      "capacityState": "disabled",
+      "capturePolicyVersion": "off",
+      "policyCapacityBytes": null,
+      "usedBytes": 0
+    },
+    "scope": "installation_database"
+  },
+  "meta": {
+    "requestId": "req_123e4567-e89b-42d3-a456-426614174000"
+  }
+}
+```
+
+Response with Prefer: audit-monitoring=extended
 ```json
 {
   "data": {

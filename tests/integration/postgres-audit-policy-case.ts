@@ -26,14 +26,18 @@ export async function checkAuditCapturePolicy(
     protectedContent: { newContentRetentionDays: null, capturePolicyVersion: "off" },
   });
   assert.equal((await app.inject({ method: "GET", url: healthPath })).statusCode, 401);
-  const initialHealth = await inject("GET", healthPath);
+  const initialHealth = await inject("GET", healthPath, undefined, app, {
+    prefer: "audit-monitoring=extended",
+  });
   assert.equal(initialHealth.statusCode, 200, initialHealth.body);
   assert.equal(initialHealth.json().data.scope, "controller_process");
   assert.equal(typeof initialHealth.json().data.writer.unconfirmedContentItems, "number");
   assert.equal(typeof initialHealth.json().data.writer.deliveredEvents, "number");
   assert.ok(initialHealth.json().data.writer.observedSince);
   assert.equal((await app.inject({ method: "GET", url: storagePath })).statusCode, 401);
-  const initialStorage = await inject("GET", storagePath);
+  const initialStorage = await inject("GET", storagePath, undefined, app, {
+    prefer: "audit-monitoring=extended",
+  });
   assert.equal(initialStorage.statusCode, 200, initialStorage.body);
   assert.equal(initialStorage.json().data.scope, "installation_database");
   assert.ok(
@@ -143,7 +147,9 @@ export async function checkAuditCapturePolicy(
           )
         ).rows[0].waiting,
     );
-    const blockedHealth = await inject("GET", healthPath);
+    const blockedHealth = await inject("GET", healthPath, undefined, app, {
+      prefer: "audit-monitoring=extended",
+    });
     assert.equal(blockedHealth.statusCode, 200, blockedHealth.body);
     assert.ok(blockedHealth.json().data.writer.queuedEvents >= 1);
     assert.ok(blockedHealth.json().data.writer.oldestQueuedAt);

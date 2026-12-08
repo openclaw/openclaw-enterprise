@@ -2815,6 +2815,35 @@ test("audit gaps distinguish rejected writes from uncertain acknowledgements and
   await queue.close();
 });
 
+test("deliberately suppressed audit events release their disposition without delivery or loss", async () => {
+  const dispositions: Array<[string, string]> = [];
+  const attempts: string[] = [];
+  const queue = new BackgroundAuditDelivery({
+    write: async (event) => {
+      attempts.push(event.id);
+      return event.id === "purged" ? "suppressed" : undefined;
+    },
+    onDisposition: (event, outcome) => {
+      dispositions.push([event.id, outcome]);
+    },
+  });
+  queue.enqueue(deliveryEvent("purged"));
+  queue.enqueue(deliveryEvent("retained"));
+  await waitFor("both terminal dispositions", () => (dispositions.length === 2 ? true : undefined));
+  assert.deepEqual(attempts, ["purged", "retained"]);
+  assert.deepEqual(dispositions, [
+    ["purged", "suppressed"],
+    ["retained", "delivered"],
+  ]);
+  const health = queue.health();
+  assert.equal(health.deliveredEvents, 1);
+  assert.equal(
+    health.failedDeliveries + health.lostEvents + health.unconfirmedEvents + health.queuedEvents,
+    0,
+  );
+  await queue.close();
+});
+
 test("queue age retains the oldest ordinary event when a newer gap is prioritized", async () => {
   let releaseFirst: (() => void) | undefined;
   let releaseGap: (() => void) | undefined;

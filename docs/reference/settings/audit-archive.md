@@ -57,7 +57,15 @@ on-demand checks.
 ## Check availability
 
 When Control Plane audit is enabled, an authorized administrator can call
-`GET /installation/audit-storage-status`. Its `archive` field reports
+`GET /installation/audit-storage-status`. Its default response retains the legacy shape.
+Send `Prefer: audit-monitoring=extended` for database size, throughput, archive usage,
+forecast and progress. The same preference enables delivery metrics on
+`GET /installation/audit-delivery-health`. An older controller ignores the header
+and returns the legacy response; clients must accept both shapes and treat omitted
+metrics as unknown. An upgraded controller confirms the preference with
+`Preference-Applied: audit-monitoring=extended`.
+
+The `archive` field reports
 `available`, `missing`, `read_only`, `full`, `unavailable`, or `disabled`,
 plus the location ID and observed filesystem capacity. A host-path provisioner
 may expose the whole node filesystem instead of the claim quota. A pending claim or

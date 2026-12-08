@@ -293,7 +293,7 @@ export function createRequestAudit(deps: RequestAuditDeps): RequestAudit {
           if (
             drainingDeliveries &&
             event.action === API_REQUEST_AUDIT_ACTIONS.result &&
-            outcome !== "delivered"
+            (outcome === "lost" || outcome === "unconfirmed")
           ) {
             drainDisposition ??= { event: result ?? event, outcome };
           }

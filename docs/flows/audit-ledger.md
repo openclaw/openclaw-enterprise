@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-08"
-last_updated_session: "authoring-run/afef62d4-fb41-4e9e-8627-62c969f4dec1"
+last_updated_session: "authoring-run/d4700ac2-c227-403e-8624-118f7ff34a5e"
 ---
 
 # Audit ledger flow
@@ -93,15 +93,11 @@ committed, the row is already present. The Job never queues a second copy.
 
 ### 3. An independent writer persists available evidence
 
-`packages/audit/src/background-delivery.ts:BackgroundAuditDelivery` bounds
-queued events and bytes, retries only the same event ID, reports failure and
-loss independently, and attempts a gap record after recovery. The API and
-worker compositions use a separate one-connection pool for audit writes.
-`appendAuditRow` checks scope, capacity, and duplicate identity. Those checks
-apply to the writer, never to permission for the originating action. A process
-crash can lose in-memory events; health counts only losses the process observed.
-A gap for exactly one lost or unconfirmed event may name its validated opaque
-audit event ID. Aggregate gaps and arbitrary identifiers never expose that field.
+`packages/audit/src/background-delivery.ts:BackgroundAuditDelivery` bounds the queue,
+retries evidence by ID, and reports failures independently through a separate pool.
+`appendAuditRow` checks scope, capacity and identity. A deliberate post-purge suppression
+releases its callback without delivery, loss or retry. Crashes can lose unobserved events.
+A singleton gap may name its validated event ID; aggregate gaps cannot.
 
 `packages/occ/src/audit-capture-observer.ts:AuditCaptureObserver` refreshes
 bounded Installation and Namespace snapshots in the background. It separately
@@ -227,16 +223,16 @@ observation separately. Evidence failure cannot revoke a permitted receipt or
 trigger a second send. Earlier `egress_send` records came from the retired Proxy;
 the native Credential Proxy does not issue those receipts.
 
-Installation status routes require a human session and `administer`. Health reports
-process-local counters independently of ledger writes; retention reads policy; storage
-measures database, audit, and encrypted usage. Deleted-Agent discovery reads durable
-tombstones with Namespace read, exact `read_audit`, and retained denies. It returns no content.
+Installation status requires a human session and `administer`. Health remains independent
+of ledger writes. `Prefer: audit-monitoring=extended` opts into monitoring fields;
+default responses retain their legacy shape. Deleted-Agent discovery requires Namespace
+read, exact `read_audit`, and retained denies; it returns no content.
 
 ### 8. Archive status does not gate Agent work
 
 `audit-archive.yaml` opts into one StatefulSet replica. Helm waits for its Pod. The reader mounts the retained disk read-only. Under the writer lock, `prepareArchiveVolume` checks identity. `packages/occ/src/state/audit-archive-storage.ts:createArchiveWriter` publishes synced files without replacement. `handleAuditPolicyOperation` rechecks authority after status I/O.
-`fetchArchiveStatus` preserves legacy capacity and rejects malformed fields.
-`BackgroundAuditDelivery.health` tracks FIFO and gap age. `ArchiveCapacitySamples` retains one sample.
+`fetchArchiveStatus` rejects inconsistent capacity or timestamps and preserves validated
+worker progress across local faults. `ArchiveCapacitySamples` retains one sample.
 
 ## Debugging and Verification
 
@@ -260,6 +256,8 @@ tombstones with Namespace read, exact `read_audit`, and retained denies. It retu
 - 2026-12-08 20:04: Trace the opt-in StatefulSet and volume identity. (authoring-run/814f7680-dc71-475f-9ebd-62c0bfae5007 - 2d0f55d9a24ec524ca37f9a122fdc23164f1904b)
 
 - 2026-12-08 15:56: Identify the archive writer source. (authoring-run/a410938a-a4f9-4586-a39c-5bc78c430935 - fec61fe88f4812e562be58a1c35dcd97e8d452f1)
+
+- 2026-12-08 14:46: Trace suppression, negotiated monitoring and archive validation. (authoring-run/d4700ac2-c227-403e-8624-118f7ff34a5e - 559fd880392f7afc15cd49fc0a45eb647feb6cef)
 
 - 2026-12-08 12:05: Integrate archive Job safety with monitoring and status compatibility. (authoring-run/afef62d4-fb41-4e9e-8627-62c969f4dec1 - 631a86932dd8987f59a6d5f975d3c1cd93d88f7c)
 

@@ -11,6 +11,12 @@ import {
 } from "../../apps/controller/src/audit-archive/service.ts";
 import pg from "pg";
 import { Check } from "typebox/value";
+import type { TSchema } from "typebox";
+import v1Monitoring from "../fixtures/audit-monitoring-v1.json" with { type: "json" };
+import {
+  InstallationAuditDeliveryHealthResponse,
+  InstallationAuditStorageStatusResponse,
+} from "../../packages/contracts/src/api/audit-policy.ts";
 
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
@@ -149,7 +155,46 @@ test(
     });
     t.after(() => proxy.close());
     const { agent, namespace, revision, createRequestId } = await deployAgent("Agent Audit Reader");
-    const archiveStatus = await inject("GET", "/installation/audit-storage-status");
+    const monitored = (path: string) =>
+      inject("GET", path, undefined, app, { prefer: "audit-monitoring=extended" });
+    for (const [key, path, schema] of [
+      ["health", "/installation/audit-delivery-health", InstallationAuditDeliveryHealthResponse],
+      ["storage", "/installation/audit-storage-status", InstallationAuditStorageStatusResponse],
+    ] as const) {
+      const legacy = await inject("GET", path);
+      const opted = await monitored(path);
+      assert.equal(legacy.statusCode, 200, legacy.body);
+      assert.equal(opted.statusCode, 200, opted.body);
+      const baseline = v1Monitoring[key];
+      assert.ok(Check(baseline.schema as TSchema, baseline.example), "old client and old server");
+      assert.ok(
+        Check(baseline.schema as TSchema, legacy.json()),
+        "old strict client and new default server",
+      );
+      assert.ok(
+        Check(schema, baseline.example),
+        "new client accepts an old server that ignores Prefer",
+      );
+      assert.ok(Check(schema, opted.json()), "new client and opted-in new server");
+      const malformed = structuredClone(opted.json());
+      if (key === "health") {
+        malformed.data.writer.deliveredEvents = -1;
+      } else {
+        malformed.data.archive.usedBytes = -1;
+      }
+      assert.equal(
+        Check(schema, malformed),
+        false,
+        "explicitly malformed monitoring fields are rejected",
+      );
+      assert.equal(
+        Check(baseline.schema as TSchema, opted.json()),
+        false,
+        "extended fields require opt-in",
+      );
+      assert.equal(opted.headers["preference-applied"], "audit-monitoring=extended");
+    }
+    const archiveStatus = await monitored("/installation/audit-storage-status");
     assert.equal(archiveStatus.statusCode, 200, archiveStatus.body);
     assert.equal(archiveStatus.json().data.archive.state, "available");
     assert.equal(archiveStatus.json().data.archive.capacityScope, "filesystem");
@@ -176,7 +221,7 @@ test(
     await new Promise<void>((resolve) => legacy.listen(0, "127.0.0.1", resolve));
     try {
       archiveUrl = `http://127.0.0.1:${serverPort(legacy)}/internal/audit-archive/status`;
-      const full = await inject("GET", "/installation/audit-storage-status");
+      const full = await monitored("/installation/audit-storage-status");
       assert.equal(full.statusCode, 200, full.body);
       assert.equal(full.json().data.archive.state, "full");
       assert.equal(full.json().data.archive.availableBytes, 0);
@@ -246,7 +291,7 @@ test(
     }
     // Detaching the archive changes its status, while the ordinary Agent deployment still succeeds.
     await rename(archiveDirectory, `${archiveDirectory}-detached`);
-    const unavailable = await inject("GET", "/installation/audit-storage-status");
+    const unavailable = await monitored("/installation/audit-storage-status");
     assert.equal(unavailable.json().data.archive.state, "missing");
     assert.equal(unavailable.json().data.archive.usedBytes, null);
     const other = await deployAgent("Other Agent");
@@ -383,7 +428,7 @@ test(
           () => state.auditDelivery.health().lostEvents > lossesBefore,
         );
         assert.deepEqual(await disclosure(permitted.json().meta.requestId), []);
-        const health = await inject("GET", "/installation/audit-delivery-health");
+        const health = await monitored("/installation/audit-delivery-health");
         assert.equal(health.statusCode, 200, health.body);
         assert.equal(health.json().data.writer.state, "gap");
         assert.ok(health.json().data.writer.lostEvents > lossesBefore);
