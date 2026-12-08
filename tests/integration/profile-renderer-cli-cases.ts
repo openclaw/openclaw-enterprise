@@ -1190,6 +1190,9 @@ export function registerCliCases(): void {
         for (const mountPath of [
           "/etc/openclaw/prepared-repository",
           "etc/openclaw/prepared-repository/",
+          "/etc/openclaw/audit-archive",
+          "etc/openclaw/audit-archive/nested-ca",
+          "/etc/openclaw",
           "/etc/company/postgres-ca",
         ]) {
           const directory = temporaryDirectorySync(t, "oce-prepared-ca-");
@@ -1201,7 +1204,11 @@ export function registerCliCases(): void {
             },
             repository: enabled ? repositoryConfiguration() : { enabled },
           };
-          if (enabled && mountPath.includes("prepared-repository")) {
+          if (
+            (enabled && mountPath.includes("prepared-repository")) ||
+            mountPath.includes("audit-archive") ||
+            mountPath === "/etc/openclaw"
+          ) {
             assert.throws(
               () => renderCli(profile, site, directory),
               (error) => {

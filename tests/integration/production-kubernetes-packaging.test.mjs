@@ -602,6 +602,89 @@ test("the chart refuses cluster API ports NetworkPolicy cannot use", tooling, as
   );
 });
 
+// The archive reader owns the only chart-rendered Secret; every other credential remains
+// operator-owned. Check the complete Secret object and every workload that can consume it.
+function assertArchiveCredentialIsolation(objects) {
+  const name = "openclaw-enterprise-audit-archive-read";
+  const volumeName = "audit-archive-credential";
+  const directory = "/etc/openclaw/audit-archive";
+  assert.deepEqual(
+    objects.filter(({ kind }) => kind === "Secret"),
+    [
+      {
+        apiVersion: "v1",
+        kind: "Secret",
+        metadata: {
+          name,
+          labels: {
+            "app.kubernetes.io/name": "openclaw-enterprise",
+            "app.kubernetes.io/instance": "oce",
+            "app.kubernetes.io/component": "audit-archive",
+            "app.kubernetes.io/managed-by": "Helm",
+          },
+        },
+        type: "Opaque",
+      },
+    ],
+  );
+  const consumers = [];
+  for (const object of objects) {
+    const pod =
+      object.kind === "CronJob"
+        ? object.spec.jobTemplate.spec.template.spec
+        : object.spec?.template?.spec;
+    if (!pod?.containers) {
+      continue;
+    }
+    const credentialVolumes = (pod.volumes ?? []).filter(
+      (volume) =>
+        volume.name === volumeName ||
+        volume.secret?.secretName === name ||
+        volume.projected?.sources?.some((source) => source.secret?.name === name),
+    );
+    for (const volume of credentialVolumes) {
+      assert.deepEqual(volume, {
+        name: volumeName,
+        secret: {
+          secretName: name,
+          optional: true,
+          defaultMode: 288,
+          items: [{ key: "credential", path: "credential" }],
+        },
+      });
+    }
+    const credentialMounts = [];
+    for (const container of [...(pod.initContainers ?? []), ...pod.containers]) {
+      const mounts = (container.volumeMounts ?? []).filter((mount) => mount.name === volumeName);
+      const env = (container.env ?? []).filter(
+        (entry) =>
+          entry.name.startsWith("OCC_AUDIT_ARCHIVE_READ_CREDENTIAL") ||
+          entry.valueFrom?.secretKeyRef?.name === name,
+      );
+      assert.ok(!(container.envFrom ?? []).some((entry) => entry.secretRef?.name === name));
+      if (mounts.length || env.length) {
+        assert.ok(
+          (object.kind === "Deployment" &&
+            object.metadata.name === "openclaw-enterprise-api" &&
+            container.name === "api") ||
+            (object.kind === "Job" &&
+              object.metadata.labels?.["app.kubernetes.io/component"] === "audit-archive" &&
+              container.name === "reader"),
+          `${object.kind} ${object.metadata.name}/${container.name} must not consume the archive credential`,
+        );
+        assert.deepEqual(mounts, [{ name: volumeName, mountPath: directory, readOnly: true }]);
+        assert.deepEqual(env, [
+          { name: "OCC_AUDIT_ARCHIVE_READ_CREDENTIAL_FILE", value: `${directory}/credential` },
+        ]);
+        credentialMounts.push(container.name);
+        consumers.push(container.name);
+      }
+    }
+    assert.equal(credentialVolumes.length, credentialMounts.length ? 1 : 0, object.metadata.name);
+  }
+  assert.deepEqual(consumers.sort(), ["api", "reader"]);
+}
+
 function routeNamespaceLabel(namespace, gatewayName) {
   return createHash("sha256").update(`${namespace}/${gatewayName}`).digest("hex").slice(0, 12);
 }
@@ -738,7 +821,7 @@ test("production Helm values example renders the backendless default chart", too
       ({ name, secret }) => name === "database-ca" && secret?.secretName === "occ-rds-ca",
     ),
   );
-  assert.equal(objects.filter(({ kind }) => kind === "Secret").length, 0);
+  assertArchiveCredentialIsolation(objects);
   assert.ok(!objects.some(({ metadata }) => metadata.name.endsWith("-api-chatgpt-egress")));
 });
 
@@ -2182,7 +2265,7 @@ test(
     assert.ok(!stdout.includes("OCC_INTERNAL_API_"));
     assert.ok(!stdout.includes("internal-admission"));
     assert.ok(!stdout.includes("bearer-token"));
-    assert.equal(objects.filter(({ kind }) => kind === "Secret").length, 0);
+    assertArchiveCredentialIsolation(objects);
     assert.ok(
       objects.some(
         ({ kind, metadata }) => kind === "NetworkPolicy" && metadata.name.endsWith("default-deny"),
@@ -2406,7 +2489,7 @@ test(
     const workerPod = findResourceByComponent(objects, "Deployment", "worker").spec.template.spec;
     assert.ok(!workerPod.volumes.some(({ name }) => name === "chatgpt-admin"));
     assert.ok(!workerPod.containers[0].volumeMounts.some(({ name }) => name === "chatgpt-admin"));
-    assert.equal(objects.filter(({ kind }) => kind === "Secret").length, 0);
+    assertArchiveCredentialIsolation(objects);
 
     // Operators bind the limited API role inside individual tenants; no cluster-wide binding is emitted.
     const roles = objects.filter(({ kind }) => kind === "ClusterRole");
@@ -2477,7 +2560,7 @@ test(
         assert.ok(!(container.env ?? []).some(({ name }) => signInEnv.test(name)));
       }
     }
-    assert.equal(objects.filter(({ kind }) => kind === "Secret").length, 0);
+    assertArchiveCredentialIsolation(objects);
   },
 );
 
@@ -3428,10 +3511,7 @@ test(
       configured.filter(({ kind }) => kind === "ConfigMap").map(({ metadata }) => metadata.name),
       ["openclaw-enterprise-audit-archive"],
     );
-    assert.equal(
-      configured.some(({ kind }) => kind === "Secret"),
-      false,
-    );
+    assertArchiveCredentialIsolation(configured);
   },
 );
 

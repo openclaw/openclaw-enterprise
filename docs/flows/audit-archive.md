@@ -1,7 +1,7 @@
 ---
 created: "2026-12-08"
 updated: "2026-12-08"
-last_updated_session: "authoring-run/79e9591d-ffc1-4cbc-988c-24d49eb0e1f0"
+last_updated_session: "authoring-run/5c1d962f-98d1-49ec-8181-3fba67a6ffb3"
 ---
 
 # Audit archive publication and retrieval flow
@@ -66,7 +66,7 @@ graph TD
 
 ### 5. The API reads one authorized scope
 
-`packages/occ/src/agent-audit-reader.ts:withEvidenceRead` holds the session, exact grants and Agent disposition, then asks State for a plan. `postgresUnifiedAudit` captures the catalog pointer and at most 128 hot candidates. It releases the transaction before calling the private reader. The reader accepts only authenticated encrypted requests from OCE, bounds message size and concurrency, rejects replay, and resolves catalog keys internally. The API never receives a user file key or mounts the volume.
+`packages/occ/src/agent-audit-reader.ts:withEvidenceRead` holds the session, exact grants and Agent disposition, then asks State for a plan. `postgresUnifiedAudit` captures the catalog pointer and at most 128 hot candidates. It releases the transaction before calling the private reader. The reader accepts only authenticated encrypted requests from OCE, bounds message size and concurrency, rejects replay, and resolves catalog keys internally. The API never receives a user file key or mounts the volume. `deploy/helm/openclaw-enterprise/templates/_helpers.tpl:openclaw.validate` reserves the chart-owned read Secret name and rejects database CA mounts that overlap the API credential directory or the publishing writer’s archive directory. The profile preflight checks the install-time credential boundary before emitting files.
 
 ### 6. State merges and confirms disclosure
 
@@ -91,6 +91,8 @@ graph TD
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-08 13:28: Trace independent archive credential ownership and database CA mount validation. (authoring-run/5c1d962f-98d1-49ec-8181-3fba67a6ffb3 - 160655e1c0ab57c58892e24dcafb70f62c455b80)
 
 - 2026-12-08 13:02: Reconcile private retrieval with guarded archive diagnostics and the API audit settings. (authoring-run/79e9591d-ffc1-4cbc-988c-24d49eb0e1f0 - c218480730f589ff6393fc6e703329dfa69ff8d8)
 

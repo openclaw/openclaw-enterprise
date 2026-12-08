@@ -209,15 +209,18 @@ export function registerDatabaseCaCases({
         ...gatewayRoutingValues,
         ...chatgptValues,
         ...executionClusterValues,
+        "auditArchive.publication.enabled": true,
+        "api.consoleTheme.configMapName": "occ-console-theme",
       };
-      for (const features of [
+      const configurations: ChartValues[] = [
         {},
         optionalFeatures,
         {
           "backend.openshell.clientSecretName": "dedicated-openshell-admin",
           "backend.openshell.operatorSecretName": "dedicated-openshell-operator",
         },
-      ]) {
+      ];
+      for (const features of configurations) {
         const objects = await resources((await render(features)).stdout);
         // Derive the existing mounts from shipped workloads, independently of the validation list.
         const paths = new Set(
@@ -226,13 +229,16 @@ export function registerDatabaseCaCases({
               const component = object.metadata.labels?.["app.kubernetes.io/component"];
               return (
                 ["Deployment", "Job"].includes(object.kind) &&
-                (component === "api" || component === "worker" || component === "initialization")
+                (component === "api" ||
+                  component === "worker" ||
+                  component === "initialization" ||
+                  (component === "audit-archive" && features["auditArchive.publication.enabled"]))
               );
             })
             .map((object) => podSpec(object, object.metadata.name))
             .flatMap((pod) => [...(pod.initContainers ?? []), ...pod.containers])
             .filter((container) =>
-              ["api", "worker", "migration", "bootstrap"].includes(container.name),
+              ["api", "worker", "migration", "bootstrap", "writer"].includes(container.name),
             )
             .flatMap((container) => (container.volumeMounts ?? []).map((mount) => mount.mountPath)),
         );
@@ -245,6 +251,7 @@ export function registerDatabaseCaCases({
             mountPath.slice(1),
             `${mountPath}/`,
             `${mountPath}/.`,
+            `${mountPath}/nested-ca`,
             `${mountPath}/../${mountPath.split("/").at(-1)}`,
             // The controller image links /var/run to /run, and the runtime follows it.
             ...(mountPath.startsWith("/run/") ? [`/var${mountPath}`] : []),
@@ -265,6 +272,34 @@ export function registerDatabaseCaCases({
           }
         }
       }
+      for (const [features, mountPath] of [
+        [{}, "/etc/openclaw"],
+        [{ "auditArchive.publication.enabled": true }, "/var/lib/openclaw"],
+      ] as const) {
+        await assert.rejects(
+          render({ ...features, ...databaseCaValues, "database.caMountPath": mountPath }),
+          /database.caMountPath.*distinct/,
+        );
+      }
+      // The credential and archive data paths are reserved only in a database client that mounts them.
+      for (const mountPath of [
+        "/etc/openclaw/audit-archive",
+        "/etc/openclaw/audit-archive/nested-ca",
+      ]) {
+        await render({
+          "auditArchive.enabled": false,
+          ...databaseCaValues,
+          "database.caMountPath": mountPath,
+        });
+      }
+      await render({
+        ...databaseCaValues,
+        "database.caMountPath": "/var/lib/openclaw/audit-archive",
+      });
+      await render({
+        ...databaseCaValues,
+        "database.caMountPath": "/etc/openclaw/audit-archive-other",
+      });
       // Paths reserved by optional features remain available when those features are disabled.
       for (const mountPath of [
         "/etc/openclaw/openshell",
@@ -279,6 +314,7 @@ export function registerDatabaseCaCases({
         "/etc/openclaw/gateway-api-key",
         "/etc/openclaw/gateway-ca",
         "/etc/openclaw/chatgpt",
+        "/etc/openclaw/console-theme",
         "/custom/database-ca",
         "custom/database-ca",
         "/custom/./database-ca",
@@ -395,6 +431,22 @@ export function registerDedicatedSecretCases({
         // The same values with distinct names render.
         await render({ ...gatewayRoutingValues, ...values });
       }
+      const archiveSecret = "openclaw-enterprise-audit-archive-read";
+      for (const [features, setting] of [
+        [{}, "installation.secretName"],
+        [{}, "database.secretName"],
+        [databaseCaValues, "database.caSecretName"],
+        [googleLoginValues, "auth.google.secretName"],
+        [chatgptValues, "backend.chatgpt.secretName"],
+        [gatewayRoutingValues, "gatewayRouting.private.apiKeySecretName"],
+        [productionCollectorValues, "logging.collector.envSecretName"],
+      ] as const) {
+        await assert.rejects(
+          render({ ...features, [setting]: archiveSecret }),
+          dedicatedSecretRefusal(setting, archiveSecret, "the chart-owned archive read credential"),
+        );
+      }
+      await render({ "auditArchive.enabled": false, "database.secretName": archiveSecret });
       // Without the ChatGPT Backend the chart does not reserve that name.
       await render({
         ...gatewayRoutingValues,

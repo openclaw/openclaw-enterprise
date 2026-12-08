@@ -489,6 +489,17 @@ test("archive chart upgrades opt in and selected or existing claims preserve own
     "retained-archive",
   );
   const disabled = await chart({ "auditArchive.enabled": false }, true);
+  assert.deepEqual(
+    disabled.filter((resource) => resource.kind === "Secret"),
+    [],
+  );
+  const disabledApi = named(disabled, "Deployment", "openclaw-enterprise-api")!.spec.template.spec;
+  assert.ok(!disabledApi.volumes.some((volume) => volume.name === "audit-archive-credential"));
+  assert.ok(
+    !disabledApi.containers[0]!.env.some((entry) =>
+      entry.name.startsWith("OCC_AUDIT_ARCHIVE_READ_CREDENTIAL"),
+    ),
+  );
   assert.equal(archiveJob(disabled), undefined);
   assert.equal(named(disabled, "ConfigMap", active.metadata.name), undefined);
   assert.equal(named(disabled, "PersistentVolumeClaim", active.metadata.name), undefined);

@@ -815,6 +815,11 @@ test(
         "etc/openclaw/installation",
         "/etc/openclaw/execution", // Profiles do not enable executionCluster mounts.
         "/etc/openclaw/installation",
+        "/etc/openclaw/audit-archive",
+        "etc/openclaw/audit-archive/./nested-ca",
+        "/etc/openclaw",
+        "/",
+        "/etc/openclaw/audit-archive-other",
         "/run/openclaw-worker",
         "/var/run/openclaw-worker", // The controller image links /var/run to /run.
         "/var/run/../run/openclaw-bootstrap", // Dot segments apply after the link.
@@ -841,6 +846,7 @@ test(
               "/etc/company/postgres-ca",
               "etc/company/postgres-ca",
               "/etc/openclaw/execution",
+              "/etc/openclaw/audit-archive-other",
             ].includes(mountPath),
           chartError,
         });
@@ -925,6 +931,10 @@ test(
       [
         "oce-agent-gateways-tls",
         "database.caSecretName must name a dedicated Secret; oce-agent-gateways-tls is also gatewayRouting.private.tlsSecretName",
+      ],
+      [
+        "openclaw-enterprise-audit-archive-read",
+        "database.caSecretName must name a dedicated Secret; openclaw-enterprise-audit-archive-read is also the chart-owned archive read credential",
       ],
     ];
     const cases: ParityCase[] = secretNames.map(([secretName, refusal]) => ({

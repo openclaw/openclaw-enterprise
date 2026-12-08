@@ -52,7 +52,7 @@ When Control Plane audit is enabled, an authorized administrator can call
 plus the location ID and observed filesystem capacity. A pending claim or
 unreachable service reports `unavailable`. These are point-in-time observations,
 not a promise that the next write will succeed. With audit off, inspect the claim
-and archive Pod directly; the private service exposes status at `/internal/audit-archive/status`. Its separate evidence endpoint requires an OCE-owned credential and authenticated encrypted requests. An independent scheduled Job initializes the chart-owned Secret. The API and reader mount it optionally and reload the credential for each read, so provisioning failure does not block startup and later recovery needs no reinstall. Offline and live manifests contain no credential value.
+and archive Pod directly; the private service exposes status at `/internal/audit-archive/status`. Its separate evidence endpoint requires an OCE-owned credential and authenticated encrypted requests. An independent scheduled Job initializes the chart-owned Secret. The API and reader mount it optionally and reload the credential for each read, so provisioning failure does not block startup and later recovery needs no reinstall. Offline and live manifests contain no credential value. The dedicated Secret name cannot be shared with another credential setting. When a database CA is configured, its mount must not equal, contain, or sit inside the active archive credential directory (`/etc/openclaw/audit-archive`) or the publishing writer’s archive directory (`/var/lib/openclaw/audit-archive`).
 
 During an upgrade, an older archive service can omit newer status fields. OCE
 reports those fields as unknown and preserves the validated state and capacity.

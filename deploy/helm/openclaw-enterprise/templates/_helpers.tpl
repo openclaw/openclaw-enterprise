@@ -552,8 +552,13 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- fail "database.caKey must be a simple basename" -}}
 {{- end -}}
 {{- include "openclaw.validateSecretKey" (dict "label" "database.caKey" "value" .Values.database.caKey) -}}
-{{- /* The CA is mounted in API, worker, migration and bootstrap. Kubernetes requires each container's mount paths to be unique. */ -}}
+{{- /* Reserve mounts in database clients only: API, worker, migration, bootstrap and, during publication, the archive writer. */ -}}
 {{- $reservedCaMounts := list "/etc/openclaw/installation" "/run/openclaw-worker" "/run/openclaw-bootstrap" -}}
+{{- if include "openclaw.auditArchive.enabled" . -}}
+{{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/audit-archive" -}}
+{{- if .Values.auditArchive.publication.enabled -}}{{- $reservedCaMounts = append $reservedCaMounts "/var/lib/openclaw/audit-archive" -}}{{- end -}}
+{{- end -}}
+{{- if .Values.api.consoleTheme.configMapName -}}{{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/console-theme" -}}{{- end -}}
 {{- if .Values.executionCluster.enabled -}}
 {{- $reservedCaMounts = append $reservedCaMounts "/etc/openclaw/execution" -}}
 {{- end -}}
@@ -599,7 +604,8 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- /* Linux kubelet makes relative mounts absolute; the runtime resolves dot segments, trailing slashes and image symlinks. Compare destinations without changing the emitted operator path. */ -}}
 {{- $caDestination := include "openclaw.runtimeMountDestination" .Values.database.caMountPath -}}
 {{- range $mount := $reservedCaMounts -}}
-{{- if eq $caDestination (include "openclaw.runtimeMountDestination" $mount) -}}
+{{- $mountDestination := include "openclaw.runtimeMountDestination" $mount -}}
+{{- if or (eq $caDestination $mountDestination) (eq $caDestination "/") (eq $mountDestination "/") (hasPrefix (printf "%s/" $mountDestination) $caDestination) (hasPrefix (printf "%s/" $caDestination) $mountDestination) -}}
 {{- fail "database.caMountPath must be distinct from other active mounts in the production database clients" -}}
 {{- end -}}
 {{- end -}}
@@ -747,6 +753,7 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- /* Dedicated Secrets (findings 1037, 1044, 1046, 1048, 1054): each Secret an enabled feature reads, or cert-manager writes, needs its own name. A shared Secret mounts other credentials into a component, is overwritten by cert-manager (the Gateway TLS and root CA), or turns its other entries into keys Envoy Gateway's apiKeyAuth accepts (gatewayRouting.private.apiKeySecretName). Chart-named and generated Secrets come first and the log collector's last, so a refusal names the operator's setting. The public CA settings (marked "ca") may share one Secret with each other, such as one trust bundle: each mounts only its selected key, which holds public data (finding 1059). They stay apart from database.secretName, whose migration URL key a matching CA key would mount into the API and worker. Each name must also be a Kubernetes resource name, so a malformed one fails here rather than when Kubernetes refuses the Pod or leaves it waiting for a Secret that cannot exist (finding 1066). */ -}}
 {{- $routing := .Values.gatewayRouting -}}
 {{- $roles := list -}}
+{{- if include "openclaw.auditArchive.enabled" . -}}{{- $roles = append $roles (list "the chart-owned archive read credential" "openclaw-enterprise-audit-archive-read") -}}{{- end -}}
 {{- $roles = append $roles (list "backend.openshell.clientSecretName" .Values.backend.openshell.clientSecretName) -}}
 {{- $roles = append $roles (list "backend.openshell.operatorSecretName" .Values.backend.openshell.operatorSecretName) -}}
 {{- if and .Values.controlPlaneAudit.enabled .Values.gatewayRouting.enabled -}}

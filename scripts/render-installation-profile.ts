@@ -721,6 +721,8 @@ function validateDatabaseCaMount(values: SecretValues, diagnostics: Errors) {
   // executionCluster override. Match the active database-client mounts only.
   const reserved = new Set([
     "/etc/openclaw/installation",
+    // Profiles are installation inputs; the chart enables archive storage on a new install.
+    "/etc/openclaw/audit-archive",
     "/run/openclaw-worker",
     "/run/openclaw-bootstrap",
     "/etc/openclaw/gateway-api-key",
@@ -741,7 +743,18 @@ function validateDatabaseCaMount(values: SecretValues, diagnostics: Errors) {
     reserved.add("/etc/openclaw/chatgpt");
   }
   const destination = runtimeMountDestination(values.database.caMountPath!);
-  if ([...reserved].some((path) => runtimeMountDestination(path) === destination)) {
+  if (
+    [...reserved].some((path) => {
+      const mount = runtimeMountDestination(path);
+      return (
+        destination === mount ||
+        destination === "/" ||
+        mount === "/" ||
+        destination.startsWith(`${mount}/`) ||
+        mount.startsWith(`${destination}/`)
+      );
+    })
+  ) {
     diagnostics.errors.push(
       "controlPlane.databaseCa.mountPath must be distinct from other active mounts in the production database clients.",
     );
@@ -1548,6 +1561,10 @@ function dedicatedSecrets(
     ...Object.entries(chartSecrets).map(
       ([role, name]) => [name, `${name} is also the chart's ${role} Secret`] as const,
     ),
+    [
+      "openclaw-enterprise-audit-archive-read",
+      "the chart-owned archive read credential uses this name",
+    ],
     [generated.tls, `the chart generates ${generated.tls} for the Gateway TLS certificate`],
     [generated.root, `the chart generates ${generated.root} for the Gateway root CA`],
     ...(values.logging.collector.enabled ? chartCollectorSecretNames : []).map(
