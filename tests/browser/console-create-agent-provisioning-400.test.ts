@@ -598,6 +598,7 @@ test("The pinned runtime lets the Console request dedicated OpenClaw provisionin
   await page.getByRole("button", { name: "Enter model ID manually", exact: true }).click();
   await page.getByLabel("Model ID", { exact: true }).fill("gpt-5");
   await page.getByLabel("Model ID", { exact: true }).press("Tab");
+  await page.getByLabel("Development mode").check();
   const response = await submitCreateAgent(page, fixture, namespace.id, {
     path: "agents/provision",
   });
