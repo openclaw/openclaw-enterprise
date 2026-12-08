@@ -5,7 +5,7 @@ published: false
 ---
 
 - **Cluster:** Kubernetes 1.35+, IPv4, enforced NetworkPolicies, and an explicitly selected context. Operator permissions to create namespaces, RBAC, Secrets, and storage claims.
-- **Routing:** Install a [patched Envoy Gateway](/guides/deploy/workspace-routing/#requirements), Gateway API, cert-manager and their CRDs. Require an accepted GatewayClass, approved internal HTTPS origin and exact IPv4 `/32` egress destinations. Supply public TLS and Ingress separately.
+- **Routing:** Install a [patched Envoy Gateway](/guides/deploy/workspace-routing/#requirements), Gateway API, cert-manager and their CRDs. Require an accepted GatewayClass, approved internal HTTPS origin and exact IPv4 `/32` egress destinations. If needed, supply public TLS and Ingress separately.
 - **Channels:** Before installing with channels enabled, [prepare managed channel egress](/guides/deploy/channel-egress/), including EnvoyPatchPolicy support and actual Pod, Service, and node address exclusions. Helm defaults channel egress on but does not install the Envoy controller or CRDs. Match the Helm and Installation settings; private workspace routing uses a separate fleet.
 - **Tools:** Helm, version-compatible kubectl, Python 3, jq, yq v4, Bash, and the [OCC CLI](/guides/cli/). Profile generation also needs Node.js `>=24.22.1 <26 || >=26.12.1`; manual YAML does not.
 - **Images:** Docker and Git for [image selection](/guides/deploy/published-images/), immutable controller/runtime digests, a matching checkout and chart, and [registry pull access](/guides/deploy/private-registry-images/) on every eligible node. Buildx is required only for source builds.
