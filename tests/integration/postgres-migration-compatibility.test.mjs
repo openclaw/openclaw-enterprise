@@ -1887,7 +1887,8 @@ test(
       [120, "preConfigurationCredentialSources"],
       [121, "preGitHubAssignmentVersion"],
       [122, "preStrandsBoxGitHubRepositoryReads"],
-      [123, "preNamespaceCleanupOwner"],
+      [123, "preSandboxPolicyCapacity"],
+      [124, "preNamespaceCleanupOwner"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3648,7 +3649,8 @@ test(
       [120, "preConfigurationCredentialSources"],
       [121, "preGitHubAssignmentVersion"],
       [122, "preStrandsBoxGitHubRepositoryReads"],
-      [123, "preNamespaceCleanupOwner"],
+      [123, "preSandboxPolicyCapacity"],
+      [124, "preNamespaceCleanupOwner"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6542,7 +6544,8 @@ test(
       [120, "preConfigurationCredentialSources"],
       [121, "preGitHubAssignmentVersion"],
       [122, "preStrandsBoxGitHubRepositoryReads"],
-      [123, "preNamespaceCleanupOwner"],
+      [123, "preSandboxPolicyCapacity"],
+      [124, "preNamespaceCleanupOwner"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6711,7 +6714,8 @@ test(
       [120, "preConfigurationCredentialSources"],
       [121, "preGitHubAssignmentVersion"],
       [122, "preStrandsBoxGitHubRepositoryReads"],
-      [123, "preNamespaceCleanupOwner"],
+      [123, "preSandboxPolicyCapacity"],
+      [124, "preNamespaceCleanupOwner"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7382,7 +7386,8 @@ test(
       [120, "preConfigurationCredentialSources"],
       [121, "preGitHubAssignmentVersion"],
       [122, "preStrandsBoxGitHubRepositoryReads"],
-      [123, "preNamespaceCleanupOwner"],
+      [123, "preSandboxPolicyCapacity"],
+      [124, "preNamespaceCleanupOwner"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7415,7 +7420,8 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
-                [123, "GRANT"],
+                [124, "GRANT"],
+                [123, "ALTER TABLE"],
                 [122, "CREATE FUNCTION"],
                 [121, "CREATE FUNCTION"],
                 // Fail after 0123 replaces the binding validator so rollback must restore it.
@@ -7436,7 +7442,14 @@ test(
                 [104, "ALTER TABLE"],
                 [103, "GRANT"],
                 [102, "CREATE FUNCTION"],
+
                 [101, "ALTER TABLE"],
+                [100, "CREATE FUNCTION"],
+                [99, "CREATE FUNCTION"],
+                [98, "CREATE FUNCTION"],
+                [97, "CREATE FUNCTION"],
+                [96, "ALTER TABLE"],
+
                 [95, "CREATE FUNCTION"],
                 [94, "ALTER TABLE"],
                 [93, "CREATE TRIGGER"],
@@ -8428,3 +8441,76 @@ if (
     },
   );
 }
+
+test(
+  "Policy capacity upgrade preserves a populated 32-addition row and admits 16,384",
+  requiresHistoryPostgres,
+  async (t) => {
+    const fixture = await migrationHistoryFixture();
+    const db = await historyDatabase(t, fixture, "policycapacity", { prefix: 123 });
+    const namespaceId = await seedCanonicalData(db, {
+      preset: true,
+      computeAdmission: true,
+      executionAdmission: true,
+      harnessSettings: true,
+    });
+    const additions = Array.from({ length: 16_385 }, (_, index) => ({
+      id: `capacity-${index}`,
+      binary: "/usr/bin/curl",
+      host: "example.org",
+      ports: [{ from: 443, to: 443 }],
+    }));
+    const read = async () =>
+      (
+        await db.app.query("SELECT * FROM occ.sandbox_policies WHERE namespace_id=$1 ORDER BY id", [
+          namespaceId,
+        ])
+      ).rows;
+    const write = (count) =>
+      db.app.query(
+        "UPDATE occ.sandbox_policies SET version=version+1, document=jsonb_set(jsonb_set(document,'{version}',to_jsonb(version+1)),'{additions}',$2::jsonb) WHERE namespace_id=$1",
+        [namespaceId, JSON.stringify(additions.slice(0, count))],
+      );
+    assert.ok((await read()).length > 0);
+    await write(32);
+    // Keep scoped repository grants while increasing ordinary network-rule capacity.
+    await db.app.query(
+      "UPDATE occ.sandbox_policies SET version=version+1, document=jsonb_set(jsonb_set(document,'{version}',to_jsonb(version+1)),'{repositoryNetworkPolicy}',$2::jsonb) WHERE namespace_id=$1",
+      [
+        namespaceId,
+        JSON.stringify([
+          {
+            repository: "example/project",
+            access: "read",
+            apiLimits: { issues: "none", pull_requests: "read" },
+          },
+        ]),
+      ],
+    );
+    const retained = await read();
+    await assert.rejects(write(33), {
+      code: "23514",
+      constraint: "sandbox_policies_document_valid",
+    });
+    assert.deepEqual(await read(), retained);
+    // Exercise the supported production migrator on populated released history, not selected SQL.
+    assert.deepEqual(await runHistoryMigration(db), {
+      ok: true,
+      history: "preSandboxPolicyCapacity",
+    });
+    assert.deepEqual(await read(), retained, "upgrade must preserve every policy column");
+    await write(33);
+    await write(16_384);
+    const maximum = await read();
+    assert.ok(maximum.every((row) => row.document.additions.length === 16_384));
+    await assert.rejects(write(16_385), {
+      code: "23514",
+      constraint: "sandbox_policies_document_valid",
+    });
+    assert.deepEqual(await read(), maximum);
+    assert.deepEqual(await runHistoryMigration(db, "production", "--check"), {
+      ok: true,
+      history: "completed",
+    });
+  },
+);

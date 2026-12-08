@@ -1441,30 +1441,33 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
       gatewayHelpers,
     );
   }
-  const approvedClient = "approved-gateway-client";
-  await kubectl(
-    "run",
-    approvedClient,
-    "--namespace",
-    platformNamespace,
-    `--image=${gatewayImage}`,
-    "--image-pull-policy=IfNotPresent",
-    "--restart=Never",
-    "--labels=app.kubernetes.io/name=approved-gateway-client",
-    "--command",
-    "--",
-    "node",
-    "-e",
-    `require("node:net").createServer((socket) => socket.end()).listen(${deniedPort}, "0.0.0.0")`,
-  );
-  await kubectl(
-    "wait",
-    "--namespace",
-    platformNamespace,
-    "--for=condition=Ready",
-    `pod/${approvedClient}`,
-    "--timeout=180s",
-  );
+  let approvedClient;
+  if (options.includeApprovedClient !== false) {
+    approvedClient = "approved-gateway-client";
+    await kubectl(
+      "run",
+      approvedClient,
+      "--namespace",
+      platformNamespace,
+      `--image=${gatewayImage}`,
+      "--image-pull-policy=IfNotPresent",
+      "--restart=Never",
+      "--labels=app.kubernetes.io/name=approved-gateway-client",
+      "--command",
+      "--",
+      "node",
+      "-e",
+      `require("node:net").createServer((socket) => socket.end()).listen(${deniedPort}, "0.0.0.0")`,
+    );
+    await kubectl(
+      "wait",
+      "--namespace",
+      platformNamespace,
+      "--for=condition=Ready",
+      `pod/${approvedClient}`,
+      "--timeout=180s",
+    );
+  }
   const [
     { default: pg },
     { BOOTSTRAP_DEFAULT_NAMESPACE_NAME, PostgresPlatformState },

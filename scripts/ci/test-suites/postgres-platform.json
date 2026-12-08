@@ -121,7 +121,7 @@
     {
       "path": "tests/integration/postgres-codex-pat-source.test.ts",
       "expectedTests": [
-        "a new TokenService PAT Source admits a Dedicated Codex Agent through the normal API"
+        "Dedicated Codex admits selected hosted plugin requests on the PAT or device login model binding"
       ]
     },
     {
@@ -374,7 +374,8 @@
     {
       "path": "tests/integration/postgres-agent-audit-read.test.ts",
       "expectedTests": [
-        "Agent audit pages require an exact current grant and a committed disclosure"
+        "Agent audit pages require an exact current grant and a committed disclosure",
+        "A deploy request identifies its admitted revision after a lost COMMIT reply"
       ]
     },
     {
