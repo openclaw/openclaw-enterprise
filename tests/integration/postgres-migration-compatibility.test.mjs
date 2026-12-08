@@ -1888,7 +1888,8 @@ test(
       [121, "preGitHubAssignmentVersion"],
       [122, "preStrandsBoxGitHubRepositoryReads"],
       [123, "preSandboxPolicyCapacity"],
-      [124, "preNamespaceCleanupOwner"],
+      [124, "preSandboxDeploymentNetworkGrants"],
+      [125, "preNamespaceCleanupOwner"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3650,7 +3651,8 @@ test(
       [121, "preGitHubAssignmentVersion"],
       [122, "preStrandsBoxGitHubRepositoryReads"],
       [123, "preSandboxPolicyCapacity"],
-      [124, "preNamespaceCleanupOwner"],
+      [124, "preSandboxDeploymentNetworkGrants"],
+      [125, "preNamespaceCleanupOwner"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6545,7 +6547,8 @@ test(
       [121, "preGitHubAssignmentVersion"],
       [122, "preStrandsBoxGitHubRepositoryReads"],
       [123, "preSandboxPolicyCapacity"],
-      [124, "preNamespaceCleanupOwner"],
+      [124, "preSandboxDeploymentNetworkGrants"],
+      [125, "preNamespaceCleanupOwner"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6715,7 +6718,8 @@ test(
       [121, "preGitHubAssignmentVersion"],
       [122, "preStrandsBoxGitHubRepositoryReads"],
       [123, "preSandboxPolicyCapacity"],
-      [124, "preNamespaceCleanupOwner"],
+      [124, "preSandboxDeploymentNetworkGrants"],
+      [125, "preNamespaceCleanupOwner"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7387,7 +7391,8 @@ test(
       [121, "preGitHubAssignmentVersion"],
       [122, "preStrandsBoxGitHubRepositoryReads"],
       [123, "preSandboxPolicyCapacity"],
-      [124, "preNamespaceCleanupOwner"],
+      [124, "preSandboxDeploymentNetworkGrants"],
+      [125, "preNamespaceCleanupOwner"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7420,7 +7425,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
-                [124, "GRANT"],
+                [125, "GRANT"],
                 [123, "ALTER TABLE"],
                 [122, "CREATE FUNCTION"],
                 [121, "CREATE FUNCTION"],
