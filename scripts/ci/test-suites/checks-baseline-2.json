@@ -126,7 +126,6 @@
     "tests/integration/ci-openshell.test.ts",
     "tests/conformance/repository-credentials-sessions.test.ts",
     "tests/conformance/repository-credentials-admission.test.ts",
-    "tests/integration/dev-codex-seccomp-failure.test.ts",
     "tests/conformance/runtime-probe-cpu-counter.test.ts",
     "tests/conformance/runtime-gateway-state-migration.test.ts",
     "tests/conformance/node-test-summary.test.ts",
@@ -270,9 +269,6 @@
       "path": "tests/integration/github-app-observer.test.ts"
     },
     {
-      "path": "tests/integration/dev-codex-seccomp-failure.test.ts"
-    },
-    {
       "path": "tests/integration/qa-repository-remote-cleanup.test.ts",
       "expectedTests": [
         "repository cleanup reconciles an unknown write and removes only the owned ref",
@@ -290,7 +286,7 @@
         "first-Agent admits dedicated Codex Control UI with OpenShell development state",
         "first-Agent validates launcher-owned HTTPS endpoints before external calls",
         "embedded first-Agent retries Deploy with the replaced Source after a lost reply",
-        "first-Agent runs psql through the k3d PostgreSQL StatefulSet",
+        "plain Codex first-Agent enrolls a Source only after a complete lookup",
         "first-Agent refuses missing or mismatched confirmed Installation state"
       ]
     },

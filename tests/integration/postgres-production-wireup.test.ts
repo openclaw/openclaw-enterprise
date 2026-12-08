@@ -12,13 +12,13 @@ import {
   record,
   records,
   text,
-  json,
   parsePrivateJson,
   row,
 } from "./postgres-production-sharing-cases.ts";
 import { join } from "node:path";
 import test from "node:test";
 import { createServer } from "node:net";
+import { apiAuditSettings } from "../../apps/controller/src/composition/control-plane-audit.ts";
 import { startApi } from "../../apps/controller/src/api-startup.ts";
 import { listen } from "../helpers/listen.ts";
 import { setEnvironment } from "../helpers/environment.ts";
@@ -57,7 +57,9 @@ import {
 } from "../../packages/occ/src/index.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 import { productionBootstrapEnvironment } from "../helpers/bootstrap-installation.mjs";
-import { waitUntil } from "../helpers/wait-for.ts";
+import { waitForLockWaiter } from "../helpers/postgres-locks.ts";
+import { disposableMigrationUrl, withPool } from "../helpers/postgres-database.mjs";
+import { waitFor, waitUntil, within } from "../helpers/wait-for.ts";
 import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
 
 const databaseUrl = process.env.OCC_PRODUCTION_WIREUP_DATABASE_URL;
@@ -649,7 +651,7 @@ test(
           );
           const closePool: (this: Pool) => Promise<void> = Pool.prototype.end;
           const observePool = t.mock.method(Pool.prototype, "end", function (this: Pool) {
-            events.push("pool");
+            events.push(this.options.max === 1 ? "audit pool" : "application pool");
             return closePool.call(this);
           });
           const config = {
@@ -687,8 +689,8 @@ test(
             } else {
               await assert.rejects(build, (error) => error === startup);
             }
-            assert.deepEqual(events, ["driver", "pool"]);
-            assert.equal(observePool.mock.callCount(), 1);
+            assert.deepEqual(events, ["driver", "audit pool", "application pool"]);
+            assert.equal(observePool.mock.callCount(), 2);
           } finally {
             observePool.mock.restore();
           }
@@ -780,6 +782,10 @@ test(
 
       const apiLog = memoryLog();
       const startupPhases: { phase: ProductionStartupPhase; durationMs: number }[] = [];
+      const startupDrivers = await productionDrivers({
+        includeDefaults: true,
+        configurationRoot: join(passwordDirectory, "configurations"),
+      });
       app = await composeProduction({
         mode: "production",
         host: "127.0.0.1",
@@ -789,10 +795,7 @@ test(
         nativeAdmin,
         onStartupPhase: (phase: ProductionStartupPhase, durationMs: number) =>
           startupPhases.push({ phase, durationMs }),
-        drivers: await productionDrivers({
-          includeDefaults: true,
-          configurationRoot: join(passwordDirectory, "configurations"),
-        }),
+        drivers: startupDrivers,
         logger: apiLog.logger,
       });
       assert.deepEqual(
@@ -1006,16 +1009,15 @@ test(
       assert.equal(customized.status, 200);
       // Roll Standard OpenClaw back to an earlier shipped version, as a Namespace seeded
       // by that release holds it. The restart below must refresh it in place.
-      const archivedPreset = async (path: string) =>
-        record(
-          json(
-            await readFile(
-              new URL(`../../deploy/presets/archive/${path}`, import.meta.url),
-              "utf8",
-            ),
-          ),
+      // The loader represents archived templates in the format the database upgrade preserves.
+      const archivedPreset = (file: string, version: string) => {
+        const preset = startupDrivers.bundledPresetVersions?.find(
+          (entry) => entry.file === file && entry.version === version,
         );
-      const earlierOpenClaw = await archivedPreset("standard-openclaw/ed4bae5153f86b94.json");
+        assert.ok(preset);
+        return preset;
+      };
+      const earlierOpenClaw = archivedPreset("standard-openclaw.json", "ed4bae5153f86b94");
       const rolledBack = await request("PATCH", `${presetPath}/${recordId(copiedOpenClaw)}`, {
         template: earlierOpenClaw.template,
       });
@@ -1206,7 +1208,7 @@ test(
       );
       // An earlier release seeded this default under a name the bundle no longer ships.
       // The Namespace is still provisioning, so write the row as that seeding did.
-      const earlierCodex = await archivedPreset("standard-codex/a07d1e2070d95c99.json");
+      const earlierCodex = archivedPreset("standard-codex.json", "a07d1e2070d95c99");
       await pool.query<Record<string, unknown>>(
         "INSERT INTO occ.presets (id, namespace_id, name, template, created_at) VALUES ($1, $2, $3, $4, now())",
         [
@@ -1370,13 +1372,17 @@ test(
       assert.equal(recordId(optedInBody.data), defaultNamespaceId);
       const requestId = optedIn.headers.get("x-request-id");
       assert.ok(requestId);
-      const optedInAudit = await pool.query(
-        `SELECT action, resource_kind, resource_id
+      const observer = pool;
+      const optedInAudit = await waitFor("opted-in request records", async () => {
+        const observed = await observer.query(
+          `SELECT action, resource_kind, resource_id
          FROM occ.audit_events
          WHERE kind = 'api_request' AND details->'__occAuditMetadata'->>'requestId' = $1
          ORDER BY occurred_at, id`,
-        [requestId],
-      );
+          [requestId],
+        );
+        return observed.rows.length >= 2 ? observed : undefined;
+      });
       assert.deepEqual(optedInAudit.rows, [
         {
           action: "openclaw.api.request.admitted",
@@ -1389,6 +1395,174 @@ test(
           resource_id: defaultNamespaceId,
         },
       ]);
+
+      const migrationUrl = disposableMigrationUrl(
+        process.env.OCC_PRODUCTION_WIREUP_MIGRATION_DATABASE_URL,
+        /^\/openclaw_ci_postgres_production_wireup_production_[a-f0-9]{12}$/,
+        "Only the dedicated disposable production fixture may lock the ledger.",
+        databaseUrl,
+      );
+      const iamPath = `/namespaces/${defaultNamespaceId}/iam`;
+      const agentId = recordId(defaultAgent.data);
+      const role = await request("POST", `${iamPath}/roles`, {
+        permissions: [{ action: "read_audit", resourceKind: "agent" }],
+      });
+      assert.equal(role.status, 201);
+      const grant = await request("POST", `${iamPath}/access-bindings`, {
+        subjectKind: "identity",
+        subjectId: recordId(row(identity)),
+        roleId: recordId(role.data),
+        resourceKind: "agent",
+        resourceId: agentId,
+      });
+      assert.equal(grant.status, 201);
+      for (const [mode, recording] of [
+        ["production", "default"],
+        ["production", "opt-in"],
+        ["development", "opt-in"],
+      ] as const) {
+        await t.test(
+          `${mode} (${recording}) permits mutations and concurrent reads while audit inserts are locked`,
+          async () => {
+            const drivers = await productionDrivers();
+            const config = {
+              host: "127.0.0.1" as const,
+              databaseUrl,
+              authSecret,
+              authBaseURL,
+              nativeAdmin,
+              ...apiAuditSettings(
+                mode,
+                recording === "default"
+                  ? {}
+                  : {
+                      OCC_CONTROL_PLANE_AUDIT_ENABLED: "true",
+                      OCC_CONTROL_PLANE_AUDIT_REQUIRE_DISCLOSURE_RECEIPT: "true",
+                    },
+              ),
+              poolMax: 1,
+            };
+            const isolated =
+              mode === "production"
+                ? await composeProduction({ ...config, mode, drivers })
+                : await composePostgresDevelopment({ ...config, mode }, drivers);
+            try {
+              const origin = await isolated.listen({ port: 0, host: "127.0.0.1" });
+              const transport = createConsoleFixtureTransport(authBaseURL, origin);
+              const read = (allowed = true) =>
+                transport.fetchThroughLoopback(
+                  new Request(
+                    `${authBaseURL}/installation`,
+                    allowed ? { headers: authenticatedHeaders(session) } : {},
+                  ),
+                );
+              const auditPage = () =>
+                transport.fetchThroughLoopback(
+                  new Request(
+                    `${authBaseURL}/namespaces/${defaultNamespaceId}/agents/${agentId}/audit-events`,
+                    { headers: authenticatedHeaders(session) },
+                  ),
+                );
+              if (recording !== "default") {
+                assert.equal((await auditPage()).status, 200);
+              }
+              const { ids, namespaceId } = await withPool(migrationUrl, async (migrator: Pool) => {
+                const lock = await migrator.connect();
+                try {
+                  await lock.query("BEGIN");
+                  await lock.query("LOCK TABLE occ.audit_events IN SHARE MODE");
+                  const holder = (await lock.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+                  const created = await within(
+                    transport.fetchThroughLoopback(
+                      new Request(`${authBaseURL}/namespaces`, {
+                        method: "POST",
+                        headers: {
+                          ...authenticatedHeaders(session),
+                          "content-type": "application/json",
+                        },
+                        body: JSON.stringify({ name: `Locked writer ${randomUUID()}` }),
+                      }),
+                    ),
+                    "Namespace creation under ledger lock",
+                  );
+                  assert.equal(created.status, 201);
+                  const namespaceId = recordId(record(await created.json()).data);
+                  assert.equal(
+                    (
+                      await observer.query("SELECT id FROM occ.namespaces WHERE id=$1", [
+                        namespaceId,
+                      ])
+                    ).rowCount,
+                    1,
+                  );
+                  const first = await within(read(), "first permitted read");
+                  assert.equal(first.status, 200);
+                  await waitForLockWaiter(
+                    observer,
+                    holder,
+                    "audit INSERT blocked behind our ledger lock",
+                    { queryLike: "INSERT INTO occ.audit_events%" },
+                  );
+                  // Both API compositions must enforce the receipt setting. The
+                  // same lock leaves ordinary reads and mutations available.
+                  if (recording !== "default") {
+                    const blocked = await auditPage();
+                    assert.equal(blocked.status, 503);
+                    assert.equal(record(await blocked.json()).data, undefined);
+                  }
+                  // The only business connection must remain usable even while the writer waits.
+                  const [denied, ...permitted] = await within(
+                    Promise.all([read(false), read(), read(), read()]),
+                    "concurrent reads with locked audit table",
+                  );
+                  assert.equal(denied.status, 401);
+                  const ids: string[] = [];
+                  for (const response of [first, ...permitted]) {
+                    assert.equal(response.status, 200);
+                    await assertBootstrapInstallationResponse(response);
+                    const id = response.headers.get("x-request-id");
+                    assert.ok(id);
+                    ids.push(id);
+                  }
+                  return { ids, namespaceId };
+                } finally {
+                  try {
+                    await lock.query("ROLLBACK");
+                  } finally {
+                    lock.release();
+                  }
+                }
+              });
+              await waitUntil("creation recorded after unlock", async () => {
+                const rows = await observer.query(
+                  "SELECT id FROM occ.audit_events WHERE action='openclaw.namespaces.create' AND resource_id=$1 AND outcome='success'",
+                  [namespaceId],
+                );
+                return rows.rowCount === 1;
+              });
+              if (recording === "default") {
+                // The default still records mutations without optional HTTP observations.
+                return;
+              }
+              await waitUntil("locked requests recorded after recovery", async () => {
+                const result = await observer.query(
+                  `SELECT details->'__occAuditMetadata'->>'requestId' AS id
+                FROM occ.audit_events WHERE action = 'openclaw.api.request.result'
+                  AND details->'__occAuditMetadata'->>'requestId' = ANY($1::text[])`,
+                  [ids],
+                );
+                if (result.rows.length < ids.length) {
+                  return false;
+                }
+                assert.deepEqual(result.rows.map(({ id }) => id).sort(), [...ids].sort());
+                return true;
+              });
+            } finally {
+              await isolated.close();
+            }
+          },
+        );
+      }
     } finally {
       if (app !== undefined) {
         await app.close();

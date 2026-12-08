@@ -13,7 +13,7 @@ import { agentRuntimeConfiguration } from "../../packages/occ/src/agent-harness-
 import { containerProgram } from "../conformance/kubernetes-workload-program-cases.ts";
 import type { CleanupRegistrar } from "../helpers/cleanup-registrar.ts";
 import { socketDirectory } from "../helpers/socket-directory.ts";
-import { gatewayRouting } from "../helpers/kubernetes-routed-scenarios.mjs";
+import { apiKeyAuth, gatewayRouting } from "../helpers/kubernetes-routed-scenarios.mjs";
 import { providerEndpointFixture } from "./kubernetes-provider-endpoint.mjs";
 
 type Context = Parameters<typeof strandsBoxResources>[0];
@@ -22,21 +22,33 @@ export function boxWorkspaceProgram(command: readonly string[]) {
   return containerProgram({ args: command.slice(command.indexOf("-e") + 1) });
 }
 
-export async function preparedHarness(): Promise<Context> {
-  return (await preparedHarnessFixture()).context;
+export async function preparedHarness(
+  delivery: "direct" | "interceptor" = "interceptor",
+): Promise<Context> {
+  return (await preparedHarnessFixture(undefined, undefined, { delivery })).context;
 }
 
 /** Prepares a Strands revision, optionally admitting a custom Configuration through `configureWith`. */
 export async function preparedHarnessFixture(
   configuration?: OpenClawConfigurationDocument,
   configureWith?: StrandsBoxSandboxDriver,
-  identity?: Pick<Context["revision"], "id" | "agentId" | "revision" | "servicePrincipalId">,
+  {
+    delivery = "interceptor",
+    identity,
+  }: {
+    delivery?: "direct" | "interceptor";
+    identity?: Pick<Context["revision"], "id" | "agentId" | "revision" | "servicePrincipalId">;
+  } = {},
 ) {
   // Capture the real Compute-generated launch description, including the
   // distinct model and transport keys in one revision-owned Secret.
   const fixture = providerEndpointFixture({
     servicePrincipalCredentials: { mode: "disabled" },
-    revisionOverrides: { ...identity, ...(configuration !== undefined && { configuration }) },
+    revisionOverrides: {
+      ...identity,
+      ...(configuration !== undefined && { configuration }),
+      harnessAuth: { ...apiKeyAuth, startup: { delivery, loginMode: "api_key" } },
+    },
   });
   if (configuration !== undefined && configureWith !== undefined) {
     // Admit the Configuration as the Agent workflow does, through the Sandbox Driver.

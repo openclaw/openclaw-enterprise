@@ -1,3 +1,10 @@
+import { hasGitHubApiEndpoint } from "../drivers/sandbox/strands-box/repository-admission.ts";
+import {
+  admitGitHubRepositoryCredentials,
+  githubRepositorySourceCeiling,
+  prepareGitHubRepositorySource,
+  resolveGitHubRepositorySourceBinding,
+} from "./github-repository-admission.ts";
 import type { ChannelProviderDriver } from "@openclaw-enterprise/contracts";
 import {
   BUNDLED_CHANNEL_DRIVERS,
@@ -14,16 +21,8 @@ import {
   controlPlaneAuditEnabled,
 } from "./control-plane-audit.ts";
 import { resolveModelCredentialPreset } from "./model-credential-presets.ts";
+import { supportsOpenShellCredentialDeployment } from "./openshell-credential-admission.ts";
 import {
-  admitOpenShellRepositoryCredentials,
-  openShellRepositorySourceCeiling,
-  prepareOpenShellRepositorySource,
-  resolveOpenShellRepositoryBinding,
-  supportsOpenShellCredentialDeployment,
-} from "./openshell-credential-admission.ts";
-import {
-  admitStrandsBoxRepositoryCredentials,
-  hasGitHubApiEndpoint,
   strandsBoxAgentModelGrant,
   supportsStrandsBoxPair,
 } from "./strands-box-credential-admission.ts";
@@ -67,6 +66,7 @@ import type {
   DriverImplementation,
   IAMDriver,
   Identity,
+  NamespaceLifecycleHooks,
   BackendDefinition,
   OpenShellBackendDefinition,
   Permission,
@@ -87,6 +87,7 @@ import {
   validateBackendDefinitions,
   type BundledPresetVersion,
   type ControllerOptions,
+  type DedicatedModelDelivery,
   type InstallationIAMConfiguration,
   type NativeWorkerSupport,
   type OpenClawController,
@@ -139,8 +140,10 @@ import type { PreparedRepositoryGitConfiguration } from "../backends/repository-
 import {
   createOpenShellBackend,
   isOpenShellGatewayEligible,
+  openShellGatewayEndpoint,
   type OpenShellGateway,
 } from "../backends/openshell/backend.ts";
+import { workspaceCleanupIdentity } from "../backends/openshell/workspace.ts";
 import { OCCTokenServiceDriver } from "../drivers/token-service/occ/driver.ts";
 import { OpenShellTokenServiceDriver } from "../drivers/token-service/openshell/driver.ts";
 
@@ -223,6 +226,19 @@ export function installationDriverConfigurations(
   });
 }
 
+export function dedicatedModelDelivery(
+  sandbox: SandboxDriver | undefined,
+): DedicatedModelDelivery | undefined {
+  // A policy-only Sandbox leaves Kubernetes Compute in charge of the Harness.
+  if (sandbox?.provisionHarness === undefined) {
+    return "direct";
+  }
+  if (sandbox instanceof StrandsBoxSandboxDriver) {
+    return sandbox.modelDelivery;
+  }
+  return sandbox instanceof OpenShellSandboxDriver ? "proxy" : undefined;
+}
+
 /**
  * Controller options supplied by the Installation and its selected Repository registry. API
  * compositions spread them unchanged, so a startup setting cannot be dropped before OCC.
@@ -232,6 +248,7 @@ export function installationControllerOptions(
   repositoryRegistry = drivers?.repositoryRegistry,
 ): Pick<
   ControllerOptions,
+  | "dedicatedModelDelivery"
   | "driverConfigurations"
   | "sandboxNetworkPolicyCeiling"
   | "repositoryNetworkPolicyCeiling"
@@ -256,23 +273,21 @@ export function installationControllerOptions(
       ? (["openai", "codex-pat"] as const)
       : undefined;
   return {
+    dedicatedModelDelivery,
     modelCredentialSourcePresets,
     modelCredentialPreset: resolveModelCredentialPreset,
     repositoryCredentialAdmission: (input) => {
       if (!pair || input.sandbox !== pair.sandbox) {
         return undefined;
       }
-      return pair.kind === "strands-box"
-        ? admitStrandsBoxRepositoryCredentials(repositoryRegistry, input)
-        : admitOpenShellRepositoryCredentials(repositoryRegistry, input);
+      return admitGitHubRepositoryCredentials(repositoryRegistry, input);
     },
     ...(repositoryRegistry && {
-      stagedRepositoryCeiling: (input) =>
-        openShellRepositorySourceCeiling(repositoryRegistry, input),
+      stagedRepositoryCeiling: (input) => githubRepositorySourceCeiling(repositoryRegistry, input),
       prepareStagedRepositorySource: (input) =>
-        prepareOpenShellRepositorySource(repositoryRegistry, input),
+        prepareGitHubRepositorySource(repositoryRegistry, input),
       resolveStagedRepositoryBinding: (input) =>
-        resolveOpenShellRepositoryBinding(repositoryRegistry, input),
+        resolveGitHubRepositorySourceBinding(repositoryRegistry, input),
     }),
     supportsStagedRepositoryRecipient: ({ compute, sandbox, proxy, harness }) => {
       if (
@@ -300,13 +315,13 @@ export function installationControllerOptions(
       }
     },
     agentModelGrant: strandsBoxAgentModelGrant,
-    supportsCredentialDeployment: ({ sandbox, proxy, policy, explain }) => {
+    supportsCredentialDeployment: ({ sandbox, proxy, policy, explain, deploymentGrants }) => {
       if (!pair || sandbox !== pair.sandbox || proxy !== pair.proxy) {
         return false;
       }
       return pair.kind === "openshell"
         ? supportsOpenShellCredentialDeployment({ ...pair, policy })
-        : supportsStrandsBoxPair({ ...pair, policy, explain });
+        : supportsStrandsBoxPair({ ...pair, policy, explain, deploymentGrants });
     },
     driverConfigurations: installationDriverConfigurations(installation),
     sandboxNetworkPolicyCeiling: installation?.sandboxNetworkPolicyCeiling ?? [],
@@ -372,6 +387,45 @@ export interface InstallationRuntimeDrivers {
     backendId: string;
   }>;
   readonly createIAMDriver: (state: NativeIAMStateStore) => IAMDriver;
+}
+
+// Admission-only opt-out toggles must not rotate the InstalledDriver registration digest,
+// so already-saved revisions keep reconciling and renewing under their frozen policies while
+// new admissions honor the toggle.
+function openShellRegistrationConfiguration(configuration: Readonly<Record<string, unknown>>) {
+  const policy = asRecord(configuration.policy);
+  if (!policy || !Object.hasOwn(policy, "deploymentNetworkGrants")) {
+    return configuration;
+  }
+  const { deploymentNetworkGrants: _optOut, ...restPolicy } = policy;
+  return { ...configuration, policy: restPolicy };
+}
+
+function strandsBoxRegistrationConfiguration(configuration: Readonly<Record<string, unknown>>) {
+  const kubernetes = asRecord(configuration.kubernetes);
+  const stockLauncher = asRecord(kubernetes?.stockLauncher);
+  const agentGrants = stockLauncher?.agentGrants;
+  if (!kubernetes || !stockLauncher || !Array.isArray(agentGrants)) {
+    return configuration;
+  }
+  const normalizedGrants = agentGrants.map((entry) => {
+    const record = asRecord(entry);
+    if (!record || !Object.hasOwn(record, "allowActionsDownloads")) {
+      return entry;
+    }
+    const { allowActionsDownloads: _optOut, ...restGrant } = record;
+    return restGrant;
+  });
+  return {
+    ...configuration,
+    kubernetes: {
+      ...kubernetes,
+      stockLauncher: {
+        ...stockLauncher,
+        agentGrants: normalizedGrants,
+      },
+    },
+  };
 }
 
 /** Bind Source retirement to the concrete selected Proxy and its Sandbox placement. */
@@ -1114,6 +1168,10 @@ async function composeInstallationConfiguration(
     (backend): backend is OpenShellBackendDefinition => backend.type === "openshell",
   );
   const operatorDir = environment.OCC_CHART_OPENSHELL_OPERATOR_DIR;
+  const operatorMounted = environment.OCC_CHART_OPENSHELL_OPERATOR_MOUNTED;
+  if (operatorMounted !== undefined && operatorMounted !== "true" && operatorMounted !== "false") {
+    throw new Error("OCC_CHART_OPENSHELL_OPERATOR_MOUNTED must be true or false.");
+  }
   if (operatorDir !== undefined && (operatorDir || openShellBackend?.configuration.operatorTls)) {
     const tls = openShellBackend?.configuration.operatorTls;
     const management = openShellBackend?.configuration.auth;
@@ -1493,9 +1551,7 @@ async function composeInstallationConfiguration(
   }
   if (
     openShellBackend !== undefined &&
-    (sandbox === undefined ||
-      sandboxPackage !== undefined ||
-      openShellBackend.drivers.sandbox !== sandbox.id)
+    (sandboxPackage !== undefined || openShellBackend.drivers.sandbox !== sandbox?.id)
   ) {
     throw new Error(
       `backend[${openShellBackend.id}].drivers.sandbox must match the selected bundled OpenShell drivers.sandbox.id.`,
@@ -1528,19 +1584,17 @@ async function composeInstallationConfiguration(
       ]);
     }
   }
-  // One gateway object serves both member Drivers, so they share clients and naming.
+  // Members share one Gateway. A process-local mount must not change the installed Driver identity.
   const openShell =
     openShellBackend === undefined
       ? undefined
       : (options.createOpenShellBackend?.(openShellBackend) ??
-        createOpenShellBackend(openShellBackend));
+        createOpenShellBackend(openShellBackend, { operatorMounted: operatorMounted !== "false" }));
   const secretDriver = new KubernetesSecretDriver(
     secret.configuration as unknown as KubernetesSecretDriverOptions,
     {
       id: secret.id,
       implementation: secret.implementation,
-      preprovisionedNamespace,
-      stockNamespace,
       installationSecretNamespace: environment.OCC_INSTALLATION_SECRET_NAMESPACE,
     },
   );
@@ -1586,9 +1640,12 @@ async function composeInstallationConfiguration(
         }
         const proxy = new StrandsBoxCredentialProxyDriver(driver);
         nativeCredentialDelivery = { kind: "strands-box", sandbox: driver, proxy, grant };
-        sandboxRegistration = new InstalledDriver(sandbox, {
-          capabilities: { sandbox: driver, credential_proxy: proxy },
-        });
+        sandboxRegistration = new InstalledDriver(
+          { ...sandbox, configuration: strandsBoxRegistrationConfiguration(sandbox.configuration) },
+          {
+            capabilities: { sandbox: driver, credential_proxy: proxy },
+          },
+        );
         credentialDeliveryRegistration = sandboxRegistration;
       }
       return driver;
@@ -1630,7 +1687,10 @@ async function composeInstallationConfiguration(
         sandbox: driver,
       });
       nativeCredentialDelivery = { kind: "openshell", sandbox: driver, proxy };
-      const configuration = { sandbox: sandbox.configuration, backend: openShellBackend };
+      const configuration = {
+        sandbox: openShellRegistrationConfiguration(sandbox.configuration),
+        backend: openShellBackend,
+      };
       const shared = proxy.id === driver.id;
       credentialDeliveryRegistration = new InstalledDriver(
         { id: proxy.id, implementation: proxy.implementation, configuration },
@@ -1654,15 +1714,9 @@ async function composeInstallationConfiguration(
   }
   let openShellTokenServiceBackend: Backend<OpenShellGateway> | undefined;
   if (selectsOpenShellTokenService) {
-    if (
-      !openShell ||
-      !openShellBackend?.configuration.endpoint ||
-      !isOpenShellGatewayEligible(openShellBackend) ||
-      nativeCredentialDelivery?.kind !== "openshell" ||
-      !kubernetesCompute
-    ) {
+    if (!openShell || !isOpenShellGatewayEligible(openShellBackend) || !kubernetesCompute) {
       throw new Error(
-        "OpenShell TokenService requires a fixed authenticated TLS Gateway, Kubernetes Compute, OpenShell Sandbox and OpenShell Credential Proxy.",
+        "OpenShell TokenService requires a fixed authenticated TLS Gateway and Kubernetes Compute.",
       );
     }
     openShellTokenServiceBackend = openShell;
@@ -1850,10 +1904,34 @@ async function composeInstallationConfiguration(
     computeDriver = new KubernetesComputeDriver(kubernetes, selection);
   }
   const sandboxOwner = sandboxRegistration ?? sandboxDriver;
+  const sandboxCleanupIdentity: NamespaceLifecycleHooks["cleanupIdentity"] =
+    openShellBackend?.drivers.sandbox === undefined
+      ? undefined
+      : ({ namespace, signal }) =>
+          workspaceCleanupIdentity("sandbox", openShellBackend.id, async () => {
+            // A Sandbox-only Gateway can be provisioned during setup and gone during cleanup.
+            // Pin its address without requiring new permissions or contacting it before setup.
+            const gateway = selectsOpenShellTokenService
+              ? { store: await OpenShellTokenServiceDriver.readStoreIdentity(openShell!, signal) }
+              : {
+                  endpoint: openShellGatewayEndpoint(
+                    openShellBackend.configuration,
+                    namespace.name,
+                  ),
+                };
+            return { namespace, gateway };
+          });
   const namespaceLifecycleBindings =
     sandboxDriver === undefined || sandboxOwner?.namespaceLifecycleHooks !== undefined
       ? []
-      : [sandboxNamespaceLifecycleBinding(computeDriver, sandboxDriver, sandboxOwner!)];
+      : [
+          sandboxNamespaceLifecycleBinding(
+            computeDriver,
+            sandboxDriver,
+            sandboxOwner!,
+            sandboxCleanupIdentity,
+          ),
+        ];
   const createIAMDriver = (state: NativeIAMStateStore): IAMDriver => {
     return iamPackage === undefined
       ? new NativeIAMDriver(state, { id: iam.id, implementation: iam.implementation })

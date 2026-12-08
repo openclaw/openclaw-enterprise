@@ -9,6 +9,7 @@ import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
 import type { InstallationIAMConfiguration } from "../../packages/occ/src/index.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { injectJson } from "../helpers/inject-json.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 
@@ -38,11 +39,11 @@ test(
   "a Namespace ServicePrincipal receives a configured Role through the real OCC API and CLI",
   { ...requiresPostgres, timeout: 120_000 },
   async (t) => {
-    const roleName = `namespace-secret-${randomUUID().slice(0, 8)}`;
+    const roleName = `namespace-configuration-${randomUUID().slice(0, 8)}`;
     const roleId = `role_config_${roleName}`;
     const rolePermissions = [
-      { action: "create", resourceKind: "secret" },
-      { action: "read", resourceKind: "secret" },
+      { action: "create", resourceKind: "configuration" },
+      { action: "read", resourceKind: "configuration" },
     ] as const;
     const iamConfiguration: InstallationIAMConfiguration = {
       roles: [{ id: roleName, permissions: rolePermissions }],
@@ -57,7 +58,7 @@ test(
     const { app, controller, inject, pool, principal, state } = appFixture;
     const createdNamespaces: string[] = [];
     const serviceKeyIds: string[] = [];
-    const secretIds: string[] = [];
+    const configurationIds: string[] = [];
     let bindingId: string | undefined;
     let testFailed = false;
     let testFailure: unknown;
@@ -116,17 +117,17 @@ test(
       serviceKeyIds.push(stringField(grantedKeyData, "id"), stringField(ungrantedKeyData, "id"));
       const grantedKey = stringField(grantedKeyData, "key");
       const ungrantedKey = stringField(ungrantedKeyData, "key");
-      const createSecret = (namespaceId: string, key: string, name: string) =>
-        injectJson(app, "POST", `/namespaces/${namespaceId}/secrets`, {
+      const configurationInput = {
+        kind: "agent",
+        values: createHarnessConfiguration("openclaw", "gpt-4.1"),
+      };
+      const createConfiguration = (namespaceId: string, key: string) =>
+        injectJson(app, "POST", `/namespaces/${namespaceId}/configurations`, {
           key,
-          body: { name, value: `test-secret-${randomUUID()}` },
+          body: configurationInput,
         });
 
-      const deniedBeforeGrant = await createSecret(
-        grantedNamespaceId,
-        grantedKey,
-        `before-grant-${randomUUID()}`,
-      );
+      const deniedBeforeGrant = await createConfiguration(grantedNamespaceId, grantedKey);
       assert.equal(deniedBeforeGrant.statusCode, 403, deniedBeforeGrant.body);
 
       const identities = await state.loadNativeIAMState(controller.installation.id);
@@ -194,40 +195,34 @@ test(
       );
       assert.deepEqual(JSON.parse(shown.stdout), binding);
 
-      const createdSecret = await createSecret(
-        grantedNamespaceId,
-        grantedKey,
-        `granted-${randomUUID()}`,
-      );
-      const createdSecretData = record(responseData(createdSecret, 201));
-      const secretId = stringField(createdSecretData, "id");
-      secretIds.push(secretId);
+      const createdConfiguration = await createConfiguration(grantedNamespaceId, grantedKey);
+      const createdConfigurationData = record(responseData(createdConfiguration, 201));
+      const configurationId = stringField(createdConfigurationData, "id");
+      configurationIds.push(configurationId);
       // A resource created later by the administrator has no creator grant for this principal.
-      const laterSecret = await inject("POST", `/namespaces/${grantedNamespaceId}/secrets`, {
-        name: `later-secret-${randomUUID()}`,
-        value: `test-secret-${randomUUID()}`,
+      const laterConfiguration = await inject(
+        "POST",
+        `/namespaces/${grantedNamespaceId}/configurations`,
+        configurationInput,
+      );
+      const laterConfigurationId = stringField(responseData(laterConfiguration, 201), "id");
+      configurationIds.push(laterConfigurationId);
+      const laterConfigurationPath = `/namespaces/${grantedNamespaceId}/configurations/${laterConfigurationId}`;
+      const readLaterConfiguration = await injectJson(app, "GET", laterConfigurationPath, {
+        key: grantedKey,
       });
-      const laterSecretId = stringField(responseData(laterSecret, 201), "id");
-      secretIds.push(laterSecretId);
-      const laterSecretPath = `/namespaces/${grantedNamespaceId}/secrets/${laterSecretId}`;
-      const readLaterSecret = await injectJson(app, "GET", laterSecretPath, { key: grantedKey });
-      assert.equal(stringField(responseData(readLaterSecret, 200), "id"), laterSecretId);
+      assert.equal(
+        stringField(responseData(readLaterConfiguration, 200), "id"),
+        laterConfigurationId,
+      );
 
-      const deniedUnselectedDelete = await injectJson(app, "DELETE", laterSecretPath, {
+      const deniedUnselectedDelete = await injectJson(app, "DELETE", laterConfigurationPath, {
         key: grantedKey,
       });
       assert.equal(deniedUnselectedDelete.statusCode, 403, deniedUnselectedDelete.body);
-      const deniedInOtherNamespace = await createSecret(
-        ungrantedNamespaceId,
-        grantedKey,
-        `other-namespace-${randomUUID()}`,
-      );
+      const deniedInOtherNamespace = await createConfiguration(ungrantedNamespaceId, grantedKey);
       assert.equal(deniedInOtherNamespace.statusCode, 403, deniedInOtherNamespace.body);
-      const deniedForOtherPrincipal = await createSecret(
-        ungrantedNamespaceId,
-        ungrantedKey,
-        `ungranted-${randomUUID()}`,
-      );
+      const deniedForOtherPrincipal = await createConfiguration(ungrantedNamespaceId, ungrantedKey);
       assert.equal(deniedForOtherPrincipal.statusCode, 403, deniedForOtherPrincipal.body);
 
       // The HTTP key has its own Namespace fence. Inspect the stored policy separately so
@@ -261,7 +256,7 @@ test(
         `/namespaces/${grantedNamespaceId}/iam/roles`,
         {
           name: `ns-reader-${randomUUID().slice(0, 8)}`,
-          permissions: [{ action: "read", resourceKind: "secret" }],
+          permissions: [{ action: "read", resourceKind: "configuration" }],
         },
       );
       const namespaceRoleId = stringField(responseData(namespaceRoleResponse, 201), "id");
@@ -280,7 +275,7 @@ test(
         `/namespaces/${grantedNamespaceId}/iam/roles/${namespaceRoleId}`,
       );
       assert.equal(removedNamespaceRole.statusCode, 204, removedNamespaceRole.body);
-      for (const target of [{ resourceKind: "secret" }, { resourceId: secretId }]) {
+      for (const target of [{ resourceKind: "configuration" }, { resourceId: configurationId }]) {
         const invalidTarget = await inject(
           "POST",
           `/namespaces/${grantedNamespaceId}/iam/access-bindings`,
@@ -335,13 +330,11 @@ test(
       );
       assert.equal(record(JSON.parse(removed.stdout)).id, createdBindingId);
       bindingId = undefined;
-      const deniedAfterRevoke = await createSecret(
-        grantedNamespaceId,
-        grantedKey,
-        `after-revoke-${randomUUID()}`,
-      );
+      const deniedAfterRevoke = await createConfiguration(grantedNamespaceId, grantedKey);
       assert.equal(deniedAfterRevoke.statusCode, 403, deniedAfterRevoke.body);
-      const deniedLaterRead = await injectJson(app, "GET", laterSecretPath, { key: grantedKey });
+      const deniedLaterRead = await injectJson(app, "GET", laterConfigurationPath, {
+        key: grantedKey,
+      });
       assert.equal(deniedLaterRead.statusCode, 403, deniedLaterRead.body);
 
       const events = await pool.query(
@@ -405,14 +398,14 @@ test(
         assert.equal(revoked.statusCode, 200, revoked.body);
       });
     }
-    for (const secretId of secretIds) {
+    for (const configurationId of configurationIds) {
       if (grantNamespaceId === undefined) {
         break;
       }
       await attemptCleanup(async () => {
         const deleted = await inject(
           "DELETE",
-          `/namespaces/${grantNamespaceId}/secrets/${secretId}`,
+          `/namespaces/${grantNamespaceId}/configurations/${configurationId}`,
         );
         assert.equal(deleted.statusCode, 204, deleted.body);
       });

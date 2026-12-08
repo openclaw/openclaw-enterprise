@@ -1,7 +1,7 @@
 ---
 created: 2026-09-30
-updated: 2026-11-29
-last_updated_session: authoring-run/cb397d4b-8f7b-4840-ab13-d0dd640f6e0d
+updated: "2026-12-07"
+last_updated_session: "authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667"
 ---
 
 # Agent runtime logs flow
@@ -37,10 +37,9 @@ graph TD
   E -->|Pod selected| G{"New view?"}
   E -->|No Pod| N
   F --> G
-  G -->|New or download| H[Write access audit]
+  G -->|New or download| H[Attempt access audit]
   G -->|Continuing poll| I{"Log source?"}
-  H -->|Written| I
-  H -->|Failed| J(["<b>HTTP 503</b><br/>No log content"])
+  H --> I
   I -->|Container| K["<b>Recheck Pod</b><br/>Read logs, re-read Pod"]
   I -->|Sandbox| L["<b>Resolve placement</b><br/>Sandbox Driver reads logs"]
   K --> M[Sanitize records]
@@ -52,7 +51,7 @@ graph TD
   classDef gate fill:#F7F1E5,stroke:#B3A078,color:#514532,stroke-width:1px
   class A,N api
   class C,E,F,H,K,L,M operation
-  class G,I,J gate
+  class G,I gate
   linkStyle default stroke:#8B949E,stroke-width:1px
 ```
 
@@ -110,8 +109,7 @@ A missing or expired cursor (one hour) or changed Pod name, container or
 within the view. OCC records the admitting action in
 `openclaw.agents.runtime_logs.view`.
 Continuing polls repeat authorization, admission and Pod checks without another
-access audit. Audit failure returns `503 RUNTIME_LOGS_AUDIT_UNAVAILABLE` before
-log reads. Compute rechecks revision labels, Pod UID and container, then
+access audit. An authorized read proceeds even if [audit delivery](audit-ledger.md) fails. Compute rechecks revision labels, Pod UID and container, then
 calls `readNamespacedPodLog` with `tailLines`, `sinceSeconds`,
 `previous`, a 1 MiB `limitBytes` and timestamps, and re-reads the Pod. A never-started
 container's exact kubelet `400` waiting-to-start Status (`PodInitializing`,
@@ -170,7 +168,7 @@ best-effort.
 `source=sandbox` skips Compute description. `runtime-logs/driver-read.ts:readSandboxLogs`
 selects the provisioning Driver. `runtime-logs/sandbox.ts:readSandboxLogPage`
 validates cursor and source and rejects `pod` or `previous=true`. Expiry starts a
-new view. After validation and any required audit, the read callback calls
+new view. After validation and any audit attempt, the read callback calls
 Compute's `resolveSandboxNamespace`, then the Sandbox Driver's `readSandboxLogs`.
 `OpenShellSandboxDriver.readSandboxLogs` derives the Sandbox name from the
 version and calls `GetSandboxLogs` through `openShellSandboxLogReader`, which
@@ -274,6 +272,8 @@ Driver failures use fixed `RUNTIME_LOGS_*` codes; requests have ten-second deadl
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
 
 - 2026-11-29 02:15: Explain how Follow scrolls during text selection. (authoring-run/cb397d4b-8f7b-4840-ab13-d0dd640f6e0d - bec40fef3fe06b08a984fe21905f32af76c287ee)
 

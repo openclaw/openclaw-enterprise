@@ -251,6 +251,40 @@ The rule uses the Repository grants saved with the Agent revision. Withdrawing
 the Git Source leaves this public rule in place. Deploy a revision without the
 grant to remove the rule.
 
+### GitHub Actions download egress
+
+OCC admits storage access when the GitHub App Source and Namespace registry
+permit Actions read or write, and Namespace and Agent API limits allow the same
+verified repository. Deployment enrollment requests only Actions read. The repository
+integration declares generic GET-only [deployment grants](../drivers/sandbox.md#optional-network-policy-operations).
+OCC freezes the approved policy in the Agent revision, separately from ordinary
+Agent additions and credential injection. Overlap with any injected host, port
+and path fails admission. Operators do not add these hosts to the Agent ceiling.
+
+Finding runs, jobs and signed URLs requires separate authenticated GitHub API
+access. Storage grants permit GET on any path of 141 exact hosts at TCP 443:
+`results-receiver.actions.githubusercontent.com` and
+`productionresultssa{0..19, 30..49, 100..199}.blob.core.windows.net`.
+They require no preceding redirect and do not bind a request to a run or
+repository. GitHub and its storage service authorize the download.
+
+[OpenShell](../drivers/openshell-sandbox.md#integration-deployment-grants) uses
+`/usr/local/bin/gh`, inspected HTTP and explicit HEAD denial. Use verified HTTPS:
+[OpenShell #6138](https://github.com/ai-openshell/openshell/pull/6138) tracks
+plaintext HTTP accepted on inspected port 443. Set
+`policy.deploymentNetworkGrants: false` to disable new admission.
+
+[Stock Strands Box](../drivers/strands-box.md) uses the whole-Agent subject,
+GET-only Cedar rules and no credential blocks. It requires
+`allowRepositoryAccess: true` and `public-https-443` mode. Set
+`allowActionsDownloads: false` to disable new admission; `pinned-endpoints`
+disables downloads entirely.
+
+Rules remain absent while idle and are removed with the repository binding,
+including Stop. Admission-only opt-outs preserve saved grants during recovery
+while Source, Namespace and Agent authority still covers the same repository.
+Recovery never expands the saved hosts or subject.
+
 <a id="api-limits"></a>
 <a id="preview-namespace-limits"></a>
 <a id="cut-over-existing-registrations"></a>

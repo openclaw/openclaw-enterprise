@@ -11,13 +11,13 @@ import type {
   IAMRoleResponse,
   NamespaceWire,
   Restriction,
-  SecretReference,
 } from "../../packages/contracts/src/index.ts";
 import type {
   InstallationIAMConfiguration,
   RemovedAccessBinding,
 } from "../../packages/occ/src/index.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
+import { waitFor } from "../helpers/wait-for.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { BINDING_SUBJECT_INELIGIBLE } from "../helpers/refusal-text.mjs";
 
@@ -27,7 +27,7 @@ const byId = (left: { id: string }, right: { id: string }) =>
 
 type BindingTarget = [
   subjectId: string,
-  resourceKind: "agent" | "agent_revision" | "secret",
+  resourceKind: "agent" | "agent_revision" | "configuration",
   resourceId: string,
 ];
 type Refusal = readonly [path: string, message: string];
@@ -57,15 +57,17 @@ interface DeletionAuditRow {
 }
 
 test(
-  "Agent delete audit lists every AccessBinding and Restriction the deletion finalizer removes",
+  "Agent deletion request does not predict finalizer removals or wait for audit enrichment",
   requiresPostgres,
   async (t) => {
-    const configuredRoleId = "role_config_agent_deletion_secret_creator";
-    const configuredRolePermissions = [{ action: "create", resourceKind: "secret" }] as const;
+    const configuredRoleId = "role_config_agent_deletion_configuration_creator";
+    const configuredRolePermissions = [
+      { action: "create", resourceKind: "configuration" },
+    ] as const;
     const iamConfiguration: InstallationIAMConfiguration = {
       roles: [
         {
-          id: "agent_deletion_secret_creator",
+          id: "agent_deletion_configuration_creator",
           permissions: configuredRolePermissions,
         },
       ],
@@ -79,13 +81,11 @@ test(
     });
     const {
       namespace,
-      secretRef,
       agent,
       revision,
     }: {
       namespace: Pick<NamespaceWire, "id">;
-      secretRef: Pick<SecretReference, "id">;
-      agent: Pick<AgentWire, "id">;
+      agent: Pick<AgentWire, "id" | "configurationId">;
       revision: Pick<AgentRevision, "id">;
     } = await deployAgent("Agent deletion audit");
     const [persistedAgent] = (
@@ -101,7 +101,7 @@ test(
     await state.transact((unit) =>
       unit.iamPolicy.putConfiguredRole({
         id: configuredRoleId,
-        name: "Agent deletion Secret creator",
+        name: "Agent deletion Configuration creator",
         permissions: configuredRolePermissions,
       }),
     );
@@ -132,7 +132,7 @@ test(
       permissions: [
         { action: "read", resourceKind: "agent" },
         { action: "read", resourceKind: "agent_revision" },
-        { action: "read", resourceKind: "secret" },
+        { action: "read", resourceKind: "configuration" },
       ],
     });
     assert.equal(role.statusCode, 201, role.body);
@@ -153,9 +153,9 @@ test(
     };
     await bind(principal.id, "agent", agent.id);
     await bind(principal.id, "agent_revision", revision.id);
-    await bind(servicePrincipalId, "secret", secretRef.id);
+    await bind(servicePrincipalId, "configuration", agent.configurationId);
     // A binding unrelated to the Agent survives its deletion and is not listed.
-    const unrelated = await bind(principal.id, "secret", secretRef.id);
+    const unrelated = await bind(principal.id, "configuration", agent.configurationId);
 
     // The bindings the deletion finalizer deletes, queried with the exact predicate of
     // occ.finalize_agent_deletion (migrations/0035). A migration that changes that
@@ -185,8 +185,7 @@ test(
         }))
         .sort(byId);
     const expected = await finalizerTargets();
-    // The Secret grant for the ServicePrincipal, plus the three bindings above.
-    assert.equal(expected.length, 4);
+    assert.equal(expected.length, 3);
     assert.equal(
       expected.some((binding) => binding.id === unrelated.id),
       false,
@@ -253,17 +252,18 @@ test(
 
     const deleting = await inject("DELETE", `/namespaces/${namespace.id}/agents/${agent.id}`);
     assert.equal(deleting.statusCode, 202, deleting.body);
-    const event = await pool.query<DeletionAuditRow>(
-      `SELECT details FROM occ.audit_events
+    const event = await waitFor("Agent deletion request record", async () => {
+      const observed = await pool.query<DeletionAuditRow>(
+        `SELECT details FROM occ.audit_events
        WHERE action = 'openclaw.agents.delete' AND resource_id = $1`,
-      [agent.id],
-    );
+        [agent.id],
+      );
+      return observed.rows.length >= 1 ? observed : undefined;
+    });
     assert.equal(event.rowCount, 1);
     const details = event.rows[0]?.details;
-    assert.ok(details?.accessBindingsRemovedOnCompletion);
-    assert.ok(details.restrictionsRemovedOnCompletion);
-    assert.deepEqual([...details.accessBindingsRemovedOnCompletion].sort(byId), expected);
-    assert.deepEqual([...details.restrictionsRemovedOnCompletion].sort(byId), expectedRestrictions);
+    assert.equal(details?.accessBindingsRemovedOnCompletion, undefined);
+    assert.equal(details?.restrictionsRemovedOnCompletion, undefined);
 
     // The deleting Agent admits no new binding the list would miss.
     const deletedTarget: Refusal = [
@@ -273,7 +273,12 @@ test(
     const refusedBindings: readonly [...BindingTarget, Refusal][] = [
       [principal.id, "agent", agent.id, deletedTarget],
       [principal.id, "agent_revision", revision.id, deletedTarget],
-      [servicePrincipalId, "secret", secretRef.id, ["/subjectId", BINDING_SUBJECT_INELIGIBLE]],
+      [
+        servicePrincipalId,
+        "configuration",
+        agent.configurationId,
+        ["/subjectId", BINDING_SUBJECT_INELIGIBLE],
+      ],
     ];
     for (const [subjectId, resourceKind, resourceId, [path, message]] of refusedBindings) {
       const refused = await inject(

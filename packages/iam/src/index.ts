@@ -202,16 +202,14 @@ export function createAuthPrincipalSeed(
         action,
         resourceKind: "namespace" as const,
       })),
-      ...(["configuration", "service_account", "secret", "preset"] as const).flatMap(
-        (resourceKind) =>
-          (["create", "read", "update", "delete"] as const).map((action) => ({
-            action,
-            resourceKind,
-          })),
+      ...(["configuration", "service_account", "preset"] as const).flatMap((resourceKind) =>
+        (["create", "read", "update", "delete"] as const).map((action) => ({
+          action,
+          resourceKind,
+        })),
       ),
       { action: "read", resourceKind: "sandbox_policy" },
       { action: "update", resourceKind: "sandbox_policy" },
-      { action: "operate", resourceKind: "secret" },
       ...(["create", "read", "update", "delete", "operate"] as const).map((action) => ({
         action,
         resourceKind: "credential_source" as const,
@@ -304,7 +302,6 @@ const MANAGED_RESOURCE_KINDS: readonly ManagedIAMResourceKind[] = [
   "configuration",
   "credential_source",
   "sandbox_policy",
-  "secret",
   "service_account",
 ];
 
@@ -864,7 +861,6 @@ function validRequest(request: AuthorizationRequest): boolean {
       isNonEmptyString(request.resource.namespaceId)) &&
     (request.resource.kind !== "service_account" ||
       isNonEmptyString(request.resource.namespaceId)) &&
-    (request.resource.kind !== "secret" || isNonEmptyString(request.resource.namespaceId)) &&
     (!["credential_source", "sandbox_policy"].includes(request.resource.kind) ||
       isNonEmptyString(request.resource.namespaceId)) &&
     (request.parentAgentId === undefined ||
@@ -902,7 +898,9 @@ function isDirectAgentAuditBinding(identity: Identity, binding: AccessBinding): 
     identity.kind === "principal" &&
     binding.subjectKind === "identity" &&
     binding.namespaceId !== undefined &&
-    binding.resourceKind === "agent"
+    binding.resourceKind === "agent" &&
+    typeof binding.resourceId === "string" &&
+    binding.resourceId.length > 0
   );
 }
 
@@ -967,7 +965,9 @@ function evaluateValidatedAuthorization(
   ];
   for (const binding of subjectBindings) {
     if (
-      (request.action === "read_audit" || request.action === "read_audit_content") &&
+      (request.action === "read_audit" ||
+        request.action === "read_audit_content" ||
+        request.action === "delete_audit") &&
       (request.resource.kind !== "agent" || !isDirectAgentAuditBinding(identity, binding))
     ) {
       continue;
@@ -1073,7 +1073,11 @@ function effectiveGrants(identity: Identity, policy: NativeIAMPolicy): Effective
         resourceKind: binding.resourceKind,
         resourceId: binding.resourceId,
         permissions: role.permissions.filter((permission) => {
-          if (permission.action === "read_audit" || permission.action === "read_audit_content") {
+          if (
+            permission.action === "read_audit" ||
+            permission.action === "read_audit_content" ||
+            permission.action === "delete_audit"
+          ) {
             return (
               permission.resourceKind === "agent" && isDirectAgentAuditBinding(identity, binding)
             );

@@ -32,7 +32,6 @@ grant both the same administrator Role.
 | `installation`                               | `administer`, `read`                                                                     |
 | `namespace`                                  | `create`, `read`, `delete`, `publish_plugins`                                            |
 | `configuration`, `preset`, `service_account` | `create`, `read`, `update`, `delete`                                                     |
-| `secret`                                     | `create`, `read`, `update`, `delete`, `operate`                                          |
 | `credential_source`                          | `create`, `read`, `update`, `delete`, `operate`                                          |
 | `agent`                                      | `create`, `read`, `update`, `delete`, `deploy`, `operate`, `administer`, `manage_policy` |
 | `agent_revision`                             | `read`                                                                                   |
@@ -193,7 +192,7 @@ write before calling the Driver, so a later denial cannot leave an external gran
 
 Human-session policy mutations retain the assigning session through the transaction.
 Completed revocation prevents a pending write. PostgreSQL validates session expiry
-during COMMIT and rolls back policy and its success audit if the session expired.
+during COMMIT and rolls back policy if the session expired. State discards the staged success event.
 A protected write may finish before logout completes.
 See the [Namespace IAM flow](../flows/namespace-iam-policy.md) for the implementation.
 
@@ -217,20 +216,17 @@ It does not create identities or keys, or bind human or Agent identities.
 
 Every operation requires Installation `administer` and exact Namespace `read`,
 checked by the selected IAM Driver against applicable Restrictions. Exact-target
-binding creation also requires `read` on its target; the targetless form does not.
+binding creation requires target `read`. A binding to a deleted Agent skips
+target `read` and accepts only Agent audit permissions.
 
 `create` is checked on the Namespace collection. Namespace Roles and exact-
 target bindings cannot grant it. The targetless form grants configured `create`
 actions to its non-Agent ServicePrincipal for matching resource kinds in this
 Namespace. Exact-target creation rejects a Role without a Permission for its
-target kind at `/roleId`. Only Installation administrators can delegate. A
-selected Driver without transactional binding support returns `503
-DEPENDENCY_UNAVAILABLE`; OCC does not substitute native IAM.
+target kind at `/roleId`. Without transactional Driver support, OCC returns `503 DEPENDENCY_UNAVAILABLE`.
 
-These interfaces summarize the [HTTP creation bodies](../../packages/contracts/src/api/common.ts).
-Exact-target requests require both target fields; configured ServicePrincipal
-requests omit both. OCC supplies the `id` and `namespaceId`; extra fields are
-rejected.
+The [HTTP schemas](../../packages/contracts/src/api/common.ts) require both
+target fields or neither. OCC assigns the binding ID and uses the path Namespace.
 
 ```ts
 import type { ManagedIAMResourceKind, PermissionAction } from "@openclaw-enterprise/contracts";
@@ -252,31 +248,51 @@ interface CreateAccessBindingRequest {
 }
 ```
 
-Roles require 1–64 unique supported action/kind pairs. Unsupported pairs return
-`400 INVALID_REQUEST` at `/permissions`; Namespace Roles reject `create` at
-`/permissions/<i>/action`. The targetless form cannot bind a Group or Namespace
-Role.
+Namespace Roles require 1–64 unique supported permissions and reject `create`.
 
-For an Installation-configured Role with `secret:create`, send this targetless
-AccessBinding body:
+To let an Agent use one model Source, POST this Role body to
+`/namespaces/:namespaceId/iam/roles`:
+
+```json
+{
+  "name": "Use a model Source",
+  "permissions": [{ "action": "operate", "resourceKind": "credential_source" }]
+}
+```
+
+Then POST this AccessBinding body to
+`/namespaces/:namespaceId/iam/access-bindings` in the same Namespace, replacing
+placeholders with the returned Role's `id`, the Agent's immutable
+`servicePrincipalId`, and the Source ID:
+
+```json
+{
+  "subjectKind": "identity",
+  "subjectId": "<agent-service-principal-id>",
+  "roleId": "<role-id>",
+  "resourceKind": "credential_source",
+  "resourceId": "<source-id>"
+}
+```
+
+The Role permits Source use. The binding limits that permission to one Source.
+With managed transactional Native IAM, OCC can
+[grant access at deployment](authorization/default-users.md#grant-an-agent-its-credentials-at-deployment).
+Otherwise the selected IAM policy must already allow the Agent to use that Source.
+For the CLI procedure, see [Let an Agent use a Source](../guides/topics/iam.md#let-an-agent-use-a-source).
+
+To grant a Namespace ServicePrincipal `configuration:create` through an
+Installation-configured Role, send the following AccessBinding body:
 
 ```json
 {
   "subjectKind": "identity",
   "subjectId": "<namespace-service-principal-id>",
-  "roleId": "role_config_secret_creator"
+  "roleId": "role_config_configuration_creator"
 }
 ```
 
-This grants `secret:create` in the Namespace. Add `secret:read` to the Role if
-the identity also needs to read those Secrets. List, get or delete the binding
-to inspect or revoke it.
-
-For an Agent Secret grant, the Role names the `secret` kind and the binding
-limits it to one Secret ID. See [Let an Agent use a Secret](../guides/topics/iam.md#let-an-agent-use-a-secret)
-for the CLI procedure and deployment behavior.
-
-The subject must be an existing human Principal or a ServicePrincipal in the
+For an exact target, the subject must be an existing human Principal or a ServicePrincipal in the
 path Namespace, by its ID: an email address is refused with a message that says
 to use the person's `principalId`. A human does not need a separate Namespace
 ServicePrincipal.
@@ -287,9 +303,8 @@ ServiceAccount resource is not an IAM identity. Caller IDs, scope, wildcard
 targets, Groups, and unknown permissions are rejected. An invalid Permission,
 or a subject, Role or target that is not usable in the path Namespace (including an Agent being
 deleted), returns `400 INVALID_REQUEST` with the offending field as the detail
-path. Native IAM commits validated policy and its
-attributable audit event together; later requests on other replicas see it
-without a restart.
+path. Later requests on other replicas see committed Native IAM policy without a
+restart. PostgreSQL queues [audit delivery](../flows/audit-ledger.md) after confirming the commit.
 
 For human discovery, grant exact Namespace `read` and separately grant the
 required actions on each exact Agent. Human enrollment and grants are separate.
@@ -297,7 +312,7 @@ required actions on each exact Agent. Human enrollment and grants are separate.
 Roles and bindings cannot be updated. Create replacements and explicitly
 remove old bindings. A referenced Role cannot be deleted (`409`), and deleting
 one binding preserves equivalent and unrelated bindings. Deleting a
-Configuration, Preset, Secret, credential source, or ServiceAccount removes the
+Configuration, Preset, Credential Source, or ServiceAccount removes the
 bindings that target it in the same transaction, and its delete audit event lists
 them (`removedAccessBindings`). Agent deletion completes asynchronously and then
 removes the bindings that target the Agent or its AgentRevisions or name its

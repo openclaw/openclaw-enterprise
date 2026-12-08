@@ -66,6 +66,7 @@ test(
         id: `rev-replacement-${number}-${randomUUID()}`,
         namespaceId: namespace.id,
         agentId,
+        development: true,
         revision: number,
         backendId: null,
         configurationId: `cfg-replacement-${randomUUID()}`,
