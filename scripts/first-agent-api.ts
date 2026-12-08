@@ -5,6 +5,15 @@ export type FirstAgentApi = (
   options?: { signal?: AbortSignal; maxBytes?: number },
 ) => Promise<unknown>;
 
+export class FirstAgentHttpError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
 function property(value: unknown, key: string): unknown {
   if (value === null || value === undefined) {
     throw new TypeError(`Cannot read properties of ${value} (reading '${key}')`);
@@ -64,18 +73,23 @@ export function createFirstAgentApi({
       envelope =
         maxBytes === undefined ? await response.json() : await boundedJson(response, maxBytes);
     } catch {
-      throw new Error(
-        `The local controller returned an invalid response (HTTP ${response.status}).`,
-      );
+      const message = `The local controller returned an invalid response (HTTP ${response.status}).`;
+      if (!response.ok) {
+        throw new FirstAgentHttpError(response.status, message);
+      }
+      throw new Error(message);
     }
     if (!response.ok) {
-      const error = property(envelope, "error");
+      const error = envelope == null ? undefined : property(envelope, "error");
       const errorCode = error == null ? undefined : property(error, "code");
-      const meta = property(envelope, "meta");
+      const meta = envelope == null ? undefined : property(envelope, "meta");
       const id = meta == null ? undefined : property(meta, "requestId");
-      const code = /^[A-Z0-9_]+$/.test(String(errorCode ?? "")) ? ` ${errorCode}` : "";
-      const requestId = /^req_[a-f0-9-]+$/.test(String(id ?? "")) ? `; request ${id}` : "";
-      throw new Error(
+      const code =
+        typeof errorCode === "string" && /^[A-Z0-9_]+$/.test(errorCode) ? ` ${errorCode}` : "";
+      const requestId =
+        typeof id === "string" && /^req_[a-f0-9-]+$/.test(id) ? `; request ${id}` : "";
+      throw new FirstAgentHttpError(
+        response.status,
         `The local controller rejected ${method} ${path} (HTTP ${response.status}${code}${requestId}).`,
       );
     }
