@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { effectiveCapturePolicy, type EffectiveCapturePolicy } from "@openclaw-enterprise/audit";
 import type {
   InstallationAuditCapturePolicy,
   NamespaceAuditCapturePolicy,
 } from "@openclaw-enterprise/contracts";
+import type { CaptureStartupSnapshot } from "../audit-capture-observer.ts";
 import type { AuditPolicyRecord } from "../ports/agent-audit.ts";
+import { withAuditClient, type PostgresPool } from "./postgres-audit-client.ts";
 import type { PostgresQueryClient } from "./postgres-work-queue.ts";
 
 type Row = Record<string, unknown>;
@@ -12,6 +15,22 @@ const stamp = (row: Row) => ({
   updatedBy: String(row.updated_by),
   updatedAt: (row.updated_at as Date).toISOString(),
 });
+
+function installationPolicyFromRow(row: Row): InstallationAuditCapturePolicy {
+  const controls = {
+    allowNamespaceOverride: row.allow_namespace_override === true,
+    allowAuditDeletion: row.allow_audit_deletion === true,
+  };
+  return row.enabled === true
+    ? {
+        enabled: true,
+        ...controls,
+        contentRetentionDays: Number(row.content_retention_days),
+        maxItemBytes: Number(row.max_item_bytes),
+        capacityBytes: Number(row.capacity_bytes),
+      }
+    : { enabled: false, ...controls };
+}
 
 export function postgresAuditPolicy(query: PostgresQueryClient["query"]) {
   async function installation(
@@ -28,22 +47,9 @@ export function postgresAuditPolicy(query: PostgresQueryClient["query"]) {
         policy: { enabled: false, allowNamespaceOverride: false, allowAuditDeletion: false },
       };
     }
-    const controls = {
-      allowNamespaceOverride: row.allow_namespace_override === true,
-      allowAuditDeletion: row.allow_audit_deletion === true,
-    };
     return {
       ...stamp(row),
-      policy:
-        row.enabled === true
-          ? {
-              enabled: true,
-              ...controls,
-              contentRetentionDays: Number(row.content_retention_days),
-              maxItemBytes: Number(row.max_item_bytes),
-              capacityBytes: Number(row.capacity_bytes),
-            }
-          : { enabled: false, ...controls },
+      policy: installationPolicyFromRow(row),
     };
   }
   async function saveInstallation(
@@ -173,4 +179,102 @@ export function postgresAuditPolicy(query: PostgresQueryClient["query"]) {
     metadataRetention,
     storageUsage,
   };
+}
+
+export async function loadEffectiveCapturePolicy(
+  pool: PostgresPool,
+  installationId: string,
+  namespaceId: string,
+  cancel: AbortSignal,
+): Promise<EffectiveCapturePolicy> {
+  const signal = AbortSignal.any([cancel, AbortSignal.timeout(2000)]);
+  return withAuditClient(
+    pool,
+    signal,
+    async ({ client }) => {
+      const result = await client.query(
+        `SELECT i.version,i.enabled,i.allow_namespace_override,i.allow_audit_deletion,
+        i.content_retention_days,i.max_item_bytes,i.capacity_bytes,n.version AS namespace_version,n.enabled AS namespace_enabled
+        FROM occ.installation_audit_capture_policy i LEFT JOIN occ.namespace_audit_capture_policy n
+          ON n.installation_id=i.installation_id AND n.namespace_id=$2 WHERE i.installation_id=$1`,
+        [installationId, namespaceId],
+      );
+      const row = result.rows[0] as Row | undefined;
+      if (!row) {
+        return effectiveCapturePolicy();
+      }
+      const policy = installationPolicyFromRow(row);
+      return effectiveCapturePolicy(
+        { version: String(row.version), policy },
+        typeof row.namespace_version === "string"
+          ? { version: row.namespace_version, policy: { enabled: row.namespace_enabled === true } }
+          : undefined,
+      );
+    },
+    { abortedMessage: "Audit policy lookup expired" },
+  );
+}
+
+export async function loadCaptureStartup(
+  pool: PostgresPool,
+  installationId: string,
+  signal: AbortSignal,
+  recentNamespaceIds: readonly string[],
+): Promise<CaptureStartupSnapshot> {
+  return withAuditClient(
+    pool,
+    signal,
+    async ({ client }) => {
+      const result = await client.query(
+        `SELECT p.version,p.enabled,p.allow_namespace_override,p.allow_audit_deletion,
+        p.content_retention_days,p.max_item_bytes,p.capacity_bytes,o.namespace_id,
+        o.version AS namespace_version,o.enabled AS namespace_enabled,o.recent
+        FROM occ.installation i LEFT JOIN occ.installation_audit_capture_policy p ON p.installation_id=i.id
+        LEFT JOIN LATERAL (
+          (SELECT namespace_id,version,enabled,false AS recent FROM occ.namespace_audit_capture_policy
+            WHERE installation_id=i.id AND p.allow_namespace_override ORDER BY namespace_id LIMIT 1025)
+          UNION ALL
+          SELECT requested.namespace_id,override.version,override.enabled,true AS recent
+          FROM unnest($2::text[]) AS requested(namespace_id)
+          LEFT JOIN occ.namespace_audit_capture_policy override ON override.installation_id=i.id AND override.namespace_id=requested.namespace_id AND p.allow_namespace_override
+        ) o ON true
+        WHERE i.id=$1`,
+        [installationId, recentNamespaceIds.slice(0, 256)],
+      );
+      const first = result.rows[0] as Row | undefined;
+      if (!first) {
+        throw new Error("The Installation is unavailable");
+      }
+      const installation = {
+        version: typeof first.version === "string" ? first.version : "off",
+        policy: installationPolicyFromRow(first),
+      };
+      const selected = (result.rows as Row[]).flatMap((row) =>
+        typeof row.namespace_id === "string"
+          ? [
+              {
+                id: row.namespace_id,
+                recent: row.recent === true,
+                policy: effectiveCapturePolicy(
+                  installation,
+                  typeof row.namespace_version === "string"
+                    ? {
+                        version: row.namespace_version,
+                        policy: { enabled: row.namespace_enabled === true },
+                      }
+                    : undefined,
+                ),
+              },
+            ]
+          : [],
+      );
+      return {
+        installation,
+        namespaces: selected.filter((item) => !item.recent).slice(0, 1024),
+        recentNamespaces: selected.filter((item) => item.recent),
+        completeOverrides: selected.filter((item) => !item.recent).length <= 1024,
+      };
+    },
+    { abortedMessage: "Audit policy startup expired" },
+  );
 }
