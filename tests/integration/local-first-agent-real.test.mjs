@@ -102,6 +102,9 @@ function runFirstAgent({
   controlUi = selectedControlUi,
 }) {
   const args = [firstAgentScript, name, "--harness", harness];
+  if (selectedSandboxDriver === "none") {
+    args.push("--development");
+  }
   if (controlUi) {
     args.push("--control-ui");
   }
@@ -286,57 +289,6 @@ function readKubernetesJson(kube, args, label) {
 
 function nativeAgentPodSelector(agentId, revisionId) {
   return `openclaw.dev/agent=${agentId},openclaw.dev/revision=${revisionId},openclaw.dev/workload-role=agent`;
-}
-
-async function readSecretResourceVersion({ stateDirectory, cluster, env, namespaceId, secretId }) {
-  const environment = { ...env };
-  delete environment.OPENAI_API_KEY;
-  delete environment.OPENAI_API_KEY_FILE;
-  delete environment.CODEX_ACCESS_TOKEN;
-  delete environment.CODEX_ACCESS_TOKEN_FILE;
-  const common = [
-    "--kubeconfig",
-    join(stateDirectory, "kubeconfig"),
-    "--context",
-    `k3d-${cluster}`,
-  ];
-  async function readOne(kind, selector, field, pattern) {
-    let output;
-    try {
-      const { stdout } = await execFileAsync(
-        "kubectl",
-        [
-          ...common,
-          "get",
-          kind,
-          "--all-namespaces",
-          "--selector",
-          selector,
-          "--output",
-          `jsonpath={.items[*].metadata.${field}}`,
-        ],
-        { env: environment, timeout: 20_000, maxBuffer: 4_096 },
-      );
-      output = stdout.trim();
-    } catch {
-      throw new Error(`Could not read ${kind} metadata in the local Kubernetes context.`);
-    }
-    const matches = output === "" ? [] : output.split(/\s+/);
-    assert.ok(
-      matches.length === 1 && pattern.test(matches[0]),
-      `Expected exactly one matching Kubernetes ${kind} metadata value`,
-    );
-    return matches[0];
-  }
-
-  // Single-cluster Compute materializes each consumer and its Secret in the canonical tenant
-  // namespace. The Namespace label identifies that placement independently of Harness topology.
-  return readOne(
-    "secrets",
-    `openclaw.dev/namespace=${namespaceId},openclaw.dev/secret=${secretId}`,
-    "resourceVersion",
-    /^[A-Za-z0-9._:-]+$/,
-  );
 }
 
 async function readTokenServiceCustodyVersion(
@@ -1780,87 +1732,70 @@ test(
       "The public Agent must expose its Configuration",
     );
     const custodyKube = { stateDirectory, cluster: recorded.cluster, env: stack.environment };
-    let readCustodyVersion;
-    if (selectedHarness === "openclaw" || selectedSandboxDriver === "openshell") {
-      assert.match(agent.harnessAuth?.sourceId ?? "", /^cs_[A-Za-z0-9_-]+$/);
-      assert.equal(agent.harnessAuth?.method, "credential_source");
-      const source = await requestLocalApi(
-        first.origin,
-        serviceKey,
-        "GET",
-        `${base}/credential-sources/${agent.harnessAuth.sourceId}`,
-      );
-      assert.equal(source.type, "static");
-      assert.equal(source.state, "ready");
-      assert.equal(source.config.provider_preset, "openai");
-      assert.equal(source.secrets, undefined);
-      // Helm gives each release a private custody Namespace. Read the Namespace
-      // selected by the running API before comparing the Source receipt.
-      const secretNamespace =
-        recorded.deploymentMode === "k3d"
-          ? (
-              await readKubernetes(
-                custodyKube,
-                [
-                  "get",
-                  "deployment/openclaw-enterprise-api",
-                  "--namespace",
-                  recorded.platformNamespace,
-                ],
-                "the API's installation Secret Namespace",
-                'jsonpath={.spec.template.spec.containers[?(@.name=="api")].env[?(@.name=="OCC_INSTALLATION_SECRET_NAMESPACE")].value}',
-              )
-            ).trim()
-          : "oce-installation-secrets";
-      assert.ok(secretNamespace, "The local API must select an installation Secret Namespace");
-      readCustodyVersion = () =>
-        readTokenServiceCustodyVersion(custodyKube, {
-          installationId: recorded.installationId,
-          namespaceId: first.namespaceId,
-          sourceId: source.id,
-          secretNamespace,
-        });
+    assert.match(agent.harnessAuth?.sourceId ?? "", /^cs_[A-Za-z0-9_-]+$/);
+    assert.equal(agent.harnessAuth?.method, "credential_source");
+    assert.deepEqual(agent.credentialSources, [{ sourceId: agent.harnessAuth.sourceId }]);
+    const source = await requestLocalApi(
+      first.origin,
+      serviceKey,
+      "GET",
+      `${base}/credential-sources/${agent.harnessAuth.sourceId}`,
+    );
+    assert.equal(source.type, "static");
+    assert.equal(source.state, "ready");
+    assert.equal(source.config.provider_preset, "openai");
+    assert.equal(Object.hasOwn(source, "secret"), false);
+    // Helm gives each release a private custody Namespace. Read the Namespace
+    // selected by the running API before comparing the Source receipt.
+    const secretNamespace =
+      recorded.deploymentMode === "k3d"
+        ? (
+            await readKubernetes(
+              custodyKube,
+              [
+                "get",
+                "deployment/openclaw-enterprise-api",
+                "--namespace",
+                recorded.platformNamespace,
+              ],
+              "the API's installation Secret Namespace",
+              'jsonpath={.spec.template.spec.containers[?(@.name=="api")].env[?(@.name=="OCC_INSTALLATION_SECRET_NAMESPACE")].value}',
+            )
+          ).trim()
+        : "oce-installation-secrets";
+    assert.ok(secretNamespace, "The local API must select an installation Secret Namespace");
+    const readCustodyVersion = () =>
+      readTokenServiceCustodyVersion(custodyKube, {
+        installationId: recorded.installationId,
+        namespaceId: first.namespaceId,
+        sourceId: source.id,
+        secretNamespace,
+      });
 
-      const bindings = await requestLocalApi(
-        first.origin,
-        serviceKey,
-        "GET",
-        `${base}/iam/access-bindings`,
-      );
-      assert.ok(
-        bindings.some(
-          (binding) =>
-            binding.subjectId === agent.servicePrincipalId &&
-            binding.resourceKind === "credential_source" &&
-            binding.resourceId === source.id,
-        ),
-        "The Agent must receive exact CredentialSource access.",
-      );
-      assert.equal(
-        bindings.some(
-          (binding) =>
-            binding.subjectId === agent.servicePrincipalId && binding.resourceKind === "secret",
-        ),
-        false,
-        "The Source-backed Agent must not receive public Secret access.",
-      );
-    } else {
-      const secretId = agent.harnessAuth?.source?.id;
-      assert.ok(
-        agent.harnessAuth?.method === "api_key" &&
-          agent.harnessAuth.source?.kind === "secret" &&
-          agent.harnessAuth.source?.namespaceId === first.namespaceId,
-        "The public Agent must reference an exact Secret in its Namespace",
-      );
-      assert.match(secretId ?? "", /^sec_[A-Za-z0-9_-]+$/);
-      readCustodyVersion = () =>
-        readSecretResourceVersion({
-          ...custodyKube,
-          namespaceId: first.namespaceId,
-          secretId,
-        });
-    }
-    const originalSecretVersion = await readCustodyVersion();
+    const bindings = await requestLocalApi(
+      first.origin,
+      serviceKey,
+      "GET",
+      `${base}/iam/access-bindings`,
+    );
+    assert.ok(
+      bindings.some(
+        (binding) =>
+          binding.subjectId === agent.servicePrincipalId &&
+          binding.resourceKind === "credential_source" &&
+          binding.resourceId === source.id,
+      ),
+      "The Agent must receive exact CredentialSource access.",
+    );
+    assert.equal(
+      bindings.some(
+        (binding) =>
+          binding.subjectId === agent.servicePrincipalId && binding.resourceKind === "secret",
+      ),
+      false,
+      "The Source-backed Agent must not receive public Secret access.",
+    );
+    const originalSourceVersion = await readCustodyVersion();
     const configurationPath = `${base}/configurations/${agent.configurationId}`;
     const original = await requestLocalApi(first.origin, serviceKey, "GET", configurationPath);
     assert.equal(original.values.agents.defaults.model, first.model);
@@ -1923,7 +1858,7 @@ test(
       const refusedSecretVersion = await readCustodyVersion();
       assert.deepEqual(
         refusedSecretVersion,
-        originalSecretVersion,
+        originalSourceVersion,
         "A refused key replacement must not mutate the exact Kubernetes Secret",
       );
       assert.notEqual(

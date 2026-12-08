@@ -1,0 +1,72 @@
+# Restrict write access to this repository and sync access to cluster operators.
+# These permissions include cluster RBAC and Namespace creation.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: oce-control-plane
+  namespace: argocd
+spec:
+  sourceRepos:
+    - https://github.com/openclaw/openclaw-enterprise.git
+    - https://git.example.invalid/platform/cluster.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: oce-system
+    - server: https://kubernetes.default.svc
+      namespace: envoy-gateway-system
+    # Derived by the chart from namespace oce-system and release name oce.
+    - server: https://kubernetes.default.svc
+      namespace: oce-installation-secrets-701fc2992ed5caa
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+      name: oce-installation-secrets-701fc2992ed5caa
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRole
+      name: oce-openclaw-namespace-observer
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRole
+      name: oce-openclaw-namespace-worker
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRole
+      name: oce-openclaw-tenant-worker
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRole
+      name: oce-openclaw-tenant-api
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRole
+      name: oce-openclaw-tenant-configuration
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRole
+      name: oce-openclaw-gateway-observer
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRoleBinding
+      name: oce-openclaw-worker-namespaces
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRoleBinding
+      name: oce-openclaw-api-namespaces
+  namespaceResourceWhitelist:
+    - group: ""
+      kind: Service
+    - group: ""
+      kind: ServiceAccount
+    - group: apps
+      kind: Deployment
+    - group: batch
+      kind: Job
+    - group: rbac.authorization.k8s.io
+      kind: Role
+    - group: rbac.authorization.k8s.io
+      kind: RoleBinding
+    - group: networking.k8s.io
+      kind: NetworkPolicy
+    - group: cert-manager.io
+      kind: Certificate
+    - group: cert-manager.io
+      kind: Issuer
+    - group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+    - group: gateway.envoyproxy.io
+      kind: SecurityPolicy
+    - group: gateway.networking.k8s.io
+      kind: Gateway

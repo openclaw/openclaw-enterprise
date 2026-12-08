@@ -4096,6 +4096,7 @@ test("Create Agent searches approvers with a search-only Slack Source", async (t
     "Approver search",
     {
       defaultPresets: [preset],
+      dedicatedModelDelivery: () => "direct",
     },
   );
   const driver = new CodexPluginDriver();
@@ -5082,28 +5083,36 @@ test("Unsaved default plugin approvers block deployment after leaving Plugins", 
 // update and is skipped for this reader, so they show as text, as a version's snapshot does
 // (finding 2447).
 test("A reader sees the version draft's default plugin approvers and can read long plugin JSON", async (t) => {
-  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Reader plugin approvers");
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Reader plugin approvers", {
+    dedicatedModelDelivery: () => "direct",
+  });
   const pluginDriver = new CodexPluginDriver();
   fixture.controller.registerDriver(pluginDriver);
   fixture.controller.selectDriver("plugin", pluginDriver.id);
+  const token = await fixture.createStaticSource(
+    namespace.id,
+    "Reader plugin fixture token",
+    "at-controlled-console-token",
+    "codex-pat",
+  );
   const agent = await fixture.createAgent(
     namespace.id,
     "Reader Approver Agent",
     nativeValues("reader-approvers", { harnessId: "codex" }),
-    { executionMode: "dedicated", harnessAuth: null },
+    {
+      executionMode: "dedicated",
+      harnessAuth: { method: "credential_source", sourceId: token.id },
+      credentialSources: [{ sourceId: token.id }],
+    },
   );
-  const token = await fixture.createSecret(
-    namespace.id,
-    "Reader plugin fixture token",
-    "fixture-value",
-  );
-  await fixture.grantAgentSecretOperate(agent, token.ref);
+  await fixture.grantAgentSourceOperate(agent, token.id);
   const pluginId = `codex-plugin:${"workspace".repeat(6)}@openai-curated-remote`;
   const plugins = { [pluginId]: { enabled: true } };
   const approver = "team:TTEST123:user:UREADER1";
   await fixture.updateAgent(namespace.id, agent.id, {
     configurationId: agent.configurationId,
-    harnessAuth: { method: "codex_pat", source: token.ref },
+    harnessAuth: { method: "credential_source", sourceId: token.id },
+    credentialSources: [{ sourceId: token.id }],
     plugins,
     pluginApprovers: [{ channel: "slack", id: approver }],
   });

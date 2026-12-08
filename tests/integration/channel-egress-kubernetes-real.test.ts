@@ -459,6 +459,7 @@ test(
         const deployed = await topology.adminRequest(
           "POST",
           `/namespaces/${namespaceId}/agents/${id}/deploy`,
+          { development: true },
         );
         assert.equal(deployed.status, 202);
         return { id, revisionId: text(record(deployed.data).id) };
@@ -467,6 +468,7 @@ test(
     const originalRules = new SlackChannelDriver().enableRouting();
     const slackAddress = (await lookup("slack.com", { family: 4 })).address;
     const slackNetwork = `${slackAddress.split(".").slice(0, 3).join(".")}.0/24`;
+    assert.ok(topology.approvedClient, "The private address denial needs the approved client Pod.");
     const privatePodAddress = text(
       record(record(await resource("pod", topology.approvedClient, platformNamespace)).status)
         .podIP,
@@ -852,6 +854,7 @@ test(
     const replacement = await topology.adminRequest(
       "POST",
       `/namespaces/${namespaceId}/agents/${agentAId}/deploy`,
+      { development: true },
     );
     assert.equal(replacement.status, 202);
     const replacementId = text(record(replacement.data).id);
@@ -1354,7 +1357,7 @@ test(
       async () => (await listWorkerPods()).length === 0,
     );
     const beforeValidation = proxy.observations.length;
-    const deployed = await topology.request("POST", `${path}/deploy`);
+    const deployed = await topology.request("POST", `${path}/deploy`, { development: true });
     assert.equal(deployed.status, 202);
     assert.equal(
       proxy.observations.length,
@@ -1763,7 +1766,9 @@ test(
       (await topology.adminRequest("POST", `${peerPath}/runtime-credentials`, {})).status,
       200,
     );
-    const peerDeploy = await topology.adminRequest("POST", `${peerPath}/deploy`);
+    const peerDeploy = await topology.adminRequest("POST", `${peerPath}/deploy`, {
+      development: true,
+    });
     assert.equal(peerDeploy.status, 202);
     await waitForDeployment(topology.adminRequest, peerPath, peerDeploy.data.id);
     const peerPods = rows(
@@ -2074,7 +2079,7 @@ test(
       (await topology.request("PATCH", path, { networkProxy: badSelection })).status,
       200,
     );
-    const badDeploy = await topology.request("POST", `${path}/deploy`);
+    const badDeploy = await topology.request("POST", `${path}/deploy`, { development: true });
     assert.equal(badDeploy.status, 202);
     await waitForDeployment(topology.request, path, badDeploy.data.id);
     const badPod = await waitFor("bad-certificate Gateway readiness", async () => {
@@ -2143,7 +2148,7 @@ test(
     assert.equal(cleared.status, 200);
     const retained = await topology.request("GET", `${path}/revisions/${deployed.data.id}`);
     assert.deepEqual(retained.data.networkProxy, selection);
-    const recovery = await topology.request("POST", `${path}/deploy`);
+    const recovery = await topology.request("POST", `${path}/deploy`, { development: true });
     assert.equal(recovery.status, 202);
     await waitForDeployment(topology.request, path, recovery.data.id);
     const recovered = await topology.request("GET", `${path}/revisions/${recovery.data.id}`);
@@ -2292,7 +2297,7 @@ test(
       ).status,
       200,
     );
-    const refused = await topology.adminRequest("POST", `${path}/deploy`);
+    const refused = await topology.adminRequest("POST", `${path}/deploy`, { development: true });
     assert.equal(refused.status, 202);
     const refusedId = text(refused.data.id);
     await waitFor("Compute to refuse malformed Basic material", async () => {
