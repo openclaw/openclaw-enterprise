@@ -490,7 +490,7 @@ os.execvp(sys.argv[4], sys.argv[4:])
       .href;
     await writeFile(
       worker,
-      `import {writeFile} from "node:fs/promises"; import {startArchiveService} from ${JSON.stringify(service)}; await startArchiveService({role:"writer",directory:process.env.OCC_AUDIT_ARCHIVE_DIRECTORY,locationId:"primary",host:"127.0.0.1",port:Number(process.env.WRITER_PORT)}); await writeFile(process.env.MARKER,"started");`,
+      `import {writeFile} from "node:fs/promises"; import {startArchiveService} from ${JSON.stringify(service)}; await writeFile(process.env.MARKER,"started"); await startArchiveService({role:"writer",directory:process.env.OCC_AUDIT_ARCHIVE_DIRECTORY,locationId:"primary",host:"127.0.0.1",port:Number(process.env.WRITER_PORT)});`,
     );
     const script = join(parent, "lock.sh");
     const source = await readFile("apps/controller/src/archive-writer-lock.sh", "utf8");
@@ -568,7 +568,7 @@ os.execvp(sys.argv[4], sys.argv[4:])
         return false;
       }
     });
-    assert.equal((await fetchArchiveStatus(url, "primary")).state, "available");
+    await waitFor(async () => (await fetchArchiveStatus(url, "primary")).state === "available");
     const secondExit = once(second, "exit");
     second.kill("SIGTERM");
     await secondExit;
