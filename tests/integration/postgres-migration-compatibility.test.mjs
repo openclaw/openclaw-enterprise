@@ -8682,7 +8682,7 @@ test(
   requiresHistoryPostgres,
   async (context) => {
     const fixture = await migrationHistoryFixture();
-    const db = await historyDatabase(context, fixture, "legacy_deleted", { prefix: 129 });
+    const db = await historyDatabase(context, fixture, "legacy_deleted", { prefix: 130 });
     const namespace = await seedCanonicalData(db, {
       computeAdmission: true,
       executionAdmission: true,
@@ -8727,13 +8727,21 @@ test(
     );
     assert.equal(
       (await db.app.query("SELECT 1 FROM occ.iam_restrictions WHERE id=$1", [deny])).rowCount,
-      0,
+      1,
     );
     assert.equal(
       (await db.app.query("SELECT 1 FROM occ.agent_revisions WHERE id=$1", [revision])).rowCount,
       0,
     );
-    await installCanonicalPrefix(db, 130, { from: 129 });
+    assert.equal(
+      (
+        await db.app.query(
+          "SELECT 1 FROM occ.deleted_agent_revisions WHERE agent_id=$1 AND revision_id=$2",
+          [agent, revision],
+        )
+      ).rowCount,
+      1,
+    );
     assert.equal(
       (
         await db.app.query(
@@ -8741,11 +8749,15 @@ test(
           [agent],
         )
       ).rows[0].audit_history_coverage,
-      "legacy_incomplete",
+      "complete",
     );
     assert.equal(
       (await db.app.query("SELECT 1 FROM occ.audit_events WHERE id=$1", [event])).rowCount,
       1,
+    );
+    await db.migrator.query(
+      "UPDATE occ.deleted_agents SET audit_history_coverage='legacy_incomplete' WHERE agent_id=$1",
+      [agent],
     );
     const installation = (await db.app.query("SELECT id FROM occ.installation")).rows[0].id;
     await db.app.query(
