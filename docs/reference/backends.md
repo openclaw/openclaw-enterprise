@@ -308,16 +308,12 @@ includes both types. Configure this association through the Agent API or a Prese
 The Create Agent model-provider selector does not configure it. Repository access
 uses the separate admitted binding policy.
 
-Secret-backed API-key harness bindings support Agents without a Backend. Managed `access_token` deployment requires dedicated Codex
-execution and an exact same-Namespace binding matching the Backend, member
-Driver, workspace, and recorded issuance. A mismatch returns
-`409 RESOURCE_CONFLICT`; credential kind alone does not prove ownership.
-
-The worker repeats ownership checks after IAM reauthorization and before
-Compute effects. It reads only binding metadata, never external IDs or admin
-credentials. Mismatches prevent candidate activation; database read failures
-use normal retries. The account-owned token Secret is delivered only
-to its compatible dedicated Codex workload.
+An Agent can select a model Credential Source without a Backend. For managed
+ChatGPT issuance, the [ServiceAccount](service-accounts.md) records the
+Backend and workspace. TokenService stores the issued PAT as a static
+Source in the same Namespace. Bind that Source to Dedicated Codex.
+Deployment and dispatch check the Source and its grants separately from
+the Backend permissions used for issuance.
 
 The ChatGPT client cancels unused HTTP error bodies and responses declared
 larger than its 4 MiB allowance before reporting a sanitized failure. Cancelling

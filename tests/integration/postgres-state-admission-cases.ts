@@ -92,6 +92,7 @@ export async function refuseUninitializedInstallation(context: TestContext): Pro
     id: `rev_${randomUUID()}`,
     namespaceId,
     agentId,
+    development: true,
     revision: 1,
     backendId: null,
     gatewayManagedMode: agent.gatewayManagedMode,

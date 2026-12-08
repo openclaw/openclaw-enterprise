@@ -495,7 +495,7 @@ test(
       );
       const revision = await api.controller.deployAgent(
         target.principal.id,
-        { namespaceId: target.namespace.id, agentId: target.agent.id },
+        { development: true, namespaceId: target.namespace.id, agentId: target.agent.id },
         resolveApprovedHarness,
       );
       await api.state.transact((unit) =>

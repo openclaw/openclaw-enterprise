@@ -603,7 +603,7 @@ export function registerLeaseReplacementAndRevocationCases<Scenario extends Leas
       const closedAfterMs = await assertSocketClosesAfterMutation(scenario.socket, async () => {
         const nextRevision = await scenario.apiA.controller.deployAgent(
           scenario.principal.id,
-          { namespaceId, agentId: scenario.agent.id },
+          { development: true, namespaceId, agentId: scenario.agent.id },
           resolveApprovedHarness,
         );
         assert.notEqual(nextRevision.id, scenario.revision.id);

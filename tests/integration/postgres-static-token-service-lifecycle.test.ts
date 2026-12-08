@@ -346,14 +346,6 @@ test(
     assert.ok(persisted?.ownerCapability === "token_service");
     assert.equal(persisted.tokenServiceInstanceId, instanceId);
     assert.equal(persisted.type, "static");
-    assert.equal(
-      (
-        await pool.query("SELECT count(*)::int AS count FROM occ.secrets WHERE namespace_id=$1", [
-          namespaceId,
-        ])
-      ).rows[0].count,
-      0,
-    );
     const resolve = async () =>
       (
         await owner.resolveCredential(
@@ -697,6 +689,7 @@ test(
 
     await t.test("a lost static Source commit reply keeps the generic 503", async (subtest) => {
       const name = "Static Source with lost commit reply";
+      const retained = [...core.secrets.keys()];
       const createSecret = core.createNamespacedSecret.bind(core);
       subtest.mock.method(
         core,
@@ -718,6 +711,19 @@ test(
       );
       assert.equal(source?.type, "static");
       assert.equal(result.json().error.message, "A required platform dependency is unavailable.");
+
+      // The committed Source still owns storage. Keep the Namespace until
+      // the original Driver confirms deletion, including after a failed try.
+      const namespace = `/namespaces/${namespaceId}`;
+      const path = `${base}/${source.id}`;
+      core.failureCodes.deleteNamespacedSecret.push(403);
+      assert.equal((await inject("DELETE", path)).statusCode, 503);
+      assert.equal((await inject("DELETE", namespace)).statusCode, 409);
+      assert.equal((await inject("DELETE", path)).statusCode, 204);
+      assert.deepEqual([...core.secrets.keys()], retained);
+      assert.equal((await inject("DELETE", namespace)).statusCode, 202);
+      await controller.handleNamespaceLifecycle(principal.id, namespaceId, "deleted");
+      assert.equal((await inject("GET", namespace)).statusCode, 404);
     });
   },
 );

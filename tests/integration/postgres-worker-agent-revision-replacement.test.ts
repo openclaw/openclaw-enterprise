@@ -293,7 +293,7 @@ revisionTest(
     });
     const third = await fixture.controller.deployAgent(
       fixture.actor.id,
-      { namespaceId: fixture.namespace.id, agentId: owner.id },
+      { development: true, namespaceId: fixture.namespace.id, agentId: owner.id },
       resolveApprovedHarness,
     );
     const adopted = await fixture.state.read((view) =>
@@ -1659,7 +1659,7 @@ revisionTest(
     const deploy = () =>
       fixture.controller.deployAgent(
         fixture.actor.id,
-        { namespaceId: fixture.namespace.id, agentId: owner.id },
+        { development: true, namespaceId: fixture.namespace.id, agentId: owner.id },
         resolveApprovedHarness,
       );
     const first = await deploy();

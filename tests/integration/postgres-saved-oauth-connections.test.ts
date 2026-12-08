@@ -1210,10 +1210,6 @@ test(
     const privateRef = custodyRow.secret_ref;
     assert.equal(privateRef.installationId, controller.installation.id);
     assert.equal(await secretDriver.withValue(privateRef, async () => true), true);
-    const tenantSecrets = await inject("GET", `${base}/secrets`);
-    assert.equal(tenantSecrets.statusCode, 200, tenantSecrets.body);
-    assert.deepEqual(tenantSecrets.json().data, []);
-    assert.deepEqual(secretDriver.calls, [], "OAuth consent creates no Namespace Secret");
     assert.deepEqual(
       [
         savedConsent.oauthClientId,

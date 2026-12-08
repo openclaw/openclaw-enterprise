@@ -2,13 +2,13 @@ import { repositoryAccessSelections } from "../../packages/contracts/src/index.t
 /// <reference lib="es2024.promise" />
 
 import {
-  enterManualModel,
   openCreateTab,
   submitCreateAgent,
   createAgentThroughForm,
 } from "./console-agents-ui-test-support.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { Page } from "playwright";
 
 import type {
   AgentReadWire,
@@ -39,7 +39,6 @@ import {
   newPage,
   pathRequests,
   repositoryCheckbox,
-  selectSecret,
   statusTone,
   waitForEnabled,
 } from "./console-agents-browser-helpers.ts";
@@ -57,8 +56,33 @@ import {
 } from "../helpers/refusal-text.mjs";
 import { restrict } from "../helpers/iam-grants.ts";
 
+// Repository forms need the same selected TokenService and reusable plain static model Source
+// that a Direct Codex Installation exposes before the Console reads its delivery capabilities.
+async function createRepositoryModelFixture(
+  ...args: Parameters<typeof createRepositoryLaunchFixture>
+) {
+  const setup = await createRepositoryLaunchFixture(...args);
+  const modelSource = await setup.fixture.createStaticSource(
+    setup.namespace.id,
+    "Repository model credential",
+    "synthetic-repository-model-key",
+  );
+  return { ...setup, modelSource };
+}
+
+async function selectRepositoryModel(page: Page, sourceId: string, modelId = "gpt-5.1") {
+  await openCreateTab(page, "basics");
+  await page.getByLabel("Model credential", { exact: true }).selectOption(sourceId);
+  const model = page.getByLabel("Model ID", { exact: true });
+  if (!(await model.isVisible())) {
+    await page.getByRole("button", { name: "Enter model ID manually", exact: true }).click();
+  }
+  await model.fill(modelId);
+  await model.press("Tab");
+}
+
 test("Agent repository access labels target the right repository when references overlap", async (t) => {
-  const { fixture, namespace } = await createRepositoryLaunchFixture(t, (namespaceId) =>
+  const { fixture, namespace, modelSource } = await createRepositoryModelFixture(t, (namespaceId) =>
     ["app", "inherit-app"].map((repositoryRef, index) => ({
       repositoryRef,
       repositoryId: String(1700 + index),
@@ -80,7 +104,7 @@ test("Agent repository access labels target the right repository when references
   assert.equal(await repositoryCheckbox(page, "example/inherit-app").isEnabled(), true);
   await page.locator("#repository-default-git-read").check();
   await page.getByText("Contributor · Custom", { exact: true }).waitFor();
-  await enterManualModel(page, "repository-fixture-model-key", "gpt-5.1");
+  await selectRepositoryModel(page, modelSource.id);
   await page.getByLabel("Agent name").fill("Repository label Agent");
   const created = await createAgentThroughForm(page, fixture, namespace.id);
   assert.deepEqual(created.repositoryAccess, {
@@ -90,7 +114,7 @@ test("Agent repository access labels target the right repository when references
 });
 
 test("Agent repository access preserves inheritance, custom overrides, and explicit repair through create and edit", async (t) => {
-  const { fixture, namespace, replacePolicy } = await createRepositoryLaunchFixture(
+  const { fixture, namespace, replacePolicy, modelSource } = await createRepositoryModelFixture(
     t,
     (namespaceId) => [
       {
@@ -160,9 +184,10 @@ test("Agent repository access preserves inheritance, custom overrides, and expli
   const inheritDocumentation = page.locator("#repository-inherit-documentation");
   assert.equal(await inheritDocumentation.isVisible(), true);
   await page.getByText("Contributor · Custom", { exact: true }).waitFor();
-  await enterManualModel(page, "repository-fixture-model-key", "gpt-5.1");
+  await openCreateTab(page, "basics");
   await page.getByLabel("Agent name").fill("Repository Agent");
   await page.getByLabel("Harness", { exact: true }).selectOption("openclaw");
+  await selectRepositoryModel(page, modelSource.id);
   const create = page.getByRole("button", { name: "Create Agent", exact: true });
   await waitForEnabled(create);
   const validation = page
@@ -197,7 +222,11 @@ test("Agent repository access preserves inheritance, custom overrides, and expli
   assert.ok(await hasFocus(inheritDocumentation));
   await create.press("Enter");
   await validation.waitFor();
-  // Only the model credential Secret was created; no Configuration or Agent write started.
+  // Local repository validation stops before credential, Configuration or Agent creation.
+  assert.equal(
+    pathRequests(requests, "POST", `/namespaces/${namespace.id}/credential-sources`).length,
+    0,
+  );
   assert.equal(configurationPostRequests(requests, namespace.id).length, 0);
   assert.equal(agentPostRequests(requests, namespace.id).length, 0);
   await inheritDocumentation.press("Space");
@@ -408,14 +437,17 @@ test("Agent repository access preserves inheritance, custom overrides, and expli
 // meta.notConfigured, so the selection cannot be kept. Removing it must let the draft continue
 // without repository access, as the API accepts (finding 2397); before, only Start over did.
 test("Create Agent lets a draft drop retained repositories once repository access is not set up", async (t) => {
-  const { fixture, namespace } = await createRepositoryLaunchFixture(t, (namespaceId) => [
-    {
-      repositoryRef: "application",
-      repositoryId: "789",
-      repository: "example/application",
-      namespaces: [{ namespaceId, profiles: ["git-read", "git-full"] }],
-    },
-  ]);
+  const { fixture, namespace, modelSource } = await createRepositoryModelFixture(
+    t,
+    (namespaceId) => [
+      {
+        repositoryRef: "application",
+        repositoryId: "789",
+        repository: "example/application",
+        namespaces: [{ namespaceId, profiles: ["git-read", "git-full"] }],
+      },
+    ],
+  );
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
@@ -424,7 +456,7 @@ test("Create Agent lets a draft drop retained repositories once repository acces
   await repositoryCheckbox(page, "example/application").click();
   await openCreateTab(page, "basics");
   await page.getByLabel("Agent name").fill("Retained repository Agent");
-  await enterManualModel(page, "retained-repository-model-key", "gpt-5.1");
+  await selectRepositoryModel(page, modelSource.id);
   // The operator removes the repository settings: discovery now answers as it does without them.
   await page.route(`**/namespaces/${namespace.id}/agents/repository-options`, (route) =>
     route.fulfill({
@@ -657,7 +689,7 @@ test("Agent repository tab without a Repo Driver sends a member to an Installati
     "Member repository-less Agent",
     nativeValues("rm"),
   );
-  // The member-write persona: Agent update, which repository-options checks, and Secret operate,
+  // The member-write persona: Agent update, which repository-options checks, and Source operate,
   // which saving the tab needs.
   const member = await fixture.createNamespaceMember(
     `${agent.id}-editor`,
@@ -693,7 +725,11 @@ test("Preset repository access and plugin policies remain independent during Age
   fixture.controller.registerDriver(pluginDriver);
   fixture.controller.selectDriver("plugin", pluginDriver.id);
   // The launch fixture seeds default-codex through a filesystem Configuration Driver.
-  const secret = await fixture.createSecret(namespace.id, "Model key", "preset-plugin-model-key");
+  const modelSource = await fixture.createStaticSource(
+    namespace.id,
+    "Model key",
+    "synthetic-preset-plugin-model-key",
+  );
   const pluginId = "occ-plugin:diffs";
   const preset = await fixture.request("POST", `/namespaces/${namespace.id}/presets`, {
     body: {
@@ -702,7 +738,7 @@ test("Preset repository access and plugin policies remain independent during Age
         agent: {
           name: "Repository and plugin Agent",
           executionMode: "embedded",
-          harnessAuth: { method: "api_key", source: secret.ref },
+          harnessAuth: { method: "api_key" },
           repositoryAccess: {
             defaultProfile: "git-read",
             repositories: [{ repositoryRef: "project" }],
@@ -719,6 +755,7 @@ test("Preset repository access and plugin policies remain independent during Age
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.getByLabel("Preset", { exact: true }).selectOption(presetId);
   await page.getByRole("button", { name: "Use Preset" }).click();
+  await page.getByLabel("Model credential", { exact: true }).selectOption(modelSource.id);
   await openCreateTab(page, "repositories");
   await page.getByText("Read-only · Agent default", { exact: true }).waitFor();
   await openCreateTab(page, "plugins");
@@ -758,7 +795,11 @@ test("Repository recovery preserves and updates hosted plugin policy before retr
   fixture.controller.registerDriver(pluginDriver);
   fixture.controller.selectDriver("plugin", pluginDriver.id);
   // The launch fixture seeds default-codex through a filesystem Configuration Driver.
-  const secret = await fixture.createSecret(namespace.id, "Model key", "preset-plugin-model-key");
+  const modelSource = await fixture.createStaticSource(
+    namespace.id,
+    "Model key",
+    "synthetic-preset-plugin-model-key",
+  );
   const pluginId = "codex-plugin:knowledge@openai-curated-remote";
   const initialPlugins = {
     [pluginId]: { enabled: true, toolDefaults: { approval: "provider_default" } },
@@ -770,7 +811,7 @@ test("Repository recovery preserves and updates hosted plugin policy before retr
         agent: {
           name: "Recovered repository and plugin Agent",
           executionMode: "dedicated",
-          harnessAuth: { method: "api_key", source: secret.ref },
+          harnessAuth: { method: "api_key" },
           repositoryAccess: {
             defaultProfile: "git-read",
             repositories: [{ repositoryRef: "project" }],
@@ -790,6 +831,7 @@ test("Repository recovery preserves and updates hosted plugin policy before retr
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.getByLabel("Preset", { exact: true }).selectOption(presetId);
   await page.getByRole("button", { name: "Use Preset" }).click();
+  await page.getByLabel("Model credential", { exact: true }).selectOption(modelSource.id);
   await openCreateTab(page, "repositories");
   await page.getByText("Read-only · Agent default", { exact: true }).waitFor();
   assert.deepEqual(JSON.parse(await page.locator("#agent-plugins").inputValue()), initialPlugins);
@@ -853,7 +895,10 @@ test("Repository recovery preserves and updates hosted plugin policy before retr
   ]);
   assert.equal(created.configurationId, savedConfiguration.id);
   assert.equal(configurationPostRequests(requests, namespace.id).length, 1);
-  assert.equal(pathRequests(requests, "POST", `/namespaces/${namespace.id}/secrets`).length, 0);
+  assert.equal(
+    pathRequests(requests, "POST", `/namespaces/${namespace.id}/credential-sources`).length,
+    0,
+  );
   const agentRequests = agentPostRequests(requests, namespace.id);
   assert.equal(agentRequests.length, 2);
   const [firstAttempt, retryAttempt] = agentRequests.map(({ body }) => asRecord(body));
@@ -1144,13 +1189,15 @@ for (const includeInstallationAccess of [false, true]) {
 
 for (const count of [1, 5, 25, 140]) {
   test(`Agent repository discovery adapts to ${count} choices with bounded, keyboard-accessible results`, async (t) => {
-    const { fixture, namespace } = await createRepositoryLaunchFixture(t, (namespaceId) =>
-      Array.from({ length: count }, (_, index) => ({
-        repositoryRef: `repository-${String(index + 1).padStart(3, "0")}`,
-        repositoryId: String(1100 + index),
-        repository: `example/repository-${String(index + 1).padStart(3, "0")}`,
-        namespaces: [{ namespaceId, profiles: ["git-read", "git-write", "git-full"] }],
-      })),
+    const { fixture, namespace, modelSource } = await createRepositoryModelFixture(
+      t,
+      (namespaceId) =>
+        Array.from({ length: count }, (_, index) => ({
+          repositoryRef: `repository-${String(index + 1).padStart(3, "0")}`,
+          repositoryId: String(1100 + index),
+          repository: `example/repository-${String(index + 1).padStart(3, "0")}`,
+          namespaces: [{ namespaceId, profiles: ["git-read", "git-write", "git-full"] }],
+        })),
     );
     const { page } = await newPage(t, fixture);
     await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
@@ -1204,7 +1251,7 @@ for (const count of [1, 5, 25, 140]) {
     if (count === 140) {
       await search.fill("repository-140");
       await search.press("Enter");
-      await enterManualModel(page, "repository-fixture-model-key", "gpt-5.1");
+      await selectRepositoryModel(page, modelSource.id);
       await page.getByLabel("Agent name").fill("Recent repository Agent");
       await submitCreateAgent(page, fixture, namespace.id, { status: 201 });
       await page.getByRole("heading", { name: "Prepare this version" }).waitFor();
@@ -1641,7 +1688,7 @@ test("Agent repository search prioritizes exact names before prefix matches", as
 
 for (const discoveryState of ["later page", "search filter", "dismissed results"]) {
   test(`Agent repository recovery clears ${discoveryState} when the catalog shrinks`, async (t) => {
-    const { fixture, namespace, replacePolicy } = await createRepositoryLaunchFixture(
+    const { fixture, namespace, replacePolicy, modelSource } = await createRepositoryModelFixture(
       t,
       (namespaceId) =>
         Array.from({ length: 25 }, (_, index) => ({
@@ -1668,7 +1715,7 @@ for (const discoveryState of ["later page", "search filter", "dismissed results"
       await search.fill("");
       await search.press("Escape");
     }
-    await enterManualModel(page, "repository-fixture-model-key", "gpt-5.1");
+    await selectRepositoryModel(page, modelSource.id);
     await page.getByLabel("Agent name").fill("Recovered repository selection");
 
     // Admission sees the new policy after discovery. Recovery must reuse the saved
@@ -1736,11 +1783,21 @@ test("selected repository collaborators never override an explicit Read-only Age
       namespaces: [{ namespaceId, profiles: ["git-read"] }],
     },
   ]);
+  const modelSource = await fixture.createStaticSource(
+    namespace.id,
+    "Repository model credential",
+    "synthetic-repository-model",
+  );
   const { page } = await newPage(t, fixture);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.locator("#create-agent-form").waitFor();
-  await openCreateTab(page, "repositories");
-  const modelSecret = await enterManualModel(page, "repository-fixture-model-key", "gpt-5.1");
+  await openCreateTab(page, "basics");
+  await page.getByLabel("Model credential", { exact: true }).selectOption(modelSource.id);
+  const model = page.getByLabel("Model ID", { exact: true });
+  if (!(await model.isVisible())) {
+    await page.getByRole("button", { name: "Enter model ID manually" }).click();
+  }
+  await model.fill("gpt-5.1");
   await page.getByLabel("Agent name").fill("Explicit repository access");
   await openCreateTab(page, "repositories");
   await repositoryCheckbox(page, "example/a").check();
@@ -1812,10 +1869,8 @@ test("selected repository collaborators never override an explicit Read-only Age
 
   await page.goto(`${fixture.origin}/console/agents/new?namespace=${namespace.id}`);
   await page.locator("#create-agent-form").waitFor();
-  await openCreateTab(page, "repositories");
-  assert.ok(modelSecret);
   await openCreateTab(page, "basics");
-  await selectSecret(page, "API key Secret", modelSecret);
+  await page.getByLabel("Model credential", { exact: true }).selectOption(modelSource.id);
   await page.getByRole("button", { name: "Enter model ID manually" }).click();
   await page.getByLabel("Model ID", { exact: true }).fill("gpt-5.1");
   await page.getByLabel("Agent name").fill("Fresh collaborators");

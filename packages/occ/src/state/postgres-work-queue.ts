@@ -754,12 +754,13 @@ const recordProgressCteSql = ({
   action = "'reconcile'",
   outcome = "$3::text",
 } = {}) => `progress AS (
-  INSERT INTO occ.controller_work_progress (id, work_id, occurred_at, reason_code, outcome, refusal, candidate_not_started, stop_yielded)
+  INSERT INTO occ.controller_work_progress (id, work_id, occurred_at, reason_code, outcome, refusal, candidate_not_started, candidate_stopped, stop_yielded)
   SELECT 'prg_' || gen_random_uuid()::text, transitioned.idempotency_key, clock_timestamp(), ${reasonCode}, ${outcome},
     (${details})->>'refusal', COALESCE((${details})->'candidateNotStarted' = 'true'::jsonb, false),
+    COALESCE((${details})->'candidateStopped' = 'true'::jsonb, false),
     COALESCE((${details})->'stopYielded' = 'true'::jsonb, false)
   FROM transitioned WHERE transitioned.revision_id IS NOT NULL AND ${action} = 'reconcile' ${filter}
-  RETURNING work_id, reason_code, outcome, refusal, candidate_not_started, stop_yielded
+  RETURNING work_id, reason_code, outcome, refusal, candidate_not_started, candidate_stopped, stop_yielded
 )`;
 const RECORD_PROGRESS_SQL = `${recordProgressCteSql()} SELECT transitioned.* FROM transitioned`;
 const cleanupSuccessorsSql = `(SELECT COALESCE(jsonb_agg(to_jsonb(successor)), '[]'::jsonb) FROM cleanup_inserted AS successor)`;
@@ -1367,7 +1368,7 @@ export class PostgresWorkQueue {
     // A revision can also have maintenance and cleanup work. Only evidence bound
     // to this exact work item can explain its progress; unbound history is unknown.
     const found = await this.client.query(
-      `SELECT occurred_at, reason_code, refusal, candidate_not_started FROM occ.controller_work_progress
+      `SELECT occurred_at, reason_code, refusal, candidate_not_started, candidate_stopped FROM occ.controller_work_progress
        WHERE work_id = $1 AND ($2::text[] IS NULL OR reason_code = ANY($2::text[]))
        ORDER BY occurred_at DESC, id DESC LIMIT 1`,
       [nonempty(idempotencyKey, "Controller work idempotency key"), codes],
@@ -1378,6 +1379,7 @@ export class PostgresWorkQueue {
           reason_code: string;
           refusal: string | null;
           candidate_not_started: boolean | null;
+          candidate_stopped: boolean | null;
         }
       | undefined;
     return row === undefined
@@ -1387,6 +1389,7 @@ export class PostgresWorkQueue {
           code: row.reason_code,
           ...(row.refusal === null ? {} : { refusal: row.refusal }),
           ...(row.candidate_not_started === true ? { candidateNotStarted: true as const } : {}),
+          ...(row.candidate_stopped === true ? { candidateStopped: true as const } : {}),
         });
   }
 
@@ -1626,11 +1629,19 @@ export class PostgresWorkQueue {
   async fail(
     claim: WorkClaim,
     failure: PermanentFailure,
-    options: { readonly continuingRevision?: true; readonly candidateNotStarted?: true } = {},
+    options: {
+      readonly continuingRevision?: true;
+      readonly candidateNotStarted?: true;
+      readonly candidateStopped?: true;
+    } = {},
   ): Promise<void> {
     validateClaim(claim);
     const failureCode = safeFailureCode(failure.code);
     const data = validateFailureData(failureCode, failure.data);
+    // A lost claimant can still complete an earlier write after this stop.
+    const candidateStopped =
+      options.candidateStopped === true &&
+      (await this.findWorkAttempt(claim.idempotencyKey, "LEASE_EXPIRED")) === undefined;
     const continuingRevision = options.continuingRevision === true;
     const maintenanceKey = MAINTENANCE_KEY.exec(claim.idempotencyKey);
     if (
@@ -1693,12 +1704,7 @@ export class PostgresWorkQueue {
            AND work.lease_expires_at > clock_timestamp()
          RETURNING work.*, ${provisioningAuditAgentSql("work")}
        ), ${transferRepositoryCleanupSql("$7::boolean", "source.reason_code = 'REPOSITORY_CREDENTIAL_DEADLINE_EXCEEDED'")} ${SETTLE_PROVISIONING_FAILURE_SQL}
-       ${recordProgressCteSql({
-         details:
-           options.candidateNotStarted === true
-             ? "jsonb_build_object('candidateNotStarted', true)"
-             : "'{}'::jsonb",
-       })}
+       ${recordProgressCteSql({ details: "$8::jsonb" })}
        SELECT EXISTS (SELECT 1 FROM source) AS claim_current,
          EXISTS (SELECT 1 FROM transitioned) AS failed, (SELECT row_to_json(transitioned) FROM transitioned) AS work,
          ${cleanupSuccessorsSql} AS cleanup_successors`,
@@ -1710,6 +1716,10 @@ export class PostgresWorkQueue {
         failureCode,
         data === undefined ? null : JSON.stringify(data),
         continuingRevision,
+        JSON.stringify({
+          candidateNotStarted: options.candidateNotStarted,
+          ...(candidateStopped ? { candidateStopped: true } : {}),
+        }),
       ],
     );
     const result = failed.rows[0] as
@@ -1723,12 +1733,16 @@ export class PostgresWorkQueue {
         "Cleanup cannot be abandoned, and maintenance continuation requires a current active revision.",
       );
     }
+    const failureDetails = {
+      ...(options.candidateNotStarted ? { candidateNotStarted: true } : {}),
+      ...(candidateStopped ? { candidateStopped: true } : {}),
+    };
     this.observe(
       result.work,
       "reconcile",
       failureCode,
       "failure",
-      options.candidateNotStarted ? { details: { candidateNotStarted: true } } : {},
+      Object.keys(failureDetails).length > 0 ? { details: failureDetails } : {},
     );
     this.observeSuccessors(result);
   }

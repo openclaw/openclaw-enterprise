@@ -73,7 +73,6 @@ import {
   PluginToolDefaultsSchema,
   PluginToolPolicySchema,
   PRESET_JSON_MAX_BYTES,
-  SecretResponse,
   type AgentRuntimeLogsQuery,
   type ApiRequestAuditObservation,
   type AuditEvent,
@@ -217,7 +216,6 @@ import {
   defaultPrecompiledRouteCompilers,
   formatsPlugin,
 } from "./http/route-compilers.ts";
-import { secretHandlers } from "./http/secrets.ts";
 import { serviceAccountHandlers } from "./http/service-accounts.ts";
 import type { RequestContext, RequestOperation, ResourceHandlers } from "./http/types.ts";
 import { createWorkspaceFileHandlers, WORKSPACE_FILE_BODY_LIMIT } from "./http/workspace-files.ts";
@@ -311,7 +309,6 @@ interface DocumentedFastifySchema extends FastifySchema {
 const resourceHandlers: ResourceHandlers = {
   ...configurationHandlers,
   ...presetHandlers,
-  ...secretHandlers,
   ...credentialSourceHandlers,
   ...iamHandlers,
   ...serviceAccountHandlers,
@@ -341,7 +338,6 @@ const RESOURCE_ID_PREFIX = {
   presetId: "pre_",
   configurationId: "cfg_",
   serviceAccountId: "sa_",
-  secretId: "sec_",
   sessionId: "sec_",
   credentialSourceId: "cs_",
   agentId: "agt_",
@@ -538,7 +534,6 @@ function operationTarget(
   const serviceAccountId =
     typeof params.serviceAccountId === "string" ? params.serviceAccountId : undefined;
   const presetId = typeof params.presetId === "string" ? params.presetId : undefined;
-  const secretId = typeof params.secretId === "string" ? params.secretId : undefined;
   const credentialSourceId =
     typeof params.credentialSourceId === "string" ? params.credentialSourceId : undefined;
   const agentId = typeof params.agentId === "string" ? params.agentId : undefined;
@@ -561,17 +556,8 @@ function operationTarget(
   if (serviceAccountId && namespaceId) {
     return { kind: "service_account", id: serviceAccountId, namespaceId };
   }
-  if (
-    (operation.operationId === "createSecret" || operation.operationId === "listSecrets") &&
-    namespaceId
-  ) {
-    return { kind: "secret", id: namespaceId, namespaceId };
-  }
   if (operation.operationId.endsWith("DeviceAuthorization") && namespaceId) {
     return { kind: "agent", id: agentId ?? namespaceId, namespaceId };
-  }
-  if (secretId && namespaceId) {
-    return { kind: "secret", id: secretId, namespaceId };
   }
   if (
     (operation.operationId === "createCredentialSource" ||
@@ -1075,7 +1061,6 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
   app.addSchema(AgentRuntimeResponse);
   app.addSchema(AgentRuntimeLogsResponse);
   app.addSchema(AgentRuntimeCredentialResponse);
-  app.addSchema(SecretResponse);
   app.addSchema(CredentialSourceResponse);
   app.addSchema(OAuthConnectionTemplateVersionSchema);
   app.addSchema(ConnectionTemplateSchema);
@@ -2561,10 +2546,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       return;
     }
 
-    if (
-      operation.operationId === "getNamespaceCallerPermissions" ||
-      operation.operationId === "getNamespaceSecretPermissions"
-    ) {
+    if (operation.operationId === "getNamespaceCallerPermissions") {
       const data = await permissionAdvice[operation.operationId]({
         controller,
         actorId: context.actorId,
@@ -2925,10 +2907,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
       return readAgentAudit(auditRead);
     }
 
-    if (
-      operation.operationId === "getAgentCallerPermissions" ||
-      operation.operationId === "getAgentSecretPermissions"
-    ) {
+    if (operation.operationId === "getAgentCallerPermissions") {
       const data = await permissionAdvice[operation.operationId]({
         controller,
         actorId: context.actorId,

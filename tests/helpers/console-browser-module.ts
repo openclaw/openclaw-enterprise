@@ -14,14 +14,12 @@ interface ConsoleModules {
   "agents/gateway-safety.mjs": typeof import("../../apps/controller/src/console/agents/gateway-safety.mts");
   "agents/list.mjs": typeof import("../../apps/controller/src/console/agents/list.mts");
   "agents/provisioning-job.mjs": typeof import("../../apps/controller/src/console/agents/provisioning-job.mts");
-  "agents/secret-picker.mjs": typeof import("../../apps/controller/src/console/agents/secret-picker.mts");
   "agents/workspace.mjs": typeof import("../../apps/controller/src/console/agents/workspace.mts");
   "api-client.mjs": typeof import("../../apps/controller/src/console/api-client.mts");
   "channels/shared-ui.mjs": typeof import("../../apps/controller/src/console/channels/shared-ui.mts");
   "channels/slack.mjs": typeof import("../../apps/controller/src/console/channels/slack.mts");
   "credential-value.mjs": typeof import("../../apps/controller/src/console/credential-value.mts");
   "namespaces.mjs": typeof import("../../apps/controller/src/console/namespaces.mts");
-  "secrets.mjs": typeof import("../../apps/controller/src/console/secrets.mts");
   "stored-configuration-rules.mjs": typeof import("../../packages/occ/src/stored-configuration-rules.ts");
 }
 

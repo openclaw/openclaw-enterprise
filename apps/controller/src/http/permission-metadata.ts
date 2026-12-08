@@ -8,9 +8,7 @@ export interface RequiredPermission {
   readonly condition?:
     | "associated_service_account"
     | "existing_namespace"
-    | "bound_secret"
     | "directory_lookup"
-    | "selected_secret"
     | "iam_binding_target"
     | "provisioning_work"
     | "gateway_managed_mode_disabled"
@@ -47,7 +45,6 @@ const IAM_BINDING_TARGETS: readonly ResourceKind[] = [
   "credential_source",
   "namespace",
   "preset",
-  "secret",
   "service_account",
 ];
 
@@ -115,18 +112,14 @@ function requiredPermissions(operation: OccApiRoute): readonly RequiredPermissio
     case "discoverAgentPlugins":
       return [
         primary("namespace"),
-        requirement("operate", "secret", "request_body", "selected_secret"),
         requirement("operate", "credential_source", "request_body", "selected_plugin_source"),
         requirement("read", "credential_source", "each_returned", "plugin_source_choices"),
       ];
     case "discoverAgentPluginDetails":
       return [
         primary("namespace"),
-        requirement("operate", "secret", "request_body", "selected_secret"),
         requirement("operate", "credential_source", "request_body", "selected_plugin_source"),
       ];
-    case "createSecret":
-      return [primary("namespace")];
     case "lookupChannelDirectory":
       return [
         requirement("operate", "credential_source", "request_body", "directory_lookup"),
@@ -170,7 +163,6 @@ function requiredPermissions(operation: OccApiRoute): readonly RequiredPermissio
           requirement(action, "configuration", "requested", "provisioning_work"),
         ),
         requirement("read", "service_account", "requested", "associated_service_account"),
-        requirement("operate", "secret", "requested", "bound_secret"),
         requirement("operate", "credential_source", "requested", "bound_credential_source"),
       ];
     case "provisionAgentRuntimeCredentials":
@@ -185,14 +177,12 @@ function requiredPermissions(operation: OccApiRoute): readonly RequiredPermissio
       return [
         primary(),
         requirement("read", "agent"),
-        requirement("operate", "secret", "requested", "authenticated_plugin_discovery"),
         requirement("operate", "credential_source", "requested", "authenticated_plugin_discovery"),
       ];
     case "discoverSavedAgentPluginDetails":
       return [
         primary(),
         requirement("read", "agent"),
-        requirement("operate", "secret", "requested", "authenticated_plugin_discovery"),
         requirement("operate", "credential_source", "requested", "authenticated_plugin_discovery"),
         requirement("operate", "credential_source", "request_body", "managed_plugin_discovery"),
       ];
@@ -269,8 +259,9 @@ function requiredPermissions(operation: OccApiRoute): readonly RequiredPermissio
       );
     }
     permissions.push(
-      requirement("read", "service_account", "requested", "associated_service_account"),
-      requirement("operate", "secret", "requested", "bound_secret"),
+      ...(operationId === "updateAgent"
+        ? [requirement("read", "service_account", "requested", "associated_service_account")]
+        : []),
       requirement(
         "operate",
         "credential_source",
@@ -327,7 +318,6 @@ function requiredPermissions(operation: OccApiRoute): readonly RequiredPermissio
       return [primary("each_returned")];
     case "namespace_and_agent_candidates":
     case "namespace_and_service_account_candidates":
-    case "namespace_and_secret_candidates":
     case "namespace_and_preset_candidates":
     case "namespace_and_credential_source_candidates":
       return [requirement("read", "namespace"), primary("each_returned")];
@@ -366,7 +356,7 @@ function permissionDescription(
   if (operationId === "getAgentProvisioning" || operationId === "retryAgentProvisioning") {
     const verb = operationId === "getAgentProvisioning" ? "read" : "retry";
     // The provisioning_work rows are described here, not per row.
-    return `Requires create permission for Agent and Configuration resources in the requested Namespace and administer permission on the Installation. These are checked from the request path before any lookup, so a caller without them gets 403 whether or not the Namespace or work item exists. Only the principal that started the work can ${verb} it. Once the work creates the Agent and Configuration, the caller needs read, operate and deploy on the Agent and read and update on the Configuration. The caller needs operate on each Credential Source in the saved Configuration, Harness and network proxy bindings. Direct Harness authentication requires operate on the bound Secret or read on the ServiceAccount, as applicable. OCC re-checks these grants against the initiator while the work runs.`;
+    return `Requires create permission for Agent and Configuration resources in the requested Namespace and administer permission on the Installation. These are checked from the request path before any lookup, so a caller without them gets 403 whether or not the Namespace or work item exists. Only the principal that started the work can ${verb} it. Once the work creates the Agent and Configuration, the caller needs read, operate and deploy on the Agent and read and update on the Configuration. The caller needs operate on each Credential Source in the saved Configuration, Harness and network proxy bindings. If saved work names a ServiceAccount, the caller also needs read on that account. OCC re-checks these grants against the initiator while the work runs.`;
   }
   const names: Record<ResourceKind, string> = {
     installation: "Installation",
@@ -374,7 +364,6 @@ function permissionDescription(
     configuration: "Configuration",
     preset: "Preset",
     service_account: "ServiceAccount",
-    secret: "Secret",
     agent: "Agent",
     agent_revision: "Agent revision",
     credential_source: "CredentialSource",
@@ -388,7 +377,7 @@ function permissionDescription(
         return "Requires delete permission on this CredentialSource unless the caller owns the saved connection.";
       }
       if (condition === "associated_service_account") {
-        return `Requires ${action} permission on each currently associated or newly associated ${name} when present.`;
+        return `Requires ${action} permission on a ${name} still named by a saved binding when present.`;
       }
       if (condition === "directory_lookup") {
         if (resourceKind === "credential_source") {
@@ -417,14 +406,6 @@ function permissionDescription(
       if (condition === "github_app_source_missing") {
         return `Requires ${action} permission on the ${name} collection when deployment needs to create a GitHub App Source.`;
       }
-      if (condition === "selected_secret") {
-        return `Requires ${action} permission on the exact same-Namespace ${name} when a Secret reference is supplied.`;
-      }
-      if (condition === "bound_secret") {
-        return operationId === "updateAgent"
-          ? "Requires operate permission on the current and requested Harness Secrets, if any."
-          : "Requires operate permission on the Harness Secret, if bound.";
-      }
       if (condition === "bound_credential_source") {
         if (operationId === "createConfiguration") {
           return "Requires operate permission on each Credential Source in secretBindings.";
@@ -439,7 +420,7 @@ function permissionDescription(
           return `Requires ${action} permission on each selected ${name} with an unwithdrawn Credential Proxy binding in the deployed Agent revision. OCC authorizes every selected Source before it begins delivery.`;
         }
         if (operationId === "validateAgentCreate") {
-          return "Requires operate permission on each Credential Source submitted for a Plugin connection or network proxy.";
+          return "Requires operate permission on each Credential Source submitted for Harness authentication, a Plugin connection or network proxy.";
         }
         if (operationId === "createAgent") {
           return scope === "requested"
@@ -513,7 +494,7 @@ function permissionDescription(
       operationId === "deployAgentFirst"
         ? "Fresh admission has the same permissions and conditional access requirements as ordinary deployment. Permissions marked fresh_admission apply only when creating the first revision. Recovery of a matching admission requires only current deploy permission on the exact Agent and read permission on the reviewed Configuration. "
         : "";
-    return `${prefix}${description} The Agent service principal also needs operate permission on each bound Credential Source and any Harness Secret.`;
+    return `${prefix}${description} The Agent service principal also needs operate permission on each bound Credential Source.`;
   }
   if (operationId === "pushAgentCredentials") {
     return `${description} The Agent service principal must still have operate permission on every selected CredentialSource.`;

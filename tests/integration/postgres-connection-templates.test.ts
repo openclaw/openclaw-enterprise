@@ -762,7 +762,6 @@ test(
     };
     assert.deepEqual(await eligible(namespaceId), [global.id, scoped.json().data.id].sort());
     assert.deepEqual(await eligible(peer.json().data.id), [global.id]);
-    assert.equal((await inject("GET", `/namespaces/${namespaceId}/secrets`)).json().data.length, 0);
     const beforePublic = register.mock.calls.length;
     const pub = await inject("POST", "/credential-clients", {
       kind: "oauth2",

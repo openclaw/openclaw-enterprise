@@ -76,7 +76,6 @@ const NAMESPACE_POLICY_RESOURCE_KINDS: ReadonlySet<ResourceKind> = new Set<Resou
   "credential_source",
   "sandbox_policy",
   "preset",
-  "secret",
   "service_account",
 ]);
 
@@ -1023,15 +1022,6 @@ export function createIAMPolicyOperations({
           throw new IAMPolicyValidationError(
             "/resourceId",
             "The IAM target Configuration does not belong to the Namespace.",
-          );
-        }
-        return;
-      }
-      if (resourceKind === "secret") {
-        if ((await state.secrets.findSecret(namespaceId, resourceId)) === undefined) {
-          throw new IAMPolicyValidationError(
-            "/resourceId",
-            "The IAM target Secret does not belong to the Namespace.",
           );
         }
         return;

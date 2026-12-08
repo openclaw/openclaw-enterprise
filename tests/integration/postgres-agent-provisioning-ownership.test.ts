@@ -17,11 +17,10 @@ test(
   async (context) => {
     const fixture = await createFixture(context, {
       iam: controllerIAMConfiguration(defaultUsersIAM()),
-      stopAfterProvisioning: true,
     });
     const requester = await fixture.administratorPrincipalId();
     const { namespace, provisioning } = await admitProvisioning(fixture);
-    await fixture.startWorker();
+    await fixture.startWorker({ stopAtHandoff: provisioning.workId });
     const created = await waitFor("the worker to create both resources", async () => {
       const { data } = await fixture.requestChecked(
         AgentProvisioningStatusResponse,

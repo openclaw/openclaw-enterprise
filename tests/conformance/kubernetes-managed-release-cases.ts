@@ -1,3 +1,4 @@
+import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -48,12 +49,8 @@ type ManagedMcpInstall = (typeof managedMcpInstalls)[number];
 type ManagedInstall = ManagedCliInstall | ManagedMcpInstall;
 type StagedRevisionFields = Pick<
   AgentRevision,
-  | "executionAdmission"
-  | "harnessAuth"
-  | "credentialDeployment"
-  | "credentialSources"
-  | "sandboxPolicy"
->;
+  "executionAdmission" | "credentialDeployment" | "credentialSources" | "sandboxPolicy"
+> & { harnessAuth: Extract<AgentRevision["harnessAuth"], { method: "credential_source" }> };
 type CreateFixture = (options: {
   revision: Pick<AgentRevision, "sandboxDriverId" | "configuration" | "plugins"> & {
     // The fixture resolves Harness settings through Compute admission.
@@ -107,10 +104,19 @@ export async function checkManagedReleaseDelivery(createFixture: CreateFixture) 
   }
 }
 
-function stagedManagedRelease(
+export function stagedManagedRelease(
   sandbox: SandboxDriver,
-  install: ManagedMcpInstall | ReturnType<typeof importedMcpInstall>,
-  toolNames: readonly string[],
+  {
+    install,
+    toolNames = [],
+    namespaceId = tenant.id,
+    harnessId = "openclaw",
+  }: {
+    install?: ManagedMcpInstall | ReturnType<typeof importedMcpInstall> | undefined;
+    toolNames?: readonly string[];
+    namespaceId?: string;
+    harnessId?: "openclaw" | "codex";
+  } = {},
 ): {
   context: ComputeRevisionContext;
   credentialDeliveryRegistration: InstalledDriver;
@@ -145,41 +151,21 @@ function stagedManagedRelease(
     sourceType: "static",
     tokenServiceInstanceId: "00000000-0000-4000-8000-000000000014",
   } as const;
-  const sourceRef = (id: string) =>
-    ({ kind: "credential_source", id, namespaceId: tenant.id }) as const;
+  const sourceRef = (id: string) => ({ kind: "credential_source", id, namespaceId }) as const;
   const model: DeploymentCredentialBinding = {
     bindingRef: "model",
     sourceRef: sourceRef(modelSourceId),
-    consumer: { kind: "model", providerId: "openai" },
+    consumer: { kind: "model", providerId: harnessId === "codex" ? "codex" : "openai" },
     projection: { environment: "OPENAI_API_KEY" },
   };
-  const plugin: DeploymentCredentialBinding = {
-    bindingRef: "plugin",
-    sourceRef: sourceRef(pluginSourceId),
-    consumer: {
-      kind: "plugin",
-      pluginId: install.importedPluginId ?? install.id,
-      requirement: install.slotId,
-      connection: "default",
-    },
-    projection: { environment: install.credentialEnvironment },
-  };
   const modelRoute: DeploymentRequestMatch = {
-    binary: "/usr/local/bin/node",
+    binary: harnessId === "codex" ? OPEN_SHELL_CODEX_BINARIES[0]! : "/usr/local/bin/node",
     host: "api.openai.com",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http", method: "POST", path: "/v1/responses" },
   };
-  const { host, port, path } = install.endpoint;
-  const pluginRoutes: DeploymentRequestMatch[] = managedMcpRequests(toolNames).map((request) => ({
-    binary: install.binaryPath,
-    host,
-    ports: [{ from: port, to: port }],
-    requestPolicy: { type: "mcp", path, ...request },
-  }));
-  const bindings = [model, plugin];
   const custody = {
-    namespaceId: tenant.id,
+    namespaceId,
     ownerCapability: "token_service" as const,
     tokenServiceInstanceId: harnessAuth.tokenServiceInstanceId,
     state: "ready" as const,
@@ -193,7 +179,31 @@ function stagedManagedRelease(
       type: harnessAuth.sourceType,
       config: { provider_preset: "openai" },
     },
-    {
+  ];
+  const bindings: DeploymentCredentialBinding[] = [model];
+  const pluginRoutes: DeploymentRequestMatch[] = [];
+  if (install) {
+    bindings.push({
+      bindingRef: "plugin",
+      sourceRef: sourceRef(pluginSourceId),
+      consumer: {
+        kind: "plugin",
+        pluginId: install.importedPluginId ?? install.id,
+        requirement: install.slotId,
+        connection: "default",
+      },
+      projection: { environment: install.credentialEnvironment },
+    });
+    const { host, port, path } = install.endpoint;
+    pluginRoutes.push(
+      ...managedMcpRequests(toolNames).map((request) => ({
+        binary: install.binaryPath,
+        host,
+        ports: [{ from: port, to: port }],
+        requestPolicy: { type: "mcp" as const, path, ...request },
+      })),
+    );
+    sources.push({
       ...custody,
       id: pluginSourceId,
       name: "MCP account",
@@ -207,8 +217,8 @@ function stagedManagedRelease(
         requestedScopes: [],
         grantedScopes: [],
       },
-    },
-  ];
+    });
+  }
   return {
     credentialDeliveryRegistration: registration,
     revision: {
@@ -244,13 +254,17 @@ function stagedManagedRelease(
             bindingRef: model.bindingRef,
             allowedRequests: [{ ...modelRoute, presentation: { header: "authorization" } }],
           },
-          {
-            bindingRef: plugin.bindingRef,
-            allowedRequests: pluginRoutes.map((request) => ({
-              ...request,
-              presentation: { header: "authorization" },
-            })),
-          },
+          ...(install
+            ? [
+                {
+                  bindingRef: "plugin",
+                  allowedRequests: pluginRoutes.map((request) => ({
+                    ...request,
+                    presentation: { header: "authorization" },
+                  })),
+                },
+              ]
+            : []),
         ],
       },
     },
@@ -270,7 +284,13 @@ function stagedManagedRelease(
   };
 }
 
-function managedSandbox(
+export function nativeModelAdmission(namespaceId = tenant.id) {
+  const sandboxDriver = managedSandbox(() => assert.fail("Admission must not provision a Harness"));
+  const staged = stagedManagedRelease(sandboxDriver, { namespaceId });
+  return { sandboxDriver, ...staged };
+}
+
+export function managedSandbox(
   onWorker: (requirements: HarnessWorkloadRequirements) => void,
 ): SandboxDriver {
   return {
@@ -347,7 +367,7 @@ async function checkImportedSelection(createFixture: CreateFixture) {
   const sandbox = managedSandbox((requirements) => {
     worker = requirements;
   });
-  const staged = stagedManagedRelease(sandbox, install, tools);
+  const staged = stagedManagedRelease(sandbox, { install, toolNames: tools });
   const fixture = createFixture({
     sandboxDriver: sandbox,
     context: { ...staged.context, loadImportedPluginReleases: async () => ({ [id]: release }) },
@@ -424,19 +444,16 @@ async function checkSelection(
   const sandbox = managedSandbox((requirements) => {
     worker = requirements;
   });
-  const staged =
-    install.kind === "mcp" && selection.driverPolicy !== undefined
-      ? stagedManagedRelease(sandbox, install, toolNames ?? [])
-      : undefined;
+  const credential =
+    install.kind === "mcp" && selection.driverPolicy !== undefined ? install : undefined;
+  const staged = stagedManagedRelease(sandbox, { install: credential, toolNames: toolNames ?? [] });
   const fixture = createFixture({
     sandboxDriver: sandbox,
-    ...(staged !== undefined && {
-      context: staged.context,
-      credentialDeliveryRegistration: staged.credentialDeliveryRegistration,
-    }),
+    context: staged.context,
+    credentialDeliveryRegistration: staged.credentialDeliveryRegistration,
     revision: {
       ...nativeSandboxRevision(sandbox.id),
-      ...staged?.revision,
+      ...staged.revision,
       plugins: {
         driver: { id: "occ-plugin", implementation: "occ/openclaw-plugin" },
         plugins: selections,

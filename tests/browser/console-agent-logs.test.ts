@@ -38,10 +38,7 @@ import {
   RUNTIME_STATUS_OPERATE_DENIED,
   RUNTIME_STATUS_VERSION_UNREADABLE,
 } from "../helpers/refusal-access.ts";
-import {
-  createProviderSandboxDriver,
-  createRuntimeLogComputeDriver,
-} from "../helpers/runtime-logs.ts";
+import { createRuntimeLogComputeDriver } from "../helpers/runtime-logs.ts";
 import {
   deploymentStatusResponse,
   routeFailedDeployment,
@@ -68,6 +65,8 @@ import {
   waitForSettledFetches,
 } from "./console-fetch-accounting.ts";
 import { withholdPermissionSummary } from "./console-agents-test-support.ts";
+import { createProxyModelFixture } from "./console-proxy-model-fixture.ts";
+import { workspaceGatewayClient } from "../integration/sandbox-workspace-gateway-fixture.ts";
 import { refocus } from "./console-refocus-helpers.ts";
 import { within } from "../helpers/wait-for.ts";
 
@@ -3793,20 +3792,43 @@ test("the Sandbox source shows redacted policy decisions without a Pod picker", 
     sandboxNamespaceName: () => "tenant-console",
   });
   const secret = `Zq9${randomUUID().replaceAll("-", "")}`;
-  const sandbox = createProviderSandboxDriver();
-  const sandboxState: { lines: SandboxLogLine[]; error: Error | undefined } = sandbox.state;
-  const fixture = await createConsoleAppFixture(t, {
-    computeDriver,
-    sandboxDriver: sandbox.driver,
+  const gateway = workspaceGatewayClient();
+  const sandboxState: { lines: SandboxLogLine[]; error: Error | undefined } = {
+    lines: [],
+    error: undefined,
+  };
+  const logRequests: Parameters<typeof gateway.getSandboxLogs>[0][] = [];
+  gateway.getSandboxLogs = async (request) => {
+    logRequests.push(request);
+    if (sandboxState.error) {
+      throw sandboxState.error;
+    }
+    return { lines: sandboxState.lines, bufferTotal: sandboxState.lines.length };
+  };
+  // The selected OpenShell Sandbox/Proxy and model Source use production admission. Only
+  // Kubernetes log transport and the remote Gateway response are synthetic.
+  const { fixture, namespace } = await createProxyModelFixture(t, "Sandbox logs", {
+    gatewayClient: gateway,
+    computeDriverFactory(runtime) {
+      assert.ok(runtime.computeDriver.resolveHarnessConfiguration);
+      assert.ok(runtime.computeDriver.validateExecutionAdmission);
+      return {
+        ...computeDriver,
+        resolveHarnessConfiguration: runtime.computeDriver.resolveHarnessConfiguration.bind(
+          runtime.computeDriver,
+        ),
+        validateExecutionAdmission: runtime.computeDriver.validateExecutionAdmission.bind(
+          runtime.computeDriver,
+        ),
+      };
+    },
     agentRuntimeLogs: { enabled: true, cursorSecret: `console-logs-${randomUUID()}` },
   });
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Sandbox logs", { ready: true });
   const agent = await fixture.createAgent(
     namespace.id,
     "Sandbox Agent",
     nativeValues("v1", { harnessId: "codex" }),
-    { executionMode: "dedicated" },
+    { executionMode: "dedicated", modelPreset: "openai" },
   );
   const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
   const sandboxLine = (
@@ -3880,14 +3902,19 @@ test("the Sandbox source shows redacted policy decisions without a Pod picker", 
   );
   // A process launch is not a policy decision: no provenance, no join label.
   assert.equal(await rowFor("PROC:LAUNCH").locator(".log-provenance").count(), 0);
-  await page.getByText(/Showing policy decisions and supervisor output of sandbox sb-/).waitFor();
+  await page.getByText(/Showing policy decisions and supervisor output of sandbox /).waitFor();
   assert.equal(await page.getByText(secret).count(), 0);
   assert.equal(await page.locator("#runtime-log-pod").isVisible(), false);
   assert.equal(await page.getByLabel("Previous instance").isDisabled(), true);
-  assert.equal(sandbox.logRequests.at(-1)?.namespace, "tenant-console");
+  assert.ok(logRequests.at(-1)?.sandbox);
+  assert.ok(
+    computeDriver.calls.some(
+      (call) => call.operation === "resolveSandboxNamespace" && call.namespaceId === namespace.id,
+    ),
+  );
 
-  const { RuntimeLogsForbiddenByClusterError } = await import("../../packages/occ/src/index.ts");
-  sandboxState.error = new RuntimeLogsForbiddenByClusterError();
+  // OpenShell reports gRPC PERMISSION_DENIED; its real Driver maps that to the Console refusal.
+  sandboxState.error = Object.assign(new Error("permission denied"), { code: 7 });
   await page.getByRole("button", { name: "Refresh logs" }).click();
   await page
     .getByText(/grant the OpenClaw Enterprise gateway identity the sandbox:read scope/)

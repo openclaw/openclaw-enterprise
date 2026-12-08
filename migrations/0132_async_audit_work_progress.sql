@@ -6,14 +6,16 @@ CREATE TABLE occ.controller_work_progress (
   outcome text NOT NULL CHECK (outcome IN ('success', 'failure')),
   refusal text,
   candidate_not_started boolean NOT NULL DEFAULT false,
+  candidate_stopped boolean NOT NULL DEFAULT false,
   stop_yielded boolean NOT NULL DEFAULT false
 );
 --> statement-breakpoint
 CREATE INDEX controller_work_progress_latest_idx ON occ.controller_work_progress (work_id, occurred_at DESC, id DESC);
 --> statement-breakpoint
-INSERT INTO occ.controller_work_progress (id, work_id, occurred_at, reason_code, outcome, refusal, candidate_not_started, stop_yielded)
+INSERT INTO occ.controller_work_progress (id, work_id, occurred_at, reason_code, outcome, refusal, candidate_not_started, candidate_stopped, stop_yielded)
 SELECT event.id, work.idempotency_key, event.occurred_at, event.details->>'reasonCode', event.outcome,
        event.details->>'refusal', COALESCE(event.details->'candidateNotStarted' = 'true'::jsonb, false),
+       COALESCE(event.details->'candidateStopped' = 'true'::jsonb, false),
        COALESCE(event.details->'stopYielded' = 'true'::jsonb, false)
 FROM occ.audit_events event JOIN occ.controller_work work
   ON event.namespace_id = work.namespace_id AND event.actor_id = work.actor_id

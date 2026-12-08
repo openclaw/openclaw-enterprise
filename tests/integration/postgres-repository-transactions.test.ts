@@ -26,7 +26,7 @@ test(
       ));
     await t.test("audit metadata preserves the original PostgreSQL ledger envelope", async (t) => {
       const occurredAt = "2026-09-24T10:00:00.123Z";
-      const baseline: Omit<AuditEvent, "id"> = {
+      const baseline = {
         installationId: installation.id,
         occurredAt,
         kind: "mutation",
@@ -34,7 +34,7 @@ test(
         action: "update",
         resource: { kind: "installation", id: installation.id },
         outcome: "success",
-      };
+      } satisfies Omit<AuditEvent, "id">;
 
       async function withRolledBackAudit(
         ids: readonly string[],

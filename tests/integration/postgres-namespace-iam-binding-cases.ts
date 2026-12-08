@@ -22,15 +22,15 @@ export async function atomicBindingAudit(context: TestContext) {
   const pool: Pool = testPool(context, { connectionString: databaseUrl });
   const state = new PostgresPlatformState(pool);
   const iam = new NativeIAMDriver(state, { id: "postgres-namespace-iam" });
-  const { installation, namespace, secret, agent } = await createNamespaceAgentState(state);
-  const { secretRole, firstBinding, secondBinding } = await state.transact(async (unit) => {
-    const secretRole = await iam.createNamespaceRole(
+  const { installation, namespace, unbound, agent } = await createNamespaceAgentState(state);
+  const { readerRole, firstBinding, secondBinding } = await state.transact(async (unit) => {
+    const readerRole = await iam.createNamespaceRole(
       { policy: unit.iamPolicy },
       {
         id: identifier("role"),
         namespaceId: namespace.id,
-        name: "Agent Secret operator",
-        permissions: [{ action: "operate", resourceKind: "secret" }],
+        name: "Configuration reader",
+        permissions: [{ action: "read", resourceKind: "configuration" }],
       },
     );
     const createBinding = () =>
@@ -41,9 +41,9 @@ export async function atomicBindingAudit(context: TestContext) {
           namespaceId: namespace.id,
           subjectKind: "identity",
           subjectId: agent.servicePrincipalId,
-          roleId: secretRole.id,
-          resourceKind: "secret",
-          resourceId: secret.id,
+          roleId: readerRole.id,
+          resourceKind: "configuration",
+          resourceId: unbound.id,
         },
       );
     const firstBinding = await createBinding();
@@ -54,18 +54,18 @@ export async function atomicBindingAudit(context: TestContext) {
         namespace.id,
         "principal-postgres-namespace-iam",
         "openclaw.iam.accessBindings.create",
-        { kind: "secret", id: secret.id, namespaceId: namespace.id },
+        { kind: "configuration", id: unbound.id, namespaceId: namespace.id },
       ),
     );
-    return { secretRole, firstBinding, secondBinding };
+    return { readerRole, firstBinding, secondBinding };
   });
 
-  assert.equal(secretRole.namespaceId, namespace.id);
+  assert.equal(readerRole.namespaceId, namespace.id);
   assert.notEqual(firstBinding.id, secondBinding.id);
   const savedRole = await state.read((unit) =>
-    iam.getNamespaceRole({ policy: unit.iamPolicy }, namespace.id, secretRole.id),
+    iam.getNamespaceRole({ policy: unit.iamPolicy }, namespace.id, readerRole.id),
   );
-  assert.deepEqual(savedRole?.permissions, [{ action: "operate", resourceKind: "secret" }]);
+  assert.deepEqual(savedRole?.permissions, [{ action: "read", resourceKind: "configuration" }]);
 
   const replicaPool: Pool = testPool(context, { connectionString: databaseUrl });
   const replicaState = new PostgresPlatformState(replicaPool);
@@ -73,14 +73,14 @@ export async function atomicBindingAudit(context: TestContext) {
     id: "postgres-namespace-iam-replica",
   });
   const replicaRole = await replicaState.read((unit) =>
-    replicaIAM.getNamespaceRole({ policy: unit.iamPolicy }, namespace.id, secretRole.id),
+    replicaIAM.getNamespaceRole({ policy: unit.iamPolicy }, namespace.id, readerRole.id),
   );
-  assert.equal(replicaRole?.id, secretRole.id);
+  assert.equal(replicaRole?.id, readerRole.id);
 
   const granted = await iam.authorize({
     principalId: agent.servicePrincipalId,
-    action: "operate",
-    resource: { kind: "secret", id: secret.id, namespaceId: namespace.id },
+    action: "read",
+    resource: { kind: "configuration", id: unbound.id, namespaceId: namespace.id },
   });
   assert.equal(granted.allowed, true);
   assert.deepEqual(
@@ -90,14 +90,14 @@ export async function atomicBindingAudit(context: TestContext) {
 
   const replicaGranted = await replicaIAM.authorize({
     principalId: agent.servicePrincipalId,
-    action: "operate",
-    resource: { kind: "secret", id: secret.id, namespaceId: namespace.id },
+    action: "read",
+    resource: { kind: "configuration", id: unbound.id, namespaceId: namespace.id },
   });
   assert.equal(replicaGranted.allowed, true);
 
   await assert.rejects(
     state.transact((unit) =>
-      iam.deleteNamespaceRole({ policy: unit.iamPolicy }, namespace.id, secretRole.id),
+      iam.deleteNamespaceRole({ policy: unit.iamPolicy }, namespace.id, readerRole.id),
     ),
     { name: "IAMRoleInUseError" },
   );
@@ -114,8 +114,8 @@ export async function atomicBindingAudit(context: TestContext) {
 
   const afterOneDelete = await iam.authorize({
     principalId: agent.servicePrincipalId,
-    action: "operate",
-    resource: { kind: "secret", id: secret.id, namespaceId: namespace.id },
+    action: "read",
+    resource: { kind: "configuration", id: unbound.id, namespaceId: namespace.id },
   });
   assert.equal(afterOneDelete.allowed, true);
   assert.deepEqual(afterOneDelete.evidence.bindingIds, [secondBinding.id]);
@@ -130,18 +130,20 @@ export async function atomicBindingAudit(context: TestContext) {
       true,
     );
     assert.equal(
-      await iam.deleteNamespaceRole({ policy: unit.iamPolicy }, namespace.id, secretRole.id),
+      await iam.deleteNamespaceRole({ policy: unit.iamPolicy }, namespace.id, readerRole.id),
       true,
     );
   });
   const denied = await iam.authorize({
     principalId: agent.servicePrincipalId,
-    action: "operate",
-    resource: { kind: "secret", id: secret.id, namespaceId: namespace.id },
+    action: "read",
+    resource: { kind: "configuration", id: unbound.id, namespaceId: namespace.id },
   });
   assert.equal(denied.allowed, false);
   assert.equal(
-    await state.transact((unit) => unit.secrets.deleteSecret(namespace.id, secret.id)),
+    await state.transact((unit) =>
+      unit.configurations.deleteConfiguration(namespace.id, unbound.id),
+    ),
     true,
   );
 
@@ -150,7 +152,7 @@ export async function atomicBindingAudit(context: TestContext) {
     audit.some(
       (event) =>
         event.action === "openclaw.iam.accessBindings.create" &&
-        event.resource.id === secret.id &&
+        event.resource.id === unbound.id &&
         event.namespaceId === namespace.id,
     ),
   );
@@ -160,7 +162,7 @@ export async function agentServicePrincipalOwnership(context: TestContext) {
   const pool: Pool = testPool(context, { connectionString: databaseUrl });
   const state = new PostgresPlatformState(pool);
   const iam = new NativeIAMDriver(state, { id: "postgres-namespace-iam-agent-subject" });
-  const { namespace, secret, agent } = await createNamespaceAgentState(state);
+  const { namespace, unbound, agent } = await createNamespaceAgentState(state);
   const localService = await createNamespaceServicePrincipal(state, namespace.id);
   const role = await state.transact((unit) =>
     iam.createNamespaceRole(
@@ -168,7 +170,7 @@ export async function agentServicePrincipalOwnership(context: TestContext) {
       {
         id: identifier("role"),
         namespaceId: namespace.id,
-        permissions: [{ action: "operate", resourceKind: "secret" }],
+        permissions: [{ action: "read", resourceKind: "configuration" }],
       },
     ),
   );
@@ -178,8 +180,8 @@ export async function agentServicePrincipalOwnership(context: TestContext) {
     subjectKind: "identity",
     subjectId,
     roleId: role.id,
-    resourceKind: "secret",
-    resourceId: secret.id,
+    resourceKind: "configuration",
+    resourceId: unbound.id,
   });
 
   // The live Agent's ServicePrincipal and a non-Agent local service remain bindable.
@@ -224,7 +226,7 @@ export async function invalidAuditScope(context: TestContext) {
   const observer: Pool = testPool(context, { connectionString: databaseUrl });
   const state = new PostgresPlatformState(pool, { auditDelivery: { maxAttempts: 1 } });
   const iam = new NativeIAMDriver(state, { id: "postgres-namespace-iam-audit-scope" });
-  const { installation, namespace, secret } = await createNamespaceAgentState(state);
+  const { installation, namespace, unbound } = await createNamespaceAgentState(state);
   const roleId = identifier("role");
   const servicePrincipalId = identifier("spn");
   const invalid = auditEvent(
@@ -232,7 +234,7 @@ export async function invalidAuditScope(context: TestContext) {
     namespace.id,
     "principal-postgres-namespace-iam",
     "openclaw.iam.roles.create",
-    { kind: "secret", id: secret.id, namespaceId: identifier("ns") },
+    { kind: "configuration", id: unbound.id, namespaceId: identifier("ns") },
   );
 
   await state.transact(async (unit) => {
@@ -241,7 +243,7 @@ export async function invalidAuditScope(context: TestContext) {
       {
         id: roleId,
         namespaceId: namespace.id,
-        permissions: [{ action: "operate", resourceKind: "secret" }],
+        permissions: [{ action: "read", resourceKind: "configuration" }],
       },
     );
     await iam.createNamespaceServicePrincipal(
@@ -359,7 +361,7 @@ export async function namespaceLocalServiceIdentity(context: TestContext) {
   const pool: Pool = testPool(context, { connectionString: databaseUrl });
   const state = new PostgresPlatformState(pool);
   const iam = new NativeIAMDriver(state, { id: "postgres-namespace-iam-service-identity" });
-  const { namespace, secret } = await createNamespaceAgentState(state);
+  const { namespace, unbound } = await createNamespaceAgentState(state);
   const identityId = await createNamespaceServicePrincipal(state, namespace.id);
   const binding = await state.transact(async (unit) => {
     const role = await iam.createNamespaceRole(
@@ -367,7 +369,7 @@ export async function namespaceLocalServiceIdentity(context: TestContext) {
       {
         id: identifier("role"),
         namespaceId: namespace.id,
-        permissions: [{ action: "operate", resourceKind: "secret" }],
+        permissions: [{ action: "read", resourceKind: "configuration" }],
       },
     );
     const binding = await iam.createNamespaceAccessBinding(
@@ -378,8 +380,8 @@ export async function namespaceLocalServiceIdentity(context: TestContext) {
         subjectKind: "identity",
         subjectId: identityId,
         roleId: role.id,
-        resourceKind: "secret",
-        resourceId: secret.id,
+        resourceKind: "configuration",
+        resourceId: unbound.id,
       },
     );
     return binding;
@@ -387,8 +389,8 @@ export async function namespaceLocalServiceIdentity(context: TestContext) {
 
   const granted = await iam.authorize({
     principalId: identityId,
-    action: "operate",
-    resource: { kind: "secret", id: secret.id, namespaceId: namespace.id },
+    action: "read",
+    resource: { kind: "configuration", id: unbound.id, namespaceId: namespace.id },
   });
   assert.equal(granted.allowed, true);
   assert.deepEqual(granted.evidence.bindingIds, [binding.id]);
@@ -406,6 +408,7 @@ export async function exactRevisionBinding(context: TestContext) {
       id: identifier("rev"),
       namespaceId: namespace.id,
       agentId: agent.id,
+      development: true,
       revision: 1,
       backendId: null,
       configurationId: configuration.id,
@@ -464,7 +467,7 @@ export async function invalidBindings(context: TestContext) {
   const pool: Pool = testPool(context, { connectionString: databaseUrl });
   const state = new PostgresPlatformState(pool);
   const iam = new NativeIAMDriver(state, { id: "postgres-namespace-iam-rejects" });
-  const { namespace, secret, agent } = await createNamespaceAgentState(state);
+  const { namespace, unbound, agent } = await createNamespaceAgentState(state);
   const foreign = await createNamespaceAgentState(state);
   const role = await state.transact(async (unit) => {
     const role = await iam.createNamespaceRole(
@@ -488,8 +491,8 @@ export async function invalidBindings(context: TestContext) {
           subjectKind: "identity",
           subjectId: foreign.agent.servicePrincipalId,
           roleId: role.id,
-          resourceKind: "secret",
-          resourceId: secret.id,
+          resourceKind: "configuration",
+          resourceId: unbound.id,
         },
       ),
     ),
@@ -506,8 +509,8 @@ export async function invalidBindings(context: TestContext) {
           subjectKind: "group",
           subjectId: agent.servicePrincipalId,
           roleId: role.id,
-          resourceKind: "secret",
-          resourceId: secret.id,
+          resourceKind: "configuration",
+          resourceId: unbound.id,
         },
       ),
     ),
@@ -536,8 +539,8 @@ export async function invalidBindings(context: TestContext) {
           subjectKind: "identity",
           subjectId: agent.servicePrincipalId,
           roleId: role.id,
-          resourceKind: "secret",
-          resourceId: identifier("sec"),
+          resourceKind: "configuration",
+          resourceId: identifier("cfg"),
         },
       ),
     ),

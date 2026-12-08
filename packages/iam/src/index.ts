@@ -201,16 +201,14 @@ export function createAuthPrincipalSeed(
         action,
         resourceKind: "namespace" as const,
       })),
-      ...(["configuration", "service_account", "secret", "preset"] as const).flatMap(
-        (resourceKind) =>
-          (["create", "read", "update", "delete"] as const).map((action) => ({
-            action,
-            resourceKind,
-          })),
+      ...(["configuration", "service_account", "preset"] as const).flatMap((resourceKind) =>
+        (["create", "read", "update", "delete"] as const).map((action) => ({
+          action,
+          resourceKind,
+        })),
       ),
       { action: "read", resourceKind: "sandbox_policy" },
       { action: "update", resourceKind: "sandbox_policy" },
-      { action: "operate", resourceKind: "secret" },
       ...(["create", "read", "update", "delete", "operate"] as const).map((action) => ({
         action,
         resourceKind: "credential_source" as const,
@@ -303,7 +301,6 @@ const MANAGED_RESOURCE_KINDS: readonly ManagedIAMResourceKind[] = [
   "configuration",
   "credential_source",
   "sandbox_policy",
-  "secret",
   "service_account",
 ];
 
@@ -863,7 +860,6 @@ function validRequest(request: AuthorizationRequest): boolean {
       isNonEmptyString(request.resource.namespaceId)) &&
     (request.resource.kind !== "service_account" ||
       isNonEmptyString(request.resource.namespaceId)) &&
-    (request.resource.kind !== "secret" || isNonEmptyString(request.resource.namespaceId)) &&
     (!["credential_source", "sandbox_policy"].includes(request.resource.kind) ||
       isNonEmptyString(request.resource.namespaceId)) &&
     (request.parentAgentId === undefined ||

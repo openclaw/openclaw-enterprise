@@ -63,7 +63,7 @@ and kubeconfig. Setup checks OpenClaw's Google Workspace and Codex's Linear.
 
 | Setup and action                                                                                               | Expected outcome                                                                                              | Test source                                                                                |
 | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| Run `model-ui` after sign-in and redeployment with a provider alias, existing Secret, and `OCE_MODEL_API_KEY`. | The browser displays real model replies.                                                                      | [Matrix](../../../tests/integration/qa-matrix-real.test.mjs)                               |
+| Run `model-ui` after sign-in and redeployment with a provider alias, the saved Source and `OCE_MODEL_API_KEY`. | The browser displays real model replies.                                                                      | [Matrix](../../../tests/integration/qa-matrix-real.test.mjs)                               |
 | Try admitted, missing, and wrong-UID claims in `scratch-volume`.                                               | File writes read back. The binding stays fixed. Invalid claims fail.                                          | [Scratch](../../../tests/helpers/qa-openshell-workflow.mjs)                                |
 | Sign in new and returning Keycloak users and chat with an owned Agent in `oidc-agent-chat`.                    | Enrollment, signed admission, and chat succeed. Administrative and sibling requests fail.                     | [OIDC chat](../../../tests/integration/oidc-agent-chat-k3d-real.test.ts)                   |
 | Manage a Source and try to delete it and its Namespace in `console-secrets`.                                   | The draft binding blocks Source deletion. The Namespace dialog identifies the Agent that blocks deletion.     | [Matrix](../../../tests/integration/qa-matrix-real.test.mjs)                               |
@@ -87,19 +87,22 @@ Use the [scratch fixture](../openshell.md#openshell-sandbox). TokenService delet
 
 ### Harness destination overrides
 
-`harness-overrides` runs dedicated Codex and OpenClaw on Kubernetes/OpenShell. It
-deploys two Agents with distinct authorized model endpoints and a third that inherits
-the default, runs real model turns, restarts controllers with changed and removed
-defaults, then withdraws one Agent's source while peers serve.
-
 Set `OCC_TEST_QA_INSTALLATION=kubernetes`, `OCC_TEST_QA_PRESET=all` and
-`OCC_TEST_QA_SCENARIOS=harness-overrides`. Supply two authorized HTTPS port-443
-endpoints (`OCC_TEST_QA_HARNESS_ENDPOINT_A` and `_B`), protected API-key paths
-(`OCC_TEST_QA_HARNESS_KEY_FILE_A` and `_B`) and a model authorized at both
-(`OCC_TEST_QA_HARNESS_MODEL`). Use normal source-built QA images and disposable
-cluster prerequisites. Missing inputs fail before setup. Select explicitly until
-both destinations have hosted credentials. PR checks cover HTTP and PostgreSQL
-overrides; no independent upstream access logs are collected.
+`OCC_TEST_QA_SCENARIOS=harness-overrides`. Supply distinct authorized HTTPS base
+URLs (DNS, port 443, ending in `/v1`) in `OCC_TEST_QA_HARNESS_ENDPOINT_A` and
+`_B`, protected key paths in `OCC_TEST_QA_HARNESS_KEY_FILE_A` and `_B`, and a
+shared model in `OCC_TEST_QA_HARNESS_MODEL`.
+
+On disposable OpenShell, QA grants each Agent use of a static Source restricted
+to its Responses endpoint. Dedicated Codex inherits the Installation default.
+Dedicated OpenClaw inherits its Configuration. QA checks overrides, real turns
+across restarts and refusal of unapproved defaults.
+
+QA verifies a streamed reply before withdrawal. After OCC confirms withdrawal,
+the same revision must accept chat and return a turn error without an answer.
+Both peers must still reply, including the Agent that uses the same Source.
+Only OCC confirms the withdrawal. The chat error does not identify its cause,
+and QA does not inspect the Sandbox or collect upstream access logs.
 
 ### OpenShell file coverage
 

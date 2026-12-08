@@ -207,7 +207,7 @@ These checks change the unsaved selection. They do not save the form, create an
 Agent, or grant runtime repository access.
 
 Reset the story. Choose **Service Accounts** under **Authentication method**
-and leave **Service account token Secret** empty. Enter `gpt-4.1` as the model ID.
+and leave **Model credential** empty. Enter `gpt-4.1` as the model ID.
 Under **Default repository access**, tab to **Contributor** and press Enter.
 Focus and selection stay on **Contributor**. Use the arrow keys to select
 **Read-only** and then **Contributor** again. Press Enter on **Customize access**

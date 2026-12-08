@@ -1,4 +1,8 @@
-import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import {
+  gatewaySourceWorkerFixture,
+  removeSourceGrant,
+  sourceWorkerInstallation,
+} from "./postgres-worker-credential-scenarios.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import { callbackGatewayFixture } from "../helpers/kubernetes-workspace-setup.ts";
@@ -1768,14 +1772,8 @@ registerRevisionDispatchCases({
 revisionTest(
   "runtime auth persists only its method and worker reauthorizes deployment without resolving credentials",
   async (fixture) => {
-    const owner = await fixture.agent("runtime-owner", {
-      grantHarnessSecret: false,
-      auth: "runtime",
-    });
-    const denied = await fixture.agent("runtime-denied", {
-      grantHarnessSecret: false,
-      auth: "runtime",
-    });
+    const owner = await fixture.agent("runtime-owner");
+    const denied = await fixture.agent("runtime-denied");
     const admitted = await fixture.revision(owner, 1);
     const deniedRevision = await fixture.revision(denied, 1);
     // Revoke deployment after admission: runtime does not bypass worker reauthorization.
@@ -1785,28 +1783,14 @@ revisionTest(
       [`restriction-${randomUUID()}`, fixture.namespace.id, denied.id],
     );
     const prepared = [];
-    await fixture.start(
-      {
-        ...fixture.compute,
-        async prepareRevision(revision, dispatch) {
-          assert.deepEqual(dispatch.harnessAuth, { method: "runtime" });
-          prepared.push(revision.id);
-          return fixture.compute.prepareRevision(revision, dispatch);
-        },
+    await fixture.start({
+      ...fixture.compute,
+      async prepareRevision(revision, dispatch) {
+        assert.deepEqual(dispatch.harnessAuth, { method: "runtime" });
+        prepared.push(revision.id);
+        return fixture.compute.prepareRevision(revision, dispatch);
       },
-      {
-        pool: fixture.workerPool,
-        transformDrivers: (drivers) => ({
-          ...drivers,
-          secretDriver: {
-            ...drivers.secretDriver,
-            resolve() {
-              assert.fail("runtime must not resolve an OCC credential");
-            },
-          },
-        }),
-      },
-    );
+    });
     await fixture.work(admitted, "succeeded");
     await fixture.work(deniedRevision, "failed_permanent");
     assert.ok(prepared.includes(admitted.id));
@@ -1837,32 +1821,100 @@ revisionTest(
 );
 
 revisionTest(
+  "revision dispatch rechecks Configuration access and both exact model Source grants",
+  async (fixture, t) => {
+    const { controller, namespaceId, enroll, compute, runtime } = await gatewaySourceWorkerFixture(
+      fixture,
+      t,
+    );
+    const expected = [];
+    const revisions = [];
+    for (const denied of ["configuration", "deployer", "agent"]) {
+      const model = await enroll();
+      const configuration = await controller.createConfiguration(fixture.actor.id, {
+        namespaceId,
+        kind: "agent",
+        values: createHarnessConfiguration("codex", "gpt-5"),
+      });
+      const agent = await controller.createAgent(
+        fixture.actor.id,
+        {
+          namespaceId,
+          name: denied,
+          configurationId: configuration.id,
+          executionMode: "dedicated",
+          harnessAuth: { method: "credential_source", sourceId: model.id },
+          credentialSources: [{ sourceId: model.id }],
+        },
+        resolveApprovedHarness,
+      );
+      revisions.push(
+        await controller.deployAgent(
+          fixture.actor.id,
+          { development: true, namespaceId, agentId: agent.id },
+          resolveApprovedHarness,
+        ),
+      );
+      // Revoke one admitted permission after queueing, before the Worker starts.
+      const [action, kind, id] =
+        denied === "configuration"
+          ? ["read", "configuration", configuration.id]
+          : ["operate", "credential_source", model.id];
+      if (denied === "agent") {
+        await removeSourceGrant(fixture, agent, model.id);
+      } else {
+        await fixture.observerPool.query(
+          `INSERT INTO occ.iam_restrictions
+             (id, namespace_id, action, resource_kind, resource_id, effect)
+           VALUES ($1, $2, $3, $4, $5, 'deny')`,
+          [`restriction-${randomUUID()}`, namespaceId, action, kind, id],
+        );
+      }
+      expected.push({
+        principalId: denied === "agent" ? agent.servicePrincipalId : fixture.actor.id,
+        action,
+        resource: { kind, id, namespaceId },
+      });
+    }
+    const prepare = t.mock.method(compute, "prepareRevision");
+    await fixture.start(compute, { transformDrivers: () => runtime });
+    for (const { id } of revisions) {
+      await fixture.work(
+        { id, idempotencyKey: `agent_revision:${id}:reconcile` },
+        "failed_permanent",
+      );
+    }
+    assert.equal(prepare.mock.callCount(), 0);
+    const denied = await fixture.observerPool.query(
+      `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
+       FROM occ.audit_events WHERE namespace_id = $1 AND kind = 'authorization_denial'`,
+      [namespaceId],
+    );
+    assert.deepEqual(
+      new Set(denied.rows.map(({ authorization }) => authorization)),
+      new Set(expected),
+    );
+  },
+);
+
+revisionTest(
   "Agent deployment publishes a declared callback and Stop withdraws it",
   async (fixture, t) => {
     const {
-      controller,
       actor,
       namespace: { id: namespaceId },
     } = fixture;
-    // Point the worker at the model Secret seeded by the Kubernetes transport.
-    const model = {
-      namespaceName: kubernetesNamespaceName(namespaceId),
-      name: "occ-model-key",
-      key: "value",
-      uid: randomUUID(),
-    };
-    fixture.secretDriver.create = async () => model;
-    fixture.secretDriver.setResolveOverride(() => model);
     const agent = await fixture.agent("callback", { executionMode: "dedicated" });
     const transport = callbackGatewayFixture(t, { namespaceId, agentId: agent.id });
     const { driver, objects, namespace, channelDrivers } = transport;
-    objects.get("Secret:" + namespace + ":occ-model-key").metadata.uid = model.uid;
+    const { controller, runtime, enroll } = await sourceWorkerInstallation(fixture, t, {
+      compute: driver,
+    });
+    const model = await enroll();
     transport.clients.version = { getCode: async () => ({ gitVersion: "v1.35.0" }) };
     transport.clients.apps.listNamespacedDeployment = async () => ({
       items: [...objects.values()].filter((o) => o.kind === "Deployment"),
     });
-    controller.registerDriver(driver);
-    controller.selectDriver("compute", driver.id);
     controller.installChannelDrivers(channelDrivers);
     const saved = await controller.createConfiguration(actor.id, {
       namespaceId,
@@ -1876,12 +1928,22 @@ revisionTest(
     const target = { namespaceId, agentId: agent.id };
     await controller.updateAgent(
       actor.id,
-      { ...target, configurationId: saved.id, gatewayManagedMode: true },
+      {
+        ...target,
+        configurationId: saved.id,
+        gatewayManagedMode: true,
+        harnessAuth: { method: "credential_source", sourceId: model.id },
+        credentialSources: [{ sourceId: model.id }],
+      },
       resolveApprovedHarness,
     );
-    const revision = await controller.deployAgent(actor.id, target, resolveApprovedHarness);
+    const revision = await controller.deployAgent(
+      actor.id,
+      { ...target, development: true },
+      resolveApprovedHarness,
+    );
     await fixture.start(driver, {
-      transformDrivers: (drivers) => ({ ...drivers, channelDrivers }),
+      transformDrivers: () => ({ ...runtime, channelDrivers }),
     });
     await fixture.work(
       { id: revision.id, idempotencyKey: `agent_revision:${revision.id}:reconcile` },

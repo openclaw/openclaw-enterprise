@@ -98,6 +98,7 @@ function registerAccess({
       revision: {
         namespaceId: selection.agent.namespaceId,
         agentId: selection.agent.id,
+        development: true,
         revision: 1,
         backendId: null,
         executionAdmission: { version: 2, mode: "unprotected" },

@@ -411,7 +411,9 @@ export function registerPluginAuthorizationCase(configuredController: Configured
     const storedUpdate = await controller.request("PATCH", agentPath, {
       body: { configurationId: configuration.id } satisfies AgentUpdate,
     });
-    const storedDeploy = await controller.request("POST", `${agentPath}/deploy`);
+    const storedDeploy = await controller.request("POST", `${agentPath}/deploy`, {
+      body: { development: true },
+    });
     for (const response of [storedUpdate, storedDeploy]) {
       const error = apiError(response, 400, "INVALID_REQUEST");
       assert.match(error.message, /No Plugin Driver is enabled for the openclaw Harness/);

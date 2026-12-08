@@ -243,11 +243,6 @@ BEGIN
     );
   ELSIF checked_resource_kind = 'sandbox_policy' THEN
     RETURN EXISTS (SELECT 1 FROM occ.sandbox_policies WHERE namespace_id = checked_namespace_id AND id = checked_resource_id);
-  ELSIF checked_resource_kind = 'secret' THEN
-    RETURN EXISTS (
-      SELECT 1 FROM occ.secrets
-      WHERE namespace_id = checked_namespace_id AND id = checked_resource_id
-    );
   ELSIF checked_resource_kind = 'agent' THEN
     RETURN EXISTS (
       SELECT 1 FROM occ.agents
