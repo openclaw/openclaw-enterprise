@@ -510,7 +510,7 @@ Keeps the current archive location, epoch, generation and verified catalog point
 
 - `installation_id`, `location_id`, `volume_id`, `volume_verified`, `epoch`, `generation`
 - `catalog_key`, `catalog_sha256`, `batch_id`
-- `scan_at`, `scan_id`, `sweep_at`, `sweep_id`, `job_id`, `job_ids`, `cleanup_epoch`
+- `scan_at`, `scan_id`, `sweep_at`, `sweep_id`, `job_id`, `job_ids`, `batch_rows`, `job_failures`, `job_abandon`, `cleanup_epoch`
 
 ### `installation_audit_capture_policy`
 

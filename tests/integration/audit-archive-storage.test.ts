@@ -696,6 +696,31 @@ test("immutable publication and retries require file and directory sync", async 
   await promisify(execFile)(process.execPath, ["--input-type=module", "-e", code, directory]);
 });
 
+test("archive cleanup stops at its deadline and resumes from disk", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "oce-archive-cleanup-budget-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const writer = createArchiveWriter({ primary: directory });
+  const epoch = "epochs/11111111-2222-4333-8444-555555555555";
+  await writer.writeImmutable("primary", `${epoch}/file`, Buffer.from("evidence"));
+  assert.equal(await writer.removeUnreferencedBatch("primary", epoch, 100, Date.now() - 1), false);
+  assert.equal(
+    Buffer.from(await writer.read("primary", `${epoch}/file`, 100)).toString(),
+    "evidence",
+  );
+  assert.equal(await writer.removeUnreferencedBatch("primary", epoch, 100), true);
+});
+
+test("reusing an ancestor created before a crash requires its parent directory flush", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "oce-archive-ancestor-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const moduleUrl = new URL(
+    "../../packages/occ/src/state/audit-archive-storage.ts",
+    import.meta.url,
+  ).href;
+  const code = `import assert from "node:assert/strict"; import fs from "node:fs"; import {syncBuiltinESMExports} from "node:module"; const d=process.argv[1]; await fs.promises.mkdir(d+"/ancestor"); const original=fs.promises.open; let fail=true; fs.promises.open=async(...args)=>{const h=await original(...args);if(String(args[0])===d){const sync=h.sync.bind(h);h.sync=async()=>{if(fail)throw Object.assign(new Error("ancestor flush failed"),{code:"EIO"});return sync();};}return h;};syncBuiltinESMExports();const {createArchiveWriter}=await import(${JSON.stringify(moduleUrl)});const w=createArchiveWriter({primary:d});await assert.rejects(w.writeImmutable("primary","ancestor/file",Buffer.from("evidence")),{code:"EIO"});await assert.rejects(w.read("primary","ancestor/file",100),{code:"ENOENT"});fail=false;await w.writeImmutable("primary","ancestor/file",Buffer.from("evidence"));`;
+  await promisify(execFile)(process.execPath, ["--input-type=module", "-e", code, directory]);
+});
+
 test(
   "writer retries a lock outage in the same Job and never starts a second writer",
   { timeout: 15_000 },

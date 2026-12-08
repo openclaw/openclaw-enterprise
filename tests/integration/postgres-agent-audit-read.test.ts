@@ -37,6 +37,7 @@ import { checkClassifierReads } from "./postgres-agent-audit-content-case.ts";
 import { checkProtectedReads } from "./postgres-protected-audit-read-case.ts";
 import { checkMixedAuditHistory } from "./postgres-audit-mixed-history-case.ts";
 import { checkAuditCapturePolicy } from "./postgres-audit-policy-case.ts";
+import { checkArchiveProgress } from "./postgres-audit-archive-progress-case.ts";
 import { checkProtectedHttpChat } from "./postgres-protected-http-chat-case.ts";
 import { checkDeletedAgentAudit } from "./postgres-deleted-agent-audit-case.ts";
 import { checkPurgeFairness } from "./postgres-audit-purge-fairness-case.ts";
@@ -990,6 +991,7 @@ test(
             ).rows[0].n,
             1,
           );
+          await pool.query("DELETE FROM occ.audit_metadata_retention_policy");
           // A fixed sweep watermark guarantees a backdated commit is revisited even while forward pages remain full.
           for (let i = 0; i < 5; i++) {
             const st = (await pool.query("SELECT sweep_at FROM occ.audit_archive_state")).rows[0];
@@ -1031,6 +1033,10 @@ test(
             revisited = !!(await f.catalog.find(scope, backdated));
           }
           assert.equal(revisited, true);
+          await pool.query(
+            "INSERT INTO occ.audit_metadata_retention_policy(installation_id,version,retention_days,updated_by) VALUES($1,$2,1,$3)",
+            [published.installationId, randomUUID(), principal.id],
+          );
           await pool.query("SELECT occ.expire_audit_metadata(100)");
           assert.equal(
             (
@@ -1076,6 +1082,9 @@ test(
               .cleanup_epoch,
             null,
           );
+          await pool.query(
+            "UPDATE occ.audit_archive_state SET scan_at=NULL,scan_id=NULL,sweep_at=NULL,sweep_id=NULL",
+          );
           // The row is not due at the initial observation, then crosses its deadline before expiry.
           const crossing = `aud_${randomUUID()}`;
           await pool.query(
@@ -1090,18 +1099,40 @@ test(
             archiveDirectory,
           );
           assert.ok(await crossingFixture.catalog.find(scope, crossing));
-          assert.equal(
-            (
-              await pool.query(
-                "SELECT occurred_at<clock_timestamp()-interval '1 day' AS due FROM occ.audit_events WHERE id=$1",
-                [crossing],
-              )
-            ).rows[0].due,
-            false,
-          );
-          await pool.query("SELECT pg_sleep(3.2)");
-          assert.ok((await pool.query("SELECT occ.expire_audit_metadata(100) AS n")).rows[0].n > 0);
+          const expiryClient = await pool.connect();
+          try {
+            await expiryClient.query("BEGIN");
+            await expiryClient.query("SELECT 1 FROM occ.audit_archive_state FOR UPDATE");
+            assert.equal(
+              (
+                await expiryClient.query(
+                  "SELECT occurred_at<clock_timestamp()-interval '1 day' AS due FROM occ.audit_events WHERE id=$1",
+                  [crossing],
+                )
+              ).rows[0].due,
+              false,
+            );
+            await expiryClient.query("SELECT pg_sleep(3.2)");
+            assert.ok(
+              (await expiryClient.query("SELECT occ.expire_audit_metadata(100) AS n")).rows[0].n >
+                0,
+            );
+            await expiryClient.query("COMMIT");
+          } catch (error) {
+            await expiryClient.query("ROLLBACK");
+            throw error;
+          } finally {
+            expiryClient.release();
+          }
           assert.equal(await archivePointerCurrent(pool, crossingFixture.pointer), false);
+          await checkArchiveProgress({
+            pool,
+            pressurePool: archivePool,
+            writer,
+            directory: archiveDirectory,
+            scope,
+            sourceId: source.id,
+          });
           const missing = new PostgresAuditArchiveWorker({
             pool: archivePool,
             writer: createArchiveWriter({ primary: join(archiveDirectory, "missing") }),

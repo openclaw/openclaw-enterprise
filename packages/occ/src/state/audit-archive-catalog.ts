@@ -112,6 +112,15 @@ const matches = (s: ArchiveScope, r: ArchiveRecord) =>
   (s.namespaceId ?? "") === r.namespaceId &&
   (s.agentId ?? "") === r.agentId;
 
+export function checkArchiveDeadline(deadline: number): void {
+  if (Date.now() >= deadline) {
+    throw Object.assign(new Error("Archive pass exceeded its elapsed-time limit."), {
+      code: "AUDIT_ARCHIVE_BUDGET_EXCEEDED",
+    });
+  }
+}
+const budgetError = (e: unknown) =>
+  e instanceof Error && "code" in e && e.code === "AUDIT_ARCHIVE_BUDGET_EXCEEDED";
 async function verified(
   reader: Reader,
   location: string,
@@ -127,7 +136,10 @@ async function verified(
       return fail();
     }
     return bytes;
-  } catch {
+  } catch (error) {
+    if (budgetError(error)) {
+      throw error;
+    }
     return fail();
   }
 }
@@ -141,7 +153,10 @@ async function readJson<T>(
     return JSON.parse(
       Buffer.from(await verified(reader, location, ref, max)).toString("utf8"),
     ) as T;
-  } catch {
+  } catch (error) {
+    if (budgetError(error)) {
+      throw error;
+    }
     return fail();
   }
 }
@@ -166,6 +181,9 @@ async function put(
   try {
     await verified(writer, location, { key, sha256 }, Math.max(MAX_NODE, bytes.byteLength));
   } catch (error) {
+    if (budgetError(error)) {
+      throw error;
+    }
     if (exists) {
       throw Object.assign(new Error("Unpublished archive file failed readback."), {
         code: "AUDIT_ARCHIVE_STAGING_CORRUPT",
@@ -575,14 +593,10 @@ export async function writeArchiveBatch(
   pointer: Omit<ArchivePointer, "catalog">,
   previous: ArchivePointer | undefined,
   rows: readonly ArchiveRecord[],
+  deadline = Date.now() + 15000,
 ): Promise<ArchivePointer> {
-  const deadline = Date.now() + 15000;
   const backend = writer;
-  const check = () => {
-    if (Date.now() > deadline) {
-      throw new Error("Archive job exceeded its elapsed-time limit.");
-    }
-  };
+  const check = () => checkArchiveDeadline(deadline);
   writer = {
     read: async (...args) => {
       check();

@@ -8,6 +8,9 @@ CREATE TABLE occ.audit_archive_state (
   catalog_key text, catalog_sha256 text, batch_id uuid,
   scan_at timestamptz, scan_id text, sweep_at timestamptz, sweep_id text,
   job_id uuid, job_ids text[],
+  batch_rows smallint NOT NULL DEFAULT 128 CHECK (batch_rows BETWEEN 1 AND 128),
+  job_failures smallint NOT NULL DEFAULT 0 CHECK (job_failures BETWEEN 0 AND 2),
+  job_abandon boolean NOT NULL DEFAULT false,
   cleanup_epoch uuid,
   CHECK ((catalog_key IS NULL AND catalog_sha256 IS NULL AND batch_id IS NULL) OR
          (catalog_key IS NOT NULL AND catalog_sha256 IS NOT NULL AND catalog_sha256 ~ '^[a-f0-9]{64}$' AND batch_id IS NOT NULL)),
@@ -16,7 +19,8 @@ CREATE TABLE occ.audit_archive_state (
   CHECK ((scan_at IS NULL) = (scan_id IS NULL)),
   CHECK ((sweep_at IS NULL) = (sweep_id IS NULL)),
   CHECK (volume_verified OR (catalog_key IS NULL AND job_id IS NULL AND cleanup_epoch IS NULL)),
-  CHECK (cleanup_epoch IS NULL OR (catalog_key IS NULL AND job_id IS NULL AND cleanup_epoch <> epoch))
+  CHECK (cleanup_epoch IS NULL OR (catalog_key IS NULL AND job_id IS NULL AND cleanup_epoch <> epoch)),
+  CONSTRAINT audit_archive_job_retry CHECK (NOT job_abandon OR job_id IS NOT NULL)
 );
 --> statement-breakpoint
 REVOKE ALL ON occ.audit_archive_state FROM PUBLIC;
@@ -25,9 +29,14 @@ GRANT SELECT, INSERT, UPDATE ON occ.audit_archive_state TO occ_app;
 --> statement-breakpoint
 CREATE FUNCTION occ.invalidate_audit_archive() RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,occ,pg_temp AS $$
-  UPDATE occ.audit_archive_state SET cleanup_epoch=epoch, epoch=gen_random_uuid(),
+  UPDATE occ.audit_archive_state s SET cleanup_epoch=epoch, epoch=gen_random_uuid(),
     generation=generation+1, catalog_key=NULL, catalog_sha256=NULL, batch_id=NULL,
-    job_id=NULL, job_ids=NULL, scan_at=NULL, scan_id=NULL, sweep_at=NULL, sweep_id=NULL
+    -- A reserved page has not necessarily published. Reconsider it in the next epoch.
+    scan_at=CASE WHEN job_id IS NOT NULL AND EXISTS (SELECT 1 FROM occ.audit_events e WHERE e.id=ANY(s.job_ids))
+      THEN (SELECT min(e.occurred_at) FROM occ.audit_events e WHERE e.id=ANY(s.job_ids)) ELSE scan_at END,
+    scan_id=CASE WHEN job_id IS NOT NULL AND EXISTS (SELECT 1 FROM occ.audit_events e WHERE e.id=ANY(s.job_ids))
+      THEN '' ELSE scan_id END,
+    job_id=NULL, job_ids=NULL, job_failures=0, job_abandon=false
   WHERE cleanup_epoch IS NULL AND (catalog_key IS NOT NULL OR job_id IS NOT NULL)
 $$;
 --> statement-breakpoint

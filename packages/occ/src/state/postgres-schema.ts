@@ -1684,6 +1684,9 @@ export const auditArchiveState = occSchema.table(
     sweepId: text("sweep_id"),
     jobId: uuid("job_id"),
     jobIds: text("job_ids").array(),
+    batchRows: smallint("batch_rows").notNull().default(128),
+    jobFailures: smallint("job_failures").notNull().default(0),
+    jobAbandon: boolean("job_abandon").notNull().default(false),
     cleanupEpoch: uuid("cleanup_epoch"),
   },
   (t) => [
@@ -1713,6 +1716,9 @@ export const auditArchiveState = occSchema.table(
       "audit_archive_state_check5",
       sql`${t.cleanupEpoch} IS NULL OR (${t.catalogKey} IS NULL AND ${t.jobId} IS NULL AND ${t.cleanupEpoch} <> ${t.epoch})`,
     ),
+    check("audit_archive_state_batch_rows_check", sql`${t.batchRows} BETWEEN 1 AND 128`),
+    check("audit_archive_state_job_failures_check", sql`${t.jobFailures} BETWEEN 0 AND 2`),
+    check("audit_archive_job_retry", sql`NOT ${t.jobAbandon} OR ${t.jobId} IS NOT NULL`),
   ],
 );
 

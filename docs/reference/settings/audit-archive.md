@@ -78,4 +78,4 @@ If storage is unavailable, inspect the claim binding, StorageClass, Pod events,
 filesystem permissions, and free space. The API and worker still start without
 the claim. OCE does not move or remove PostgreSQL events in this release.
 
-Publication writes private immutable Parquet metadata, retains PostgreSQL originals, and never copies plaintext protected content. The API continues to read SQL until the archive reader is integrated. Expiry or accepted purge invalidates the catalog; cleanup must finish before purge reports completion. See the [publication flow](../../flows/audit-archive.md).
+Publication writes private immutable Parquet metadata, retains PostgreSQL originals, and never copies plaintext protected content. The API continues to read SQL until the archive reader is integrated. Expiry or accepted purge invalidates the catalog while preserving sweep progress; unaffected evidence remains available from SQL. Cleanup must finish before purge reports completion. Retryable slow or failed jobs reduce their batch size durably, with failures reported through progress. See the [publication flow](../../flows/audit-archive.md).

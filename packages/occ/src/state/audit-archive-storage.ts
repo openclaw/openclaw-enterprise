@@ -120,7 +120,6 @@ function storage(input: ArchiveLocations) {
       if (createParents) {
         try {
           await mkdir(current, { mode: 0o700 });
-          await syncDirectory(dirname(current));
         } catch (error) {
           if (codeOf(error) !== "EEXIST") {
             throw error;
@@ -128,6 +127,10 @@ function storage(input: ArchiveLocations) {
         }
       }
       await directoryAt(current);
+      if (createParents) {
+        // EEXIST can be a directory created immediately before a prior process crashed.
+        await syncDirectory(dirname(current));
+      }
     }
     return join(current, parts.at(-1)!);
   }
@@ -210,7 +213,12 @@ export function createArchiveWriter(locations: ArchiveLocations) {
     read: backend.read,
     availability: (id: string) => backend.availability(id, true),
     /** Remove only an epoch or unpublished job after State has proved it unreferenced. */
-    async removeUnreferencedBatch(id: string, key: string, limit = 100): Promise<boolean> {
+    async removeUnreferencedBatch(
+      id: string,
+      key: string,
+      limit = 100,
+      deadline = Infinity,
+    ): Promise<boolean> {
       const uuid = "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}";
       if (
         !new RegExp(`^epochs/${uuid}(?:/jobs/${uuid})?$`, "u").test(key) ||
@@ -238,7 +246,7 @@ export function createArchiveWriter(locations: ArchiveLocations) {
         await directoryAt(directory);
         const entries = await opendir(directory);
         for await (const entry of entries) {
-          if (remaining === 0) {
+          if (remaining === 0 || Date.now() >= deadline) {
             return false;
           }
           const child = join(directory, entry.name);
@@ -253,7 +261,7 @@ export function createArchiveWriter(locations: ArchiveLocations) {
             throw new Error("Archive cleanup encountered a nonregular entry.");
           }
         }
-        if (remaining === 0) {
+        if (remaining === 0 || Date.now() >= deadline) {
           return false;
         }
         await rmdir(directory);
