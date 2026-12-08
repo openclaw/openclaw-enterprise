@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { isDeepStrictEqual, promisify } from "node:util";
 import { createHash, randomUUID, X509Certificate } from "node:crypto";
 import { mkdir, mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -85,8 +85,10 @@ async function verifyPrivateGatewayCertificate(f, agent) {
         if (
           !profile &&
           (leaf.publicKey.asymmetricKeyType !== originalLeaf.publicKey.asymmetricKeyType ||
-            JSON.stringify(leaf.publicKey.asymmetricKeyDetails) !==
-              JSON.stringify(originalLeaf.publicKey.asymmetricKeyDetails) ||
+            !isDeepStrictEqual(
+              leaf.publicKey.asymmetricKeyDetails,
+              originalLeaf.publicKey.asymmetricKeyDetails,
+            ) ||
             leaf.signatureAlgorithmOid !== originalLeaf.signatureAlgorithmOid)
         )
           return undefined;
