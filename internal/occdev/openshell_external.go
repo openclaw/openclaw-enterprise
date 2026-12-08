@@ -250,7 +250,7 @@ func openShellExternalHarnessEgressPolicy(external *externalOpenShell, namespace
 	}
 	return map[string]any{
 		"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
-		"metadata":    kubernetesMetadata("allow-openshell-harness-egress", namespace, labels),
+		"metadata": kubernetesMetadata("allow-openshell-harness-egress", namespace, labels),
 		"spec": map[string]any{
 			"podSelector": map[string]any{"matchLabels": map[string]string{
 				"openclaw.dev/workload-role": "gateway",
