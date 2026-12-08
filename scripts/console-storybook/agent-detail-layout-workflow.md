@@ -8,18 +8,17 @@ Verify **Development mode on**. Reopen the draft and check that the box is clear
 Repeat at 390 px. Check the same choice in **Create Agent / Initial deployment
 opens its Agent**.
 
-At desktop and phone widths, open **Limited Agent Operator** from **Pages /
-Agent detail**. The Policy denials link opens **Workspace files** with one
-**Operator access** badge. Switch from **IDENTITY.md** to **AGENTS.md**. Choose
-**Open chat** and confirm the fixture opens in a new tab.
+On desktop and phone, open **Limited Agent Operator**. Follow Policy denials to
+**Workspace files**. Check for one **Operator access** badge. Switch from
+**IDENTITY.md** to **AGENTS.md**. **Open chat** opens a new tab.
 
-In **Current Configuration Reader**, check **View access**, the readable
-snapshot, and workspace Reload. In **Runtime Status Only**, check Pod status.
-Draft, Save, and log controls follow the grants in each story.
+Check **Current Configuration Reader** for **View access**, the snapshot and
+workspace Reload. Check **Runtime Status Only** for Pod status. Compare draft,
+save and log access.
 
-Start **Agent detail / First version** on desktop. Focus the selected tab. Press End, then Left.
-Narrow the same window to 920, then 390 px. Neither fade obscures the penultimate label
-or focus ring. The panel stays open.
+In **First version**, focus the selected tab. Press End, then Left.
+Resize from desktop to 920 and 390 px. The penultimate label, focus ring and
+open panel stay visible.
 
 Create `theme.json` from each [pale and dark fixture](../../tests/browser/console.test.ts).
 Run `OCC_CONSOLE_THEME_DIR=path/to/theme npm run storybook:build`.

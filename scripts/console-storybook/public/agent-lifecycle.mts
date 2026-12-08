@@ -706,11 +706,15 @@ export function createAgentLifecycle(
     }
     if (suffix === "/deploy" && method === "POST") {
       const development = optionalProperty(body, "development") === true;
-      if (!development && scenario.dedicatedModelDelivery === "direct") {
+      if (!development && (saved.executionMode === "embedded" || scenario.dedicatedModelDelivery === "direct")) {
+        const reason =
+          saved.executionMode === "embedded"
+            ? "Embedded Agents share the Gateway and its startup credentials."
+            : "The Agent runs without an execution Sandbox.";
         return error(
           409,
           "RESOURCE_CONFLICT",
-          "The Agent runs without an execution Sandbox. For testing, select Development mode or send development: true for this deployment.",
+          `${reason} For testing, select Development mode or send development: true for this deployment.`,
         );
       }
       const lastRevision = Math.max(

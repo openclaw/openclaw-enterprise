@@ -201,5 +201,3 @@ ALTER TABLE occ.agent_revisions
         )), false)) NOT VALID;
 --> statement-breakpoint
 ALTER TABLE occ.agent_revisions VALIDATE CONSTRAINT agent_revisions_execution_admission;
---> statement-breakpoint
-ALTER TABLE occ.agent_revisions ADD COLUMN development boolean NOT NULL DEFAULT false;

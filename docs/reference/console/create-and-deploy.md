@@ -82,16 +82,14 @@ Navigation retains drafts and noncredential Preset variables. Typed credential v
 remain. Sign-out discards drafts. Reload asks first. See below
 for rejected or uncertain writes.
 
-For Codex plugins, open **Configure plugins**. With the
-[OpenAI curated catalog](../drivers/plugin-bundled.md#selection-and-catalogs),
-you can browse and select supported plugins without a discovery credential. Their
-tool inventory and account access are unknown. For a hosted catalog, complete
-Codex sign-in or [enroll a service account token](../../guides/deploy/credential-lifecycle.md#enroll-a-codex-pat-source)
-as a TokenService Source. **Previous page** and **Next page** fetch hosted pages.
-**Search plugins** queries the catalog. **Filter configured plugins** filters saved selections locally.
-Select a plugin to load tools, then **Add**. Use toggles and **Tool policy** for
-overrides. **Configured plugins** includes selections from other pages. **Done** closes the modal;
-**Create Agent** saves changes.
+Open **Configure plugins**. The
+[OpenAI curated catalog](../drivers/plugin-bundled.md#selection-and-catalogs)
+needs no discovery credential. Tools and account access remain unknown.
+For hosted discovery, sign in to Codex or
+[enroll a service account token](../../guides/deploy/credential-lifecycle.md#enroll-a-codex-pat-source).
+Search the catalog or filter saved selections locally. Select a plugin to load
+tools, then **Add**. Adjust toggles and **Tool policy** across pages. **Done**
+closes the dialog. **Create Agent** saves changes.
 
 Hosted [discovery](../../flows/agent-plugins.md#credential-scoped-discovery) requires
 `credential_source:operate` on the selected Source. The server resolves the
