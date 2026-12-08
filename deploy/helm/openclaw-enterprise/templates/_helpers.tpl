@@ -146,6 +146,8 @@ true
 {{- if or (not (kindIs "string" .Values.controlPlaneAudit.contentEncryptionPreviousSecretsKey)) (not .Values.controlPlaneAudit.contentEncryptionPreviousSecretsKey) -}}{{- fail "controlPlaneAudit.contentEncryptionPreviousSecretsKey must be a non-empty string" -}}{{- end -}}
 {{- if eq .Values.controlPlaneAudit.contentEncryptionSecretKey .Values.controlPlaneAudit.contentEncryptionPreviousSecretsKey -}}{{- fail "controlPlaneAudit.contentEncryptionPreviousSecretsKey must differ from controlPlaneAudit.contentEncryptionSecretKey" -}}{{- end -}}
 {{- end -}}
+{{- /* TODO: Remove the unused exporter templates when the OpenShell audit receiver and bindings are removed. */ -}}
+{{- if .Values.controlPlaneAudit.openShellExporterSecret -}}{{- fail "controlPlaneAudit.openShellExporterSecret is retired; remove it from the Helm values. Gateway runtime audit remains supported" -}}{{- end -}}
 {{- range $name, $image := .Values.images -}}
 {{- include "openclaw.validateImageReference" (dict "label" (printf "images.%s" $name) "image" $image) -}}
 {{- end -}}

@@ -39,7 +39,7 @@ graph TD
   F2 -- "Yes" --> F3["<b>Expose browser endpoint</b><br/>Loopback HTTPS console and Agent hosts"]
   F3 --> F4["<b>Admit exact browser origin</b><br/>Trusted bridge peer only"]
   F4 --> R
-  F3 --> H["<b>Own Workspace</b><br/>OpenShell operator mode"]
+  F3 --> H["<b>Own Workspace</b><br/>OpenShell managed workspace"]
   E --> R
   R -- "Validated cni0 source" --> G
   R -- "Deadline or query failure" --> X["<b>Fail startup</b><br/>Skip Installation writing"]
@@ -349,8 +349,8 @@ storage class, and 4 GiB Gateway / 6 GiB Harness memory limits.
 `internal/occdev/up.go:Up` writes the kubeconfig, then creates
 `oce-installation-secrets` for the OCC TokenService custody marker before API
 startup. Creation failure aborts startup. Deleting the owned cluster removes the
-Namespace. With OpenShell, `Up` also installs the Gateway in
-[operator workspace mode](../openshell-sandbox-provisioning.md#0-create-the-development-control-plane).
+Namespace. With OpenShell, `Up` installs the Gateway in
+[managed workspace mode](../openshell-sandbox-provisioning.md#0-create-the-development-control-plane).
 
 `internal/occdev/compose_routing.go:prepareComposePrivateFiles` builds selected
 services before `--no-build` startup, assigning `0600` browser TLS files to the

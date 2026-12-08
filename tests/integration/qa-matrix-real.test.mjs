@@ -385,12 +385,12 @@ test(
       );
     }
     if (selection.templateResources) {
+      const { verifyOpenShellTemplateResources } =
+        await import("../helpers/openshell-template-resources.mjs");
       const inputs = JSON.parse(
         await readFile(process.env.OCC_TEST_OPENSHELL_RESOURCES_INPUT_FILE, "utf8"),
       );
-      const { verifyOpenShellTemplateResources } =
-        await import("../helpers/openshell-template-resources.mjs");
-      for (const workspaceMode of ["operator", "managed"]) {
+      for (const workspaceMode of ["managed"]) {
         assert.ok(inputs[workspaceMode], `Select the prepared ${workspaceMode} installation`);
         await stage(
           context,

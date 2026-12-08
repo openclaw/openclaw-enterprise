@@ -797,27 +797,6 @@ test("closed Installation limits Compute and Configuration to its operator-bound
   );
   const { KubernetesObjectApi } = controllerRequire("@kubernetes/client-node");
   const configuration = credentialProxyInstallation();
-  delete configuration.drivers.credential_proxy;
-  configuration.drivers.sandbox.configuration.gateway.operatorNamespaceLabels = {
-    "openshell.ai/openclaw-workspace": "true",
-  };
-  configuration.drivers.sandbox.configuration.gateway.operatorWorkspaceResources = [
-    {
-      apiVersion: "v1",
-      kind: "ServiceAccount",
-      metadata: { name: "sandbox" },
-      automountServiceAccountToken: false,
-    },
-  ];
-  const approvedWorkspacePolicy = {
-    apiVersion: "networking.k8s.io/v1",
-    kind: "NetworkPolicy",
-    metadata: { name: "workspace-deny" },
-    spec: { podSelector: {}, policyTypes: ["Ingress"] },
-  };
-  configuration.drivers.sandbox.configuration.gateway.networkPolicyResources = [
-    approvedWorkspacePolicy,
-  ];
   const compute = configuration.drivers.compute.configuration;
   const id = "ns_closed_binding_test";
   const name = kubernetesNamespaceName(id);
@@ -835,6 +814,7 @@ test("closed Installation limits Compute and Configuration to its operator-bound
     }),
     OCC_PREPROVISIONED_NAMESPACE: JSON.stringify({ namespaceId: id, uid }),
   };
+  let workspaceOwner = id;
   const drivers = await loadInstallationConfiguration({
     mode: "production",
     environment,
@@ -850,14 +830,17 @@ test("closed Installation limits Compute and Configuration to its operator-bound
             phase: 1,
             labels: {
               "app.kubernetes.io/managed-by": "openclaw-enterprise",
-              "openclaw.dev/namespace-id": id,
+              "openclaw.dev/namespace-id": workspaceOwner,
             },
           }),
         }),
       },
     }),
   });
-  assert.equal(drivers.credentialDeliveryRegistration, undefined);
+  assert.equal(
+    drivers.credentialDeliveryRegistration?.require("credential_proxy").id,
+    configuration.drivers.credential_proxy.id,
+  );
   const { computeDriver: driver, configurationDriver } = drivers;
   const ns = {
     apiVersion: "v1",
@@ -913,28 +896,12 @@ test("closed Installation limits Compute and Configuration to its operator-bound
     readNamespacedLimitRange: absent,
     patchNamespacedLimitRange: write,
   };
-  const account = {
-    apiVersion: "v1",
-    kind: "ServiceAccount",
-    automountServiceAccountToken: false,
-    metadata: {
-      name: "sandbox",
-      namespace: name,
-      labels: {
-        "app.kubernetes.io/managed-by": "openclaw-enterprise",
-        "openclaw.dev/namespace": id,
-      },
-      annotations: { "openclaw.dev/namespace-id": id },
-    },
-  };
-  const workspacePolicy = {
-    ...approvedWorkspacePolicy,
-    metadata: { ...account.metadata, name: "workspace-deny" },
-  };
-  let policies = [workspacePolicy];
+  let policies = [];
   const objects = Object.create(KubernetesObjectApi.prototype);
-  objects.read = async (ref) =>
-    ref.kind === "Namespace" ? observed : ref.kind === "NetworkPolicy" ? workspacePolicy : account;
+  objects.read = async (ref) => {
+    assert.equal(ref.kind, "Namespace");
+    return observed;
+  };
   objects.patch = async () => {
     throw Error("unexpected OpenShell Kubernetes write");
   };
@@ -963,7 +930,7 @@ test("closed Installation limits Compute and Configuration to its operator-bound
   const ownedPolicy = {
     apiVersion: "networking.k8s.io/v1",
     kind: "NetworkPolicy",
-    metadata: { ...account.metadata, name: "unexpected-allow" },
+    metadata: { namespace: name, name: "unexpected-allow" },
     spec: { podSelector: {}, policyTypes: ["Egress"], egress: [{}] },
   };
   writes.length = 0;
@@ -973,9 +940,9 @@ test("closed Installation limits Compute and Configuration to its operator-bound
   policies = [{ ...ownedPolicy, metadata: { ...ownedPolicy.metadata, name: "default-deny" } }];
   assert.equal((await driver.ensureNamespace(tenant)).namespaceReady, false);
   assert.deepEqual(writes, []);
-  policies = [workspacePolicy];
+  policies = [];
 
-  account.automountServiceAccountToken = true;
+  workspaceOwner = "foreign-namespace";
   // Sandbox validation runs through the shared lifecycle after Compute observation.
   let cleanupOwner;
   const observation = await reconcileNamespaceLifecycle(
@@ -993,7 +960,7 @@ test("closed Installation limits Compute and Configuration to its operator-bound
   );
   assert.ok(cleanupOwner);
   assert.equal(observation.namespaceReady, false);
-  account.automountServiceAccountToken = false;
+  workspaceOwner = id;
   writes.length = 0;
   const before = reads.length;
   for (const request of [{ id: id + "_other" }, { id, existingNamespace: name }]) {
