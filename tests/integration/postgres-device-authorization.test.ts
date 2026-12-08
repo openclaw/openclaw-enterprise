@@ -248,8 +248,7 @@ test(
       return result.rows[0];
     }
     const creates = t.mock.method(secretDriver, "create");
-    const privateCreates = () =>
-      creates.mock.calls.filter((call) => "installationId" in call.arguments[0]).length;
+    const privateCreates = () => creates.mock.callCount();
     const { id, userCode, verificationUrl } = await start();
     const pending = await row(id);
     assert.equal(pending.device_source_id, null, "pending login has no Source result");
@@ -263,7 +262,6 @@ test(
       "starting device login creates no Source",
     );
     assert.equal(privateCreates(), 0, "pending login creates no private custody");
-    assert.equal(secretDriver.calls.length, 0, "pending login creates no tenant Secret");
     assert.equal(
       pending.duplicated_source,
       false,
@@ -355,13 +353,7 @@ test(
     assert.equal(pending.contents.includes(userCode), false);
     assert.equal(pending.contents.includes(verificationUrl), false);
     assert.equal(pending.contents.includes("device-private-handle-"), false);
-    // A login is actor-owned transient state, not a Secret or an IAM grant target.
-    const authority = await first.pool.query(
-      `SELECT EXISTS (SELECT 1 FROM occ.secrets WHERE namespace_id = $1 AND id = $2) AS has_secret,
-              EXISTS (SELECT 1 FROM occ.iam_access_bindings WHERE resource_kind = 'secret' AND resource_id = $2) AS has_binding`,
-      [namespaceId, id],
-    );
-    assert.deepEqual(authority.rows, [{ has_secret: false, has_binding: false }]);
+    // Pending login IDs cannot receive Source grants.
     const pendingGrants = await first.pool.query(
       "SELECT 1 FROM occ.iam_access_bindings WHERE resource_kind='credential_source' AND namespace_id=$1",
       [namespaceId],
@@ -369,15 +361,15 @@ test(
     assert.equal(pendingGrants.rowCount, 0, "pending login creates no Source grant");
     const policy = `/namespaces/${namespaceId}/iam`;
     const role = await first.inject("POST", `${policy}/roles`, {
-      name: "Secret operator",
-      permissions: [{ action: "operate", resourceKind: "secret" }],
+      name: "Source operator",
+      permissions: [{ action: "operate", resourceKind: "credential_source" }],
     });
     assert.equal(role.statusCode, 201, role.body);
     const deniedBinding = await first.inject("POST", `${policy}/access-bindings`, {
       subjectKind: "identity",
       subjectId: first.principal.id,
       roleId: role.json().data.id,
-      resourceKind: "secret",
+      resourceKind: "credential_source",
       resourceId: id,
     });
     assert.equal(deniedBinding.statusCode, 400, deniedBinding.body);

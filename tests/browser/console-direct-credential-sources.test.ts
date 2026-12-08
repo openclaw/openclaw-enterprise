@@ -16,6 +16,7 @@ import {
 import { Check } from "typebox/value";
 import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { sandboxNamespaceLifecycleBinding } from "../../apps/controller/src/composition/namespace-lifecycle.ts";
+import { dedicatedModelDelivery } from "../../apps/controller/src/composition/installation-config.ts";
 import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import { refocus } from "./console-refocus-helpers.ts";
@@ -37,7 +38,7 @@ import {
   pathRequests,
 } from "./console-agents-browser-helpers.ts";
 import {
-  createModelCredentialSecret,
+  enterModelCredential,
   enterManualModel,
   submitCreateAgent,
   useDefaultPreset,
@@ -199,6 +200,7 @@ async function createDirectSourceFixture(
     secretDriver,
     defaultPresets: [defaultCodexPreset],
     modelCredentialSourcePresets: ["openai", "codex-pat"],
+    dedicatedModelDelivery,
     ...(deploymentComputeDriver && sandboxDriver && sandboxOwner
       ? {
           computeDriver: deploymentComputeDriver,
@@ -465,8 +467,7 @@ test("creating an Agent with a direct Template-associated credential source pers
     credentialSources?: { sourceId: string; environment?: string }[];
   };
   assert.equal(
-    pathRequests(requests, "POST", `/namespaces/${namespace.id}/agent-provisioning-requests`)
-      .length,
+    pathRequests(requests, "POST", `/namespaces/${namespace.id}/agents/provision`).length,
     0,
     "Direct API credentials must bypass guided provisioning and use POST /agents",
   );
@@ -730,10 +731,18 @@ test("editing direct API credentials validates environment names and preserves H
     AgentResponse,
     "read Agent after saving Harness Auth",
   ).data;
-  assert.deepEqual(afterAuthSave.credentialSources, [
-    { sourceId: modelSource.id },
-    { sourceId: reportsSource.id, environment: "REPORTS_API_TOKEN" },
-  ]);
+  assert.equal(afterAuthSave.credentialSources?.length, 2);
+  assert.ok(
+    afterAuthSave.credentialSources?.some(
+      (binding) => binding.sourceId === modelSource.id && binding.environment === undefined,
+    ),
+  );
+  assert.ok(
+    afterAuthSave.credentialSources?.some(
+      (binding) =>
+        binding.sourceId === reportsSource.id && binding.environment === "REPORTS_API_TOKEN",
+    ),
+  );
 });
 
 test("withdrawing a direct credential source from Agent detail updates the withdrawal status", async (t) => {
@@ -875,15 +884,14 @@ test("launching a Preset with agent.credentialSources bypasses guided provisioni
     reportsSource.id,
   );
 
-  // Supply a model Secret (which normally triggers POST /agent-provisioning-requests on dedicated mode).
-  await createModelCredentialSecret(page, "sk-test-preset-direct");
+  // Enroll a model Source; the direct API binding must still keep this on the draft path.
+  await enterModelCredential(page, "sk-test-preset-direct");
 
   const agentResponse = await submitCreateAgent(page, fixture, namespace.id, { status: 201 });
   assert.equal(
-    pathRequests(requests, "POST", `/namespaces/${namespace.id}/agent-provisioning-requests`)
-      .length,
+    pathRequests(requests, "POST", `/namespaces/${namespace.id}/agents/provision`).length,
     0,
-    "Preset with agent.credentialSources must not drop credentialSources via /agent-provisioning-requests",
+    "Preset with agent.credentialSources must not drop credentialSources via /agents/provision",
   );
   const created = (await agentResponse.json()).data as {
     id: string;

@@ -26,6 +26,7 @@ import { apiErrorResponse } from "../helpers/api-error-response.ts";
 import { NAMESPACE_UNAVAILABLE } from "../helpers/refusal-access.ts";
 import { refocus } from "./console-refocus-helpers.ts";
 import { createReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
+import { directModelOptions } from "./console-agents-test-support.ts";
 
 // Create Agent open on a provisioning Namespace rechecks it every 10 s while a Dedicated plan
 // waits for it (finding 2012). These cases pin when that recheck runs and stops: a failed read
@@ -36,7 +37,9 @@ const WAITS =
   "Dedicated Agents are provisioned and deployed when created, so this Namespace must be ready first. Create Agent is unavailable until then.";
 const READY_PLAN = "Dedicated Agents are provisioned and deployed when created.";
 const DRAFT_PLAN =
-  "Embedded Agents are saved as drafts. Deploy them from the Agent page after creation.";
+  "This Agent will be saved as a draft with its Credential Source. Deploy it from the Agent page after creation.";
+const SOURCE_WAITS =
+  "Credential Sources require a ready Namespace. Saving the Agent is unavailable until then.";
 const NOT_READY = /This Namespace is not ready yet\. Check its status on the Namespaces page/;
 const READY_NOTE = "Namespace status: Ready. Agents created here can be deployed now.";
 const REFUSES = "This Namespace cannot hold new Agents, so Create Agent is unavailable.";
@@ -206,7 +209,10 @@ async function setHidden(page: Page, hidden: boolean) {
 // One console for every case; each case's page reads the Namespace as provisioning until it
 // changes the status.
 test("the open Create Agent form's Namespace recheck", async (t) => {
-  const team = await createReadyConsoleNamespace(t, "team", { agentProvisioning: true });
+  const team = await createReadyConsoleNamespace(t, "team", {
+    agentProvisioning: true,
+    ...directModelOptions,
+  });
 
   await t.test("a failed read keeps the recheck going at its 10 s cadence", async (t) => {
     const { view, create, name, namespaces, poll } = await openGatedForm(t, team);
@@ -361,15 +367,17 @@ test("the open Create Agent form's Namespace recheck", async (t) => {
     await waitForEnabled(create);
   });
 
-  await t.test("the recheck runs only while Create Agent waits on the Namespace", async (t) => {
-    const { view, create, poll, idle } = await openGatedForm(t, team);
-    // An Embedded draft saves on a provisioning Namespace: nothing waits, so nothing polls.
+  await t.test("the recheck follows the ready-Namespace requirement for each plan", async (t) => {
+    const { view, create, poll } = await openGatedForm(t, team);
+    // Embedded is a draft, but a new Credential Source cannot be enrolled while provisioning.
     await view.getByLabel("Harness", { exact: true }).selectOption("openclaw");
-    await view.getByText(DRAFT_PLAN, { exact: true }).waitFor();
-    await waitForEnabled(create);
-    await idle();
-    // Back to the Dedicated plan, the wait and its recheck resume.
+    await view.getByLabel("Model credential", { exact: true }).selectOption("new");
+    await view.getByText(SOURCE_WAITS, { exact: true }).waitFor();
+    assert.equal(await create.isDisabled(), true);
+    await poll();
     await view.getByLabel("Harness", { exact: true }).selectOption("codex");
+    // Removing new enrollment leaves only the guided plan's ready-Namespace requirement.
+    await view.getByLabel("Model credential", { exact: true }).selectOption("");
     await view.getByText(WAITS, { exact: true }).waitFor();
     await poll();
   });

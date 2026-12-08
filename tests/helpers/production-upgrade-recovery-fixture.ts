@@ -9,7 +9,9 @@ import { asRecord } from "../../packages/utils/src/index.ts";
 import { syntheticCredentialUrl } from "../fixtures/synthetic-credential-url.mjs";
 import { startFakePostgres } from "./fake-postgres-server.ts";
 import { bashString, commandShim, startCommandServer } from "./fixture-command-server.ts";
+import { createCredentialProxyInstallationConfiguration } from "./installation-driver-configuration.ts";
 import { listen } from "./listen.ts";
+import { createDoctorPodFixture } from "./upgrade-doctor-observations.ts";
 import { createRecoveryCommandHandler } from "./production-upgrade-recovery-commands.ts";
 import { evidenceFiles } from "./production-upgrade-recovery-evidence.ts";
 import { runPreflight, testCertificate } from "./production-upgrade-recovery-render.ts";
@@ -82,6 +84,7 @@ type PluginDrivers = Record<string, unknown> | readonly unknown[];
 
 export type RecoveryFixtureOptions = {
   agent?: boolean;
+  agentExecutionMode?: "dedicated" | "embedded";
   release?: string;
   candidates?: boolean;
   valuesExtension?: "json" | "yaml";
@@ -136,10 +139,12 @@ type RecoverySeed = {
   realChart: boolean;
   startupCheck: boolean;
   kubeconfig: string | null;
+  openShellTestToken: string | null;
   initActive: boolean;
 } & Pick<
   RecoveryFixtureOptions,
   | "agent"
+  | "agentExecutionMode"
   | "capabilityReplies"
   | "configurationValues"
   | "continuity"
@@ -433,6 +438,7 @@ export function createRecoveryFixture(tools: RecoveryTools) {
       workerPlacement = "container",
       collector = null,
       chart = null,
+      agentExecutionMode = chart ? "dedicated" : "embedded",
       preflightResults = null,
       recoveryHooks = false,
       initializationResources,
@@ -637,6 +643,7 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
     });
     let installationKey = "installation.yaml";
     let api: Awaited<ReturnType<typeof kubernetesApi>> | null = null;
+    let openShellTestToken: string | null = null;
     if (chart) {
       // The release's example values and Installation, rendered by the real chart.
       const example = async (name: string): Promise<unknown> =>
@@ -702,6 +709,20 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
           },
         };
       }
+      if (agent && agentExecutionMode === "dedicated") {
+        // Automatic deployments need a Sandbox. Exercise the candidate image's
+        // actual OpenShell placement check without contacting an upstream provider.
+        const { backend, drivers } = createCredentialProxyInstallationConfiguration();
+        openShellTestToken = join(directory, "openshell-test-token");
+        await writeFile(openShellTestToken, "fixture-only");
+        // The image runs as a different user. Only this synthetic file is mounted.
+        await chmod(openShellTestToken, 0o644);
+        backend[0].configuration.auth.path = openShellTestToken;
+        exampleInstallation.backend = backend;
+        exampleInstallation.drivers.sandbox = drivers.sandbox;
+        exampleInstallation.drivers.credential_proxy = drivers.credential_proxy;
+        exampleInstallation.drivers.token_service = drivers.token_service;
+      }
       // Apply case-specific changes after constructing a consistent release baseline.
       const chartValues = chart.values ? chart.values(exampleValues) : exampleValues;
       const key = asRecord(chartValues.installation)?.key;
@@ -741,6 +762,7 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
         }),
       };
     }
+    const runtimePod = createDoctorPodFixture(runtime);
     const state = {
       release,
       continuity,
@@ -748,6 +770,7 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
       startupCheck: Boolean(chart),
       themeConfigMaps: chart?.configMaps ?? {},
       kubeconfig: api?.kubeconfig ?? null,
+      openShellTestToken,
       preflightResults,
       recoveryHooks,
       initializationResources,
@@ -790,6 +813,11 @@ ${skipEnvoyProbe}${failIntentRecord}exec ${bashString(tools.realPython)} "$@"
       worker: 1,
       controller,
       agent,
+      agentExecutionMode,
+      ...(agent &&
+        agentExecutionMode === "dedicated" && {
+          revisionPods: [runtimePod(), runtimePod({ containerName: "agent" })],
+        }),
       workerPlacement,
       simulatePair,
       capabilityReplies,

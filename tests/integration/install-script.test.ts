@@ -719,6 +719,66 @@ test("checksum mismatches, SHA256SUMS anomalies, and symlinks fail closed withou
     await assertOriginalInstall();
   }
 
+  await t.test("Helm on PATH must exit successfully to be reused", async () => {
+    const destination = join(dir, "without-helm");
+    await mkdir(destination);
+    await writeFile(join(destination, "occ"), prevOcc, { mode: 0o755 });
+    await writeFile(join(destination, "kubectl"), artifacts.kubectlBytes, { mode: 0o755 });
+    await writeFile(join(destination, "k3d"), artifacts.k3dBytes, { mode: 0o755 });
+
+    const pathBin = join(dir, "path-helm");
+    await mkdir(pathBin);
+    const pathHelm = `#!/bin/sh
+[ "$1" = version ] || exit 1
+echo v3.19.2+local
+exit "$HELM_PROBE_EXIT"
+`;
+    await writeFile(join(pathBin, "helm"), pathHelm, { mode: 0o755 });
+
+    async function install(probeExit: number) {
+      requests.length = 0;
+      const result = await runBash(
+        patchedScript,
+        ["--version", "v0.1.0", "--bin-dir", destination, "--no-start"],
+        { ...env, PATH: `${pathBin}:${minimalPath}`, HELM_PROBE_EXIT: String(probeExit) },
+      );
+      assert.equal(await readFile(join(pathBin, "helm"), "utf8"), pathHelm);
+      assert.deepEqual(await readFile(join(destination, "kubectl")), artifacts.kubectlBytes);
+      assert.deepEqual(await readFile(join(destination, "k3d")), artifacts.k3dBytes);
+      return result;
+    }
+
+    const release = `/releases/download/${artifacts.version}`;
+    const cliRequests = [`${release}/SHA256SUMS`, `${release}/${asset}`];
+    const originalFiles = ["k3d", "kubectl", "occ"];
+
+    // A failed probe requires a verified download before even the CLI can change.
+    overrides = { [helmUrl]: "tampered-helm" };
+    const rejected = await install(7);
+    assert.deepEqual(requests, [...cliRequests, helmUrl]);
+    assert.notEqual(rejected.code, 0);
+    assert.match(rejected.stderr, /SHA-256 mismatch for helm/);
+    assert.deepEqual((await readdir(destination)).sort(), originalFiles);
+    assert.deepEqual(await readFile(join(destination, "occ")), prevOcc);
+
+    // Change only the exit status. Reuse must skip the same corrupt archive.
+    const reused = await install(0);
+    assert.equal(reused.code, 0, reused.stderr);
+    assert.deepEqual(requests, cliRequests);
+    assert.deepEqual((await readdir(destination)).sort(), originalFiles);
+    assert.deepEqual(await readFile(join(destination, "occ")), artifacts.occBytes);
+
+    // With a valid archive, a failed probe installs Helm in the destination.
+    overrides = {};
+    await writeFile(join(destination, "occ"), prevOcc);
+    const installed = await install(7);
+    assert.equal(installed.code, 0, installed.stderr);
+    assert.deepEqual(requests, [...cliRequests, helmUrl]);
+    assert.deepEqual((await readdir(destination)).sort(), ["helm", ...originalFiles]);
+    assert.deepEqual(await readFile(join(destination, "helm")), artifacts.helmBytes);
+    assert.deepEqual(await readFile(join(destination, "occ")), artifacts.occBytes);
+  });
+
   // An invalid CLI destination must stop installation before any local tool runs.
   overrides = {};
   const target = join(dir, "sentinel");

@@ -172,7 +172,11 @@ export function registerDeploymentAuthorizationEvidenceCase(
       occ.registerDriver(laterIAMDriver);
       occ.selectDriver("iam", laterIAMDriver.id);
     };
-    const deployed = await request("POST", `/namespaces/${namespace.id}/agents/${agent.id}/deploy`);
+    const deployed = await request(
+      "POST",
+      `/namespaces/${namespace.id}/agents/${agent.id}/deploy`,
+      { body: { development: true } },
+    );
     const { data: revision } = checkedInjectedBody(deployed, 202, AgentRevisionResponse);
     assert.equal(sharedEvidence.length, 2);
     assert.equal(sharedEvidence[0], "matching-restriction");
@@ -226,11 +230,9 @@ export function registerDeploymentAuthorizationEvidenceCase(
         throw new Error("deploy audit unavailable");
       };
       try {
-        const failedDeploy = await request(
-          "POST",
-          `${failedAgentPath}/${route}`,
-          route === "deploy-first" ? { body: intent } : {},
-        );
+        const failedDeploy = await request("POST", `${failedAgentPath}/${route}`, {
+          body: { development: true, ...(route === "deploy-first" ? intent : {}) },
+        });
         assertDependencyUnavailable(failedDeploy);
       } finally {
         auditSink.append = originalAppend;

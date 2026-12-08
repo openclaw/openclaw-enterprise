@@ -136,7 +136,7 @@ export function renderNamespaces(
       element(
         "p",
         { className: "muted" },
-        "Separate teams and workloads with their own Agents, Secrets, and access rules.",
+        "Separate teams and workloads with their own Agents, Credential Sources, and access rules.",
       ),
       create,
     ),

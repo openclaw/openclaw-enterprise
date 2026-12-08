@@ -402,8 +402,9 @@ const replicaSetOwnerFields = controllerFields + '{"\\t"}{.metadata.ownerReferen
 const gatewayTimingBudgetMs = 2_000;
 
 interface GatewayTimingSample {
-  stack: KubernetesAccess;
+  stack: KubernetesAccess & Pick<Partial<SmokeStack>, "namespaceId">;
   namespace: string;
+  revisionCreated: number | undefined;
   deadline: number;
 }
 
@@ -722,6 +723,7 @@ async function logWorkerTimings(
   let longestStop: number | undefined;
   let longestRemoval: ReturnType<typeof workerPassTimings> | undefined;
   let longestRetirement: ReturnType<typeof workerPassTimings> | undefined;
+  const stoppingTimes = new Set<unknown>();
   for (const line of output.split("\n").slice(0, -1)) {
     let record: unknown;
     try {
@@ -742,6 +744,15 @@ async function logWorkerTimings(
       continue;
     }
     const pass = workerPassTimings(record);
+    const stoppingAt = wireField(record, "predecessorStoppingAtMs");
+    if (
+      stoppingAt !== undefined &&
+      sample.stack.namespaceId &&
+      wireField(record, "namespaceId") === sample.stack.namespaceId
+    ) {
+      // Keep invalid values too. A later valid pass cannot resolve a conflicting record.
+      stoppingTimes.add(stoppingAt);
+    }
     if (pass.stop !== undefined) {
       longestStop = Math.max(longestStop ?? 0, pass.stop);
     }
@@ -786,6 +797,22 @@ async function logWorkerTimings(
       ["channelPrepareMs", pass.preparation?.prepare],
       ["channelWaitInstalledMs", pass.preparation?.wait],
     ]);
+  }
+  // A retargeted replacement can inherit a stop time. The move and clear each
+  // deploy one new revision after the previous deployment has succeeded.
+  const [stoppingAt] = stoppingTimes;
+  if (
+    (context === "channel-proxy-move-deploy-a" || context === "channel-proxy-clear-deploy-a") &&
+    stoppingTimes.size === 1 &&
+    typeof stoppingAt === "number" &&
+    Number.isSafeInteger(stoppingAt) &&
+    stoppingAt > 0 &&
+    performance.now() < sample.deadline
+  ) {
+    const elapsed = podInterval(sample.revisionCreated, stoppingAt);
+    if (elapsed !== undefined) {
+      log(`${context}: revisionToPredecessorStoppingRecordMs=${elapsed}`);
+    }
   }
 }
 
@@ -1029,7 +1056,7 @@ async function logGatewayDeploymentOffsets(
 }
 
 export async function readyGateway(
-  stack: KubernetesAccess,
+  stack: GatewayTimingSample["stack"],
   agentId: string,
   revision: string | SubmittedAgentRevision,
   context?: GatewayTimingContext,
@@ -1077,7 +1104,12 @@ export async function readyGateway(
         const matchesRevision =
           namespace && gateway.metadata.labels["openclaw.dev/revision"] === revisionId;
         // All optional reads, including follow-ups, share one monotonic deadline.
-        const sample = { stack, namespace, deadline: performance.now() + gatewayTimingBudgetMs };
+        const sample = {
+          stack,
+          namespace,
+          revisionCreated,
+          deadline: performance.now() + gatewayTimingBudgetMs,
+        };
         if (elapsed !== undefined && matchesRevision) {
           const replicaSetOwner =
             gateway.metadata.deletionTimestamp == null
@@ -2236,7 +2268,7 @@ export async function deployAgentRevision(
 ): Promise<SubmittedAgentRevision> {
   const measure = channelProxyDeploymentStep(timing);
   const revision = await measure("submit", async () => {
-    const revision = await cliJson(stack, ["agent", "deploy", agent.id], signal);
+    const revision = await cliJson(stack, ["agent", "deploy", agent.id, "--development"], signal);
     const id = wireField(revision, "id") as string | null | undefined;
     assert.match(id ?? "", /^rev_/, `${agent.label}: deploy returned no revision`);
     return { id: id!, createdAt: wireField(revision, "createdAt") };
@@ -2264,7 +2296,7 @@ export async function deployAgentRevision(
 export async function runFirstAgent(stack: SmokeStack, modelCredential: string) {
   const { stdout } = await run(
     process.execPath,
-    [join(root, "scripts/first-agent.ts"), "smoke-embedded"],
+    [join(root, "scripts/first-agent.ts"), "smoke-embedded", "--development"],
     {
       env: {
         ...process.env,
@@ -2292,9 +2324,6 @@ export async function runFirstAgent(stack: SmokeStack, modelCredential: string) 
   return { agent, revisionId };
 }
 
-// The dedicated Codex Agent follows the console's API path: a Namespace Secret
-// for the model key, an exact operate grant for the Agent's service principal,
-// transport credentials, then deployment.
 interface ReaderAddress {
   peer: { address: string };
 }
@@ -2338,26 +2367,30 @@ export async function createCodexAgent(
       domains: { [reader.peer.address]: "allow" },
     };
   }
-  const [secret, configuration, role] = await Promise.all([
-    stack.api("POST", `${base}/secrets`, {
+  const [source, configuration, role] = await Promise.all([
+    stack.api("POST", `${base}/credential-sources`, {
       name: `smoke-codex-${randomUUID()}`,
-      value: modelCredential,
+      type: "static",
+      config: { provider_preset: "openai" },
+      secret: modelCredential,
     }),
     stack.api("POST", `${base}/configurations`, {
       kind: "agent",
       values,
     }),
     stack.api("POST", `${base}/iam/roles`, {
-      name: `Smoke ${label} Secret operate`,
-      permissions: [{ action: "operate", resourceKind: "secret" }],
+      name: `Smoke ${label} Source operate`,
+      permissions: [{ action: "operate", resourceKind: "credential_source" }],
     }),
   ]);
   const configurationId = wireField(configuration, "id") as string;
+  const sourceId = wireField(source, "id") as string;
   const created = await stack.api("POST", `${base}/agents`, {
     name: `smoke-${label}`,
     configurationId,
     executionMode: "dedicated",
-    harnessAuth: { method: "api_key", source: wireField(secret, "ref") },
+    harnessAuth: { method: "credential_source", sourceId },
+    credentialSources: [{ sourceId }],
   });
   const agentId = wireField(created, "id") as string;
   await Promise.all([
@@ -2365,8 +2398,8 @@ export async function createCodexAgent(
       subjectKind: "identity",
       subjectId: wireField(created, "servicePrincipalId"),
       roleId: wireField(role, "id"),
-      resourceKind: "secret",
-      resourceId: wireField(secret, "id"),
+      resourceKind: "credential_source",
+      resourceId: sourceId,
     }),
     stack.api("GET", `${base}/agents/${agentId}/runtime-credentials`).then(async (credentials) => {
       if (!wireField(credentials, "transportConfigured")) {

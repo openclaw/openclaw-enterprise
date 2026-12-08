@@ -670,7 +670,7 @@ export function registerConnectedEgressInputPreflightCases(): void {
       // A real HTTP rejection is recorded before the caller's expected-status assertion.
       // Later cleanup must not erase its correlation ID or retain arbitrary response material.
       progress.stage = "deploy-request";
-      await assert.rejects(evidence.api("POST", route + "/deploy", {}, 202), {
+      await assert.rejects(evidence.api("POST", route + "/deploy", { development: true }, 202), {
         code: "ERR_ASSERTION",
       });
       assert.ok(pending);
@@ -753,7 +753,7 @@ export function registerConnectedEgressInputPreflightCases(): void {
     const route = `/namespaces/ns_${randomUUID()}/agents/agt_${randomUUID()}`;
     for (fault of faults.slice(0, 2)) {
       await assert.rejects(
-        evidence.request("POST", route + "/deploy", {}),
+        evidence.request("POST", route + "/deploy", { development: true }),
         fault === "malformed" ? SyntaxError : TypeError,
       );
       await evidence.request("DELETE", route, undefined, true);
@@ -771,7 +771,10 @@ export function registerConnectedEgressInputPreflightCases(): void {
     // A second failure while saving diagnostics must not replace the original
     // decoder error or imply that the already-dispatched write can be replayed.
     fault = "malformed-with-ledger-failure";
-    await assert.rejects(evidence.request("POST", route + "/deploy", {}), SyntaxError);
+    await assert.rejects(
+      evidence.request("POST", route + "/deploy", { development: true }),
+      SyntaxError,
+    );
     const saved = readApiObservations(
       await readFile(evidence.directory + "/observations.json", "utf8"),
     );

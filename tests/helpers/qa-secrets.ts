@@ -2,11 +2,7 @@ import assert from "node:assert/strict";
 import { constants, type PathLike } from "node:fs";
 import { open } from "node:fs/promises";
 import { inspect, types } from "node:util";
-import type {
-  Agent,
-  CreateIAMAccessBindingBody,
-  CreateIAMRoleBody,
-} from "@openclaw-enterprise/contracts";
+import type { CreateIAMAccessBindingBody, CreateIAMRoleBody } from "@openclaw-enterprise/contracts";
 import {
   failureSecrets,
   maskPrivateKeyLines,
@@ -410,16 +406,17 @@ type QaIamTransport = {
   ): Promise<unknown>;
 };
 
-export async function grantQaCredential(
+export async function grantQaSource(
   f: QaIamTransport,
-  agent: Pick<Agent, "namespaceId" | "servicePrincipalId">,
-  credential: { kind: "secret" | "credential_source"; id: string },
+  namespaceId: string,
+  principalId: string,
+  sourceId: string,
   name: string,
 ): Promise<void> {
-  const base: `/namespaces/${string}` = `/namespaces/${agent.namespaceId}`;
+  const base: `/namespaces/${string}` = `/namespaces/${namespaceId}`;
   const roleBody: CreateIAMRoleBody = {
     name,
-    permissions: [{ action: "operate", resourceKind: credential.kind }],
+    permissions: [{ action: "operate", resourceKind: "credential_source" }],
   };
   const role = await f.api("POST", `${base}/iam/roles`, roleBody);
   const roleId = typeof role === "object" && role !== null && "id" in role ? role.id : undefined;
@@ -429,10 +426,10 @@ export async function grantQaCredential(
   );
   const bindingBody: CreateIAMAccessBindingBody = {
     subjectKind: "identity",
-    subjectId: agent.servicePrincipalId,
+    subjectId: principalId,
     roleId,
-    resourceKind: credential.kind,
-    resourceId: credential.id,
+    resourceKind: "credential_source",
+    resourceId: sourceId,
   };
   await f.api("POST", `${base}/iam/access-bindings`, bindingBody);
 }

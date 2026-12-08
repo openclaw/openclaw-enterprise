@@ -173,6 +173,15 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
   const backend = asRecord((startup.backend as unknown[])[0])!;
   const sandbox = asRecord(asRecord(drivers.sandbox)?.configuration)!;
   const sandboxKubernetes = asRecord(sandbox.kubernetes)!;
+  // The MCP and skill turns share a node with retained session workers. The second
+  // turn can OOM-kill the Harness at 2 GiB. OpenShell copies its budget from Compute.
+  const computeResources = configuration.drivers.compute.configuration.resources;
+  computeResources.agent.limits.memory = "6Gi";
+  const agentResources = asRecord(sandboxKubernetes.agentResources)!;
+  asRecord(agentResources.limits)!.memory = computeResources.agent.limits.memory;
+  // Allow 6 GiB for the Harness, 4 GiB for the Agent Gateway, 2 GiB for the
+  // OpenShell Gateway and 1 GiB for the supervisor.
+  Object.assign(computeResources.namespace.quota, { "limits.memory": "13Gi" });
   Object.assign(drivers, {
     plugin: [{ id: "occ-plugin", configuration: {} }],
   });
@@ -525,6 +534,8 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
       },
       agentPath,
       revisionId: revision.id,
+      // The Worker publishes the active ID before creating the credential-backed chat route.
+      requireDeploymentSuccess: true,
       reportDeploymentStatusOnTimeout: true,
     },
     reportAt === "cleanup"
