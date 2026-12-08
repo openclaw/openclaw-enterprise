@@ -4751,13 +4751,18 @@ test(
       () => tightened.owner.resolveCredential(sharedSourceInstance, t.signal),
       /scope is no longer approved/,
     );
+    // The first refusal starts the wait. Check this Source before forcing rotation,
+    // since a forced refusal would suppress its next scheduled failure report.
+    assert.ok(tightened.owner instanceof OCCTokenServiceDriver);
+    const maintenance = await tightened.owner.maintainGitSources(100);
+    assert.equal(maintenance.failed, true);
+    assert.ok(maintenance.failures.some(({ id }) => id === sharedSourceId));
     await assert.rejects(
       () => tightened.owner.forceRefresh(sharedSourceInstance, t.signal),
       /scope is no longer approved/,
     );
-    assert.ok(tightened.owner instanceof OCCTokenServiceDriver);
-    const maintenance = await tightened.owner.maintainGitSources(10);
-    assert.equal(maintenance.failed, true);
+    const waiting = await tightened.owner.maintainGitSources(100);
+    assert.ok(!waiting.failures.some(({ id }) => id === sharedSourceId));
     assert.equal(github.issuesOfTokens.length, mintsBeforeTightenedCheck);
 
     // Also verify the earlier org-a/app ceiling rejects the org-b shared Source without minting.
