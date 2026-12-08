@@ -5887,6 +5887,7 @@ for (const scenario of actionsAdmissionCases) {
             namespaceId,
             name: "Git without Actions",
             credentialClientId: clientId,
+            deployment: false,
             scope: {
               appId: fixtureAppId,
               installationId: fixtureInstallationId,
