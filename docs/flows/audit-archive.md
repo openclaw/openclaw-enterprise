@@ -1,7 +1,7 @@
 ---
 created: "2026-12-08"
 updated: "2026-12-08"
-last_updated_session: "authoring-run/43901a92-d47f-4110-b71f-c5a81ad0eb17"
+last_updated_session: "authoring-run/79e9591d-ffc1-4cbc-988c-24d49eb0e1f0"
 ---
 
 # Audit archive publication and retrieval flow
@@ -92,9 +92,9 @@ graph TD
 
 ## Changelog
 
-- 2026-12-08 12:52: Integrate the corrected worker, legacy turn correlations, volume identity and progressing pages. (authoring-run/43901a92-d47f-4110-b71f-c5a81ad0eb17 - 1fa86cf3fa32bc24a333ee3309b9825fe43266e8)
+- 2026-12-08 13:02: Reconcile private retrieval with guarded archive diagnostics and the API audit settings. (authoring-run/79e9591d-ffc1-4cbc-988c-24d49eb0e1f0 - c218480730f589ff6393fc6e703329dfa69ff8d8)
 
-- 2026-12-08 12:29: Trace private unified retrieval, bounded pagination and disclosure fences. (authoring-run/11b7d0a6-7dc5-47c4-9dba-047a6f93da27 - 8435d1ea09c8bfdb30af5da1fcc0ca334ebc8064)
+- 2026-12-08 12:52: Integrate the corrected worker, legacy turn correlations, volume identity and progressing pages. (authoring-run/43901a92-d47f-4110-b71f-c5a81ad0eb17 - 1fa86cf3fa32bc24a333ee3309b9825fe43266e8)
 
 - 2026-12-08 12:51: Trace guarded archive health logging and Collector source classification. (authoring-run/3087b089-bdb6-4223-b25f-acdc284f4d55 - 1fa86cf3fa32bc24a333ee3309b9825fe43266e8)
 
