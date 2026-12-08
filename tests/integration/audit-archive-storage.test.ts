@@ -53,7 +53,12 @@ type Container = {
 };
 type Resource = {
   kind: string;
-  metadata: { name: string; annotations?: Record<string, string> };
+  metadata: {
+    name: string;
+    annotations?: Record<string, string>;
+    labels?: Record<string, string>;
+    deletionTimestamp?: string;
+  };
   data?: Record<string, string>;
   spec: {
     accessModes: string[];
@@ -87,6 +92,7 @@ async function upgradeWithLookup(
   identity?: Resource,
   retained?: Resource,
   overrides: Record<string, string | boolean> = {},
+  isUpgrade = true,
 ): Promise<Resource[]> {
   const directory = await mkdtemp(join(tmpdir(), "oce-helm-lookup-"));
   const server = createServer((request, reply) => {
@@ -111,6 +117,14 @@ async function upgradeWithLookup(
             kind: "PersistentVolumeClaim",
             verbs: ["get"],
           },
+        ],
+      };
+    } else if (path === "/apis/batch/v1") {
+      value = {
+        kind: "APIResourceList",
+        groupVersion: "batch/v1",
+        resources: [
+          { name: "jobs", singularName: "job", namespaced: true, kind: "Job", verbs: ["get"] },
         ],
       };
     } else if (path === "/apis/apps/v1") {
@@ -166,7 +180,7 @@ async function upgradeWithLookup(
       "deploy/helm/openclaw-enterprise",
       "--namespace",
       "openclaw-system",
-      "--is-upgrade",
+      ...(isUpgrade ? ["--is-upgrade"] : []),
       "--dry-run=server",
       "--kubeconfig",
       config,
@@ -326,6 +340,53 @@ test("rollback followed by opt-in restores a custom location from the retained c
     }),
     /cannot change/,
   );
+});
+
+test("reinstall restores a recognized retained claim and rejects identity conflicts", async () => {
+  const fresh = await chart({
+    "auditArchive.locationId": "custom-archive",
+    "auditArchive.size": "24Gi",
+    "auditArchive.storageClass": "private",
+  });
+  const retained = named(fresh, "PersistentVolumeClaim", "openclaw-enterprise-audit-archive")!;
+  const reinstall = await upgradeWithLookup(undefined, retained, {}, false);
+  assert.equal(named(reinstall, "PersistentVolumeClaim", retained.metadata.name), undefined);
+  assert.deepEqual(named(reinstall, "ConfigMap", retained.metadata.name)!.data, {
+    claim: retained.metadata.name,
+    managed: "true",
+    size: "24Gi",
+    storageClass: "private",
+    locationId: "custom-archive",
+  });
+  assert.equal(
+    archiveJob(reinstall)!.spec.template.spec.volumes[0].persistentVolumeClaim?.claimName,
+    retained.metadata.name,
+  );
+  await assert.rejects(
+    upgradeWithLookup(undefined, retained, { "auditArchive.locationId": "other" }, false),
+    /cannot change.*location/,
+  );
+  for (const mutate of [
+    (claim: Resource) => {
+      claim.metadata.labels!["app.kubernetes.io/instance"] = "other";
+    },
+    (claim: Resource) => {
+      delete claim.metadata.labels!["app.kubernetes.io/managed-by"];
+    },
+    (claim: Resource) => {
+      delete claim.metadata.annotations!["openclaw.dev/archive-location-id"];
+    },
+    (claim: Resource) => {
+      claim.metadata.deletionTimestamp = "2026-01-01T00:00:00Z";
+    },
+  ]) {
+    const unrecognized = structuredClone(retained);
+    mutate(unrecognized);
+    await assert.rejects(
+      upgradeWithLookup(undefined, unrecognized, {}, false),
+      /conflicts.*release|location identity/,
+    );
+  }
 });
 
 test("legacy upgrade reused values may omit the archive map", async () => {

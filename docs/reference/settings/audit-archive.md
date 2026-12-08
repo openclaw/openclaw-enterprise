@@ -28,10 +28,11 @@ A failed provisioning API request is still a Helm failure; reconcile its receipt
 rather than repeating an uncertain install. Pending, missing, full or read-only
 storage affects archive status only.
 
-For ordinary upgrades Helm needs read access to the archive identity ConfigMap and,
-when re-enabling storage, the retained claim. Managed claims record their location ID
-in `openclaw.dev/archive-location-id`; re-enablement restores that ID, size and class,
-or rejects a mismatch. For an operator-owned claim, preserve its original location ID.
+Helm needs read access to the archive identity ConfigMap on upgrades and the retained
+claim on reinstall or re-enablement. Managed claims record their location ID in
+`openclaw.dev/archive-location-id`; Helm verifies release ownership, restores that ID,
+size and class, and rejects conflicts. The no-class value `-` matches an empty Kubernetes
+StorageClass name. For an operator-owned claim, preserve its original location ID.
 The coordinated upgrader freezes the
 resolved identity and provisioning choice in its candidate values before both renders.
 Legacy `--reuse-values` releases without an archive map remain disabled. The API

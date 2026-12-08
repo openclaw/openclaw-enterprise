@@ -369,6 +369,7 @@ export function registerInstallationRecoveryCases({
         labels: {
           "app.kubernetes.io/instance": "oce",
           "app.kubernetes.io/component": "audit-archive",
+          "app.kubernetes.io/managed-by": "Helm",
         },
         annotations: { "openclaw.dev/archive-location-id": "custom-archive" },
         uid: "retained-claim",
@@ -389,6 +390,53 @@ export function registerInstallationRecoveryCases({
       existingClaim: "",
       _provisionClaim: false,
     });
+    assert.ok(existsSync(join(f.evidence, "completed")));
+  });
+
+  test("coordinated re-enablement accepts an unchanged classless retained claim", async (t) => {
+    const f = await immutableInstallationSwitch(fixture, t);
+    const disabled = {
+      enabled: false,
+      locationId: "custom-archive",
+      size: "24Gi",
+      storageClass: "-",
+      existingClaim: "",
+      _provisionClaim: false,
+    };
+    for (const name of ["values.json", "live-values"]) {
+      const path = join(f.directory, name);
+      const values = mapping(await yamlFile(path));
+      values.auditArchive = disabled;
+      await writeFile(path, JSON.stringify(values));
+    }
+    const candidateFile = join(f.directory, "immutable-values.json");
+    const candidate = mapping(await yamlFile(candidateFile));
+    candidate.auditArchive = { ...disabled, enabled: true };
+    await writeFile(candidateFile, JSON.stringify(candidate));
+    const state = await f.state();
+    state.retainedArchiveClaim = {
+      apiVersion: "v1",
+      kind: "PersistentVolumeClaim",
+      metadata: {
+        name: "openclaw-enterprise-audit-archive",
+        labels: {
+          "app.kubernetes.io/instance": "oce",
+          "app.kubernetes.io/component": "audit-archive",
+          "app.kubernetes.io/managed-by": "Helm",
+        },
+        annotations: { "openclaw.dev/archive-location-id": "custom-archive" },
+        uid: "retained-classless",
+      },
+      spec: { storageClassName: "", resources: { requests: { storage: "24Gi" } } },
+    };
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
+    await f.run();
+    const resolved = mapping(
+      mapping(await yamlFile(join(f.evidence, "candidate-values.yaml"))).auditArchive,
+    );
+    assert.equal(resolved.storageClass, "");
+    assert.equal(resolved.locationId, "custom-archive");
+    assert.equal(resolved._provisionClaim, false);
     assert.ok(existsSync(join(f.evidence, "completed")));
   });
 

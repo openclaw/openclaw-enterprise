@@ -53,10 +53,10 @@
 {{- if $confirmed -}}{{- if and $class (ne $class $active) (not (and (eq $class "-") (eq $active ""))) -}}{{- fail "auditArchive.storageClass cannot change for an active or retained archive claim" -}}{{- end -}}{{- $class = $active -}}{{- end -}}{{- $class -}}
 {{- end -}}
 {{- define "openclaw.auditArchive.retained" -}}
-{{- if and .Release.IsUpgrade (not .Values.auditArchive.existingClaim) (not (hasKey .Values.auditArchive "_provisionClaim")) (not (include "openclaw.auditArchive.existing" .)) -}}
+{{- if and (not .Values.auditArchive.existingClaim) (not (hasKey .Values.auditArchive "_provisionClaim")) (not (include "openclaw.auditArchive.existing" .)) -}}
 {{- $claim := lookup "v1" "PersistentVolumeClaim" .Release.Namespace "openclaw-enterprise-audit-archive" -}}
 {{- if $claim -}}{{- $labels := $claim.metadata.labels | default dict -}}{{- $annotations := $claim.metadata.annotations | default dict -}}{{- $location := index $annotations "openclaw.dev/archive-location-id" -}}
-{{- if not (and (eq (index $labels "app.kubernetes.io/instance") .Release.Name) (eq (index $labels "app.kubernetes.io/component") "audit-archive") (kindIs "string" $location) (regexMatch "^[a-z0-9][a-z0-9_-]{0,63}$" $location)) -}}{{- fail "the retained archive claim has no confirmed release and location identity; select it explicitly with its original location ID" -}}{{- end -}}
+{{- if not (and (eq (index $labels "app.kubernetes.io/instance") .Release.Name) (eq (index $labels "app.kubernetes.io/component") "audit-archive") (eq (index $labels "app.kubernetes.io/managed-by") "Helm") (not $claim.metadata.deletionTimestamp) (kindIs "string" $location) (regexMatch "^[a-z0-9][a-z0-9_-]{0,63}$" $location)) -}}{{- fail "the retained archive claim conflicts with the release or has no confirmed location identity" -}}{{- end -}}
 {{- $claim | toJson -}}{{- end -}}{{- end -}}
 {{- end -}}
 {{- define "openclaw.auditArchive.location" -}}
