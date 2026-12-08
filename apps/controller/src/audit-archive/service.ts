@@ -38,7 +38,7 @@ function safeProgress(value: unknown): ArchiveProgress | null {
   }
   const v = value as Record<string, unknown>;
   if (
-    !["installation", "archive_worker_process"].includes(String(v.scope)) ||
+    (v.scope !== "installation" && v.scope !== "archive_worker_process") ||
     !count(v.pendingEvents) ||
     !count(v.completedEvents) ||
     !timestamp(v.oldestPendingAt) ||
@@ -52,7 +52,7 @@ function safeProgress(value: unknown): ArchiveProgress | null {
     return null;
   }
   return {
-    scope: v.scope as ArchiveProgress["scope"],
+    scope: v.scope,
     pendingEvents: v.pendingEvents,
     oldestPendingAt: v.oldestPendingAt,
     completedEvents: v.completedEvents,
