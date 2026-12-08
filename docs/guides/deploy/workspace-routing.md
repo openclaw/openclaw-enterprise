@@ -41,10 +41,25 @@ See [routing ownership, credentials and TLS](../../reference/gateway-routing.md)
 ### Requirements
 
 Provide Kubernetes enforcing NetworkPolicies,
-[Envoy Gateway](https://gateway.envoyproxy.io/docs/tasks/quickstart/) (tested v1.6.7),
+[Envoy Gateway](https://gateway.envoyproxy.io/docs/tasks/quickstart/),
 Gateway API and Envoy Gateway CRDs, [cert-manager](https://cert-manager.io/docs/installation/)
 and its CRDs, and an Envoy GatewayClass. Before installing OCE, confirm the CRDs
 are Established, both controllers are ready, and the GatewayClass is Accepted.
+
+**Check the controller releases before installation.** The earlier OCE evaluation
+used Envoy Gateway 1.6.7. In `ControllerNamespace` mode, a principal who can
+create both `Gateway` and `EnvoyProxy` objects can gain cluster-wide Secret
+access on affected releases. Use a supported release with the
+[upstream fix](https://github.com/envoyproxy/gateway/security/advisories/GHSA-gmx8-fhfh-mgjx)
+(first shipped on the 1.8 and 1.9 lines in 1.8.5 and 1.9.2). Restrict who can
+write those resources, including through GitOps. Pinning the Envoy **proxy**
+image alone leaves the controller unchanged.
+
+Choose a [cert-manager release that supports your Kubernetes version](https://cert-manager.io/docs/releases/).
+Verify the controller and proxy combination on your cluster, including the
+generated Service name, listener ports, trusted proxy addresses and a workspace
+request.
+
 Operate these controllers separately. The chart defaults create
 a namespaced SelfSigned Issuer, root CA Certificate, CA Issuer, shared Gateway,
 ClusterIP EnvoyProxy and API-key SecurityPolicy; cert-manager generates certificates.
