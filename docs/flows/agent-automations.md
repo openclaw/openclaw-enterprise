@@ -1,7 +1,7 @@
 ---
 created: "2026-11-23"
 updated: "2026-12-08"
-last_updated_session: "authoring-run/e8abbed7-2eba-4639-9af5-2d64445b3e5d"
+last_updated_session: "authoring-run/5552e598-f6fd-428b-9c19-79846b804c5f"
 ---
 
 # Agent automation request flow
@@ -37,9 +37,14 @@ graph TD
 
 `apps/controller/src/console/agents/detail.mts:renderAgentDetail`
 `apps/controller/src/console/agents/automations.mts:renderAgentAutomations`
+`apps/controller/src/console/navigation.mts:captureIntent`
+`apps/controller/src/console/agents/automation-editor.mts:automationEditor`
 
-The Automations tab requests the Agent’s paged list. Before editing a job, it
-reads the job to obtain the current configuration revision. Enable, pause,
+If the session is missing or expired, sign-in returns to the requested Agent
+and Automations tab. The tab requests the Agent’s paged list. The editor
+retains entered values when the operator changes schedule types, but only
+fields for the selected type can block the save or appear in the request.
+Before editing a job, the tab reads its current configuration revision. Enable, pause,
 and delete also send the revision so a concurrent change prevents a stale write.
 The Console clears the list when OCC refuses access.
 
@@ -85,4 +90,5 @@ The native Control UI reads the same job from the Gateway for administrators.
 
 ## Changelog
 
+- 2026-12-08 22:58: Preserve the Automations sign-in return and validate only the selected schedule type. (authoring-run/5552e598-f6fd-428b-9c19-79846b804c5f - d1af3a90b1a8e4b149c8f90378260081c43dab74)
 - 2026-12-08 13:59: Document the Console tab and shared Gateway job store. (authoring-run/e8abbed7-2eba-4639-9af5-2d64445b3e5d - 68f0a7c9894ed50cbd3931d362c4b3ac01f175a7)

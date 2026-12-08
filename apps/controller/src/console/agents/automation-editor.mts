@@ -164,12 +164,18 @@ export function automationEditor(initial?: AutomationFields) {
   function showSchedule() {
     const every = kind.value === "every";
     const cron = kind.value === "cron";
+    const once = kind.value === "at";
     intervalFields.hidden = !every;
+    interval.disabled = !every;
+    units.disabled = !every;
     interval.required = every;
     cronFields.hidden = !cron;
+    expr.disabled = !cron;
+    tz.disabled = !cron;
     expr.required = cron;
-    atField.hidden = every || cron;
-    at.required = !every && !cron;
+    atField.hidden = !once;
+    at.disabled = !once;
+    at.required = once;
   }
   kind.addEventListener("change", showSchedule);
   showSchedule();

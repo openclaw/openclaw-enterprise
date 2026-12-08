@@ -37,6 +37,7 @@ import {
   holdRequests,
   inViewport,
   login,
+  loginThroughForm,
   MEMBER_WRITE,
   nativeValues,
   newPage,
@@ -371,6 +372,82 @@ test("changing authentication method cancels pending enrollment and clears the t
     pathRequests(requests, "POST", `/namespaces/${namespace.id}/credential-sources`).length,
     0,
   );
+});
+
+test("Automation deep link survives sign-in and session expiry", async (t) => {
+  const fixture = await createConsoleAppFixture(t);
+  await fixture.bootstrap();
+  const namespace = await fixture.createNamespace("Automation sign-in return", { ready: true });
+  const agent = await fixture.createAgent(namespace.id, "Scheduled Agent", nativeValues("cron"));
+  const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  const destination = detailUrl(fixture, namespace.id, agent.id, revision.id, "automations");
+  const { page } = await newPage(t, fixture);
+  const tab = page.getByRole("tab", { name: "Automations", selected: true, exact: true });
+  await trackSettledFetches(page);
+
+  await loginThroughForm(page, fixture, destination);
+  await page.waitForURL(destination.href, { timeout: 5_000 });
+  await tab.waitFor();
+
+  // Expire the actual Console session. The next job-list read must prompt sign-in again.
+  await expireSessionsWhenSettled(page, fixture);
+  await page.getByRole("button", { name: "Refresh automations", exact: true }).click();
+  await page.getByText("Your session has expired").waitFor();
+  await page.getByLabel("Email", { exact: true }).fill(fixture.credentials.email);
+  await page.getByLabel("Password", { exact: true }).fill(fixture.credentials.password);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.waitForURL(destination.href, { timeout: 5_000 });
+  await tab.waitFor();
+});
+
+test("Automation schedule switch ignores inactive fields", async (t) => {
+  const fixture = await createConsoleAppFixture(t);
+  await fixture.bootstrap();
+  const namespace = await fixture.createNamespace("Automation schedule change", { ready: true });
+  const agent = await fixture.createAgent(namespace.id, "Scheduled Agent", nativeValues("cron"));
+  const { revision } = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
+  const { page } = await newPage(t, fixture);
+  const path = `/namespaces/${namespace.id}/agents/${agent.id}/automations`;
+  const endpoint = fixture.origin + path;
+  // Supply the empty Gateway-backed list so the editor opens. The save still goes to OCC.
+  await page.route(
+    (url) => url.pathname === path && url.searchParams.has("offset"),
+    (route) => route.fulfill({ json: { data: { jobs: [], nextOffset: null } } }),
+  );
+  await login(
+    page,
+    fixture,
+    detailUrl(fixture, namespace.id, agent.id, revision.id, "automations"),
+  );
+  await page.getByRole("button", { name: "New automation", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "New automation", exact: true });
+  await dialog.getByLabel("Name", { exact: true }).fill("Shift handoff");
+  await dialog.getByLabel("Prompt", { exact: true }).fill("Summarize the shift notes.");
+  const interval = dialog.getByLabel("Repeat every", { exact: true });
+  await interval.fill("0");
+  const schedule = dialog.getByLabel("Schedule", { exact: true });
+  await schedule.selectOption("cron");
+  await dialog.getByLabel("Cron expression", { exact: true }).fill("0 9 * * 1-5");
+  await dialog.getByLabel("Time zone (optional)", { exact: true }).fill("America/New_York");
+  await schedule.selectOption("every");
+  assert.equal(await interval.inputValue(), "0", "switching kinds keeps the entered interval");
+  const create = dialog.getByRole("button", { name: "Create automation", exact: true });
+  await create.click();
+  assert.equal(await interval.evaluate((input) => input.matches(":invalid:focus")), true);
+  await schedule.selectOption("cron");
+  const [request] = await Promise.all([
+    page.waitForRequest((request) => request.url() === endpoint && request.method() === "POST", {
+      timeout: 5_000,
+    }),
+    create.click(),
+  ]);
+  assert.deepEqual(request.postDataJSON(), {
+    name: "Shift handoff",
+    prompt: "Summarize the shift notes.",
+    enabled: true,
+    schedule: { kind: "cron", expr: "0 9 * * 1-5", tz: "America/New_York" },
+  });
+  assert.equal((await request.response())?.status(), 503, "no native Gateway is configured here");
 });
 
 test("session expiry clears an unsent model credential value without creating a Source", async (t) => {
