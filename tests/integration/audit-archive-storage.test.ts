@@ -359,7 +359,7 @@ test("reinstall restores a recognized retained claim and rejects identity confli
     locationId: "custom-archive",
   });
   assert.equal(
-    archiveJob(reinstall)!.spec.template.spec.volumes[0].persistentVolumeClaim?.claimName,
+    archiveJob(reinstall)!.spec.template.spec.volumes[0]?.persistentVolumeClaim?.claimName,
     retained.metadata.name,
   );
   await assert.rejects(
