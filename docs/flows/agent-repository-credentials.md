@@ -176,8 +176,7 @@ identity and grants. Legacy sessions include the configured deadline.
 `validateRepositoryBrokerNetworkProxy` rejects Codex settings that block the broker.
 
 `apps/controller/src/composition/github-repository-admission.ts:prepareGitHubRepositorySource`
-reuses a ready Source only for an exact repository set and requests only reachable
-permissions. `admitGitHubRepositoryCredentials` owns shared eligibility and GitHub
+reuses ready Sources for exact repository sets and reachable permissions. `admitGitHubRepositoryCredentials` owns shared eligibility and GitHub
 request assembly for OpenShell and Box. Driver helpers select executable or
 whole-Agent subjects, API availability, egress mode and admission-only opt-outs.
 Native compilers retain enforcement and withdrawal.
@@ -186,13 +185,13 @@ Native compilers retain enforcement and withdrawal.
 adds credentialed GET run, job and artifact families per verified repository.
 Opt-outs govern API and storage grants. `gh` follows signed
 redirects; storage destinations receive no GitHub credential.
-Migration [0133](../../migrations/0134_github_actions_repository_reads.sql) checks
+Migration [0134](../../migrations/0134_github_actions_repository_reads.sql) checks
 Source authority and request scope on INSERT; withdrawal remains mutable.
 
 The [access-level reference](../reference/repository-credentials/access-levels.md)
-owns publication, issue, read and download conditions. OCC freezes the Source and
-requests. Worker and token delivery use the same admission function to recheck
-current authority without expanding saved requests. Verify uncertain writes before
+owns publication, issue, read and download conditions. OCC freezes Source and
+requests. Worker and token delivery recheck authority through this function
+without expanding saved requests. Verify uncertain writes before
 retrying. On downgrade or Client switch, renewal pauses
 (`git-source.delivery-recipient-warning`), queues `withdrawFinite` if missing, and
 resumes after detachment. Independent per-peer refresh remains a follow-up.
