@@ -30,8 +30,10 @@ its authority survives human account deletion.
 
 Fresh bootstrap also creates the initial [`default` Namespace](namespaces.md#initial-namespace)
 under the bootstrap Principal's ordinary Namespace creation permission.
-Installation/IAM state, the Namespace, its queued reconciliation, and bootstrap
-audit commit together. Worker provisioning is asynchronous.
+Installation, grants, Namespace, work and one [bootstrap event](../flows/audit-ledger.md)
+commit together even with audit off. Provisioning runs later. On failure,
+[reconcile the attempt](authentication/service-api-keys.md#recover-an-incomplete-bootstrap).
+Credentials can survive rollback.
 
 Fresh development and production initialization require
 `OCC_BOOTSTRAP_ADMIN_PASSWORD_INPUT_FILE` and `OCC_BOOTSTRAP_SERVICE_KEY_INPUT_FILE`:
@@ -137,8 +139,7 @@ Sign-in takes `{"email": "...", "password": "..."}`. The session arrives only
 through `Set-Cookie`.
 
 Sign-in rejects NUL or unpaired-surrogate emails with `400 INVALID_REQUEST`
-before account or known-device State reads. Both profiles retain denial audits
-and budget accounting, including recovery-only and counted `503` audit failures.
+before account or known-device State reads. Both profiles track failures and attempt to record denials.
 Limited attempts remain `429`; passwords are unchanged. Stored U+FFFD email is
 unsupported: password-only returns `400 FORBIDDEN` without a session. Guarded
 credential checks can create a session and cookie, but HTTP session inspection
@@ -164,16 +165,15 @@ exports the event and lane, not the hash.
 
 An `authentication.login` success names the account's Principal and `userId`.
 Wrong passwords and unknown emails record `denied` with reason
-`INVALID_CREDENTIALS` and omit account identity. PostgreSQL commits the
-session and success record together. If OCC cannot confirm commit, it returns
+`INVALID_CREDENTIALS` and omit account identity. PostgreSQL stages the
+success event while creating the session. If OCC cannot confirm commit, it returns
 `503` without a cookie and the outcome remains unknown.
 
-Failed denial writes count against tracked budgets. They return `503`, or
-`429` in the slow lane. OCC paces untracked or exhausted lanes and may omit
+Synchronous denial reporting failures count and return `503` (slow lane `429`).
+Later audit loss cannot change the response. OCC paces untracked or exhausted lanes and may omit
 their denial records. When the limiter refuses a request before checking the
 password, it reports `authentication.sign-in-limited`. With Control Plane
-audit on, OCC records the HTTP result. Wrong passwords in slow-lane
-administrator checks still record denials and return `429`.
+audit on, OCC records the HTTP result. Slow-lane administrator checks return `429` for wrong passwords.
 
 ### Known devices
 

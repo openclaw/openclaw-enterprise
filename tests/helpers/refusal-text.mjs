@@ -12,9 +12,9 @@ export const GENERIC_DENIAL = "The exact platform operation was not authorized."
 export const callerDenied = (grant, target) =>
   `Not authorized: this needs ${grant} on ${target}. Ask an Installation administrator to grant it.`;
 // An Agent's own service principal lacks a grant deployment needs (finding 2592). `agent` is
-// "Agent <id>" when the request carried its ID, otherwise "This Agent"; `target` is "Secret <id>"
-// when the caller sent it or may read both it and the Agent, otherwise "one of its bound Secrets".
-export const agentPrincipalDenied = (agent, target, grant = "Secret operate") =>
+// "Agent <id>" when the request carried its ID, otherwise "This Agent"; `target` is "CredentialSource <id>"
+// when the caller sent it or may read both it and the Agent, otherwise "one of its bound CredentialSources".
+export const agentPrincipalDenied = (agent, target, grant = "CredentialSource operate") =>
   `${agent} cannot use ${target}: the Agent itself needs ${grant} on it. Ask an Installation administrator to give the Agent access, then deploy again.`;
 // An Agent create or update whose gatewayManagedMode alone needs Installation administer names the
 // field (finding 2691).
@@ -37,8 +37,6 @@ export const NAMESPACE_NOT_READY = "The requested Namespace is not ready.";
 // (AGENT_NAME_CONFLICT in errors.ts); a provisioning job that loses the name race reports it too.
 export const AGENT_NAME_CONFLICT =
   "An Agent with this name already exists in this Namespace. Choose a different name.";
-export const SECRET_NAME_CONFLICT =
-  "A Secret with this name already exists in this Namespace. Choose a different name.";
 export const NAMESPACE_NAME_CONFLICT =
   "A Namespace with this name already exists. Choose a different name.";
 export const PRESET_NAME_CONFLICT =
@@ -63,14 +61,10 @@ export const CREDENTIAL_PROXY_ONE_SOURCE =
 // Deploy of a live-adopted source whose Configuration names no provider/model (400).
 export const LIVE_SOURCE_MODEL_REQUIRED =
   "Configuration setting agents.defaults.model must name a provider/model: a live-adopted credential source routes protected inference only to an explicit provider. Set it in the Agent's Configuration, then deploy again.";
-// Protected credential source create: the Agent in config.agent_id (409), the type a Credential
-// Proxy cannot protect (409), and a Secret reference to another Namespace (400).
 export const AGENT_DELETING = "The requested Agent is being deleted.";
 // 503s that name when to retry or what to start again.
 export const DEVICE_LOGIN_FAILED =
   "The sign-in service did not complete this device login, so it was cancelled. Start a new device login. If it keeps failing, ask an operator to check the API logs.";
-export const SERVICE_ACCOUNT_CROSS_NAMESPACE =
-  "Agent setting harnessAuth.source names a ServiceAccount in another Namespace. Harness authentication can use only a ServiceAccount in the Agent's own Namespace: select one from this Namespace.";
 // The sign-in endpoints' 503 (apps/controller/src/auth/index.ts); the console words its own.
 export const SIGN_IN_UNAVAILABLE =
   "Sign-in is temporarily unavailable. Try again shortly. If it continues, ask an operator to check the API logs.";
@@ -85,23 +79,12 @@ export const AGENT_CREATE_ACCESS_CHECK =
 // Other browser coverage uses this expectation after setting a Restriction in its fixture.
 export const AGENT_CREATE_RESTRICTED = AGENT_CREATE_ACCESS_CHECK;
 
-// Secret pickers can explain the required access without an Installation permission answer.
-export const SECRET_CREATE_DENIED =
-  "Creating a Secret requires Secret create in this Namespace. Check your access and whether an IAM Restriction applies.";
-export const SECRET_CREATE_MEMBER_DENIED =
-  "Creating a Secret requires Secret create in this Namespace. Ask an Installation administrator to check your access.";
-
 // The console's reasons for a control disabled, or a request refused, for lack of a grant
 // (findings 2539, 2578): what the reader's access does not include, then the grant to ask an
 // Installation administrator for, in the permissions cheat sheet's words.
 export const askForGrant = (grant) => `Ask an Installation administrator for ${grant}.`;
 export const notIncluded = (task, grant) =>
   `Your access does not include ${task}. ${askForGrant(grant)}`;
-// A member's console sends no credential grant, so a saved authentication source says the deploy
-// checks the Agent's own access, and who gives it (finding D748). `noun` is "Secret" or
-// "credential source".
-export const credentialCheckedAtDeploy = (noun) =>
-  `Deploying checks that this Agent can use the selected ${noun}. If it cannot, ask an Installation administrator to give the Agent ${noun} operate on it.`;
 export const AGENT_STOP_DENIED = notIncluded("stopping this Agent", "Agent operate on it");
 export const AGENT_DELETE_DENIED = notIncluded("deleting this Agent", "Agent delete on it");
 export const AGENT_STOP_AND_DELETE_DENIED = notIncluded(
@@ -161,7 +144,7 @@ export const AGENT_UPDATE_DENIED = notIncluded(
   "Agent update on this Agent",
 );
 export const AGENT_SOURCES_DENIED =
-  "Saving these settings needs operate on each Secret and credential source this Agent and its Configuration bind, which your access does not include. Ask an Installation administrator for that access.";
+  "Saving these settings needs operate on each Credential Source this Agent and its Configuration bind, which your access does not include. Ask an Installation administrator for that access.";
 // Device login from Create Agent (Namespace-scoped) and from Agent detail (Agent-scoped): a start
 // requires credential source create. A poll checks the Agent scope and source operate;
 // cancellation checks only the Agent scope.
@@ -185,10 +168,10 @@ export const CODEX_PLACEMENT_REFUSAL = `${DEDICATED_PLACEMENT_REQUIREMENT} Codex
 // worker records it as the permanent failure reason.
 export const DEDICATED_STORAGE_ROUTING_REQUIRED =
   "Dedicated Harness storage requires gateway routing and node enrollment.";
-// Kubernetes Compute's harness rules: embedded OpenClaw takes a Secret or static Source, and
+// Kubernetes Compute's harness rules: embedded OpenClaw takes a static Source, and
 // Dedicated Codex takes its model credential only from the Harness authentication binding.
 export const EMBEDDED_API_KEY_REQUIRED =
-  "Agent setting harnessAuth.method must be api_key or credential_source for embedded OpenClaw on Kubernetes Compute: change harnessAuth or executionMode.";
+  "Agent setting harnessAuth.method must be credential_source for embedded OpenClaw on Kubernetes Compute: change harnessAuth or executionMode.";
 export const codexApiKeyRefusal = (setting) =>
   `Configuration setting ${setting} must be unset: Dedicated Codex receives model credentials from the Agent's Harness authentication binding.`;
 // Kubernetes Agent save and deploy admission refuse a plugin setting that turns off file-transfer
@@ -319,13 +302,9 @@ export const DEPLOYMENT_FAILED = {
 
 // Console refusals for a save the caller may not make, when the API names no grant.
 export const AGENT_SAVE_DENIED =
-  "Save was refused: your access does not include saving this Agent. Ask an Installation administrator for Agent update and Configuration read on it, plus access to the Secrets, credential sources and Service Account it binds.";
+  "Save was refused: your access does not include saving this Agent. Ask an Installation administrator for Agent update and Configuration read on it, plus access to the Credential Sources and Service Account it binds.";
 export const CONFIGURATION_SAVE_DENIED =
-  "Save was refused: your access does not include saving this Configuration. Ask an Installation administrator for Configuration update on it, plus Secret operate on each Secret it binds.";
-// A Secret field lists a Secret the caller may read but not operate disabled, with this reason,
-// and a save refused on one a fresh answer names says so (finding 2453).
-export const SECRET_OPERATE_DENIED =
-  "Binding it needs Secret operate, which your access does not include. Ask an Installation administrator for Secret operate on it.";
+  "Save was refused: your access does not include saving this Configuration. Ask an Installation administrator for Configuration update on it, plus Credential Source operate on each Source it binds.";
 // The console's 403 for a read that names its grant, and for one that names none. Granting access
 // is Installation administration (findings 1920, 2259, 2260).
 // A Namespace list (Secrets, Presets, Service Accounts) is refused for lack of Namespace read.
@@ -537,19 +516,10 @@ export const GRANT_EXCEEDS_CEILING = "The grant exceeds the Installation delegat
 export const PLUGIN_CREDENTIALS_REJECTED =
   "The credential was rejected or cannot access plugins. Check its permissions.";
 
-// Finding 2619. A bound Secret the caller's readable Secret list leaves out, shown without the
-// audited metadata read; and the Backends refusal a non-administrator gets without the read.
-export const BOUND_SECRET_UNLISTED = `A Secret is bound. Its name is unavailable: your access does not include reading it, or it was deleted. ${askForGrant("Secret read on it")}`;
 // Finding D760. A link to the Access tab, or its refused policy read, for a reader who does not
 // administer the Installation.
 export const ACCESS_TAB_UNAVAILABLE =
   "The Access tab needs Installation administration, which your access does not include. Showing Configuration.";
-// Finding D756. Deploy beside a bound Secret the deployer may neither read nor operate: it names
-// no Secret, and the grant to ask for includes read.
-export const deployUnreadableSecrets = (count) =>
-  count === 1
-    ? `Deploying needs Secret operate on a bound Secret your access does not include reading. ${askForGrant("Secret read and operate on it")}`
-    : `Deploying needs Secret operate on ${count} bound Secrets your access does not include reading. ${askForGrant("Secret read and operate on them")}`;
 // The sandbox policy editing setting, which only an Installation administrator who also
 // administers the Agent can change.
 export const POLICY_EDITING_SETTING_REFUSED =
@@ -588,38 +558,3 @@ export const workspaceWithoutRunningVersion = (agentId) =>
   `Agent ${agentId} has no running version, so its workspace files cannot be read or written. Deploy it, then try again.`;
 export const workspaceVersionStarting = (agentId) =>
   `Agent ${agentId} has no running version yet: its deployment is still starting, so its workspace files cannot be read or written. Try again when the deployment finishes.`;
-
-// Deploy new version's reason while saved Secrets wait for the Agent's grant names the bindings
-// whose Secrets wait, as the Credentials tab lists them, and where to grant access (finding 3017).
-// `missing`: an Installation administrator's console read no grant; otherwise a grant request left
-// it unconfirmed. `administrator`: the grant was refused, or the reader is offered no Retry.
-export const secretGrantDeployReason = (
-  bindings,
-  { missing = false, administrator = false } = {},
-) => {
-  const names =
-    bindings.length < 2
-      ? bindings.join("")
-      : `${bindings.slice(0, -1).join(", ")} and ${bindings.at(-1)}`;
-  const secrets = `the ${bindings.length > 1 ? "Secrets" : "Secret"} bound to ${names}`;
-  const problem = missing
-    ? `This Agent has no access to ${secrets}, so deploying it would be refused.`
-    : `This Agent's access to ${secrets} is not confirmed.`;
-  const step = administrator
-    ? "Granting access needs Installation administration access: ask an Installation administrator to open this Agent's Credentials and select Retry Secret access."
-    : "Open Credentials and select Retry Secret access.";
-  return `${problem} ${step}`;
-};
-
-// Channel Secrets outcomes once the Agent can use its bound Secrets (agents/credentials.mts). With
-// Slack on they name the saved Slack Secrets. With Slack off a Retry saved nothing about Slack, so
-// they name the bound Secrets (finding 3021). A grant read that finds the grant a lost Retry made
-// says access is confirmed (finding 3030).
-const SLACK_SECRETS_USABLE =
-  "This Agent can use its saved Slack Secrets. Deploy the new version to deliver them.";
-const BOUND_SECRETS_USABLE =
-  "This Agent can use its bound Secrets. Deploy the new version to deliver them.";
-export const SLACK_RETRY_GRANTED = SLACK_SECRETS_USABLE;
-export const SLACK_OFF_RETRY_GRANTED = `Secret access granted. ${BOUND_SECRETS_USABLE}`;
-export const secretAccessConfirmed = (slackOn) =>
-  `Secret access confirmed. ${slackOn ? SLACK_SECRETS_USABLE : BOUND_SECRETS_USABLE}`;

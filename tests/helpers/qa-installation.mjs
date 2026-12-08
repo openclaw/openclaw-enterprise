@@ -20,7 +20,6 @@ import {
   protectedText,
   protectedModelApiKey,
   registerQaSecret,
-  grantQaCredential,
   redactedQaTail,
 } from "./qa-secrets.ts";
 import { createResourceScope } from "../fixtures/repository-credentials/resources.ts";
@@ -780,7 +779,6 @@ export async function createQaAgent(f, presetName, browserOrigin, nameSuffix = "
   const rendered = renderPresetTemplate(preset.template, {
     name: `qa-${f.suffix}-${presetName}${nameSuffix}`,
     model,
-    modelSecret: "provided-through-credential-api",
   });
   const values = rendered.configuration.values;
   const pluginDriverId = codex ? "codex-plugin" : "occ-plugin";
@@ -810,17 +808,13 @@ export async function createQaAgent(f, presetName, browserOrigin, nameSuffix = "
   };
   values.agents.defaults.skipBootstrap = true;
   const name = `${rendered.agent.name}-model`;
-  const modelCredential = codex
-    ? await f.api("POST", `/namespaces/${f.namespace.id}/secrets`, { name, value: credential })
-    : await f.api("POST", `/namespaces/${f.namespace.id}/credential-sources`, {
-        name,
-        type: "static",
-        config: { provider_preset: "openai" },
-        secret: credential,
-      });
-  const auth = codex
-    ? { method: codexAccountLogin ? "codex_pat" : "api_key", source: modelCredential.ref }
-    : { method: "credential_source", sourceId: modelCredential.id };
+  const modelCredential = await f.api("POST", `/namespaces/${f.namespace.id}/credential-sources`, {
+    name,
+    type: "static",
+    config: { provider_preset: codexAccountLogin ? "codex-pat" : "openai" },
+    secret: credential,
+  });
+  const auth = { method: "credential_source", sourceId: modelCredential.id };
   const configuration = await f.api("POST", `/namespaces/${f.namespace.id}/configurations`, {
     ...rendered.configuration,
     kind: "agent",
@@ -836,7 +830,7 @@ export async function createQaAgent(f, presetName, browserOrigin, nameSuffix = "
       ...rendered.agent,
       configurationId: configuration.id,
       harnessAuth: auth,
-      ...(codex ? {} : { credentialSources: [{ sourceId: modelCredential.id }] }),
+      credentialSources: [{ sourceId: modelCredential.id }],
     });
     assert.ok(
       typeof agent?.id === "string" &&
@@ -874,9 +868,6 @@ export async function createQaAgent(f, presetName, browserOrigin, nameSuffix = "
       `/namespaces/${f.namespace.id}/configurations/${configuration.id}`,
       { values: nativeValues },
     );
-  }
-  if (codex) {
-    await grantQaCredential(f, agent, modelCredential.ref, name);
   }
   await f.api("POST", `/namespaces/${f.namespace.id}/agents/${agent.id}/runtime-credentials`, {});
   await f.deployAndWait(agent);

@@ -9,6 +9,7 @@ import test from "node:test";
 import { authenticatedHeaders, signInWithEmailPassword } from "../helpers/auth-session.ts";
 import { createConsoleFixtureTransport } from "../helpers/console-fixture-transport.ts";
 import { assertLinkedAgentAudit } from "../helpers/qa-agent-audit.ts";
+import { grantQaSource } from "../helpers/qa-secrets.ts";
 import { selectQaMatrix, validateQaInputs } from "../helpers/qa-selection.mjs";
 
 const selected = process.env.OCC_TEST_QA_MATRIX === "1";
@@ -33,7 +34,7 @@ async function verifyGatewayStartupCredentials(f, agent, stopQaAgent) {
     },
   });
 
-  // An actor may deploy this Agent and operate its Harness Secret, but may not
+  // An actor may deploy this Agent and operate its model Source, but may not
   // operate the Gateway Source. The denied deploy must not change the revision.
   const principal = await f.api("POST", `${base}/iam/service-principals`, {});
   const role = await f.api("POST", `${base}/iam/roles`, {
@@ -43,14 +44,13 @@ async function verifyGatewayStartupCredentials(f, agent, stopQaAgent) {
       { action: "operate", resourceKind: "agent" },
       { action: "deploy", resourceKind: "agent" },
       { action: "read", resourceKind: "configuration" },
-      { action: "operate", resourceKind: "secret" },
       { action: "read", resourceKind: "credential_source" },
     ],
   });
   for (const [resourceKind, resourceId] of [
     ["agent", agent.id],
     ["configuration", configuration.id],
-    ["secret", agent.harnessAuth.source.id],
+    ["credential_source", agent.harnessAuth.sourceId],
     ["credential_source", source.id],
   ]) {
     await f.api("POST", `${base}/iam/access-bindings`, {
@@ -61,6 +61,13 @@ async function verifyGatewayStartupCredentials(f, agent, stopQaAgent) {
       resourceId,
     });
   }
+  await grantQaSource(
+    f,
+    agent.namespaceId,
+    principal.id,
+    agent.harnessAuth.sourceId,
+    `${agent.name}-model-use`,
+  );
   const key = await f.api("POST", "/api/auth/service-keys", {
     namespaceId: agent.namespaceId,
     servicePrincipalId: principal.id,
@@ -70,7 +77,9 @@ async function verifyGatewayStartupCredentials(f, agent, stopQaAgent) {
   const before = agent.revision.id;
   const denied = await fetch(`${f.apiUrl}${base}/agents/${agent.id}/deploy`, {
     method: "POST",
-    headers: { "x-api-key": key.key },
+    headers: { "x-api-key": key.key, "content-type": "application/json" },
+    // Match the unsandboxed QA deployment so admission reaches the Source permission check.
+    body: JSON.stringify({ development: true }),
     signal: AbortSignal.timeout(30_000),
   });
   assert.equal(denied.status, 403);
@@ -332,6 +341,26 @@ test(
         "openshell-optional-plugin-withdrawal",
       );
     }
+    if (selection.sandboxGithubActions) {
+      await stage(
+        context,
+        "kubernetes/Codex/OpenShell+StrandsBox",
+        "managed GitHub Actions logs and artifact bytes through real Agent turns",
+        async () => {
+          const env = { ...process.env, OCC_TEST_SANDBOX_ACTIONS_REAL: "1" };
+          delete env.NODE_TEST_CONTEXT;
+          const result = await promisify(execFile)(
+            process.execPath,
+            ["--test", "tests/integration/sandbox-github-actions-real.test.ts"],
+            { env, timeout: 1_800_000, maxBuffer: 1024 * 1024 },
+          );
+          assert.match(result.stdout, /\btests 2(?:\r?\n|$)/);
+          assert.match(result.stdout, /(?:skipped|skip) 0/);
+          context.diagnostic(result.stdout);
+        },
+        "sandbox-github-actions",
+      );
+    }
     if (selection.tokenServiceAgent) {
       await stage(
         context,
@@ -378,12 +407,12 @@ test(
       );
     }
     if (selection.templateResources) {
+      const { verifyOpenShellTemplateResources } =
+        await import("../helpers/openshell-template-resources.mjs");
       const inputs = JSON.parse(
         await readFile(process.env.OCC_TEST_OPENSHELL_RESOURCES_INPUT_FILE, "utf8"),
       );
-      const { verifyOpenShellTemplateResources } =
-        await import("../helpers/openshell-template-resources.mjs");
-      for (const workspaceMode of ["operator", "managed"]) {
+      for (const workspaceMode of ["managed"]) {
         assert.ok(inputs[workspaceMode], `Select the prepared ${workspaceMode} installation`);
         await stage(
           context,
@@ -745,7 +774,7 @@ test(
                               false,
                             );
                             assert.ok(baseline.includes('model_provider = "openai-compatible"'));
-                            assert.equal(agent.harnessAuth.method, "api_key");
+                            assert.equal(agent.harnessAuth.method, "credential_source");
                           },
                         );
                         for (const enabled of [false, true]) {

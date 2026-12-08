@@ -1,3 +1,4 @@
+import { isLabelGlob } from "@openclaw-enterprise/contracts";
 import { validateSandboxDeploymentNetworkGrants } from "@openclaw-enterprise/contracts";
 import { gatewayRoutingHostname } from "../../compute/kubernetes/gateway-routing-hostname.ts";
 import { managedNamespaceName } from "../../compute/kubernetes/namespace-name.ts";
@@ -22,10 +23,14 @@ import {
   createKubernetesObjectClient,
   requireGuardedCreate,
 } from "../../kubernetes/client.ts";
+import { KubernetesRequestTimeout, kubernetesRequest } from "../../kubernetes/request.ts";
 import { networkPolicySpecToJson, networkPolicyToSdk } from "../../kubernetes/network-policy.ts";
 import type { KubernetesAuthentication } from "../../kubernetes/authentication.ts";
 import { requireWorkspaceSetupConfiguration } from "../../compute/workspace-setup-runtime.ts";
-import { withComputeAbortSignal } from "../../compute/operation-context.ts";
+import {
+  currentComputeAbortSignal,
+  withComputeAbortSignal,
+} from "../../compute/operation-context.ts";
 import {
   compileStockPolicy,
   defaultStrandsBoxNetworkEgressMode,
@@ -279,6 +284,10 @@ const OWNER = "openclaw.dev/namespace";
 const AGENT = "openclaw.dev/agent";
 const REVISION = "openclaw.dev/revision";
 const HASH = "openclaw.dev/strands-box-input-sha256";
+// Changing this Pod annotation is a Pod update event, as for Compute's workspace
+// node setup: the kubelet syncs the Pod and projects an optional volume created
+// after Pod start at once instead of on its periodic resync (about 1 min).
+const PROJECTION_ANNOTATION = "openclaw.dev/strands-box-projection";
 
 type StrandsBoxPolicySpec = Omit<ReturnType<typeof strandsBoxStaticNetworkPolicySpec>, "egress"> & {
   readonly egress: readonly unknown[];
@@ -582,6 +591,14 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
   >;
   readonly observeNetworkPolicy?: NonNullable<SandboxDriver["observeNetworkPolicy"]>;
 
+  get modelDelivery() {
+    const launcher = this.options.kubernetes.stockLauncher;
+    if (!launcher) {
+      return "direct" as const;
+    }
+    return launcher.agentGrants ? ("proxy" as const) : ("interceptor" as const);
+  }
+
   get networkEgressMode(): StrandsBoxNetworkEgressMode {
     return effectiveStrandsBoxNetworkEgressMode(this.options);
   }
@@ -623,7 +640,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     this.id = selection.id;
     this.authentication = immutableCopy(selection.authentication);
     if (this.agentResponsesGrant) {
-      this.networkPolicy = Object.freeze({ wildcards: false, portRanges: false, live: false });
+      this.networkPolicy = Object.freeze({ wildcards: true, portRanges: false, live: false });
       this.admitNetworkPolicy = (additions, version, defaults = {}, scope) => {
         const deploymentGrants = scope?.deploymentGrants ?? [];
         validateSandboxDeploymentNetworkGrants(deploymentGrants);
@@ -633,6 +650,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
             deploymentGrants.some(
               (grant) =>
                 grant.subject !== "agent" ||
+                !isLabelGlob(grant.host) ||
                 grant.ports.some(({ from, to }) => from !== 443 || to !== 443),
             ))
         ) {
@@ -1216,7 +1234,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
   }
 
   async activateStagedHarness(context: ExecutionContext): Promise<void> {
-    const { resource, existing, requireOwner } = await this.preparedRelease(context);
+    const { target, resource, existing, requireOwner } = await this.preparedRelease(context);
     if (!existing) {
       // Create only. A lost reply is reconciled by the next activation pass.
       const dispatch = context.dispatchStagedWrite;
@@ -1231,7 +1249,61 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
           return send();
         }),
       );
+      // Only after the authorized CREATE succeeded: a refused or failed one throws above.
+      await this.nudgeLauncher(target, "release", context.signal);
     }
+  }
+
+  /** Best effort after a write the held launcher waits for: the resync still delivers it. */
+  async nudgeLauncher(
+    target: { client: KubernetesObjectApi; namespace: string; podName: string },
+    projection: "material" | "release",
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const ownerSignal = currentComputeAbortSignal();
+    const callerSignal =
+      signal === undefined
+        ? ownerSignal
+        : ownerSignal === undefined || ownerSignal === signal
+          ? signal
+          : AbortSignal.any([ownerSignal, signal]);
+    callerSignal?.throwIfAborted();
+    try {
+      // Under the shared Kubernetes request deadline and the owner's cancellation, so a
+      // reply that never comes cannot hold the pass after the write it follows succeeded.
+      const run = () =>
+        kubernetesRequest(
+          () =>
+            target.client.patch(
+              {
+                apiVersion: "v1",
+                kind: "Pod",
+                metadata: {
+                  name: target.podName,
+                  namespace: target.namespace,
+                  annotations: { [PROJECTION_ANNOTATION]: projection },
+                },
+              },
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              PatchStrategy.MergePatch,
+            ),
+          {
+            cancelled: (reason) => reason,
+            timedOut: () => new KubernetesRequestTimeout("The launcher Pod patch timed out."),
+            deadlineElapsed: () =>
+              new KubernetesRequestTimeout("The launcher Pod patch was not sent."),
+            failed: (error) => error,
+          },
+          { mutating: true },
+        );
+      await (callerSignal === undefined ? run() : withComputeAbortSignal(callerSignal, run));
+    } catch {
+      // A missing Pod, a refused or slow patch leaves delivery to the kubelet's resync.
+    }
+    callerSignal?.throwIfAborted();
   }
 
   private runtimeHashOptions() {

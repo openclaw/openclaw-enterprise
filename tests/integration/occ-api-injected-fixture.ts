@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { Type, type Static, type TSchema } from "typebox";
 import { Check } from "typebox/value";
 import { AuthAccountRoleNotFoundError } from "../../apps/controller/src/auth/index.ts";
-import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
+import { ensureStaticTokenService } from "../helpers/static-token-service.ts";
 import { resolveApprovedHarness as resolveApprovedDevelopmentHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import {
   createControllerApp,
@@ -25,7 +25,6 @@ import {
   PluginToolDefaultsSchema,
   PluginToolPolicySchema,
   RequestId,
-  SecretResponse,
   ServiceAccountResponse,
   type AgentRuntimeCredentialStatus,
   type AgentWire,
@@ -75,6 +74,9 @@ interface InjectedFixtureOptions extends Partial<
     | "logger"
   >
 > {
+  readonly modelOptions?: Awaited<
+    ReturnType<typeof import("./sandbox-driver-installation-fixture.ts").modelAdmission>
+  >["options"];
   readonly recordOperations?: ControllerOptions["recordOperations"];
   readonly gatewayStartupSourceDelivery?: ControllerOptions["gatewayStartupSourceDelivery"];
   readonly backends?: FixtureBackends | undefined;
@@ -216,11 +218,13 @@ export async function createInjectedControllerFixture(
               });
               platformState = adapters.wrapPlatformState(baseState);
               controller = new OpenClawController(installation, {
+                ...options.modelOptions,
                 state: platformState,
                 recordOperations: options.recordOperations ?? false,
-                ...(options.gatewayStartupSourceDelivery === undefined
-                  ? {}
-                  : { gatewayStartupSourceDelivery: options.gatewayStartupSourceDelivery }),
+                gatewayStartupSourceDelivery:
+                  options.gatewayStartupSourceDelivery ??
+                  ((compute, owner) =>
+                    compute === computeDriver && owner.implementation === "occ/token-service"),
                 ...(options.backends === undefined ? {} : { backends: options.backends }),
               });
               if (options.channelDrivers) {
@@ -507,38 +511,28 @@ export function slackValidationConfiguration({
   };
 }
 
-const sourceOwners = new WeakMap<OpenClawController, OCCTokenServiceDriver>();
-
 /** Enroll a static Source through the HTTP caller using the selected OCC owner. */
 export async function enrollStaticSource(
-  controller: InjectedController,
+  fixture: InjectedController["fixture"],
   namespaceId: string,
   name: string,
   secret: string,
+  providerPreset?: string,
 ) {
-  const occ = controller.fixture.controller;
-  const state = controller.fixture.platformState;
-  assert(occ && state);
-  let owner = sourceOwners.get(occ);
-  if (!owner) {
-    const store = occ.selectedDriver("secret");
-    const instance = await occ.activateTokenServiceInstance("fixture-tokens", randomUUID());
-    owner = new OCCTokenServiceDriver(
-      "fixture-tokens",
-      occ.installation.id,
-      store,
-      instance,
-      state,
-    );
-    occ.registerDriver(owner);
-    occ.selectDriver("token_service", owner.id);
-    sourceOwners.set(occ, owner);
-  }
-  const response = await controller.request(
+  const { controller, platformState } = fixture;
+  assert(controller && platformState);
+  const owner = await ensureStaticTokenService(controller, platformState);
+  const response = await injectedRequest(
+    fixture.app,
     "POST",
     `/namespaces/${namespaceId}/credential-sources`,
     {
-      body: { name, type: "static", secret },
+      body: {
+        name,
+        type: "static",
+        secret,
+        ...(providerPreset && { config: { provider_preset: providerPreset } }),
+      },
     },
   );
   return { owner, source: checkedInjectedBody(response, 201, CredentialSourceResponse).data };
@@ -575,43 +569,36 @@ export async function bindHarnessKey(
   namespaceId: string,
   agent: Pick<AgentWire, "id" | "configurationId">,
 ) {
-  const created = await injectedRequest(fixture.app, "POST", `/namespaces/${namespaceId}/secrets`, {
-    body: { name: `key-${agent.id}`, value: "synthetic-api-contract-key" },
-  });
-  const { data: secret } = checkedInjectedBody(created, 201, SecretResponse);
+  const { source } = await enrollStaticSource(
+    fixture,
+    namespaceId,
+    `key-${agent.id}`,
+    "synthetic-api-contract-key",
+    "openai",
+  );
   assert(fixture.controller, "bootstrap must create the controller");
   const internalAgent = await fixture.controller.getAgent(
     fixture.principal.id,
     namespaceId,
     agent.id,
   );
-  const roleId = `harness-key-${agent.id}`;
   fixture.state.identities.push({
     kind: "service_principal",
     id: internalAgent.servicePrincipalId,
     namespaceId,
   });
-  fixture.state.roles.push({
-    id: roleId,
-    namespaceId,
-    permissions: [{ action: "operate", resourceKind: "secret" }],
-  });
-  fixture.state.bindings.push({
-    id: roleId,
-    namespaceId,
-    subjectKind: "identity",
-    subjectId: internalAgent.servicePrincipalId,
-    roleId,
-    resourceKind: "secret",
-    resourceId: secret.id,
-  });
-  const binding = { method: "api_key", source: secret.ref } satisfies HarnessAuthBinding;
+  grantAgentSourceOperate(fixture, namespaceId, internalAgent, source.id);
+  const binding = { method: "credential_source", sourceId: source.id } satisfies HarnessAuthBinding;
   const updated = await injectedRequest(
     fixture.app,
     "PATCH",
     `/namespaces/${namespaceId}/agents/${agent.id}`,
     {
-      body: { configurationId: agent.configurationId, harnessAuth: binding },
+      body: {
+        configurationId: agent.configurationId,
+        harnessAuth: binding,
+        credentialSources: [{ sourceId: source.id }],
+      },
     },
   );
   assert.equal(updated.status, 200, JSON.stringify(updated.body));

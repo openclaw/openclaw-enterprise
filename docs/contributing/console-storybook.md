@@ -93,7 +93,6 @@ Stories reach error states through real controls after loading fixture data.
 | Backends                                                                           | Configured, empty, discovery failure, and access denied.                                                                                                                                                                                                                                                                                                                                                          |
 | [Namespaces](../../scripts/console-storybook/namespace-create-workflow.md)         | Creation, status cards, empty, denied, recovery.                                                                                                                                                                                                                                                                                                                                                                  |
 | [Namespace Deletion](../../scripts/console-storybook/namespace-delete-workflow.md) | Confirmation, blockers, progress, denials, uncertain outcomes, and retry.                                                                                                                                                                                                                                                                                                                                         |
-| [Secrets](../../scripts/console-storybook/secrets-workflow.md)                     | Namespace listing, search, creation, masked values, consumers, replacement, deletion, missing values, readiness, denials, conflicts, and uncertain saves.                                                                                                                                                                                                                                                         |
 | [Model Provider](../../scripts/console-storybook/model-provider-workflow.md)       | Shared Installation provider values and explicit Credential Source destination authorization.                                                                                                                                                                                                                                                                                                                     |
 | Settings and navigation                                                            | Account, sign-out failure, unknown route.                                                                                                                                                                                                                                                                                                                                                                         |
 | Create Agent                                                                       | Installed default, missing/loading/denied Presets, Preset variables, fixed model choices before credential entry and manual model IDs, OpenAI Codex/OpenClaw and Anthropic OpenClaw harnesses, Service Accounts switching and bound Presets, seeded workspace files, storage/grant denial, repository selection/discovery and rejected-grant recovery, invalid JSON, partial save/conflict, unknown save outcome. |
@@ -130,7 +129,7 @@ and check URL, collection, and Back behavior. **Mobile Namespace selector** chec
 long names and direct switching. In **Mobile drawer**, widen past 760px while open:
 Agents search must work without Escape. Shrink and check reopening and dismissal.
 In **Compact drawer scroll position** at 390×480, press Page Down and wheel over
-the overlay. Visit Namespaces and return with Back: Secrets keeps its heading and
+the overlay. Visit Namespaces and return with Back. Agents keeps its heading and
 search in view. Escape and widening to desktop restore page scrolling.
 No-readable, unavailable, loading, and denied stories cover restrictions.
 
@@ -198,7 +197,9 @@ In **Pages/Settings → Nested Driver values**, expand a Driver and switch betwe
 stay intact and the open groups remain open. Scroll the long page to verify that
 the account control stays at the viewport bottom. Open its menu at both ends of
 the page, with Debug mode off and on. Repeat on a phone and open the
-navigation drawer; the page must not scroll horizontally.
+navigation drawer; the page must not scroll horizontally. The OpenShell Sandbox's
+JSON shows the managed workspace mount at `/sandbox/oce/workspace`, with no
+integration selector or operator Workspace resources.
 
 When changing the Settings Driver access stories, build and serve the preview
 and open each indexed story in a fresh browser context. Inspect the embedded
@@ -230,8 +231,8 @@ seven-day release-age policy, independently of root dependencies.
   must name an authored entry; generated policy sources are checked before use.
   Preserve insertion order and shared fixture values when adding variants.
   Edit sign-in scenarios in
-  `public/scenario-groups/sign-in.mts` and Secrets scenarios in
-  `public/scenario-groups/secrets.mts`. Edit Settings scenarios in
+  `public/scenario-groups/sign-in.mts` and Source inventory scenarios in
+  `public/scenario-groups/credential-sources.mts`. Edit Settings scenarios in
   `public/scenario-groups/settings.mts` and Create Agent scenarios in
   `public/scenario-groups/create-agent.mts`. The asset builder publishes typed
   scenario groups as versioned `.mjs` modules for the preview frames.

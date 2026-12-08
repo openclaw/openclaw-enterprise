@@ -245,7 +245,6 @@ func TestResourceCommandsRejectNamesWithAHintBeforeCallingOCC(t *testing.T) {
 		{[]string{"--namespace", testNamespaceID, "agent", "get", "dogfood-agent"}, nameNotIDRefusal("dogfood-agent", "Agent", "agt_", inNamespace+" agent list")},
 		{[]string{"--namespace", "default", "agent", "list"}, "OCC_NAMESPACE or --namespace: " + nameNotIDRefusal("default", "Namespace", "ns_", "occ namespace list")},
 		{[]string{"namespace", "get", "default"}, nameNotIDRefusal("default", "Namespace", "ns_", "occ namespace list")},
-		{[]string{"--namespace", testNamespaceID, "secret", "get", "model-key"}, nameNotIDRefusal("model-key", "Secret", "sec_", inNamespace+" secret list")},
 		{[]string{"--namespace", testNamespaceID, "preset", "delete", "default-codex"}, nameNotIDRefusal("default-codex", "Preset", "pre_", inNamespace+" preset list")},
 		{[]string{"--namespace", testNamespaceID, "agent", "deployment-status", testAgentID, "1"}, nameNotIDRefusal("1", "deployment", "rev_", inNamespace+" agent revisions AGENT_ID")},
 		{[]string{"--namespace", testNamespaceID, "credential-source", "update", "openai"}, nameNotIDRefusal("openai", "credential source", "cs_", inNamespace+" credential-source list")},
@@ -276,7 +275,6 @@ func TestIDHintsKeepTheSelectedNamespace(t *testing.T) {
 		{[]string{"--namespace", testNamespaceID, "agent", "deployment-status", testAgentID, "1"}, nameNotIDRefusal("1", "deployment", "rev_", inNamespace+" agent revisions AGENT_ID")},
 		{[]string{"--namespace", testNamespaceID, "agent", "logs", testAgentID, "--source", "gateway", "--revision", "1"}, nameNotIDRefusal("1", "deployment", "rev_", inNamespace+" agent revisions AGENT_ID")},
 		{[]string{"--namespace", testNamespaceID, "configuration", "get", "base"}, nameNotIDRefusal("base", "Configuration", "cfg_", inNamespace+" agent get AGENT_ID")},
-		{[]string{"--namespace", testNamespaceID, "secret", "get", "model-key"}, nameNotIDRefusal("model-key", "Secret", "sec_", inNamespace+" secret list")},
 		// Namespaces are not Namespace-scoped, and a selection that is not a
 		// Namespace ID is left out rather than repeated into the hint.
 		{[]string{"--namespace", testNamespaceID, "namespace", "get", "default"}, nameNotIDRefusal("default", "Namespace", "ns_", "occ namespace list")},
@@ -321,7 +319,6 @@ func TestMalformedIDsAreRefusedBeforeAnyRequest(t *testing.T) {
 		{[]string{"agent", "get", "agt_22222222-2222-4222-8222-22222222222Z"}, malformedIDRefusal("agt_22222222-2222-4222-8222-22222222222Z", "Agent", "agt_")},
 		{[]string{"agent", "get", "agt_22222222-2222-5222-8222-222222222222"}, malformedIDRefusal("agt_22222222-2222-5222-8222-222222222222", "Agent", "agt_")},
 		{[]string{"agent", "get", "agt_22222222-2222-4222-7222-222222222222"}, malformedIDRefusal("agt_22222222-2222-4222-7222-222222222222", "Agent", "agt_")},
-		{[]string{"secret", "get", "sec_x\x00"}, malformedIDRefusal("sec_x\x00", "Secret", "sec_")},
 		{[]string{"agent", "deployment-status", testAgentID, "rev_../1"}, malformedIDRefusal("rev_../1", "deployment", "rev_")},
 		{[]string{"agent", "logs", testAgentID, "--source", "gateway", "--revision", "rev_1/"}, malformedIDRefusal("rev_1/", "deployment", "rev_")},
 		{[]string{"iam", "role", "get", "../roles"}, opaqueIDRefusal("../roles", "Role")},
@@ -362,47 +359,6 @@ func TestWellFormedIDsAreStillSent(t *testing.T) {
 	}, "--namespace", testNamespaceID, "iam", "role", "get", "role_custom.v2")
 	if err != nil || !slices.Equal(requested, []string{rolePath}) {
 		t.Fatalf("role get: err=%v requested=%v", err, requested)
-	}
-}
-
-func TestSecretListShowsNamespaceSecrets(t *testing.T) {
-	out, _, err := runOCC(t, map[string]string{
-		"GET /namespaces/" + testNamespaceID + "/secrets": `[{"id":"sec_55555555-5555-4555-8555-555555555555","name":"model-key","namespaceId":"` + testNamespaceID + `","ref":{}}]`,
-	}, "--namespace", testNamespaceID, "secret", "list")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out, "model-key") {
-		t.Fatalf("expected the Secret in the list:\n%s", out)
-	}
-}
-
-func TestSecretGetTableNamesConsumersAndCountsUnreadableOnes(t *testing.T) {
-	const secretID = "sec_55555555-5555-4555-8555-555555555555"
-	secret := `{"id":"` + secretID + `","name":"model-key","namespaceId":"` + testNamespaceID + `","ref":{},` +
-		`"consumers":{"agents":["` + testAgentID + `"],` +
-		`"credentialSources":[],"provisioningRequests":[],"unreadable":2,"truncated":true}}`
-	out, _, err := runOCC(t, map[string]string{
-		"GET /namespaces/" + testNamespaceID + "/secrets/" + secretID: secret,
-	}, "--namespace", testNamespaceID, "secret", "get", secretID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := "agent:" + testAgentID + ", 2 unreadable, more"
-	if !strings.Contains(out, "CONSUMERS") || !strings.Contains(out, want) {
-		t.Fatalf("expected the consumers column %q:\n%s", want, out)
-	}
-
-	unused := `{"id":"` + secretID + `","name":"model-key","namespaceId":"` + testNamespaceID + `","ref":{},` +
-		`"consumers":{"agents":[],"credentialSources":[],"provisioningRequests":[],"unreadable":0,"truncated":false}}`
-	out, _, err = runOCC(t, map[string]string{
-		"GET /namespaces/" + testNamespaceID + "/secrets/" + secretID: unused,
-	}, "--namespace", testNamespaceID, "secret", "get", secretID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if row := strings.Fields(strings.Split(out, "\n")[1]); len(row) != 3 || row[2] != "-" {
-		t.Fatalf("an unreferenced Secret must show no consumers:\n%s", out)
 	}
 }
 
@@ -1668,17 +1624,16 @@ func TestFirstDeploymentCommandsUseExplicitRoutes(t *testing.T) {
 						t.Errorf("decode first-deployment request: %v", err)
 						return
 					}
-					if body["key"] != "review-1" || body["expectedConfigurationId"] != configurationID || body["expectedGeneration"] != float64(3) {
+					if body["development"] != true || body["key"] != "review-1" || body["expectedConfigurationId"] != configurationID || body["expectedGeneration"] != float64(3) {
 						t.Errorf("body = %#v", body)
 					}
 				} else {
 					if r.Method != http.MethodGet || r.ContentLength > 0 {
 						t.Errorf("recovery must be bodyless GET")
 					}
-					if r.URL.RawQuery != "" {
+					if r.URL.RawQuery != "development=true" {
 						t.Errorf("unexpected query: %s", r.URL.RawQuery)
 					}
-
 				}
 				w.Header().Set("Content-Type", "application/json")
 				if command == "deploy-first" {
@@ -1686,7 +1641,7 @@ func TestFirstDeploymentCommandsUseExplicitRoutes(t *testing.T) {
 				}
 				_, _ = w.Write([]byte(`{"data":{"revisionId":"` + testRevision1ID + `","namespaceId":"` + testNamespaceID + `","agentId":"` + testAgentID + `","configurationId":"` + configurationID + `","configurationGeneration":3,"createdAt":"2026-10-30T00:00:00.000Z"},"meta":{"requestId":"test"}}`))
 			})
-			stdout, stderr, err := runOCCAgainst(t, handler, firstDeploymentArgs(command, "3", "--namespace", testNamespaceID, "--output", "json")...)
+			stdout, stderr, err := runOCCAgainst(t, handler, append(firstDeploymentArgs(command, "3", "--namespace", testNamespaceID, "--output", "json"), "--development")...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1733,9 +1688,9 @@ func TestFirstDeploymentLostResponsePrintsExactRecoveryCommand(t *testing.T) {
 	configurationID := "cfg_55555555-5555-4555-8555-555555555555"
 	var out, notices bytes.Buffer
 	command := New(&out, &notices)
-	command.SetArgs(firstDeploymentArgs("deploy-first", "3",
+	command.SetArgs(append(firstDeploymentArgs("deploy-first", "3",
 		"--url", server.URL, "--service-key-file", keyFile, "--ca-bundle", caBundle,
-		"--timeout-seconds", "17", "--namespace", testNamespaceID))
+		"--timeout-seconds", "17", "--namespace", testNamespaceID), "--development"))
 	err := command.Execute()
 	if !errors.Is(err, io.EOF) {
 		t.Fatalf("lost original transport cause: %v", err)
@@ -1757,7 +1712,7 @@ func TestFirstDeploymentLostResponsePrintsExactRecoveryCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Split(strings.TrimSuffix(string(parsed), "\x00"), "\x00")
-	want := []string{"--url", server.URL, "--service-key-file", keyFile, "--ca-bundle", caBundle, "--timeout-seconds", "17", "--namespace", testNamespaceID, "agent", "recover-first-deployment", testAgentID, "--key", "review-1", "--configuration", configurationID, "--generation", "3"}
+	want := []string{"--url", server.URL, "--service-key-file", keyFile, "--ca-bundle", caBundle, "--timeout-seconds", "17", "--namespace", testNamespaceID, "agent", "recover-first-deployment", testAgentID, "--key", "review-1", "--configuration", configurationID, "--generation", "3", "--development=true"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("recovery arguments = %q, want %q", got, want)
 	}
@@ -2090,13 +2045,14 @@ func TestDeployRetainsRequestedOverridesInsteadOfResolvedDefaults(t *testing.T) 
 		return map[string]any{
 			"id": testRevision1ID, "namespaceId": testNamespaceID, "agentId": testAgentID,
 			"revision": 1, "backendId": nil, "configurationId": "cfg_55555555-5555-4555-8555-555555555555",
-			"configurationKind": "agent", "configurationGeneration": 1, "gatewayManagedMode": false,
+			"configurationKind": "agent", "configurationGeneration": 1, "gatewayManagedMode": false, "development": true,
 			"configuration": map[string]any{"agents": map[string]any{"defaults": map[string]any{"model": "codex/gpt-5"}}},
 			"harness": map[string]any{"id": "codex", "version": "fixture", "mode": "dedicated", "overrides": overrides,
 				"configuration": map[string]any{"modelProvider": map[string]any{"protocol": "openai-responses", "baseUrl": "https://previous.example.com/v1", "supportsStandaloneWebSearch": false}}},
-			"compute":     map[string]any{"id": "kubernetes", "implementation": "kubernetes"},
-			"harnessAuth": map[string]any{"method": "api_key", "source": map[string]any{"kind": "secret", "namespaceId": testNamespaceID, "id": "sec_44444444-4444-4444-8444-444444444444"}},
-			"createdAt":   "2026-11-06T00:00:00.000Z",
+			"compute":           map[string]any{"id": "kubernetes", "implementation": "kubernetes"},
+			"harnessAuth":       map[string]any{"method": "credential_source", "sourceId": "cs_44444444-4444-4444-8444-444444444444"},
+			"credentialSources": []any{map[string]any{"sourceId": "cs_44444444-4444-4444-8444-444444444444"}},
+			"createdAt":         "2026-11-06T00:00:00.000Z",
 		}
 	}
 	// OCC returns a revision whose saved settings it cannot decode as metadata and a
@@ -2124,10 +2080,10 @@ func TestDeployRetainsRequestedOverridesInsteadOfResolvedDefaults(t *testing.T) 
 		revision map[string]any
 		// summaries is the revision list page; nil means the CLI must not list.
 		summaries []any
-		// body is the deploy request body; nil means none. OCC treats a missing
-		// body as no overrides, and servers older than Harness overrides refuse a body.
-		body   map[string]any
-		notice string
+		// A prior development opt-in never carries over with the overrides.
+		development bool
+		body        map[string]any
+		notice      string
 		// refusal is the expected error; the CLI must then send no deploy request.
 		refusal string
 	}{
@@ -2135,6 +2091,7 @@ func TestDeployRetainsRequestedOverridesInsteadOfResolvedDefaults(t *testing.T) 
 		// overrides, so an upgrade resolves the current default instead of inventing one.
 		{name: "inherited default", revision: readable(map[string]any{})},
 		{name: "requested override", revision: readable(provider), body: map[string]any{"harnessOverrides": provider}},
+		{name: "explicit development", revision: readable(provider), development: true, body: map[string]any{"harnessOverrides": provider, "development": true}},
 		{
 			// A revision saved before OCC recorded Harness settings requested none.
 			name: "read error and summary without overrides", revision: unreadable,
@@ -2204,7 +2161,11 @@ func TestDeployRetainsRequestedOverridesInsteadOfResolvedDefaults(t *testing.T) 
 					t.Fatal(err)
 				}
 			})
-			out, notices, err := runOCCAgainst(t, handler, "--namespace", testNamespaceID, "agent", "deploy", testAgentID, "--retain-harness-overrides", testRevision1ID)
+			args := []string{"--namespace", testNamespaceID, "agent", "deploy", testAgentID, "--retain-harness-overrides", testRevision1ID}
+			if test.development {
+				args = append(args, "--development")
+			}
+			out, notices, err := runOCCAgainst(t, handler, args...)
 			want := []string{"GET " + base + "/revisions/" + testRevision1ID}
 			if test.summaries != nil {
 				want = append(want, "GET "+base+"/revisions")
