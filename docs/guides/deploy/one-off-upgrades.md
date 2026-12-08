@@ -73,8 +73,10 @@ that its Driver removed the backing objects. Older controllers can report
 success while deletion is pending. Resolve any remaining cleanup before the
 upgrade. Leave TokenService storage and Compute delivery copies to their owners.
 
-Check the target Installation file for [obsolete Secret permissions](../../reference/authorization/default-users.md#how-occ-applies-the-configuration).
-OCC cannot start until you remove them.
+Before the image upgrade, remove [obsolete Secret permissions](../../reference/authorization/default-users.md#how-occ-applies-the-configuration)
+in a separate, authorized change to the installed release. Keep unrelated
+grants. Use the updated live configuration for the upgrade. The target
+controller cannot start with the obsolete permissions.
 
 Review **current saved Agent drafts**. Stop followed by Deploy creates a new
 Agent revision from that draft, including unpublished edits. Review the draft
