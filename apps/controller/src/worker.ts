@@ -4260,14 +4260,41 @@ export class ControllerWorker {
   }
 
   private retiredWithdrawalSettlement(revision: Readonly<AgentRevision>) {
-    // Proxies that cannot detach staged credentials individually keep withdrawals pending
-    // until Compute confirms shutdown of the exact execution and its projections.
-    if (!this.requiresRuntimeRetirementForWithdrawal(revision)) {
+    const deployment = this.requiresRuntimeRetirementForWithdrawal(revision)
+      ? revision.credentialDeployment
+      : undefined;
+    const startupSources = revisionStartupSourceIds(revision);
+    if (!deployment && startupSources.size === 0) {
       return undefined;
     }
-    const deployment = revision.credentialDeployment!;
-    return (unit: PlatformUnitOfWork, claim: ClaimedWork) =>
-      this.settleRetiredCredentialWithdrawals(unit, claim, revision, deployment);
+    // A withdrawal can arrive after Compute removes the copies but before Stop clears
+    // the active revision. Both scans settle only requests that are still pending.
+    return async (unit: PlatformUnitOfWork, claim: ClaimedWork) => {
+      if (deployment) {
+        await this.settleRetiredStagedWithdrawals(unit, claim, revision, deployment);
+      }
+      const revoked: string[] = [];
+      for (const sourceId of startupSources) {
+        const updated = await unit.credentialSources.markCredentialWithdrawalRevoked(
+          revision.namespaceId,
+          revision.id,
+          sourceId,
+          new Date().toISOString(),
+        );
+        if (updated !== undefined) {
+          revoked.push(sourceId);
+        }
+      }
+      if (revoked.length > 0) {
+        await this.appendCredentialWithdrawalAudit(unit, claim, {
+          actorId: claim.actorId,
+          revisionId: revision.id,
+          outcome: "success",
+          code: "CREDENTIALS_WITHDRAWN",
+          credentialSourceIds: revoked,
+        });
+      }
+    };
   }
 
   private queueOptionsForWithdrawalSettlement(
@@ -4292,7 +4319,7 @@ export class ControllerWorker {
     await unit.agents.compareAndClearActiveRevision(claim.namespaceId, agent.id, stoppedRevisionId);
   }
 
-  private async settleRetiredCredentialWithdrawals(
+  private async settleRetiredStagedWithdrawals(
     unit: PlatformUnitOfWork,
     claim: ClaimedWork,
     revision: Readonly<AgentRevision>,
@@ -4356,7 +4383,6 @@ export class ControllerWorker {
         await settleWithdrawals(unit, claim);
       }, this.queueOptionsForWithdrawalSettlement(settleWithdrawals));
     }
-    const retirementSources = revisionStartupSourceIds(revision);
     if (revision.egressPlan !== undefined) {
       // Preserve the existing enrollment-retirement transaction for revisions without
       // Gateway exports, and retain the receipt used by policy cleanup.
@@ -4366,37 +4392,6 @@ export class ControllerWorker {
         await state.credentialSources.retireEgressInstallation(revision.namespaceId, revision.id);
       });
     }
-    if (retirementSources.size === 0) {
-      return;
-    }
-    // Compute has confirmed workload and staged-copy cleanup. Only now can a Gateway
-    // withdrawal be reported revoked, including a Source also used by the stopped Harness.
-    await this.state.transactWithQueue(async (state, queue) => {
-      await state.namespaces.lockNamespace(revision.namespaceId);
-      requireClaimRenewal(await queue.heartbeat(claim));
-      await state.agents.lockAgent(revision.namespaceId, revision.agentId);
-      const revoked: string[] = [];
-      for (const sourceId of retirementSources) {
-        const updated = await state.credentialSources.markCredentialWithdrawalRevoked(
-          revision.namespaceId,
-          revision.id,
-          sourceId,
-          new Date().toISOString(),
-        );
-        if (updated !== undefined) {
-          revoked.push(sourceId);
-        }
-      }
-      if (revoked.length > 0) {
-        await this.appendCredentialWithdrawalAudit(state, claim, {
-          actorId: claim.actorId,
-          revisionId: revision.id,
-          outcome: "success",
-          code: "CREDENTIALS_WITHDRAWN",
-          credentialSourceIds: revoked,
-        });
-      }
-    }, this.queueOptions);
   }
 
   /** When work whose stop yielded to other Work runs again: 1 s, growing with its age to 5 s. */
