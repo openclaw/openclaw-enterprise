@@ -29,7 +29,10 @@ import {
 } from "../../packages/contracts/src/index.ts";
 import { sanitizeRuntimeLogChunk } from "../../packages/occ/src/runtime-logs/sanitize.ts";
 import { sha256Hex } from "../../packages/utils/src/index.ts";
-import { assertManagedHarnessBinding } from "../helpers/openshell-kubernetes-real.mjs";
+import {
+  assertManagedHarnessBinding,
+  managedHarnessPodSelector,
+} from "../helpers/openshell-kubernetes-real.mjs";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import {
   failNativeProvisioningDeadline,
@@ -286,12 +289,6 @@ async function readKubernetes({ stateDirectory, cluster, env }, args, label, out
 
 function readKubernetesJson(kube, args, label) {
   return readKubernetes(kube, args, label, "json");
-}
-
-// Managed Harness labels stay stable across revisions. The Gateway and its
-// enrolled workspace node below identify the active revision.
-function nativeAgentPodSelector(agentId, namespaceId) {
-  return `openclaw.dev/namespace=${namespaceId},openclaw.dev/agent=${agentId},openshell.ai/boundary-role=workload`;
 }
 
 async function readTokenServiceCustodyVersion(
@@ -1049,7 +1046,7 @@ test(
             "pods",
             "--all-namespaces",
             "--selector",
-            nativeAgentPodSelector(nativeAgent.id, nativeNamespace.id),
+            managedHarnessPodSelector(nativeNamespace.id, nativeAgent.id),
           ],
           "the native OpenShell Harness",
         );

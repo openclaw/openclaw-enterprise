@@ -511,7 +511,7 @@ async function assertModelKeyIsPlaceholderOnly(namespace, pod, modelKey) {
     "}",
     ...(modelSourceType === "codex-pat"
       ? [
-          'const auth = JSON.parse(fs.readFileSync("/sandbox/.openclaw-runtime/home/.codex/auth.json", "utf8"));',
+          'const auth = JSON.parse(fs.readFileSync("/opt/oce/managed/private/home/.codex/auth.json", "utf8"));',
           'if (digest(auth.personal_access_token ?? "") === keyDigest) leaked = true;',
           'values.push(auth.personal_access_token ?? "");',
         ]

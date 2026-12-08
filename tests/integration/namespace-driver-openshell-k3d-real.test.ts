@@ -972,23 +972,37 @@ test(
 
     const remove = async (id: string, { retainBackingNamespace = false } = {}) => {
       assert.equal((await request("DELETE", `/namespaces/${id}`)).status, 202);
-      await fixture.waitFor("Namespace cleanup completes through the worker", async () => {
-        if ((await request("GET", `/namespaces/${id}`)).status === 404) {
-          return true;
-        }
-        const work = (
-          await pool.query(
-            "select state from occ.controller_work where namespace_id = $1 and namespace_target = 'deleted'",
+      await fixture
+        .waitFor("Namespace cleanup completes through the worker", async () => {
+          if ((await request("GET", `/namespaces/${id}`)).status === 404) {
+            return true;
+          }
+          const work = (
+            await pool.query(
+              "select state from occ.controller_work where namespace_id = $1 and namespace_target = 'deleted'",
+              [id],
+            )
+          ).rows[0];
+          assert.notEqual(
+            work?.state,
+            "failed_permanent",
+            JSON.stringify(namespaceOutcomes.slice(-5)),
+          );
+          return undefined;
+        })
+        .catch(async (error: unknown) => {
+          // Distinguish a pending participant from Compute teardown without logging provider payloads.
+          const { rows } = await pool.query(
+            `SELECT details->'participants' AS participants, details->'reason' AS reason
+           FROM occ.audit_events WHERE namespace_id = $1 AND action = 'openclaw.namespaces.lifecycle.delete'
+           ORDER BY occurred_at DESC LIMIT 1`,
             [id],
-          )
-        ).rows[0];
-        assert.notEqual(
-          work?.state,
-          "failed_permanent",
-          JSON.stringify(namespaceOutcomes.slice(-5)),
-        );
-        return undefined;
-      });
+          );
+          testContext.diagnostic(
+            JSON.stringify({ cleanup: rows[0], transport: transportFailures.slice(-2) }),
+          );
+          throw error;
+        });
       if (retainBackingNamespace) {
         return;
       }

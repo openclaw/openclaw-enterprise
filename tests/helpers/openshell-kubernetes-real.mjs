@@ -496,6 +496,13 @@ export function openShellGatewayName(agentId) {
   return `gateway-${openshellHash(agentId)}`;
 }
 
+// The managed Harness keeps its labels across revisions. Callers verify the
+// active revision through OCC and select its provider-owned workload here.
+/** @param {string} namespaceId @param {string} agentId */
+export function managedHarnessPodSelector(namespaceId, agentId) {
+  return `openclaw.dev/namespace=${namespaceId},openclaw.dev/agent=${agentId},openshell.ai/boundary-role=workload`;
+}
+
 /**
  * @param {string} namespace
  * @param {{namespaceId: string, agentId: string}} revision
