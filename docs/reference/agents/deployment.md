@@ -46,25 +46,32 @@ OCC also checks Configuration bindings. See
 
 ## Development mode
 
-For example, Embedded tools can copy a webhook token from the Gateway
-environment. Use disposable credentials. Revoke them at the provider if
-access must end. Stop cannot invalidate a copy.
+Opt in if the Agent, Harness or tools can obtain any usable application or
+service credential, even through a helper. Copies can work outside the approved
+path after Stop. Use disposable credentials and revoke them at the provider.
 
-Select **Development mode**, pass `--development` to the CLI, or send
-`development: true` on deployment or guided creation if **any** condition applies.
+**Any Yes requires opt-in**, including a readable Git token with a protected model.
 
-- The Agent runs Embedded.
-- No Sandbox isolates execution.
-- Agent code, its Harness or tools can read a usable application credential,
-  directly or indirectly. This includes a short-lived Repository broker token.
+| Deployment                                                                             | Opt-in required? | Why                                                                                                                            |
+| -------------------------------------------------------------------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Embedded, even without credentials                                                     | Yes              | Tools share the Gateway and its webhook tokens.                                                                                |
+| Dedicated without an execution Sandbox, even without credentials                       | Yes              | Agent code lacks isolation.                                                                                                    |
+| Direct model key or imported Codex token                                               | Yes              | The Harness can copy it. The [default Strands receiver](../drivers/strands-box.md#default-container-receiver) exposes the key. |
+| Readable Repository broker session                                                     | Yes              | Tools can reuse the short-lived token.                                                                                         |
+| Sandboxed OpenShell with Credential Proxy                                              | No               | Tools see only a placeholder.                                                                                                  |
+| [Stock Strands](../drivers/strands-box.md#stock-launcher-preview) Proxy or interceptor | No               | OCC assumes Box isolates the credential from Agent code.                                                                       |
+| Isolated Gateway or Envoy                                                              | No               | The Agent cannot retrieve that credential.                                                                                     |
 
-Check every recipient. An isolated Gateway or Envoy can hold its own credential.
-A Proxy placeholder alone gives no readable value. Existing permissions,
-routes and credential types still apply. Direct delivery accepts static Sources
-only. Proxy failure cannot enable direct delivery.
+OCC checks supported placements at admission. Verify isolation separately.
+Sharing a Pod alone cannot establish access.
 
-Each deployment defaults to off, including Start after Stop. OCC records the
-choice on the revision. The Worker checks it before startup and recovery.
+Select **Development mode**, pass `--development`, or send `development: true`
+when deploying or provisioning. Permissions, routes and credential types still
+apply. Direct delivery accepts only static Credential Sources. Proxy failure
+never enables direct delivery.
+
+Each deployment defaults to off, including Start after Stop. The Worker checks
+the choice saved on the revision before startup and recovery.
 
 <a id="revisions-and-deployment" class="anchor-alias"></a>
 
@@ -104,11 +111,15 @@ edits affect future deployments. Snapshots record Source IDs. Startup delivery u
 The PostgreSQL worker prepares the Agent gateway and the
 workload for that version, sets `activeRevisionId`, activates its route, and retires its
 predecessor; see [activation order](#the-selected-version-after-a-failed-deployment).
-Each Agent owns its gateway across versions; sibling Agents never share one. Kubernetes Compute supports managed authentication; SSH Compute supports
-embedded OpenClaw with [operator-managed runtime credentials](../drivers/ssh-compute.md#credentials-and-supported-boundaries).
-Docker rejects authentication bindings. Each Driver rejects unsupported bindings
-and topologies before deployment. On Kubernetes without a SandboxDriver, Compute owns the Codex Deployment;
-with one selected, that Driver provisions the dedicated Harness workload.
+Each Agent keeps its own Gateway across versions. Kubernetes Compute supports
+managed authentication. SSH Compute supports Embedded OpenClaw with
+[operator-managed runtime credentials](../drivers/ssh-compute.md#credentials-and-supported-boundaries).
+Drivers reject unsupported bindings and topologies before deployment.
+Docker rejects all authentication bindings.
+
+Kubernetes Compute runs Dedicated Codex unless a Sandbox Driver provisions it.
+A policy-only Sandbox leaves execution with Compute and requires development mode.
+
 Unless Compute requests
 [exclusive replacement](../drivers/compute.md#production-revision-stages), as
 Kubernetes does for dedicated Agents and Docker for all Agents, a replacement must preserve its

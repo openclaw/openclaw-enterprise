@@ -21,10 +21,12 @@ This separate no-Sandbox broker is outside Credential Design 1.0. The broker
 supports exact-ref writes and draft pull requests.
 
 Prepared Git requires Kubernetes Compute to run Dedicated Codex in a Pod
-separate from the Gateway, without a Sandbox Driver. The Agent uses
-`api_key` or `codex_pat` for [model access](agents.md#harness-authentication).
-Git presents the Agent's repository session bearer to the broker. The broker
-presents a repository-scoped installation token to GitHub.
+separate from the Gateway, without a Sandbox Driver. Configure
+[model access](agents.md#harness-authentication) and select
+[development mode](agents/deployment.md#development-mode) when deploying.
+Agent tools can copy the session token that Git sends to the broker.
+The broker uses a repository-scoped GitHub installation token and keeps it
+out of the Harness.
 
 Only the Worker holds the App signing key and verifies the installation token.
 The broker gets the token and deadline over a private socket, verifies TLS, and
