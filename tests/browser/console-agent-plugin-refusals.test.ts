@@ -129,11 +129,13 @@ async function filledCreateForm(
   {
     width = 1280,
     selected = selections,
+    catalogOnly = false,
     harness = "openclaw",
     options = {},
   }: {
     width?: number;
     selected?: string;
+    catalogOnly?: boolean;
     harness?: "openclaw" | "codex";
     options?: Record<string, unknown>;
   } = {},
@@ -165,8 +167,11 @@ async function filledCreateForm(
   await page.getByLabel("Name", { exact: true }).fill(name.toLowerCase().replaceAll(" ", "-"));
   await page.locator(".create-preset").getByLabel("Model", { exact: true }).fill("gpt-4.1");
   await page.getByRole("button", { name: "Use Preset" }).click();
-  await page.getByLabel("Model credential", { exact: true }).selectOption("new");
-  await page.getByLabel("API key", { exact: true }).fill("synthetic-model-key");
+  // Browsing the Plugin catalog needs no model credential or delivery path.
+  if (!catalogOnly) {
+    await page.getByLabel("Model credential", { exact: true }).selectOption("new");
+    await page.getByLabel("API key", { exact: true }).fill("synthetic-model-key");
+  }
   await openAdvancedSettings(page);
   const configuration = page.getByLabel("Configuration JSON");
   const parsed = record(JSON.parse(await configuration.inputValue()));
@@ -283,6 +288,7 @@ test("Create Agent retires denied plugin choices until an explicit reload", asyn
     {
       width: 390,
       selected: draft,
+      catalogOnly: true,
       options: { sandboxDriver: createProviderSandboxDriver().driver },
     },
   );
@@ -360,6 +366,7 @@ test("Create Agent ignores account consent across a denied catalog refresh", asy
     {},
     {
       selected: draft,
+      catalogOnly: true,
       options: {
         sandboxDriver: createProviderSandboxDriver().driver,
         secretDriver,

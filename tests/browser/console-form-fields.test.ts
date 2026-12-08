@@ -24,7 +24,10 @@ import {
   nonAuthWriteRequests,
   shippedPreset,
 } from "./console-agents-browser-helpers.ts";
-import { routeInstallationWithoutProvisioning } from "./console-agents-test-support.ts";
+import {
+  directModelOptions,
+  routeInstallationWithoutProvisioning,
+} from "./console-agents-test-support.ts";
 
 // Form fields share one pattern (UX plan C3): a label, the control, its error, then its help.
 // The console checks required fields itself, so the browser's transient bubble never shows; it
@@ -37,6 +40,7 @@ const defaultCodexPreset = await shippedPreset("default-codex");
 const standardCodexPreset = await shippedPreset("standard-codex");
 // The app options of every test here: the default Codex Preset.
 const presets = { defaultPresets: [defaultCodexPreset] };
+const modelPresets = { ...presets, ...directModelOptions };
 const createConsoleAppFixture = (t: TestContext, options = {}) =>
   createBaseConsoleAppFixture(t, { ...presets, ...options });
 
@@ -353,7 +357,11 @@ test("Share Agent checks its fields without the browser bubble", async (t) => {
 
 // Selecting Add new credential clears the Source picker's required error before a write.
 test("choosing a model credential clears its required error", async (t) => {
-  const { fixture, namespace } = await createReadyConsoleNamespace(t, "Picker fields", presets);
+  const { fixture, namespace } = await createReadyConsoleNamespace(
+    t,
+    "Picker fields",
+    modelPresets,
+  );
   const { page } = await newPage(t, fixture, { browser });
   const invalidEvents = await countInvalidEvents(page);
   await routeInstallationWithoutProvisioning(page, fixture);
@@ -457,7 +465,7 @@ for (const viewport of consoleViewports) {
     const { fixture, namespace } = await createReadyConsoleNamespace(
       t,
       "Credential label",
-      presets,
+      modelPresets,
     );
     const { page } = await newPage(t, fixture, { browser, context: { viewport } });
     await routeInstallationWithoutProvisioning(page, fixture);
