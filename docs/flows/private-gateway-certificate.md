@@ -140,9 +140,10 @@ run; it does not designate a supported release or qualify a production CA.
 
 For a separately admitted secretless issuer proof, the native workspace test
 accepts `OCC_TEST_WORKSPACE_TLS_DIRECTORY` containing disposable `cert.pem`,
-`key.pem` and `ca.pem`. The certificate must cover `localhost`. Run the real
+`key.pem` and `ca.pem`. The certificate must cover `localhost` and omit the IP SAN `127.0.0.1`. Run the real
 native/Envoy image test once for each issued, renewed and recovered chain with
 the intended public bundle. The test copies only those run-owned leaf files,
+checks wrong-root and wrong-host refusal through the production WSS client,
 uses normal TLS verification and removes its copies during cleanup. The issuer
 proof owns and removes the original key files. This override is for direct
 qualification; ordinary CI continues to generate its local certificate.

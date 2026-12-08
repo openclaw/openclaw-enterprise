@@ -181,6 +181,11 @@ test(
       ]);
       const leaf = new X509Certificate(cert);
       assert.equal(leaf.checkHost("localhost"), "localhost");
+      assert.equal(
+        leaf.checkIP("127.0.0.1"),
+        undefined,
+        "The issuer proof must use a DNS-only leaf",
+      );
       assert.equal(leaf.checkPrivateKey(createPrivateKey(key)), true);
       await Promise.all([
         writeFile(join(directory, "cert.pem"), cert, { mode: 0o600 }),
@@ -387,6 +392,45 @@ test(
           { timeoutMs: deadline - Date.now(), intervalMs: 250 },
         );
         await mkdir(join(directory, "client-home"), { recursive: true });
+        if (suppliedTls && index === 0) {
+          // Exercise the actual production WSS client against the same real
+          // Envoy/native Gateway before making workspace mutations.
+          const refusal = `
+            import assert from "node:assert/strict";
+            import { withPrivateGatewayClient } from "./apps/controller/src/gateway/private-client.ts";
+            try {
+              await withPrivateGatewayClient(process.argv[1], "proof-admin", AbortSignal.timeout(10000), async () => true);
+              assert.fail("The untrusted Gateway connection unexpectedly succeeded");
+            } catch (error) {
+              assert.match(String(error?.code ?? "") + " " + String(error?.message ?? error), new RegExp(process.argv[2]));
+            }
+          `;
+          for (const [endpoint, trust, expected] of [
+            [
+              `wss://localhost:${port}`,
+              undefined,
+              "UNABLE_TO_VERIFY_LEAF_SIGNATURE|UNABLE_TO_GET_ISSUER_CERT_LOCALLY|SELF_SIGNED_CERT_IN_CHAIN|self-signed certificate|unable to verify|unable to get local issuer",
+            ],
+            [
+              `wss://127.0.0.1:${port}`,
+              join(directory, "ca.pem"),
+              "ERR_TLS_CERT_ALTNAME_INVALID|Hostname/IP does not match|not in the cert",
+            ],
+          ] as const) {
+            await execute(
+              process.execPath,
+              ["--input-type=module", "-e", refusal, endpoint, expected],
+              {
+                env: {
+                  PATH: process.env.PATH,
+                  HOME: join(directory, "client-home"),
+                  ...(trust === undefined ? {} : { NODE_EXTRA_CA_CERTS: trust }),
+                },
+                timeout: 15000,
+              },
+            );
+          }
+        }
         if (index === 0) {
           // The same packaged Gateway and Envoy verify OCC's cron HTTP wrapper without a model turn.
           await execute(process.execPath, ["tests/fixtures/gateway-routing/cron-native-probe.ts"], {
