@@ -63,7 +63,8 @@
 {{- else if not .Values.auditArchive.existingClaim -}}true{{- end -}}
 {{- end -}}
 {{- define "openclaw.auditArchive.size" -}}
-{{- $size := toString .Values.auditArchive.size -}}{{- $existing := include "openclaw.auditArchive.existing" . -}}{{- if $existing -}}{{- $active := (fromJson $existing).size -}}{{- if and (ne $size "10Gi") (not (include "openclaw.auditArchive.sameSize" (list $size $active))) -}}{{- fail "auditArchive.size cannot change an active archive claim" -}}{{- end -}}{{- $size = $active -}}{{- else -}}{{- $retained := include "openclaw.auditArchive.retained" . -}}{{- if $retained -}}{{- $active := (fromJson $retained).spec.resources.requests.storage -}}{{- if and (ne $size "10Gi") (not (include "openclaw.auditArchive.sameSize" (list $size $active))) -}}{{- fail "auditArchive.size cannot change a retained archive claim" -}}{{- end -}}{{- $size = $active -}}{{- end -}}{{- end -}}{{- $size -}}
+{{- /* Validate a retained PVC, but keep coordinated identity bytes stable across offline and live renders. */ -}}
+{{- $size := toString .Values.auditArchive.size -}}{{- $existing := include "openclaw.auditArchive.existing" . -}}{{- if $existing -}}{{- $active := (fromJson $existing).size -}}{{- if and (ne $size "10Gi") (not (include "openclaw.auditArchive.sameSize" (list $size $active))) -}}{{- fail "auditArchive.size cannot change an active archive claim" -}}{{- end -}}{{- $size = $active -}}{{- else -}}{{- $retained := include "openclaw.auditArchive.retained" . -}}{{- if $retained -}}{{- $active := (fromJson $retained).spec.resources.requests.storage -}}{{- $frozen := hasKey .Values.auditArchive "_provisionClaim" -}}{{- if and (or $frozen (ne $size "10Gi")) (not (include "openclaw.auditArchive.sameSize" (list $size $active))) -}}{{- fail "auditArchive.size cannot change a retained archive claim" -}}{{- end -}}{{- if not $frozen -}}{{- $size = $active -}}{{- end -}}{{- end -}}{{- end -}}{{- $size -}}
 {{- end -}}
 {{- /* Compare whole-byte PVC sizes exactly. Unsupported or overflowing spellings fail closed. */ -}}
 {{- define "openclaw.auditArchive.bytes" -}}
@@ -85,9 +86,9 @@
 {{- $left := toString (index . 0) -}}{{- $right := toString (index . 1) -}}{{- if eq $left $right -}}true{{- else -}}{{- $a := include "openclaw.auditArchive.bytes" $left -}}{{- $b := include "openclaw.auditArchive.bytes" $right -}}{{- if and $a $b (eq $a $b) -}}true{{- end -}}{{- end -}}
 {{- end -}}
 {{- define "openclaw.auditArchive.storageClass" -}}
-{{- $class := .Values.auditArchive.storageClass -}}{{- $existing := include "openclaw.auditArchive.existing" . -}}{{- $active := "" -}}{{- $confirmed := false -}}
-{{- if $existing -}}{{- $active = (fromJson $existing).storageClass | default "" -}}{{- $confirmed = true -}}{{- else -}}{{- $retained := include "openclaw.auditArchive.retained" . -}}{{- if $retained -}}{{- $active = (fromJson $retained).spec.storageClassName | default "" -}}{{- $confirmed = true -}}{{- end -}}{{- end -}}
-{{- if $confirmed -}}{{- if and $class (ne $class $active) (not (and (eq $class "-") (eq $active ""))) -}}{{- fail "auditArchive.storageClass cannot change for an active or retained archive claim" -}}{{- end -}}{{- $class = $active -}}{{- end -}}{{- $class -}}
+{{- $class := .Values.auditArchive.storageClass -}}{{- $existing := include "openclaw.auditArchive.existing" . -}}{{- $active := "" -}}{{- $confirmed := false -}}{{- $frozenRetained := false -}}
+{{- if $existing -}}{{- $active = (fromJson $existing).storageClass | default "" -}}{{- $confirmed = true -}}{{- else -}}{{- $retained := include "openclaw.auditArchive.retained" . -}}{{- if $retained -}}{{- $active = (fromJson $retained).spec.storageClassName | default "" -}}{{- $confirmed = true -}}{{- $frozenRetained = hasKey .Values.auditArchive "_provisionClaim" -}}{{- end -}}{{- end -}}
+{{- if $confirmed -}}{{- if and $class (ne $class $active) (not (and (eq $class "-") (eq $active ""))) -}}{{- fail "auditArchive.storageClass cannot change for an active or retained archive claim" -}}{{- end -}}{{- if not $frozenRetained -}}{{- $class = $active -}}{{- end -}}{{- end -}}{{- $class -}}
 {{- end -}}
 {{- define "openclaw.auditArchive.retained" -}}
 {{- if and (not .Values.auditArchive.existingClaim) (not (include "openclaw.auditArchive.existing" .)) -}}
@@ -99,7 +100,7 @@
 {{- define "openclaw.auditArchive.location" -}}
 {{- $location := .Values.auditArchive.locationId -}}{{- $existing := include "openclaw.auditArchive.existing" . -}}{{- $active := "" -}}
 {{- if $existing -}}{{- $active = (fromJson $existing).locationId -}}{{- else -}}{{- $retained := include "openclaw.auditArchive.retained" . -}}{{- if $retained -}}{{- $active = index ((fromJson $retained).metadata.annotations) "openclaw.dev/archive-location-id" -}}{{- end -}}{{- end -}}
-{{- if $active -}}{{- if and (ne $location "primary") (ne $location $active) -}}{{- fail "auditArchive.locationId cannot change an active or retained archive location" -}}{{- end -}}{{- $location = $active -}}{{- else if $existing -}}{{- fail "the active archive has no confirmed location ID" -}}{{- end -}}{{- $location -}}
+{{- if $active -}}{{- if and (or (hasKey .Values.auditArchive "_provisionClaim") (ne $location "primary")) (ne $location $active) -}}{{- fail "auditArchive.locationId cannot change an active or retained archive location" -}}{{- end -}}{{- $location = $active -}}{{- else if $existing -}}{{- fail "the active archive has no confirmed location ID" -}}{{- end -}}{{- $location -}}
 {{- end -}}
 {{- define "openclaw.auditArchive.provisionClaim" -}}
 {{- if and (include "openclaw.auditArchive.managed" .) (not (include "openclaw.auditArchive.existing" .)) -}}

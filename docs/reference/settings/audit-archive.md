@@ -43,8 +43,15 @@ resolved identity and provisioning choice in its candidate values before both re
 It refuses live identity drift before stopping writers. After an interrupted
 provisioning attempt, retries reuse a claim only when its original attempt, UID,
 ownership and specification can be confirmed; an uncertain outcome requires reconciliation.
+The first observed UID is durably recorded on the original attempt before retry preparation.
+Before that observation, Helm's hook history cannot distinguish a replacement with identical
+attempt evidence. A retry keeps the frozen identity even when Kubernetes canonicalizes the
+size or assigns a default StorageClass.
 If the identity ConfigMap was applied before the archive Job, retry also verifies it
 against the exact interrupted release candidate and the claim receipt.
+For a failed release, retry after checking migration history. A pending release with a missing
+Job cannot pass same-candidate rollback admission: preserve the evidence and reconcile the
+interrupted Helm client and release before retrying from a settled state.
 Direct upgrades must keep an operator-owned claim explicitly configured. Reusing saved
 coordinated provisioning values also requires the managed PVC to identify that original attempt.
 Legacy `--reuse-values` releases without an archive map remain disabled. The API

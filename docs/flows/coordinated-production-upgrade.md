@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
 updated: 2026-12-08
-last_updated_session: authoring-run/7ac18159-d19e-468e-8626-00e7bbf867be
+last_updated_session: authoring-run/a34a9f69-624b-490d-8478-94828c805681
 ---
 
 # Production image upgrade flow
@@ -112,9 +112,9 @@ and live mappings; invalid evidence fails.
 `scripts/upgrade-gateway-routing.py:validated_baseline` checks routing and preserves originals.
 Exceptions cover curated Codex plugins, registration wrapping and retired
 `agentNativeAdmin.sharedCookieDomain`; immutable switches require string keys.
-`resolve_archive` freezes identity for both renders. `reconcile_archive_retry` checks
-the claim UID, attempt and specification before omitting its hook. `verify_partial_archive_identity`
-accepts only the interrupted release's exact ConfigMap with a receipted PVC.
+`resolve_archive` freezes both renders. `reconcile_archive_retry` durably binds the first
+observed claim UID to its provisioning attempt, then verifies identity and spec before
+omitting the hook. `verify_partial_archive_identity` requires the submitted ConfigMap and receipt.
 
 For distinct stock Strands Box images, `preview_inputs` refuses fresh runtime selection on the baseline. `check_stock_box_images` runs before evidence allocation and after matching the live Secret; controller-only upgrades and recovery continue. Preparation rejects extra active drain-selector Deployments or StatefulSets.
 
@@ -376,6 +376,8 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-08 15:21: Preserve archive retry identity. (authoring-run/a34a9f69-624b-490d-8478-94828c805681 - 2eceaa167791ca8cf13a84392581c089cbcac265)
 
 - 2026-12-08 15:13: Verify partial archive opt-in. (authoring-run/7ac18159-d19e-468e-8626-00e7bbf867be - 233d051b4c9430ce51712c4f7c3c35c07681b2a3)
 

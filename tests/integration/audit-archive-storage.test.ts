@@ -444,6 +444,51 @@ test("a direct upgrade can reuse prepared provisioning values only for the origi
   await assert.rejects(upgradeWithLookup(identity, claim, prepared), /provisioning attempt/);
 });
 
+test("a coordinated PVC-only retry preserves its frozen identity across offline and live renders", async () => {
+  const name = "openclaw-enterprise-audit-archive";
+  const original = await chart({ "auditArchive.size": "1024Mi" });
+  const retained = named(original, "PersistentVolumeClaim", name)!;
+  retained.metadata.annotations!["openclaw.dev/upgrade-attempt"] =
+    "11111111-1111-4111-8111-111111111111";
+  retained.spec.resources.requests.storage = "1Gi";
+  retained.spec.storageClassName = "standard";
+  const candidate = {
+    "auditArchive.enabled": true,
+    "auditArchive.size": "1024Mi",
+    "auditArchive.storageClass": "",
+    "auditArchive._provisionClaim": false,
+    "installation.upgradeAttemptId": "22222222-2222-4222-8222-222222222222",
+  };
+  const offline = await chart(candidate, true);
+  const live = await upgradeWithLookup(undefined, retained, candidate);
+  assert.deepEqual(named(live, "ConfigMap", name)?.data, named(offline, "ConfigMap", name)?.data);
+  assert.deepEqual(live, offline);
+  assert.equal(named(live, "ConfigMap", name)?.data?.size, "1024Mi");
+  assert.equal(named(live, "ConfigMap", name)?.data?.storageClass, "");
+  for (const mutate of [
+    (claim: Resource) => {
+      claim.spec.resources.requests.storage = "2Gi";
+    },
+    (claim: Resource) => {
+      claim.metadata.labels!["app.kubernetes.io/instance"] = "other";
+    },
+  ]) {
+    const conflicting = structuredClone(retained);
+    mutate(conflicting);
+    await assert.rejects(
+      upgradeWithLookup(undefined, conflicting, candidate),
+      /retained archive claim/,
+    );
+  }
+  await assert.rejects(
+    upgradeWithLookup(undefined, retained, {
+      ...candidate,
+      "auditArchive.storageClass": "private",
+    }),
+    /storageClass cannot change/,
+  );
+});
+
 test("direct re-enablement validates a retained claim despite saved provisioning values", async () => {
   const resources = await chart({
     "auditArchive.locationId": "custom-archive",

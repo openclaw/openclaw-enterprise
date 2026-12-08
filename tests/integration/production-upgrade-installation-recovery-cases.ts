@@ -669,6 +669,42 @@ export function registerInstallationRecoveryCases({
     assert.ok(existsSync(join(f.evidence, "completed")));
   });
 
+  test("an archive claim UID remains bound when retry preparation aborts before submission", async (t) => {
+    const f = await fixture(t, { recoveryHooks: true });
+    const args = await archiveOptIn(f);
+    await runWithInjectedFault(f, "fail-after-archive-claim", ...args);
+    const submitted = await f.readEvidence("helm-started");
+    const source = String(mapping(mapping(JSON.parse(submitted)).attempt).nonce);
+    const resume = [...args, "--resume", "--migration-history-checked"];
+    await runWithInjectedFault(f, "fail-server-dry-run", ...resume);
+    assert.equal(await f.readEvidence("helm-started"), submitted);
+    const anchored = join(f.evidence, "helm-attempts", source, "observed-archive-claim.json");
+    const observed = JSON.parse(await readFile(anchored, "utf8"));
+    assert.equal(observed.sourceNonce, source);
+    assert.equal(observed.uid, "archive-claim-uid");
+    await assertPrivateReceipt(anchored, await readFile(anchored, "utf8"));
+    const roots = await readdir(join(f.evidence, "helm-attempts"));
+    const aborted = roots.find((nonce) => nonce !== source);
+    assert.ok(aborted);
+    assert.deepEqual(
+      JSON.parse(await f.readEvidence("helm-attempts", aborted, "archive-claim.json")),
+      observed,
+    );
+    const original = await f.state();
+    assert.equal(original.helmSubmissions, 1);
+    const events = await f.events();
+    const changed = structuredClone(original);
+    mapping(mapping(changed.retainedArchiveClaim).metadata).uid = "replacement";
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(changed));
+    await assert.rejects(f.run(...resume), /archive claim identity changed/);
+    assert.equal((await f.state()).helmSubmissions, 1);
+    assert.deepEqual(await f.events(), events);
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(original));
+    await f.run(...resume);
+    assert.equal((await f.state()).helmSubmissions, 2);
+    assert.ok(existsSync(join(f.evidence, "completed")));
+  });
+
   test("a partially applied opt-in safely retries an exact candidate identity without the archive Job", async (t) => {
     const f = await fixture(t, { recoveryHooks: true });
     const args = await archiveOptIn(f);
@@ -734,6 +770,22 @@ export function registerInstallationRecoveryCases({
       assert.deepEqual(await f.events(), events);
       assert.equal((await f.state()).helmSubmissions, 1);
     }
+    const p = await fixture(t, { recoveryHooks: true });
+    const pendingArgs = await archiveOptIn(p);
+    const pendingSeed = await p.state();
+    pendingSeed.recoveryCandidateResources = [identity, job];
+    await writeFile(join(p.directory, "state.json"), JSON.stringify(pendingSeed));
+    const pending = await loseHelmResponseWithCompletedHook(p, () => p.run(...pendingArgs));
+    assert.ok(pending.recoveryResources[`Job/${job.metadata.name}`]);
+    delete pending.recoveryResources[`Job/${job.metadata.name}`];
+    await writeFile(join(p.directory, "state.json"), JSON.stringify(pending));
+    await assert.rejects(
+      p.run(...pendingArgs, "--resume", "--migration-history-checked"),
+      /Helm reports pending-upgrade/,
+    );
+    await assert.rejects(p.run(...pendingArgs, ...recoverHelm), /recovery preconditions failed/);
+    assert.equal((await p.state()).rollbackSubmissions ?? 0, 0);
+    assert.equal((await p.state()).helmSubmissions, 1);
     await writeFile(join(f.directory, "state.json"), JSON.stringify(partial));
     await f.run(...args, "--resume", "--migration-history-checked");
     const final = await f.state();

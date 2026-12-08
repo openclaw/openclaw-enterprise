@@ -53,13 +53,13 @@ def write_json(path, value):
     write(path, (json.dumps(value, sort_keys=True) + "\n").encode())
 
 
-def stage_json(path, value):
+def stage_json(path, value, conflict="staged Helm submission intent changed"):
     # A crash before publication may leave this immutable write complete.
     # Reuse only identical private evidence; never infer that Helm was sent.
     try:
         write_json(path, value)
     except FileExistsError:
-        require(load(path) == value, "staged Helm submission intent changed")
+        require(load(path) == value, conflict)
         with path.open("rb") as staged:
             os.fsync(staged.fileno())
         sync_directory(path.parent)
@@ -445,6 +445,9 @@ def validate_archive_receipt(directory, receipt):
             and record.get("renderedSha256") == sha(read(root / "rendered.yaml"))
             and documents(read(root / "values.yaml"))[0].get("auditArchive", {}).get("_provisionClaim") is True,
             "original archive provisioning evidence changed")
+    observed = root / "observed-archive-claim.json"
+    if observed.exists():
+        require(load(observed) == receipt, "original archive claim observation changed")
     return provisioner(root, nonce, intent["predecessor"]["name"])
 
 
@@ -484,7 +487,12 @@ def reconcile_archive_retry(directory, release, helm_args):
         check_archive_claim(desired, receipt["sourceNonce"], release, kubeconfig, context, namespace, receipt["uid"])
         return receipt
     desired = provisioner(root, record["nonce"], release)
-    actual = check_archive_claim(desired, record["nonce"], release, kubeconfig, context, namespace, allow_absent=True)
+    observed = root / "observed-archive-claim.json"
+    receipt = load(observed) if observed.exists() else None
+    if receipt is not None:
+        validate_archive_receipt(directory, receipt)
+    actual = check_archive_claim(desired, record["nonce"], release, kubeconfig, context, namespace,
+                                 receipt["uid"] if receipt is not None else None, allow_absent=receipt is None)
     if actual is None:
         current = load(directory / "current-helm-status.json")
         intent = load(root / "intent.json")
@@ -494,8 +502,13 @@ def reconcile_archive_retry(directory, release, helm_args):
                     and matches[0].get("last_run", {}).get("phase") in ("Failed", ""),
                     "archive provisioning outcome is unconfirmed; the claim is absent")
         return None
-    return {"sourceNonce": record["nonce"], "sourceIntentSha256": sha(read(root / "intent.json")),
-            "uid": actual["metadata"]["uid"]}
+    receipt = {"sourceNonce": record["nonce"], "sourceIntentSha256": sha(read(root / "intent.json")),
+               "uid": actual["metadata"]["uid"]}
+    # Bind the first confirmed UID to its submitted provisioning attempt before
+    # preparing another attempt. A failed render or interrupted preparation must
+    # not discard this observation or alter the original hashed manifest.
+    stage_json(observed, receipt, "original archive claim observation changed")
+    return receipt
 
 
 def resource_key(value, namespace=""):
