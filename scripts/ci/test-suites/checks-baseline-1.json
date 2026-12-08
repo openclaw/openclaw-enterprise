@@ -444,7 +444,8 @@
         "staged Box routes static and rotating direct APIs via credsd://, permits /usr/bin/curl only with direct bindings, and refuses prefix overlaps",
         "strands-box-model rejects duplicate sourceId entries in revision.credentialSources",
         "stock-credsd uses Object.hasOwn when looking up refresh tokens and ignores prototype properties",
-        "the Box credential deployment hook returns false for a refusal it names"
+        "the Box credential deployment hook returns false for a refusal it names",
+        "Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-except egress, and compiles grouped GET-only Actions downloads without egress credential blocks"
       ]
     },
     {

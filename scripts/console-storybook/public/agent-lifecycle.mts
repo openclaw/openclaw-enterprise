@@ -102,7 +102,7 @@ type LifecycleScenario = Parameters<typeof createAgentRoutes>[0] & {
   agentId?: string;
   agentName?: string;
   agentExecutionMode?: "embedded";
-  dedicatedModelDelivery?: "direct" | "interceptor" | "proxy";
+  dedicatedModelDelivery?: "direct" | "interceptor" | "proxy" | null;
   deleting?: boolean;
   stopped?: boolean;
   deployed?: boolean;

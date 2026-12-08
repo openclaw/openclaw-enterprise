@@ -2897,21 +2897,28 @@ test("Agent creation names the Configuration field that holds an inline model cr
 });
 
 test("Agent creation refuses unavailable model credential delivery before custody or Agent writes", async (t) => {
-  const fixture = await createConsoleAppFixture(t, { secretDriver: null });
+  const fixture = await createConsoleAppFixture(t, { gatewayStartupSourceDelivery: () => false });
   await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Missing model delivery owner", { ready: true });
+  const namespace = await fixture.createNamespace("Model delivery unavailable", { ready: true });
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await useDefaultPreset(page);
-  await page.getByLabel("Agent name").fill("Unavailable Agent");
-  await page.getByLabel("Model", { exact: true }).selectOption("gpt-6-sol");
-  await enterModelCredential(page, "unused-no-driver-key");
-  await page.getByRole("button", { name: "Create Agent", exact: true }).click();
   await page
-    .getByRole("alert")
-    .filter({ hasText: /model credential delivery could not be checked/ })
+    .getByText(/This Installation does not support Dedicated model credential delivery/)
     .waitFor();
+  const add = page.getByLabel("Model credential", { exact: true }).locator('option[value="new"]');
+  for (const method of ["codex_pat", "api_key"]) {
+    await page.getByLabel("Authentication method", { exact: true }).selectOption(method);
+    assert.equal(await add.isDisabled(), true);
+    assert.equal(await page.locator("#provider-api-key").isVisible(), false);
+  }
+  await page.getByLabel("Harness", { exact: true }).selectOption("openclaw");
+  await page
+    .getByText(/This Installation does not support Embedded model credential delivery/)
+    .waitFor();
+  assert.equal(await add.isDisabled(), true);
+  assert.equal(await page.locator("#provider-api-key").isVisible(), false);
   assert.equal(sourcePostRequests(requests, namespace.id).length, 0);
   assert.equal(configurationPostRequests(requests, namespace.id).length, 0);
   assert.equal(agentPostRequests(requests, namespace.id).length, 0);

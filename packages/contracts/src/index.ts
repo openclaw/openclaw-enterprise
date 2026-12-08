@@ -2092,3 +2092,11 @@ export type {
 
 export { admitRepositoryNetworkPolicy } from "./repository-network-policy.ts";
 export { admitSandboxRepositoryNetworkPolicy } from "./sandbox-policy.ts";
+
+export type { SandboxDeploymentNetworkGrant } from "./sandbox-deployment-network.ts";
+export {
+  MAX_SANDBOX_DEPLOYMENT_NETWORK_GRANTS,
+  deploymentNetworkDisjointFromCredentials,
+  sandboxDeploymentNetworkRequests,
+  validateSandboxDeploymentNetworkGrants,
+} from "./sandbox-deployment-network.ts";

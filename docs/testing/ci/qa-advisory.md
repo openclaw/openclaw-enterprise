@@ -96,10 +96,13 @@ shared model in `OCC_TEST_QA_HARNESS_MODEL`.
 On disposable OpenShell, QA grants each Agent use of a static Source restricted
 to its Responses endpoint. Dedicated Codex inherits the Installation default.
 Dedicated OpenClaw inherits its Configuration. QA checks overrides, real turns
-across restarts and refusal of unapproved defaults. It verifies that OCC reports
-withdrawal for the selected revision and that peer Agents still serve turns.
-QA does not inspect the Sandbox independently, attempt a turn on the withdrawn
-revision or collect upstream access logs.
+across restarts and refusal of unapproved defaults.
+
+QA verifies a streamed reply before withdrawal. After OCC confirms withdrawal,
+the same revision must accept chat and return a turn error without an answer.
+Both peers must still reply, including the Agent that uses the same Source.
+Only OCC confirms the withdrawal. The chat error does not identify its cause,
+and QA does not inspect the Sandbox or collect upstream access logs.
 
 ### OpenShell file coverage
 

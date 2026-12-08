@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { request } from "node:http";
 import { isIP } from "node:net";
 import { DEFAULT_MODEL_BASE_URL } from "../../apps/controller/src/drivers/compute/model-provider.ts";
 import {
@@ -9,10 +10,66 @@ import {
 import { createHarnessConfiguration } from "./harness-configuration.ts";
 import { createQaInstallation } from "./qa-installation.mjs";
 import { deployQaAgentAndWait } from "./qa-agent-deployment.ts";
+import { readQaHttpChatSse } from "./qa-http-chat.ts";
 import { stopQaAgent } from "./qa-repository.ts";
 import { grantQaSource, protectedText } from "./qa-secrets.ts";
 import { assertGatewayModelTurn } from "./kubernetes-real.ts";
 import { waitFor } from "./qa-wait.ts";
+
+// Withdrawal leaves Gateway chat available. Require a completed stream with a
+// turn error so a broken port forward, rejected login or timeout cannot pass.
+async function checkWithdrawalTurn(f, agent, keys, stage) {
+  const gateway = await f.gatewayUrl(agent);
+  try {
+    const nonce = `OVERRIDE_${randomUUID()}`;
+    const response = await new Promise((resolve, reject) => {
+      const chat = request(
+        `${gateway.url}/v1/chat/completions`,
+        {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${gateway.gatewayPassword}`,
+            "content-type": "application/json",
+          },
+          signal: AbortSignal.timeout(180_000),
+        },
+        resolve,
+      );
+      chat.on("error", reject);
+      chat.end(
+        JSON.stringify({
+          model: "openclaw/default",
+          stream: true,
+          messages: [{ role: "user", content: `Reply with exactly ${nonce}.` }],
+        }),
+      );
+    });
+    assert.equal(response.statusCode, 200);
+    const stream = await readQaHttpChatSse(response);
+    assert.ok(response.complete && stream.hasChunk && stream.done && !stream.malformed);
+    for (const value of [gateway.gatewayPassword, ...keys]) {
+      assert.ok(
+        ![stream.answer, ...stream.nativeErrors].some((text) => text.includes(value)),
+        "Gateway chat must not expose credentials",
+      );
+    }
+    if (stage === "before") {
+      assert.ok(
+        !stream.applicationError && stream.answer.includes(nonce),
+        "Expected a model reply",
+      );
+    } else {
+      assert.ok(
+        stream.applicationError &&
+          stream.nativeErrors.some((message) => message.trim()) &&
+          !stream.answer,
+        "Expected a Gateway turn error without an answer after withdrawal",
+      );
+    }
+  } finally {
+    await gateway.close();
+  }
+}
 
 /** Real installed Agent workflows. No model server, Compute or credential-delivery substitutes. */
 export async function verifyQaHarnessOverrides(context, artifacts, presets) {
@@ -176,6 +233,7 @@ export async function verifyQaHarnessOverrides(context, artifacts, presets) {
     const withdrawn = agents[0].agent;
     const agentPath = `${root}/agents/${withdrawn.id}`;
     const bindingPath = `${agentPath}/credential-sources/${sources[0].id}`;
+    await checkWithdrawalTurn(f, withdrawn, keys, "before");
     await f.api("POST", `${bindingPath}/withdraw`);
     const withdrawal = await waitFor("Harness source withdrawal", async () => {
       const result = await f.api("GET", `${bindingPath}/withdrawal`);
@@ -187,6 +245,7 @@ export async function verifyQaHarnessOverrides(context, artifacts, presets) {
     assert.equal(withdrawal.credentialSourceId, sources[0].id);
     assert.equal(withdrawal.reason, "CREDENTIALS_WITHDRAWN");
     assert.equal((await f.api("GET", agentPath)).activeRevisionId, withdrawal.revisionId);
+    await checkWithdrawalTurn(f, withdrawn, keys, "after");
     await Promise.all(agents.slice(1).map(({ agent }) => turn(agent)));
     await f.record(`harness-overrides-${preset}`, {
       destinations: endpoints,
@@ -202,9 +261,9 @@ export async function verifyQaHarnessOverrides(context, artifacts, presets) {
         state: withdrawal.state,
       },
       evidence:
-        "Real turns across controller restarts. OCC confirmed withdrawal and peer turns succeeded.",
+        "Real turns across controller restarts. After OCC confirmed withdrawal, the same revision returned a chat turn error. Both peers still answered.",
       limit:
-        "QA did not independently inspect the Sandbox, attempt a withdrawn turn or collect upstream logs.",
+        "The turn error does not identify its cause. QA did not inspect the Sandbox or collect upstream access logs.",
     });
   }
 }

@@ -1,15 +1,15 @@
+import {
+  admitGitHubRepositoryCredentials,
+  resolveGitHubRepositorySourceBinding,
+  stagedRepositoryRequestsApproved,
+} from "./composition/github-repository-admission.ts";
+import { sandboxDeploymentNetworkRequests } from "@openclaw-enterprise/contracts";
 import { isNativeStagedRepositoryRevision } from "@openclaw-enterprise/contracts";
 import {
-  admitStrandsBoxRepositoryCredentials,
   strandsBoxAgentModelGrant,
   supportsStrandsBoxCredentialDeployment,
 } from "./composition/strands-box-credential-admission.ts";
-import {
-  admitOpenShellRepositoryCredentials,
-  resolveOpenShellRepositoryBinding,
-  stagedRepositoryRequestsApproved,
-} from "./composition/openshell-credential-admission.ts";
-import { StrandsBoxSandboxDriver } from "./drivers/sandbox/strands-box/driver.ts";
+
 import { OpenShellTokenServiceDriver } from "./drivers/token-service/openshell/driver.ts";
 import { OCCTokenServiceDriver } from "./drivers/token-service/occ/driver.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -2372,7 +2372,7 @@ export class ControllerWorker {
                   revision,
                   source,
                   (input) =>
-                    resolveOpenShellRepositoryBinding(
+                    resolveGitHubRepositorySourceBinding(
                       this.tokenServiceDrivers?.repositoryRegistry,
                       input,
                     ),
@@ -7075,9 +7075,11 @@ export class ControllerWorker {
         !this.sandbox ||
         !this.credentialDeploymentProxy ||
         !supportsStrandsBoxCredentialDeployment({
+          deploymentGrants: revision.sandboxPolicy?.deploymentGrants,
           sandbox: this.sandbox,
           proxy: this.credentialDeploymentProxy,
           policy,
+          enforceAdmissionOptOut: false,
         }))
     ) {
       throw new DependencyUnavailableError("The whole-Agent model grant is no longer approved.");
@@ -7100,7 +7102,10 @@ export class ControllerWorker {
           revision,
           source,
           (input) =>
-            resolveOpenShellRepositoryBinding(this.tokenServiceDrivers?.repositoryRegistry, input),
+            resolveGitHubRepositorySourceBinding(
+              this.tokenServiceDrivers?.repositoryRegistry,
+              input,
+            ),
         )
       ) {
         throw new DependencyUnavailableError("The staged Repository authority is unavailable.");
@@ -7187,17 +7192,28 @@ export class ControllerWorker {
           this.tokenServiceDrivers?.installation.repositoryNetworkPolicyCeiling ??
           [],
         sandbox: this.sandbox,
+        enforceAdmissionOptOut: false,
       };
-      const configured =
-        this.sandbox instanceof StrandsBoxSandboxDriver
-          ? admitStrandsBoxRepositoryCredentials
-          : admitOpenShellRepositoryCredentials;
-      const matches = (
-        live
-          ? live.admit(repositoryInput)
-          : configured(this.tokenServiceDrivers?.repositoryRegistry, repositoryInput)
-      )?.credentialRequests;
-      if (!stagedRepositoryRequestsApproved(policy, repositoryBinding.bindingRef, matches)) {
+      const admittedRepository = live
+        ? live.admit(repositoryInput)
+        : admitGitHubRepositoryCredentials(
+            this.tokenServiceDrivers?.repositoryRegistry,
+            repositoryInput,
+          );
+      const matches = admittedRepository?.credentialRequests;
+      const savedActionsDownloads = sandboxDeploymentNetworkRequests(
+        revision.sandboxPolicy?.deploymentGrants ?? [],
+      );
+      const approvedActionsDownloads = sandboxDeploymentNetworkRequests(
+        admittedRepository?.deploymentNetworkGrants ?? [],
+      );
+
+      if (
+        !stagedRepositoryRequestsApproved(policy, repositoryBinding.bindingRef, matches) ||
+        !savedActionsDownloads.every((saved) =>
+          approvedActionsDownloads.some((allowed) => isDeepStrictEqual(saved, allowed)),
+        )
+      ) {
         throw new DependencyUnavailableError("The staged Repository policy is no longer approved.");
       }
     }

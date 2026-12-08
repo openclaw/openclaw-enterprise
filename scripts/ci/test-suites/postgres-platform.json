@@ -228,7 +228,12 @@
     {
       "path": "tests/integration/postgres-staged-github-source-admission.test.ts",
       "expectedTests": [
-        "Agent deployment enrolls one shared GitHub App Source and freezes each Agent's Repository grants"
+        "Agent deployment enrolls one shared GitHub App Source and freezes each Agent's Repository grants",
+        "GitHub Actions deployment grants: OpenShell admission and saved-policy recovery",
+        "GitHub Actions deployment grants: Strands Box default admission and saved-policy recovery",
+        "GitHub Actions deployment grants: Strands Box cluster CIDR exclusions",
+        "GitHub Actions deployment grants: Strands Box admission opt-out",
+        "GitHub Actions deployment grants: Strands Box pinned endpoints"
       ]
     },
     {

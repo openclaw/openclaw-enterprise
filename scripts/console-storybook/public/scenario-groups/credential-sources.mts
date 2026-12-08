@@ -384,6 +384,20 @@ export const credentialSourceScenarios = {
       "The first simulated inventory read fails. Retry Source list makes another read without creating a Source or Agent.",
     steps: ["Select Retry Source list and confirm Research model becomes available."],
   },
+  createModelDeliveryUnavailable: {
+    group: "Pages/Create Agent",
+    name: "Dedicated model delivery unavailable",
+    path: create,
+    dedicatedModelDelivery: null,
+    openclawExecutionModes: ["embedded"],
+    actions: form,
+    description:
+      "The Installation answered the capability check but cannot deliver Dedicated model credentials. The form explains why it cannot accept a new key.",
+    steps: [
+      "Switch between API key and Service Accounts. Neither choice should ask for a value.",
+      "Select API key and switch to OpenClaw. Embedded delivery is unavailable too.",
+    ],
+  },
   createExistingSourceNoMatch: {
     group: "Pages/Create Agent",
     name: "No eligible model Credential Source",
