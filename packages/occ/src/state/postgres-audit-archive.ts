@@ -3,6 +3,7 @@ import type pg from "pg";
 import type { ArchiveProgress, createArchiveWriter } from "./audit-archive-storage.ts";
 import {
   archiveSha256,
+  archiveRetryCode,
   createArchiveCatalogReader,
   checkArchiveDeadline,
   writeArchiveBatch,
@@ -264,13 +265,15 @@ export class PostgresAuditArchiveWorker {
           throw new Error("Archive source changed before publication.");
         }
         await client.query(
-          `UPDATE occ.audit_archive_state SET generation=$2,catalog_key=$3,catalog_sha256=$4,batch_id=$5,job_id=NULL,job_ids=NULL,job_failures=0,job_abandon=false WHERE installation_id=$1`,
+          `UPDATE occ.audit_archive_state SET generation=$2,catalog_key=$3,catalog_sha256=$4,batch_id=$5,scan_at=$6::timestamptz,scan_id=$7,job_id=NULL,job_ids=NULL,job_failures=0,job_abandon=false WHERE installation_id=$1`,
           [
             state.installation_id,
             next.generation,
             next.catalog.key,
             next.catalog.sha256,
             next.batchId,
+            rows.at(-1)!.occurredAt,
+            rows.at(-1)!.id,
           ],
         );
         await client.query("COMMIT");
@@ -297,7 +300,8 @@ export class PostgresAuditArchiveWorker {
       this.update({ pendingEvents: 0, oldestPendingAt: null, reasonCode: null });
     } catch (error) {
       const code =
-        typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
+        archiveRetryCode(error) ??
+        (typeof error === "object" && error !== null && "code" in error ? String(error.code) : "");
       if (
         client &&
         locked &&
@@ -459,23 +463,41 @@ export class PostgresAuditArchiveWorker {
         }
       }
     } catch (error) {
-      if (
-        s.batch_rows === 1 &&
-        error instanceof Error &&
-        "code" in error &&
-        error.code === "AUDIT_ARCHIVE_BUDGET_EXCEEDED"
-      ) {
-        const row = result.rows[0]!;
-        await c.query(
-          "UPDATE occ.audit_archive_state SET scan_at=$2::timestamptz,scan_id=$3 WHERE installation_id=$1 AND job_id IS NULL AND generation=$4",
-          [s.installation_id, row.occurredAt, row.id, s.generation],
-        );
+      const code =
+        archiveRetryCode(error) ??
+        (error instanceof Error && "code" in error ? String(error.code) : "");
+      if (code !== "EIO" && code !== "ETIMEDOUT" && code !== "AUDIT_ARCHIVE_BUDGET_EXCEEDED") {
+        throw error;
       }
-      throw error;
+      const row = result.rows[0]!;
+      const updated = await c.query<{ deferred: boolean }>(
+        `UPDATE occ.audit_archive_state SET
+          scan_at=CASE WHEN batch_rows=1 AND ($5::boolean OR job_failures>=1) THEN $2::timestamptz ELSE scan_at END,
+          scan_id=CASE WHEN batch_rows=1 AND ($5::boolean OR job_failures>=1) THEN $3 ELSE scan_id END,
+          job_failures=CASE WHEN batch_rows>1 OR $5::boolean OR job_failures>=1 THEN 0 ELSE job_failures+1 END,
+          batch_rows=greatest(1,batch_rows/2)
+          WHERE installation_id=$1 AND job_id IS NULL AND generation=$4
+          RETURNING scan_at=$2::timestamptz AND scan_id=$3 AS deferred`,
+        [
+          s.installation_id,
+          row.occurredAt,
+          row.id,
+          s.generation,
+          code === "AUDIT_ARCHIVE_BUDGET_EXCEEDED",
+        ],
+      );
+      this.failure(
+        updated.rows[0]?.deferred
+          ? "AUDIT_ARCHIVE_RETRY_DEFERRED"
+          : code === "AUDIT_ARCHIVE_BUDGET_EXCEEDED"
+            ? code
+            : "AUDIT_ARCHIVE_FAILED",
+      );
+      return;
     }
     const last = result.rows.at(-1)!;
     await c.query(
-      `UPDATE occ.audit_archive_state SET scan_at=$2::timestamptz,scan_id=$3,job_id=$4,job_ids=$5 WHERE installation_id=$1 AND job_id IS NULL AND cleanup_epoch IS NULL AND generation=$6`,
+      `UPDATE occ.audit_archive_state SET scan_at=CASE WHEN $4::uuid IS NULL THEN $2::timestamptz ELSE scan_at END,scan_id=CASE WHEN $4::uuid IS NULL THEN $3 ELSE scan_id END,job_id=$4,job_ids=$5,job_failures=0 WHERE installation_id=$1 AND job_id IS NULL AND cleanup_epoch IS NULL AND generation=$6`,
       [
         s.installation_id,
         last.occurredAt,
@@ -528,8 +550,8 @@ export class PostgresAuditArchiveWorker {
       await this.verifyVolume(c, s);
       await c.query(
         `UPDATE occ.audit_archive_state a SET
-        scan_at=CASE WHEN job_abandon AND cardinality(job_ids)>1 AND EXISTS(SELECT 1 FROM occ.audit_events e WHERE e.id=ANY(a.job_ids)) THEN (SELECT min(e.occurred_at) FROM occ.audit_events e WHERE e.id=ANY(a.job_ids)) ELSE scan_at END,
-        scan_id=CASE WHEN job_abandon AND cardinality(job_ids)>1 AND EXISTS(SELECT 1 FROM occ.audit_events e WHERE e.id=ANY(a.job_ids)) THEN '' ELSE scan_id END,
+        scan_at=CASE WHEN job_abandon AND cardinality(job_ids)=1 AND EXISTS(SELECT 1 FROM occ.audit_events e WHERE e.id=a.job_ids[1]) THEN (SELECT e.occurred_at FROM occ.audit_events e WHERE e.id=a.job_ids[1]) ELSE scan_at END,
+        scan_id=CASE WHEN job_abandon AND cardinality(job_ids)=1 AND EXISTS(SELECT 1 FROM occ.audit_events e WHERE e.id=a.job_ids[1]) THEN a.job_ids[1] ELSE scan_id END,
         job_id=NULL,job_ids=NULL,job_failures=0,job_abandon=false WHERE installation_id=$1 AND job_id=$2 AND batch_id IS DISTINCT FROM $2::uuid`,
         [s.installation_id, s.job_id],
       );

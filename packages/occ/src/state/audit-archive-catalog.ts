@@ -121,6 +121,29 @@ export function checkArchiveDeadline(deadline: number): void {
 }
 const budgetError = (e: unknown) =>
   e instanceof Error && "code" in e && e.code === "AUDIT_ARCHIVE_BUDGET_EXCEEDED";
+type RetryCode = "EIO" | "ETIMEDOUT";
+const retryableReads = new WeakMap<object, RetryCode>();
+/** Internal classification; supplier messages and codes are never added to the public error. */
+export function archiveRetryCode(error: unknown): RetryCode | undefined {
+  if (typeof error !== "object" || error === null) {
+    return undefined;
+  }
+  const remembered = retryableReads.get(error);
+  if (remembered) {
+    return remembered;
+  }
+  const code = "code" in error ? error.code : undefined;
+  return code === "EIO" || code === "ETIMEDOUT" ? code : undefined;
+}
+function readFailure(error: unknown): never {
+  const code = archiveRetryCode(error);
+  if (code) {
+    const safe = new DependencyUnavailableError("Archived audit evidence is unavailable.");
+    retryableReads.set(safe, code);
+    throw safe;
+  }
+  return fail();
+}
 async function verified(
   reader: Reader,
   location: string,
@@ -140,7 +163,7 @@ async function verified(
     if (budgetError(error)) {
       throw error;
     }
-    return fail();
+    return readFailure(error);
   }
 }
 async function readJson<T>(
@@ -154,7 +177,7 @@ async function readJson<T>(
       Buffer.from(await verified(reader, location, ref, max)).toString("utf8"),
     ) as T;
   } catch (error) {
-    if (budgetError(error)) {
+    if (budgetError(error) || archiveRetryCode(error)) {
       throw error;
     }
     return fail();
@@ -181,7 +204,7 @@ async function put(
   try {
     await verified(writer, location, { key, sha256 }, Math.max(MAX_NODE, bytes.byteLength));
   } catch (error) {
-    if (budgetError(error)) {
+    if (budgetError(error) || archiveRetryCode(error)) {
       throw error;
     }
     if (exists) {

@@ -29,13 +29,9 @@ GRANT SELECT, INSERT, UPDATE ON occ.audit_archive_state TO occ_app;
 --> statement-breakpoint
 CREATE FUNCTION occ.invalidate_audit_archive() RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,occ,pg_temp AS $$
-  UPDATE occ.audit_archive_state s SET cleanup_epoch=epoch, epoch=gen_random_uuid(),
+  UPDATE occ.audit_archive_state SET cleanup_epoch=epoch, epoch=gen_random_uuid(),
     generation=generation+1, catalog_key=NULL, catalog_sha256=NULL, batch_id=NULL,
-    -- A reserved page has not necessarily published. Reconsider it in the next epoch.
-    scan_at=CASE WHEN job_id IS NOT NULL AND EXISTS (SELECT 1 FROM occ.audit_events e WHERE e.id=ANY(s.job_ids))
-      THEN (SELECT min(e.occurred_at) FROM occ.audit_events e WHERE e.id=ANY(s.job_ids)) ELSE scan_at END,
-    scan_id=CASE WHEN job_id IS NOT NULL AND EXISTS (SELECT 1 FROM occ.audit_events e WHERE e.id=ANY(s.job_ids))
-      THEN '' ELSE scan_id END,
+    -- Reservation never advances the committed (time,id) scan cursor.
     job_id=NULL, job_ids=NULL, job_failures=0, job_abandon=false
   WHERE cleanup_epoch IS NULL AND (catalog_key IS NOT NULL OR job_id IS NOT NULL)
 $$;

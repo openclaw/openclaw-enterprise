@@ -1,7 +1,7 @@
 ---
 created: "2026-12-08"
 updated: "2026-12-08"
-last_updated_session: "authoring-run/8ca35036-5dc9-4a6c-bdad-8f5f139c48b0"
+last_updated_session: "authoring-run/e41a1dae-5ced-41de-85dd-ea97e5c78bdd"
 ---
 
 # Audit archive publication flow
@@ -45,7 +45,7 @@ graph TD
 
 ### 1. State selects one recoverable job
 
-`packages/occ/src/state/postgres-audit-archive.ts:PostgresAuditArchiveWorker.runOnce` takes a session advisory lease, checks capacity and reserves 16 MiB of working space. It resumes the single durable job or selects at most 128 committed rows by age or combined audit-event and descriptor relation pressure. Lifecycle-ineligible rows are filtered before the limit. Each `(occurred_at,id)` sweep has a fixed upper watermark, so sustained new arrivals cannot prevent a later sweep from revisiting backdated commits. Selection and cleanup share the pass deadline. The worker does not read protected payload tables or replay Agent work.
+`packages/occ/src/state/postgres-audit-archive.ts:PostgresAuditArchiveWorker.runOnce` takes a session advisory lease, checks capacity and reserves 16 MiB of working space. It resumes the single durable job or selects at most 128 committed rows by age or combined audit-event and descriptor relation pressure. Lifecycle-ineligible rows are filtered before the limit. Each `(occurred_at,id)` sweep has a fixed upper watermark, so sustained new arrivals cannot prevent a later sweep from revisiting backdated commits. Reservation leaves the committed scan cursor unchanged; publication or a verified no-op advances it. Selection and cleanup share the pass deadline. The worker does not read protected payload tables or replay Agent work.
 
 ### 2. The writer verifies immutable files
 
@@ -53,11 +53,11 @@ graph TD
 
 ### 3. State commits the catalog generation
 
-`packages/occ/src/state/postgres-audit-archive.ts:PostgresAuditArchiveWorker.runOnce` locks the singleton pointer and source events, checks the job ID, generation, exact source, retention deadline and deleted-Agent disposition, then atomically publishes the catalog and clears the job. A lost reply is reconciled by the batch ID. A timeout, or two retryable I/O failures, durably marks the job for bounded cleanup and reduces its row limit. Restart resumes cleanup before selecting smaller work. A repeatedly failing single row is reported and revisited on a later sweep while its SQL original remains available. Disk-full failures leave the job retryable. If a retry finds a damaged unpublished file, State removes that job only after proving it unpublished, then reschedules the retained SQL source.
+`packages/occ/src/state/postgres-audit-archive.ts:PostgresAuditArchiveWorker.runOnce` locks the singleton pointer and source events, checks the job ID, generation, exact source, retention deadline and deleted-Agent disposition, then atomically publishes the catalog, advances the scan and clears the job. A lost reply is reconciled by the batch ID. A timeout, or two retryable I/O failures, durably marks the job for bounded cleanup and reduces its row limit. Restart resumes cleanup before selecting smaller work at the exact pre-reservation cursor. Returned retryable catalog-read failures also reduce selection size. A repeatedly failing single row is reported as deferred, never counted as archived, and revisited on a later sweep while its SQL original remains available. Public errors conceal storage diagnostics. Disk-full failures leave the job retryable. Damaged unpublished files are removed only after State proves the job unpublished.
 
 ### 4. Lifecycle invalidates before removal
 
-`migrations/0135_audit_archive.sql:invalidate_audit_archive` clears the pointer in the same transaction as accepted purge or an actual metadata deletion. The original SQL rows remain under the existing lifecycle and provide the read fallback for unaffected evidence. Invalidation retains the sweep and scan position, rewinding an unpublished reserved page, so routine expiry cannot repeatedly restart the backlog. The retired epoch is not readable and is removed in bounded passes. Before SQL originals can be reclaimed, lifecycle handling must selectively replace affected segments and preserve all unrelated archive-only evidence. The writer verifies the volume identity recorded in PostgreSQL against the immutable on-volume marker before accepting cleanup, including an absent epoch, and removes the unreferenced epoch in batches; purge cannot report completion while cleanup is pending. A missing disk delays cleanup and purge completion, while accepted deletion still blocks access.
+`migrations/0135_audit_archive.sql:invalidate_audit_archive` clears the pointer in the same transaction as accepted purge or an actual metadata deletion. The original SQL rows remain under the existing lifecycle and provide the read fallback for unaffected evidence. Invalidation retains the exact committed sweep and scan position, including timestamp ties. The retired epoch is not readable and is removed in bounded passes. Before SQL originals can be reclaimed, lifecycle handling must selectively replace affected segments and preserve all unrelated archive-only evidence. The writer verifies the volume identity recorded in PostgreSQL against the immutable on-volume marker before accepting cleanup, including an absent epoch, and removes the unreferenced epoch in batches; purge cannot report completion while cleanup is pending. A missing disk delays cleanup and purge completion, while accepted deletion still blocks access.
 
 ### 5. The next reader receives a fenced snapshot
 
@@ -80,6 +80,8 @@ graph TD
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-08 12:40: Trace exact reservation cursors and retryable catalog reads. (authoring-run/e41a1dae-5ced-41de-85dd-ea97e5c78bdd - ec14638560761000c968fa903cb6fd22c3f90da3)
 
 - 2026-12-08 12:27: Trace expiry progress, bounded retry fallback and ancestor durability. (authoring-run/8ca35036-5dc9-4a6c-bdad-8f5f139c48b0 - 51ea9fc9821b46d5f88313abd0c636abea9c2674)
 

@@ -1013,7 +1013,8 @@ test(
             [backdated, source.id],
           );
           let revisited = false;
-          for (let i = 0; i < 6 && !revisited; i++) {
+          // A partially archived page can require a separate verified no-op pass.
+          for (let i = 0; i < 10 && !revisited; i++) {
             await seedPage(128, "0 seconds");
             const forward = (
               await pool.query(
