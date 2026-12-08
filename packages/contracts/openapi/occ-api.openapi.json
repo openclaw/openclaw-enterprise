@@ -40493,10 +40493,10 @@
                                     "type": "string"
                                   },
                                   "host": {
-                                    "description": "DNS hostname or permitted single-label wildcard. Grants allow access; omitted destinations stay denied.",
+                                    "description": "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
                                     "maxLength": 253,
                                     "minLength": 1,
-                                    "pattern": "^(\\*\\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+                                    "pattern": "^[a-z0-9*.-]+$",
                                     "title": "Destination hostname",
                                     "type": "string"
                                   },
@@ -41276,10 +41276,10 @@
                                 "type": "string"
                               },
                               "host": {
-                                "description": "DNS hostname or permitted single-label wildcard. Grants allow access; omitted destinations stay denied.",
+                                "description": "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
                                 "maxLength": 253,
                                 "minLength": 1,
-                                "pattern": "^(\\*\\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+                                "pattern": "^[a-z0-9*.-]+$",
                                 "title": "Destination hostname",
                                 "type": "string"
                               },
@@ -41477,10 +41477,10 @@
                                     "type": "string"
                                   },
                                   "host": {
-                                    "description": "DNS hostname or permitted single-label wildcard. Grants allow access; omitted destinations stay denied.",
+                                    "description": "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
                                     "maxLength": 253,
                                     "minLength": 1,
-                                    "pattern": "^(\\*\\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+                                    "pattern": "^[a-z0-9*.-]+$",
                                     "title": "Destination hostname",
                                     "type": "string"
                                   },
@@ -41898,10 +41898,10 @@
                           "type": "string"
                         },
                         "host": {
-                          "description": "DNS hostname or permitted single-label wildcard. Grants allow access; omitted destinations stay denied.",
+                          "description": "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
                           "maxLength": 253,
                           "minLength": 1,
-                          "pattern": "^(\\*\\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+                          "pattern": "^[a-z0-9*.-]+$",
                           "title": "Destination hostname",
                           "type": "string"
                         },
@@ -42042,10 +42042,10 @@
                                 "type": "string"
                               },
                               "host": {
-                                "description": "DNS hostname or permitted single-label wildcard. Grants allow access; omitted destinations stay denied.",
+                                "description": "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
                                 "maxLength": 253,
                                 "minLength": 1,
-                                "pattern": "^(\\*\\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+                                "pattern": "^[a-z0-9*.-]+$",
                                 "title": "Destination hostname",
                                 "type": "string"
                               },
@@ -42402,10 +42402,10 @@
                           "type": "string"
                         },
                         "host": {
-                          "description": "DNS hostname or permitted single-label wildcard. Grants allow access; omitted destinations stay denied.",
+                          "description": "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
                           "maxLength": 253,
                           "minLength": 1,
-                          "pattern": "^(\\*\\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+                          "pattern": "^[a-z0-9*.-]+$",
                           "title": "Destination hostname",
                           "type": "string"
                         },
@@ -42507,10 +42507,10 @@
                                 "type": "string"
                               },
                               "host": {
-                                "description": "DNS hostname or permitted single-label wildcard. Grants allow access; omitted destinations stay denied.",
+                                "description": "DNS hostname or pattern supported by the selected Sandbox Driver. Omitted destinations stay denied.",
                                 "maxLength": 253,
                                 "minLength": 1,
-                                "pattern": "^(\\*\\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+                                "pattern": "^[a-z0-9*.-]+$",
                                 "title": "Destination hostname",
                                 "type": "string"
                               },

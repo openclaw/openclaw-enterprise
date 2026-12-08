@@ -1,3 +1,4 @@
+import { isLabelGlob } from "@openclaw-enterprise/contracts";
 import { validateSandboxDeploymentNetworkGrants } from "@openclaw-enterprise/contracts";
 import { gatewayRoutingHostname } from "../../compute/kubernetes/gateway-routing-hostname.ts";
 import { managedNamespaceName } from "../../compute/kubernetes/namespace-name.ts";
@@ -639,7 +640,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
     this.id = selection.id;
     this.authentication = immutableCopy(selection.authentication);
     if (this.agentResponsesGrant) {
-      this.networkPolicy = Object.freeze({ wildcards: false, portRanges: false, live: false });
+      this.networkPolicy = Object.freeze({ wildcards: true, portRanges: false, live: false });
       this.admitNetworkPolicy = (additions, version, defaults = {}, scope) => {
         const deploymentGrants = scope?.deploymentGrants ?? [];
         validateSandboxDeploymentNetworkGrants(deploymentGrants);
@@ -649,6 +650,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
             deploymentGrants.some(
               (grant) =>
                 grant.subject !== "agent" ||
+                !isLabelGlob(grant.host) ||
                 grant.ports.some(({ from, to }) => from !== 443 || to !== 443),
             ))
         ) {

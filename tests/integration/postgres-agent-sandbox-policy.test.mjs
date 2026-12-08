@@ -146,6 +146,30 @@ test(
     const cases = [
       { name: "empty", ceiling: [], input: [], allowed: true },
       { name: "within ceiling", ceiling: [grant], input: [grant], allowed: true },
+      {
+        name: "wildcard within ceiling",
+        ceiling: [{ ...grant, host: "build-*.example.org" }],
+        input: [{ ...grant, host: "build-prod*.example.org" }],
+        allowed: true,
+      },
+      {
+        name: "wildcard exact legacy grant",
+        ceiling: [{ ...grant, host: "build-*.example.org" }],
+        input: [{ ...grant, host: "build-prod.example.org" }],
+        allowed: true,
+      },
+      {
+        name: "wildcard cross label",
+        ceiling: [{ ...grant, host: "build-*.example.org" }],
+        input: [{ ...grant, host: "build-prod.extra.example.org" }],
+        code: "OUTSIDE_CEILING",
+      },
+      {
+        name: "wildcard broader than ceiling",
+        ceiling: [{ ...grant, host: "build-*.example.org" }],
+        input: [{ ...grant, host: "*.example.org" }],
+        code: "OUTSIDE_CEILING",
+      },
       { name: "explicit over ceiling", ceiling: [], input: [grant], code: "OUTSIDE_CEILING" },
       { name: "Driver adds over ceiling", ceiling: [], input: [], replacement: [grant] },
       { name: "Driver adds within ceiling", ceiling: [grant], input: [], replacement: [grant] },

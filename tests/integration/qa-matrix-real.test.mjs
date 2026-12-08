@@ -339,6 +339,26 @@ test(
         "openshell-optional-plugin-withdrawal",
       );
     }
+    if (selection.sandboxGithubActions) {
+      await stage(
+        context,
+        "kubernetes/Codex/OpenShell+StrandsBox",
+        "managed GitHub Actions logs and artifact bytes through real Agent turns",
+        async () => {
+          const env = { ...process.env, OCC_TEST_SANDBOX_ACTIONS_REAL: "1" };
+          delete env.NODE_TEST_CONTEXT;
+          const result = await promisify(execFile)(
+            process.execPath,
+            ["--test", "tests/integration/sandbox-github-actions-real.test.ts"],
+            { env, timeout: 1_800_000, maxBuffer: 1024 * 1024 },
+          );
+          assert.match(result.stdout, /\btests 2(?:\r?\n|$)/);
+          assert.match(result.stdout, /(?:skipped|skip) 0/);
+          context.diagnostic(result.stdout);
+        },
+        "sandbox-github-actions",
+      );
+    }
     if (selection.tokenServiceAgent) {
       await stage(
         context,

@@ -278,6 +278,16 @@ becomes `RUNTIME_LOGS_SANDBOX_NOT_FOUND`. See
 
 ### Private CAs for Gateway peers
 
+For inspected workspace-node traffic, configure supervisor trust with the OCE
+Gateway CA's public `ca.crt` ConfigMap through
+`supervisor.network.additionalCaConfigMapName`; workload trust alone is insufficient.
+Keep TLS inspection and certificate verification enabled.
+
+Kubernetes-only `occ dev up` configures this trust before returning ready.
+Operators configure [additional destination CAs](https://github.com/ai-openshell/openshell/blob/v0.1.11/deploy/helm/openshell/README.md#additional-destination-cas).
+After bundle changes, restart the OpenShell Gateway and redeploy affected Agents.
+Never include private keys.
+
 If both `pkiInitJob.enabled` and `certManager.enabled` are false and the Gateway container does not trust the issuing CA, set:
 
 ```yaml
