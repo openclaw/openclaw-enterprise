@@ -737,6 +737,8 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         }),
         drivers: withInstallationSecret(active.runtime, driver),
         githubAppIssuerOptions: { apiOrigin, ca: tls.ca, clock },
+        // Keep the claim valid across the simulated five-second status read.
+        ...(scenario.kind === "withdrawal" && { leaseDurationMs: 30_000 }),
         ...(scenario.kind === "discovery" && {
           onHealthy: async () => {
             ready.resolve();
@@ -2850,6 +2852,20 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           ]) {
             const work = await maintain(observe, "DEPENDENCY_UNAVAILABLE");
             assert.notEqual(work?.state, "failed_permanent");
+          }
+          // Let the failed read cross the deadline in the same turn, before the timeout
+          // callback can run. The same answer must retire the revision only when timely.
+          const now = performance.now.bind(performance);
+          let elapsed = 0;
+          const monotonic = t.mock.method(performance, "now", () => now() + elapsed);
+          try {
+            await maintain(async () => {
+              elapsed = 5_000;
+              return expiredStatus();
+            }, "DEPENDENCY_UNAVAILABLE");
+            assert.equal(await queue.findWork(repositoryRetirementWorkKey(revisionId)), undefined);
+          } finally {
+            monotonic.mock.restore();
           }
           // An expired OAuth token ends the revision as the unblocked pass does.
           const expired = await maintain(expiredStatus, "CREDENTIAL_SOURCE_VERSION_CHANGED");

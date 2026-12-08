@@ -1,7 +1,7 @@
 ---
 created: "2026-11-18"
-updated: "2026-12-07"
-last_updated_session: "authoring-run/984eb01d-63a7-45ea-9d52-3e414c304022"
+updated: "2026-12-08"
+last_updated_session: "authoring-run/1fb47cbe-abfb-4e00-b62d-55d9a4f15604"
 ---
 
 # Run the Strands Box companion
@@ -190,8 +190,9 @@ first. Box can pick up a projected replacement on its next lookup.
 
 `StrandsBoxCredentialProxyDriver` sets `requiresRuntimeRetirementForWithdrawal: true`.
 During maintenance with a pending non-model withdrawal, the [Worker](../../apps/controller/src/worker.ts)
-can wait up to five seconds for `observeCredentialDeployment`. Only a timely `failed` result
-triggers a credential failure here. Claim loss and Compute ownership failures propagate.
+limits `observeCredentialDeployment` to five seconds. It checks elapsed time even if the timer
+has not fired. Only a `failed` result received before the deadline triggers a credential failure.
+Claim loss and Compute ownership failures propagate.
 
 For a published revision, the Worker records terminal credential failure and queues
 retirement in one `READ COMMITTED` transaction under the Namespace and Agent locks.
@@ -289,6 +290,7 @@ Inspect revision and Pod status. Keep bearer headers and Secret values out of lo
 
 ## Changelog
 
+- 2026-12-08 03:28: Clarify the status deadline. (authoring-run/1fb47cbe-abfb-4e00-b62d-55d9a4f15604 - a996dbc76edec11dd3bf850770f528ec1441c62c)
 - 2026-12-07 20:50: Describe public HTTPS and pinned endpoint policy adoption. (authoring-run/984eb01d-63a7-45ea-9d52-3e414c304022 - ff701c434235464ccc64ddc28a54793bab8bec8a)
 - 2026-12-07 18:05: Clarify retirement transactions. (authoring-run/886a784e-5ca1-412c-8940-70ecd55c319e - 42275c20ac56db2291b23aed5c6450686ceb633a)
 
