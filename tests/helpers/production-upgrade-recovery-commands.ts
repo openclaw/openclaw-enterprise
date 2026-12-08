@@ -379,6 +379,32 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
         log("migration");
         state.version = journalInteger(state.version, "Helm revision", 1) + 1;
         copyFileSync(requiredArg("--values"), join(root, "live-values"));
+        if (take("fail-after-archive-claim")) {
+          const rendered = await standInChart(
+            tools,
+            requiredArg("--values"),
+            Boolean(state.preflightPolicy),
+            state.initializationResources,
+            state.recoveryCandidateResources,
+            Boolean(state.installationSuccessor),
+          );
+          const claim = renderedDocuments(rendered).find(
+            (item) => optionalField(item, "kind") === "PersistentVolumeClaim",
+          );
+          assert.ok(claim, "the submitted attempt must provision an archive claim");
+          state.retainedArchiveClaim = {
+            ...properties(structuredClone(claim)),
+            metadata: {
+              ...record(field(claim, "metadata"), "archive claim metadata"),
+              namespace: "system",
+              uid: "archive-claim-uid",
+              resourceVersion: "1",
+            },
+          };
+          state.helmStatus = "failed";
+          save();
+          return fail(9);
+        }
         if (take("fail-migration")) {
           state.helmStatus = "failed";
           save();
@@ -480,6 +506,21 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
         }
       }
     } else if (tool === "kubectl") {
+      if (args.includes("get") && args.includes("configmap/openclaw-enterprise-audit-archive")) {
+        const baseline = list(state.recoveryBaselineResources ?? [], "baseline archive resources");
+        const identity =
+          state.liveArchiveIdentity ??
+          baseline.find(
+            (item) =>
+              optionalField(item, "kind") === "ConfigMap" &&
+              optionalField(optionalField(item, "metadata"), "name") ===
+                "openclaw-enterprise-audit-archive",
+          );
+        if (identity) {
+          out(identity);
+        }
+        return io.exit(0);
+      }
       if (
         args.includes("get") &&
         args.includes("persistentvolumeclaim/openclaw-enterprise-audit-archive")

@@ -11,6 +11,7 @@
 {{- if $record -}}
 {{- $labels := $record.metadata.labels | default dict -}}
 {{- if not (and (eq (index $labels "app.kubernetes.io/instance") .Release.Name) (eq (index $labels "app.kubernetes.io/component") "audit-archive") (eq (index $labels "app.kubernetes.io/managed-by") "Helm")) -}}{{- fail "the archive identity ConfigMap is not owned by this release" -}}{{- end -}}
+{{- include "openclaw.auditArchive.validateIdentity" (dict "root" . "identity" $record.data) -}}
 {{- $record.data | toJson -}}
 {{- else -}}
 {{- /* Preserve a claim created by an earlier archive chart. */ -}}
@@ -22,15 +23,26 @@
 {{- $claim := "" -}}{{- $location := "" -}}
 {{- range $volume := $deployment.spec.template.spec.volumes -}}{{- if eq $volume.name "archive" -}}{{- $claim = $volume.persistentVolumeClaim.claimName -}}{{- end -}}{{- end -}}
 {{- range $container := $deployment.spec.template.spec.containers -}}{{- if eq $container.name "writer" -}}{{- range $env := $container.env -}}{{- if eq $env.name "OCC_AUDIT_ARCHIVE_LOCATION_ID" -}}{{- $location = $env.value -}}{{- end -}}{{- end -}}{{- end -}}{{- end -}}
-{{- dict "claim" $claim "locationId" $location "managed" (index $annotations "openclaw.dev/archive-claim-managed") "size" (index $annotations "openclaw.dev/archive-size") "storageClass" (index $annotations "openclaw.dev/archive-storage-class") | toJson -}}
+{{- $identity := dict "claim" $claim "locationId" $location "managed" (index $annotations "openclaw.dev/archive-claim-managed") "size" (index $annotations "openclaw.dev/archive-size") "storageClass" (index $annotations "openclaw.dev/archive-storage-class") -}}
+{{- include "openclaw.auditArchive.validateIdentity" (dict "root" . "identity" $identity) -}}{{- $identity | toJson -}}
 {{- end -}}{{- end -}}{{- end -}}{{- end -}}
+{{- end -}}
+{{- define "openclaw.auditArchive.validateIdentity" -}}
+{{- $id := .identity | default dict -}}{{- $root := .root -}}{{- $managed := $id.managed -}}
+{{- if or (not (has $managed (list "true" "false"))) (not (kindIs "string" $id.claim)) (not $id.claim) (not (kindIs "string" $id.locationId)) (not (regexMatch "^[a-z0-9][a-z0-9_-]{0,63}$" $id.locationId)) (not (kindIs "string" $id.size)) (not $id.size) (not (kindIs "string" $id.storageClass)) -}}{{- fail "the active archive identity is invalid" -}}{{- end -}}
+{{- include "openclaw.validateResourceName" (dict "label" "active archive claim" "value" $id.claim) -}}
+{{- if and (eq $managed "true") (ne $id.claim "openclaw-enterprise-audit-archive") -}}{{- fail "the managed archive identity has a conflicting claim" -}}{{- end -}}
+{{- if hasKey $root.Values.auditArchive "_provisionClaim" -}}
+{{- $a := $root.Values.auditArchive -}}{{- $expectedClaim := default "openclaw-enterprise-audit-archive" $a.existingClaim -}}{{- $expectedManaged := ternary "false" "true" (not (empty $a.existingClaim)) -}}
+{{- if or $a._provisionClaim (ne $id.claim $expectedClaim) (ne $managed $expectedManaged) (ne $id.locationId $a.locationId) (ne $id.size (toString $a.size)) (and (ne $id.storageClass $a.storageClass) (not (and (eq $a.storageClass "-") (eq $id.storageClass "")))) -}}{{- fail "the live archive identity differs from the frozen upgrade candidate" -}}{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- define "openclaw.auditArchive.enabled" -}}
 {{- include "openclaw.auditArchive.normalize" . -}}
 {{- $archive := .Values.auditArchive | default dict -}}
 {{- if eq (toString $archive.enabled) "true" -}}true
 {{- else if eq (toString $archive.enabled) "auto" -}}
-{{- if or .Release.IsInstall (include "openclaw.auditArchive.existing" .) -}}true{{- end -}}
+{{- if and (not .Values.installation.argoCD) (or .Release.IsInstall (include "openclaw.auditArchive.existing" .)) -}}true{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- define "openclaw.auditArchive.claim" -}}
@@ -45,7 +57,7 @@
 {{- else if not .Values.auditArchive.existingClaim -}}true{{- end -}}
 {{- end -}}
 {{- define "openclaw.auditArchive.size" -}}
-{{- $size := toString .Values.auditArchive.size -}}{{- $existing := include "openclaw.auditArchive.existing" . -}}{{- if and $existing (eq $size "10Gi") -}}{{- $size = default $size (fromJson $existing).size -}}{{- else if not $existing -}}{{- $retained := include "openclaw.auditArchive.retained" . -}}{{- if $retained -}}{{- $active := (fromJson $retained).spec.resources.requests.storage -}}{{- if and (ne $size "10Gi") (ne $size $active) -}}{{- fail "auditArchive.size cannot change a retained archive claim" -}}{{- end -}}{{- $size = $active -}}{{- end -}}{{- end -}}{{- $size -}}
+{{- $size := toString .Values.auditArchive.size -}}{{- $existing := include "openclaw.auditArchive.existing" . -}}{{- if $existing -}}{{- $active := (fromJson $existing).size -}}{{- if and (ne $size "10Gi") (ne $size $active) -}}{{- fail "auditArchive.size cannot change an active archive claim" -}}{{- end -}}{{- $size = $active -}}{{- else -}}{{- $retained := include "openclaw.auditArchive.retained" . -}}{{- if $retained -}}{{- $active := (fromJson $retained).spec.resources.requests.storage -}}{{- if and (ne $size "10Gi") (ne $size $active) -}}{{- fail "auditArchive.size cannot change a retained archive claim" -}}{{- end -}}{{- $size = $active -}}{{- end -}}{{- end -}}{{- $size -}}
 {{- end -}}
 {{- define "openclaw.auditArchive.storageClass" -}}
 {{- $class := .Values.auditArchive.storageClass -}}{{- $existing := include "openclaw.auditArchive.existing" . -}}{{- $active := "" -}}{{- $confirmed := false -}}
@@ -200,11 +212,12 @@ true
 {{- fail "auditArchive.enabled must be auto or a boolean" -}}
 {{- end -}}
 {{- if include "openclaw.auditArchive.enabled" . -}}
+{{- if .Values.installation.argoCD -}}{{- fail "audit archive storage is not supported by the experimental Argo CD workflow" -}}{{- end -}}
 {{- if and .Release.IsInstall (hasKey $archive "_provisionClaim") -}}{{- fail "auditArchive._provisionClaim is reserved for coordinated upgrades and cannot be used on install" -}}{{- end -}}
 {{- if or (not (kindIs "string" $archive.locationId)) (not (regexMatch "^[a-z0-9][a-z0-9_-]{0,63}$" $archive.locationId)) -}}{{- fail "auditArchive.locationId must be a stable archive location ID" -}}{{- end -}}
 {{- if not (kindIs "string" $archive.existingClaim) -}}{{- fail "auditArchive.existingClaim must be a string" -}}{{- end -}}
 {{- if $archive.existingClaim -}}
-{{- if and .Release.IsInstall (eq $archive.existingClaim "openclaw-enterprise-audit-archive") -}}{{- fail "auditArchive.existingClaim conflicts with the reserved managed archive claim; omit it to validate and restore the retained claim" -}}{{- end -}}
+{{- if and (eq $archive.existingClaim "openclaw-enterprise-audit-archive") (or .Release.IsInstall (not (include "openclaw.auditArchive.existing" .))) -}}{{- fail "auditArchive.existingClaim conflicts with the reserved managed archive claim; omit it to validate and restore the retained claim" -}}{{- end -}}
 {{- include "openclaw.validateResourceName" (dict "label" "auditArchive.existingClaim" "value" $archive.existingClaim) -}}
 {{- else -}}
 {{- include "openclaw.nonNegativeQuantity" (dict "name" "auditArchive.size" "value" $archive.size) -}}

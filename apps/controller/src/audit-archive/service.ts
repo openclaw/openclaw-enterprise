@@ -47,7 +47,8 @@ export async function fetchArchiveStatus(
       typeof value !== "object" ||
       value === null ||
       !("state" in value) ||
-      !["available", "missing", "read_only", "full", "unavailable"].includes(String(value.state)) ||
+      typeof value.state !== "string" ||
+      !["available", "missing", "read_only", "full", "unavailable"].includes(value.state) ||
       !("locationId" in value) ||
       value.locationId !== locationId ||
       !("availableBytes" in value) ||

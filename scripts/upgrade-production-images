@@ -3328,6 +3328,8 @@ if ((helm_complete == 0)); then
       --namespace "$namespace" --values "$candidate_values" --timeout-seconds "$timeout_seconds" ||
       die "Envoy dependencies changed before Agent Stop."
   fi
+  python3 scripts/upgrade-helm-state.py verify-archive "$evidence_dir" "$candidate_values" "$release" "$namespace" "$execution_kubeconfig" "$context" ||
+    die "archive identity changed before writer quiescence; no additional writer was stopped."
   progress "Checking and stopping OCC writers."
   # Stop the old database writers before the migration hook. Other writers and
   # autoscalers must already be stopped by the operator's maintenance window.
@@ -3594,6 +3596,8 @@ PYTHON
     recheck_migration_release pre-resume "$evidence_dir/before-helm-status.json"
   fi
   recheck_prepared_migration_secrets
+  python3 scripts/upgrade-helm-state.py verify-archive "$evidence_dir" "$candidate_values" "$release" "$namespace" "$execution_kubeconfig" "$context" ||
+    die "archive identity changed before Helm submission; preserve the stopped-writer evidence."
   progress "Applying reviewed settings and the Helm release."
   install_atomically "$candidate_values" "$values"
   if [[ -f "$evidence_dir/installation-changed" ]]; then

@@ -202,6 +202,46 @@ export async function standInChart(
         },
       },
     },
+    ...(optionalField(optionalField(values, "auditArchive"), "_provisionClaim") === true
+      ? [
+          {
+            apiVersion: "v1",
+            kind: "PersistentVolumeClaim",
+            metadata: {
+              name: "openclaw-enterprise-audit-archive",
+              labels: {
+                "app.kubernetes.io/instance": "oce",
+                "app.kubernetes.io/component": "audit-archive",
+                "app.kubernetes.io/managed-by": "Helm",
+              },
+              annotations: {
+                "helm.sh/hook": "pre-upgrade",
+                "helm.sh/hook-delete-policy": "hook-failed",
+                "helm.sh/resource-policy": "keep",
+                "openclaw.dev/upgrade-attempt": field(installation, "upgradeAttemptId"),
+                "openclaw.dev/archive-location-id":
+                  optionalField(optionalField(values, "auditArchive"), "locationId") ?? "primary",
+              },
+            },
+            spec: {
+              accessModes: ["ReadWriteOnce"],
+              resources: {
+                requests: {
+                  storage: optionalField(optionalField(values, "auditArchive"), "size") ?? "10Gi",
+                },
+              },
+              ...(optionalField(optionalField(values, "auditArchive"), "storageClass")
+                ? {
+                    storageClassName:
+                      optionalField(optionalField(values, "auditArchive"), "storageClass") === "-"
+                        ? ""
+                        : optionalField(optionalField(values, "auditArchive"), "storageClass"),
+                  }
+                : {}),
+            },
+          },
+        ]
+      : []),
     ...(policy
       ? [
           {

@@ -31,6 +31,7 @@ import {
   productionValues,
 } from "../helpers/production-chart.ts";
 import { findChartJob } from "../helpers/production-chart-resource.ts";
+import { loadYaml } from "../helpers/kubernetes-yaml.ts";
 
 function port(server: Server): number {
   const address = server.address();
@@ -54,6 +55,7 @@ type Container = {
   volumeMounts: { readOnly: boolean }[];
 };
 type Resource = {
+  apiVersion: string;
   kind: string;
   metadata: {
     name: string;
@@ -364,6 +366,108 @@ test("rollback followed by opt-in restores a custom location from the retained c
       "auditArchive.locationId": "wrong",
     }),
     /cannot change/,
+  );
+  await assert.rejects(
+    upgradeWithLookup(undefined, retained, {
+      "auditArchive.enabled": true,
+      "auditArchive.existingClaim": retained.metadata.name,
+      "auditArchive.locationId": "wrong",
+    }),
+    /reserved managed archive claim/,
+  );
+});
+
+test("active archive identity rejects drift and unsupported size changes", async () => {
+  const active = named(await chart(), "ConfigMap", "openclaw-enterprise-audit-archive")!;
+  const frozen = { "auditArchive.enabled": true, "auditArchive._provisionClaim": false };
+  const offline = await chart(frozen, true);
+  const live = await upgradeWithLookup(active, undefined, frozen);
+  assert.deepEqual(
+    named(live, "ConfigMap", active.metadata.name)?.data,
+    named(offline, "ConfigMap", active.metadata.name)?.data,
+  );
+  assert.deepEqual(
+    archiveJob(live)?.spec.template.spec.volumes,
+    archiveJob(offline)?.spec.template.spec.volumes,
+  );
+  await assert.rejects(
+    upgradeWithLookup(active, undefined, { "auditArchive.size": "20Gi" }),
+    /cannot change an active archive claim/,
+  );
+  for (const change of [
+    { claim: "different-private-claim" },
+    { locationId: "bad/id" },
+    { locationId: "different" },
+    { size: "20Gi" },
+  ]) {
+    const drifted = structuredClone(active);
+    Object.assign(drifted.data!, change);
+    await assert.rejects(
+      upgradeWithLookup(drifted, undefined, frozen),
+      /archive identity|frozen upgrade candidate/,
+    );
+  }
+});
+
+test("Argo bootstrap and verify auto renders stay within the supplied AppProject", async () => {
+  const project = asRecord(
+    loadYaml(await readFile("deploy/examples/argocd/occ/project.yaml", "utf8")),
+  )!;
+  const spec = asRecord(project.spec)!;
+  const allowed = [
+    ...(spec.namespaceResourceWhitelist as { group: string; kind: string }[]),
+    ...(spec.clusterResourceWhitelist as { group: string; kind: string }[]),
+  ];
+  for (const phase of ["bootstrap", "verify"]) {
+    const values = {
+      "installation.argoCD.phase": phase,
+      "installation.argoCD.installationId":
+        phase === "verify" ? "ins_11111111-1111-4111-8111-111111111111" : "",
+      ...(phase === "bootstrap" ? { "worker.replicaCount": 0 } : {}),
+    };
+    const resources = await chart(values);
+    assert.equal(archiveJob(resources), undefined);
+    assert.ok(
+      !resources.some((resource) => resource.metadata.name === "openclaw-enterprise-audit-archive"),
+    );
+    for (const resource of resources) {
+      const group = resource.apiVersion.includes("/") ? resource.apiVersion.split("/")[0] : "";
+      assert.ok(
+        allowed.some((rule) => rule.group === group && rule.kind === resource.kind),
+        `AppProject does not permit ${group}/${resource.kind}`,
+      );
+    }
+    await assert.rejects(
+      renderProductionChart({ ...values, "auditArchive.enabled": true }),
+      /not supported.*Argo CD/,
+    );
+  }
+});
+
+test("archive status rejects non-string enum values", async (t) => {
+  const server = createServer((_request, reply) =>
+    reply.writeHead(200, { "content-type": "application/json" }).end(
+      JSON.stringify({
+        state: ["available"],
+        locationId: "primary",
+        availableBytes: 1,
+        totalBytes: 2,
+      }),
+    ),
+  );
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => close(server));
+  assert.deepEqual(
+    await fetchArchiveStatus(
+      `http://127.0.0.1:${port(server)}/internal/audit-archive/status`,
+      "primary",
+    ),
+    {
+      state: "unavailable",
+      locationId: "primary",
+      availableBytes: null,
+      totalBytes: null,
+    },
   );
 });
 

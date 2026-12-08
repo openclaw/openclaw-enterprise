@@ -17,6 +17,8 @@ ahead of an explicitly opted-in upgrade. Helm 3.19.2 does not wait for a PVC hoo
 to bind. The archive Job is an ordinary release resource, so Helm's normal
 `--wait` continues to check mandatory services without waiting for archive readiness.
 Do not use `--wait-for-jobs`: the archive Job is intentionally long-running.
+The experimental Argo CD workflow leaves automatic archive storage disabled and
+does not support explicitly enabling it.
 
 Disabling or uninstalling the release removes the Job and its writer; the claim
 and data remain. A rollback selects the target revision's Job (or no Job) and keeps
@@ -33,9 +35,12 @@ claim on reinstall or re-enablement. Managed claims record their location ID in
 `openclaw.dev/archive-location-id`; Helm verifies release ownership, restores that ID,
 size and class, and rejects conflicts. The no-class value `-` matches an empty Kubernetes
 StorageClass name. For an operator-owned claim, preserve its original location ID.
-The managed claim name is reserved on install; omit `existingClaim` to restore it.
+The managed claim name is reserved when no active identity exists; omit `existingClaim` to restore it.
 The coordinated upgrader freezes the
 resolved identity and provisioning choice in its candidate values before both renders.
+It refuses live identity drift before stopping writers. After an interrupted
+provisioning attempt, retries reuse a claim only when its original attempt, UID,
+ownership and specification can be confirmed; an uncertain outcome requires reconciliation.
 Legacy `--reuse-values` releases without an archive map remain disabled. The API
 and ordinary worker have no archive mount or startup check. Helm supplies
 `OCC_CHART_AUDIT_ARCHIVE` to the API for on-demand status; it is not an operator input.

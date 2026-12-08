@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, symlinkSync } from "node:fs";
-import { chmod, cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import {
@@ -468,6 +468,192 @@ export function registerInstallationRecoveryCases({
     assert.equal(resolved.storageClass, "");
     assert.equal(resolved.locationId, "custom-archive");
     assert.equal(resolved._provisionClaim, false);
+    assert.ok(existsSync(join(f.evidence, "completed")));
+  });
+
+  test("coordinated archive identity drift is refused before stopping writers", async (t) => {
+    const f = await fixture(t, { recoveryHooks: true });
+    const identity = {
+      apiVersion: "v1",
+      kind: "ConfigMap",
+      metadata: {
+        name: "openclaw-enterprise-audit-archive",
+        labels: {
+          "app.kubernetes.io/instance": "oce",
+          "app.kubernetes.io/component": "audit-archive",
+          "app.kubernetes.io/managed-by": "Helm",
+        },
+      },
+      data: {
+        claim: "openclaw-enterprise-audit-archive",
+        managed: "true",
+        locationId: "primary",
+        size: "10Gi",
+        storageClass: "",
+      },
+    };
+    const state = await f.state();
+    state.recoveryBaselineResources = [identity];
+    state.liveArchiveIdentity = {
+      ...identity,
+      data: { ...identity.data, claim: "different-private-claim", locationId: "bad/id" },
+    };
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
+    const valuesPath = join(f.directory, "values.json");
+    const values = mapping(await yamlFile(valuesPath));
+    values.auditArchive = { enabled: "auto" };
+    await writeFile(valuesPath, JSON.stringify(values));
+    await writeFile(join(f.directory, "live-values"), JSON.stringify(values));
+    await assert.rejects(f.run(), /cannot resolve the archive settings/);
+    assert.deepEqual(await f.events(), []);
+    assert.equal((await f.state()).helmSubmissions ?? 0, 0);
+  });
+
+  async function archiveOptIn(f: Awaited<ReturnType<RecoveryFixtureFactory>>) {
+    const path = join(f.directory, "archive-opt-in.json");
+    const values = mapping(await yamlFile(join(f.directory, "values.json")));
+    values.auditArchive = {
+      enabled: true,
+      locationId: "custom-archive",
+      size: "24Gi",
+      storageClass: "private",
+      existingClaim: "",
+    };
+    await writeFile(path, JSON.stringify(values), { mode: 0o600 });
+    return ["--candidate-values", path];
+  }
+
+  test("lost Helm client reconciles a Running archive PVC hook against the live claim", async (t) => {
+    const f = await fixture(t, { recoveryHooks: true });
+    const args = await archiveOptIn(f);
+    const pending = await loseHelmResponseWithCompletedHook(f, () => f.run(...args));
+    const key = "PersistentVolumeClaim/openclaw-enterprise-audit-archive";
+    const claim = mapping(pending.recoveryResources[key]);
+    assert.equal(
+      pending.recoveryRelease.hooks.find((h) => h.name === "openclaw-enterprise-audit-archive")
+        ?.last_run.phase,
+      "Running",
+    );
+    for (const mutate of [
+      (s: typeof pending) => {
+        delete s.recoveryResources[key];
+      },
+      (s: typeof pending) => {
+        mapping(mapping(s.recoveryResources[key]).metadata).deletionTimestamp =
+          "2026-01-01T00:00:00Z";
+      },
+      (s: typeof pending) => {
+        mappingAt(s.recoveryResources[key], "metadata", "annotations")[
+          "openclaw.dev/upgrade-attempt"
+        ] = "wrong";
+      },
+      (s: typeof pending) => {
+        mappingAt(s.recoveryResources[key], "metadata", "labels")["app.kubernetes.io/instance"] =
+          "other";
+      },
+      (s: typeof pending) => {
+        mappingAt(s.recoveryResources[key], "spec", "resources", "requests").storage = "25Gi";
+      },
+    ]) {
+      const changed = structuredClone(pending);
+      mutate(changed);
+      await writeFile(join(f.directory, "state.json"), JSON.stringify(changed));
+      await assert.rejects(f.run(...args, ...recoverHelm), /recovery preconditions failed/);
+      assert.equal((await f.state()).rollbackSubmissions ?? 0, 0);
+    }
+    pending.recoveryResources[key] = claim;
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(pending));
+    await f.run(...args, ...recoverHelm);
+    assert.equal((await f.state()).rollbackSubmissions, 1);
+    assert.ok(existsSync(join(f.evidence, "completed")));
+  });
+
+  test("archive provisioning is reconciled across failed and repeated Helm retries", async (t) => {
+    const f = await fixture(t, { recoveryHooks: true });
+    const args = await archiveOptIn(f);
+    await runWithInjectedFault(f, "fail-after-archive-claim", ...args);
+    const initial = await f.state();
+    const original = structuredClone(mapping(initial.retainedArchiveClaim));
+    const events = await f.events();
+    for (const change of [
+      (claim: Record<string, unknown>) => {
+        mappingAt(claim, "metadata", "annotations")["openclaw.dev/upgrade-attempt"] = "wrong";
+      },
+      (claim: Record<string, unknown>) => {
+        mappingAt(claim, "metadata", "labels")["app.kubernetes.io/instance"] = "other";
+      },
+      (claim: Record<string, unknown>) => {
+        mappingAt(claim, "spec", "resources", "requests").storage = "25Gi";
+      },
+      (claim: Record<string, unknown>) => {
+        mapping(claim.metadata).deletionTimestamp = "2026-01-01T00:00:00Z";
+      },
+    ]) {
+      const state = await f.state();
+      const claim = structuredClone(original);
+      change(claim);
+      state.retainedArchiveClaim = claim;
+      await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
+      await assert.rejects(
+        f.run(...args, "--resume", "--migration-history-checked"),
+        /archive claim|hook|Helm evidence/,
+      );
+      assert.deepEqual(await f.events(), events);
+    }
+    const state = await f.state();
+    state.retainedArchiveClaim = original;
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
+    await runWithInjectedFault(
+      f,
+      "reject-helm-submission",
+      ...args,
+      "--resume",
+      "--migration-history-checked",
+    );
+    const retryState = await f.state();
+    const retryEvents = await f.events();
+    for (const change of [
+      (state: RecoveryState) => {
+        delete state.retainedArchiveClaim;
+      },
+      (state: RecoveryState) => {
+        mapping(mapping(state.retainedArchiveClaim).metadata).uid = "replaced-uid";
+      },
+    ]) {
+      const changed = structuredClone(retryState);
+      change(changed);
+      await writeFile(join(f.directory, "state.json"), JSON.stringify(changed));
+      await assert.rejects(
+        f.run(...args, "--resume", "--migration-history-checked"),
+        /archive claim|hook/,
+      );
+      assert.equal((await f.state()).helmSubmissions, 2);
+      assert.deepEqual(await f.events(), retryEvents);
+    }
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(retryState));
+    await f.run(...args, "--resume", "--migration-history-checked");
+    assert.equal((await f.state()).helmSubmissions, 3);
+    const attempts = await readdir(join(f.evidence, "helm-attempts"));
+    const submitted = [];
+    for (const attempt of attempts) {
+      const root = join(f.evidence, "helm-attempts", attempt);
+      if (!existsSync(join(root, "intent.json"))) {
+        continue;
+      }
+      const values = mapping(await yamlFile(join(root, "values.yaml")));
+      submitted.push({
+        provision: mapping(values.auditArchive)._provisionClaim,
+        rendered: await readFile(join(root, "rendered.yaml"), "utf8"),
+      });
+    }
+    assert.equal(submitted.filter((item) => item.provision === true).length, 1);
+    assert.equal(
+      submitted.filter(
+        (item) =>
+          item.provision === false && !item.rendered.includes('"kind":"PersistentVolumeClaim"'),
+      ).length,
+      2,
+    );
     assert.ok(existsSync(join(f.evidence, "completed")));
   });
 

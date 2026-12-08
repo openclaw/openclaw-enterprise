@@ -4,7 +4,7 @@ import test from "node:test";
 import { mkdtemp, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import type { Server } from "node:http";
+import { createServer, type Server } from "node:http";
 import {
   fetchArchiveStatus,
   startArchiveService,
@@ -111,7 +111,8 @@ test(
       port: 0,
       writerStatusUrl: `http://127.0.0.1:${serverPort(archiveWriter)}/internal/audit-archive/status`,
     });
-    const archiveUrl = `http://127.0.0.1:${serverPort(archiveReader)}/internal/audit-archive/status`;
+    const healthyArchiveUrl = `http://127.0.0.1:${serverPort(archiveReader)}/internal/audit-archive/status`;
+    let archiveUrl = healthyArchiveUrl;
     t.after(async () => {
       for (const server of [archiveReader, archiveWriter]) {
         await new Promise<void>((resolve, reject) => {
@@ -149,6 +150,29 @@ test(
     assert.equal(archiveStatus.statusCode, 200, archiveStatus.body);
     assert.equal(archiveStatus.json().data.archive.state, "available");
     assert.ok(archiveStatus.json().data.metadata.totalRelationBytes > 0);
+    const malformedArchive = createServer((_request, reply) =>
+      reply.end(
+        JSON.stringify({
+          state: ["available"],
+          locationId: "primary",
+          availableBytes: 1,
+          totalBytes: 2,
+        }),
+      ),
+    );
+    await new Promise<void>((resolve) => malformedArchive.listen(0, "127.0.0.1", resolve));
+    try {
+      archiveUrl = `http://127.0.0.1:${serverPort(malformedArchive)}/internal/audit-archive/status`;
+      const malformed = await inject("GET", "/installation/audit-storage-status");
+      assert.equal(malformed.statusCode, 200);
+      assert.equal(malformed.json().data.archive.state, "unavailable");
+      assert.ok(malformed.json().data.metadata.totalRelationBytes > 0);
+    } finally {
+      archiveUrl = healthyArchiveUrl;
+      await new Promise<void>((resolve, reject) =>
+        malformedArchive.close((error) => (error ? reject(error) : resolve())),
+      );
+    }
     // Detaching the archive changes its status, while the ordinary Agent deployment still succeeds.
     await rename(archiveDirectory, `${archiveDirectory}-detached`);
     const unavailable = await inject("GET", "/installation/audit-storage-status");
