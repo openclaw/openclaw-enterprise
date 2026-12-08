@@ -1378,6 +1378,17 @@ test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfi
   );
 });
 
+test("a managed Box Gateway defaults to an empty bundled list without Repository access", async () => {
+  const { fixture } = await stagedStockFixture();
+  const document = [...fixture.objects.values()].find(
+    (object) => object.kind === "ConfigMap" && object.data?.["openclaw.json"] !== undefined,
+  );
+  assert.ok(document);
+  const { skills } = JSON.parse(document.data["openclaw.json"]);
+  assert.deepEqual(skills?.allowBundled, []);
+  assert.deepEqual(skills.load?.extraDirs ?? [], []);
+});
+
 test("stock-credsd never restores a superseded token across Git and draft lookups", async (t) => {
   const dir = await temporaryDirectory(t, "strands-expiry-");
   const socketPath = await credsdSocketPath(t);
@@ -1758,7 +1769,7 @@ const admissionPins = {
 const admissionCreator = "system:serviceaccount:kube-system:replicaset-controller";
 
 test("stock tenant admission requires one explicit managed identity, version and operator registration", () => {
-  const script = join(process.cwd(), "deploy/runtime/strands-box/admission/render.mjs");
+  const script = join(process.cwd(), "deploy/runtime/strands-box/admission/render.ts");
   const run = (tenant?: object, pins?: object, set?: string) => {
     const env = { ...process.env };
     delete env.OCE_STOCK_TENANT_ADMISSION;
@@ -1992,7 +2003,7 @@ test("stock admission checker requires the API's exact denial and rejects ambigu
     server.once("error", reject).listen(socket, resolve),
   );
   t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
-  const script = join(process.cwd(), "deploy/runtime/strands-box/admission/check.mjs");
+  const script = join(process.cwd(), "deploy/runtime/strands-box/admission/check.ts");
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     OCE_STOCK_TENANT_ADMISSION: JSON.stringify(admissionTenant),
@@ -2356,7 +2367,7 @@ test("stock admission checker requires the API's exact denial and rejects ambigu
 });
 
 test("admission policy renderer restricts stock-refresh Secret exclusively to staged box-workload", () => {
-  const script = join(process.cwd(), "deploy/runtime/strands-box/admission/render.mjs");
+  const script = join(process.cwd(), "deploy/runtime/strands-box/admission/render.ts");
   const run = spawnSync(
     process.execPath,
     [
@@ -2375,7 +2386,7 @@ test("admission policy renderer restricts stock-refresh Secret exclusively to st
 });
 
 test("admission check fails fast on TTY or empty stdin and runs checks for a piped manifest", async (t) => {
-  const script = join(process.cwd(), "deploy/runtime/strands-box/admission/check.mjs");
+  const script = join(process.cwd(), "deploy/runtime/strands-box/admission/check.ts");
 
   for (const input of ["", "   \n"]) {
     const empty = spawnSync(process.execPath, [script], { input, encoding: "utf8" });
@@ -2401,7 +2412,7 @@ test("admission check fails fast on TTY or empty stdin and runs checks for a pip
     });
     const timer = setTimeout(() => {
       child.kill("SIGKILL");
-      reject(new Error("check.mjs hung when stdin was a TTY"));
+      reject(new Error("check.ts hung when stdin was a TTY"));
     }, 5000);
     child.on("error", (error) => {
       clearTimeout(timer);
@@ -2482,7 +2493,7 @@ process.exit(1);
       if (status === 0) {
         resolve({ stdout });
       } else {
-        reject(new Error(`check.mjs exited with ${status}: ${stderr}`));
+        reject(new Error(`check.ts exited with ${status}: ${stderr}`));
       }
     });
   });
@@ -2563,7 +2574,10 @@ test("custom Dedicated Codex configurations reach the revision listener in stock
       (object) => object.kind === "ConfigMap" && object.data?.["openclaw.json"] !== undefined,
     );
     assert.ok(gatewayDocument);
-    const { codex } = JSON.parse(gatewayDocument.data["openclaw.json"]).plugins.entries;
+    const document = JSON.parse(gatewayDocument.data["openclaw.json"]);
+    // Adding a default here would change the immutable document of existing dedicated-key revisions.
+    assert.equal(document.skills?.allowBundled, undefined);
+    const { codex } = document.plugins.entries;
     // Compute adds its own native hook relay to the same block.
     const { nativeHookRelay: _relay, ...appServer } = codex.config.appServer;
     assert.deepEqual(
