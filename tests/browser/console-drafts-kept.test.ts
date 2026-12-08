@@ -18,6 +18,7 @@ import type { Agent, Namespace, SecretBinding } from "../../packages/contracts/s
 import { CodexPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { apiErrorResponse, proxyErrorResponse } from "../helpers/api-error-response.ts";
 import { createConsoleAppFixture as createBaseConsoleAppFixture } from "../helpers/console-app.mjs";
+import { responseTo } from "./console-action-helpers.ts";
 import {
   apiRequests,
   asksBeforeUnload,
@@ -1242,21 +1243,27 @@ test("an uncertain Create outcome keeps no draft", async (t) => {
   const namespace = resource(await fixture.createNamespace("Uncertain create", { ready: true }));
   const { page } = await newPage(t, fixture);
   await routeInstallationWithoutProvisioning(page, fixture);
-  await page.route(`**/namespaces/${namespace.id}/agents`, async (route, request) => {
-    if (request.method() !== "POST") {
-      await route.fallback();
-      return;
-    }
-    // The Agent is created, but the answer does not say so: a retry could create another.
-    await route.fetch();
-    await route.fulfill(apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "masked"));
+  // Hide a successful save from the form. Reopening this draft could create a second Agent.
+  const url = `${fixture.origin}/namespaces/${namespace.id}/agents`;
+  const saved = await holdRequests(t, page, url, {
+    method: "POST",
+    once: true,
+    afterServer: true,
+    fulfill: apiErrorResponse(503, "DEPENDENCY_UNAVAILABLE", "masked"),
   });
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await startDefaultPreset(page);
   await enterManualModel(page, "synthetic-guard-model-key", "gpt-5.1");
   await page.getByLabel("Agent name", { exact: true }).fill("Uncertain Agent");
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
-  await page.getByText(/^Outcome unknown\. The result could not be confirmed\./).waitFor();
+  assert.equal((await saved.requested)?.status(), 201);
+  const reply = responseTo(page, "POST", url);
+  saved.release();
+  assert.equal((await reply).status(), 503);
+  await page
+    .getByRole("alert")
+    .filter({ hasText: /^Outcome unknown\..*Agent may already be saved\./ })
+    .waitFor();
   await expectNoKeptDraft(page);
 });
 

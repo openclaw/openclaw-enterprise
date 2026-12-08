@@ -152,7 +152,6 @@ provider acceptance or runtime readiness. See
 [harness authentication](../agents.md#harness-authentication).
 
 Successful draft saves retain IDs and freeze inputs, including authentication.
-Correct names or permissions, then retry failed resources.
 If a legacy model Secret grant fails after Agent creation,
 select **Retry credential access** or ask an administrator to check its grants.
 The same action is safe if the Console saved the Agent but could not confirm its service
@@ -161,8 +160,11 @@ A member gets no retry; the member's deploy writes the grants. If your permissio
 select **Retry permission check**.
 If the configuration check times out, your entries stay in the form. Select
 **Create Agent** again to repeat the check and continue.
-If a create response is missing or identifies a different resource, the write may still
-have succeeded. Check the displayed IDs and the Agents list before starting again.
+A missing or mismatched create response can still mean the write succeeded.
+If the Agent save is uncertain, the form locks and keeps the confirmed IDs.
+Before starting another draft, check **Agents** and
+[the saved Configuration](../configuration.md#create-read-update-and-delete)
+using its ID.
 
 If the Console cannot confirm a ChatGPT OAuth sign-in started, it blocks another
 start in that form. Without the session reference it cannot poll or cancel the
@@ -177,8 +179,8 @@ reason when available; **Create Agent** then starts a new request. Saved
 Secrets are reused, never deleted automatically. After a lost Secret save, check
 existing Namespace Secrets before starting again.
 If Source creation is uncertain, open **Credentials** and refresh Credential Sources. If absent, ask the owner to inspect custody before retrying.
-The Console clears the entered key and does not repeat the write automatically. If a later
-Agent save fails after Source creation succeeds, retry in the same form to reuse that Source.
+The Console clears the key and never retries automatically. If OCC refuses the
+Agent save and offers a retry, use it to keep the saved Source.
 See the [provisioning flow](../../flows/agent-provisioning.md).
 
 If the first deployment fails with valid Agent and version IDs, follow the linked
@@ -191,11 +193,6 @@ After an ordinary Agent refusal, correct editable fields or check the named
 permission. If access changes, select **Create Agent** in this draft to reuse
 the Configuration without repository setup. **Cancel** warns that the
 Configuration stays saved. A fresh draft can save another.
-
-An unknown Agent response may mean a successful save; the form hides rejection
-actions. Check the **Agents** list and any displayed Configuration ID's
-[exact Configuration](../configuration.md#create-read-update-and-delete) before
-starting again.
 
 Repository discovery, default and custom access levels, policy checks, and save
 recovery are in [Choose repository access in the console](repository-access.md).

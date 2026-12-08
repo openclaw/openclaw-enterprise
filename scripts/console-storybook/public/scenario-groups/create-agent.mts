@@ -81,6 +81,7 @@ type CreateAgentScenario = {
   repositoryOptions?: readonly RepositoryOption[];
   secretOperateDenied?: readonly string[];
   denySecretCreate?: true;
+  emptyAgents?: true;
   emptyPresets?: true;
   emptySecrets?: true;
   modelFallbackSelection?: true;
@@ -2326,6 +2327,32 @@ export const createAgentProvisioningScenarios = {
     rules: [{ path: repositoryOptionsPath, status: 503 }],
     description:
       "A generic dependency failure cannot establish authorization. The form blocks creation and offers retry.",
+  },
+  createAgentSaveUnknown: {
+    group: "Pages/Create Agent",
+    name: "Unknown Agent save",
+    path: create,
+    emptyAgents: true,
+    modelCredentialSourcePresets: ["openai"],
+    oauthCatalog: "discovery-agent",
+    rules: [
+      rejectFirstAgentSave,
+      { method: "POST", path: rejectFirstAgentSave.path, lostAnswer: true, once: true },
+    ],
+    actions: [
+      ...managedStaticForm,
+      ...selectAssignedSite,
+      { selector: 'select[aria-label="GitHub access for acme/site"]', value: "read" },
+      click("Save Agent draft"),
+      click("Reload repository choices"),
+    ],
+    description:
+      "The preview reloaded repository choices after a refused save. The simulated API saves the next Agent but drops its reply.",
+    steps: [
+      "Press Enter on Save Agent draft. Check that the alert takes focus and replaces the retry advice. The saved Credential Source and Configuration IDs should stay visible.",
+      "Tab to Save Agent draft. Its description should match the alert. Press Enter and check that the form stays locked.",
+      "Open Agents and find Research assistant.",
+    ],
   },
   createAssignedGitHubRecovery: {
     group: "Pages/Create Agent",
