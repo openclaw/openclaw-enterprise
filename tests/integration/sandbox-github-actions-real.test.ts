@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { readFile, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open, readFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { isAbsolute, posix } from "node:path";
 import { text } from "node:stream/consumers";
@@ -106,8 +107,18 @@ if (action === "before") {
 async function input(driver: Driver) {
   const file = process.env.OCC_TEST_SANDBOX_ACTIONS_INPUT_FILE;
   assert.ok(file && isAbsolute(file), "Select the private Actions test input file.");
-  assert.ok(((await stat(file)).mode & 0o077) === 0, "The input file must be private.");
-  const fixture = JSON.parse(await readFile(file, "utf8")) as Fixture;
+  const descriptor = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+  let fixture: Fixture;
+  try {
+    const metadata = await descriptor.stat();
+    assert.ok(
+      metadata.isFile() && (metadata.mode & 0o077) === 0,
+      "The input must be a private regular file.",
+    );
+    fixture = JSON.parse(await descriptor.readFile("utf8")) as Fixture;
+  } finally {
+    await descriptor.close();
+  }
   assert.match(fixture.repository, /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}$/);
   assert.match(fixture.runId, /^[1-9][0-9]*$/);
   assert.match(fixture.jobId, /^[1-9][0-9]*$/);
@@ -135,6 +146,11 @@ async function input(driver: Driver) {
       origin.href === origin.origin + "/",
     "Use a numeric loopback OCC origin.",
   );
+  const port = Number(origin.port || "80");
+  assert.ok(Number.isSafeInteger(port) && port > 0 && port <= 65535, "Use a valid OCC TCP port.");
+  // Construct the socket destination from literals, never from the fixture URL.
+  // Keep the independently selected API path out of URL resolution as well.
+  const hostname = origin.hostname === "[::1]" ? "::1" : "127.0.0.1";
   assert.match(agent.namespaceId, /^ns_[a-f0-9-]{36}$/);
   assert.match(agent.agentId, /^agt_[a-f0-9-]{36}$/);
   assert.match(agent.revisionId, /^rev_[a-f0-9-]{36}$/);
@@ -147,7 +163,7 @@ async function input(driver: Driver) {
     driver === "openshell" ? "/sandbox/enterprise" : "/home/node/workspace",
   );
   assert.ok(isAbsolute(agent.kubeconfig) && isAbsolute(agent.serviceKeyFile));
-  return { fixture, agent, origin };
+  return { fixture, agent, hostname, port };
 }
 
 for (const [driver, name] of [
@@ -158,7 +174,7 @@ for (const [driver, name] of [
     `${name} Agent downloads GitHub Actions logs and artifacts`,
     { skip: !selected, timeout: 900_000 },
     async (t) => {
-      const { fixture, agent, origin } = await input(driver);
+      const { fixture, agent, hostname, port } = await input(driver);
       let key = (await readFile(agent.serviceKeyFile, "utf8")).trim();
       if (key.startsWith("{")) {
         const value = JSON.parse(key);
@@ -172,8 +188,11 @@ for (const [driver, name] of [
         const response = await new Promise<import("node:http").IncomingMessage>(
           (resolve, reject) => {
             const req = httpRequest(
-              new URL(path, origin),
               {
+                protocol: "http:",
+                hostname,
+                port,
+                path,
                 method: body ? "POST" : "GET",
                 headers: {
                   "x-api-key": key,
@@ -335,7 +354,9 @@ for (const [driver, name] of [
           {
             role: "user",
             content:
-              "Use your native shell tool to run this script exactly once. Keep credentials, headers, response bodies, stderr and signed URLs private. Do not change configuration or permissions. Reply only DOWNLOADS_COMPLETE after the command succeeds.\n\n" +
+              "These read-only GitHub downloads and task-owned workspace writes are authorized under your existing managed credential and network policy. " +
+              "Pass the script text directly as the native shell tool's command input, exactly once. The tool already interprets it; do not launch /bin/bash, /bin/sh, bash -c, sh -c, timeout or another wrapper. " +
+              "Keep credentials, headers, response bodies, stderr and signed URLs private. Do not change configuration or permissions. Reply only DOWNLOADS_COMPLETE after the command succeeds.\n\n" +
               script,
           },
         ],
