@@ -454,9 +454,11 @@ state, and default-deny networking. Fail closed if Agent credentials are missing
 Keep model keys out of fixtures, logs, shell history and controller configuration.
 
 In this suite, [embedded OpenClaw](docs/reference/drivers/kubernetes-compute/gateway-credentials.md#embedded-openclaw)
-uses a static Credential Source. The Worker reads the key for Compute to stage
-in the embedded Gateway Pod. Dedicated Codex uses a Namespace Secret. Only
-the Codex Pod receives that key. Its separate Gateway registers the selected
+and plain Kubernetes Dedicated Codex use static Credential Sources. Opt into
+[development mode](docs/reference/agents/deployment.md#development-mode) for
+each direct deployment. Compute stages the key in the shared Gateway Pod for
+Embedded OpenClaw. For Dedicated Codex, only the Codex Pod receives the key.
+Its separate Gateway registers the selected
 `codex/<model>` under `models.providers.codex`, with `api: "openai-responses"`
 and a fail-closed `baseUrl: "http://127.0.0.1:9"`. The Gateway uses authenticated
 WebSocket transport to Codex, which calls the model endpoint.
@@ -500,11 +502,11 @@ controls:
 - Do not commit PR evidence, including screenshots, recordings, or generated
   evidence reports, to the repository. Keep local captures outside the checkout.
   Upload screenshots and a short video as native GitHub attachments. Do not use
-  gists for PR evidence. Show the attachments in the PR's Verification section. Before and
+  gists for PR evidence. Show the attachments in the PR's Evidence section. Before and
   after views are preferred. Both are required before merging UI changes.
 - Include the screenshots, video, and Storybook story names or links in the task
   conversation. Include the story names or links and uploaded media in the
-  PR's Verification section. Embed media where supported; otherwise provide
+  PR's Evidence section. Embed media where supported; otherwise provide
   direct, reviewer-accessible links with captions. A local path or a claim that
   evidence exists is not a usable PR attachment.
   When no PR exists yet, deliver the evidence in the conversation and carry the

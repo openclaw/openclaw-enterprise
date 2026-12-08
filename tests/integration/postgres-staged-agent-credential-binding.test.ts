@@ -1410,7 +1410,7 @@ test(
       development: true,
     });
     assert.equal(authorizedDeploy.statusCode, 409, authorizedDeploy.body);
-    assert.match(authorizedDeploy.json().error.message, /do not support Gateway Source delivery/);
+    assert.match(authorizedDeploy.json().error.message, /do not support direct Source delivery/);
     assert.deepEqual(await deploymentEffects(), noDeploymentEffects);
 
     const values = createHarnessConfiguration("openclaw", "gpt-4.1");
@@ -5974,7 +5974,7 @@ test(
           409,
           app,
         );
-        assert.match(unsupportedGateway.error.message, /do not support Gateway Source delivery/);
+        assert.match(unsupportedGateway.error.message, /do not support direct Source delivery/);
         const noSandboxRefused = await directRequest(
           "POST",
           `${directBase}/agents/${openclawAgent.id}/deploy`,

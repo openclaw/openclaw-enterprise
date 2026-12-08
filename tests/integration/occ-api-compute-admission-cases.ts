@@ -471,10 +471,19 @@ export function registerSshAdmissionCases(): void {
       body: { gatewayManagedMode: false },
     });
     assert.equal(checkedInjectedBody(updated, 200, AgentResponse).data.gatewayManagedMode, false);
+    // Embedded requires consent even when the host supplies authentication and OCC delivers no key.
+    const occ = controller.fixture.controller;
+    assert(occ);
+    const work = occ.pendingOperations();
+    const implicit = await controller.request("POST", `${path}/deploy`);
+    assert.match(checkApiError(implicit, 409, "RESOURCE_CONFLICT").message, /Embedded Agents/);
+    assert.deepEqual(await readRevisions(controller, path), []);
+    assert.deepEqual(occ.pendingOperations(), work);
     const deployedResponse = await controller.request("POST", `${path}/deploy`, {
       body: { development: true },
     });
     const { data: deployed } = checkedInjectedBody(deployedResponse, 202, AgentRevisionResponse);
+    assert.equal(deployed.development, true);
     assert.deepEqual(deployed.harnessAuth, { method: "runtime" });
     const admitted = await platformState.read((view) =>
       view.revisions.findRevision(namespace.id, created.id, deployed.id),
@@ -723,7 +732,7 @@ export function registerSshAdmissionCases(): void {
     const deployed = await deploy(agent);
     assert.match(
       checkApiError(deployed, 409, "RESOURCE_CONFLICT").message,
-      /do not support Gateway Source delivery/,
+      /do not support direct Source delivery/,
     );
     assert.deepEqual(await readRevisions(controller, `${collection}/${agent.id}`), []);
   });
