@@ -4,41 +4,49 @@ implementation_status: Not implemented
 author: stevenlee-oai
 ---
 
-# Use OCE grants to deploy multiple Strands Box Agents
+# Remove the single-Agent limit for managed Strands Box
 
 - **ID:** RFC-20261208-strands-deployment-policy
 - **Created:** 2026-12-08
 - **Last updated:** 2026-12-08
-- **RFC PR:** [#8459 · Deploy multiple Strands Box Agents with existing OCE grants](https://github.com/openclaw/openclaw-enterprise/pull/8459)
+- **RFC PR:** [#8459 · Remove OCC's single-Agent limit for Strands Box](https://github.com/openclaw/openclaw-enterprise/pull/8459)
 
 <a id="problem-and-decision"></a>
 
 ## What would change?
 
-A team wants two Agents in one Namespace. Both use the same model credential.
-The review Agent can read a repository. The release Agent can also push.
+**Each Agent already runs its own Box in its Harness Pod.** OCE identifies
+[each workload by Namespace, Agent and revision](../../apps/controller/src/drivers/sandbox/strands-box/driver.ts).
+It verifies the receiving Pod's UID before delivering managed credentials.
 
-Today the operator must [name one Agent and one model Credential Source](../../docs/reference/drivers/strands-box.md#use-a-managed-openai-source)
-in `stockLauncher.agentGrants`. Even if both Agents have permission to use
-the Source, managed Box accepts only the named pair. Changing it requires
-restarting the API and Worker.
+The one-Agent limit comes from OpenClaw Control Plane (OCC). Today an operator
+must [name one Agent and one model Credential Source](../../docs/reference/drivers/strands-box.md#use-a-managed-openai-source)
+in `stockLauncher.agentGrants`. Even if two Agents have permission to use the
+Source, OCC accepts only the configured pair. Changing it requires restarting
+the API and Worker.
 
-**Remove `agentGrants`.** Let administrators authorize both Agents through
-existing OCE grants. The team can then deploy either Agent without changing
-the Installation. The operator still sets limits, but gives up separate
-approval of each pair.
-
-Strands Box and OpenShell should implement the same OCE Sandbox and Credential
-Proxy contracts wherever possible. Each Driver must reject policies it cannot
-enforce.
+**Remove `agentGrants`.** Authorize each revision through existing OCE grants
+and deployment policy. The operator keeps Installation limits and gives up
+separate approval of each pair. Strands Box and OpenShell should use the same
+Sandbox and Credential Proxy contracts wherever they can enforce the policy.
 
 <a id="design"></a>
 
-## How deployment works
+## Renew a shared Source and deliver to each Box independently
 
-OpenClaw Control Plane (OCC) checks each deployment and saves the approved
-policy on the revision. The dashed arrows show the proposed result. Each
-Harness Pod runs its own Box.
+Suppose a review Agent and a release Agent use the same rotating API credential.
+An administrator withdraws the review Agent's access. Its Pod still exists
+when TokenService renews the credential.
+
+Today the [renewal check](../../apps/controller/src/composition/token-service.ts)
+expects the configured Agent ID. Even if we remove that check, the
+[Box Credential Proxy Driver](../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts)
+checks all recipients together before updating each copy. One rejected
+recipient could block the release Agent's update.
+
+TokenService should renew the Source once. OCC should decide separately
+which executions can receive the new version. The dashed arrows show the
+proposed decisions while withdrawal is still pending.
 
 ```mermaid
 ---
@@ -58,28 +66,44 @@ config:
     diagramPadding: 12
 ---
 flowchart TB
-  I["<b>Installation operator</b><br/>Select Drivers and limits"]
-  A["<b>Agent deployer</b><br/>Select Sources and access"]
-  O["<b>OCC</b><br/>Check permissions and<br/>save each revision’s policy"]
-  R["<b>Review Agent</b><br/>Use the model Source<br/>Read the repository"]
-  P["<b>Release Agent</b><br/>Use the same Source<br/>Read and push"]
-  I --> O
-  A --> O
-  O -.-> R
-  O -.-> P
-  classDef input fill:#F1EEF5,stroke:#A091AD,color:#3A3243,stroke-width:1px
+  S["<b>Shared Source</b><br/>TokenService renews<br/>once to version 2"]
+  O["<b>OCC</b><br/>Check each binding<br/>before delivery"]
+  R["<b>Review Agent's Box</b><br/>Withhold version 2<br/>Finish withdrawal"]
+  P["<b>Release Agent's Box</b><br/>Deliver version 2<br/>Continue serving"]
+  S --> O
+  O -.->|Access withdrawn| R
+  O -.->|Still authorized| P
   classDef saved fill:#EDF2F7,stroke:#879AB0,color:#25364A,stroke-width:1px
-  classDef agent fill:#EBF3F0,stroke:#7F9D93,color:#2B4038,stroke-width:1px
-  class I,A input
-  class O saved
-  class R,P agent
+  classDef check fill:#F1EEF5,stroke:#A091AD,color:#3A3243,stroke-width:1px
+  classDef blocked fill:#F7F1E5,stroke:#B3A078,color:#514532,stroke-width:1px
+  classDef allowed fill:#EBF3F0,stroke:#7F9D93,color:#2B4038,stroke-width:1px
+  class S saved
+  class O check
+  class R blocked
+  class P allowed
 ```
 
-### Configure the Installation once
+- Check the saved binding, current permissions, withdrawal state and Pod
+  identity before each write. Skip recipients that no longer qualify.
+- If a write fails, continue with other Boxes. Record the failed delivery.
+  On retry or restart, recheck access. Deliver the current version without
+  asking the issuer for another token if that version is still valid.
+- Revoking the Source stops delivery to everyone. Withdraw all affected
+  bindings. Enforce expiry even if renewal fails.
+
+A write already in progress can finish. A Box can retain an old token. Keep
+withdrawal pending until OCC verifies cutoff. Stop that execution if needed
+and remove only its copies. Other Boxes can receive updates during cleanup
+because each has its own copy. Preserve checks for backends that deliver to
+multiple recipients in one write.
+
+## What OCC checks
+
+### At startup
 
 The operator selects the [Drivers](../../docs/reference/drivers/selection.md)
-and launcher once. Both modes use TokenService Sources. At deployment, show
-who can read each credential.
+and launcher. Both modes use TokenService Sources. Show deployers who can
+read the value.
 
 | Box configuration                     | Model access                                                                                                                     |
 | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
@@ -89,57 +113,45 @@ who can read each credential.
 Development mode defaults to off. If the required Proxy fails, block deployment.
 Never give the Agent the key as a fallback.
 
-For [guarded Kubernetes deployments](20261125-stock-box-launch.md#dedicated-eks-tenant-without-a-runtimeclass-exemption),
-keep one verified Namespace. The operator approves the startup file's digest
-separately so OCC can detect a substituted file. Keep the Namespace identity
-checks, node profiles, restrictions on who can change workloads and narrow
-launcher exception for unmasked `/proc`. Verify each Pod before delivery.
-Prove isolation before admitting multiple Agents there.
+[Guarded Kubernetes admission](20261125-stock-box-launch.md#dedicated-eks-tenant-without-a-runtimeclass-exemption)
+protects one Namespace. Its checks apply to every Pod there. Keep the
+independent startup digest, Namespace identity checks, node profiles,
+restrictions on workload writers and narrow launcher exception for unmasked
+`/proc`. None of these checks selects an Agent's Source.
 
-### Authorize each deployment
+### At deployment
 
-OCC checks permission to deploy and the grants for each binding. Both the
-deployer and the Agent principal need `credential_source:operate` on the
-model Source. The Source must be ready, belong to the Agent's Namespace
-and support delivery through its registered TokenService.
+Require permission to deploy. The deployer and Agent principal each need
+`credential_source:operate` on the ready model Source in that Namespace.
+Use its registered TokenService.
 
-OCC builds the [revision policy](../../packages/contracts/src/deployment-policy.ts)
+Build the [revision policy](../../packages/contracts/src/deployment-policy.ts)
 from the model preset or Connection Template, repository grants, selected
-Plugin tools and applicable limits. The Sandbox Driver enforces network rules.
-The Credential Proxy also requires a matching injection rule before it supplies
-a credential.
+tools and applicable limits. The Sandbox enforces network access. Credential
+injection also needs a matching rule for the bound Source. Every process
+in a Box can use its approved routes. Reject grants that restrict access
+to particular executables because Box cannot identify the calling program.
 
-Box cannot identify the calling executable. Every process in the Agent can
-use an approved route. Accept a model route when its preset or Template
-authorizes the whole Agent. Reject executable-specific grants.
+The Worker rechecks grants [before delivery and launch](20261118-strands-box/strands-box-held-launch.md),
+including on retry. Start only the verified execution with its saved policy,
+credentials and launch approval.
 
-### Start, renew and withdraw
+### When replacing a static value
 
-The Worker uses the saved revision, including on retries. It rechecks grants
-[before sending credentials and again before launch](20261118-strands-box/strands-box-held-launch.md).
-The launcher starts Agent code in the verified Pod only when its policy
-and credentials are ready.
-A draft edit cannot expand a running revision's access.
+OCC currently checks the configured Agent and any remaining copies. Check
+every affected revision. For protected delivery, wait until all dependent
+executions stop and OCC removes their copies before replacing the value.
+Direct delivery picks up a new value on redeploy. Rotate any copied key.
 
-TokenService renews rotating credentials. Enforce expiry. Replace direct
-static copies on redeploy.
-
-Withdrawal blocks new delivery. A pending write can still finish, and a
-running Pod can retain access. Keep withdrawal pending until OCC confirms
-that access ended. Stop that execution if needed. Retry cleanup without
-deleting the shared Source or another Agent's copy. Rotate any copied key.
-
-## Two examples of enforcement
+## Apply each Agent's policy inside its Box
 
 ### Git access differs by Agent
 
-Box must deny the review Agent's push even if the GitHub App can write.
-Replace the Box switches `allowRepositoryAccess` and
-`allowActionsDownloads` with shared repository policy. Keep Namespace and
-Installation limits, separate permission to publish pull requests and the
-option to deny [Actions downloads](20261207-sandbox-deployment-network-grants.md)
-while allowing Git. Downloads receive no injected credential. Disable any
-operation whose limits Box cannot enforce.
+Let both Agents read a repository. Allow only the release Agent to push,
+even if the GitHub App can write. Replace `allowRepositoryAccess` and
+`allowActionsDownloads` with shared repository policy. Preserve Namespace
+and Installation limits, separate approval for pull requests and independent
+control of [credential-free Actions downloads](20261207-sandbox-deployment-network-grants.md).
 
 ### MCP tools can share one URL
 
@@ -168,8 +180,9 @@ within Installation limits.
 
 ### Database entities
 
-Reuse revision bindings and execution identities for recovery and cleanup.
-Preserve the approved caller in stored policy and its database constraints.
+Keep one Source and its version. Use revision bindings and execution identities
+to distinguish delivery outcomes during recovery and cleanup. Preserve the
+approved caller in stored policy and its database constraints.
 
 ### Driver contracts
 
@@ -178,14 +191,18 @@ Supersede the [Box grant requirement](20261130-box-managed-source.md). Remove th
 At startup, reject configurations that still contain `agentGrants`. Tell
 the operator to review existing grants before removing the list.
 
+Keep renewal with the Source owner. The Box Driver must distinguish failed
+deliveries so OCC can retry them independently.
+
 Use `subject: "agent"` for explicit whole-Agent approval in new policy. Translate
 it to `ANY_EXECUTABLE` where a Driver needs that representation. Never infer
 this approval from a missing executable or widen a saved rule.
 
 ## Simplifications
 
-A longer `agentGrants` list would still require a rollout for each edit.
-Removing it gives OCC one place to authorize each revision.
+A longer `agentGrants` list would still require a rollout per edit. The saved
+bindings already identify the consumers. Keep one Source even when several
+Boxes need a copy of its current token.
 
 ## Acceptance Criteria
 
@@ -198,9 +215,11 @@ and credential versions without logging values.
 - **AC-2.** Deny raw key access, Proxy bypass and executable-only grants under
   protected delivery. For direct delivery, verify replacement on redeploy and
   reject rotating Sources or a missing development opt-in.
-- **AC-3.** Verify renewal and denial after expiry. Withdraw one binding and
-  restart OCC during cleanup. Reject stale writes, verify cutoff and cleanup,
-  and confirm the other Agent still works.
+- **AC-3.** Share one rotating Source. Withdraw one binding and delay cleanup.
+  Renew the Source. While cleanup is pending, observe a successful call with
+  the new version from the authorized Box. Verify the other Box never receives
+  that version. Confirm cutoff and cleanup. In separate runs, verify revoking
+  the Source cuts off both Agents and failed renewal denies use after expiry.
 - **AC-4.** Verify each Agent waits for its own launch approval. Recover and
   retire both. Reject a changed Namespace ID, Kubernetes name or UID,
   unauthorized Pod exceptions and replay of an older startup file.
@@ -209,14 +228,20 @@ and credential versions without logging values.
   through alternate paths, malformed or batched messages and direct connections.
 - **AC-6.** Run shared admission cases with OpenShell. Preserve supported model
   calls and executable restrictions.
+- **AC-7.** Fail delivery to the first authorized Box. Verify the second
+  uses the new version. Restart OCC and recover the first with that version
+  without issuing another token. Repeat with access withdrawn before retry
+  and verify the first Box receives no update.
+- **AC-8.** With two active protected copies of a static Source, retire one.
+  Verify replacement fails. Retire the second and verify replacement succeeds.
 
 ## Delivery and verification
 
 This proposal can follow [Credential Design 1.0](20261124-credential-design-1-0/index.md).
-The checks above remain open. Plan implementation in three steps after review.
+All runtime checks remain open. Plan three steps after review.
 
-1. Deploy two Agents with model access. Verify Git separately.
-2. Verify managed delivery and recovery in the guarded Namespace before retiring
-   the stock launcher's separate dedicated-key setup. That setup already hides
-   the key. Keep interception through the managed Proxy.
+1. Remove OCC's single-Agent assumptions. Verify concurrent use, independent
+   delivery and static replacement. Exercise Git separately.
+2. Verify guarded delivery and recovery before retiring the stock launcher's
+   separate dedicated-key setup. Preserve interception through the Proxy.
 3. Enable MCP only for combinations the Harness, Plugin and Box can enforce.
