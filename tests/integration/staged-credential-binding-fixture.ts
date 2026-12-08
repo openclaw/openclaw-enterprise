@@ -92,10 +92,10 @@ export function stagedCredentialRequests({
   };
   const createStaticSource = async (
     name: string,
-    options: { config?: object; connectionTemplateId?: string } = {},
+    options: { config?: object; connectionTemplateId?: string; secret?: string } = {},
     selectedApp = app,
   ) => {
-    const secret = randomUUID();
+    const secret = options.secret ?? randomUUID();
     material.push(secret);
     return request(
       "POST",

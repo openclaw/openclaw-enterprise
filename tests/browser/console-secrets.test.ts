@@ -29,10 +29,8 @@ import type {
   CreateIAMAccessBindingBody,
   CreateIAMRoleBody,
   ErrorResponse,
-  UpdateAgentBody,
 } from "../../packages/contracts/src/api/common.ts";
 import type {
-  AgentListResponse,
   IAMAccessBindingResponse,
   IAMRoleResponse,
   NamespaceListResponse,
@@ -84,7 +82,6 @@ type SecretWriteMethod = "POST" | "PATCH" | "DELETE";
 const secretsUrl = (namespace: Namespace) => `/console/secrets?namespace=${namespace.id}`;
 const secretPath = (namespace: Namespace) => `/namespaces/${namespace.id}/secrets`;
 const dialog = (page: Page, name: string) => page.getByRole("dialog", { name, exact: true });
-const SECRET_REFERENCED = "This Secret is referenced.";
 async function expectSecretFocusInView(control: Locator, stop: string) {
   const { focused, outlined, clearance } = await control.evaluate((node) => {
     const dialog = node.closest("dialog");
@@ -1274,7 +1271,7 @@ test("Escape reveals the focused Secret row after the list reflows", async (t) =
   assert.equal(await search.inputValue(), query);
 });
 
-test("console Secret creation, replacement, Agent consumers and cleanup use real API and IAM", async (t) => {
+test("console Secret creation, replacement and cleanup use real API and IAM", async (t) => {
   const audit = new InMemoryAuditSink();
   const storage = createTestSecretDriver();
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Secret editors", {
@@ -1358,135 +1355,18 @@ test("console Secret creation, replacement, Agent consumers and cleanup use real
   await dialog(page, "Secret value replaced").getByRole("button", { name: "Close" }).click();
   assert.equal(storage.valueFor(secret), "synthetic-console-replacement");
 
-  // Bind the UI-created Secret through ordinary Agent admission. Its real reference blocks
-  // deletion; this is not a fixture-invented consumer or deletion response.
-  const agent = await fixture.createAgent(
-    namespace.id,
-    "Shared model consumer",
-    {},
-    { harnessAuth: { method: "api_key", source: secret.ref } },
-  );
-  // Keep several readable matches in the library so Back has a real scroll position to restore.
-  for (let index = 1; index <= 8; index += 1) {
-    await fixture.createSecret(namespace.id, `Shared key ${index}`, "synthetic-library-value");
-  }
-  await page.setViewportSize({ width: 640, height: 600 });
-  await page.getByRole("button", { name: "Refresh", exact: true }).click();
-  await page
-    .locator(settledView)
-    .getByRole("button", { name: "Shared key 8", exact: true })
-    .waitFor();
-
-  const requests = apiRequests(page, fixture.origin);
-  const query = "Shared";
-  const search = page.getByRole("searchbox", { name: "Search Secrets" });
-  const shared = page.getByRole("button", { name: "Shared model", exact: true });
-  const heading = page.getByRole("heading", { name: "Credentials", level: 1 });
-  const intersectsViewport = (locator: Locator) =>
-    locator.evaluate((node) => {
-      const { top, bottom } = node.getBoundingClientRect();
-      return top < globalThis.innerHeight && bottom > 0;
-    });
-  await search.fill(query);
-  await shared.focus();
-  await shared.evaluate((row) => row.scrollIntoView({ block: "end" }));
-  const libraryScroll = await page.evaluate(() => globalThis.scrollY);
-  assert.equal(
-    await intersectsViewport(heading),
-    false,
-    "the library is scrolled past its heading",
-  );
+  // An unreferenced Secret can be inspected and deleted through the same Console caller.
   const detailRead = responseTo(
     page,
     "GET",
     `${fixture.origin}${secretPath(namespace)}/${secret.id}`,
   );
-  await shared.press("Enter");
+  await page.getByRole("button", { name: "Shared model", exact: true }).click();
   const detailResponse = await detailRead;
   assert.equal(detailResponse.status(), 200);
   const { data: opened }: SecretDetailResponse = await detailResponse.json();
+  assert.deepEqual(opened.consumers.agents, []);
   assert.equal(opened.callerPermissions?.delete, true);
-  // Configuration bindings use Credential Sources; only the direct Harness Agent remains a Secret consumer.
-  assert.equal(Object.hasOwn(opened.consumers, "configurations"), false);
-  const detail = dialog(page, "Shared model");
-  // Consumers name the Agent, its ID beside it (finding D761).
-  const consumer = detail.getByRole("link", { name: agent.name, exact: true });
-  await consumer.waitFor();
-  await detail.getByText(agent.id, { exact: true }).waitFor();
-  assert.equal(
-    await detail.getByRole("heading", { name: "Configurations", exact: true }).count(),
-    0,
-  );
-  // A keyboard reader reaches the blocked Delete Secret and hears why (finding 2925).
-  await expectReachableReason(
-    page,
-    detail.getByRole("button", { name: "Delete Secret", exact: true }),
-    SECRET_REFERENCED,
-  );
-  assert.doesNotMatch(await detail.innerText(), /remove .*references|remove them/i);
-  const openConsumer = async () => {
-    await consumer.press("Enter");
-    await page.waitForURL(`**/console/agents/${agent.id}?namespace=${namespace.id}`);
-    await page.getByRole("heading", { name: agent.name, exact: true }).waitFor();
-    await page.locator(settledView).waitFor();
-  };
-  const returnToLibrary = async () => {
-    await page.goBack();
-    await page.waitForURL(`**${secretsUrl(namespace)}`);
-    await page.locator(settledView).getByRole("searchbox", { name: "Search Secrets" }).waitFor();
-    assert.equal(await search.inputValue(), query);
-    assert.equal(await detail.count(), 0, "Back leaves the Secret inspector closed");
-  };
-
-  await openConsumer();
-  await returnToLibrary();
-  assert.equal(await hasFocus(shared), true, "Back focuses the originating Secret row");
-  assert.equal(await shared.evaluate((row) => row.matches(":focus-visible")), true);
-  assert.equal(await page.evaluate(() => globalThis.scrollY), libraryScroll);
-
-  // Another session adds matches before the originating row while the reader is away.
-  await page.keyboard.press("Enter");
-  await openConsumer();
-  await fixture.createSecret(namespace.id, "Shared backup 1", "synthetic-library-value");
-  await fixture.createSecret(namespace.id, "Shared backup 2", "synthetic-library-value");
-  await returnToLibrary();
-  assert.equal(await hasFocus(shared), true);
-  assert.equal(await intersectsViewport(shared), true, "Back reveals the shifted row");
-  assert.equal(
-    await shared.evaluate(
-      (row, oldScroll) =>
-        row.getBoundingClientRect().top + globalThis.scrollY >= oldScroll + globalThis.innerHeight,
-      libraryScroll,
-    ),
-    true,
-    "the old scroll offset would leave the row below the viewport",
-  );
-
-  // The same return has no row to focus when the real list withdraws access while away.
-  await page.keyboard.press("Enter");
-  await openConsumer();
-  const revoked = restrict(fixture.policy, "read", "secret", {
-    namespaceId: namespace.id,
-    resourceId: secret.id,
-  });
-  await returnToLibrary();
-  assert.equal(await shared.count(), 0);
-  assert.equal(await page.getByRole("list", { name: "Secrets" }).getByRole("button").count(), 10);
-  assert.equal(await hasFocus(heading), true);
-  assert.equal(await intersectsViewport(heading), true, "Back reveals the fallback heading");
-  liftRestriction(fixture.policy, revoked);
-  assert.ok(
-    requests.every((request) => request.method === "GET"),
-    "inspection and navigation must be read-only",
-  );
-
-  // Clear the Agent draft reference through its supported API before deleting the Secret.
-  const unbound = await fixture.request("PATCH", `/namespaces/${namespace.id}/agents/${agent.id}`, {
-    body: { configurationId: agent.configurationId, harnessAuth: null } satisfies UpdateAgentBody,
-  });
-  assert.equal(unbound.status, 200);
-  await page.getByRole("button", { name: "Refresh", exact: true }).click();
-  await shared.click();
   await dialog(page, "Shared model")
     .getByRole("button", { name: "Delete Secret", exact: true })
     .click();
@@ -1648,7 +1528,7 @@ test("checking an uncertain deletion cannot mistake another Secret for the delet
   assert.equal(pathRequests(requests, "DELETE", path).length, 1);
 });
 
-test("console Secret writes honor read-only access, revocation and a new Agent reference", async (t) => {
+test("console Secret writes honor read-only access and revocation", async (t) => {
   const audit = new InMemoryAuditSink();
   const storage = createTestSecretDriver();
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Restricted operations", {
@@ -1658,23 +1538,6 @@ test("console Secret writes honor read-only access, revocation and a new Agent r
   });
   const original = "synthetic-restricted-value";
   const secret = await fixture.createSecret(namespace.id, "Shared credential", original);
-  const privateSecret = await fixture.createSecret(
-    namespace.id,
-    "Private consumers",
-    "synthetic-private-value",
-  );
-  const privateAgent = await fixture.createAgent(
-    namespace.id,
-    "Private Agent",
-    {},
-    { harnessAuth: { method: "api_key", source: privateSecret.ref } },
-  );
-  const sharedAgent = await fixture.createAgent(
-    namespace.id,
-    "Shared Agent",
-    {},
-    { harnessAuth: { method: "api_key", source: privateSecret.ref } },
-  );
   const hiddenSecret = await fixture.createSecret(
     namespace.id,
     "Hidden credential",
@@ -1709,10 +1572,7 @@ test("console Secret writes honor read-only access, revocation and a new Agent r
     return `${bindings}/${binding.id}`;
   }
   await grant("read", "namespace", namespace.id);
-  await grant("read", "secret", privateSecret.id);
   await grant("read", "secret", secret.id);
-  await grant("read", "agent", sharedAgent.id);
-  const privateAgentRead = await grant("read", "agent", privateAgent.id);
   const { page } = await newPage(t, fixture, { browser });
   await login(page, fixture, secretsUrl(namespace), member.credentials);
   // Without Secret create the page never offers creation that the API would refuse after the
@@ -1725,94 +1585,6 @@ test("console Secret writes honor read-only access, revocation and a new Agent r
     await createSecret.getAttribute("aria-describedby"),
     await createReason.getAttribute("id"),
   );
-  // Hold the name lookup before it reaches IAM, after the Secret read has listed both
-  // consumers. Revoking one exact grant must not turn that older ID into a current identity.
-  const requests = apiRequests(page, fixture.origin);
-  const detailUrl = `${fixture.origin}${secretPath(namespace)}/${privateSecret.id}`;
-  const agentsUrl = `${fixture.origin}/namespaces/${namespace.id}/agents`;
-  const heldNames = await holdRequests(t, page, agentsUrl, {
-    method: "GET",
-    once: true,
-  });
-  const initialRead = responseTo(page, "GET", detailUrl);
-  await page.getByRole("button", { name: privateSecret.name, exact: true }).click();
-  const initialResponse = await initialRead;
-  assert.equal(initialResponse.status(), 200, "the first Secret read must succeed");
-  const { data: initial }: SecretDetailResponse = await initialResponse.json();
-  assert.deepEqual([...initial.consumers.agents].sort(), [privateAgent.id, sharedAgent.id].sort());
-  assert.equal(initial.consumers.unreadable, 0);
-  await heldNames.requested;
-  // fixture.request uses the separate administrator session, not the scoped browser member.
-  assert.equal((await fixture.request("DELETE", privateAgentRead)).status, 204);
-  const nameRead = responseTo(page, "GET", agentsUrl);
-  heldNames.release();
-  const nameResponse = await nameRead;
-  assert.equal(nameResponse.status(), 200, "the subsequent genuine Agent list must succeed");
-  const { data: namedAgents }: AgentListResponse = await nameResponse.json();
-  assert.deepEqual(
-    namedAgents.map((agent) => agent.id),
-    [sharedAgent.id],
-  );
-  const raceDetail = dialog(page, privateSecret.name);
-  const readableLink = raceDetail.getByRole("link", { name: sharedAgent.name, exact: true });
-  await readableLink.waitFor();
-  assert.equal(
-    new URL((await readableLink.getAttribute("href"))!, fixture.origin).pathname,
-    `/console/agents/${sharedAgent.id}`,
-  );
-  const missingRow = raceDetail.locator(".secret-consumers").first().locator("li").filter({
-    hasNotText: sharedAgent.id,
-  });
-  const missingText = await missingRow.innerText();
-  const missingOutput = `${missingText}\n${await missingRow.ariaSnapshot()}\n${await missingRow.innerHTML()}`;
-  for (const name of ["Replace value", "Delete Secret"]) {
-    assert.equal(await raceDetail.getByRole("button", { name, exact: true }).isDisabled(), true);
-  }
-  await raceDetail.getByRole("button", { name: "Close" }).click();
-
-  // A fresh read is the control: IAM now counts the hidden consumer without returning its ID.
-  const freshRead = responseTo(page, "GET", detailUrl);
-  await page.getByRole("button", { name: privateSecret.name, exact: true }).click();
-  const freshResponse = await freshRead;
-  assert.equal(freshResponse.status(), 200);
-  const { data: fresh }: SecretDetailResponse = await freshResponse.json();
-  assert.deepEqual(fresh.consumers.agents, [sharedAgent.id]);
-  assert.equal(fresh.consumers.unreadable, 1);
-  assert.equal(fresh.callerPermissions?.delete, false);
-  const privateDetail = dialog(page, privateSecret.name);
-  await privateDetail.getByText(/1 additional consumer/).waitFor();
-  assert.equal(await privateDetail.getByText(privateAgent.id, { exact: true }).count(), 0);
-  // A consumer the member may read shows by name, its ID beside it (finding D761).
-  await privateDetail.getByRole("link", { name: sharedAgent.name, exact: true }).waitFor();
-  await privateDetail.getByText(sharedAgent.id, { exact: true }).waitFor();
-  // Both reasons describe Delete Secret: the references and the missing grant (finding 2925).
-  await expectReachableReason(
-    page,
-    privateDetail.getByRole("button", { name: "Delete Secret", exact: true }),
-    `${SECRET_REFERENCED} ${SECRET_DELETE_DENIED}`,
-  );
-  assert.doesNotMatch(await privateDetail.innerText(), /remove .*references|remove them/i);
-  await privateDetail.getByRole("button", { name: "Close" }).click();
-  assert.ok(
-    requests.every((request) => request.method === "GET"),
-    "inspection must be read-only",
-  );
-  // Assert the captured race row after the fresh-read control, so a red identifies the
-  // stale renderer output rather than a failed grant, interception, or server response.
-  for (const identity of [privateAgent.id, privateAgent.name]) {
-    assert.equal(
-      missingOutput.includes(identity),
-      false,
-      "the unresolved Agent row exposes stale identity in text, accessibility or markup",
-    );
-  }
-  assert.doesNotMatch(missingText, /cannot read|denied|no access|permission|delet/i);
-  assert.match(
-    missingText,
-    /reopen|recheck/i,
-    "the unresolved Agent row must explain how to check usage again",
-  );
-
   // The Secret read's answer disables what the member may not do, and each button names why,
   // before any value is typed (finding D761).
   await page.getByRole("button", { name: secret.name, exact: true }).click();
@@ -1839,7 +1611,7 @@ test("console Secret writes honor read-only access, revocation and a new Agent r
   assert.deepEqual(
     audit.list().filter((event) => event.outcome === "denied"),
     [],
-    "reading the answers, the consumers' names and the links audits no denial",
+    "reading the answers and links audits no denial",
   );
 
   // Match the browser's 403 to the exact IAM denial. A denial returned after a storage
@@ -2024,38 +1796,6 @@ test("console Secret writes honor read-only access, revocation and a new Agent r
   await value.fill("synthetic-revoked-replacement");
   assert.equal((await fixture.request("DELETE", updateGrant)).status, 204);
   await expectDenied("Replace value", "PATCH", "update", allowed);
-
-  // Return to an administrator and read an unreferenced Secret, then race a valid Agent
-  // binding against its confirmation. The DELETE route must recheck dependencies.
-  await page.context().clearCookies();
-  await page.goto(fixture.origin + "/console/login");
-  await login(page, fixture, secretsUrl(namespace));
-  await page.getByRole("button", { name: secret.name, exact: true }).click();
-  await dialog(page, secret.name)
-    .getByRole("button", { name: "Delete Secret", exact: true })
-    .click();
-  await fixture.createAgent(
-    namespace.id,
-    "Concurrent consumer",
-    {},
-    { harnessAuth: { method: "api_key", source: secret.ref } },
-  );
-  const blockedDelete = responseTo(
-    page,
-    "DELETE",
-    `${fixture.origin}${secretPath(namespace)}/${secret.id}`,
-  );
-  await dialog(page, "Delete Secret")
-    .getByRole("button", { name: "Permanently delete Secret", exact: true })
-    .click();
-  // The API's 409 names the reference the recheck found (finding 2538).
-  assert.equal((await blockedDelete).status(), 409);
-  await dialog(page, "Delete Secret")
-    .getByText(
-      /^Could not delete this Secret\. The Secret is still referenced by Agent agt_\S+\. Remove those references first\. Close and reopen the Secret to inspect its current consumers\.$/,
-    )
-    .waitFor();
-  assert.equal((await fixture.request("GET", `${secretPath(namespace)}/${secret.id}`)).status, 200);
 });
 
 test("a Secret name conflict allows correction, but a Namespace that stops being ready ends create and replacement", async (t) => {
@@ -2127,7 +1867,7 @@ test("a Secret name conflict allows correction, but a Namespace that stops being
 // Each refusal keeps its own meaning: a 429 leaves the form for another try, a 404 is a known
 // refusal rather than an unknown outcome, an incomplete consumer list cannot show deletion as
 // safe, and a Namespace that is not ready offers no replacement.
-test("Secret refusals keep their meaning, and incomplete consumers or a not-ready Namespace block changes", async (t) => {
+test("Secret refusals keep their meaning and a not-ready Namespace blocks changes", async (t) => {
   const { fixture, namespace } = await createReadyConsoleNamespace(t, "Secret refusal meanings");
   const secret = await fixture.createSecret(namespace.id, "Listed Secret", "synthetic-listed");
   const { page } = await newPage(t, fixture, { browser });
@@ -2182,26 +1922,6 @@ test("Secret refusals keep their meaning, and incomplete consumers or a not-read
   assert.equal(await submit.isDisabled(), true, "a 404 needs a fresh read");
   assert.equal(pathRequests(requests, "POST", secretPath(namespace)).length, 3);
   await create.getByRole("button", { name: "Close" }).click();
-
-  // A truncated consumer list names no consumer, yet more references exist than it shows.
-  await page.route(
-    `${fixture.origin}${secretPath(namespace)}/${secret.id}`,
-    (route) =>
-      fulfillPatchedJson(route, SecretDetailResponse, (body) => {
-        body.data.consumers = { ...body.data.consumers, truncated: true };
-        return body;
-      }),
-    { times: 1 },
-  );
-  await page.getByRole("button", { name: secret.name, exact: true }).click();
-  const detail = dialog(page, secret.name);
-  await detail.getByText(/This consumer list is incomplete/).waitFor();
-  await detail.getByText(SECRET_REFERENCED, { exact: true }).waitFor();
-  assert.equal(
-    await detail.getByRole("button", { name: "Delete Secret", exact: true }).isDisabled(),
-    true,
-  );
-  await detail.getByRole("button", { name: "Close" }).click();
 
   // The same Secret in a Namespace that is no longer ready: its value cannot be replaced.
   await page.route(`${fixture.origin}/namespaces`, async (route) => {

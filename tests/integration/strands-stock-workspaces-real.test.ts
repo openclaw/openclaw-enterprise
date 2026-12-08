@@ -161,9 +161,10 @@ async function running({ namespace, agent, api, base }: Agent) {
   const revision = id(active.activeRevisionId, "rev");
   const saved = await api(base + "/revisions/" + revision);
   assert.ok(saved.id === revision && saved.agentId === agent && saved.namespaceId === namespace);
+  const auth = record(saved.harnessAuth);
   assert.ok(
     saved.sandboxDriverId === "strands-box-sandbox-stock-model-credential-preview-v1" &&
-      record(saved.harnessAuth).method === "api_key" &&
+      auth.method === "credential_source" &&
       record(saved.harness).id === "codex" &&
       record(saved.harness).mode === "dedicated",
     "Expected a dedicated-key stock Codex revision.",
@@ -174,7 +175,7 @@ async function running({ namespace, agent, api, base }: Agent) {
       status.revisionId === revision &&
       record(status.harness).state === "running",
   );
-  return { revision, principal };
+  return { revision, principal, sourceId: id(auth.sourceId, "cs") };
 }
 
 async function redeploy(
@@ -249,8 +250,8 @@ test(
     );
 
     async function observe(target: Agent, pods: Awaited<ReturnType<typeof inventory>>) {
-      const { revision, principal } = await running(target);
-      return { ...inspect(pods, target.agent, revision), principal };
+      const { revision, principal, sourceId } = await running(target);
+      return { ...inspect(pods, target.agent, revision), principal, sourceId };
     }
     const initial = await inventory();
     const left = { ...a, current: await observe(a, initial) };
@@ -263,6 +264,7 @@ test(
       left.current.principal !== right.current.principal,
       "Expected distinct Agent principals.",
     );
+    assert.notEqual(left.current.sourceId, right.current.sourceId, "Use distinct model Sources.");
     binding(left.agent, left.current);
     binding(right.agent, right.current);
     assert.notEqual(left.current.uid, right.current.uid);
@@ -313,6 +315,7 @@ test(
           assert.notEqual(next.uid, old.uid);
           assert.notEqual(next.receipt, old.receipt);
           assert.ok(next.principal === old.principal, "Agent principal changed.");
+          assert.equal(next.sourceId, old.sourceId);
           assert.deepEqual(next.storage, old.storage);
           own.current = next;
         } else {

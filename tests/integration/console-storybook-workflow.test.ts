@@ -525,7 +525,10 @@ test("Storybook creation routes preserve persistence, recovery and malformed ter
         "data" in listed &&
         Array.isArray(listed.data),
     );
-    assert.equal(listed.data.length, 1);
+    assert.deepEqual(
+      listed.data.filter((source) => source.name === registration.name).map((source) => source.id),
+      [id("cs", 100)],
+    );
     assert.equal((await request(sourcePath, "DELETE")).status, 204);
     assert.equal((await request(sourcePath)).status, 404);
   });

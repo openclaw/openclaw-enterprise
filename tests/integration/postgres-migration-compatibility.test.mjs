@@ -1044,6 +1044,7 @@ async function runHistoryCommand(db, mode = "development", flag, refusal, instal
     for (const reason of [
       "MIGRATION_LEGACY_PROXY_REFERENCES",
       "MIGRATION_LEGACY_CONFIGURATION_BINDINGS",
+      "MIGRATION_LEGACY_HARNESS_BINDINGS",
     ]) {
       if (code === 1 && output.includes(`"code":"${reason}"`)) {
         if (refusal !== undefined) {
@@ -1610,6 +1611,7 @@ function upgradedCanonicalData(data) {
         network_proxy_token_service_instance_id:
           value.network_proxy_token_service_instance_id ?? null,
         first_deployment_digest: null,
+        development: false,
         admitted_spec: Object.hasOwn(value.admitted_spec, "execution_admission")
           ? withRequestHeaders(value.admitted_spec)
           : {
@@ -1732,6 +1734,7 @@ async function canonicalData(db) {
       "repository_bindings",
       "repository_access",
       "harness_auth_credential_source_id",
+      "harness_auth_secret_id",
       "plugin_approvers",
       "plugin_driver",
       "credential_sources",
@@ -1889,6 +1892,7 @@ test(
       [122, "preStrandsBoxGitHubRepositoryReads"],
       [123, "preSandboxPolicyCapacity"],
       [124, "preSandboxDeploymentNetworkGrants"],
+      [125, "preHarnessCredentialSources"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2076,7 +2080,6 @@ registerPostgresMigrationTransactionCommandCases({
 
 /** @param {Awaited<ReturnType<typeof historyDatabase>>} db */
 async function seedCredentialMigration(db) {
-  const { agentDefaults, secretRef } = await import("./postgres-agent-provisioning-setup.ts");
   const namespaceId = `ns_${randomUUID()}`;
   const { agent, revision } = await seedCanonicalAgent(db, namespaceId, {
     executionAdmission: true,
@@ -2091,8 +2094,11 @@ async function seedCredentialMigration(db) {
             ($4,$2,'Model key','secrets','fixture','model-key','value',$5,now())`,
     [secretId, namespaceId, randomUUID(), modelId, randomUUID()],
   );
-  const values = { agents: { defaults: agentDefaults() } };
-  const harnessAuth = { method: "api_key", source: secretRef(namespaceId, modelId) };
+  const model = "codex/gpt-5";
+  const values = {
+    agents: { defaults: { model, models: { [model]: { agentRuntime: { id: "codex" } } } } },
+  };
+  const harnessAuth = { method: "api_key", source: { kind: "secret", namespaceId, id: modelId } };
   return { namespaceId, agent, revision, secretId, values, harnessAuth };
 }
 
@@ -2104,7 +2110,6 @@ async function seedCredentialMigration(db) {
  * @param {object} [networkProxy]
  */
 async function queueCredentialMigration(db, namespaceId, configuration, harnessAuth, networkProxy) {
-  const { requestId } = await import("./postgres-agent-provisioning-setup.ts");
   const workId = `agent-provisioning:${randomUUID().replaceAll("-", "")}`;
   await new PostgresWorkQueue(db.app).enqueue({
     kind: "provisioning",
@@ -2120,7 +2125,7 @@ async function queueCredentialMigration(db, namespaceId, configuration, harnessA
     [
       workId,
       namespaceId,
-      requestId(),
+      `req_${randomUUID()}`,
       "0".repeat(64),
       {
         name: "Queued Agent",
@@ -2230,7 +2235,7 @@ test(
         await assertLegacyConfigurationRefusal(db);
         continue;
       }
-      // A Gateway Source and a separate Harness Secret can share one revision.
+      // This revision must also survive the later removal of Harness Secret inputs.
       const installationId = `ins_${randomUUID()}`;
       const sourceId = `cs_${randomUUID()}`;
       const instanceId = randomUUID();
@@ -2251,7 +2256,20 @@ test(
       const current = {
         WEBHOOK_TOKEN: { source: { kind: "credential_source", namespaceId, id: sourceId } },
       };
-      const binding = { gateway_token_service_instance_id: instanceId, secret_bindings: current };
+      const model = { sourceId, sourceType: "static", tokenServiceInstanceId: instanceId };
+      const binding = {
+        harness: {
+          id: "openclaw",
+          version: "1.0.0",
+          mode: "embedded",
+          overrides: {},
+          configuration: {},
+        },
+        harness_auth: { method: "credential_source", ...model },
+        credential_sources: [model],
+        gateway_token_service_instance_id: instanceId,
+        secret_bindings: current,
+      };
       await setBindings(current);
       await admit(binding);
       const before = await canonicalData(db);
@@ -2259,6 +2277,10 @@ test(
         ok: true,
         history: "preConfigurationCredentialSources",
       });
+      // A pre-existing revision never opts into development during migration.
+      for (const { value } of before.agent_revisions) {
+        value.development = false;
+      }
       assert.deepEqual(await canonicalData(db), before);
       await assert.rejects(setBindings(old), {
         code: "23514",
@@ -2268,6 +2290,140 @@ test(
         code: "23514",
         constraint: "agent_revisions_admitted_snapshot",
       });
+    }
+  },
+);
+
+test(
+  "Harness migration refuses retained or queued Secret inputs and keeps editable Preset settings",
+  requiresHistoryPostgres,
+  async (context) => {
+    const fixture = await migrationHistoryFixture();
+    for (const owner of ["draft", "queued", "revision", "preset"]) {
+      const db = await historyDatabase(context, fixture, `harness_${owner}`, { prefix: 125 });
+      const { namespaceId, revision, values, harnessAuth } = await seedCredentialMigration(db);
+      if (owner === "preset") {
+        // Namespace copies of the shipped template contain a prompt, never the user's key.
+        const archived = JSON.parse(
+          await readFile("deploy/presets/archive/standard-codex/434f1a4764266f51.json", "utf8"),
+        ).template;
+        await db.app.query(
+          "INSERT INTO occ.presets(id,namespace_id,name,template,created_at) VALUES($1,$2,'Saved preset',$3,now())",
+          [`pre_${randomUUID()}`, namespaceId, archived],
+        );
+        assert.deepEqual(await runHistoryMigration(db, "production"), {
+          ok: true,
+          history: "preHarnessCredentialSources",
+        });
+        const { modelSecret, ...variables } = archived.variables;
+        assert.equal(modelSecret.type, "password");
+        assert.deepEqual(
+          (await db.app.query("SELECT template FROM occ.presets")).rows[0].template,
+          {
+            ...archived,
+            variables,
+            agent: { ...archived.agent, harnessAuth: { method: "api_key" } },
+          },
+        );
+        continue;
+      }
+      if (owner === "draft") {
+        await db.app.query("UPDATE occ.agents SET harness_auth=$1 WHERE namespace_id=$2", [
+          harnessAuth,
+          namespaceId,
+        ]);
+      } else if (owner === "queued") {
+        await queueCredentialMigration(db, namespaceId, { kind: "agent", values }, harnessAuth);
+      } else {
+        await db.app.query(
+          `INSERT INTO occ.agent_revisions(id,namespace_id,agent_id,revision_number,admitted_spec,admitted_at)
+           SELECT $1,namespace_id,agent_id,2,admitted_spec || $2::jsonb,now()
+           FROM occ.agent_revisions WHERE id=$3`,
+          [
+            `rev_${randomUUID()}`,
+            {
+              draft_spec: values,
+              compute: { id: "kubernetes", implementation: "kubernetes" },
+              harness_auth: { ...harnessAuth, secretDriverId: "secrets" },
+            },
+            revision,
+          ],
+        );
+      }
+      const refusesUpgrade = async () => {
+        const before = await historyReceipts(db.migrator);
+        assert.deepEqual(
+          await runHistoryCommand(db, "production", "--check", /Retry failed provisioning/),
+          { ok: false, code: "MIGRATION_LEGACY_HARNESS_BINDINGS" },
+        );
+        assert.deepEqual(
+          await runHistoryMigration(db, "production", undefined, undefined, (error) => {
+            assert.match(
+              (error?.cause ?? error)?.message ?? "",
+              /Retire Harness Secret references/,
+            );
+          }),
+          { ok: false, code: "MIGRATION_FAILED" },
+        );
+        assert.deepEqual(await historyReceipts(db.migrator), before);
+      };
+      await refusesUpgrade();
+      if (owner === "queued") {
+        // Failure before the first Agent write leaves only the plan. The installed
+        // release must still be able to retry that exact request after refusal.
+        const { PostgresPlatformState } =
+          await import("../../packages/occ/src/state/postgres-state.ts");
+        const queue = new PostgresWorkQueue(db.app);
+        const pool = new pg.Pool({ connectionString: db.applicationUrl, max: 1 });
+        try {
+          const state = new PostgresPlatformState(pool);
+          const fail = async () => {
+            const claim = await queue.claim();
+            assert.ok(claim);
+            return state.transact((unit) =>
+              unit.provisioning.recordFailure(
+                claim,
+                { completedPhase: "admitted", progress: {} },
+                {
+                  disposition: "permanent",
+                  code: "PROVISIONING_REJECTED",
+                  message: "Cannot provision",
+                },
+              ),
+            );
+          };
+          const failed = await fail();
+          assert.equal(failed.status, "failed");
+          await refusesUpgrade();
+          const retried = await state.transact((unit) =>
+            unit.provisioning.retryByWorkId(namespaceId, failed.workId, failed.actorId),
+          );
+          assert.equal(retried.status, "queued");
+          assert.deepEqual(retried.plan.harnessAuth, harnessAuth);
+
+          // Once the operator deletes the key after failure, even the installed
+          // release cannot retry. Preserve the record without blocking upgrade.
+          await fail();
+          await db.app.query("DELETE FROM occ.secrets WHERE namespace_id=$1", [namespaceId]);
+          assert.deepEqual(await runHistoryMigration(db, "production"), {
+            ok: true,
+            history: "preHarnessCredentialSources",
+          });
+          const retained = await state.read((unit) =>
+            unit.provisioning.findWithWork(failed.workId),
+          );
+          assert.ok(retained);
+          assert.equal(retained.record.status, "failed");
+          const { parseProvisioningPlan } =
+            await import("../../packages/occ/src/agent-provisioning.ts");
+          assert.throws(
+            () => parseProvisioningPlan(retained.record),
+            /Submit a new Agent provisioning request with a Credential Source/,
+          );
+        } finally {
+          await pool.end();
+        }
+      }
     }
   },
 );
@@ -3651,6 +3807,7 @@ test(
       [122, "preStrandsBoxGitHubRepositoryReads"],
       [123, "preSandboxPolicyCapacity"],
       [124, "preSandboxDeploymentNetworkGrants"],
+      [125, "preHarnessCredentialSources"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6546,6 +6703,7 @@ test(
       [122, "preStrandsBoxGitHubRepositoryReads"],
       [123, "preSandboxPolicyCapacity"],
       [124, "preSandboxDeploymentNetworkGrants"],
+      [125, "preHarnessCredentialSources"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6716,6 +6874,7 @@ test(
       [122, "preStrandsBoxGitHubRepositoryReads"],
       [123, "preSandboxPolicyCapacity"],
       [124, "preSandboxDeploymentNetworkGrants"],
+      [125, "preHarnessCredentialSources"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7388,6 +7547,7 @@ test(
       [122, "preStrandsBoxGitHubRepositoryReads"],
       [123, "preSandboxPolicyCapacity"],
       [124, "preSandboxDeploymentNetworkGrants"],
+      [125, "preHarnessCredentialSources"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7402,6 +7562,13 @@ test(
             executionAdmission: prefix >= 62,
             harnessSettings: prefix >= 72,
           });
+        }
+        if (history === "preHarnessCredentialSources") {
+          // Rollback must restore the saved prompt along with the old FK, column and rules.
+          const { template } = JSON.parse(
+            await readFile("deploy/presets/archive/standard-codex/434f1a4764266f51.json", "utf8"),
+          );
+          await db.app.query("UPDATE occ.presets SET template=$1", [template]);
         }
         const before = await historySnapshot(db);
         const data = prefix ? await canonicalData(db) : undefined;
@@ -7497,7 +7664,10 @@ test(
               AND cmd.objid = 'occ.standalone_credential_deployment_is_valid(jsonb,text)'::regprocedure
               AND cmd.command_tag = 'CREATE FUNCTION'
           ) THEN RETURN; END IF;`;
-        } else if (history === "preEmbeddedModelCredentialSources") {
+        } else if (
+          history === "preEmbeddedModelCredentialSources" ||
+          history === "preHarnessCredentialSources"
+        ) {
           // Abort after replacing the execution check, before validation.
           failAt = `IF NOT EXISTS (
             SELECT 1 FROM pg_constraint WHERE conrelid='occ.agent_revisions'::regclass

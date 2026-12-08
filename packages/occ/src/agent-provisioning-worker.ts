@@ -2,7 +2,6 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 import {
   isName,
-  isSecretHarnessAuth,
   validPluginDriverIdentity,
   type Agent,
   type AgentRevision,
@@ -17,7 +16,6 @@ import {
   type PluginApprovers,
   type PluginDesiredSelection,
   type SecretBindings,
-  type SecretReference,
 } from "@openclaw-enterprise/contracts";
 import { asRecord, isNonEmptyString } from "@openclaw-enterprise/utils";
 
@@ -202,7 +200,7 @@ interface ProvisioningWorkerDependencies {
   >;
   readonly deploy: (
     principalId: string,
-    input: { namespaceId: string; agentId: string },
+    input: { namespaceId: string; agentId: string; development: boolean },
     resolveHarness: HarnessResolver,
   ) => Promise<Readonly<AgentRevision>>;
 }
@@ -328,7 +326,11 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
           const revision = await handoffClaim.run(claim, () =>
             dependencies.deploy(
               current.actorId,
-              { namespaceId: current.namespaceId, agentId: current.agentId! },
+              {
+                namespaceId: current.namespaceId,
+                agentId: current.agentId!,
+                development: current.plan.development === true,
+              },
               resolveHarness,
             ),
           );
@@ -1380,21 +1382,14 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
       readonly harnessAuth: HarnessAuthBinding | null;
       readonly networkProxy?: AgentNetworkProxy;
     },
-  ): Promise<readonly (SecretReference | CredentialSourceReference)[]> {
+  ): Promise<readonly CredentialSourceReference[]> {
     const sourceIds = new Set(
       Object.values(input.secretBindings ?? {}).map(({ source }) => source.id),
     );
     if (input.networkProxy?.credentialSourceId !== undefined) {
       sourceIds.add(input.networkProxy.credentialSourceId);
     }
-    const sources: (SecretReference | CredentialSourceReference)[] = [];
-    if (isSecretHarnessAuth(input.harnessAuth)) {
-      const secret = await state.secrets.lockSecret(namespaceId, input.harnessAuth.source.id);
-      if (secret === undefined) {
-        throw new ScopeViolationError("Agent provisioning Secret grant source is unavailable.");
-      }
-      sources.push({ kind: "secret", namespaceId, id: secret.id });
-    }
+    const sources: CredentialSourceReference[] = [];
     if (input.harnessAuth?.method === "credential_source") {
       sourceIds.add(input.harnessAuth.sourceId);
     }

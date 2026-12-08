@@ -21,7 +21,11 @@ import { openShellSourceBackend } from "../helpers/openshell-token-service.ts";
 import { auditEvent } from "./postgres-namespace-iam-fixture.ts";
 import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
 import type { ControllerWorkerOptions } from "../../apps/controller/src/worker.ts";
-import type { Agent, HarnessAuthBinding } from "../../packages/contracts/src/index.ts";
+import type {
+  Agent,
+  BackendDefinition,
+  HarnessAuthBinding,
+} from "../../packages/contracts/src/index.ts";
 import type { RevisionFixture } from "../helpers/postgres-worker-refused-candidate.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { createWorkerRevisionFixtures } from "../helpers/postgres-worker-revision-fixture.mjs";
@@ -65,19 +69,23 @@ export async function removeSourceGrant(
   assert.equal(rowCount, 1);
 }
 
-export async function gatewaySourceWorkerFixture(
+interface SourceInstallationOptions {
+  compute?: ReturnType<typeof createTestKubernetesComputeDriver>;
+  backends?: readonly BackendDefinition[];
+  channelRuntime?: boolean;
+  paired?: "occ" | "openshell";
+  operatorTls?: boolean;
+  channelEgress?: typeof channelEgressOptions;
+}
+
+export async function sourceWorkerInstallation(
   fixture: RevisionFixture,
   context: TestContext,
-  options: {
-    channelRuntime?: boolean;
-    paired?: "occ" | "openshell";
-    operatorTls?: boolean;
-    channelEgress?: typeof channelEgressOptions;
-  } = {},
+  options: SourceInstallationOptions = {},
 ) {
   const paired = options.paired && buildSandboxInstallation();
   const installation = paired ?? createInstallationDriverConfiguration();
-  installation.drivers.compute.id = fixture.compute.id;
+  installation.drivers.compute.id = options.compute?.id ?? fixture.compute.id;
   if (paired) {
     Object.assign(paired.drivers, {
       credential_proxy: { id: paired.drivers.sandbox.id, implementation: "openshell" },
@@ -111,11 +119,12 @@ export async function gatewaySourceWorkerFixture(
   assert.ok(loaded);
   const compute = paired
     ? loaded.computeDriver
-    : createTestKubernetesComputeDriver(fixture.compute.id, {
+    : (options.compute ??
+      createTestKubernetesComputeDriver(fixture.compute.id, {
         gatewayRuntime: true,
         ...(options.channelRuntime === undefined ? {} : { channelRuntime: options.channelRuntime }),
         privateStatus: true,
-      });
+      }));
   const { core, driver: secretDriver } = useInstallationSecretDriver(fixture.controller);
   core.secretUid = randomUUID();
   const runtime = {
@@ -144,9 +153,9 @@ export async function gatewaySourceWorkerFixture(
     state: fixture.state,
     ...installationControllerOptions(runtime),
     gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(runtime),
+    backends: options.backends ?? runtime.installation.backend,
     ...(paired && {
       nativeWorkerSupport: "custom-image",
-      backends: runtime.installation.backend,
       namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
     }),
     recordOperations: true,
@@ -165,62 +174,6 @@ export async function gatewaySourceWorkerFixture(
 
   const namespaceId = fixture.namespace.id;
   const namespace = core.addNamespace(namespaceId);
-  const namespaceObject = core.namespaces.get(namespace);
-  assert.ok(namespaceObject);
-  const placeholder = { id: "pending" };
-  const transport = createDedicatedDeployKubernetesFixture(
-    {
-      namespace,
-      gatewayName: "pending",
-      state: { gatewayAppliesBinding: false },
-      revision: placeholder,
-      sandboxDriver: undefined,
-      clock: undefined,
-    },
-    (save) => {
-      save({ apiVersion: "v1", kind: "Namespace", ...namespaceObject });
-      for (const policy of (compute as unknown as FixtureDriver).networkPolicies(
-        { namespaceId },
-        { name: namespace, plane: "control" },
-      )) {
-        save(policy);
-      }
-    },
-  );
-  const stagedWrites: string[] = [];
-  const createSecret = transport.clients.core.createNamespacedSecret!;
-  Reflect.set(
-    compute,
-    "apiClients",
-    Promise.resolve({
-      ...transport.clients,
-      core: {
-        ...transport.clients.core,
-        listNamespace: core.listNamespace.bind(core),
-        async createNamespacedSecret(request: Parameters<typeof createSecret>[0]) {
-          if (request.body.metadata.name.startsWith("gateway-secrets-")) {
-            stagedWrites.push(request.body.metadata.name);
-          }
-          return createSecret(request);
-        },
-        async listNamespacedPod() {
-          return { items: [] };
-        },
-      },
-      apps: {
-        ...transport.clients.apps,
-        async listNamespacedDeployment() {
-          return { items: [] };
-        },
-      },
-      version: {
-        async getCode() {
-          return { gitVersion: "v1.35.0" };
-        },
-      },
-    }),
-  );
-
   const beforeEnrollment = new Set(core.secrets.keys());
   const enroll = (
     secret: string = randomUUID(),
@@ -252,12 +205,84 @@ export async function gatewaySourceWorkerFixture(
     controller,
     core,
     runtime,
-    transport,
     namespaceId,
     namespace,
-    placeholder,
-    stagedWrites,
     enroll,
     beforeEnrollment,
+  };
+}
+
+export async function gatewaySourceWorkerFixture(
+  fixture: RevisionFixture,
+  context: TestContext,
+  options: SourceInstallationOptions = {},
+) {
+  const setup = await sourceWorkerInstallation(fixture, context, options);
+  const { compute, core, namespaceId, namespace } = setup;
+  const namespaceObject = core.namespaces.get(namespace);
+  assert.ok(namespaceObject);
+  const placeholder = { id: "pending" };
+  const transport = createDedicatedDeployKubernetesFixture(
+    {
+      namespace,
+      gatewayName: "pending",
+      state: { gatewayAppliesBinding: false },
+      revision: placeholder,
+      sandboxDriver: undefined,
+      clock: undefined,
+    },
+    (save) => {
+      save({ apiVersion: "v1", kind: "Namespace", ...namespaceObject });
+      for (const policy of (compute as unknown as FixtureDriver).networkPolicies(
+        { namespaceId },
+        { name: namespace, plane: "control" },
+      )) {
+        save(policy);
+      }
+    },
+  );
+  const stagedWrites: string[] = [];
+  const harnessWrites: string[] = [];
+  const createSecret = transport.clients.core.createNamespacedSecret!;
+  Reflect.set(
+    compute,
+    "apiClients",
+    Promise.resolve({
+      ...transport.clients,
+      core: {
+        ...transport.clients.core,
+        listNamespace: core.listNamespace.bind(core),
+        async createNamespacedSecret(request: Parameters<typeof createSecret>[0]) {
+          if (request.body.metadata.name.startsWith("gateway-secrets-")) {
+            stagedWrites.push(request.body.metadata.name);
+          } else if (request.body.metadata.name.startsWith("harness-secrets-")) {
+            harnessWrites.push(request.body.metadata.name);
+          }
+          return createSecret(request);
+        },
+        async listNamespacedPod() {
+          return { items: [] };
+        },
+      },
+      apps: {
+        ...transport.clients.apps,
+        async listNamespacedDeployment() {
+          return { items: [] };
+        },
+      },
+      version: {
+        async getCode() {
+          return { gitVersion: "v1.35.0" };
+        },
+      },
+    }),
+  );
+
+  return {
+    ...setup,
+    transport,
+    placeholder,
+    stagedWrites,
+    harnessWrites,
   };
 }

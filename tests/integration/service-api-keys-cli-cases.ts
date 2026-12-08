@@ -9,7 +9,7 @@ import { promisify } from "node:util";
 import type { ServicePrincipal } from "../../packages/contracts/src/index.ts";
 import type { NativeIAMState } from "../../packages/iam/src/index.ts";
 import type { OpenClawController } from "../../packages/occ/src/index.ts";
-import { bindRole, grantRole } from "../helpers/iam-grants.ts";
+import { grantRole } from "../helpers/iam-grants.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.mjs";
 
 type MutableIAMState = { [K in keyof NativeIAMState]: NativeIAMState[K][number][] };
@@ -34,7 +34,7 @@ type CliScenarioContext = {
     path: string,
     options?: { headers?: Record<string, string>; body?: unknown },
   ): Promise<HttpResult>;
-  controller: Pick<OpenClawController, "handleNamespaceLifecycle" | "createSecret" | "updateAgent">;
+  controller: Pick<OpenClawController, "handleNamespaceLifecycle" | "updateAgent">;
   administratorId: string;
   principal: ServicePrincipal;
   keyCount(): number;
@@ -327,32 +327,17 @@ export async function runServiceApiKeysCliScenario(
       body: { name: "cli-stop-agent", configurationId: stringField(agentConfiguration.data, "id") },
     });
     assert.equal(agent.status, 201);
-    const source = await controller.createSecret(administratorId, {
-      namespaceId,
-      name: "cli-model-key",
-      value: "synthetic-cli-model-key",
-    });
     const boundAgent = await controller.updateAgent(administratorId, {
       namespaceId,
       agentId: stringField(agent.data, "id"),
       configurationId: stringField(agentConfiguration.data, "id"),
-      harnessAuth: { method: "api_key", source: source.ref },
+      harnessAuth: { method: "runtime" },
     });
     policy.identities.push({
       kind: "service_principal",
       id: boundAgent.servicePrincipalId,
       namespaceId,
       agentId: boundAgent.id,
-    });
-    policy.roles.push({
-      id: "cli-model-consumer",
-      permissions: [{ action: "operate", resourceKind: "secret" }],
-    });
-    bindRole(policy, boundAgent.servicePrincipalId, {
-      id: "cli-model-consumer",
-      roleId: "cli-model-consumer",
-      namespaceId,
-      resource: { kind: "secret", id: source.id },
     });
     return { agent, boundAgent };
   }
@@ -635,6 +620,7 @@ export async function runServiceApiKeysCliScenario(
     const deployed = await request(
       "POST",
       `/namespaces/${namespaceId}/agents/${stringField(agent.data, "id")}/deploy`,
+      { body: { development: true } },
     );
     assert.equal(deployed.status, 202);
     assert.equal(

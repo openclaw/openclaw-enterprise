@@ -124,9 +124,9 @@ export const WORKSPACE_SAVE_REFUSED = actionRefused(
   "saving this Agent's workspace files",
   "Agent operate on it",
 );
-// A refused Configuration save can require checking Configuration create or Secret operate.
+// A refused Configuration save can require Configuration create or Source operate.
 export const CONFIGURATION_CREATE_REFUSED =
-  "Creating this Agent's Configuration requires Configuration create in this Namespace and Secret operate on each Secret it binds. Check your access and whether an IAM Restriction applies.";
+  "Creating this Agent's Configuration requires Configuration create in this Namespace and Credential Source operate on each Source it binds. Check your access and whether an IAM Restriction applies.";
 // Repository choices for an Agent (Agent update) and for a new Agent (Agent create).
 export const REPOSITORY_CHOICES_AGENT_DENIED = notIncluded(
   "loading repository choices for this Agent",

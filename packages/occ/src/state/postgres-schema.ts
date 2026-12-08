@@ -320,9 +320,6 @@ export const agents = occSchema.table(
     repositoryAccess: jsonb("repository_access").$type<RepositoryAccess>(),
     servicePrincipalId: text("service_principal_id").notNull(),
     harnessAuth: jsonb("harness_auth").$type<HarnessAuthBinding>(),
-    harnessAuthSecretId: text("harness_auth_secret_id").generatedAlwaysAs(
-      sql`CASE WHEN harness_auth #>> '{source,kind}' = 'secret' THEN harness_auth #>> '{source,id}' END`,
-    ),
     harnessAuthServiceAccountId: text("harness_auth_service_account_id").generatedAlwaysAs(
       sql`CASE WHEN harness_auth #>> '{source,kind}' = 'service_account' THEN harness_auth #>> '{source,id}' END`,
     ),
@@ -419,13 +416,6 @@ export const agents = occSchema.table(
       "agents_harness_auth_valid",
       sql`${table.harnessAuth} IS NULL OR occ.harness_auth_is_valid(${table.harnessAuth}, ${table.namespaceId}, false)`,
     ),
-    foreignKey({
-      name: "agents_harness_auth_secret_owner",
-      columns: [table.namespaceId, table.harnessAuthSecretId],
-      foreignColumns: [secrets.namespaceId, secrets.id],
-    })
-      .onUpdate("restrict")
-      .onDelete("restrict"),
     foreignKey({
       name: "agents_harness_auth_service_account_owner",
       columns: [table.namespaceId, table.harnessAuthServiceAccountId],
@@ -809,6 +799,7 @@ export const agentRevisions = occSchema.table(
     agentId: text("agent_id").notNull(),
     revisionNumber: bigint("revision_number", { mode: "number" }).notNull(),
     backendId: text("backend_id"),
+    development: boolean("development").notNull().default(false),
     gatewayManagedMode: boolean("gateway_managed_mode").notNull().default(true),
     networkProxyUrl: text("network_proxy_url"),
     networkProxyCredentialSourceId: text("network_proxy_credential_source_id"),
@@ -932,6 +923,7 @@ export const agentRevisions = occSchema.table(
             AND ${table.admittedSpec} #> '{execution_admission,version}' = '8'::jsonb
             AND NOT (${table.admittedSpec} ? 'egress_plan')
             AND NOT ((${table.admittedSpec}->'harness_auth') ? 'protectedExecutionVersion')
+            AND NOT ((${table.admittedSpec}->'harness_auth') ? 'startup')
             AND occ.standalone_credential_deployment_is_valid(${table.admittedSpec}, ${table.namespaceId}))
         )
         AND (${table.admittedSpec} #>> '{execution_admission,mode}' = 'standalone' OR (
@@ -940,8 +932,12 @@ export const agentRevisions = occSchema.table(
             (NOT ((${table.admittedSpec}->'harness_auth') ? 'tokenServiceInstanceId')
               AND NOT COALESCE(jsonb_path_exists(${table.admittedSpec}->'credential_sources', '$[*] ? (exists(@.tokenServiceInstanceId))'), false))
             OR (${table.admittedSpec} #>> '{execution_admission,mode}' = 'unprotected'
-              AND ${table.admittedSpec} #>> '{harness,id}' = 'openclaw'
-              AND ${table.admittedSpec} #>> '{harness,mode}' = 'embedded'
+              AND ((${table.admittedSpec} #>> '{harness,id}' = 'openclaw'
+                  AND ${table.admittedSpec} #>> '{harness,mode}' = 'embedded'
+                  AND NOT ((${table.admittedSpec}->'harness_auth') ? 'startup'))
+                OR (${table.admittedSpec} #>> '{harness,id}' = 'codex'
+                  AND ${table.admittedSpec} #>> '{harness,mode}' = 'dedicated'
+                  AND (${table.admittedSpec}->'harness_auth') ? 'startup'))
               AND ${table.admittedSpec} #>> '{harness_auth,method}' = 'credential_source'
               AND ${table.admittedSpec} #>> '{harness_auth,sourceType}' = 'static'
               AND jsonb_typeof(${table.admittedSpec} #> '{harness_auth,tokenServiceInstanceId}') = 'string'

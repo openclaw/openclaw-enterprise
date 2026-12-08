@@ -17,6 +17,7 @@ import type {
   StoredCredentialSource,
   CredentialSourceType,
   HarnessAuthSnapshot,
+  PlannedModelAuth,
   InspectedPluginPackage,
   HarnessExecutionMode,
   Namespace,
@@ -53,7 +54,14 @@ export type AgentChatCompletionsResolution =
   | { readonly status: "unavailable" }
   | { readonly status: "unsupported" };
 
+interface StartupCredential {
+  authorize(signal: AbortSignal): Promise<void>;
+  resolve(signal: AbortSignal): Promise<{ readonly value: string; readonly version: string }>;
+}
+
 export interface ComputeRevisionContext {
+  /** One authorized static model value for the Dedicated Harness reader only. */
+  readonly harnessStartupCredential?: StartupCredential;
   readonly dispatchStagedWrite?: CredentialDeploymentContext["dispatchStagedWrite"];
   readonly loadImportedPluginReleases?: () => Promise<
     Readonly<Record<string, InspectedPluginPackage>> | undefined
@@ -85,10 +93,7 @@ export interface ComputeRevisionContext {
   /** Non-model sources resolved again at dispatch, in admission order. */
   readonly credentialSources?: readonly Readonly<StoredCredentialSource>[];
   /** Worker-owned Source access for the upstream proxy slot; never project it to Gateway. */
-  readonly networkProxyCredential?: {
-    authorize(signal: AbortSignal): Promise<void>;
-    resolve(signal: AbortSignal): Promise<{ readonly value: string; readonly version: string }>;
-  };
+  readonly networkProxyCredential?: StartupCredential;
   readonly repositoryCredentials?: readonly RepositoryCredentialRuntimeBinding[];
 }
 
@@ -337,7 +342,7 @@ export interface ComputeDriver extends Driver {
   ): void;
   validateHarnessAuth?(
     harness: RevisionHarnessDescriptor,
-    auth: HarnessAuthSnapshot,
+    auth: HarnessAuthSnapshot | PlannedModelAuth,
     configuration: OpenClawConfigurationDocument,
     /**
      * The Configuration's Secret bindings. Agent save passes `null` and expects only the rules

@@ -682,6 +682,23 @@ export function createDedicatedDeployKubernetesFixture(
       return { items: state.providerPod === undefined ? [] : [structuredClone(state.providerPod)] };
     }
 
+    // Do not invent a live credential reader before its Deployment exists.
+    const reader = [...objects.values()].some(({ kind, metadata, spec }) => {
+      if (kind !== "Deployment" || metadata.namespace !== requestedNamespace) {
+        return false;
+      }
+      const template = asRecord(asRecord(spec)?.template);
+      const selected = asRecord(asRecord(template?.metadata)?.labels);
+      return (
+        metadata.name.startsWith(`${role}-`) &&
+        (!labels["openclaw.dev/revision"] ||
+          selected?.["openclaw.dev/revision"] === labels["openclaw.dev/revision"])
+      );
+    });
+    if (!reader) {
+      return { items: [] };
+    }
+
     const status: PodStatus = { phase: "Running", podIP: "10.42.0.12" };
     if (state.unschedulableRole === role) {
       status.phase = "Pending";

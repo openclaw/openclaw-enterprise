@@ -55,29 +55,19 @@ export async function verifyDeletedResourceAccessBindingContract(
     createdAt,
   });
   const agentConfiguration = configurationFor();
-  const agentSecret = secretFor("Agent key");
   const agent = {
     id: identifier("agt"),
     namespaceId: namespace.id,
     name: "Binding subject " + randomUUID(),
     configurationId: agentConfiguration.id,
     backendId: null,
-    harnessAuth: {
-      method: "api_key",
-      source: { kind: "secret", namespaceId: namespace.id, id: agentSecret.id },
-    },
+    harnessAuth: { method: "runtime" },
     executionMode: "embedded",
     servicePrincipalId: identifier("service-agent"),
     desiredRuntimeState: "stopped",
     status: "active",
     createdAt,
   } satisfies Parameters<PlatformUnitOfWork["agents"]["createAgent"]>[0];
-  const secondAgent = {
-    ...agent,
-    id: identifier("agt"),
-    name: "Second subject " + randomUUID(),
-    servicePrincipalId: identifier("service-agent"),
-  };
   const secret = secretFor("Unused key");
   const configuration = configurationFor();
   const preset: Preset = {
@@ -134,11 +124,9 @@ export async function verifyDeletedResourceAccessBindingContract(
   await store.transact(async (transaction) => {
     await transaction.namespaces.createNamespace(namespace);
     await transaction.configurations.createConfiguration(agentConfiguration);
-    await transaction.secrets.createSecret(agentSecret);
     await transaction.secrets.createSecret(secret);
     await transaction.configurations.createConfiguration(configuration);
     await transaction.agents.createAgent(agent);
-    await transaction.agents.createAgent(secondAgent);
     await transaction.revisions.createRevision({
       ...revision,
       id: identifier("rev"),
@@ -146,7 +134,7 @@ export async function verifyDeletedResourceAccessBindingContract(
       agentId: agent.id,
       configurationId: agentConfiguration.id,
       servicePrincipalId: agent.servicePrincipalId,
-      harnessAuth: { ...agent.harnessAuth, secretDriverId: agentSecret.driverId },
+      harnessAuth: agent.harnessAuth,
     });
     await transaction.presets.createPreset(preset);
     await transaction.credentialSources.createCredentialSource(source);
@@ -162,19 +150,6 @@ export async function verifyDeletedResourceAccessBindingContract(
     ]) {
       await transaction.iamPolicy.createAccessBinding(binding);
     }
-  });
-
-  // A revision and its Agent count as one consumer. Only truncate if another Agent exists.
-  const references = [agent.id, secondAgent.id].sort().map((id) => ({ kind: "agent", id }));
-  await store.read(async (state) => {
-    assert.deepEqual(await state.secrets.listReferences(namespace.id, agentSecret.id, 2), {
-      references,
-      truncated: false,
-    });
-    assert.deepEqual(await state.secrets.listReferences(namespace.id, agentSecret.id, 1), {
-      references: [references[0]],
-      truncated: true,
-    });
   });
 
   await store.transact(async (transaction) => {

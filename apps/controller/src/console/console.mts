@@ -21,7 +21,6 @@ import {
 } from "./dom.mjs";
 import {
   agentPageReadRefusal,
-  clearResolvedSecretNames,
   noteConsoleLoad,
   renderAgentList,
   renderCreateAgent,
@@ -1717,7 +1716,6 @@ function clearPrivate() {
   installationAccessProbe = null;
   installationAdmin = null;
   clearRetainedViews();
-  clearResolvedSecretNames();
   clearRuntimeDenials();
 }
 
@@ -3306,11 +3304,8 @@ async function loadPage({
       }
       return;
     }
-    // Inline Create Secret dialogs follow the Namespace's secrets.create answer (finding 2442),
-    // and the Agent draft's Compute preflight its agents.create answer (finding 3094). A page that
-    // read the answer up front reuses it; the Agent page reads it once, when a Secret field or the
-    // preflight first needs it, and only for a Namespace this session can read. A failed read is
-    // unknown and keeps the action.
+    // The Agent draft's Compute preflight follows the Namespace's agents.create answer. Reuse an
+    // answer already loaded by the page, or read it once for a readable Namespace.
     let namespacePermissionsRead: Promise<NamespacePermissions | null> | null = null;
     const namespacePermissions = () =>
       (namespacePermissionsRead ??=
@@ -3319,8 +3314,6 @@ async function loadPage({
           : permissionsPath !== null && namespaces.some((item) => item.id === selectedNamespace)
             ? readNamespacePermissions(permissionsPath).catch(() => null)
             : Promise.resolve(null));
-    const secretsCreateAllowed = () =>
-      namespacePermissions().then((permissions) => permissions?.secrets?.create);
     const agentsCreateAllowed = () =>
       namespacePermissions().then((permissions) => permissions?.agents?.create);
     const agentContext: ConsolePageContext & Pick<NamespacePageContext, "holdWhileWriting"> = {
@@ -3334,7 +3327,6 @@ async function loadPage({
       // The selected Namespace: the Agents list and Create Agent name its status when it is not
       // ready (finding 1895).
       namespace: namespaces.find((item) => item.id === namespaceId),
-      secretsCreateAllowed,
       agentsCreateAllowed,
       publishPluginsAllowed: () =>
         namespacePermissions().then((permissions) => permissions?.publishPlugins),
@@ -3446,8 +3438,6 @@ async function loadPage({
         ...agentContext,
         namespaceId: selectedNamespace,
         permissions: firstPermissions,
-        // Create Agent rereads the answer in place, so its Secret fields follow the latest one.
-        secretsCreateAllowed: async () => createContext.permissions?.secrets?.create,
         setDiscardOnExit(discard) {
           discardCreationOnExit = discard ? { namespaceId } : null;
         },
