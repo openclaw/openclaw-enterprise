@@ -57,7 +57,7 @@ import { backendFor } from "../integration/sandbox-driver-openshell-fixture.ts";
 import { FlakyConfigurationCoreV1Api } from "../helpers/kubernetes-configuration-core.ts";
 import { FakeSecretCoreV1Api } from "../helpers/kubernetes-secret-core.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
-import { selection as stockBoxSelection } from "../fixtures/strands-box.ts";
+import { selection as stockBoxSelection, stagedStockFixture } from "../fixtures/strands-box.ts";
 import { buildSandboxInstallation } from "../integration/sandbox-driver-installation-fixture.ts";
 import { githubPullRequestCreationRequest } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import { openShellRepositoryCredentialRequests } from "../../apps/controller/src/drivers/credential-proxy/openshell/repository-policy.ts";
@@ -9545,4 +9545,235 @@ test("channel callbacks use only the active revision and withdraw when the domai
   driver.options.gatewayRouting = { ...gatewayRouting, public: { domains } };
   await driver.activateRevision(active, context);
   assert.ok(get("HTTPRoute"));
+});
+
+test("managed Strands Box accepts pre-default immutable Gateway ConfigMaps across upgrade while rejecting tampering", async () => {
+  const cases = [
+    { name: "model-only", repository: false, publicationAllowed: false },
+    {
+      name: "model-only-with-user-skills",
+      repository: false,
+      publicationAllowed: false,
+      userSkills: { entries: { custom: { enabled: true } } },
+    },
+    { name: "repository-with-rest-skill", repository: true, publicationAllowed: true },
+    { name: "repository-git-only", repository: true, publicationAllowed: false },
+    {
+      name: "explicit-allow-bundled",
+      repository: false,
+      publicationAllowed: false,
+      explicitAllowBundled: ["weather"],
+    },
+  ];
+  for (const scenario of cases) {
+    const { staged, deployment, sourceId, proxy, sandbox, fixture, prepare } =
+      await stagedStockFixture();
+    const revision = structuredClone(staged.revision);
+    if (scenario.explicitAllowBundled !== undefined) {
+      revision.configuration = {
+        ...revision.configuration,
+        skills: { allowBundled: scenario.explicitAllowBundled },
+      };
+    } else if (scenario.userSkills !== undefined) {
+      revision.configuration = {
+        ...revision.configuration,
+        skills: structuredClone(scenario.userSkills),
+      };
+    }
+    if (scenario.repository) {
+      fixture.driver.options.images = { ...fixtureRelease, requireImmutableDigest: true };
+      const repoSourceId = "cs_22222222-2222-4222-8222-222222222222";
+      const grants = [{ repository: "acme/app", access: "write" }];
+      const prRequest = githubPullRequestCreationRequest("acme/app", { subject: "agent" });
+      const gitRequests = [
+        {
+          subject: "agent",
+          host: "github.com",
+          ports: [{ from: 443, to: 443 }],
+          requestPolicy: { type: "http", method: "GET", path: "/acme/app.git/info/refs" },
+        },
+        {
+          subject: "agent",
+          host: "github.com",
+          ports: [{ from: 443, to: 443 }],
+          requestPolicy: { type: "http", method: "POST", path: "/acme/app.git/git-upload-pack" },
+        },
+        {
+          subject: "agent",
+          host: "github.com",
+          ports: [{ from: 443, to: 443 }],
+          requestPolicy: { type: "http", method: "POST", path: "/acme/app.git/git-receive-pack" },
+        },
+      ];
+      const repositoryRequests = [
+        ...gitRequests,
+        ...(scenario.publicationAllowed ? [prRequest] : []),
+      ];
+      revision.credentialSources = [
+        {
+          sourceId,
+          sourceType: "static",
+          tokenServiceInstanceId: revision.harnessAuth.tokenServiceInstanceId,
+        },
+        {
+          sourceId: repoSourceId,
+          sourceType: "github-app-installation",
+          tokenServiceInstanceId: revision.harnessAuth.tokenServiceInstanceId,
+        },
+      ];
+      revision.repositoryCredentials = {
+        authorization: "credential_source",
+        driver: { id: "repository", implementation: "github" },
+        bindings: [
+          {
+            repositoryRef: "app",
+            profile: "github-repository",
+            backendId: "github-primary",
+            grant: {
+              providerInstanceId: "github",
+              repositoryId: "42",
+              grantId: "acme/app",
+            },
+          },
+        ],
+      };
+      revision.sandboxPolicy = {
+        ...revision.sandboxPolicy,
+        repositoryNetworkPolicy: admitRepositoryNetworkPolicy(grants, grants),
+      };
+      revision.credentialDeployment = {
+        ...deployment,
+        bindings: [
+          ...deployment.bindings,
+          {
+            bindingRef: "repository",
+            sourceRef: {
+              kind: "credential_source",
+              namespaceId: revision.namespaceId,
+              id: repoSourceId,
+            },
+            consumer: { kind: "repository" },
+            projection: { environment: "GITHUB_TOKEN" },
+          },
+        ],
+        networkAccessPolicy: {
+          allowed: [...deployment.networkAccessPolicy.allowed, ...repositoryRequests],
+        },
+        injectionPolicies: [
+          ...deployment.injectionPolicies,
+          {
+            bindingRef: "repository",
+            allowedRequests: repositoryRequests.map((request) => ({
+              ...request,
+              presentation: { header: "authorization" },
+            })),
+          },
+        ],
+      };
+    }
+    // Use a fresh revision so the scenario writes its own immutable Gateway ConfigMap.
+    revision.id = `rev-${scenario.name}`;
+    revision.revision += 1;
+    revision.compute = {
+      ...revision.compute,
+      admission: fixture.driver.admitRevision(revision),
+      ...(scenario.repository
+        ? { runtimeInputs: fixture.driver.snapshotRuntimeInputs(revision) }
+        : {}),
+    };
+    const captured = new Error(`captured-${scenario.name}`);
+    proxy.deployProxy = async () => {
+      throw captured;
+    };
+    sandbox.provisionStagedHarness = async () => {
+      throw captured;
+    };
+    const runPrepare = async () => {
+      await assert.rejects(fixture.prepare(revision, prepare), (error) => error === captured);
+    };
+    await runPrepare();
+    const documentKey = [...fixture.objects.keys()].find((key) =>
+      key.endsWith(`:gateway-${digest(revision.agentId)}-rev-${digest(revision.id)}`),
+    );
+    assert.ok(documentKey, scenario.name);
+    const current = structuredClone(fixture.objects.get(documentKey));
+    const rendered = JSON.parse(current.data["openclaw.json"]);
+    assert.deepEqual(
+      rendered.skills?.allowBundled,
+      scenario.explicitAllowBundled ?? [],
+      scenario.name,
+    );
+    if (scenario.repository) {
+      assert.equal(rendered.skills.entries.github.enabled, false, scenario.name);
+      if (scenario.publicationAllowed) {
+        assert.deepEqual(
+          rendered.skills.load.extraDirs,
+          ["/home/node/.oce/skills/github-repository-rest"],
+          scenario.name,
+        );
+      } else {
+        assert.equal(
+          rendered.skills.entries["github-repository-rest"].enabled,
+          false,
+          scenario.name,
+        );
+      }
+    }
+
+    // Construct the pre-default immutable document rendered before allowBundled: [] was injected.
+    const earlier = structuredClone(rendered);
+    if (scenario.repository || scenario.userSkills !== undefined) {
+      delete earlier.skills.allowBundled;
+    } else {
+      delete earlier.skills;
+    }
+    const kept = {
+      ...structuredClone(current),
+      data: { ...current.data, "openclaw.json": JSON.stringify(earlier) },
+    };
+    fixture.objects.set(documentKey, structuredClone(kept));
+    const writesBefore = fixture.writes.length;
+    if (scenario.explicitAllowBundled !== undefined) {
+      // Explicit allowBundled selections always rendered as submitted and must not be dropped.
+      await assert.rejects(
+        fixture.prepare(revision, prepare),
+        /Refusing invalid immutable Kubernetes ConfigMap gateway-/,
+      );
+    } else {
+      await runPrepare();
+      assert.deepEqual(
+        fixture.objects.get(documentKey).data,
+        kept.data,
+        `${scenario.name}: pre-default immutable document stays untouched`,
+      );
+    }
+    assert.equal(
+      fixture.writes.slice(writesBefore).some(({ kind }) => kind === "ConfigMap"),
+      false,
+      `${scenario.name}: an immutable gateway document is never rewritten`,
+    );
+
+    // Tampering with allowBundled or another field is always rejected.
+    const tamperedBundled = structuredClone(rendered);
+    tamperedBundled.skills = { ...tamperedBundled.skills, allowBundled: ["github"] };
+    fixture.objects.set(documentKey, {
+      ...structuredClone(current),
+      data: { ...current.data, "openclaw.json": JSON.stringify(tamperedBundled) },
+    });
+    await assert.rejects(
+      fixture.prepare(revision, prepare),
+      /Refusing invalid immutable Kubernetes ConfigMap gateway-/,
+    );
+
+    const tamperedBind = structuredClone(earlier);
+    tamperedBind.gateway = { ...tamperedBind.gateway, bind: "loopback" };
+    fixture.objects.set(documentKey, {
+      ...structuredClone(current),
+      data: { ...current.data, "openclaw.json": JSON.stringify(tamperedBind) },
+    });
+    await assert.rejects(
+      fixture.prepare(revision, prepare),
+      /Refusing invalid immutable Kubernetes ConfigMap gateway-/,
+    );
+  }
 });

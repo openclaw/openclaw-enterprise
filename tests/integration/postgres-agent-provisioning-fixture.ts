@@ -34,6 +34,7 @@ import { waitFor } from "../helpers/wait-for.ts";
 import type { createRuntimeComputeDriver as runtimeComputeFixture } from "./postgres-agent-provisioning-transport-fixture.ts";
 
 interface FixtureDrivers {
+  iam?: InstallationRuntimeDrivers["installation"]["iam"];
   computeDriver: InstallationRuntimeDrivers["computeDriver"];
   configurationDriver: InstallationRuntimeDrivers["configurationDriver"];
   secretDriver: InstallationRuntimeDrivers["secretDriver"];
@@ -151,6 +152,7 @@ const sessionResponse = Type.Object({
 });
 
 function installationDrivers({
+  iam,
   computeDriver,
   configurationDriver,
   secretDriver,
@@ -162,6 +164,7 @@ function installationDrivers({
     // The fixture injects Drivers directly and omits loader-only definitions and a logging level.
     installation: {
       occ: { cluster: "postgres-agent-provisioning" },
+      iam,
       logging: {},
       backend: [
         ...(repoDriver === undefined
@@ -292,6 +295,7 @@ export async function createProvisioningFixture<
   const teardownCancellations: { namespaceId: string; agentId: string }[] = [];
   const teardownWorkCancellations: { workId: string; message: string }[] = [];
   const drivers = installationDrivers({
+    iam: options.iam,
     computeDriver,
     configurationDriver,
     secretDriver,
