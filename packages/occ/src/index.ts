@@ -479,3 +479,22 @@ export type {
   ArchiveLocations,
   ArchiveProgress,
 } from "./state/audit-archive-storage.ts";
+export {
+  ARCHIVE_BATCH_ROWS,
+  ARCHIVE_CORRELATIONS,
+  createArchiveCatalogReader,
+} from "./state/audit-archive-catalog.ts";
+export type {
+  ArchiveCorrelation,
+  ArchiveFile,
+  ArchiveIndexEntry,
+  ArchivePointer,
+  ArchiveRecord,
+  ArchiveScope,
+} from "./state/audit-archive-catalog.ts";
+export {
+  PostgresAuditArchiveWorker,
+  archivePointerCurrent,
+  loadArchivePointer,
+} from "./state/postgres-audit-archive.ts";
+export type { AuditArchiveWorkerOptions } from "./state/postgres-audit-archive.ts";

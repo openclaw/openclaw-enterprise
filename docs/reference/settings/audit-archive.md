@@ -1,22 +1,24 @@
 # Audit archive storage
 
 On a new single-node Helm installation, `auditArchive.enabled: auto` requests a private
-`ReadWriteOnce` claim and runs a separate archive Job. This prepares storage only:
-audit collection remains off by default, and no events are archived or removed.
+`ReadWriteOnce` claim and runs a separate archive Job. Publication is independently opt-in; audit collection remains off by default and source SQL rows are retained.
 
-| Helm value                   | Default   | Behavior                                                                                                                                                                                                           |
-| ---------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `auditArchive.enabled`       | `auto`    | New installs enable storage. On upgrade, Helm preserves the archive identity ConfigMap found by live lookup; a legacy installation remains disabled until explicitly set to `true`. `false` disables the workload. |
-| `auditArchive.size`          | `10Gi`    | Positive claim request; this packaging default is not a measured retention budget.                                                                                                                                 |
-| `auditArchive.storageClass`  | empty     | Use the cluster default. Select a class by name, or use `-` for no class.                                                                                                                                          |
-| `auditArchive.existingClaim` | empty     | Use an operator-owned claim instead of creating one. Preserve its identity on upgrades.                                                                                                                            |
-| `auditArchive.locationId`    | `primary` | Stable internal ID for the private directory. Keep it unchanged while files refer to it.                                                                                                                           |
+| Helm value                                   | Default   | Behavior                                                                                                                                                                                                           |
+| -------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `auditArchive.enabled`                       | `auto`    | New installs enable storage. On upgrade, Helm preserves the archive identity ConfigMap found by live lookup; a legacy installation remains disabled until explicitly set to `true`. `false` disables the workload. |
+| `auditArchive.size`                          | `10Gi`    | Positive claim request; this packaging default is not a measured retention budget.                                                                                                                                 |
+| `auditArchive.storageClass`                  | empty     | Use the cluster default. Select a class by name, or use `-` for no class.                                                                                                                                          |
+| `auditArchive.existingClaim`                 | empty     | Use an operator-owned claim instead of creating one. Preserve its identity on upgrades.                                                                                                                            |
+| `auditArchive.publication.enabled`           | `false`   | Enable the State publisher in a separate writer Job with application database access.                                                                                                                              |
+| `auditArchive.publication.minimumAgeSeconds` | `604800`  | Copy committed metadata at least seven days old absent pressure.                                                                                                                                                   |
+| `auditArchive.publication.pressurePercent`   | `85`      | Copy younger committed metadata when audit-event and descriptor relations reach this percentage of the metadata quota.                                                                                             |
+| `auditArchive.locationId`                    | `primary` | Stable internal ID for the private directory. Keep it unchanged while files refer to it.                                                                                                                           |
 
 The claim is a retained provisioning hook: after mandatory install readiness, or
 ahead of an explicitly opted-in upgrade. Helm 3.19.2 does not wait for a PVC hook
 to bind. The archive Job is an ordinary release resource, so Helm's normal
 `--wait` continues to check mandatory services without waiting for archive readiness.
-Do not use `--wait-for-jobs`: the archive Job is intentionally long-running.
+Do not use `--wait-for-jobs`: archive Jobs are intentionally long-running. When publication is enabled, the writer and read-only reader run in separate Jobs, colocated on one node for the `ReadWriteOnce` claim. Only the writer has database credentials and database egress; the reader can reach only DNS and the writer status service. The writer retains the exclusive lock and retry wrapper.
 
 Disabling or uninstalling the release removes the Job and its writer; the claim
 and data remain. A rollback selects the target revision's Job (or no Job) and keeps
@@ -70,10 +72,10 @@ the measured interval. The estimate assumes that the observed filesystem
 consumption rate continues. Other filesystem users can change it. A restart,
 capacity change, outage, or nonpositive consumption leaves the estimate unknown.
 
-`progress` is unknown until the archive worker supplies a measured, bounded
-snapshot. Its scope identifies installation-wide or worker-process data. Counts
-must not be inferred from missing audit rows.
+When publication is enabled, `progress` is a bounded measurement for the archive writer process. Completed counts reset on restart; this is not an Installation-wide backlog. Without publication, progress is unknown.
 
 If storage is unavailable, inspect the claim binding, StorageClass, Pod events,
 filesystem permissions, and free space. The API and worker still start without
 the claim. OCE does not move or remove PostgreSQL events in this release.
+
+Publication writes private immutable Parquet metadata, retains PostgreSQL originals, and never copies plaintext protected content. The API continues to read SQL until the archive reader is integrated. Expiry or accepted purge invalidates the catalog; cleanup must finish before purge reports completion. See the [publication flow](../../flows/audit-archive.md).

@@ -1664,6 +1664,49 @@ export const auditContentPayloads = occSchema.table(
   ],
 );
 
+export const auditArchiveState = occSchema.table(
+  "audit_archive_state",
+  {
+    installationId: text("installation_id")
+      .primaryKey()
+      .references(() => installation.id),
+    locationId: text("location_id").notNull(),
+    epoch: uuid("epoch").notNull().defaultRandom(),
+    generation: bigint("generation", { mode: "number" }).notNull().default(0),
+    catalogKey: text("catalog_key"),
+    catalogSha256: text("catalog_sha256"),
+    batchId: uuid("batch_id"),
+    scanAt: timestamp("scan_at", { withTimezone: true }),
+    scanId: text("scan_id"),
+    jobId: uuid("job_id"),
+    jobIds: text("job_ids").array(),
+    cleanupEpoch: uuid("cleanup_epoch"),
+  },
+  (t) => [
+    check(
+      "audit_archive_state_location_id_check",
+      sql`${t.locationId} ~ '^[a-z0-9][a-z0-9_-]{0,63}$'`,
+    ),
+    check(
+      "audit_archive_state_generation_check",
+      sql`${t.generation} BETWEEN 0 AND 9007199254740991`,
+    ),
+    check(
+      "audit_archive_state_check",
+      sql`(${t.catalogKey} IS NULL AND ${t.catalogSha256} IS NULL AND ${t.batchId} IS NULL) OR (${t.catalogKey} IS NOT NULL AND ${t.catalogSha256} IS NOT NULL AND ${t.catalogSha256} ~ '^[a-f0-9]{64}$' AND ${t.batchId} IS NOT NULL)`,
+    ),
+    check(
+      "audit_archive_state_check1",
+      sql`(${t.jobId} IS NULL AND ${t.jobIds} IS NULL) OR (${t.jobId} IS NOT NULL AND ${t.jobIds} IS NOT NULL AND cardinality(${t.jobIds}) BETWEEN 1 AND 128)`,
+    ),
+    check("audit_archive_state_check2", sql`(${t.scanAt} IS NULL) = (${t.scanId} IS NULL)`),
+    check(
+      "audit_archive_state_check3",
+      sql`${t.cleanupEpoch} IS NULL OR (${t.catalogKey} IS NULL AND ${t.jobId} IS NULL AND ${t.cleanupEpoch} <> ${t.epoch})`,
+    ),
+  ],
+);
+
 export const auditMetadataRetentionPolicy = occSchema.table(
   "audit_metadata_retention_policy",
   {

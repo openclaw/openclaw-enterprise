@@ -147,6 +147,11 @@ auditArchive:
   storageClass: ""
   # Use an operator-owned claim instead of creating one.
   existingClaim: ""
+  publication:
+    # Opt in only after enabling the State archive worker and its database access.
+    enabled: false
+    minimumAgeSeconds: 604800
+    pressurePercent: 85
 
 bootstrap:
   adminEmail: ""

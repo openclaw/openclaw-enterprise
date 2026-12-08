@@ -3,7 +3,12 @@
 {{- if kindIs "map" $archive -}}
 {{- range $key, $value := dict "locationId" "primary" "size" "10Gi" "storageClass" "" "existingClaim" "" -}}
 {{- if not (hasKey $archive $key) -}}{{- $_ := set $archive $key $value -}}{{- end -}}
-{{- end -}}{{- end -}}
+{{- end -}}
+{{- if not (hasKey $archive "publication") -}}{{- $_ := set $archive "publication" (dict "enabled" false "minimumAgeSeconds" 604800 "pressurePercent" 85) -}}
+{{- else if kindIs "map" $archive.publication -}}
+{{- range $key, $value := dict "enabled" false "minimumAgeSeconds" 604800 "pressurePercent" 85 -}}
+{{- if not (hasKey $archive.publication $key) -}}{{- $_ := set $archive.publication $key $value -}}{{- end -}}
+{{- end -}}{{- end -}}{{- end -}}
 {{- end -}}
 {{- define "openclaw.auditArchive.existing" -}}
 {{- if .Release.IsUpgrade -}}
@@ -200,6 +205,10 @@ true
 {{- fail "auditArchive.enabled must be auto or a boolean" -}}
 {{- end -}}
 {{- if include "openclaw.auditArchive.enabled" . -}}
+{{- if not (kindIs "map" $archive.publication) -}}{{- fail "auditArchive.publication must be a map" -}}{{- end -}}
+{{- if not (kindIs "bool" $archive.publication.enabled) -}}{{- fail "auditArchive.publication.enabled must be a boolean" -}}{{- end -}}
+{{- if or (not (regexMatch "^[1-9][0-9]*$" (toString $archive.publication.minimumAgeSeconds))) (gt (int64 $archive.publication.minimumAgeSeconds) 315360000) -}}{{- fail "auditArchive.publication.minimumAgeSeconds must be between 1 and 315360000" -}}{{- end -}}
+{{- if or (not (regexMatch "^[1-9][0-9]*$" (toString $archive.publication.pressurePercent))) (gt (int64 $archive.publication.pressurePercent) 100) -}}{{- fail "auditArchive.publication.pressurePercent must be between 1 and 100" -}}{{- end -}}
 {{- if and .Release.IsInstall (hasKey $archive "_provisionClaim") -}}{{- fail "auditArchive._provisionClaim is reserved for coordinated upgrades and cannot be used on install" -}}{{- end -}}
 {{- if or (not (kindIs "string" $archive.locationId)) (not (regexMatch "^[a-z0-9][a-z0-9_-]{0,63}$" $archive.locationId)) -}}{{- fail "auditArchive.locationId must be a stable archive location ID" -}}{{- end -}}
 {{- if not (kindIs "string" $archive.existingClaim) -}}{{- fail "auditArchive.existingClaim must be a string" -}}{{- end -}}

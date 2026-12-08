@@ -504,6 +504,14 @@ See the [audit guide](../../guides/topics/audit-log.md).
 - `outcome`
 - `details`
 
+### `audit_archive_state`
+
+Keeps the current archive location, epoch, generation and verified catalog pointer, one bounded active job, scan position, and an unreferenced epoch awaiting cleanup. It has one row per Installation and no permanent event or batch bindings. See [archive settings](../settings/audit-archive.md).
+
+- `installation_id`, `location_id`, `epoch`, `generation`
+- `catalog_key`, `catalog_sha256`, `batch_id`
+- `scan_at`, `scan_id`, `job_id`, `job_ids`, `cleanup_epoch`
+
 ### `installation_audit_capture_policy`
 
 Sets the Installation capture limits, Namespace override policy and permission to request deletion.

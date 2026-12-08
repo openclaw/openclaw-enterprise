@@ -53,6 +53,7 @@ type Container = {
   command?: string[];
   args?: string[];
   volumeMounts: { readOnly: boolean }[];
+  env: { name: string; value?: string; valueFrom?: unknown }[];
 };
 type Resource = {
   kind: string;
@@ -69,9 +70,12 @@ type Resource = {
     resources: { requests: { storage: string } };
     replicas: number;
     strategy: { type: string };
-    template: { spec: { containers: Container[]; volumes: Volume[] } };
+    template: {
+      metadata: { labels: Record<string, string> };
+      spec: { containers: Container[]; volumes: Volume[]; affinity?: unknown };
+    };
     ingress: { from: { podSelector: { matchLabels: Record<string, string> } }[] }[];
-    podSelector: { matchExpressions: { values: string[] }[] };
+    podSelector: { matchLabels?: Record<string, string>; matchExpressions: { values: string[] }[] };
     egress: object[];
   };
 };
@@ -271,6 +275,64 @@ test("installation receipt selectors identify the initializer in multi-Job Helm 
   }
 });
 
+test("archive publication isolates database access and coordinates reader status with the locked writer", async () => {
+  const disabled = await chart();
+  const defaultPod = archiveJob(disabled)!.spec.template.spec;
+  assert.equal(
+    defaultPod.containers.some((c) => c.env.some((e) => e.name === "OCC_DATABASE_URL")),
+    false,
+  );
+  assert.equal(
+    named(disabled, "NetworkPolicy", "openclaw-enterprise-audit-archive-database"),
+    undefined,
+  );
+  const enabled = await chart({
+    "auditArchive.publication.enabled": true,
+    "auditArchive.publication.minimumAgeSeconds": 3600,
+    "auditArchive.publication.pressurePercent": 90,
+  });
+  const jobs = enabled.filter(
+    (r) => r.kind === "Job" && r.metadata.name.startsWith("openclaw-enterprise-audit-archive-"),
+  );
+  assert.equal(jobs.length, 2);
+  const writerJob = jobs.find(
+    (j) => j.spec.template.metadata.labels["openclaw.dev/archive-role"] === "writer",
+  )!;
+  const readerJob = jobs.find(
+    (j) => j.spec.template.metadata.labels["openclaw.dev/archive-role"] === "reader",
+  )!;
+  const [writer] = writerJob.spec.template.spec.containers;
+  const [reader] = readerJob.spec.template.spec.containers;
+  assert.equal(writerJob.spec.template.spec.containers.length, 1);
+  assert.equal(readerJob.spec.template.spec.containers.length, 1);
+  assert.deepEqual(writer!.args, ["apps/controller/src/archive-writer-lock.sh"]);
+  assert.equal(writer!.env.find((e) => e.name === "OCC_AUDIT_ARCHIVE_PUBLISH")?.value, "true");
+  assert.ok(writer!.env.find((e) => e.name === "OCC_DATABASE_URL")?.valueFrom);
+  assert.equal(
+    reader!.env.some((e) => e.name === "OCC_DATABASE_URL"),
+    false,
+  );
+  assert.equal(
+    reader!.env.find((e) => e.name === "OCC_AUDIT_ARCHIVE_REMOTE_WRITER")?.value,
+    "true",
+  );
+  assert.equal(reader!.volumeMounts[0]!.readOnly, true);
+  assert.ok(readerJob.spec.template.spec.affinity);
+  const db = named(enabled, "NetworkPolicy", "openclaw-enterprise-audit-archive-database")!;
+  assert.equal(db.spec.podSelector.matchLabels?.["openclaw.dev/archive-role"], "writer");
+  const readerEgress = named(
+    enabled,
+    "NetworkPolicy",
+    "openclaw-enterprise-audit-archive-reader-egress",
+  )!;
+  assert.equal(readerEgress.spec.podSelector.matchLabels?.["openclaw.dev/archive-role"], "reader");
+  assert.equal(JSON.stringify(readerEgress.spec.egress).includes("10.45.0.12"), false);
+  await assert.rejects(
+    renderProductionChart({ "auditArchive.publication.pressurePercent": 101 }),
+    /between 1 and 100/,
+  );
+});
+
 test("archive chart upgrades opt in and selected or existing claims preserve ownership", async () => {
   const fresh = await chart();
   const active = named(fresh, "ConfigMap", "openclaw-enterprise-audit-archive")!;
@@ -455,6 +517,26 @@ test("legacy reused defaults allow opting in with only enabled=true", async (t) 
     named(resources, "PersistentVolumeClaim", "openclaw-enterprise-audit-archive")!.spec.resources
       .requests.storage,
     "10Gi",
+  );
+  assert.equal(
+    archiveJob(resources)!.spec.template.spec.containers.some((c) =>
+      c.env.some((e) => e.name === "OCC_DATABASE_URL"),
+    ),
+    false,
+  );
+  const optedIn = await renderProductionChart(
+    { "auditArchive.enabled": true, "auditArchive.publication.enabled": true },
+    { isUpgrade: true, chartDirectory: directory },
+  );
+  const selected = (await parseProductionChart(optedIn.stdout)).filter(Boolean) as Resource[];
+  const selectedWriter = selected.find(
+    (r) =>
+      r.kind === "Job" &&
+      r.spec.template?.metadata.labels["openclaw.dev/archive-role"] === "writer",
+  )!.spec.template.spec.containers[0]!;
+  assert.equal(
+    selectedWriter.env.find((e) => e.name === "OCC_AUDIT_ARCHIVE_MINIMUM_AGE_SECONDS")?.value,
+    "604800",
   );
 });
 

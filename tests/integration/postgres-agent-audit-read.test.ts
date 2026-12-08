@@ -11,10 +11,19 @@ import {
 } from "../../apps/controller/src/audit-archive/service.ts";
 import pg from "pg";
 import { Check } from "typebox/value";
+import {
+  createArchiveWriter,
+  loadArchivePointer,
+  archivePointerCurrent,
+  PostgresAuditArchiveWorker,
+  DependencyUnavailableError,
+  type ArchiveProgress,
+} from "../../packages/occ/src/index.ts";
 
 import { createOccLogger } from "../../apps/controller/src/logging.ts";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import { RequestId, RevisionId, type AgentAuditPage } from "../../packages/contracts/src/index.ts";
+import { publishedAuditArchiveDisk } from "../fixtures/audit-archive-disk.ts";
 import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
 import { cookieHeaderFromSetCookie } from "../helpers/auth-session.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
@@ -91,8 +100,10 @@ test(
       },
     });
     const archiveDirectory = await mkdtemp(join(tmpdir(), "oce-agent-archive-"));
+    let measuredArchiveProgress: ArchiveProgress | null = null;
     const archiveWriter = await startArchiveService({
       role: "writer",
+      progress: () => measuredArchiveProgress,
       directory: archiveDirectory,
       locationId: "primary",
       host: "127.0.0.1",
@@ -760,6 +771,213 @@ test(
       async () => {
         await checkDeletedAgentAudit(fixture, verifiedMigrationUrl, databaseUrl!);
         await checkPurgeFairness(fixture, verifiedMigrationUrl);
+      },
+    );
+    await t.test(
+      "the archive worker publishes verified Parquet after a lost commit reply and fences lifecycle cleanup",
+      async () => {
+        // The worker uses the application role and actual committed observations from this Agent workflow.
+        const fault = await commitAckProxy(databaseUrl!);
+        const archivePool = new pg.Pool({
+          connectionString: fault.url,
+          max: 1,
+          options: "-c occ.control_plane_audit_max_bytes=1",
+        });
+        const writer = createArchiveWriter({ primary: archiveDirectory });
+        const worker = new PostgresAuditArchiveWorker({
+          pool: archivePool,
+          writer,
+          locationId: "primary",
+          minimumAgeSeconds: 604800,
+          pressurePercent: 85,
+          report: (progress) => {
+            measuredArchiveProgress = progress;
+          },
+        });
+        try {
+          const lease = await pool.connect();
+          try {
+            await lease.query(
+              "SELECT pg_advisory_lock(hashtextextended('occ.audit-archive-writer',0))",
+            );
+            await worker.runOnce();
+            assert.equal(
+              await loadArchivePointer(lease, fixture.controller.installation.id),
+              undefined,
+            );
+          } finally {
+            await lease.query(
+              "SELECT pg_advisory_unlock(hashtextextended('occ.audit-archive-writer',0))",
+            );
+            lease.release();
+          }
+          fault.arm();
+          await worker.runOnce();
+          const { pointer: published, catalog: disk } = await publishedAuditArchiveDisk(
+            pool,
+            fixture.controller.installation.id,
+            "primary",
+            archiveDirectory,
+          );
+          const first = await pool.query<{
+            id: string;
+            namespace_id: string | null;
+            agent_id: string | null;
+          }>(
+            `SELECT e.id,e.namespace_id,occ.audit_agent_owner(e.namespace_id,e.resource_kind,e.resource_id,e.details) AS agent_id FROM occ.audit_events e ORDER BY e.occurred_at,e.id LIMIT 1`,
+          );
+          const source = first.rows[0]!;
+          const scope = {
+            installationId: published.installationId,
+            namespaceId: source.namespace_id,
+            agentId: source.agent_id,
+          };
+          const entry = await disk.find(scope, source.id);
+          assert.ok(entry);
+          assert.equal((await disk.read(entry)).id, source.id);
+          assert.equal(await disk.find({ ...scope, agentId: randomUUID() }, source.id), undefined);
+          assert.equal(
+            (
+              await disk.list(
+                scope,
+                "0001-01-01T00:00:00.000000Z",
+                "9999-12-31T23:59:59.999999Z",
+                100,
+              )
+            ).filter((e) => e.id === source.id).length,
+            1,
+          );
+          assert.equal(await archivePointerCurrent(pool, published), true);
+          // A committed item remains in SQL; damage to the selected disk index fails closed.
+          const indexPath = join(archiveDirectory, entry.index.key);
+          await rename(indexPath, `${indexPath}.detached`);
+          await assert.rejects(disk.read(entry), DependencyUnavailableError);
+          await rename(`${indexPath}.detached`, indexPath);
+          assert.equal(
+            (
+              await pool.query("SELECT count(*)::int AS n FROM occ.audit_events WHERE id=$1", [
+                source.id,
+              ])
+            ).rows[0].n,
+            1,
+          );
+          await worker.runOnce();
+          const { catalog: currentDisk } = await publishedAuditArchiveDisk(
+            pool,
+            published.installationId,
+            "primary",
+            archiveDirectory,
+          );
+          assert.ok(await currentDisk.find(scope, source.id));
+          const status = await inject("GET", "/installation/audit-storage-status");
+          assert.equal(status.statusCode, 200, status.body);
+          assert.equal(status.json().data.archive.progress.scope, "archive_worker_process");
+          // A late committed event sorts behind the scan position. Age scheduling must revisit it without pressure.
+          await pool.query("DELETE FROM occ.audit_metadata_retention_policy");
+          const lateId = `aud_${randomUUID()}`;
+          const lateWorkId = randomUUID();
+          await pool.query(
+            `INSERT INTO occ.audit_events(id,occurred_at,kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome,details) SELECT $1,occurred_at-interval '8 days',kind,actor_id,action,namespace_id,resource_kind,resource_id,outcome,coalesce(details,'{}'::jsonb)||jsonb_build_object('workId',$3::text) FROM occ.audit_events WHERE id=$2`,
+            [lateId, source.id, lateWorkId],
+          );
+          let partialWritten = false;
+          const partialWriter = {
+            ...writer,
+            async writeImmutable(id: string, key: string, bytes: Uint8Array) {
+              if (!partialWritten) {
+                partialWritten = true;
+                await writer.writeImmutable(id, key, Buffer.from("partial"));
+                throw Object.assign(new Error("Interrupted unpublished write."), { code: "EIO" });
+              }
+              await writer.writeImmutable(id, key, bytes);
+            },
+          };
+          const faultyWorker = new PostgresAuditArchiveWorker({
+            pool,
+            writer: partialWriter,
+            locationId: "primary",
+            minimumAgeSeconds: 604800,
+            pressurePercent: 85,
+          });
+          for (let i = 0; i < 3 && !partialWritten; i++) {
+            await faultyWorker.runOnce();
+          }
+          assert.ok(partialWritten);
+          assert.ok(
+            (await pool.query("SELECT job_id FROM occ.audit_archive_state")).rows[0].job_id,
+          );
+          await faultyWorker.runOnce();
+          assert.equal(faultyWorker.progress().reasonCode, "AUDIT_ARCHIVE_STAGING_CORRUPT");
+          assert.equal(
+            (await pool.query("SELECT job_id FROM occ.audit_archive_state")).rows[0].job_id,
+            null,
+          );
+          const ageWorker = new PostgresAuditArchiveWorker({
+            pool,
+            writer,
+            locationId: "primary",
+            minimumAgeSeconds: 604800,
+            pressurePercent: 85,
+          });
+          await ageWorker.runOnce();
+          await ageWorker.runOnce();
+          const { pointer: latePointer, catalog: lateDisk } = await publishedAuditArchiveDisk(
+            pool,
+            published.installationId,
+            "primary",
+            archiveDirectory,
+          );
+          assert.ok(await lateDisk.find(scope, lateId));
+          assert.deepEqual(
+            (await lateDisk.correlate(scope, "workId", lateWorkId, 100)).map((e) => e.id),
+            [lateId],
+          );
+          // Expiry invalidates the published generation before deleting the SQL source.
+          await pool.query(
+            "INSERT INTO occ.audit_metadata_retention_policy(installation_id,version,retention_days,updated_by) VALUES($1,$2,1,$3)",
+            [published.installationId, randomUUID(), principal.id],
+          );
+          await pool.query("SELECT occ.expire_audit_metadata(100)");
+          assert.equal(
+            (
+              await pool.query("SELECT count(*)::int AS n FROM occ.audit_events WHERE id=$1", [
+                lateId,
+              ])
+            ).rows[0].n,
+            0,
+          );
+          assert.equal(await archivePointerCurrent(pool, latePointer), false);
+          assert.equal(
+            (await pool.query("SELECT occ.purge_agent_audit_batch(100) AS n")).rows[0].n,
+            -1,
+          );
+          for (let i = 0; i < 20; i++) {
+            await worker.runOnce();
+            const row = await pool.query("SELECT cleanup_epoch FROM occ.audit_archive_state");
+            if (!row.rows[0].cleanup_epoch) {
+              break;
+            }
+          }
+          assert.equal(
+            (await pool.query("SELECT cleanup_epoch FROM occ.audit_archive_state")).rows[0]
+              .cleanup_epoch,
+            null,
+          );
+          const missing = new PostgresAuditArchiveWorker({
+            pool: archivePool,
+            writer: createArchiveWriter({ primary: join(archiveDirectory, "missing") }),
+            locationId: "primary",
+            minimumAgeSeconds: 604800,
+            pressurePercent: 85,
+          });
+          await missing.runOnce();
+          assert.equal(missing.progress().reasonCode, "AUDIT_ARCHIVE_UNAVAILABLE");
+          assert.equal((await inject("GET", agentPath)).statusCode, 200);
+        } finally {
+          await worker.stop();
+          await archivePool.end();
+          await fault.close();
+        }
       },
     );
   },

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { link, lstat, mkdir, open, statfs, unlink } from "node:fs/promises";
+import { link, lstat, mkdir, open, opendir, rmdir, statfs, unlink } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 
 export type ArchiveLocations = Readonly<Record<string, string>>;
@@ -209,6 +209,59 @@ export function createArchiveWriter(locations: ArchiveLocations) {
   return Object.freeze({
     read: backend.read,
     availability: (id: string) => backend.availability(id, true),
+    /** Remove only an epoch or unpublished job after State has proved it unreferenced. */
+    async removeUnreferencedBatch(id: string, key: string, limit = 100): Promise<boolean> {
+      const uuid = "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}";
+      if (
+        !new RegExp(`^epochs/${uuid}(?:/jobs/${uuid})?$`, "u").test(key) ||
+        !Number.isSafeInteger(limit) ||
+        limit < 1 ||
+        limit > 1000
+      ) {
+        throw new TypeError("Invalid archive cleanup scope.");
+      }
+      let remaining = limit;
+      const path = await backend.pathFor(id, `${key}/cleanup-marker`).catch((error) => {
+        if (codeOf(error) === "ENOENT") {
+          return undefined;
+        }
+        throw error;
+      });
+      if (path === undefined) {
+        return true;
+      }
+      async function remove(directory: string, depth: number): Promise<boolean> {
+        if (depth > 4) {
+          throw new Error("Archive cleanup exceeded its directory boundary.");
+        }
+        await directoryAt(directory);
+        const entries = await opendir(directory);
+        for await (const entry of entries) {
+          if (remaining === 0) {
+            return false;
+          }
+          const child = join(directory, entry.name);
+          if (entry.isDirectory()) {
+            if (!(await remove(child, depth + 1))) {
+              return false;
+            }
+          } else if (entry.isFile()) {
+            await unlink(child);
+            remaining--;
+          } else {
+            throw new Error("Archive cleanup encountered a nonregular entry.");
+          }
+        }
+        if (remaining === 0) {
+          return false;
+        }
+        await rmdir(directory);
+        remaining--;
+        await syncDirectory(dirname(directory));
+        return true;
+      }
+      return remove(dirname(path), 0);
+    },
     async writeImmutable(id: string, key: string, bytes: Uint8Array): Promise<void> {
       const path = await backend.pathFor(id, key, true);
       const parent = dirname(path);

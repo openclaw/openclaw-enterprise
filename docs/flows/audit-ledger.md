@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-08"
-last_updated_session: "authoring-run/afef62d4-fb41-4e9e-8627-62c969f4dec1"
+last_updated_session: "authoring-run/178c0be8-58ad-45eb-ab1f-3f87553fe7ef"
 ---
 
 # Audit ledger flow
@@ -239,7 +239,7 @@ Helm excludes archive readiness. Disable or uninstall retires the writer.
 `packages/occ/src/state/audit-archive-storage.ts:createArchiveWriter` probes capacity and publishes atomically.
 `handleAuditPolicyOperation` rechecks authority after I/O. `fetchArchiveStatus` preserves
 legacy status, defaults absent fields to unknown, and rejects malformed fields.
-`BackgroundAuditDelivery.health` tracks FIFO and gap age; `ArchiveCapacitySamples` retains one sample.
+`BackgroundAuditDelivery.health` tracks FIFO and gap age; `ArchiveCapacitySamples` retains one sample. See the [archive publication flow](audit-archive.md).
 
 ## Debugging and Verification
 
@@ -259,6 +259,8 @@ legacy status, defaults absent fields to unknown, and rejects malformed fields.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-08 12:20: Link the opt-in publication and reader handoff. (authoring-run/178c0be8-58ad-45eb-ab1f-3f87553fe7ef - f82e6dddb57f12b489c60c972b4db77c451c76ab)
 
 - 2026-12-08 12:05: Integrate archive Job safety with monitoring and status compatibility. (authoring-run/afef62d4-fb41-4e9e-8627-62c969f4dec1 - 631a86932dd8987f59a6d5f975d3c1cd93d88f7c)
 

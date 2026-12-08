@@ -1359,6 +1359,7 @@
               "flows/local-k3d-launcher",
               "flows/common-logging",
               "flows/audit-ledger",
+              "flows/audit-archive",
               "flows/controller-worker",
               "flows/agent-deployment-diagnostics",
               "flows/agent-runtime-logs",

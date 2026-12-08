@@ -691,7 +691,14 @@ export const responseExamples = {
       estimatedDaysLeft: null,
       sampleWindowSeconds: null,
       estimateScope: "controller_process",
-      progress: null,
+      progress: {
+        scope: "archive_worker_process",
+        pendingEvents: 12,
+        oldestPendingAt: time,
+        completedEvents: 256,
+        lastFailureAt: null,
+        reasonCode: null,
+      },
     },
     metadata: {
       auditEventsRelationBytes: 1048576,
