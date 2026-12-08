@@ -57,7 +57,7 @@ as a Bearer credential. The Template approves the request; the Installation
 
 The native Proxy has a temporary transport exception for manually enrolled and
 ServiceAccount-issued Codex PATs. It can inject the PAT into a matching plaintext
-HTTP request on port 443. Every process in the Sandbox can use the seven model and account requests below; the Installation ceiling does not gate them. A dedicated Agent with an enabled hosted plugin can additionally use its PAT on the [selected Plugin Driver requests](../drivers/codex-plugin.md#hosted-requests-with-a-managed-pat) under the same transport exception.
+HTTP request on port 443. Every process in the Sandbox can use the seven model and account requests below; the Installation ceiling does not gate them. A dedicated Agent with an enabled hosted plugin can additionally use its PAT on the [selected Plugin Driver requests](../drivers/codex-plugin.md#hosted-plugin-requests) under the same transport exception.
 
 | Host              | Method | Path                                           |
 | ----------------- | ------ | ---------------------------------------------- |

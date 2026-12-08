@@ -8,6 +8,8 @@ This record preserves the dated changes to the Strands Box companion flow. See t
 
 ## Changelog
 
+- 2026-12-07 08:22: Shorten the default transport explanation and preserve earlier changes in the linked history. (authoring-run/a4a1615f-ddd8-45f0-bfa9-65a8fefdbc49 - 7779ccb03dd46b8ec15e11a22c136ccad964b015)
+- 2026-12-06 10:49: Document EKS stock Box installation and unbind after API-only bind. (authoring-run/f4b4d980-9513-4f58-a713-51830953c7f7 - 78554224a32d0471a84da89a17207f330bc34773)
 - 2026-12-07 07:08: Preserve Service checks and distinguish dispatch from delivery and launch. (authoring-run/ac4dd0e1-5899-4595-95a6-87bba0e61a60 - 40542e617100618b05c0052ba4c718082bb56959)
 - 2026-12-07 05:14: Check Service routing during preparation (authoring-run/371406cf-a6ff-445f-bb22-33399e522351 - e4c6f6938226d6bd67cd4cad56ca6b0e9c8cf2c0)
 - 2026-12-06 06:23: Keep startup cancellation and staged dispatch checks together. (authoring-run/f700ba69-a99d-4738-8724-15f9b53fafd5 - 6bc394b899ed056b4390c4d302a4dae29930aaeb)

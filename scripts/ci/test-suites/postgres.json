@@ -59,7 +59,8 @@
         "Migration rejects legacy harness_revision state without changing persisted rows",
         "Migration rejects legacy harness_account state without changing persisted rows",
         "Drizzle second migration preserves the applied journal and PostgreSQL schema",
-        "ServiceAccount Source migration preserves issued PATs and retires manual associations"
+        "ServiceAccount Source migration preserves issued PATs and retires manual associations",
+        "Policy capacity upgrade preserves a populated 32-addition row and admits 16,384"
       ]
     },
     {

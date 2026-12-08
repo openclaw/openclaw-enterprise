@@ -1852,6 +1852,11 @@ esac`,
         failure.stderr,
         /Agent "agt_a" in Namespace "ns_test".*deployment "rev_new": last confirmed status this run: running, polling stopped here/,
       );
+      // B used at least four seconds before the interrupted poll of A started.
+      assert.match(
+        failure.stderr,
+        /polling stopped here \([1-8] of 12 seconds remained before this poll\)/,
+      );
       assert.deepEqual((await readFile(occ + ".reads", "utf8")).trim().split("\n"), [
         "a",
         "b",
@@ -2018,7 +2023,10 @@ with open(sys.argv[1]) as marker:
         assert.equal(heading, "upgrade-production-images: Timed out checking Agent deployments:");
         // The deadline can fall during a poll or between polls.
         assert.equal(
-          detail?.replace(/, polling stopped here$/, ""),
+          detail?.replace(
+            /, polling stopped here \([0-8] of 8 seconds remained before this poll\)$/,
+            "",
+          ),
           `  - Agent "agt_test" in Namespace "ns_test" (${name}), deployment "rev_new": last confirmed status this run: running`,
         );
         assert.equal(recovery, `Deployments may continue. ${timeoutRecovery}`);

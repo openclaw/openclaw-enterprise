@@ -191,6 +191,10 @@ Listener renewal under the existing CA does not require changing OCC trust.
 
 ## Routing configuration
 
+Set `gatewayRouting.envoyImage` to an approved digest reference to pin the
+Gateway data plane in the chart's EnvoyProxy. Omit it to leave image selection
+to Envoy Gateway. This setting is independent of the channel egress image.
+
 When Helm runs OCC, configure routing **only in Helm values**. Startup rejects
 `drivers.compute.configuration.gatewayRouting` in the Installation, even when
 routing is disabled. The check Job, API and worker derive the same Kubernetes

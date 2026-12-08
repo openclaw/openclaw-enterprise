@@ -2113,13 +2113,17 @@ exec "$0.fixture" "$@"
     );
   });
 
-  test("startup preflight checks the OpenShell bearer file in each writer Pod", async (t) => {
+  test("startup preflight checks OpenShell bearer access without operator keys", async (t) => {
     assert.ok(realHelm, "helm is required to exercise the stock chart");
     const directory = await temporaryDirectory(t, "openshell-bearer-");
     const token = join(directory, "synthetic-bearer");
     const f = await fixture(t, {
       controllerOnly: true,
       chart: {
+        values: (values) => ({
+          ...values,
+          backend: { openshell: { operatorSecretName: "gateway-operator" } },
+        }),
         installation: (installation) => {
           const selected = evidenceObject(
             createCredentialProxyInstallationConfiguration(),
@@ -2128,6 +2132,10 @@ exec "$0.fixture" "$@"
           const backend = openShellBackend(selected);
           const configuration = evidenceObject(backend.configuration, "OpenShell configuration");
           evidenceObject(configuration.auth, "OpenShell bearer configuration").path = token;
+          configuration.operatorTls = {
+            certificatePath: "/etc/openclaw/openshell-operator/tls.crt",
+            privateKeyPath: "/etc/openclaw/openshell-operator/tls.key",
+          };
           delete evidenceObject(backend.drivers, "OpenShell Driver links").credential_proxy;
           const drivers = evidenceObject(selected.drivers, "OpenShell Drivers");
           installation.backend = selected.backend;
@@ -2146,6 +2154,14 @@ exec "$0.fixture" "$@"
       const log = await f.readEvidence(`preflight-${component}.log`);
       assert.match(log, /OpenShell bearer token file must be readable/);
       assert.ok(!log.includes(token));
+      // Startup checks can validate operator paths without reading Provider values.
+      const pod = await readPreflightPod(f, component);
+      assert.ok(!podVolumes(pod.spec).some((v) => v.name === "openshell-operator"));
+      assert.ok(
+        !evidenceArray(podContainers(pod.spec)[0]!.volumeMounts, "mounts").some(
+          (mount) => field(mount, "name") === "openshell-operator",
+        ),
+      );
     }
     await assertStoppedBeforeWriters(f);
 
