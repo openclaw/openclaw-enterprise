@@ -1,3 +1,8 @@
+import {
+  githubRepositoryGitRequests,
+  githubRepositoryMetadataRequest,
+  githubPullRequestCreationRequest,
+} from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -36,12 +41,7 @@ import {
   responsesRoute,
   workspacePolicy,
 } from "../../apps/controller/src/drivers/sandbox/strands-box/config.ts";
-import {
-  strandsBoxPullRequestCreationRequest,
-  strandsBoxRepositoryCredentialRequests,
-  strandsBoxRepositoryMetadataRequest,
-  supportsStrandsBoxCredentialDeployment,
-} from "../../apps/controller/src/composition/strands-box-credential-admission.ts";
+import { supportsStrandsBoxCredentialDeployment } from "../../apps/controller/src/composition/strands-box-credential-admission.ts";
 import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
 import {
   supportsStockPolicy,
@@ -1239,7 +1239,7 @@ test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfi
       access: "write" as const,
     })).sort((a, b) => a.repository.localeCompare(b.repository));
     const requests = [
-      ...strandsBoxRepositoryCredentialRequests(repos),
+      ...githubRepositoryGitRequests(repos, { subject: "agent" }),
       ...(reads
         ? repos.flatMap(({ repository }, index) => repositoryReads(repository, index + 1))
         : []),
@@ -1259,7 +1259,9 @@ test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfi
       networkAccessPolicy: {
         allowed: [
           repoDeployment.networkAccessPolicy.allowed[0]!,
-          ...repos.map(({ repository }) => strandsBoxRepositoryMetadataRequest(repository)),
+          ...repos.map(({ repository }) =>
+            githubRepositoryMetadataRequest(repository, { subject: "agent" }),
+          ),
           ...requests,
         ],
       },
@@ -3031,7 +3033,7 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
     { host: "api.github.com", ports: [443] },
   ];
   const repository = "acme/app";
-  const ghMeta = strandsBoxRepositoryMetadataRequest(repository);
+  const ghMeta = githubRepositoryMetadataRequest(repository, { subject: "agent" });
   const repoBinding = {
     bindingRef: "repository",
     sourceRef: { kind: "credential_source" as const, namespaceId, id: "cs_repo_1" },
@@ -3044,8 +3046,8 @@ test("staged Box routes static and rotating direct APIs via credsd://, permits /
     { access: "write", publish: true },
   ] as const) {
     const repoRequests = [
-      ...strandsBoxRepositoryCredentialRequests([{ repository, access }]),
-      ...(publish ? [strandsBoxPullRequestCreationRequest(repository)] : []),
+      ...githubRepositoryGitRequests([{ repository, access }], { subject: "agent" }),
+      ...(publish ? [githubPullRequestCreationRequest(repository, { subject: "agent" })] : []),
     ];
     for (const [path, expected] of [
       ["/user", true],

@@ -125,12 +125,10 @@ Other network defaults retain their scope.
 
 ### Integration deployment grants
 
-OpenShell groups equivalent [generic deployment grants](sandbox.md#optional-network-policy-operations)
-into inspected HTTP rules without credential injection.
-Rules stay absent while idle and are removed on binding withdrawal.
-Overlapping baseline or Agent grants fail admission. Set
-`policy.deploymentNetworkGrants: false` to disable new repository download
-admission. Recovery preserves saved grants while repository authority remains.
+OpenShell renders [deployment grants](sandbox.md#optional-network-policy-operations)
+as inspected HTTP rules without credentials. Idle and withdrawn bindings have no rules.
+Baseline or Agent overlaps fail admission. `policy.deploymentNetworkGrants: false`
+disables new download admission; recovery retains authorized saved grants.
 [GitHub eligibility](../repository-credentials/access-levels.md#github-actions-download-egress).
 
 ### Gateway readiness and workspace

@@ -29,7 +29,7 @@ export function sandboxDeploymentNetworkRequests(
   );
 }
 
-/** Validate a separate integration input without changing the Agent's 32-grant schema. */
+/** Validate a separate integration input without changing the Agent's approval limit. */
 export function validateSandboxDeploymentNetworkGrants(
   value: readonly SandboxDeploymentNetworkGrant[],
 ): void {

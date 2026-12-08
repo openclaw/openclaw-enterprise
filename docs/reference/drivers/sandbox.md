@@ -231,7 +231,7 @@ OCC can supply verified integration grants in `scope.deploymentGrants`. Each
 `SandboxDeploymentNetworkGrant` reuses the network grant fields, adds a typed HTTP
 constraint and names its credential `bindingRef`. A whole-Agent grant also sets
 `subject: "agent"` and `binary: "/**"`. This separate input permits at most 256
-grants to exact hosts. Ordinary Agent additions retain their 32-grant limit and
+grants to exact hosts. Ordinary Agent additions retain their 16,384-grant limit and
 protected execution restrictions.
 
 A supporting Driver validates the complete input and returns it unchanged in

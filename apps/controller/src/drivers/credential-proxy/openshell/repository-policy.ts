@@ -19,6 +19,7 @@ import {
   isAllowedOpenShellGitBinary,
 } from "./repository-requests.ts";
 import {
+  githubRepositoryGitRequests,
   githubIssueCreationRequest,
   githubPullRequestCreationRequest,
   githubRepositoryReadRequests,
@@ -64,18 +65,7 @@ function checkedGrants(
 export function openShellRepositoryCredentialRequests(
   grants: readonly RepositoryNetworkGrant[],
 ): readonly DeploymentRequestMatch[] {
-  return checkedGrants(grants).flatMap((grant) => {
-    // Discovery may allow two service queries with the same generic method and path.
-    const requests = new Map(
-      openShellGitServiceRules(grant).map(({ allow }) => [allow.path, allow]),
-    );
-    return [...requests.values()].map(({ method, path }) => ({
-      binary: ANY_EXECUTABLE,
-      host: "github.com",
-      ports: [{ from: 443, to: 443 }],
-      requestPolicy: { type: "http" as const, method, path },
-    }));
-  });
+  return githubRepositoryGitRequests(checkedGrants(grants), { binary: ANY_EXECUTABLE });
 }
 
 /** Narrow admitted method/path bounds using the frozen Agent repository grants. */

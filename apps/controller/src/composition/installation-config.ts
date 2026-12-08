@@ -1,3 +1,10 @@
+import { hasGitHubApiEndpoint } from "../drivers/sandbox/strands-box/repository-admission.ts";
+import {
+  admitGitHubRepositoryCredentials,
+  githubRepositorySourceCeiling,
+  prepareGitHubRepositorySource,
+  resolveGitHubRepositorySourceBinding,
+} from "./github-repository-admission.ts";
 import type { ChannelProviderDriver } from "@openclaw-enterprise/contracts";
 import {
   BUNDLED_CHANNEL_DRIVERS,
@@ -14,16 +21,8 @@ import {
   controlPlaneAuditEnabled,
 } from "./control-plane-audit.ts";
 import { resolveModelCredentialPreset } from "./model-credential-presets.ts";
+import { supportsOpenShellCredentialDeployment } from "./openshell-credential-admission.ts";
 import {
-  admitOpenShellRepositoryCredentials,
-  openShellRepositorySourceCeiling,
-  prepareOpenShellRepositorySource,
-  resolveOpenShellRepositoryBinding,
-  supportsOpenShellCredentialDeployment,
-} from "./openshell-credential-admission.ts";
-import {
-  admitStrandsBoxRepositoryCredentials,
-  hasGitHubApiEndpoint,
   strandsBoxAgentModelGrant,
   supportsStrandsBoxPair,
 } from "./strands-box-credential-admission.ts";
@@ -262,17 +261,14 @@ export function installationControllerOptions(
       if (!pair || input.sandbox !== pair.sandbox) {
         return undefined;
       }
-      return pair.kind === "strands-box"
-        ? admitStrandsBoxRepositoryCredentials(repositoryRegistry, input)
-        : admitOpenShellRepositoryCredentials(repositoryRegistry, input);
+      return admitGitHubRepositoryCredentials(repositoryRegistry, input);
     },
     ...(repositoryRegistry && {
-      stagedRepositoryCeiling: (input) =>
-        openShellRepositorySourceCeiling(repositoryRegistry, input),
+      stagedRepositoryCeiling: (input) => githubRepositorySourceCeiling(repositoryRegistry, input),
       prepareStagedRepositorySource: (input) =>
-        prepareOpenShellRepositorySource(repositoryRegistry, input),
+        prepareGitHubRepositorySource(repositoryRegistry, input),
       resolveStagedRepositoryBinding: (input) =>
-        resolveOpenShellRepositoryBinding(repositoryRegistry, input),
+        resolveGitHubRepositorySourceBinding(repositoryRegistry, input),
     }),
     supportsStagedRepositoryRecipient: ({ compute, sandbox, proxy, harness }) => {
       if (

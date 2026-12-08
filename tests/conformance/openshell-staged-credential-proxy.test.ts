@@ -1,3 +1,14 @@
+import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
+import { selection as boxSelection } from "../fixtures/strands-box.ts";
+import { gatewayRouting } from "../helpers/kubernetes-routed-scenarios.mjs";
+import { openShellAdmissionSandbox } from "../integration/sandbox-driver-installation-fixture.ts";
+import {
+  admitGitHubRepositoryCredentials,
+  githubRepositorySourceCeiling,
+  prepareGitHubRepositorySource,
+  resolveGitHubRepositorySourceBinding,
+  stagedRepositoryRequestsApproved,
+} from "../../apps/controller/src/composition/github-repository-admission.ts";
 import { defaultDeploymentSandboxPolicy } from "../../packages/occ/src/sandbox-policy-admission.ts";
 import {
   injectionRequestMatch,
@@ -17,13 +28,7 @@ import {
   openShellProviderName,
 } from "../../apps/controller/src/backends/openshell/backend.ts";
 import { resolveModelCredentialPreset } from "../../apps/controller/src/composition/model-credential-presets.ts";
-import {
-  admitOpenShellRepositoryCredentials,
-  openShellRepositorySourceCeiling,
-  prepareOpenShellRepositorySource,
-  resolveOpenShellRepositoryBinding,
-  stagedRepositoryRequestsApproved,
-} from "../../apps/controller/src/composition/openshell-credential-admission.ts";
+
 import { restrictRepositoryPullRequestCreation } from "../../apps/controller/src/drivers/repo/access/delivery.ts";
 import {
   githubIssueCreationRequest,
@@ -3992,6 +3997,7 @@ test("OpenShell requires Git and pull request endpoint paths to match the admitt
   const { publish, repository, context } = await repositoryDelivery(t);
   // The endpoint written to OpenShell must agree with the admitted POST, even
   // when the inner method and path already match.
+  assert.ok(publish.binary);
   const publicationPath = publish.requestPolicy!.path;
   const publicationRoute = {
     binding: repository,
@@ -4749,7 +4755,7 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
     { repositoryId: "74", repository: "Fixture/Second" },
   ]);
 
-  const singleRepoPrep = prepareOpenShellRepositorySource(registry, {
+  const singleRepoPrep = prepareGitHubRepositorySource(registry, {
     namespaceId,
     access: {
       defaultProfile: "github-repository",
@@ -4768,7 +4774,7 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
   ]);
 
   // Exact-set matching is order-independent when both repositories are requested.
-  const twoRepoPrep = prepareOpenShellRepositorySource(registry, {
+  const twoRepoPrep = prepareGitHubRepositorySource(registry, {
     namespaceId,
     access: {
       defaultProfile: "github-repository",
@@ -4789,7 +4795,7 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
   ]);
 
   assert.deepEqual(
-    openShellRepositorySourceCeiling(registry, {
+    githubRepositorySourceCeiling(registry, {
       namespaceId,
       source: oneRepoSource,
       bindings: [secondBinding],
@@ -4799,7 +4805,8 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
   );
 
   // Mixed-case Source scope preserves PR publication when all Source repositories are granted.
-  const admittedExact = admitOpenShellRepositoryCredentials(registry, {
+  const admittedExact = admitGitHubRepositoryCredentials(registry, {
+    sandbox: openShellAdmissionSandbox(),
     namespaceId,
     source: oneRepoSource,
     bindings: [secondBinding],
@@ -4818,7 +4825,8 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
   );
 
   // Defense-in-depth: if a wider Source is ever evaluated directly, PR publication stays withheld.
-  const admittedSuperset = admitOpenShellRepositoryCredentials(registry, {
+  const admittedSuperset = admitGitHubRepositoryCredentials(registry, {
+    sandbox: openShellAdmissionSandbox(),
     namespaceId,
     source: twoRepoSource,
     bindings: [secondBinding],
@@ -4863,20 +4871,21 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
     ),
   };
   const selection = {
+    sandbox: openShellAdmissionSandbox(),
     namespaceId,
     source: twoRepoSource,
     bindings: [firstBinding, secondBinding],
     grants: writeGrants,
     ceiling,
   };
-  assert.ok(admitOpenShellRepositoryCredentials(registry, selection));
-  assert.equal(admitOpenShellRepositoryCredentials(narrowed, selection), undefined);
+  assert.ok(admitGitHubRepositoryCredentials(registry, selection));
+  assert.equal(admitGitHubRepositoryCredentials(narrowed, selection), undefined);
   const replacement = resolveGitHubRepositoryBinding(narrowed, {
     namespaceId,
     repositoryRef: "second",
     profile: "github-repository",
   });
-  const current = admitOpenShellRepositoryCredentials(narrowed, {
+  const current = admitGitHubRepositoryCredentials(narrowed, {
     ...selection,
     bindings: [firstBinding, replacement],
   });
@@ -4936,8 +4945,8 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
     },
   };
   const resolveBinding = (
-    input: Parameters<typeof resolveOpenShellRepositoryBinding>[1],
-  ): string | undefined => resolveOpenShellRepositoryBinding(registry, input);
+    input: Parameters<typeof resolveGitHubRepositorySourceBinding>[1],
+  ): string | undefined => resolveGitHubRepositorySourceBinding(registry, input);
   assert.equal(
     repositoryAccessAuthorizesStagedRevision(
       {
@@ -4990,7 +4999,7 @@ test("OpenShell GitHub App Source admission requires exact repository sets and n
       },
       stagedRevision,
       twoRepoSource,
-      (input) => resolveOpenShellRepositoryBinding(shiftedRegistry, input),
+      (input) => resolveGitHubRepositorySourceBinding(shiftedRegistry, input),
     ),
     false,
   );
@@ -7121,7 +7130,7 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
   assert.throws(() => defaultDeploymentSandboxPolicy(undefined, 1, { deploymentGrants }), {
     name: "ResourceStateConflictError",
   });
-  const ordinary = Array.from({ length: 32 }, (_, index) => ({
+  const ordinary = Array.from({ length: 16_384 }, (_, index) => ({
     id: `ordinary-${index}`,
     binary: "/usr/bin/curl",
     host: `ordinary-${index}.example.test`,
@@ -7130,12 +7139,12 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
   const admittedNetwork = defaultSandbox.admitNetworkPolicy(ordinary, 1, undefined, {
     deploymentGrants,
   });
-  assert.equal(admittedNetwork.additions.length, 32);
+  assert.equal(admittedNetwork.additions.length, 16_384);
   assert.equal(admittedNetwork.deploymentGrants?.length, 141);
   assert.throws(
     () =>
       defaultSandbox.admitNetworkPolicy(
-        [...ordinary, { ...ordinary[0]!, id: "ordinary-32" }],
+        [...ordinary, { ...ordinary[0]!, id: "ordinary-16384" }],
         1,
         undefined,
         { deploymentGrants },
@@ -7203,7 +7212,7 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
     repositoryRef: "app",
     profile: "github-repository",
   });
-  const withoutActions = admitOpenShellRepositoryCredentials(noActionsReg, {
+  const withoutActions = admitGitHubRepositoryCredentials(noActionsReg, {
     namespaceId: namespace.id,
     source: makeSource(noActionsPerms),
     bindings: [noActionsBinding],
@@ -7222,7 +7231,7 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
     repositoryRef: "app",
     profile: "github-repository",
   });
-  const withActions = admitOpenShellRepositoryCredentials(actionsReg, {
+  const withActions = admitGitHubRepositoryCredentials(actionsReg, {
     namespaceId: namespace.id,
     source: makeSource(actionsPerms),
     bindings: [actionsBinding],
@@ -7268,7 +7277,7 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
   const destinations = (
     selected: ReadonlyArray<typeof app & { apiLimits?: { default: "none" } }>,
   ) => {
-    const result = admitOpenShellRepositoryCredentials(paired, {
+    const result = admitGitHubRepositoryCredentials(paired, {
       ...pairedInput,
       grants: selected,
     });
@@ -7286,8 +7295,219 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
     { namespaceNone: 0, agentNone: 0, disjoint: 0, shared: 141 },
   );
 
+  await t.test(
+    "shared GitHub admission preserves Box subjects, endpoint gates and recovery limits",
+    () => {
+      const box = (
+        api: boolean,
+        downloads?: boolean,
+        mode: "public-https-443" | "pinned-endpoints" = "public-https-443",
+        repositoryAccess = true,
+      ) => {
+        const tenant = kubernetesNamespaceName(namespace.id);
+        const options = boxSelection(tenant, "amd64");
+        return new StrandsBoxSandboxDriver(
+          {
+            ...options,
+            kubernetes: {
+              ...options.kubernetes,
+              stockLauncher: {
+                namespace: tenant,
+                agentGrants: [
+                  {
+                    profile: "openai-responses",
+                    agentId: "agent-fixture",
+                    sourceId: "model-fixture",
+                    allowRepositoryAccess: repositoryAccess,
+                    ...(downloads === undefined ? {} : { allowActionsDownloads: downloads }),
+                  },
+                ],
+              },
+            },
+            policy: {
+              network: {
+                egressMode: mode,
+                endpoints: [
+                  { host: "api.openai.com", ports: [443] },
+                  { host: "github.com", ports: [443] },
+                  ...(api ? [{ host: "api.github.com", ports: [443] }] : []),
+                ],
+              },
+            },
+          },
+          {
+            id: "strands-box-sandbox",
+            authentication: { mode: "inCluster" },
+            dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
+            routing: gatewayRouting,
+          },
+        );
+      };
+      const permissions = {
+        ...actionsPerms,
+        contents: "write",
+        issues: "write",
+        pull_requests: "write",
+      };
+      const baseRegistry = makeRegistry(permissions);
+      const rich = {
+        ...baseRegistry,
+        live: true as const,
+        repositoryReads: true as const,
+        repositories: baseRegistry.repositories.map((repository) => ({
+          ...repository,
+          namespaces: repository.namespaces.map((policy) => ({
+            ...policy,
+            apiLimits: { issues: "write" as const, pull_requests: "write" as const },
+          })),
+        })),
+      };
+      const richInput = {
+        namespaceId: namespace.id,
+        source: makeSource(permissions),
+        bindings: [
+          resolveGitHubRepositoryBinding(rich, {
+            namespaceId: namespace.id,
+            repositoryRef: "app",
+            profile: "github-repository",
+          }),
+        ],
+        grants: [{ repository: "acme/app", access: "write" as const }],
+        ceiling: [{ repository: "acme/app", access: "write" as const }],
+      };
+      const os = admitGitHubRepositoryCredentials(rich, { ...richInput, sandbox: defaultSandbox });
+      const wholeAgent = admitGitHubRepositoryCredentials(rich, {
+        ...richInput,
+        sandbox: box(true),
+      });
+      assert.ok(os && wholeAgent);
+      assert.equal(
+        os.credentialRequests.find(
+          ({ requestPolicy }) =>
+            requestPolicy?.type === "http" &&
+            requestPolicy.method === "POST" &&
+            requestPolicy.path === "/repos/acme/app/pulls",
+        )?.binary,
+        "/usr/local/bin/gh",
+      );
+      assert.equal(os.publicNetworkRequests[0]?.binary, "/usr/bin/curl");
+      assert.ok(
+        wholeAgent.credentialRequests.every(
+          (request) => request.subject === "agent" && !Object.hasOwn(request, "binary"),
+        ),
+      );
+      const requests = (value: typeof wholeAgent) =>
+        value.credentialRequests.map(({ host, ports, requestPolicy, presentation }) => ({
+          host,
+          ports,
+          requestPolicy,
+          presentation,
+        }));
+      assert.deepEqual(requests(wholeAgent), requests(os));
+      const operations = wholeAgent.credentialRequests.map(
+        ({ requestPolicy }) =>
+          `${requestPolicy?.type === "http" ? requestPolicy.method : ""} ${requestPolicy?.path}`,
+      );
+      for (const expected of [
+        "POST /repos/acme/app/pulls",
+        "POST /repos/acme/app/issues",
+        "GET /repos/acme/app/issues/**",
+        "GET /repositories/1001/pulls/**",
+      ]) {
+        assert.ok(operations.includes(expected), expected);
+      }
+      const gitOnly = admitGitHubRepositoryCredentials(rich, { ...richInput, sandbox: box(false) });
+      assert.ok(gitOnly);
+      assert.equal(gitOnly.credentialRequests.length, 3);
+      assert.ok(gitOnly.credentialRequests.every(({ host }) => host === "github.com"));
+
+      const input = {
+        namespaceId: namespace.id,
+        source: makeSource(actionsPerms),
+        bindings: [actionsBinding],
+        grants,
+        ceiling,
+      };
+      const admitted = admitGitHubRepositoryCredentials(actionsReg, {
+        ...input,
+        sandbox: box(true),
+      });
+      assert.ok(admitted);
+      assert.ok(
+        admitted.credentialRequests.every(
+          (request) => request.subject === "agent" && !Object.hasOwn(request, "binary"),
+        ),
+      );
+      assert.deepEqual(
+        admitted.credentialRequests.map(({ requestPolicy }) => requestPolicy),
+        withActions.credentialRequests.map(({ requestPolicy }) => requestPolicy),
+      );
+      assert.equal(admitted.publicNetworkRequests[0]?.subject, "agent");
+      assert.equal(admitted.deploymentNetworkGrants?.length, 141);
+      assert.ok(
+        admitted.deploymentNetworkGrants?.every(
+          (grant) => grant.subject === "agent" && grant.requestPolicy.method === "GET",
+        ),
+      );
+      const noApi = admitGitHubRepositoryCredentials(actionsReg, { ...input, sandbox: box(false) });
+      assert.ok(noApi);
+      assert.equal(noApi.publicNetworkRequests.length, 0);
+      assert.ok(noApi.credentialRequests.every(({ host }) => host === "github.com"));
+      assert.equal(
+        noApi.deploymentNetworkGrants?.length,
+        141,
+        "signed storage access is independent of the API endpoint",
+      );
+      assert.equal(
+        admitGitHubRepositoryCredentials(actionsReg, { ...input, sandbox: box(true, false) })
+          ?.deploymentNetworkGrants,
+        undefined,
+      );
+      assert.equal(
+        admitGitHubRepositoryCredentials(actionsReg, {
+          ...input,
+          sandbox: box(true, false),
+          enforceAdmissionOptOut: false,
+        })?.deploymentNetworkGrants?.length,
+        141,
+      );
+      assert.equal(
+        admitGitHubRepositoryCredentials(actionsReg, {
+          ...input,
+          sandbox: box(true, undefined, "pinned-endpoints"),
+          enforceAdmissionOptOut: false,
+        })?.deploymentNetworkGrants,
+        undefined,
+      );
+      assert.equal(
+        admitGitHubRepositoryCredentials(actionsReg, {
+          ...input,
+          sandbox: box(true, undefined, "public-https-443", false),
+        }),
+        undefined,
+      );
+      assert.equal(
+        admitGitHubRepositoryCredentials(actionsReg, input),
+        undefined,
+        "missing Sandbox cannot select an implicit subject",
+      );
+      for (const [selected, count] of [
+        [[{ ...app, ...deny }, peer], 0],
+        [[app, peer], 141],
+      ] as const) {
+        const current = admitGitHubRepositoryCredentials(paired, {
+          ...pairedInput,
+          sandbox: box(true),
+          grants: selected,
+        });
+        assert.ok(current);
+        assert.equal(current.deploymentNetworkGrants?.length ?? 0, count);
+      }
+    },
+  );
+
   // Explicit opt-out on OpenShell SandboxDriver omits Actions download egress for fresh admission.
-  const optedOut = admitOpenShellRepositoryCredentials(actionsReg, {
+  const optedOut = admitGitHubRepositoryCredentials(actionsReg, {
     namespaceId: namespace.id,
     source: makeSource(actionsPerms),
     bindings: [actionsBinding],
@@ -7300,7 +7520,7 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
 
   // Saved-revision recovery (enforceAdmissionOptOut: false) preserves frozen download hosts while
   // Source + Namespace actions:read remain granted, and still revokes them if actions:read is removed.
-  const recoveredUnderOptOut = admitOpenShellRepositoryCredentials(actionsReg, {
+  const recoveredUnderOptOut = admitGitHubRepositoryCredentials(actionsReg, {
     namespaceId: namespace.id,
     source: makeSource(actionsPerms),
     bindings: [actionsBinding],
@@ -7311,7 +7531,7 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
   });
   assert.ok(recoveredUnderOptOut);
   assert.equal(recoveredUnderOptOut.deploymentNetworkGrants?.length, 141);
-  const revokedActionsRecovery = admitOpenShellRepositoryCredentials(noActionsReg, {
+  const revokedActionsRecovery = admitGitHubRepositoryCredentials(noActionsReg, {
     namespaceId: namespace.id,
     source: makeSource(noActionsPerms),
     bindings: [noActionsBinding],

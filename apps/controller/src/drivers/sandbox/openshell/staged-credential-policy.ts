@@ -17,7 +17,7 @@ import {
   OPEN_SHELL_PROXY_CREDENTIAL_RULE_PREFIX,
   type OpenShellPublicRoute,
 } from "./credential-policy.ts";
-import { openShellRepositoryMetadataRequest } from "./git-network-policy.ts";
+import { githubRepositoryMetadataRequest } from "../../repo/github/access/registry.ts";
 import {
   AGENT_POLICY_PREFIX,
   OPEN_SHELL_STAGED_HTTP_RULE_PREFIX,
@@ -139,7 +139,7 @@ export function stagedCredentialPolicies(
   const repositoryPublicRuleNames = new Set<string>();
   const deploymentRuleBindings = new Map<string, string>();
   const repositoryMetadata = (revision.sandboxPolicy?.repositoryNetworkPolicy?.grants ?? []).map(
-    ({ repository }) => openShellRepositoryMetadataRequest(repository),
+    ({ repository }) => githubRepositoryMetadataRequest(repository),
   );
   const metadataRoutes = new Set<OpenShellPublicRoute>();
   for (const metadata of repositoryMetadata) {

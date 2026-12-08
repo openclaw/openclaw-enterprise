@@ -1,3 +1,4 @@
+import { githubGitOperations } from "../../repo/github/access/registry.ts";
 import { isIP } from "node:net";
 import { isDeepStrictEqual } from "node:util";
 
@@ -720,21 +721,6 @@ export function compileStockPolicy(
 type GitOperation = { method: "GET" | "POST"; path: string };
 
 /** Both callers validate the grant before rendering its Git smart-HTTP operations. */
-export function gitOperationsForGrant(
-  repository: string,
-  access: RepositoryNetworkGrant["access"],
-) {
-  const root = `/${repository}.git`;
-  const operations: GitOperation[] = [
-    { method: "GET", path: `${root}/info/refs` },
-    { method: "POST", path: `${root}/git-upload-pack` },
-  ];
-  if (access === "write") {
-    operations.push({ method: "POST", path: `${root}/git-receive-pack` });
-  }
-  return operations;
-}
-
 /** Render smart HTTP only after admitting a whole-Agent repository grant.
  * Both discovery services share a path. Only a write grant permits the push POST. */
 export function gitRoute(grants: readonly RepositoryNetworkGrant[], index = 0) {
@@ -749,7 +735,7 @@ export function gitRoute(grants: readonly RepositoryNetworkGrant[], index = 0) {
     ) {
       throw new Error("Git transport does not support API grants");
     }
-    operations.push(...gitOperationsForGrant(repository, access));
+    operations.push(...githubGitOperations(repository, access));
   }
   const [first, ...rest] = operations;
   if (!first) {

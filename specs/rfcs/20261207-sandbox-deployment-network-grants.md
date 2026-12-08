@@ -69,6 +69,15 @@ Replace the parallel GitHub-specific egress bundle model with generic grants and
 
 ## Delivery and verification
 
+The subsequent [network policy capacity change](20261111-network-policy-capacity.md)
+sets ordinary Agent approvals to 16,384 entries. This implementation inherits that
+current limit; the 32-entry criterion above records the original proposal.
+Integration-owned deployment grants retain their separate 256-entry bound.
+
+GitHub eligibility and request assembly now share one admission function. Driver
+helpers retain subject selection, endpoint availability, egress restrictions and
+opt-outs. Deployment, live policy, Worker recovery and token delivery use this path.
+
 The proposal was submitted in [#7304](https://github.com/openclaw/openclaw-enterprise/pull/7304) before the contract implementation. OCC now submits generic grants through the selected Sandbox, records them in the immutable revision, and rechecks authority during recovery. See the [current contract](../../docs/reference/drivers/sandbox.md#optional-network-policy-operations) and [policy flow](../../docs/flows/agent-sandbox-policy.md).
 
 Verification covers 167 OpenShell and Box conformance checks, five isolated PostgreSQL API/Worker admission scenarios, and 63 PostgreSQL restore checks, without skips. The API cases use signed synthetic GitHub issuance. Their Worker check stubs Compute and proves saved-policy authorization, not provisioning or model execution. Existing driver references and the policy flow remain together as coherent configuration and lifecycle topics; documentation length checks pass.

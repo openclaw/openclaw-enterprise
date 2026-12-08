@@ -1,16 +1,15 @@
+import {
+  admitGitHubRepositoryCredentials,
+  resolveGitHubRepositorySourceBinding,
+  stagedRepositoryRequestsApproved,
+} from "./composition/github-repository-admission.ts";
 import { sandboxDeploymentNetworkRequests } from "@openclaw-enterprise/contracts";
 import { isNativeStagedRepositoryRevision } from "@openclaw-enterprise/contracts";
 import {
-  admitStrandsBoxRepositoryCredentials,
   strandsBoxAgentModelGrant,
   supportsStrandsBoxCredentialDeployment,
 } from "./composition/strands-box-credential-admission.ts";
-import {
-  admitOpenShellRepositoryCredentials,
-  resolveOpenShellRepositoryBinding,
-  stagedRepositoryRequestsApproved,
-} from "./composition/openshell-credential-admission.ts";
-import { StrandsBoxSandboxDriver } from "./drivers/sandbox/strands-box/driver.ts";
+
 import { OpenShellTokenServiceDriver } from "./drivers/token-service/openshell/driver.ts";
 import { OCCTokenServiceDriver } from "./drivers/token-service/occ/driver.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -2368,7 +2367,7 @@ export class ControllerWorker {
                   revision,
                   source,
                   (input) =>
-                    resolveOpenShellRepositoryBinding(
+                    resolveGitHubRepositorySourceBinding(
                       this.tokenServiceDrivers?.repositoryRegistry,
                       input,
                     ),
@@ -7065,7 +7064,10 @@ export class ControllerWorker {
           revision,
           source,
           (input) =>
-            resolveOpenShellRepositoryBinding(this.tokenServiceDrivers?.repositoryRegistry, input),
+            resolveGitHubRepositorySourceBinding(
+              this.tokenServiceDrivers?.repositoryRegistry,
+              input,
+            ),
         )
       ) {
         throw new DependencyUnavailableError("The staged Repository authority is unavailable.");
@@ -7154,13 +7156,12 @@ export class ControllerWorker {
         sandbox: this.sandbox,
         enforceAdmissionOptOut: false,
       };
-      const configured =
-        this.sandbox instanceof StrandsBoxSandboxDriver
-          ? admitStrandsBoxRepositoryCredentials
-          : admitOpenShellRepositoryCredentials;
       const admittedRepository = live
         ? live.admit(repositoryInput)
-        : configured(this.tokenServiceDrivers?.repositoryRegistry, repositoryInput);
+        : admitGitHubRepositoryCredentials(
+            this.tokenServiceDrivers?.repositoryRegistry,
+            repositoryInput,
+          );
       const matches = admittedRepository?.credentialRequests;
       const savedActionsDownloads = sandboxDeploymentNetworkRequests(
         revision.sandboxPolicy?.deploymentGrants ?? [],
