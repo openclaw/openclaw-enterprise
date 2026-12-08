@@ -7,7 +7,10 @@ import {
   nativePlacementReadRetryable,
   nativeWorkerSessionPlacement,
 } from "../helpers/local-first-agent-native-placement.ts";
-import { collectNativeWorkerFailure } from "../helpers/local-first-agent-native.mjs";
+import {
+  collectNativeWorkerFailure,
+  nativeWorkerTurnObservation,
+} from "../helpers/local-first-agent-native.mjs";
 
 // Exercise the same self-contained function after serialization into a controller.
 const placementFromDescription = runInNewContext(
@@ -17,9 +20,26 @@ const session = { key: "agent:main:identity-proof", sessionId: "owned-session" }
 const ownedPlacement = { state: "active", environmentId: "owned-environment" };
 
 test("only a verified provisioning session can tolerate a short gap in Gateway reads", () => {
-  const canReadAgain = runInNewContext(
+  const retry = runInNewContext(
     `(${nativePlacementReadRetryable.toString()})`,
   ) as typeof nativePlacementReadRetryable;
+  const canReadAgain = (
+    error: unknown,
+    correlated: boolean,
+    placementState: unknown,
+    consecutiveFailures: number,
+  ) =>
+    retry(error, correlated, {
+      placementState,
+      consecutiveFailures,
+      proofError: nativeWorkerTurnObservation({
+        error,
+        historyLookup: undefined,
+        messages: undefined,
+        outcome: undefined,
+        runId: undefined,
+      }).proofError,
+    });
   const unavailable = { code: "UNAVAILABLE", message: "worker unavailable" };
   for (const failures of [1, 2, 3]) {
     assert.equal(canReadAgain(unavailable, true, "provisioning", failures), true);
@@ -33,6 +53,14 @@ test("only a verified provisioning session can tolerate a short gap in Gateway r
     { code: "FORBIDDEN" },
     { code: "UNAUTHORIZED" },
     { code: "CLIENT_TIMEOUT" },
+    { ...unavailable, details: { code: "OPERATOR_ACCESS_UNAVAILABLE" } },
+    {
+      ...unavailable,
+      message: "Error: Session model catalog is unavailable; refresh and try again.",
+    },
+    { ...unavailable, message: "Native runtime credential is unavailable" },
+    { ...unavailable, message: "HTTP 403" },
+    { ...unavailable, message: "Invalid API key" },
     {
       ...unavailable,
       message: "Error: Session repository binding changed while preparing its description",

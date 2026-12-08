@@ -285,18 +285,17 @@ export function nativeWorkerSessionPlacement<Placement>(
 export function nativePlacementReadRetryable(
   error: unknown,
   correlatedResponse: unknown,
-  placementState?: unknown,
-  consecutiveFailures = 1,
+  read?: { placementState: unknown; consecutiveFailures: number; proofError: unknown },
 ): boolean {
   if (
     correlatedResponse !== true ||
-    consecutiveFailures >= 4 ||
+    (read && read.consecutiveFailures >= 4) ||
     !((typeof error === "object" && error !== null) || typeof error === "function")
   ) {
     return false;
   }
   const code: unknown = Reflect.get(error, "code");
-  if (code !== "UNAVAILABLE") {
+  if (code !== "UNAVAILABLE" || Reflect.get(error, "details") != null) {
     return false;
   }
   const message: unknown = Reflect.get(error, "message");
@@ -304,10 +303,12 @@ export function nativePlacementReadRetryable(
     return true;
   }
   // Before a matching session is observed, only the explicit generation race
-  // above permits another read. A changed repository binding is never transient.
+  // above permits another read. Surface typed refusals and recognized errors immediately.
   return (
-    placementState === "provisioning" &&
+    read?.placementState === "provisioning" &&
+    read.proofError === "other" &&
     typeof message === "string" &&
-    !message.includes("Session repository binding changed while preparing its description")
+    message.length > 0 &&
+    message !== "Error: Session model catalog is unavailable; refresh and try again."
   );
 }

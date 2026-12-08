@@ -581,12 +581,11 @@ async function nativeWorkerProof({
           stage = "required-placement-describe-rejected";
           consecutiveFailures++;
           if (
-            !nativePlacementReadRetryable(
-              error,
-              isGatewayProtocolResponseError(error),
-              lastPlacement?.state,
+            !nativePlacementReadRetryable(error, isGatewayProtocolResponseError(error), {
+              placementState: lastPlacement?.state,
               consecutiveFailures,
-            )
+              proofError: nativeWorkerTurnObservation({ error }).proofError,
+            })
           ) {
             throw error;
           }
