@@ -1,4 +1,5 @@
 import type {
+  AuditContentSecret,
   AuditDeliveryHealth,
   EffectiveCapturePolicy,
   SealedAuditContent,
@@ -93,7 +94,11 @@ export interface AgentAuditState<Unit> {
     encryptedUsedBytes: number | null;
   }>;
   reportPolicyObservationFailure(outcome: "lost" | "unconfirmed"): void;
-  observeContent(event: AuditEvent, items: readonly CaptureItem[], secret: string): void;
+  observeContent(
+    event: AuditEvent,
+    items: readonly CaptureItem[],
+    secret: AuditContentSecret,
+  ): void;
   reportContentObservationFailure(): void;
   captureMaximum(namespaceId: string): number | undefined;
   prewarm(installationId: string): Promise<void>;

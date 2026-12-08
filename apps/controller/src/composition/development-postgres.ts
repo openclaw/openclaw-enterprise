@@ -70,6 +70,7 @@ export interface PostgresDevelopmentConfig {
   readonly host: "127.0.0.1" | "::1" | "0.0.0.0";
   readonly databaseUrl: string;
   readonly authSecret: string;
+  readonly auditContentSecret?: import("@openclaw-enterprise/audit").AuditContentSecret;
   readonly authBaseURL: string;
   readonly google?: GoogleSignInConfiguration;
   readonly oidc?: OidcSignInConfiguration;
@@ -357,6 +358,7 @@ export async function composePostgresDevelopment(
         ? {
             durableRequestAuditSink: state.auditSink,
             agentAuditCursorSecret: config.authSecret,
+            auditContentSecret: config.auditContentSecret ?? config.authSecret,
             ...(config.privateGatewayRuntimeAudit ? { gatewayRuntimeAuditWriter: state } : {}),
             ...(openShellAuditHeaders === undefined
               ? {}

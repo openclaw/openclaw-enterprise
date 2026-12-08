@@ -267,6 +267,8 @@ export interface ControllerAppOptions {
   /** Durable sink for required HTTP admission and result records. */
   readonly durableRequestAuditSink?: AuditSink;
   readonly agentAuditCursorSecret?: string;
+  /** Optional dedicated secret or key ring for protected audit content; defaults to agentAuditCursorSecret. */
+  readonly auditContentSecret?: import("@openclaw-enterprise/audit").AuditContentSecret;
   readonly backendSummaries?: readonly BackendSummary[];
   readonly observabilityUrl?: string;
   readonly development: DevelopmentAdmission;
@@ -1161,12 +1163,9 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
   const requestAuditSink = options.durableRequestAuditSink;
   const drain = requestAuditSink === undefined ? undefined : requestAuditDrain(app);
   const chatDrain = agentChatDrain(app);
+  const auditContentSecret = options.auditContentSecret ?? options.agentAuditCursorSecret;
   if (options.gatewayRuntimeAuditWriter !== undefined) {
-    registerGatewayRuntimeAudit(
-      app,
-      options.gatewayRuntimeAuditWriter,
-      options.agentAuditCursorSecret,
-    );
+    registerGatewayRuntimeAudit(app, options.gatewayRuntimeAuditWriter, auditContentSecret);
   }
   if (options.openShellRuntimeAudit !== undefined) {
     registerOpenShellRuntimeAudit(app, options.openShellRuntimeAudit);
@@ -2109,15 +2108,11 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           admission,
           factory,
           auditSink: options.auditSink,
-          ...(options.agentAuditCursorSecret === undefined
+          ...(auditContentSecret === undefined
             ? {}
             : {
                 observeContent: (event, items) =>
-                  activeController.observeAgentAuditContent(
-                    event,
-                    items,
-                    options.agentAuditCursorSecret!,
-                  ),
+                  activeController.observeAgentAuditContent(event, items, auditContentSecret),
                 captureMaximum: (namespaceId) =>
                   activeController.agentAuditCaptureMaximum(namespaceId),
               }),
@@ -2914,7 +2909,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
           auditRead,
           params.auditEventId!,
           params.ref!,
-          options.agentAuditCursorSecret!,
+          auditContentSecret!,
         );
       }
       if (operation.operationId === "getAgentAuditEventMessage") {

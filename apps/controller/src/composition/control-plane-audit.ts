@@ -1,4 +1,5 @@
 import { NativeIAMDriver } from "@openclaw-enterprise/iam";
+import type { AuditContentSecret } from "@openclaw-enterprise/audit";
 import type { Pool } from "pg";
 import {
   AgentAuditDisclosureUnavailableError,
@@ -152,6 +153,33 @@ export function apiAuditSettings(
       false,
     ),
   };
+}
+
+export function resolveAuditContentSecret(
+  env: Readonly<NodeJS.ProcessEnv>,
+  fallbackAuthSecret: string,
+): AuditContentSecret {
+  const configured = env.OCC_AUDIT_CONTENT_SECRET;
+  const primary = configured === undefined ? fallbackAuthSecret : configured;
+  if (configured !== undefined && Buffer.byteLength(primary) < 32) {
+    throw new Error("OCC_AUDIT_CONTENT_SECRET must contain at least 32 bytes of secret material.");
+  }
+  const rawPrevious = env.OCC_AUDIT_CONTENT_PREVIOUS_SECRETS;
+  if (rawPrevious === undefined || rawPrevious.trim().length === 0) {
+    return primary;
+  }
+  const previous = rawPrevious
+    .split(/[\r\n,]+/)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  for (const entry of previous) {
+    if (Buffer.byteLength(entry) < 32) {
+      throw new Error(
+        "Each entry in OCC_AUDIT_CONTENT_PREVIOUS_SECRETS must contain at least 32 bytes of secret material.",
+      );
+    }
+  }
+  return previous.length > 0 ? { primary, previous } : primary;
 }
 
 function auditBoolean(name: string, value: string | undefined, fallback: boolean): boolean {

@@ -65,6 +65,7 @@ export interface ProductionConfig {
   readonly host: string;
   readonly databaseUrl: string;
   readonly authSecret: string;
+  readonly auditContentSecret?: import("@openclaw-enterprise/audit").AuditContentSecret;
   readonly authBaseURL: string;
   readonly google?: GoogleSignInConfiguration;
   readonly oidc?: OidcSignInConfiguration;
@@ -390,6 +391,7 @@ export async function composeProduction(
         ? {
             durableRequestAuditSink: state.auditSink,
             agentAuditCursorSecret: config.authSecret,
+            auditContentSecret: config.auditContentSecret ?? config.authSecret,
             ...(config.privateGatewayRuntimeAudit ? { gatewayRuntimeAuditWriter: state } : {}),
             ...(openShellAuditHeaders === undefined
               ? {}

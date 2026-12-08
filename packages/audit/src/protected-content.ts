@@ -586,13 +586,35 @@ export function prepareRuntimeAuditContent(
   }
 }
 
-/** Only ciphertext may leave this call for a delivery queue or database writer. */
-export function auditContentCipher(secret: string) {
+export type AuditContentSecret =
+  | string
+  | {
+      readonly primary: string;
+      readonly previous?: readonly string[];
+    };
+
+function deriveAuditContentKey(secret: string): { readonly key: Buffer; readonly keyId: string } {
   if (Buffer.byteLength(secret) < 32) {
     throw new RangeError("Audit content encryption requires a strong Installation secret.");
   }
   const key = createHmac("sha256", secret).update("oce-audit-content-v1").digest();
   const keyId = createHmac("sha256", key).update("key-id").digest("hex").slice(0, 24);
+  return { key, keyId };
+}
+
+/** Only ciphertext may leave this call for a delivery queue or database writer. */
+export function auditContentCipher(secret: AuditContentSecret) {
+  const primarySecret = typeof secret === "string" ? secret : secret.primary;
+  const previousSecrets = typeof secret === "string" ? [] : (secret.previous ?? []);
+  const primary = deriveAuditContentKey(primarySecret);
+  const { key, keyId } = primary;
+  const keysById = new Map<string, Buffer>([[keyId, key]]);
+  for (const retired of previousSecrets) {
+    const derived = deriveAuditContentKey(retired);
+    if (!keysById.has(derived.keyId)) {
+      keysById.set(derived.keyId, derived.key);
+    }
+  }
   const runtimeIdentity = (
     scope: AuditContentScope,
     kind: AuditContentKind,
@@ -711,11 +733,12 @@ export function auditContentCipher(secret: string) {
       }
     },
     open(scope: AuditContentScope, payload: SealedAuditContent): string {
-      if (payload.keyId !== keyId || !("ref" in payload.descriptor) || !payload.descriptor.ref) {
+      const decryptKey = keysById.get(payload.keyId);
+      if (decryptKey === undefined || !("ref" in payload.descriptor) || !payload.descriptor.ref) {
         throw new Error("Audit content key or reference is unavailable.");
       }
       const bytes = Buffer.from(payload.sealed, "base64");
-      const decipher = createDecipheriv("aes-256-gcm", key, bytes.subarray(0, 12));
+      const decipher = createDecipheriv("aes-256-gcm", decryptKey, bytes.subarray(0, 12));
       decipher.setAAD(
         aad(
           scope,

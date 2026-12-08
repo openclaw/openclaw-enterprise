@@ -116,7 +116,8 @@ and 5xx. Hold other refusals for manual retry.
 Refuse a new event if at least 256 are pending for its revision, source, and
 endpoint, or at least 512 are pending for the Agent. Keep up to 64 held events
 separately. Discard held events in the order they entered the queue. Manual
-retry moves a held event back to pending even at capacity. If the queue is
+retry moves a held event back to pending once a pending slot is free, keeping
+the queue within its capacity bounds. If the queue is
 full or unavailable, chat continues. The Gateway warns that events may be
 missing.
 

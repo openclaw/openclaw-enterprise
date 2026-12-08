@@ -3274,3 +3274,68 @@ test("retention respects supported ISO timestamps and oversized inputs are bound
   assert.ok(attachment.payload);
   assert.equal(cipher.open(scope, attachment.payload).includes("safe.txt"), true);
 });
+
+test("audit content cipher supports dedicated secrets and key-ring rotation via previous keys", async () => {
+  const { resolveAuditContentSecret } =
+    await import("../../apps/controller/src/composition/control-plane-audit.ts");
+  const authSecret = "auth-secret-material-at-least-32-bytes-long-0001";
+  const keyOne = "audit-content-key-one-at-least-32-bytes-long-001";
+  const keyTwo = "audit-content-key-two-at-least-32-bytes-long-002";
+  const policy = {
+    version: "v1",
+    enabled: true as const,
+    contentRetentionDays: 7,
+    maxItemBytes: 1024,
+    capacityBytes: 4096,
+  };
+  const scope = {
+    installationId: "ins_rot",
+    namespaceId: "ns_rot",
+    agentId: "agt_rot",
+    eventId: "aud_rot",
+  };
+
+  assert.equal(resolveAuditContentSecret({}, authSecret), authSecret);
+  assert.equal(resolveAuditContentSecret({ OCC_AUDIT_CONTENT_SECRET: keyOne }, authSecret), keyOne);
+  assert.deepEqual(
+    resolveAuditContentSecret(
+      { OCC_AUDIT_CONTENT_SECRET: keyTwo, OCC_AUDIT_CONTENT_PREVIOUS_SECRETS: `${keyOne}\n` },
+      authSecret,
+    ),
+    { primary: keyTwo, previous: [keyOne] },
+  );
+  assert.throws(
+    () => resolveAuditContentSecret({ OCC_AUDIT_CONTENT_SECRET: "" }, authSecret),
+    /OCC_AUDIT_CONTENT_SECRET/,
+  );
+  assert.throws(
+    () =>
+      resolveAuditContentSecret(
+        { OCC_AUDIT_CONTENT_SECRET: keyTwo, OCC_AUDIT_CONTENT_PREVIOUS_SECRETS: "too-short" },
+        authSecret,
+      ),
+    /OCC_AUDIT_CONTENT_PREVIOUS_SECRETS/,
+  );
+
+  const sealedOne = auditContentCipher(keyOne).protect(
+    scope,
+    "message_input",
+    "before rotation",
+    policy,
+  );
+  assert.ok(sealedOne.payload);
+  const payloadOne = sealedOne.payload;
+
+  const rotated = auditContentCipher({ primary: keyTwo, previous: [keyOne] });
+  const sealedTwo = rotated.protect(scope, "message_output", "after rotation", policy);
+  assert.ok(sealedTwo.payload);
+  const payloadTwo = sealedTwo.payload;
+  assert.notEqual(payloadOne.keyId, payloadTwo.keyId);
+  assert.equal(rotated.open(scope, payloadOne), "before rotation");
+  assert.equal(rotated.open(scope, payloadTwo), "after rotation");
+
+  // Once retired key is dropped from previous keys, only new payloads open.
+  const postRetirement = auditContentCipher(keyTwo);
+  assert.equal(postRetirement.open(scope, payloadTwo), "after rotation");
+  assert.throws(() => postRetirement.open(scope, payloadOne), /unavailable/);
+});

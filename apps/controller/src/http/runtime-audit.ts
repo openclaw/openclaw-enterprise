@@ -1,7 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:https";
 
-import { AuditEventFactory, verifyRuntimeAuditReplay } from "@openclaw-enterprise/audit";
+import {
+  AuditEventFactory,
+  verifyRuntimeAuditReplay,
+  type AuditContentSecret,
+} from "@openclaw-enterprise/audit";
 import {
   GatewayRuntimeObservationSchema,
   type AuditContentKind,
@@ -374,7 +378,7 @@ export async function startGatewayRuntimeAuditListener(
 export function registerGatewayRuntimeAudit(
   app: FastifyInstance,
   writer: GatewayRuntimeAuditWriter,
-  contentSecret?: string,
+  contentSecret?: AuditContentSecret,
 ): void {
   const privateApp = ensurePrivateRuntimeAuditApp(app);
   const rateLimit = new RequestRateLimiter(INGEST_RATE_BURST, INGEST_RATE_PER_SECOND);

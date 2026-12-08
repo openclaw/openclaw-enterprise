@@ -201,8 +201,9 @@ override, and reject queued content whose effective version is no longer current
 A rejected payload leaves metadata with an unavailable content state. A contended
 reservation must release policy locks before the administrator's policy deadline;
 it may retry evidence, never the originating effect. Repeating unchanged policy
-settings preserves their version. Policy history records the saved version and
-bounded settings so descriptors can be interpreted after later changes.
+settings preserves their version. Current effective settings live in the policy
+tables while changes emit audited policy-update records, and each descriptor
+carries the policy version active when it was captured.
 Store protected content separately from metadata. Credentials remain excluded,
 including from content and free-text metadata. Capture attachment details only;
 exclude file bytes and access links, including inside bounded serialized content.

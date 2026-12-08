@@ -292,6 +292,7 @@ export {
 } from "./protected-content.ts";
 export type {
   AuditContentScope,
+  AuditContentSecret,
   EffectiveCapturePolicy,
   ProtectedAuditContent,
   SealedAuditContent,

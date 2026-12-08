@@ -617,7 +617,7 @@ export class OpenClawController {
   observeAgentAuditContent(
     event: AuditEvent,
     items: readonly import("./audit-capture-observer.ts").CaptureItem[],
-    secret: string,
+    secret: import("@openclaw-enterprise/audit").AuditContentSecret,
   ): boolean {
     return this.composition.agentAuditReader.observeContent(event, items, secret);
   }

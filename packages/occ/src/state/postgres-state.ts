@@ -3440,7 +3440,7 @@ export class PostgresPlatformState implements PlatformStateStore {
 
   async appendGatewayRuntimeCapture(
     tokenDigest: string,
-    secret: string,
+    secret: import("@openclaw-enterprise/audit").AuditContentSecret,
     build: (
       installationId: string,
       grant: GatewayRuntimeAuditGrant,

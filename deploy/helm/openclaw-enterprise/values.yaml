@@ -128,6 +128,13 @@ controlPlaneAudit:
   # requireDisclosureReceipt: false
   # Optional OpenShell OCSF exporter credential, stored in the headers key.
   openShellExporterSecret: ""
+  # Optional dedicated Secret for encrypting protected audit content (separate from
+  # auth.secretName so rotating OCC_AUTH_SECRET never invalidates retained content).
+  # Leave empty to fall back to OCC_AUTH_SECRET for simple demos; configure a dedicated
+  # Secret in production. Optional key `previous-secrets` holds retired keys for rotation.
+  contentEncryptionSecretName: ""
+  contentEncryptionSecretKey: secret
+  contentEncryptionPreviousSecretsKey: previous-secrets
 
 bootstrap:
   adminEmail: ""

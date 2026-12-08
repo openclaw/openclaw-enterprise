@@ -1,5 +1,9 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
-import { auditContentCipher, type AuditEventFactory } from "@openclaw-enterprise/audit";
+import {
+  auditContentCipher,
+  type AuditContentSecret,
+  type AuditEventFactory,
+} from "@openclaw-enterprise/audit";
 import {
   AGENT_AUDIT_PROJECTION_VERSION,
   type AgentAuditMessageLink,
@@ -76,7 +80,7 @@ export async function getAgentAuditEventContent(
   input: AgentAuditRead,
   auditEventId: string,
   ref: string,
-  secret: string,
+  secret: AuditContentSecret,
 ) {
   const { controller, auth, session, actorId, namespaceId, agentId, request, reply } = input;
   reply.header("cache-control", "no-store");

@@ -346,6 +346,56 @@ test("the chart configures API disclosure independently of private Gateway HTTPS
     renderProductionChart({ "controlPlaneAudit.requireDisclosureReceipt": "null" }),
     /controlPlaneAudit\.requireDisclosureReceipt must be a boolean/,
   );
+  // Dedicated audit content encryption Secret mounts only on the API and stays distinct from auth/database Secrets.
+  const dedicatedAuditKey = await resources(
+    (
+      await renderProductionChart({
+        "controlPlaneAudit.enabled": "true",
+        "controlPlaneAudit.contentEncryptionSecretName": "occ-audit-content",
+      })
+    ).stdout,
+  );
+  const apiEnv =
+    dedicatedAuditKey
+      .find((doc) => doc.kind === "Deployment" && doc.metadata?.name === "openclaw-enterprise-api")
+      ?.spec?.template?.spec?.containers?.find((c) => c.name === "api")?.env ?? [];
+  const workerEnv =
+    dedicatedAuditKey
+      .find(
+        (doc) => doc.kind === "Deployment" && doc.metadata?.name === "openclaw-enterprise-worker",
+      )
+      ?.spec?.template?.spec?.containers?.find((c) => c.name === "worker")?.env ?? [];
+  assert.deepEqual(
+    apiEnv.find((e) => e.name === "OCC_AUDIT_CONTENT_SECRET")?.valueFrom?.secretKeyRef,
+    { name: "occ-audit-content", key: "secret" },
+  );
+  assert.deepEqual(
+    apiEnv.find((e) => e.name === "OCC_AUDIT_CONTENT_PREVIOUS_SECRETS")?.valueFrom?.secretKeyRef,
+    { name: "occ-audit-content", key: "previous-secrets", optional: true },
+  );
+  assert.equal(
+    workerEnv.some((e) => e.name === "OCC_AUDIT_CONTENT_SECRET"),
+    false,
+  );
+  await assert.rejects(
+    renderProductionChart({
+      "controlPlaneAudit.contentEncryptionSecretName": "occ-auth",
+    }),
+    /controlPlaneAudit\.contentEncryptionSecretName must name a dedicated Secret/,
+  );
+  await assert.rejects(
+    renderProductionChart({
+      "controlPlaneAudit.contentEncryptionSecretName": "Invalid_Secret",
+    }),
+    /controlPlaneAudit\.contentEncryptionSecretName must be a Kubernetes resource name/,
+  );
+  await assert.rejects(
+    renderProductionChart({
+      "controlPlaneAudit.contentEncryptionSecretName": "occ-audit-content",
+      "controlPlaneAudit.contentEncryptionPreviousSecretsKey": "secret",
+    }),
+    /contentEncryptionPreviousSecretsKey must differ/,
+  );
 });
 
 test("console themes mount only on the API and restart it when the checksum changes", async () => {

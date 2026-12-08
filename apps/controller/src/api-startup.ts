@@ -15,6 +15,7 @@ import {
   type HumanLoginConfiguration,
 } from "./auth/index.ts";
 import { readFile } from "node:fs/promises";
+import type { AuditContentSecret } from "@openclaw-enterprise/audit";
 import { isIP } from "node:net";
 import { closeDriverResources } from "./composition/close-resources.ts";
 import { ConsoleThemeError, loadConsoleTheme } from "./composition/console-theme.ts";
@@ -23,6 +24,7 @@ import {
   OpenShellAuditPoolSizeError,
   chartRuntimeAudit,
   apiAuditSettings,
+  resolveAuditContentSecret,
 } from "./composition/control-plane-audit.ts";
 import {
   loadInstallationConfiguration,
@@ -59,6 +61,7 @@ type SharedApiSettings = HumanLoginConfiguration & {
   readonly poolMax?: number;
   readonly gatewayApiKeyPath?: string;
   readonly authSecret: string;
+  readonly auditContentSecret: AuditContentSecret;
   readonly authBaseURL: string;
   readonly nativeAdmin: NativeAdminAccessConfig;
   readonly agentRuntimeLogsEnabled: boolean;
@@ -91,6 +94,9 @@ function startupFailureCode(error: unknown): string {
   }
   if (/OCC_AUTH_SECRET/.test(message)) {
     return "AUTH_SECRET_INVALID";
+  }
+  if (/OCC_AUDIT_CONTENT_(?:PREVIOUS_SECRETS|SECRET)/.test(message)) {
+    return "AUDIT_CONTENT_SECRET_INVALID";
   }
   if (
     /OCC_AUTH_BASE_URL|OCC_AUTH_COOKIE_DOMAIN|OCC_DEVELOPMENT_AUTH_COOKIE_DOMAIN|OCC_AGENT_NATIVE_ADMIN_DOMAIN|Shared session cookies|Console and Agent hostnames|loopback host|loopback HTTP\(S\) URL/.test(
@@ -330,11 +336,13 @@ function configuration(env: ApiEnvironment): ApiSettings {
           "openclaw-development-auth-secret-minimum-32-bytes",
         );
   validateAuthSecret(authSecret);
+  const auditContentSecret = resolveAuditContentSecret(env, authSecret);
   const settings: SharedApiSettings = {
     port,
     ...(databaseUrl === undefined ? {} : { databaseUrl }),
     ...(poolMax === undefined ? {} : { poolMax }),
     authSecret,
+    auditContentSecret,
     authBaseURL,
     ...humanLogin,
     ...(gatewayApiKeyPath === undefined ? {} : { gatewayApiKeyPath }),

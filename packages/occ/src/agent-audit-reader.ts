@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   effectiveCapturePolicy,
   validateInstallationAuditCapturePolicy,
+  type AuditContentSecret,
   type SealedAuditContent,
 } from "@openclaw-enterprise/audit";
 import type {
@@ -615,7 +616,7 @@ export function createAgentAuditReader({
   function observeContent(
     event: AuditEvent,
     items: readonly CaptureItem[],
-    secret: string,
+    secret: AuditContentSecret,
   ): boolean {
     if (!auditState) {
       return false;

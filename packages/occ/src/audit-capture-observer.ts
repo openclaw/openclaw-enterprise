@@ -1,6 +1,7 @@
 import {
   auditContentCipher,
   effectiveCapturePolicy,
+  type AuditContentSecret,
   type EffectiveCapturePolicy,
   type VersionedPolicy,
   type SealedAuditContent,
@@ -202,7 +203,7 @@ export class AuditCaptureObserver {
     }
     this.refreshing.clear();
   }
-  observe(event: AuditEvent, items: readonly CaptureItem[], secret: string): void {
+  observe(event: AuditEvent, items: readonly CaptureItem[], secret: AuditContentSecret): void {
     const namespaceId = event.namespaceId;
     if (!namespaceId || event.resource.kind !== "agent" || items.length > 16) {
       this.options.loss("AUDIT_CONTENT_INVALID");
@@ -220,7 +221,7 @@ export class AuditCaptureObserver {
   observeWithPolicy(
     event: AuditEvent,
     items: readonly CaptureItem[],
-    secret: string,
+    secret: AuditContentSecret,
     policy: EffectiveCapturePolicy | undefined,
     stableRuntime = false,
   ): void {
