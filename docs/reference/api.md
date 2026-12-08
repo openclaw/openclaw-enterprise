@@ -3836,7 +3836,7 @@ Get this controller process's audit writer health
 
 **Operation ID:** `getInstallationAuditDeliveryHealth`
 
-**Permissions:** Requires administer permission on the requested Installation.
+**Permissions:** Requires a human session with administer permission on the Installation. Reports only this controller process's bounded audit queue, oldest queued observation, confirmed ordinary deliveries and average rate since process start, last failure, confirmed losses, and writes without confirmation. The rate is unknown during the first second. Counts exclude other controllers, workers, direct runtime writes, and generated gap records; a process crash can leave uncounted losses. Reporting does not wait for an audit insert.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -3862,11 +3862,17 @@ Get this controller process's audit writer health
 | `data` | `object` | Yes | — |
 | `data.scope` | `"controller_process"` | Yes | — |
 | `data.writer` | `object` | Yes | — |
+| `data.writer.deliveredEvents` | `integer` | Yes | minimum: 0 |
+| `data.writer.eventsPerSecond` | `number or null` | Yes | — |
 | `data.writer.failedDeliveries` | `integer` | Yes | minimum: 0 |
 | `data.writer.firstFailureAt` | `string (date-time)` | No | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
 | `data.writer.lastFailureAt` | `string (date-time)` | No | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
+| `data.writer.lastFailureReasonCode` | `string` | No | max length: 64 |
 | `data.writer.lostContentItems` | `integer` | Yes | minimum: 0 |
 | `data.writer.lostEvents` | `integer` | Yes | minimum: 0 |
+| `data.writer.observedSince` | `string (date-time)` | Yes | pattern: `^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$` |
+| `data.writer.oldestQueuedAgeSeconds` | `number or null` | Yes | — |
+| `data.writer.oldestQueuedAt` | `string (date-time) or null` | Yes | — |
 | `data.writer.queuedBytes` | `integer` | Yes | minimum: 0 |
 | `data.writer.queuedEvents` | `integer` | Yes | minimum: 0 |
 | `data.writer.reasonCode` | `string` | No | max length: 64 |
@@ -3882,9 +3888,14 @@ Example response
   "data": {
     "scope": "controller_process",
     "writer": {
+      "deliveredEvents": 120,
+      "eventsPerSecond": 2,
       "failedDeliveries": 0,
       "lostContentItems": 0,
       "lostEvents": 0,
+      "observedSince": "2026-10-01T12:00:00.000Z",
+      "oldestQueuedAgeSeconds": null,
+      "oldestQueuedAt": null,
       "queuedBytes": 0,
       "queuedEvents": 0,
       "state": "healthy",
@@ -3968,7 +3979,7 @@ Get current audit storage usage and effective writer thresholds
 
 **Operation ID:** `getInstallationAuditStorageStatus`
 
-**Permissions:** Requires a human session with administer permission on the Installation. Reports physical PostgreSQL audit-event and descriptor relation sizes including indexes, the controller connection's effective metadata cap and source-specific writer thresholds, and logical encrypted-payload usage against the current capture policy ceiling. Null byte counts mean unknown or unconfigured; disabling capture does not remove retained payloads. This separate database measurement does not run on the process health endpoint.
+**Permissions:** Requires a human session with administer permission on the Installation. Reports whole-database size, physical audit-event and descriptor relation sizes including indexes, effective writer limits, logical encrypted usage, and private archive filesystem capacity. Archive used space includes other files on that filesystem; available space excludes reserved blocks. Remaining days use comparable capacity samples from this API process and are unknown without measured consumption. Installation-wide event throughput and archive progress remain unknown unless independently measured. The API rechecks authority after archive status I/O. This measurement does not run on process health reads.
 
 | Action | Resource | Scope |
 | --- | --- | --- |
@@ -3994,9 +4005,17 @@ Get current audit storage usage and effective writer thresholds
 | `data` | `object` | Yes | — |
 | `data.archive` | `object` | Yes | — |
 | `data.archive.availableBytes` | `integer or null` | Yes | — |
+| `data.archive.capacityScope` | `"filesystem"` | Yes | — |
+| `data.archive.estimateScope` | `"controller_process"` | Yes | — |
+| `data.archive.estimatedDaysLeft` | `number or null` | Yes | — |
 | `data.archive.locationId` | `string or null` | Yes | — |
+| `data.archive.progress` | `object or null` | Yes | — |
+| `data.archive.sampleWindowSeconds` | `number or null` | Yes | — |
 | `data.archive.state` | `"disabled" or "available" or "missing" or "read_only" or "full" or "unavailable"` | Yes | — |
 | `data.archive.totalBytes` | `integer or null` | Yes | — |
+| `data.archive.usedBytes` | `integer or null` | Yes | — |
+| `data.databaseBytes` | `integer or null` | Yes | — |
+| `data.installationEventsPerSecond` | `null` | Yes | — |
 | `data.metadata` | `object` | Yes | — |
 | `data.metadata.auditEventsRelationBytes` | `integer or null` | Yes | — |
 | `data.metadata.descriptorsRelationBytes` | `integer or null` | Yes | — |
@@ -4023,10 +4042,18 @@ Example response
   "data": {
     "archive": {
       "availableBytes": 8589934592,
+      "capacityScope": "filesystem",
+      "estimateScope": "controller_process",
+      "estimatedDaysLeft": null,
       "locationId": "primary",
+      "progress": null,
+      "sampleWindowSeconds": null,
       "state": "available",
-      "totalBytes": 10737418240
+      "totalBytes": 10737418240,
+      "usedBytes": 2147483648
     },
+    "databaseBytes": 8388608,
+    "installationEventsPerSecond": null,
     "metadata": {
       "auditEventsRelationBytes": 1048576,
       "descriptorsRelationBytes": 65536,

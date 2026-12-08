@@ -179,6 +179,8 @@ export function createAgentAuditReader({
       const capture = await state.installationPolicy(unit, installationId);
       return {
         scope: "installation_database" as const,
+        databaseBytes: usage.databaseBytes,
+        installationEventsPerSecond: null,
         metadata: {
           auditEventsRelationBytes: usage.auditEventsRelationBytes,
           descriptorsRelationBytes: usage.descriptorsRelationBytes,
@@ -200,6 +202,10 @@ export function createAgentAuditReader({
         },
       };
     });
+  }
+
+  function authorizeInstallationAuditStatus(principalId: string, holdSession: AuthorityFence) {
+    return withPolicyAuthority(principalId, undefined, holdSession, async () => undefined);
   }
 
   function installationCapturePolicy(
@@ -648,6 +654,7 @@ export function createAgentAuditReader({
     installationAuditDeliveryHealth,
     installationAuditRetentionPolicy,
     installationAuditStorageStatus,
+    authorizeInstallationAuditStatus,
     installationCapturePolicy,
     namespaceCapturePolicy,
     observeContent,

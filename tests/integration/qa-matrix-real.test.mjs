@@ -188,6 +188,13 @@ async function verifyAgentAudit(f, agent) {
   const credentials = { email: `qa-audit-${randomUUID()}@example.test`, password: randomUUID() };
   const { data: reader } = await request(admin, "POST", "/api/auth/accounts", 201, credentials);
   const session = await signIn(credentials);
+  const storage = (await request(admin, "GET", "/installation/audit-storage-status", 200)).data;
+  const health = (await request(admin, "GET", "/installation/audit-delivery-health", 200)).data;
+  assert.ok(storage.databaseBytes > 0);
+  assert.equal(storage.installationEventsPerSecond, null);
+  assert.equal(health.scope, "controller_process");
+  await request(session, "GET", "/installation/audit-storage-status", 403);
+  await request(session, "GET", "/installation/audit-delivery-health", 403);
   // This account must have a direct grant on this Agent to see its audit records.
   await request(session, "GET", auditPath, 403);
   const role = await f.api("POST", `${base}/iam/roles`, {

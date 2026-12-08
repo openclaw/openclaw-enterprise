@@ -53,6 +53,23 @@ not a promise that the next write will succeed. With audit off, inspect the clai
 and archive Pod directly; the private service exposes a status-only endpoint at
 `/internal/audit-archive/status`.
 
+`usedBytes` measures allocated blocks on the **whole containing filesystem**.
+`availableBytes` measures blocks available to the writer; reserved blocks can
+make `usedBytes + availableBytes` smaller than `totalBytes`. These values do
+not measure archive files alone, a PVC quota, snapshots, or backup storage.
+OCE does not scan archive directories to answer a status request.
+
+`estimatedDaysLeft` is unknown (`null`) until the same API process has two
+successful samples at least 60 seconds apart for the same location and total
+capacity, with a decrease in available bytes. `sampleWindowSeconds` identifies
+the measured interval. The estimate assumes that the observed filesystem
+consumption rate continues. Other filesystem users can change it. A restart,
+capacity change, outage, or nonpositive consumption leaves the estimate unknown.
+
+`progress` is unknown until the archive worker supplies a measured, bounded
+snapshot. Its scope identifies installation-wide or worker-process data. Counts
+must not be inferred from missing audit rows.
+
 If storage is unavailable, inspect the claim binding, StorageClass, Pod events,
 filesystem permissions, and free space. The API and worker still start without
 the claim. OCE does not move or remove PostgreSQL events in this release.

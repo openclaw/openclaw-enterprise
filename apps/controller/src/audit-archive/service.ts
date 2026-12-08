@@ -4,6 +4,7 @@ import {
   createArchiveWriter,
   validArchiveLocationId,
   type ArchiveAvailability,
+  type ArchiveProgress,
 } from "@openclaw-enterprise/occ";
 
 const statusPath = "/internal/audit-archive/status";
@@ -15,16 +16,66 @@ export interface ArchiveServiceOptions {
   readonly host: string;
   readonly port: number;
   readonly writerStatusUrl?: string;
+  /** A bounded, already measured State job snapshot; never perform I/O in this callback. */
+  readonly progress?: () => ArchiveProgress | null;
 }
 
-export function unavailableArchive(locationId: string): ArchiveAvailability {
-  return { state: "unavailable", locationId, availableBytes: null, totalBytes: null };
+export type ArchiveServiceStatus = ArchiveAvailability & {
+  readonly progress: ArchiveProgress | null;
+};
+
+const count = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+const timestamp = (value: unknown): value is string | null =>
+  value === null ||
+  (typeof value === "string" &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(value) &&
+    Number.isFinite(Date.parse(value)));
+
+function safeProgress(value: unknown): ArchiveProgress | null {
+  if (!value || typeof value !== "object") {
+    return null;
+  }
+  const v = value as Record<string, unknown>;
+  if (
+    !["installation", "archive_worker_process"].includes(String(v.scope)) ||
+    !count(v.pendingEvents) ||
+    !count(v.completedEvents) ||
+    !timestamp(v.oldestPendingAt) ||
+    !timestamp(v.lastFailureAt) ||
+    (v.pendingEvents === 0 && v.oldestPendingAt !== null) ||
+    !(
+      v.reasonCode === null ||
+      (typeof v.reasonCode === "string" && /^AUDIT_[A-Z0-9_]{1,58}$/u.test(v.reasonCode))
+    )
+  ) {
+    return null;
+  }
+  return {
+    scope: v.scope as ArchiveProgress["scope"],
+    pendingEvents: v.pendingEvents,
+    oldestPendingAt: v.oldestPendingAt,
+    completedEvents: v.completedEvents,
+    lastFailureAt: v.lastFailureAt,
+    reasonCode: v.reasonCode as string | null,
+  };
+}
+
+export function unavailableArchive(locationId: string): ArchiveServiceStatus {
+  return {
+    state: "unavailable",
+    locationId,
+    availableBytes: null,
+    totalBytes: null,
+    usedBytes: null,
+    progress: null,
+  };
 }
 
 export async function fetchArchiveStatus(
   url: string,
   locationId: string,
-): Promise<ArchiveAvailability> {
+): Promise<ArchiveServiceStatus> {
   try {
     const response = await fetch(url, { signal: AbortSignal.timeout(750), redirect: "error" });
     if (!response.ok || Number(response.headers.get("content-length") ?? 0) > 2048) {
@@ -51,13 +102,19 @@ export async function fetchArchiveStatus(
       !("locationId" in value) ||
       value.locationId !== locationId ||
       !("availableBytes" in value) ||
-      !("totalBytes" in value)
+      !("totalBytes" in value) ||
+      !("usedBytes" in value) ||
+      !("progress" in value)
     ) {
       return unavailableArchive(locationId);
     }
     const validBytes = (bytes: unknown) =>
       bytes === null || (typeof bytes === "number" && Number.isSafeInteger(bytes) && bytes >= 0);
-    if (!validBytes(value.availableBytes) || !validBytes(value.totalBytes)) {
+    if (
+      !validBytes(value.availableBytes) ||
+      !validBytes(value.totalBytes) ||
+      !validBytes(value.usedBytes)
+    ) {
       return unavailableArchive(locationId);
     }
     return {
@@ -65,6 +122,8 @@ export async function fetchArchiveStatus(
       locationId,
       availableBytes: value.availableBytes as number | null,
       totalBytes: value.totalBytes as number | null,
+      usedBytes: value.usedBytes as number | null,
+      progress: safeProgress(value.progress),
     };
   } catch {
     return unavailableArchive(locationId);
@@ -83,7 +142,17 @@ export function startArchiveService(options: ArchiveServiceOptions): Promise<Ser
       reply.writeHead(404).end();
       return;
     }
-    let status = await backend.availability(options.locationId);
+    let status: ArchiveServiceStatus = {
+      ...(await backend.availability(options.locationId)),
+      progress: null,
+    };
+    if (options.role === "writer" && options.progress) {
+      try {
+        status = { ...status, progress: safeProgress(options.progress()) };
+      } catch {
+        /* Status remains independent of job reporting. */
+      }
+    }
     if (options.role === "reader") {
       const writer =
         options.writerStatusUrl === undefined

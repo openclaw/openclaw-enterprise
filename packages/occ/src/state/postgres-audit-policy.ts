@@ -131,7 +131,8 @@ export function postgresAuditPolicy(query: PostgresQueryClient["query"]) {
   }
   async function storageUsage(installationId: string) {
     const result = await query(
-      `SELECT pg_total_relation_size('occ.audit_events'::regclass)::text AS events_bytes,
+      `SELECT pg_database_size(current_database())::text AS database_bytes,
+              pg_total_relation_size('occ.audit_events'::regclass)::text AS events_bytes,
               pg_total_relation_size('occ.audit_content_descriptors'::regclass)::text AS descriptor_bytes,
               coalesce((SELECT used_bytes FROM occ.audit_content_usage WHERE installation_id=$1),0)::text AS encrypted_bytes,
               nullif(current_setting('occ.control_plane_audit_max_bytes',true),'') AS configured_cap`,
@@ -154,6 +155,7 @@ export function postgresAuditPolicy(query: PostgresQueryClient["query"]) {
       cap > 0 &&
       (configured == null || /^[1-9][0-9]{0,15}$/.test(String(configured)));
     return {
+      databaseBytes: byteCount(row.database_bytes),
       auditEventsRelationBytes: events,
       descriptorsRelationBytes: descriptors,
       totalRelationBytes:

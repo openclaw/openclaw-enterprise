@@ -477,4 +477,5 @@ export type {
   ArchiveAvailability,
   ArchiveAvailabilityState,
   ArchiveLocations,
+  ArchiveProgress,
 } from "./state/audit-archive-storage.ts";

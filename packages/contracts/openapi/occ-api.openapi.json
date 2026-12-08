@@ -17074,7 +17074,7 @@
     },
     "/installation/audit-delivery-health": {
       "get": {
-        "description": "Requires administer permission on the requested Installation.",
+        "description": "Requires a human session with administer permission on the Installation. Reports only this controller process's bounded audit queue, oldest queued observation, confirmed ordinary deliveries and average rate since process start, last failure, confirmed losses, and writes without confirmation. The rate is unknown during the first second. Counts exclude other controllers, workers, direct runtime writes, and generated gap records; a process crash can leave uncounted losses. Reporting does not wait for an audit insert.",
         "operationId": "getInstallationAuditDeliveryHealth",
         "responses": {
           "200": {
@@ -17087,9 +17087,14 @@
                       "data": {
                         "scope": "controller_process",
                         "writer": {
+                          "deliveredEvents": 120,
+                          "eventsPerSecond": 2,
                           "failedDeliveries": 0,
                           "lostContentItems": 0,
                           "lostEvents": 0,
+                          "observedSince": "2026-10-01T12:00:00.000Z",
+                          "oldestQueuedAgeSeconds": null,
+                          "oldestQueuedAt": null,
                           "queuedBytes": 0,
                           "queuedEvents": 0,
                           "state": "healthy",
@@ -17111,6 +17116,10 @@
                         "writer": {
                           "additionalProperties": false,
                           "properties": {
+                            "deliveredEvents": { "minimum": 0, "type": "integer" },
+                            "eventsPerSecond": {
+                              "anyOf": [{ "minimum": 0, "type": "number" }, { "type": "null" }]
+                            },
                             "failedDeliveries": { "minimum": 0, "type": "integer" },
                             "firstFailureAt": {
                               "format": "date-time",
@@ -17122,8 +17131,27 @@
                               "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
                               "type": "string"
                             },
+                            "lastFailureReasonCode": { "maxLength": 64, "type": "string" },
                             "lostContentItems": { "minimum": 0, "type": "integer" },
                             "lostEvents": { "minimum": 0, "type": "integer" },
+                            "observedSince": {
+                              "format": "date-time",
+                              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
+                              "type": "string"
+                            },
+                            "oldestQueuedAgeSeconds": {
+                              "anyOf": [{ "minimum": 0, "type": "number" }, { "type": "null" }]
+                            },
+                            "oldestQueuedAt": {
+                              "anyOf": [
+                                {
+                                  "format": "date-time",
+                                  "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
+                                  "type": "string"
+                                },
+                                { "type": "null" }
+                              ]
+                            },
                             "queuedBytes": { "minimum": 0, "type": "integer" },
                             "queuedEvents": { "minimum": 0, "type": "integer" },
                             "reasonCode": { "maxLength": 64, "type": "string" },
@@ -17135,6 +17163,11 @@
                             "state",
                             "queuedEvents",
                             "queuedBytes",
+                            "oldestQueuedAt",
+                            "oldestQueuedAgeSeconds",
+                            "deliveredEvents",
+                            "observedSince",
+                            "eventsPerSecond",
                             "failedDeliveries",
                             "lostEvents",
                             "unconfirmedEvents",
@@ -17405,7 +17438,7 @@
     },
     "/installation/audit-storage-status": {
       "get": {
-        "description": "Requires a human session with administer permission on the Installation. Reports physical PostgreSQL audit-event and descriptor relation sizes including indexes, the controller connection's effective metadata cap and source-specific writer thresholds, and logical encrypted-payload usage against the current capture policy ceiling. Null byte counts mean unknown or unconfigured; disabling capture does not remove retained payloads. This separate database measurement does not run on the process health endpoint.",
+        "description": "Requires a human session with administer permission on the Installation. Reports whole-database size, physical audit-event and descriptor relation sizes including indexes, effective writer limits, logical encrypted usage, and private archive filesystem capacity. Archive used space includes other files on that filesystem; available space excludes reserved blocks. Remaining days use comparable capacity samples from this API process and are unknown without measured consumption. Installation-wide event throughput and archive progress remain unknown unless independently measured. The API rechecks authority after archive status I/O. This measurement does not run on process health reads.",
         "operationId": "getInstallationAuditStorageStatus",
         "responses": {
           "200": {
@@ -17418,10 +17451,18 @@
                       "data": {
                         "archive": {
                           "availableBytes": 8589934592,
+                          "capacityScope": "filesystem",
+                          "estimateScope": "controller_process",
+                          "estimatedDaysLeft": null,
                           "locationId": "primary",
+                          "progress": null,
+                          "sampleWindowSeconds": null,
                           "state": "available",
-                          "totalBytes": 10737418240
+                          "totalBytes": 10737418240,
+                          "usedBytes": 2147483648
                         },
+                        "databaseBytes": 8388608,
+                        "installationEventsPerSecond": null,
                         "metadata": {
                           "auditEventsRelationBytes": 1048576,
                           "descriptorsRelationBytes": 65536,
@@ -17462,7 +17503,71 @@
                                 { "type": "null" }
                               ]
                             },
+                            "capacityScope": { "const": "filesystem", "type": "string" },
+                            "estimateScope": { "const": "controller_process", "type": "string" },
+                            "estimatedDaysLeft": {
+                              "anyOf": [{ "minimum": 0, "type": "number" }, { "type": "null" }]
+                            },
                             "locationId": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+                            "progress": {
+                              "anyOf": [
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "completedEvents": {
+                                      "maximum": 9007199254740991,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "lastFailureAt": {
+                                      "anyOf": [
+                                        {
+                                          "format": "date-time",
+                                          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
+                                          "type": "string"
+                                        },
+                                        { "type": "null" }
+                                      ]
+                                    },
+                                    "oldestPendingAt": {
+                                      "anyOf": [
+                                        {
+                                          "format": "date-time",
+                                          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$",
+                                          "type": "string"
+                                        },
+                                        { "type": "null" }
+                                      ]
+                                    },
+                                    "pendingEvents": {
+                                      "maximum": 9007199254740991,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "reasonCode": {
+                                      "anyOf": [
+                                        { "pattern": "^AUDIT_[A-Z0-9_]{1,58}$", "type": "string" },
+                                        { "type": "null" }
+                                      ]
+                                    },
+                                    "scope": { "enum": ["installation", "archive_worker_process"] }
+                                  },
+                                  "required": [
+                                    "scope",
+                                    "pendingEvents",
+                                    "oldestPendingAt",
+                                    "completedEvents",
+                                    "lastFailureAt",
+                                    "reasonCode"
+                                  ],
+                                  "type": "object"
+                                },
+                                { "type": "null" }
+                              ]
+                            },
+                            "sampleWindowSeconds": {
+                              "anyOf": [{ "minimum": 0, "type": "number" }, { "type": "null" }]
+                            },
                             "state": {
                               "enum": [
                                 "disabled",
@@ -17478,11 +17583,35 @@
                                 { "maximum": 9007199254740991, "minimum": 0, "type": "integer" },
                                 { "type": "null" }
                               ]
+                            },
+                            "usedBytes": {
+                              "anyOf": [
+                                { "maximum": 9007199254740991, "minimum": 0, "type": "integer" },
+                                { "type": "null" }
+                              ]
                             }
                           },
-                          "required": ["state", "locationId", "availableBytes", "totalBytes"],
+                          "required": [
+                            "state",
+                            "locationId",
+                            "availableBytes",
+                            "totalBytes",
+                            "usedBytes",
+                            "capacityScope",
+                            "estimatedDaysLeft",
+                            "sampleWindowSeconds",
+                            "estimateScope",
+                            "progress"
+                          ],
                           "type": "object"
                         },
+                        "databaseBytes": {
+                          "anyOf": [
+                            { "maximum": 9007199254740991, "minimum": 0, "type": "integer" },
+                            { "type": "null" }
+                          ]
+                        },
+                        "installationEventsPerSecond": { "type": "null" },
                         "metadata": {
                           "additionalProperties": false,
                           "properties": {
@@ -17570,7 +17699,14 @@
                         },
                         "scope": { "const": "installation_database", "type": "string" }
                       },
-                      "required": ["scope", "archive", "metadata", "protectedContent"],
+                      "required": [
+                        "scope",
+                        "databaseBytes",
+                        "installationEventsPerSecond",
+                        "archive",
+                        "metadata",
+                        "protectedContent"
+                      ],
                       "type": "object"
                     },
                     "meta": {

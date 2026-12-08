@@ -464,9 +464,14 @@ function sanitizedEvent(
     if (reason?.startsWith("AUDIT_")) {
       result.reasonCode = reason;
     }
+    const lastReason = safeCode(event.lastFailureReasonCode);
+    if (lastReason?.startsWith("AUDIT_")) {
+      result.lastFailureReasonCode = lastReason;
+    }
     for (const key of [
       "queuedEvents",
       "queuedBytes",
+      "deliveredEvents",
       "failedDeliveries",
       "lostEvents",
       "unconfirmedEvents",
@@ -478,12 +483,18 @@ function sanitizedEvent(
         result[key] = value;
       }
     }
-    for (const key of ["firstFailureAt", "lastFailureAt"]) {
+    for (const key of ["firstFailureAt", "lastFailureAt", "oldestQueuedAt", "observedSince"]) {
       const value = event[key];
       if (
         typeof value === "string" &&
         /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)
       ) {
+        result[key] = value;
+      }
+    }
+    for (const key of ["oldestQueuedAgeSeconds", "eventsPerSecond"]) {
+      const value = event[key];
+      if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
         result[key] = value;
       }
     }

@@ -1,3 +1,4 @@
+import { ArchiveCapacitySamples, archiveStatus } from "../audit-archive/status.ts";
 import type { AuditContentSecret, AuditEventFactory } from "@openclaw-enterprise/audit";
 import type {
   AuditEvent,
@@ -158,6 +159,7 @@ function capturePolicyAuditDetails(
 }
 
 export function registerAuditRoutes(options: AuditRoutesOptions): AuditRoutes {
+  const archiveSamples = new ArchiveCapacitySamples();
   const { app, auth, factory } = options;
   const auditContentSecret = options.auditContentSecret ?? options.agentAuditCursorSecret;
 
@@ -217,22 +219,18 @@ export function registerAuditRoutes(options: AuditRoutesOptions): AuditRoutes {
         const fence = (unit: PlatformUnitOfWork) =>
           auth.holdSession(unit, admitted.session, request);
         if (operation.operationId === "getInstallationAuditStorageStatus") {
-          const initial = await controller.installationAuditStorageStatus(context.actorId, fence);
           if (options.auditArchiveStatus === undefined) {
+            const initial = await controller.installationAuditStorageStatus(context.actorId, fence);
             return {
               ...initial,
-              archive: {
-                state: "disabled",
-                locationId: null,
-                availableBytes: null,
-                totalBytes: null,
-              },
+              archive: archiveSamples.observe(await archiveStatus(undefined), Date.now()),
             };
           }
+          await controller.authorizeInstallationAuditStatus(context.actorId, fence);
           const archive = await options.auditArchiveStatus();
           // Status I/O crosses the service boundary; check the session and exact grant again.
           const current = await controller.installationAuditStorageStatus(context.actorId, fence);
-          return { ...current, archive };
+          return { ...current, archive: archiveSamples.observe(archive, Date.now()) };
         }
         if (operation.operationId === "getInstallationAuditDeliveryHealth") {
           return controller.installationAuditDeliveryHealth(
