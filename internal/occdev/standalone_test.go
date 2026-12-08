@@ -211,9 +211,9 @@ func TestStandaloneUpfrontRefusalsBeforeCreatingStateDir(t *testing.T) {
 			wantErr: []string{"--sandbox-network-policy-ceiling-file", "source checkout"},
 		},
 		{
-			name:    "explicit workspace-write refused standalone for sandbox=none",
-			env:     map[string]string{"OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE": "workspace-write"},
-			wantErr: []string{"workspace-write", "source checkout", "danger-full-access"},
+			name:    "invalid codex verification mode refused standalone",
+			env:     map[string]string{"OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE": "invalid-mode"},
+			wantErr: []string{"invalid OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE"},
 		},
 		{
 			name:    "explicit danger-full-access still refused standalone for sandbox=openshell",
@@ -961,6 +961,17 @@ esac`)
 esac`)
 
 	writeTool("kubectl", `case "$*" in
+"--kubeconfig "*" --context k3d-`+cluster+` --request-timeout `+kubectlSeccompReqTimeout+` get nodes -o json")
+	echo '{"items":[{"metadata":{"name":"k3d-`+cluster+`-server-0"}}]}' ;;
+"--kubeconfig "*" --context k3d-`+cluster+` --request-timeout `+kubectlSeccompReqTimeout+` create namespace openclaw-dev-seccomp-"*) ;;
+"--kubeconfig "*" --context k3d-`+cluster+` --request-timeout `+kubectlSeccompReqTimeout+` apply -f "*) ;;
+"--kubeconfig "*" --context k3d-`+cluster+` --request-timeout `+kubectlSeccompReqTimeout+` get pod "*" --namespace openclaw-dev-seccomp-"*" -o json")
+	echo '{"metadata":{"name":"codex-probe","uid":"12345678-1234-1234-1234-1234567890ab"},"spec":{"nodeName":"k3d-`+cluster+`-server-0","securityContext":{"runAsNonRoot":true,"runAsUser":1000,"runAsGroup":1000},"containers":[{"name":"probe","securityContext":{"allowPrivilegeEscalation":false,"readOnlyRootFilesystem":true,"capabilities":{"drop":["ALL"]}}}]},"status":{"containerStatuses":[{"name":"probe","ready":true,"containerID":"containerd://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","imageID":"`+testRuntimeRepository+`@`+rtDigest+`"}]}}' ;;
+"--kubeconfig "*" --context k3d-`+cluster+` --request-timeout `+kubectlSeccompReqTimeout+` exec "*" --namespace openclaw-dev-seccomp-"*)
+	nonce=""
+	for arg in "$@"; do nonce="$arg"; done
+	printf 'OCE_SANDBOX_PROBE_V1:%s:START\nOCE_SANDBOX_PROBE_V1:%s:ENTERED\nOCE_SANDBOX_PROBE_V1:%s:END:DONE:0\n' "$nonce" "$nonce" "$nonce" >&2 ;;
+"--kubeconfig "*" --context k3d-`+cluster+` --request-timeout `+kubectlSeccompReqTimeout+` delete namespace openclaw-dev-seccomp-"*) ;;
 *" get --raw=/version") echo '{"gitVersion":"v1.36.4"}' ;;
 "get crd "*) echo '{"status":{"conditions":[{"type":"Established","status":"True"}]}}' ;;
 "get node k3d-`+cluster+`-server-0 -o json") echo '{"spec":{"podCIDR":"10.42.0.0/24","podCIDRs":["10.42.0.0/24"]}}' ;;
@@ -1031,7 +1042,7 @@ esac`)
 	for _, want := range []string{
 		"Pulling controller image " + ctrlImage + "...",
 		"Pulling runtime image " + rtImage + "...",
-		"Standalone mode (no source checkout): skipping host Codex seccomp probe; workloads use RuntimeDefault seccomp.",
+		"Verifying the dedicated Codex sandbox on the owned k3d node...",
 		"Browser console: " + wantConsoleURL,
 		"Browser CA certificate: " + filepath.Join(expectedStateDir, "browser-ca.crt"),
 		"OpenClaw Enterprise development stack is ready.",
@@ -1043,6 +1054,9 @@ esac`)
 		if !strings.Contains(output, want) {
 			t.Errorf("Up output missing %q:\n%s", want, output)
 		}
+	}
+	if strings.Contains(output, "danger-full-access") {
+		t.Errorf("default standalone Up output must not claim danger-full-access:\n%s", output)
 	}
 	if strings.Contains(output, "bin/occ") {
 		t.Errorf("standalone Up output must not reference bin/occ:\n%s", output)
@@ -1056,6 +1070,16 @@ esac`)
 		t.Fatal(err)
 	}
 	logText := string(logs)
+	for _, wantLog := range []string{
+		"create namespace openclaw-dev-seccomp-",
+		"codex-sandbox-probe",
+		"delete namespace openclaw-dev-seccomp-",
+	} {
+		if !strings.Contains(logText, wantLog) {
+			t.Errorf("default standalone Up did not invoke in-process Go Codex seccomp preparer (%q missing):\n%s", wantLog, logText)
+		}
+	}
+	assertNoScratchDirs(t, expectedStateDir)
 	wantPull := "helm pull " + ReleaseChartRepository + " --version " + chartVersion + " --destination " + expectedChartDir
 	if got := strings.Count(logText, wantPull); got != 1 {
 		t.Errorf("helm pull count = %d, want 1:\n%s", got, logText)
@@ -1515,6 +1539,145 @@ func TestStandaloneDefenseInDepthHelpers(t *testing.T) {
 			if strings.HasPrefix(line, "docker pull") {
 				t.Fatalf("invoked docker pull on canceled context: %s", line)
 			}
+		}
+	})
+}
+
+func TestStandaloneCodexVerificationAndSeccompPreparer(t *testing.T) {
+	t.Run("resolveCodexVerificationMode defaults to workspace-write and enforces sandbox driver", func(t *testing.T) {
+		for _, tc := range []struct {
+			name          string
+			rawMode       string
+			sandboxDriver string
+			wantMode      string
+			wantErr       string
+		}{
+			{name: "unset with sandbox none", rawMode: "", sandboxDriver: "none", wantMode: "workspace-write"},
+			{name: "unset with sandbox openshell", rawMode: "", sandboxDriver: "openshell", wantMode: "workspace-write"},
+			{name: "explicit workspace-write with sandbox none", rawMode: "workspace-write", sandboxDriver: "none", wantMode: "workspace-write"},
+			{name: "explicit workspace-write with sandbox openshell", rawMode: "workspace-write", sandboxDriver: "openshell", wantMode: "workspace-write"},
+			{name: "explicit danger-full-access with sandbox none", rawMode: "danger-full-access", sandboxDriver: "none", wantMode: "danger-full-access"},
+			{name: "explicit danger-full-access refused with openshell", rawMode: "danger-full-access", sandboxDriver: "openshell", wantErr: "requires Sandbox Driver none"},
+			{name: "invalid mode refused", rawMode: "other", sandboxDriver: "none", wantErr: "invalid OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				env := map[string]string{}
+				if tc.rawMode != "" {
+					env["OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE"] = tc.rawMode
+				}
+				got, err := resolveCodexVerificationMode(env, tc.sandboxDriver)
+				if tc.wantErr != "" {
+					if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+						t.Fatalf("resolveCodexVerificationMode(%q, %q) = %q, %v; want error containing %q", tc.rawMode, tc.sandboxDriver, got, err, tc.wantErr)
+					}
+					return
+				}
+				if err != nil || got != tc.wantMode {
+					t.Fatalf("resolveCodexVerificationMode(%q, %q) = %q, %v; want %q, nil", tc.rawMode, tc.sandboxDriver, got, err, tc.wantMode)
+				}
+			})
+		}
+	})
+
+	for _, tc := range []struct {
+		name string
+		mode string
+	}{
+		{name: "default unset mode runs Go seccomp preparer standalone", mode: ""},
+		{name: "explicit workspace-write runs Go seccomp preparer standalone", mode: "workspace-write"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearStandaloneDevEnv(t)
+			stateDir, _ := setupCodexSeccompState(t, map[string]any{"repository": ""})
+			cmdLog := filepath.Join(t.TempDir(), "kubectl.log")
+			tools := t.TempDir()
+			kubectlScript := fmt.Sprintf(`#!/bin/sh
+printf '%%s\n' "$*" >> %s
+case "$*" in
+"--kubeconfig "*" --context k3d-%s --request-timeout %s get nodes -o json")
+	echo '{"items":[{"metadata":{"name":"%s"}}]}' ;;
+"--kubeconfig "*" --context k3d-%s --request-timeout %s create namespace openclaw-dev-seccomp-"*) ;;
+"--kubeconfig "*" --context k3d-%s --request-timeout %s apply -f "*) ;;
+"--kubeconfig "*" --context k3d-%s --request-timeout %s get pod "*" --namespace openclaw-dev-seccomp-"*" -o json")
+	printf '%%s\n' %s ;;
+"--kubeconfig "*" --context k3d-%s --request-timeout %s exec "*" --namespace openclaw-dev-seccomp-"*)
+	nonce=""
+	for arg in "$@"; do nonce="$arg"; done
+	printf 'OCE_SANDBOX_PROBE_V1:%%s:START\nOCE_SANDBOX_PROBE_V1:%%s:ENTERED\nOCE_SANDBOX_PROBE_V1:%%s:END:DONE:0\n' "$nonce" "$nonce" "$nonce" >&2 ;;
+"--kubeconfig "*" --context k3d-%s --request-timeout %s delete namespace openclaw-dev-seccomp-"*) ;;
+*) echo "unexpected kubectl: $*" >&2; exit 97 ;;
+esac
+`, shellQuote(cmdLog),
+				testCodexCluster, kubectlSeccompReqTimeout, testCodexNode,
+				testCodexCluster, kubectlSeccompReqTimeout,
+				testCodexCluster, kubectlSeccompReqTimeout,
+				testCodexCluster, kubectlSeccompReqTimeout, shellQuote(makeProbePodJSON("codex-probe", testCodexContainerID)),
+				testCodexCluster, kubectlSeccompReqTimeout,
+				testCodexCluster, kubectlSeccompReqTimeout)
+			if err := os.WriteFile(filepath.Join(tools, "kubectl"), []byte(kubectlScript), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", tools)
+			t.Setenv("DOCKER_HOST", testCodexDockerHost)
+			if tc.mode != "" {
+				t.Setenv("OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE", tc.mode)
+			}
+
+			var out, errOut bytes.Buffer
+			r := newRunner(Options{Repository: "", Out: &out, Err: &errOut})
+			profile, err := r.prepareDevelopmentCodexSandbox(t.Context(), &developmentState{directory: stateDir}, testCodexImage, 5)
+			if err != nil {
+				t.Fatalf("prepareDevelopmentCodexSandbox failed: %v\nstdout: %s\nstderr: %s", err, out.String(), errOut.String())
+			}
+			if profile != "" {
+				t.Fatalf("profile = %q, want empty (RuntimeDefault)", profile)
+			}
+			if !strings.Contains(out.String(), "Verifying the dedicated Codex sandbox on the owned k3d node...") {
+				t.Fatalf("stdout missing verification notice: %q", out.String())
+			}
+			logged, err := os.ReadFile(cmdLog)
+			if err != nil {
+				t.Fatalf("read kubectl log: %v", err)
+			}
+			for _, want := range []string{"create namespace openclaw-dev-seccomp-", "codex-sandbox-probe", "delete namespace openclaw-dev-seccomp-"} {
+				if !strings.Contains(string(logged), want) {
+					t.Fatalf("kubectl log missing %q:\n%s", want, logged)
+				}
+			}
+			assertNoScratchDirs(t, stateDir)
+		})
+	}
+
+	t.Run("standalone preparer rejects checkout-owned state directory", func(t *testing.T) {
+		clearStandaloneDevEnv(t)
+		stateDir, _ := setupCodexSeccompState(t, nil)
+		t.Setenv("PATH", t.TempDir())
+		t.Setenv("DOCKER_HOST", testCodexDockerHost)
+		var out, errOut bytes.Buffer
+		r := newRunner(Options{Repository: "", Out: &out, Err: &errOut})
+		if _, err := r.prepareDevelopmentCodexSandbox(t.Context(), &developmentState{directory: stateDir}, testCodexImage, 5); err == nil || !strings.Contains(err.Error(), "Invalid or mismatched Kubernetes development ownership state") {
+			t.Fatalf("prepareDevelopmentCodexSandbox(standalone on checkout state) = %v, want ownership mismatch", err)
+		}
+	})
+
+	t.Run("explicit danger-full-access skips Go seccomp preparer standalone", func(t *testing.T) {
+		clearStandaloneDevEnv(t)
+		stateDir, _ := setupCodexSeccompState(t, map[string]any{"repository": ""})
+		t.Setenv("PATH", t.TempDir())
+		t.Setenv("DOCKER_HOST", testCodexDockerHost)
+		t.Setenv("OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE", "danger-full-access")
+
+		var out, errOut bytes.Buffer
+		r := newRunner(Options{Repository: "", Out: &out, Err: &errOut})
+		profile, err := r.prepareDevelopmentCodexSandbox(t.Context(), &developmentState{directory: stateDir}, testCodexImage, 5)
+		if err != nil {
+			t.Fatalf("prepareDevelopmentCodexSandbox(danger-full-access) failed: %v", err)
+		}
+		if profile != "" {
+			t.Fatalf("profile = %q, want empty", profile)
+		}
+		if !strings.Contains(out.String(), "Workspace-write sandbox proof is not applicable and was not performed: danger-full-access was explicitly selected.") {
+			t.Fatalf("missing danger-full-access notice: %q", out.String())
 		}
 	})
 }

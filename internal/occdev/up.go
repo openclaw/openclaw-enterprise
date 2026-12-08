@@ -45,7 +45,7 @@ func Up(ctx context.Context, opts Options) (result error) {
 	if opts.Repository == "" && controlPlane == "compose" {
 		return fmt.Errorf("OCC_DEVELOPMENT_CONTROL_PLANE=compose requires an OpenClaw Enterprise source checkout; default Kubernetes control plane works standalone")
 	}
-	if _, _, err := resolveCodexVerificationMode(r.env, opts.Repository, sandboxDriver); err != nil {
+	if _, err := resolveCodexVerificationMode(r.env, sandboxDriver); err != nil {
 		return err
 	}
 	if err := r.protectedEgressSelection(); err != nil {

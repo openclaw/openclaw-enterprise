@@ -190,12 +190,11 @@ Before tools or state creation, `upK3d` requires a Namespace DNS label (`<= 63`
 chars; cleanup accepts longer owned names) and rejects checkout-only options
 standalone (`OCC_DEVELOPMENT_COMPUTE_DRIVER=docker`,
 `OCC_DEVELOPMENT_CONTROL_PLANE=compose`, `OCC_DEVELOPMENT_SIGN_IN=keycloak`,
-`OCC_DEVELOPMENT_REPOSITORY_INPUT_DIRECTORY`,
-`--sandbox-network-policy[-ceiling]-file`, and explicit `workspace-write` on
-Sandbox `none`). `upK3d` preflights `k3d`, `kubectl`, and `helm`, plus `git`
-only in checkout mode; neither mode requires host `node`, `python3`, or `yq`
-(`OCC_DEVELOPMENT_CHANNEL_EGRESS=1` opts into Envoy channel egress via
-`gateway_k3d.go`).
+`OCC_DEVELOPMENT_REPOSITORY_INPUT_DIRECTORY`, and
+`--sandbox-network-policy[-ceiling]-file`). `upK3d` preflights `k3d`, `kubectl`,
+and `helm`, plus `git` only in checkout mode; neither mode requires host `node`,
+`python3`, or `yq` (`OCC_DEVELOPMENT_CHANNEL_EGRESS=1` opts into Envoy channel
+egress via `gateway_k3d.go`).
 
 Standalone `resolveDevelopmentImages` and `validateStandaloneDevelopmentImages`
 select release-stamped `@sha256:` controller/runtime images (verifying
@@ -229,16 +228,16 @@ allowed/denied traffic with credential-free Pods (short grace periods,
 UID-preconditioned deletes, Pod-absence wait before policy cleanup) and rechecks
 Driver policies after bootstrap. Checks are point-in-time and single-node.
 
-`resolveCodexVerificationMode` defaults to `workspace-write` in a checkout and
-`danger-full-access` standalone with Sandbox `none` (rejecting explicit
-`workspace-write` standalone and `danger-full-access` with OpenShell). With
+`resolveCodexVerificationMode` defaults to `workspace-write` in both checkout
+and standalone modes (accepting explicit `danger-full-access` only with Sandbox
+`none`, and rejecting `danger-full-access` with OpenShell). With
 `danger-full-access`, `kubernetes.go:prepareDevelopmentCodexSandbox` skips
 probing and returns no custom profile (workloads keep `RuntimeDefault`; proof
 reported not performed; presets unchanged; see
 [development verification](../../guides/deploy/codex-sandbox.md#explicit-container-only-development-verification)).
 
-In checkout `workspace-write` mode, before Installation, the in-process Go
-preparer (`internal/occdev/codex_seccomp_k3d.go`, embedding
+In `workspace-write` mode (checkout or standalone), before Installation, the
+in-process Go preparer (`internal/occdev/codex_seccomp_k3d.go`, embedding
 `codex_sandbox_probe.sh`) validates owned single-node k3d state and probes
 `RuntimeDefault` in an ephemeral Namespace with a credential-free Pod. Confirmed
 denial triggers [content-addressed `Localhost` profile derivation](../../guides/deploy/local-kubernetes-development.md#start-the-profile)
@@ -437,7 +436,7 @@ stdout is unauthenticated.
 
 ## Changelog
 
-- 2026-12-08: Trace standalone `occ dev up` (checkout-only `git`, release image/OCI chart pull, private standalone state ancestors, Sandbox `none` verification default) and `--open`.
+- 2026-12-08: Trace standalone `occ dev up` (checkout-only `git`, release image/OCI chart pull, private standalone state ancestors, in-process Go Codex seccomp verification) and `--open`.
 - 2026-12-07: Document in-process Go Codex seccomp preparation and dropped host `node` preflight.
 - 2026-12-04 16:47: Create the TokenService storage Namespace before starting the API in either mode. (authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82 - 30f02fe5be7b2bd8c4220b0b4a4ea361c926c695)
 - 2026-12-04 09:05: Sync preflights, endpoint/state validation, CRD retries, Docker 29 registry checks, build CA forwarding, and Compose/Podman browser-proxy mounts with `main`.

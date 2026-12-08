@@ -136,9 +136,10 @@ when `OCC_DEVELOPMENT_STATE_DIRECTORY` is unset. Released binaries auto-pull the
 `org.opencontainers.image.revision` against clean embedded VCS metadata); unstamped builds
 require `OCC_DEVELOPMENT_CONTROLLER_IMAGE`, `OCC_KUBERNETES_RUNTIME_IMAGE`, and
 `OCC_DEVELOPMENT_CHART_REF`. With `OCC_DEVELOPMENT_SANDBOX_DRIVER=none`, unset
-`OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE` defaults to `danger-full-access` (skipping the
-host seccomp probe while workloads keep `RuntimeDefault`). Checkout-only options
+`OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE` defaults to `workspace-write` and runs the
+in-process Go Codex seccomp preparer (explicit `danger-full-access` skips probing while
+workloads keep `RuntimeDefault`). Checkout-only options
 (`OCC_DEVELOPMENT_COMPUTE_DRIVER=docker`, `OCC_DEVELOPMENT_CONTROL_PLANE=compose`,
 `OCC_DEVELOPMENT_SIGN_IN=keycloak`, `OCC_DEVELOPMENT_REPOSITORY_INPUT_DIRECTORY`,
-`--sandbox-network-policy-file`, `--sandbox-network-policy-ceiling-file`, and explicit
-`workspace-write`) refuse startup before creating state or a cluster.
+`--sandbox-network-policy-file`, and `--sandbox-network-policy-ceiling-file`) refuse
+startup before creating state or a cluster.

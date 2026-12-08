@@ -75,7 +75,7 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 	if _, err := r.channelEgressEnabled(); err != nil {
 		return err
 	}
-	verificationMode, _, err := resolveCodexVerificationMode(r.env, opts.Repository, sandboxDriver)
+	verificationMode, err := resolveCodexVerificationMode(r.env, sandboxDriver)
 	if err != nil {
 		return err
 	}
@@ -625,31 +625,18 @@ type developmentChartSelection struct {
 	remote  bool
 }
 
-func resolveCodexVerificationMode(env map[string]string, repository, sandboxDriver string) (mode string, standaloneDefault bool, err error) {
-	raw := env["OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE"]
-	if repository == "" && sandboxDriver == "none" {
-		switch raw {
-		case "":
-			return "danger-full-access", true, nil
-		case "danger-full-access":
-			return "danger-full-access", false, nil
-		case "workspace-write":
-			return "", false, fmt.Errorf("OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE=workspace-write requires an OpenClaw Enterprise source checkout for host seccomp probing; unset it or set OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE=danger-full-access for standalone mode")
-		default:
-			return "", false, fmt.Errorf("invalid OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE")
-		}
-	}
-	mode = raw
+func resolveCodexVerificationMode(env map[string]string, sandboxDriver string) (string, error) {
+	mode := env["OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE"]
 	if mode == "" {
 		mode = "workspace-write"
 	}
 	if mode != "workspace-write" && mode != "danger-full-access" {
-		return "", false, fmt.Errorf("invalid OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE")
+		return "", fmt.Errorf("invalid OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE")
 	}
 	if mode == "danger-full-access" && sandboxDriver != "none" {
-		return "", false, fmt.Errorf("container-only Codex verification requires Sandbox Driver none")
+		return "", fmt.Errorf("container-only Codex verification requires Sandbox Driver none")
 	}
-	return mode, false, nil
+	return mode, nil
 }
 
 func validPinnedDevelopmentImage(image string) bool {

@@ -638,13 +638,6 @@ func (r *runner) prepareDevelopmentCodexSandbox(ctx context.Context, state *deve
 		fmt.Fprintln(r.opts.Out, "Workspace-write sandbox proof is not applicable and was not performed: danger-full-access was explicitly selected.")
 		return "", nil
 	}
-	if r.opts.Repository == "" {
-		if r.env["OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE"] == "workspace-write" {
-			return "", fmt.Errorf("OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE=workspace-write requires an OpenClaw Enterprise source checkout for host seccomp probing; unset it or set OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE=danger-full-access for standalone mode")
-		}
-		fmt.Fprintln(r.opts.Out, "Standalone mode (no source checkout): skipping host Codex seccomp probe; workloads use RuntimeDefault seccomp.")
-		return "", nil
-	}
 	fmt.Fprintln(r.opts.Out, "Verifying the dedicated Codex sandbox on the owned k3d node...")
 	result, err := r.prepareDevelopmentCodexSeccomp(ctx, state.directory, runtimeImage, time.Duration(timeoutSeconds)*time.Second)
 	if err != nil {
