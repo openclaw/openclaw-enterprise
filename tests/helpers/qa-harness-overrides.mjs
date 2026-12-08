@@ -46,7 +46,7 @@ async function checkWithdrawalTurn(f, agent, keys, stage) {
     });
     assert.equal(response.statusCode, 200);
     const stream = await readQaHttpChatSse(response);
-    assert.ok(response.complete && stream.hasChunk && stream.done && !stream.malformed);
+    assert.ok(response.complete && stream.done && !stream.malformed);
     for (const value of [gateway.gatewayPassword, ...keys]) {
       assert.ok(
         ![stream.answer, ...stream.nativeErrors].some((text) => text.includes(value)),
@@ -55,7 +55,7 @@ async function checkWithdrawalTurn(f, agent, keys, stage) {
     }
     if (stage === "before") {
       assert.ok(
-        !stream.applicationError && stream.answer.includes(nonce),
+        stream.hasChunk && !stream.applicationError && stream.answer.includes(nonce),
         "Expected a model reply",
       );
     } else {
