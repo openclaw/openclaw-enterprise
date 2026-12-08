@@ -7711,11 +7711,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
         false,
       ).admittedRevision;
       const rendering = previousDocument(
-        gatewayConfigurationDocument(
-          withoutBundledDefault,
-          nativeRuntime,
-          pluginRuntime?.runtime,
-        ),
+        gatewayConfigurationDocument(withoutBundledDefault, nativeRuntime, pluginRuntime?.runtime),
       );
       if (!isDeepStrictEqual(rendering, nativeDocument)) {
         earlierDocuments.push(JSON.stringify(rendering));
