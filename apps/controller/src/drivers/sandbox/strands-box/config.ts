@@ -161,6 +161,11 @@ export function parseStrandsBoxExcludedCidr(
     if (!groups) {
       return undefined;
     }
+    // Kubernetes validates IPv4-mapped IPv6 CIDRs (::ffff:0:0/96 and subsets) as IPv4 and
+    // rejects them under ::/0; exclude IPv4 ranges using IPv4 CIDR notation instead.
+    if (groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xffff) {
+      return undefined;
+    }
     let ipv6 = 0n;
     for (const group of groups) {
       ipv6 = (ipv6 << 16n) | BigInt(group);

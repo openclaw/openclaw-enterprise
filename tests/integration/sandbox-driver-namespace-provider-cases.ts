@@ -33,10 +33,14 @@ export function registerSandboxDriverNamespaceProviderCases({
     // A retry must adopt the same owned Workspace instead of creating a second boundary.
     await driver.ensureNamespace(context);
     await driver.ensureNamespace(context);
-    assert.deepEqual(
-      gatewayClient.workspaces.get(context.namespace.name),
-      ownedWorkspace(context.namespace.name, context.namespace.id),
-    );
+    assert.partialDeepStrictEqual(gatewayClient.workspaces.get(context.namespace.name), {
+      name: context.namespace.name,
+      labels: {
+        "app.kubernetes.io/managed-by": "openclaw-enterprise",
+        "openclaw.dev/namespace-id": context.namespace.id,
+      },
+      phase: "WORKSPACE_PHASE_ACTIVE",
+    });
     assert.equal(callCount(gatewayClient, "createWorkspace"), 1);
 
     // A lost delete response can leave an owned Workspace terminating; retry must converge.

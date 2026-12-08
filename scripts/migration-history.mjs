@@ -250,11 +250,14 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 123 && completedCount > 123) {
     return "preSandboxPolicyCapacity";
   }
-  if (count === 125 && completedCount > 125) {
-    return "preSandboxWildcardGrants";
-  }
   if (count === 124 && completedCount > 124) {
     return "preSandboxDeploymentNetworkGrants";
+  }
+  if (count === 125 && completedCount > 125) {
+    return "preNamespaceCleanupOwner";
+  }
+  if (count === 126 && completedCount > 126) {
+    return "preSandboxWildcardGrants";
   }
   if (count === completedCount) {
     return "completed";
