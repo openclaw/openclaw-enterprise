@@ -257,6 +257,7 @@ export function registerFirstAgentDeploymentCases({
                 data = { version: 2, additions: savedGrants };
                 break;
               case `POST ${agentPath}/deploy`: {
+                assert.deepEqual(body, { development: embedded });
                 if (replaced) {
                   response.writeHead(503, { "content-type": "application/json" });
                   response.end(JSON.stringify({ error: { code: "DEPENDENCY_UNAVAILABLE" }, meta }));
@@ -284,6 +285,7 @@ export function registerFirstAgentDeploymentCases({
                 }
                 revision = {
                   id: revisionId,
+                  development: embedded,
                   agentId: agent.id,
                   namespaceId: namespaceId,
                   configurationId: configuration.id,
@@ -398,7 +400,9 @@ export function registerFirstAgentDeploymentCases({
           });
         }
         if (embedded) {
-          const enrolled = await runFirstAgentAsync(env);
+          assert.match(await runFirstAgentAsync(env), /rerun with --development/);
+          assert.equal(source, undefined);
+          const enrolled = await runFirstAgentAsync(env, "--development");
           assert.match(enrolled, /did not answer POST .*\/deploy/);
           assert.ok(binding);
           assert.equal(binding.subjectId, "sp_agent");
@@ -412,14 +416,21 @@ export function registerFirstAgentDeploymentCases({
           // after Deploy refuses, without asking for or saving the credential again.
           await writeFile(credentialFile, "replacement-model-key");
           const refused = /rejected POST .*\/deploy \(HTTP 503 DEPENDENCY_UNAVAILABLE/;
-          const replacement = await runFirstAgentAsync(env, "--replace-key");
+          assert.match(await runFirstAgentAsync(env, "--replace-key"), /rerun with --development/);
+          assert.equal(replaced, false);
+          const replacement = await runFirstAgentAsync(env, "--replace-key", "--development");
           assert.match(replacement, refused);
           assert.doesNotMatch(
             enrolled + replacement + (await readFile(recordPath, "utf8")),
             /synthetic-model-key|replacement-model-key/,
           );
           await unlink(credentialFile);
-          assert.match(await runFirstAgentAsync(env), refused);
+          // Retrying this replacement needs a new deployment. Refuse before
+          // restoring a grant the operator has since removed.
+          binding = undefined;
+          assert.match(await runFirstAgentAsync(env), /rerun with --development/);
+          assert.equal(binding, undefined);
+          assert.match(await runFirstAgentAsync(env, "--development"), refused);
           assert.deepEqual(unexpected, []);
           return;
         }

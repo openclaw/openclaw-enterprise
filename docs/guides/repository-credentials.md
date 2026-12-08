@@ -273,13 +273,17 @@ AGENT_ID="$(printf '%s' "$AGENT_RESPONSE" | python3 -c 'import json,sys; print(j
 export AGENT_ID
 ```
 
+In this example the Agent can copy its Repository broker token. Use a test
+Agent and opt in to [development mode](../reference/agents/deployment.md#development-mode)
+for each deployment.
+
 Repository access grants no model permissions. Check the
 [model Secret grant](deploy/production-agents.md#grant-the-agent-access-to-its-model-secret)
 and [transport credentials](deploy/production-agents.md#prepare-transport-credentials-and-deploy)
 for your Installation. Return here before deploying.
 
 ```bash
-REVISION_RESPONSE="$(occ agent deploy "$AGENT_ID" --output json)" &&
+REVISION_RESPONSE="$(occ agent deploy "$AGENT_ID" --development --output json)" &&
 REVISION_ID="$(printf '%s' "$REVISION_RESPONSE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')" &&
 export REVISION_ID
 ```

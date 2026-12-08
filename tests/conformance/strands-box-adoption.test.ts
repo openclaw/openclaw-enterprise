@@ -627,16 +627,18 @@ test("Strands Box checks the ConfigMap found after a create conflict", async () 
 });
 
 test("Strands Box public-https-443 provisions, adopts, and refuses tampered ipBlock.except rules without DNS lookups", async () => {
-  // Empty excludedCidrs array [] is still refused under public-https-443.
-  assert.throws(
-    () =>
-      harness(undefined, gatewayRouting, {
-        endpoints: [{ host: "unresolvable.invalid", ports: [443] }],
-        egressMode: "public-https-443",
-        excludedCidrs: [],
-      }),
-    { name: "ConfigurationValidationError" },
-  );
+  // Empty excludedCidrs array [] and IPv4-mapped IPv6 CIDRs are refused under public-https-443.
+  for (const excludedCidrs of [[], ["::ffff:0:0/96"], ["::ffff:10.0.0.0/104"]]) {
+    assert.throws(
+      () =>
+        harness(undefined, gatewayRouting, {
+          endpoints: [{ host: "unresolvable.invalid", ports: [443] }],
+          egressMode: "public-https-443",
+          excludedCidrs,
+        }),
+      { name: "ConfigurationValidationError" },
+    );
+  }
 
   // Omitted excludedCidrs succeeds under public-https-443 and applies all built-in IPv4/IPv6 exclusions.
   const builtInOnly = harness(undefined, gatewayRouting, {

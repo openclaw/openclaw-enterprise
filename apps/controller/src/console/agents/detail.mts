@@ -114,6 +114,7 @@ import { renderWorkspaceFiles } from "./workspace.mjs";
 import { renderAgentLogs } from "./logs.mjs";
 import { createNetworkProxyFields } from "./network-proxy.mjs";
 import {
+  developmentOption,
   displayDate,
   shortId,
   namespacePath,
@@ -152,6 +153,7 @@ import {
   slackSourceForBinding,
   CHANNEL_CREDENTIALS_CONFIGURATION_READ_ONLY,
   CHECKING_CREDENTIAL_ACCESS,
+  CREDENTIALS_READY,
   channelBindingsToReplace,
   channelReplaceHint,
   channelReplaceRefusal,
@@ -2634,6 +2636,15 @@ export async function renderAgentDetail(
               : "Loading version details…",
       ),
     );
+    if (snapshot && "revision" in snapshot) {
+      heading.append(
+        element(
+          "p",
+          { className: "muted" },
+          snapshot.development ? "Development mode on" : "Development mode off",
+        ),
+      );
+    }
     if (snapshot) {
       const metadata = element(
         "details",
@@ -4595,7 +4606,7 @@ export async function renderAgentDetail(
     }
     if (generation === detailsGeneration) {
       // Deploy keeps the last answer until the reread lands. Clearing it first enabled Deploy
-      // and said "Ready to deploy." on every refocus while the Secrets were read (finding 2987).
+      // and said "Credentials ready." on every refocus while the Secrets were read (finding 2987).
       refreshDeniedSecretNames = () => {
         if (generation === detailsGeneration && context.isCurrent()) {
           void readDeploySecretsDenied();
@@ -4988,7 +4999,7 @@ export async function renderAgentDetail(
             : `${PREVIOUS_DEPLOYMENT_AUTH_FAILURE}. Check the model credential. If needed, update or replace it in Credentials before deploying again.`;
           const status = !credentialRejected()
             ? gate
-            : gate === "Ready to deploy."
+            : gate === CREDENTIALS_READY
               ? rejected
               : `${gate} ${rejected}`;
           if (status === CHECKING_CREDENTIAL_ACCESS && !draftReadOnly()) {
@@ -4996,13 +5007,13 @@ export async function renderAgentDetail(
             setDelayedText(deployStatus, "", status);
           } else {
             deployMessage =
-              draftReadOnly() && status !== "Ready to deploy." && !credentialRejected()
+              draftReadOnly() && status !== CREDENTIALS_READY && !credentialRejected()
                 ? `${status} Your access does not include changing this version draft.`
                 : status;
           }
         }
         if (deployMessage !== undefined) {
-          if (deployMessage === "Ready to deploy." && !deployUnavailable) {
+          if (deployMessage === CREDENTIALS_READY && !deployUnavailable) {
             pendingDeploymentHint = draftPendingDeploymentHint();
           }
           setText(
@@ -5017,6 +5028,8 @@ export async function renderAgentDetail(
       // deployment's alert when that line defers to it (finding D749), and stays in the Tab order
       // while one of them shows (finding 2878).
       const deployReason = deployStatus.textContent ? deployStatus : deployFeedback;
+      setHidden(development.label, callerPermissions?.deploy === false);
+      setHidden(development.help, callerPermissions?.deploy === false);
       setUnavailable(deploy, deployUnavailable, deployReason);
       // An empty visible history can hide earlier versions. Bindings can also be empty
       // with a saved policy, so the guidance describes the consequence conditionally.
@@ -5304,6 +5317,7 @@ export async function renderAgentDetail(
         "Deployment validates the request and saves the resolved settings in the new version.",
       ),
     );
+    const development = developmentOption();
     const deployStatus = element("p", { className: "muted", role: "status" });
     const deployFeedback = statusBlock("danger", null, null);
     const deploy = button(
@@ -5397,10 +5411,13 @@ export async function renderAgentDetail(
             return;
           }
           submitted = true;
+          const requestedDevelopment = development.input.checked;
+          development.input.checked = false;
           const revision = revisionForPage(
             await request(`${path}/deploy`, {
               method: "POST",
               body: {
+                development: requestedDevelopment,
                 harnessOverrides,
                 // Adding a first policy need not change these bindings.
                 ...(repositoryReview || firstGitHubDraft
@@ -5608,7 +5625,15 @@ export async function renderAgentDetail(
       reviewRepositories ? adjustRepositories : null,
       repositoryDeploymentWarning,
       // The status follows Deploy in reading order; on a wide screen it shows to its left.
-      element("div", { className: "card-actions" }, setupCredentials, deploy, deployStatus),
+      element(
+        "div",
+        { className: "card-actions" },
+        setupCredentials,
+        development.label,
+        deploy,
+        deployStatus,
+      ),
+      development.help,
       deployFeedback,
     );
     // A draft refreshed in place swaps its actions in one step (finding 1445).

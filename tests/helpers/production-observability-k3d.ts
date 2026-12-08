@@ -754,7 +754,7 @@ export async function installObservabilityControlPlane(
     await api("POST", `${path}/runtime-credentials`, {});
     const deploy = async () => {
       const revision = readRecord(
-        await api("POST", `${path}/deploy`, undefined, 202),
+        await api("POST", `${path}/deploy`, { development: true }, 202),
         "Agent revision",
       );
       const revisionId = readString(revision.id, "Agent revision ID");

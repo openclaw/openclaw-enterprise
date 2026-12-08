@@ -429,11 +429,39 @@ test(
           );
           await grantAgentSecretOperate(pool, agent, secret.ref.id);
           const path = `${base}/agents/${agent.id}`;
-          const deployed = await request("POST", `${path}/deploy`, {}, 202, box.app);
+          const intent = {
+            key: "stock",
+            expectedConfigurationId: codexConfiguration.id,
+            expectedGeneration: 1,
+          };
+          const first = await request("POST", `${path}/deploy-first`, intent, 202, box.app);
           const revision = await state.read((view) =>
-            view.revisions.findRevision(namespaceId, agent.id, deployed.id),
+            view.revisions.findRevision(namespaceId, agent.id, first.revisionId),
           );
           assert.ok(revision);
+          assert.equal(
+            revision.development,
+            false,
+            "the isolated stock interceptor needs no opt-in",
+          );
+          if (change === "none") {
+            // Only the effective choice identifies a retry. An explicit false is the default.
+            const replay = await request(
+              "POST",
+              `${path}/deploy-first`,
+              { ...intent, development: false },
+              202,
+              box.app,
+            );
+            assert.equal(replay.revisionId, first.revisionId);
+            await request(
+              "POST",
+              `${path}/deploy-first`,
+              { ...intent, development: true },
+              409,
+              box.app,
+            );
+          }
           assert.equal(
             revision.sandboxDriverId,
             "strands-box-sandbox-stock-model-credential-preview-v1",
@@ -551,6 +579,48 @@ test(
               }
             },
           );
+          if (change === "none") {
+            await subtest.test(
+              "a queued stock key cannot switch to a readable receiver without a new opt-in",
+              async (placementTest) => {
+                // Change the installed recipient after admission. The replacement Worker must
+                // refuse before delivery. Only the original owner can confirm cleanup.
+                const queued = await request("POST", `${path}/deploy`, {}, 202, box.app);
+                const receiver = await mountStockBox(
+                  placementTest,
+                  stockBoxInstallation({ stockLauncher: false, providerHarness: "pod-spec" }),
+                );
+                const writes = secretWrites();
+                const queuedId = `agent_revision:${queued.id}:reconcile`;
+                await withWorker(receiver.drivers, async () => {
+                  const attempt = await waitFor("the queued deployment refusal", () =>
+                    queue.findWorkAttempt(queuedId),
+                  );
+                  assert.equal(attempt.refusal, "DEVELOPMENT_MODE_REQUIRED");
+                  assert.equal(secretWrites(), writes);
+                });
+                await withWorker(box.drivers, async () => {
+                  const failed = await waitFor("the original owner to finish cleanup", async () => {
+                    const work = await queue.findWork(queuedId);
+                    return work?.state === "failed_permanent" ? work : undefined;
+                  });
+                  assert.equal(failed.reasonCode, "DEVELOPMENT_MODE_REQUIRED");
+                });
+                const denied = await assertRefusedBoxDeploy(agent, receiver.app);
+                assert.match(denied.message, /selected Harness can read/);
+                const allowed = await request(
+                  "POST",
+                  `${path}/deploy`,
+                  { development: true },
+                  202,
+                  receiver.app,
+                );
+                assert.equal(allowed.development, true);
+                // This case ends at receiver admission. Later tests run Workers for other installations.
+                await deferReconcileWork(allowed);
+              },
+            );
+          }
           assert.deepEqual(harness.misplacedSecretWrites, []);
           if (change !== "none") {
             assert.deepEqual(harness.writes, []);

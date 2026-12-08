@@ -607,6 +607,7 @@ test("Create Agent refuses a Dedicated Agent the Installation cannot place befor
   assert.deepEqual(record(responseData(installation).capabilities).agentProvisioning, {
     executionModes: ["dedicated"],
   });
+  await page.getByLabel("Development mode").check();
   const refused = page.waitForResponse(isPreflight);
   await submitWithKeyboard(page);
   const response = await refused;

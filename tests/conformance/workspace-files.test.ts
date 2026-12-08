@@ -264,7 +264,7 @@ async function createAgent(
   const deployed = await request(
     fixture.app,
     `/namespaces/${namespace.id}/agents/${createdAgent.id}/deploy`,
-    { method: "POST" },
+    { method: "POST", body: { development: true } },
   );
   assert.equal(deployed.response.status, 202);
   const revision = resourceOf(deployed);

@@ -198,6 +198,8 @@ export interface CreateAgentInput {
 
 /** Create Agent's preflight input: an Agent create body with its Configuration inline, unsaved. */
 export interface ValidateAgentCreateInput {
+  /** Omit to check only the draft. A Boolean also checks the proposed deployment. */
+  readonly development?: boolean;
   readonly namespaceId: string;
   /** The name Agent create will use; absent skips the duplicate-name check. */
   readonly name?: string;
@@ -781,6 +783,10 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
           executionMode,
           harnessAuth: async () =>
             dependencies.harnessAuth.plannedHarnessAuthSnapshot(namespace.id, harnessAuth),
+          deployment:
+            input.development === undefined
+              ? undefined
+              : { development: input.development, harnessAuth },
           plannedHarnessAuth:
             (harnessAuth?.method === "api_key" || harnessAuth?.method === "codex_pat") &&
             !("source" in harnessAuth),

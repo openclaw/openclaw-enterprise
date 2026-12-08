@@ -196,6 +196,7 @@ test("Create keeps provisioning reads and retries on the admitted job", async (t
   await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Agent name").fill("Provision response identity");
   await enterManualModel(page, "test-model-key");
+  await page.getByLabel("Development mode").check();
   await page.getByRole("button", { name: "Create Agent" }).click();
   const alert = page.getByRole("alert");
   const retry = page.getByRole("button", { name: "Retry provisioning request" });
@@ -591,6 +592,7 @@ test("Dedicated Agent creation offers Retry only for a transient provisioning fa
       reads,
     );
   // The stub refuses the resend at admission.
+  await page.getByLabel("Development mode").check();
   await create.click();
   await page
     .getByText(/^Outcome unknown\. Retry resubmits the same request ID and saved references\./)
@@ -781,6 +783,7 @@ test("Dedicated Agent creation shows the API's named reason when a provisioning 
     refusals[1],
   ].entries()) {
     // Each submit is a new job, polled once.
+    await page.getByLabel("Development mode").check();
     await runProvisioningPolls(page, () => create.click(), jobUrl(index + 1), 1);
     await page
       .getByText(`${PROVISIONING_NOT_COMPLETED} Retry uses the accepted provisioning job.`)
@@ -980,6 +983,7 @@ test("Dedicated Agent creation distinguishes stopped, superseded and failed firs
     current = c;
     requests.length = 0;
     // Each submit polls the job once.
+    await page.getByLabel("Development mode").check();
     await runProvisioningPolls(page, () => create.click(), work.url, index + 1);
     const feedback = page.locator("#create-agent-form ~ p[role=alert]").filter({ hasText: /\S/ });
     await feedback.waitFor();
@@ -1082,6 +1086,7 @@ test("Dedicated Agent creation keeps the first revision observed after admission
     await page.locator("#create-agent-form").waitFor();
     await page.getByLabel("Agent name").fill("Observe handoff");
     await enterManualModel(page, "test-model-key");
+    await page.getByLabel("Development mode").check();
     const requests = apiRequests(page, fixture.origin);
     await runProvisioningPolls(
       page,
@@ -1561,6 +1566,7 @@ test("Create preserves the admitted version when the operator resends the same p
       const unknown = "Outcome unknown after provisioning admission.";
       const responseAt = (path: string) =>
         page.waitForResponse((r) => r.url() === fixture.origin + path);
+      await page.getByLabel("Development mode").check();
       const admitted = responseAt(root);
       const interrupted = responseAt(jobUrl);
       await runProvisioningPolls(page, () => create.click(), jobUrl, 1);
@@ -1668,6 +1674,7 @@ test("Dedicated Agent creation keeps one provisioning label while the job retrie
   await page.getByLabel("Authentication method").selectOption("codex_pat");
   await createModelCredentialSecret(page, "model-secret-value");
   await page.getByLabel("Model", { exact: true }).selectOption("gpt-6-sol");
+  await page.getByLabel("Development mode").check();
   await page.evaluate(recordProvisioningWrites, ["Provisioning"]);
   await runProvisioningPolls(
     page,

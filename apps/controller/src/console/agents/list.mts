@@ -26,6 +26,22 @@ export const displayDate = (value: string) => new Date(value).toLocaleString();
 export const shortId = (value: string) => `${value.slice(0, 12)}…${value.slice(-6)}`;
 export const namespacePath = (id: string) => `/namespaces/${encodeURIComponent(id)}`;
 
+// This choice belongs to one deployment. Both guided creation and Deploy start unchecked.
+export function developmentOption() {
+  const input = element("input", {
+    type: "checkbox",
+    autocomplete: "off",
+    "aria-describedby": "deployment-development-help",
+  });
+  const label = element("label", {}, input, " Development mode");
+  const help = element(
+    "p",
+    { id: "deployment-development-help", className: "hint" },
+    "For testing only. Select for this deployment if it runs Embedded, runs without a Sandbox, or lets the Agent, Harness or tools read and copy credentials.",
+  );
+  return { input, label, help };
+}
+
 export type AgentNavigation = Pick<ReturnType<typeof createNavigation>, "navigate" | "pageUrl">;
 
 export function link(label: string, target: string, context: AgentNavigation) {

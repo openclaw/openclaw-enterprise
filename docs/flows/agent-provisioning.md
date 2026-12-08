@@ -1,7 +1,7 @@
 ---
 created: "2026-09-23"
-updated: 2026-12-02
-last_updated_session: authoring-run/2223a603-f90c-4a96-b565-5433a4d4fb6a
+updated: 2026-12-08
+last_updated_session: authoring-run/ff33f2e8-13a8-49f2-97a2-9e7942dab616
 ---
 
 # Agent provisioning flow
@@ -47,6 +47,13 @@ graph TD
   class Claim,Config,Agent,Transport,Deploy,Observe,UI,Settings operation
   class Failed,Recovery,Terminal,Superseded,RepoRefused,Unknown,ModelRefused condition
 ```
+
+[Provisioning](../../packages/occ/src/agent-provisioning-requests.ts) checks
+[development mode](../reference/agents/deployment.md#development-mode) before
+Channel preflight. Retries must match the saved plan.
+[Admission](../../packages/occ/src/agent-deployment-admission.ts) records the
+choice on the revision. The [Worker](../../apps/controller/src/worker.ts)
+rechecks [placement](../../packages/occ/src/agent-credential-delivery.ts) before startup or repair.
 
 ## Execution Trace
 
@@ -233,6 +240,7 @@ remain; for migration `0049` blockers, see [legacy bindings](../reference/settin
 
 ## Changelog
 
+- 2026-12-08 02:28: Trace the deployment choice through guided creation and Worker startup. (authoring-run/ff33f2e8-13a8-49f2-97a2-9e7942dab616 - d57d8c537529bd9d7f59d4e4a571eff210ca80c8)
 - 2026-12-02 19:57: Include both Gateway Source owners in Slack validation. (authoring-run/2223a603-f90c-4a96-b565-5433a4d4fb6a - 7d7b1952e62c86c89c06827361c3d8fbf1bd0699)
 - 2026-11-26 17:31: Trace guided dedicated model Source admission and the Worker handoff. (authoring-run/df278eec-7f07-446e-a801-052ffa4e5fda - 972a23356848ff30bc40eaa375536eb1424eddca)
 - 2026-11-26 23:36: Trace Slack enrollment failures. (authoring-run/3897c8a4-2327-47c6-a552-30b5e7ed61c2 - 0978257f991a04b699ce411820326119c09be20a)

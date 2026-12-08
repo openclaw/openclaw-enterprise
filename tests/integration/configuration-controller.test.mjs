@@ -515,7 +515,9 @@ async function updateSaved(context, item, values, label) {
 
 // Deployment of the Agent at `agentPath` is admitted.
 async function deployAccepted(context, agentPath, label) {
-  const deployed = await request(context.app, "POST", `${agentPath}/deploy`);
+  const deployed = await request(context.app, "POST", `${agentPath}/deploy`, {
+    body: { development: true },
+  });
   const prefix = label === undefined ? "" : `${label}: `;
   assert.equal(deployed.status, 202, `${prefix}${JSON.stringify(deployed.body)}`);
   return deployed;
@@ -677,7 +679,9 @@ async function refusedAtSaveAndDeploy(context, agent, values, message, deploy = 
   await writePastOcc(agent.configurationDriver, agent.configurationId, values);
   const read = await readConfiguration(context, agent.item);
   assert.deepEqual(read.values, values, label);
-  const deployed = await request(context.app, "POST", `${agent.agentPath}/deploy`);
+  const deployed = await request(context.app, "POST", `${agent.agentPath}/deploy`, {
+    body: { development: true },
+  });
   assert.equal(deployed.status, status, `${label}: ${JSON.stringify(deployed.body)}`);
   if (status === 400) {
     assert.equal(deployed.body.error.code, "INVALID_REQUEST", label);
@@ -1253,7 +1257,9 @@ test("Configuration save and deployment refuse settings the pinned OpenClaw reti
   await writePastOcc(configurationDriver, agent.configurationId, legacy);
   const operations = context.controller.pendingOperations();
   assertRefused(
-    await request(context.app, "POST", `${agent.agentPath}/deploy`),
+    await request(context.app, "POST", `${agent.agentPath}/deploy`, {
+      body: { development: true },
+    }),
     setting(
       "security.preset",
       `must be removed: the OpenClaw runtime retired it (${explicitControls})`,
@@ -1420,7 +1426,9 @@ test("Agent save, deployment and the Console's draft hold name the same first st
   // Deploy's and Agent save's refusal of the stored row `values`, each as its 400 message.
   const refusals = async (values) => {
     await writePastOcc(configurationDriver, agent.configurationId, values);
-    const deployed = await request(context.app, "POST", `${agent.agentPath}/deploy`);
+    const deployed = await request(context.app, "POST", `${agent.agentPath}/deploy`, {
+      body: { development: true },
+    });
     const saved = await agentSave(context, agent);
     const label = JSON.stringify(values);
     assert.equal(deployed.status, 400, `deploy ${label}: ${JSON.stringify(deployed.body)}`);
@@ -2058,7 +2066,9 @@ test("Configuration save and Kubernetes deployment admission refuse settings pre
   ]) {
     const label = JSON.stringify(values);
     await updateSaved(context, item, values, label);
-    const deployed = await request(context.app, "POST", `${agentPath}/deploy`);
+    const deployed = await request(context.app, "POST", `${agentPath}/deploy`, {
+      body: { development: true },
+    });
     assert.equal(deployed.status, deployStatus, label);
     assert.equal(deployed.body.error.message, deployMessage, label);
   }
@@ -2079,7 +2089,9 @@ test("Configuration save and Kubernetes deployment admission refuse settings pre
     executionMode: "dedicated",
   });
   assertRefused(
-    await request(context.app, "POST", `${codexAgent.agentPath}/deploy`),
+    await request(context.app, "POST", `${codexAgent.agentPath}/deploy`, {
+      body: { development: true },
+    }),
     unboundSearchHeader("X-Key"),
     { label: "Dedicated Codex" },
   );
@@ -2145,7 +2157,9 @@ test("Configuration save and Kubernetes deployment admission refuse settings pre
     secretName: "plugin-order-key",
   });
   assertRefused(
-    await request(context.app, "POST", `${shadowedAgent.agentPath}/deploy`),
+    await request(context.app, "POST", `${shadowedAgent.agentPath}/deploy`, {
+      body: { development: true },
+    }),
     unboundSearchHeader("X-Key"),
     { label: "GOOGLE after google" },
   );
@@ -2483,7 +2497,11 @@ test("Configuration save refuses a model selection or apiKey off the primary mod
       ],
     ]) {
       await refusedAtAgentSave(context, agent, values, message, label);
-      assertRefused(await request(context.app, "POST", `${agentPath}/deploy`), message, { label });
+      assertRefused(
+        await request(context.app, "POST", `${agentPath}/deploy`, { body: { development: true } }),
+        message,
+        { label },
+      );
       // Refused before a revision exists.
       await assertRevisionIds(context, agentPath, [], label);
       await writePastOcc(configurationDriver, configurationId, valid);
@@ -2498,7 +2516,10 @@ test("Configuration save refuses a model selection or apiKey off the primary mod
     };
     const message = setting("agents.defaults.heartbeat.model", openaiOnly);
     await writePastOcc(configurationDriver, configurationId, values);
-    assertRefused(await request(context.app, "POST", `${agentPath}/deploy`), message);
+    assertRefused(
+      await request(context.app, "POST", `${agentPath}/deploy`, { body: { development: true } }),
+      message,
+    );
     await assertRevisionIds(context, agentPath, []);
     await writePastOcc(configurationDriver, configurationId, valid);
   });
@@ -2990,7 +3011,9 @@ test("Deploy rejects Configuration content that selects no supported Harness run
     secretName: "runtime-less-model-key",
   });
 
-  const deployed = await request(context.app, "POST", `${agentPath}/deploy`);
+  const deployed = await request(context.app, "POST", `${agentPath}/deploy`, {
+    body: { development: true },
+  });
   // The Agent exists and is visible, so a Configuration content problem is not a 404.
   assert.equal(deployed.status, 400, JSON.stringify(deployed.body));
   assert.equal(deployed.body.error.code, "INVALID_REQUEST");
@@ -4201,7 +4224,9 @@ test("Preset and Configuration saves refuse a baseUrl or api that a variable fil
 async function refuseStoredCredentials(context, agent, values, message, options) {
   const resaved = await request(context.app, "PATCH", agent.item, { body: { values } });
   assertRefused(resaved, message, options);
-  const deployed = await request(context.app, "POST", `${agent.agentPath}/deploy`);
+  const deployed = await request(context.app, "POST", `${agent.agentPath}/deploy`, {
+    body: { development: true },
+  });
   assertRefused(deployed, message, options);
   await assertRevisionIds(context, agent.agentPath, [], options.label);
 }

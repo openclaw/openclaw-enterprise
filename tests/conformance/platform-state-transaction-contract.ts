@@ -520,11 +520,12 @@ export async function verifyPlatformStateTransactions(
     // Revision metadata lists the same revisions, in the same order, without saved settings.
     assert.deepEqual(
       await state.revisions.listRevisionMetadata(namespace.id, agent.id),
-      listed.map(({ id, namespaceId, agentId, revision, backendId, createdAt }) => ({
+      listed.map(({ id, namespaceId, agentId, revision, development, backendId, createdAt }) => ({
         id,
         namespaceId,
         agentId,
         revision,
+        development,
         backendId,
         createdAt,
       })),
@@ -539,6 +540,7 @@ export async function verifyPlatformStateTransactions(
           id: item.id,
           namespaceId: item.namespaceId,
           agentId: item.agentId,
+          development: item.development,
           revision: item.revision,
           backendId: item.backendId,
           configurationId: item.configurationId,

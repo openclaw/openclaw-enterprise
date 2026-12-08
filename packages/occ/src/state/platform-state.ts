@@ -4385,8 +4385,16 @@ function repositories(
               .filter(
                 (revision) => revision.namespaceId === namespaceId && revision.agentId === agentId,
               )
-              .map(({ id, namespaceId, agentId, revision, backendId, createdAt }) =>
-                Object.freeze({ id, namespaceId, agentId, revision, backendId, createdAt }),
+              .map(({ id, namespaceId, agentId, revision, backendId, development, createdAt }) =>
+                Object.freeze({
+                  id,
+                  namespaceId,
+                  agentId,
+                  revision,
+                  backendId,
+                  development,
+                  createdAt,
+                }),
               )
           : [],
       ),
@@ -4411,6 +4419,7 @@ function repositories(
             agentId,
             revision,
             backendId,
+            development,
             configurationId,
             configurationGeneration,
             networkProxy,
@@ -4423,6 +4432,7 @@ function repositories(
               agentId,
               revision,
               backendId,
+              development,
               configurationId,
               configurationGeneration,
               ...(networkProxy === undefined ? {} : { networkProxy }),

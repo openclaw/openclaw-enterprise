@@ -330,6 +330,7 @@ export async function fixture(
     id: "revision-repository-material",
     namespaceId: "namespace-repository-material",
     agentId: "agent-repository-material",
+    development: true,
     revision: 1,
     backendId: null,
     configurationId: "configuration-repository-material",

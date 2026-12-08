@@ -2231,6 +2231,7 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
     // transport credentials, exact Secret grants, and the initial deployment.
     const admitted = await adminRequest("POST", `/namespaces/${namespaceId}/agents/provision`, {
       ...launch.agent,
+      development: true,
       requestId: `req_${randomUUID()}`,
       nativeAdmin: true,
       configuration: { kind: "agent", ...launch.configuration },
@@ -2307,7 +2308,9 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
     // ServicePrincipal's operate grants. A deploy by a caller who cannot operate a source writes
     // none and is refused; tests/integration/postgres-default-users.test.ts covers that refusal.
 
-    deployed = await request("POST", `/namespaces/${namespaceId}/agents/${agent.data.id}/deploy`);
+    deployed = await request("POST", `/namespaces/${namespaceId}/agents/${agent.data.id}/deploy`, {
+      development: true,
+    });
     assert.equal(deployed.status, 202, JSON.stringify(deployed.error));
   }
   secretApi = { ...secretApi, configuration: configuration.data };
@@ -2998,7 +3001,7 @@ async function assertInvalidHarnessAuthStaysUnready(context, topology, options =
   assert.equal(rebound.status, 200, JSON.stringify(rebound.error));
   const serviceName =
     topology.mode === "dedicated" ? topology.agentServiceName : topology.gatewayServiceName;
-  const candidate = await topology.request("POST", `${agentPath}/deploy`);
+  const candidate = await topology.request("POST", `${agentPath}/deploy`, { development: true });
   assertNoSecretMaterial(candidate, [invalidKey], "invalid-key deployment response");
   assert.equal(candidate.status, 202, JSON.stringify(candidate.error));
   assert.deepEqual(candidate.data.harnessAuth, rebound.data.harnessAuth);
@@ -3168,7 +3171,7 @@ async function assertInvalidHarnessAuthStaysUnready(context, topology, options =
     credentialSources: topology.agent.credentialSources,
   });
   assert.equal(restored.status, 200, JSON.stringify(restored.error));
-  const recovery = await topology.request("POST", `${agentPath}/deploy`);
+  const recovery = await topology.request("POST", `${agentPath}/deploy`, { development: true });
   assert.equal(recovery.status, 202, JSON.stringify(recovery.error));
   await waitFor(`valid authentication recovery ${recovery.data.id}`, async () => {
     const observed = await topology.request("GET", agentPath);
@@ -3520,6 +3523,7 @@ async function assertDedicatedSkillSources(topology) {
     const revision = await topology.request(
       "POST",
       `/namespaces/${topology.agent.namespaceId}/agents/${topology.agent.id}/deploy`,
+      { development: true },
     );
     assert.equal(revision.status, 202, JSON.stringify(revision.error));
     await waitFor(`Skill policy deployment ${revision.data.id}`, () =>
@@ -3906,6 +3910,7 @@ async function assertInterruptedGatewayTurnResumes(context, topology) {
     const deployed = await topology.request(
       "POST",
       `/namespaces/${topology.namespaceId}/agents/${topology.agent.id}/deploy`,
+      { development: true },
     );
     assert.equal(deployed.status, 202, JSON.stringify(deployed.error));
     if (beforeCompletion) {
@@ -5492,6 +5497,7 @@ async function deployAgentAndWait(topology, agentId, description, options = {}) 
   const deployed = await topology.request(
     "POST",
     `/namespaces/${topology.agent.namespaceId}/agents/${agentId}/deploy`,
+    { development: true },
   );
   assertNoSecretMaterial(
     deployed,
@@ -5802,6 +5808,7 @@ async function assertMissingBackendSecretBindingFailsBounded(context, topology) 
   const deployed = await topology.request(
     "POST",
     `/namespaces/${topology.agent.namespaceId}/agents/${missing.agent.id}/deploy`,
+    { development: true },
   );
   assertNoSecretMaterial(
     deployed,
@@ -6413,6 +6420,7 @@ async function assertDedicatedToEmbeddedCutover(context, topology) {
   const deployed = await topology.request(
     "POST",
     `/namespaces/${topology.agent.namespaceId}/agents/${topology.agent.id}/deploy`,
+    { development: true },
   );
   assert.equal(deployed.status, 202, JSON.stringify(deployed.error));
   let observedLivePredecessor = false;
@@ -7041,6 +7049,7 @@ async function assertDedicatedWorkspaceRuntime(context, topology, claim, private
   const secondRevision = await topology.request(
     "POST",
     `/namespaces/${topology.agent.namespaceId}/agents/${topology.agent.id}/deploy`,
+    { development: true },
   );
   assert.equal(secondRevision.status, 202, JSON.stringify(secondRevision.error));
   assert.notEqual(secondRevision.data.id, topology.revision.id);

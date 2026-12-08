@@ -151,13 +151,14 @@ import { InMemoryPlatformState } from "./state/platform-state.ts";
 import type { PlatformOperation } from "./ports/platform-operations.ts";
 import type { PlatformStateStore } from "./ports/platform-state-store.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
+import type { CredentialDeliveryPolicy } from "./agent-credential-delivery.ts";
 import { createProvisioningRequests } from "./agent-provisioning-requests.ts";
 import { createProvisioningWorker } from "./agent-provisioning-worker.ts";
 import { createSecretOperations } from "./secret-operations.ts";
 import { createConfigurationOperations } from "./configuration-operations.ts";
 import { createServiceAccountOperations } from "./service-account-operations.ts";
 
-export interface ControllerOptions {
+export interface ControllerOptions extends CredentialDeliveryPolicy {
   readonly oauthIssuer?: OAuthIssuerOperations;
   /** Key material for sealed authentication-state payloads (device-login challenge and handle). */
   readonly authenticationStateEncryptionSecret?: string;
@@ -846,6 +847,7 @@ export function createControllerComposition(
     }
   }
   const validateSavedAgentTopology = createSavedAgentTopologyValidator({
+    credentialPolicy: options,
     requireModelSource,
     sandboxDriver: sandboxPolicyOperations.sandboxDriver,
     selectedCompute: () => drivers.selection("compute")?.driver as ComputeDriver | undefined,
@@ -987,6 +989,8 @@ export function createControllerComposition(
     timestamp: resourceValues.timestamp,
   });
   const deploymentChannels = createDeploymentChannelChecks({
+    credentialPolicy: options,
+    sandboxDriver: sandboxPolicyOperations.sandboxDriver,
     transactions,
     authority,
     drivers,
@@ -995,6 +999,7 @@ export function createControllerComposition(
     requireGatewaySourceDelivery,
   });
   const provisioningRequests = createProvisioningRequests({
+    credentialPolicy: options,
     installationId: admittedInstallation.id,
     resourceValues,
     requestAuditId: currentRequestAuditId,
@@ -1034,6 +1039,7 @@ export function createControllerComposition(
       publicController.deployAgent(principalId, input, resolveHarness),
   });
   const deploymentRequests = createAgentDeploymentOperations(admittedInstallation.id, {
+    credentialPolicy: options,
     transactions,
     authority,
     channels: deploymentChannels,

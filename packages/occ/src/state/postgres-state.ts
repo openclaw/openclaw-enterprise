@@ -897,6 +897,7 @@ function revisionMetadataFromRow(row: PostgresRow): Readonly<AgentRevisionMetada
     namespaceId: text(row, "namespace_id"),
     agentId: text(row, "agent_id"),
     revision,
+    development: boolean(row, "development"),
     backendId: row.backend_id === null ? null : text(row, "backend_id"),
     createdAt: timestamp(row, "admitted_at"),
   } satisfies Record<string, string | number | boolean | null | undefined>);
@@ -5198,7 +5199,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       const found = decodeQueryRows(
         await client.query(
           `SELECT r.id, r.namespace_id, r.agent_id, r.revision_number, r.backend_id,
-                      r.admitted_spec, r.gateway_managed_mode, r.network_proxy_url, r.network_proxy_credential_source_id, r.network_proxy_admission,
+                      r.admitted_spec, r.development, r.gateway_managed_mode, r.network_proxy_url, r.network_proxy_credential_source_id, r.network_proxy_admission,
                       r.network_proxy_token_service_instance_id,
                       r.admitted_at, a.service_principal_id
                FROM occ.agent_revisions AS r
@@ -5218,7 +5219,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       const found = decodeQueryRows(
         await client.query(
           `SELECT r.id, r.namespace_id, r.agent_id, r.revision_number, r.backend_id,
-                      r.admitted_spec, r.gateway_managed_mode, r.network_proxy_url, r.network_proxy_credential_source_id, r.network_proxy_admission,
+                      r.admitted_spec, r.development, r.gateway_managed_mode, r.network_proxy_url, r.network_proxy_credential_source_id, r.network_proxy_admission,
                       r.network_proxy_token_service_instance_id,
                       r.admitted_at, a.service_principal_id
                FROM occ.agent_revisions AS r
@@ -5323,7 +5324,7 @@ export class PostgresPlatformState implements PlatformStateStore {
         Object.freeze(
           decodeQueryRows(
             await client.query(
-              `SELECT r.id, r.namespace_id, r.agent_id, r.revision_number, r.backend_id,
+              `SELECT r.id, r.namespace_id, r.agent_id, r.revision_number, r.backend_id, r.development,
                         r.admitted_at
                  FROM occ.agent_revisions AS r
                  JOIN occ.agents AS a ON a.namespace_id = r.namespace_id AND a.id = r.agent_id
@@ -5339,10 +5340,10 @@ export class PostgresPlatformState implements PlatformStateStore {
         // a summary carries. The admitted_spec CHECK constraint guarantees their shape.
         const found = decodeQueryRows(
           await client.query(
-            `SELECT p.id, p.namespace_id, p.agent_id, p.revision_number, p.backend_id,
+            `SELECT p.id, p.namespace_id, p.agent_id, p.revision_number, p.backend_id, p.development,
                       p.admitted_at, p.network_proxy_url, p.network_proxy_credential_source_id, s.configuration_id, s.configuration_generation, s.harness
                FROM (
-                 SELECT r.id, r.namespace_id, r.agent_id, r.revision_number, r.backend_id,
+                 SELECT r.id, r.namespace_id, r.agent_id, r.revision_number, r.backend_id, r.development,
                         r.admitted_at, r.admitted_spec, r.network_proxy_url, r.network_proxy_credential_source_id
                  FROM occ.agent_revisions AS r
                  JOIN occ.agents AS a ON a.namespace_id = r.namespace_id AND a.id = r.agent_id
@@ -5506,8 +5507,8 @@ export class PostgresPlatformState implements PlatformStateStore {
         const admitted = await client.query(
           `INSERT INTO occ.agent_revisions
            (id, namespace_id, agent_id, revision_number, backend_id, admitted_spec, gateway_managed_mode, admitted_at, first_deployment_digest,
-            network_proxy_url, network_proxy_credential_source_id, network_proxy_admission, network_proxy_token_service_instance_id)
-           VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, clock_timestamp(), $8, $9, $10, $11, $12)
+            network_proxy_url, network_proxy_credential_source_id, network_proxy_admission, network_proxy_token_service_instance_id, development)
+           VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, clock_timestamp(), $8, $9, $10, $11, $12, $13)
            RETURNING admitted_at`,
           [
             revision.id,
@@ -5567,6 +5568,7 @@ export class PostgresPlatformState implements PlatformStateStore {
             revision.networkProxy?.credentialSourceId ?? null,
             networkProxyAdmission ?? null,
             revision.networkProxyTokenServiceInstanceId ?? null,
+            revision.development,
           ],
         );
         const [stamped] = decodeQueryRows(admitted);

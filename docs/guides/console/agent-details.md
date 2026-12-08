@@ -144,10 +144,10 @@ Edit and save Configuration, plugin selections, channel settings, or credentials
 **Prepare this version**, above the tabs, checks off saved settings and
 credentials and holds **Deploy new version** with its status. If the latest visible deployment
 failed to authenticate and the draft still uses its authentication source, the credentials step stays open.
-**Deploy new version** submits those saved settings for a new version; it does
-not redeploy a version you were viewing. It
-checks freshness and required model and channel credentials; missing prerequisites
-or a changed draft require correction or refresh. Select **Set up credentials**
+For a test deployment that requires [development mode](../../reference/agents/deployment.md#development-mode),
+select **Development mode** each time, including after Stop.
+**Deploy new version** checks the saved draft and required credentials.
+If the draft changed, refresh it before you deploy. Select **Set up credentials**
 beside the disabled button when a model or channel credential needs your input.
 When Kubernetes Compute requires them, OCC generates missing connection
 credentials during the first deployment.

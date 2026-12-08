@@ -133,8 +133,8 @@ drivers:
 
 4. Store the invented key in a Secret. In the Agent's Harness authentication
    binding, set `method` to `api_key` and `source` to the Secret reference.
-5. Deploy the Agent. Verify that the model answers and that you can read and
-   write a workspace file.
+5. Deploy with [development mode](../agents/deployment.md#development-mode).
+   Verify that the model answers and that you can read and write a workspace file.
 
 #### Check network isolation
 
@@ -229,7 +229,8 @@ Dedicated-key mode serves a dedicated Codex Agent with a static OpenAI API key o
 
 Before changing controller versions, [retire managed stock Box revisions with the original API and Worker](../../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair). For dedicated keys, follow the image-pair steps.
 
-Configure the Installation once. Select the `occ` TokenService and the
+Apply the current database migrations. Configure the Installation once.
+Select the `occ` TokenService and the
 [Strands Box Credential Proxy](selection.md#select-a-credential-proxy) with
 the Sandbox ID. Use an OCE-managed Namespace and pin the same companion
 image in the Installation and admission policy. Leave

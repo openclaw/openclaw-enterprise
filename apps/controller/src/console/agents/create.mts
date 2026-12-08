@@ -118,6 +118,7 @@ import {
   channelBindingRefusal,
   channelMissingBindingRefusal,
   describeFailure,
+  developmentOption,
   GENERIC_CONFLICT,
   link,
   message,
@@ -2613,6 +2614,13 @@ function renderAgentForm(
     retryProvisioning,
     submit,
   );
+  const development = developmentOption();
+  const developmentField = element(
+    "div",
+    { className: "field" },
+    development.label,
+    development.help,
+  );
   const nativeAdmin = element("input", {
     type: "checkbox",
     id: "native-admin",
@@ -3542,6 +3550,11 @@ function renderAgentForm(
     for (const node of actions.querySelectorAll("button")) {
       node.disabled = pending;
     }
+    developmentField.hidden = !shouldProvision() || Boolean(savedAgent);
+    development.input.disabled = planLocked;
+    if (developmentField.hidden) {
+      development.input.checked = false;
+    }
     nativeAdmin.disabled ||= Boolean(savedConfiguration) || !nativeAdminAvailable;
     let nativeAdminHint =
       "Open this Agent in the browser after deployment. Agent operate permission allows chat; Agent administer permission also allows native administration.";
@@ -4470,6 +4483,9 @@ function renderAgentForm(
           requestAdmitted = false;
         }
         admittedAttempt = requestAdmitted && attempt.statusUrl ? attempt : undefined;
+        if (!requestAdmitted) {
+          development.input.checked = false;
+        }
       }
       // A job that names its Agent created one, which a kept draft must not create again.
       if (!terminal?.job.agentId) {
@@ -4749,6 +4765,7 @@ function renderAgentForm(
             ...(body.plugins ? { plugins: body.plugins } : {}),
             ...(body.pluginApprovers ? { pluginApprovers: body.pluginApprovers } : {}),
             ...(plannedAuth ? { harnessAuth: plannedAuth } : {}),
+            ...(shouldProvision() ? { development: development.input.checked } : {}),
           },
         });
       } catch (error) {
@@ -4853,6 +4870,7 @@ function renderAgentForm(
       if (!savedAgent && shouldProvision()) {
         const plan = {
           requestId: provisioningRequestId,
+          development: development.input.checked,
           ...(nativeAdmin.checked && nativeAdminAvailable ? { nativeAdmin: true } : {}),
           ...body,
           harnessAuth,
@@ -5169,6 +5187,7 @@ function renderAgentForm(
     channelsPanel,
     // Why Create waits, and its retry, show on every tab: they are not one tab's fields.
     capabilityStatus,
+    developmentField,
     retryCapabilityDiscovery,
     // The outcome leads; the saved-resources line identifies what was kept (finding 1862).
     feedback,

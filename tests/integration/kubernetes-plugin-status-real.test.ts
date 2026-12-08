@@ -257,6 +257,7 @@ function revision(
     id: `rev_${randomUUID()}`,
     namespaceId: owner.id,
     agentId,
+    development: true,
     revision: number,
     backendId: null,
     configurationId: `cfg_${randomUUID()}`,

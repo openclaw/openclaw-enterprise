@@ -2,6 +2,7 @@ import {
   admitLoggingConfiguration,
   type ComputeDriver,
   type Configuration,
+  type HarnessAuthBinding,
   type HarnessAuthSnapshot,
   type HarnessDescriptor,
   type HarnessExecutionMode,
@@ -42,7 +43,13 @@ import {
   type NativeWorkerSupportSource,
 } from "./native-worker-support.ts";
 
+import {
+  requireCredentialDelivery,
+  type CredentialDeliveryPolicy,
+} from "./agent-credential-delivery.ts";
+
 interface AgentHarnessTopologyDependencies {
+  readonly credentialPolicy: CredentialDeliveryPolicy;
   readonly sandboxDriver: () => SandboxDriver | undefined;
   readonly selectedCompute: () => ComputeDriver | undefined;
   readonly requireModelSource: (
@@ -353,6 +360,12 @@ export function createSavedAgentTopologyValidator(dependencies: AgentHarnessTopo
       readonly harnessAuth: () => Promise<HarnessAuthSnapshot | undefined>;
       /** Preflight can supply an authentication method before creating a credential. */
       readonly plannedHarnessAuth?: boolean;
+      readonly deployment?:
+        | {
+            readonly development: boolean;
+            readonly harnessAuth: Pick<HarnessAuthBinding, "method"> | null;
+          }
+        | undefined;
       readonly repositoryAccess: RepositoryAccess | undefined;
       readonly workspaceSetup: boolean;
       readonly plugins: PluginDesiredState | undefined;
@@ -363,6 +376,18 @@ export function createSavedAgentTopologyValidator(dependencies: AgentHarnessTopo
   ): Promise<void> {
     const sandbox = dependencies.sandboxDriver();
     requireSandboxExecutionMode(sandbox, agent.executionMode);
+    if (agent.deployment) {
+      requireCredentialDelivery(
+        dependencies.credentialPolicy,
+        sandbox,
+        {
+          executionMode: agent.executionMode,
+          harnessAuth: agent.deployment.harnessAuth,
+          repositoryAccess: agent.repositoryAccess,
+        },
+        agent.deployment.development,
+      );
+    }
     const compute = dependencies.selectedCompute();
     if (resolveHarness === undefined || compute === undefined) {
       return;

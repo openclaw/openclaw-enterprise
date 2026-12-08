@@ -700,7 +700,7 @@ test("Repository admission refuses retired Installation-wide access at save and 
     ),
   );
   assert.deepEqual(repositoryAccessSelections(stored.repositoryAccess), [installation]);
-  const deployed = await f.request("POST", `${path}/deploy`);
+  const deployed = await f.request("POST", `${path}/deploy`, { development: true });
   assert.equal(deployed.status, 409, JSON.stringify(deployed));
   assert.equal(deployed.error.message, retired);
   assert.deepEqual((await f.request("GET", `${path}/revisions`)).data, []);
@@ -819,6 +819,7 @@ test("Provisioning refuses repository bindings on a topology Agent create refuse
   assert.equal(secret.status, 201);
   const plan = (name) => ({
     requestId: `req_${randomUUID()}`,
+    development: true,
     name,
     executionMode: "dedicated",
     configuration: { kind: "agent", values: f.configuration.values },
@@ -1022,7 +1023,9 @@ test("the SandboxPolicy read shows only current Namespace repository approvals",
           (await f.request("PATCH", `${policyPath}/editing`, { enabled: true })).status,
           200,
         );
-        const deployed = await f.request("POST", `${f.collection}/${agent.id}/deploy`);
+        const deployed = await f.request("POST", `${f.collection}/${agent.id}/deploy`, {
+          development: true,
+        });
         assert.equal(deployed.status, 202, JSON.stringify(deployed));
         const revisionId = deployed.data.id;
         assert.ok(

@@ -223,6 +223,7 @@
       "path": "tests/integration/postgres-staged-strands-credential-binding.test.ts",
       "expectedTests": [
         "Strands Box admitted credentials preserve exact Agent and Source authority",
+        "a queued stock key cannot switch to a readable receiver without a new opt-in",
         "two Agents share a protected Source and retain independent deployment and withdrawal"
       ]
     },

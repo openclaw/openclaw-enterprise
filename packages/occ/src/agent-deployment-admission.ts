@@ -2,6 +2,10 @@ import {
   sandboxDeploymentNetworkRequests,
   type SandboxDeploymentNetworkGrant,
 } from "@openclaw-enterprise/contracts";
+import {
+  requireCredentialDelivery,
+  type CredentialDeliveryPolicy,
+} from "./agent-credential-delivery.ts";
 import { pluginCredentialRequests, selectedPluginBindings } from "./plugin-credential-bindings.ts";
 import { assertAgentConfiguration } from "./deployment-policy.ts";
 import {
@@ -208,6 +212,7 @@ export type SupportsCredentialDeployment = (input: {
 }) => boolean;
 
 export interface DeploymentAdmissionDependencies {
+  readonly credentialPolicy: CredentialDeliveryPolicy;
   readonly transactions: Pick<ControllerTransactions, "read" | "transact">;
   readonly authority: Pick<
     ControllerAuthority,
@@ -1251,6 +1256,13 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           "Select a ready TokenService model credential before deploying GitHub access.",
         );
       }
+      // GitHub review and Source preparation can run before locked deployment admission.
+      requireCredentialDelivery(
+        dependencies.credentialPolicy,
+        dependencies.sandboxDriver(),
+        candidate,
+        input.development,
+      );
       dependencies.ownedTokenServiceDriver(model.tokenServiceInstanceId);
       return candidate;
     });
@@ -1523,6 +1535,12 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       requireDedicatedNativeSupport(requestedHarness, sandbox, dependencies.nativeWorkers, {
         configuration: configuration.values,
       });
+      requireCredentialDelivery(
+        dependencies.credentialPolicy,
+        sandbox,
+        lockedAgent,
+        input.development,
+      );
       const driver =
         lockedAgent.plugins && Object.keys(lockedAgent.plugins).length
           ? dependencies.pluginDriver(requestedHarness.id, true)
@@ -1981,6 +1999,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         configuration: freezeConfigurationValues(
           withAgentIdentityName(admittedConfiguration, lockedAgent.name),
         ),
+        development: input.development,
         gatewayManagedMode: lockedAgent.gatewayManagedMode,
         ...(lockedAgent.networkProxy === undefined
           ? {}
