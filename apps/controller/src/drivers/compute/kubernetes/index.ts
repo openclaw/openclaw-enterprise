@@ -86,7 +86,7 @@ import {
   sha256Hex,
   splitModelRef,
 } from "@openclaw-enterprise/utils";
-import { createHash, randomBytes, X509Certificate } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual, X509Certificate } from "node:crypto";
 import { BlockList, isIP } from "node:net";
 import { isAbsolute, posix } from "node:path";
 import { endsInAddressLabel, gatewayRoutingHostname } from "./gateway-routing-hostname.ts";
@@ -5722,6 +5722,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
         readonly endpoint: string;
         readonly subject: string;
         readonly headers: Readonly<Record<string, string>>;
+        readonly automationVerifier?: true;
       }
     | undefined
   > {
@@ -5732,21 +5733,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     return withComputeAbortSignal(signal, async () => {
       try {
         signal.throwIfAborted();
-        const { name: namespace, external } = await this.resolveNamespace(revision.namespaceId);
-        const observedNamespace = await this.getNamespace(namespace);
-        if (
-          observedNamespace === undefined ||
-          observedNamespace.status?.phase !== "Active" ||
-          observedNamespace.metadata.deletionTimestamp !== undefined
-        ) {
-          throw new DependencyUnavailableError("The Agent browser namespace is unavailable.");
-        }
-        this.verifyNamespaceOwnership(
-          observedNamespace,
-          { namespaceId: revision.namespaceId },
-          external,
-        );
-        const gatewayNamespace = await this.requireGatewayNamespace(revision, namespace);
+        const gatewayNamespace = await this.browserDelegationNamespace(revision);
         const credential = await this.browserDelegationCredential(
           revision,
           gatewayNamespace,
@@ -5764,6 +5751,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
         return {
           endpoint,
           subject,
+          ...(this.runtimeAuditTargetInNamespace(gatewayNamespace) === undefined
+            ? {}
+            : { automationVerifier: true }),
           headers: {
             [TRUSTED_PROXY_HEADER]: subject,
             [BROWSER_DELEGATION_HEADER]: credential,
@@ -5774,6 +5764,47 @@ export class KubernetesComputeDriver implements ComputeDriver {
       } catch {
         throw new DependencyUnavailableError("The Agent browser credential is unavailable.");
       }
+    });
+  }
+
+  private async browserDelegationNamespace(revision: Readonly<AgentRevision>) {
+    const { name: namespace, external } = await this.resolveNamespace(revision.namespaceId);
+    const observedNamespace = await this.getNamespace(namespace);
+    if (
+      observedNamespace === undefined ||
+      observedNamespace.status?.phase !== "Active" ||
+      observedNamespace.metadata.deletionTimestamp !== undefined
+    ) {
+      throw new DependencyUnavailableError("The Agent browser namespace is unavailable.");
+    }
+    this.verifyNamespaceOwnership(
+      observedNamespace,
+      { namespaceId: revision.namespaceId },
+      external,
+    );
+    return this.requireGatewayNamespace(revision, namespace);
+  }
+
+  async verifyGatewayAutomationCaller(
+    revision: Readonly<AgentRevision>,
+    credential: string,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    if (!/^[A-Za-z0-9_-]{43}$/u.test(credential) || !this.getGatewayBrowserEndpoint(revision)) {
+      return false;
+    }
+    return withComputeAbortSignal(signal, async () => {
+      signal.throwIfAborted();
+      const namespace = await this.browserDelegationNamespace(revision);
+      if (this.runtimeAuditTargetInNamespace(namespace) === undefined) {
+        return false;
+      }
+      const browserKey = await this.browserDelegationCredential(revision, namespace, false);
+      const expected = createHmac("sha256", Buffer.from(browserKey, "hex"))
+        .update("openclaw:delegated-automation-verifier:v1")
+        .digest("base64url");
+      signal.throwIfAborted();
+      return timingSafeEqual(Buffer.from(credential), Buffer.from(expected));
     });
   }
 
@@ -15889,7 +15920,9 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
           "cookie",
           "forwarded",
           "x-forwarded-for",
-          ...(access === "browser" ? [] : [BROWSER_DELEGATION_HEADER]),
+          ...(access === "browser"
+            ? []
+            : [BROWSER_DELEGATION_HEADER, "x-occ-automation-requester"]),
           ...(access === "channels" ? ["upgrade"] : []),
           ...(access === "sandbox" || access === "channels"
             ? [
@@ -19646,6 +19679,17 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         );
       }
       if (auditTarget !== undefined && auditRevisionId !== undefined) {
+        if (configuration?.usesWritableNativeAdminConfig && this.options.gatewayRouting) {
+          const verifier = new URL(auditTarget.endpoint);
+          verifier.pathname = `/runtime/automation-requester/${encodeURIComponent(required(ownership.namespaceId, "Gateway Namespace ID"))}/${encodeURIComponent(agentId)}/${encodeURIComponent(auditRevisionId)}`;
+          variables.push(
+            { name: "OPENCLAW_GATEWAY_AUTOMATION_VERIFIER_URL", value: verifier.href },
+            {
+              name: "OPENCLAW_GATEWAY_AUTOMATION_VERIFIER_CA_FILE",
+              value: `${RUNTIME_AUDIT_CA_DIRECTORY}/${RUNTIME_AUDIT_CA_FILE}`,
+            },
+          );
+        }
         const auditNames = gatewayRuntimeAuditNames(agentId, auditRevisionId);
         volumes.push({
           name: RUNTIME_AUDIT_VOLUME,

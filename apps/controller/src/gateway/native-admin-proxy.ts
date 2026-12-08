@@ -68,6 +68,7 @@ const STRIPPED_REQUEST_HEADERS = new Set([
   "x-real-ip",
   "x-occ-identity",
   "x-occ-browser-key",
+  "x-occ-automation-requester",
   "x-occ-session-key",
   "x-openclaw-scopes",
 ]);

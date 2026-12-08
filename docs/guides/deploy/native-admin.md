@@ -202,6 +202,8 @@ or the Agent is redeployed; persistent workspace and gateway data remain.
 See [Kubernetes managed native configuration](../../reference/drivers/kubernetes-compute/storage-and-credentials.md#managed-native-configuration)
 for the exact opt-in conditions and storage lifecycle.
 
+See [schedule a Control UI automation](../../reference/agent-automations.md#control-ui-scheduled-automations).
+
 ## Enable HTML previews
 
 Use shared-cookie mode and a Dedicated Agent with a compatible runtime.

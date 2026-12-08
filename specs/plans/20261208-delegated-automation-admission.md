@@ -5,7 +5,7 @@ rfc: ../rfcs/20261208-delegated-automation-admission.md
 # Implementation plan: Verify delegated automation starts
 
 - **ID** RFC-20261208-delegated-automation-admission
-- **Delivery status** Planned
+- **Delivery status** In progress
 - **Owner** OCC native browser and OpenClaw Gateway maintainers
 - **Authority** [Verify delegated automation starts in OCC](../rfcs/20261208-delegated-automation-admission.md)
 
@@ -29,7 +29,7 @@ An OCC teammate can save a native prompt automation that runs at its scheduled t
 
 ## Delivery record
 
-RFC submission precedes changes to the Compute Driver contract.
+The RFC is open in [OCE #8481](https://github.com/openclaw/openclaw-enterprise/pull/8481). The companion implementation uses the existing private runtime TLS receiver and has a separate verification credential. A compatible Gateway rollout and live verification remain pending.
 
 ## Manual Notes
 

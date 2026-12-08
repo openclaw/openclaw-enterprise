@@ -526,6 +526,7 @@ export function createFastifyApp(options: ControllerAppOptions): FastifyInstance
     nativeAdmin: options.nativeAdmin,
     nativeAdminGatewayApiKey: options.nativeAdminGatewayApiKey,
     webSocketLeaseIntervalMs: nativeAdminWebSocketLeaseIntervalMs,
+    privateAutomationVerifier: options.gatewayRuntimeAuditWriter !== undefined,
     auditSink: requestAudit.auditSink,
   });
 

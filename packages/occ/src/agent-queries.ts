@@ -235,6 +235,63 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
     return action;
   }
 
+  async function verifyAgentAutomationRequester(input: {
+    readonly principalId: string;
+    readonly namespaceId: string;
+    readonly agentId: string;
+    readonly revisionId: string;
+    readonly credential: string;
+    readonly signal: AbortSignal;
+  }) {
+    const { namespaceId, agentId, revisionId, principalId, credential, signal } = input;
+    const revision = await read(async (state) => {
+      const { agent } = await exactAgent(state, namespaceId, agentId);
+      if (
+        agent.status !== "active" ||
+        agent.desiredRuntimeState !== "running" ||
+        agent.activeRevisionId !== revisionId
+      ) {
+        return undefined;
+      }
+      const replacement = await state.agents.findPredecessorReplacement(namespaceId, agentId);
+      if (replacement?.predecessorRevisionId === revisionId && replacement.phase === "stopping") {
+        return undefined;
+      }
+      return state.revisions.findRevision(namespaceId, agentId, revisionId);
+    });
+    if (revision === undefined) {
+      return undefined;
+    }
+    const compute = deps.selectCompute();
+    if (
+      revision.compute.id !== compute.id ||
+      revision.compute.implementation !== compute.implementation ||
+      !(await compute.verifyGatewayAutomationCaller?.(revision, credential, signal))
+    ) {
+      return undefined;
+    }
+    signal.throwIfAborted();
+    const authorization = await authorizationDecision(principalId, "administer", {
+      kind: "agent",
+      id: agentId,
+      namespaceId,
+    });
+    if (!authorization.decision.allowed) {
+      return authorization;
+    }
+    return read(async (state) => {
+      signal.throwIfAborted();
+      const { agent } = await exactAgent(state, namespaceId, agentId);
+      const replacement = await state.agents.findPredecessorReplacement(namespaceId, agentId);
+      return agent.status === "active" &&
+        agent.desiredRuntimeState === "running" &&
+        agent.activeRevisionId === revisionId &&
+        !(replacement?.predecessorRevisionId === revisionId && replacement.phase === "stopping")
+        ? authorization
+        : undefined;
+    });
+  }
+
   function getAuthorizedAgent(
     principalId: string,
     namespaceId: string,
@@ -615,6 +672,7 @@ export function createAgentQueries(deps: AgentQueryDependencies) {
 
   return {
     listAgents,
+    verifyAgentAutomationRequester,
     resolveAgentReference,
     resolveAgentChat,
     getAgentForBrowsing,

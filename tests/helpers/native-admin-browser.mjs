@@ -1837,6 +1837,12 @@ export async function runOidcAgentChatUpgradeScenario(
   upgrade = undefined,
   onUpgradeStage,
 ) {
+  // Select this proof only with a runtime that implements the upstream verifier protocol.
+  const proveDelegatedAutomations = process.env.OCC_TEST_DELEGATED_AUTOMATIONS === "1";
+  assert.ok(
+    !proveDelegatedAutomations || upgrade === undefined,
+    "automation proof needs a current runtime",
+  );
   const issuer = process.env.OCC_TEST_KEYCLOAK_ISSUER;
   const secrets = JSON.parse(await readFile(process.env.OCC_TEST_KEYCLOAK_SECRETS_FILE, "utf8"));
   const caCert = await readFile(process.env.OCC_TEST_KEYCLOAK_CA_CERT, "utf8");
@@ -1910,6 +1916,7 @@ export async function runOidcAgentChatUpgradeScenario(
   }
   const topology = await arrangeProductionTopology(context, "embedded", undefined, {
     publicOrigin: ingress.origin,
+    ...(proveDelegatedAutomations ? { controlPlaneAuditEnabled: true } : {}),
     ...(upgrade === undefined
       ? {}
       : { images: upgrade.baseline, databaseUrl: upgrade.databaseUrl, upgrade }),
@@ -2401,7 +2408,7 @@ export async function runOidcAgentChatUpgradeScenario(
     { action: "read", resourceKind: "agent" },
     { action: "administer", resourceKind: "agent" },
   ]);
-  await bind(linkedState, linkedRole, "agent", created.data.id);
+  const linkedBinding = await bind(linkedState, linkedRole, "agent", created.data.id);
   const passwordContext = await browser.newContext();
   context.after(() => passwordContext.close());
   const passwordPage = await passwordContext.newPage();
@@ -2423,8 +2430,132 @@ export async function runOidcAgentChatUpgradeScenario(
     "password and OIDC methods attached to the same OCE account share one native person",
   );
   assert.notEqual(passwordProfile.id, ownerProfile.id);
-  await passwordNativePage.close();
-  await linkedNativePage.close();
+  if (proveDelegatedAutomations) {
+    const automationPage = await linkedNativePage.context().newPage();
+    const marker = `OCC_AUTO_${randomUUID().replaceAll("-", "")}`;
+    const prompt = `Reply with exactly ${marker} and no other text.`;
+    let addRequestId;
+    let addReply;
+    automationPage.on("websocket", (socket) => {
+      if (new URL(socket.url()).origin !== ownerStatus.data.origin.replace(/^http/, "ws")) {
+        return;
+      }
+      socket.on("framesent", (frame) => {
+        const request = JSON.parse(textFromFrame(frame));
+        if (request.method === "cron.add" && request.params?.payload?.message === prompt) {
+          addRequestId = request.id;
+        }
+      });
+      socket.on("framereceived", (frame) => {
+        const reply = JSON.parse(textFromFrame(frame));
+        if (reply.type === "res" && reply.id === addRequestId) {
+          addReply = reply;
+        }
+      });
+    });
+    let automationId;
+    try {
+      await automationPage.goto(new URL("/cron?new", ownerStatus.data.origin).href);
+      await waitForStockUi(automationPage);
+      await automationPage.locator("#cron-every-amount").fill("2");
+      await automationPage.locator("#cron-payload-text").fill(prompt);
+      await automationPage.locator('[data-test-id="cron-submit"]').click();
+      const reply = await waitFor("stock Control UI cron.add response", () => addReply);
+      assert.equal(reply.ok, true, JSON.stringify(reply.error));
+      assert.equal(reply.payload.enabled, true, JSON.stringify(reply.payload.warning));
+      assert.equal(reply.payload.warning, undefined);
+      assert.equal(reply.payload.schedule.everyMs, 120_000);
+      automationId = reply.payload.id;
+      assert.match(automationId, /^[0-9a-f-]+$/i);
+      context.diagnostic(`OCC Automation Proof: delegated Control UI saved ${automationId}`);
+    } finally {
+      await automationPage.close();
+    }
+    await passwordNativePage.close();
+    await linkedNativePage.close();
+    // Revoke both browser sessions so the scheduled start cannot depend on a live login.
+    for (const creatorPage of [passwordPage, linkedPage]) {
+      const creatorRequest = requestFor(creatorPage);
+      assert.equal((await creatorRequest("POST", "/api/auth/sign-out")).status, 200);
+      const session = await creatorRequest("GET", "/api/auth/session");
+      assert.equal(session.status, 200);
+      assert.equal(session.data, null);
+      await creatorPage.close();
+    }
+    const automationTarget = { ...topology, agent: created.data, revision: deployed.data };
+    const previousGateway = await waitForReadyGatewayPod(automationTarget, deployed.data.id);
+    await kubectl(
+      "delete",
+      "pod",
+      previousGateway.metadata.name,
+      "--namespace",
+      automationTarget.gatewayPlacement,
+      "--wait=true",
+      "--timeout=120s",
+    );
+    const replacement = await waitForReadyGatewayPod(
+      automationTarget,
+      deployed.data.id,
+      previousGateway.metadata.uid,
+    );
+    assert.notEqual(replacement.metadata.uid, previousGateway.metadata.uid);
+    const saved = await waitFor("embedded Gateway automation after Pod replacement", async () => {
+      try {
+        const { response } = await nativeRpc(ownerNativePage, "cron.get", { id: automationId });
+        return response.ok ? response.payload : undefined;
+      } catch {
+        return undefined;
+      }
+    });
+    assert.equal(saved.id, automationId);
+    assert.equal(saved.payload.message, prompt);
+    assert.equal(saved.enabled, true);
+    assert.ok(
+      saved.state.nextRunAtMs > Date.now(),
+      "the replacement Gateway must become ready before the first run",
+    );
+    const nextOccurrence = (after) =>
+      waitFor(
+        "stored timer occurrence for the same automation",
+        async () => {
+          const { response } = await nativeRpc(ownerNativePage, "cron.runs", {
+            id: automationId,
+            limit: 10,
+          });
+          if (!response.ok) {
+            return undefined;
+          }
+          return response.payload.entries.find((entry) => entry.ts > after);
+        },
+        300_000,
+        { interval: 2000 },
+      );
+    const completed = await nextOccurrence(0);
+    assert.equal(completed.status, "ok", completed.error);
+    assert.ok(completed.runAtMs >= saved.state.nextRunAtMs);
+    assert.match(completed.summary, new RegExp(marker));
+    context.diagnostic(
+      `OCC Automation Proof: ${automationId} completed its scheduled model turn after verified OCC sign-out and Gateway replacement while its original grant remained valid`,
+    );
+    const revoked = await topology.adminRequest(
+      "DELETE",
+      `${policyPath}/access-bindings/${linkedBinding.id}`,
+    );
+    assert.equal(revoked.status, 204);
+    const refused = await nextOccurrence(completed.ts);
+    assert.equal(refused.status, "error");
+    assert.match(refused.error, /cannot verify the original requester's Agent access/);
+    assert.equal(refused.summary, undefined);
+    const revokedPage = await signIn(linkedUsername, linkedPassword);
+    assert.equal((await requestFor(revokedPage)("GET", `${agentPath}/native-admin`)).status, 403);
+    await revokedPage.close();
+    context.diagnostic(
+      `OCC Automation Proof: the next scheduled occurrence of ${automationId} refused execution after its original creator's live IAM grant was withdrawn`,
+    );
+  } else {
+    await passwordNativePage.close();
+    await linkedNativePage.close();
+  }
 
   const operatorRole = await role("OIDC chat operator", [
     { action: "read", resourceKind: "agent" },

@@ -68,6 +68,20 @@ When Keycloak belongs to a separate prepared state, also set
 owners finish using the resources. The shared-lane setup needs no separate
 Keycloak state variable.
 
+## Verify delegated automation scheduling
+
+Use the combined OIDC journey with a Gateway image that supports OCC requester
+verification. Set `OCC_TEST_DELEGATED_AUTOMATIONS=1` for the selected
+`oidc-agent-chat-k3d-real.test.ts` run. The test enables the private runtime TLS
+receiver in its disposable Helm release.
+
+The browser creates an enabled two-minute automation. The creator signs out of
+OCC, and the test confirms the session ended. After the Gateway Pod is replaced,
+the test waits for the
+scheduler to complete a model turn. It then revokes the exact OCC grant and
+requires the next timer occurrence of the same job to fail admission. The proof
+uses no manual start.
+
 ## Previous-source installation upgrade
 
 The permanent upgrade case runs in the same hosted native-browser job and

@@ -453,9 +453,16 @@ export interface ComputeDriver extends Driver {
         readonly endpoint: string;
         readonly subject: string;
         readonly headers: Readonly<Record<string, string>>;
+        readonly automationVerifier?: true;
       }
     | undefined
   >;
+  /** Authenticate the runtime credential for the selected active Agent revision. */
+  verifyGatewayAutomationCaller?(
+    revision: Readonly<AgentRevision>,
+    credential: string,
+    signal: AbortSignal,
+  ): Promise<boolean>;
   /** Resolve only the private HTTP completion route for this exact revision. */
   getChatCompletionsEndpoint?(revision: AgentRevision): AgentChatCompletionsResolution;
   ensureNamespace(namespace: Namespace): Promise<NamespaceEnsureResult>;

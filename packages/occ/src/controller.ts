@@ -449,6 +449,12 @@ export class OpenClawController {
     );
   }
 
+  async verifyAgentAutomationRequester(
+    input: Parameters<ControllerComposition["agentQueries"]["verifyAgentAutomationRequester"]>[0],
+  ) {
+    return this.composition.agentQueries.verifyAgentAutomationRequester(input);
+  }
+
   async getBrowserAccessibleActiveAgentRevision(
     principalId: string,
     namespaceId: string,

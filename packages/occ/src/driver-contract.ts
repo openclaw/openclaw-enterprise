@@ -188,6 +188,8 @@ export function driverHasCapabilityContract(driver: Driver): boolean {
     typeof candidate.retireRevision === "function" &&
     (candidate.getGatewayBrowserRequest === undefined ||
       typeof candidate.getGatewayBrowserRequest === "function") &&
+    (candidate.verifyGatewayAutomationCaller === undefined ||
+      typeof candidate.verifyGatewayAutomationCaller === "function") &&
     (candidate.getRuntimeImages === undefined ||
       typeof candidate.getRuntimeImages === "function") &&
     (candidate.resolveSandboxNamespace === undefined ||

@@ -1,3 +1,4 @@
+import { createAutomationRequesterReferences } from "./automation-requester.ts";
 import { isNonEmptyString } from "@openclaw-enterprise/utils";
 import { createHmac, randomUUID } from "node:crypto";
 import type { FastifyReply, FastifyRequest } from "fastify";
@@ -375,6 +376,7 @@ export {
 } from "@openclaw-enterprise/iam";
 
 export interface ControllerAuth {
+  readonly automationRequesters?: ReturnType<typeof createAutomationRequesterReferences>;
   readonly nativeBrowser?: PostgresHumanAuthentication["nativeBrowser"];
   readonly auth: ControllerBetterAuth;
   readonly issuer: string;
@@ -1890,6 +1892,7 @@ function controllerAuth(
 
   return {
     auth,
+    automationRequesters: createAutomationRequesterReferences(options.secret),
     issuer,
     sessionCookieName,
     ...(sharedCookieDomain === undefined ? {} : { sharedCookieDomain }),

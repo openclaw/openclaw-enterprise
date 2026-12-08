@@ -288,6 +288,8 @@ logs `native_admin.pending_work_unresolved` with its count and retains its audit
 attempt while the process lives. The drain neither cancels producers nor guarantees
 durable delivery; process exit can interrupt attempts.
 
+See [scheduled starts](agent-automations.md#control-ui-scheduled-starts).
+
 ### 8. Runtime renders HTML on a separate origin
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:gatewaySandboxConfiguration`

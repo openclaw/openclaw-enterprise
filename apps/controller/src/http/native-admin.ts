@@ -48,6 +48,7 @@ import {
 } from "./errors.ts";
 import { GENERIC_DENIAL, NATIVE_ADMIN_DENIAL } from "./caller-denial.ts";
 import { RequestRateLimiter } from "./request-rate-limiter.ts";
+import { ensurePrivateRuntimeAuditApp } from "./runtime-audit.ts";
 import type { RequestContext } from "./types.ts";
 import { parse as parseDomain } from "tldts";
 import {
@@ -78,6 +79,7 @@ interface NativeAdminOptions {
   readonly nativeAdmin: NativeAdminAccessConfig | undefined;
   readonly nativeAdminGatewayApiKey: (() => Promise<string>) | undefined;
   readonly webSocketLeaseIntervalMs: number | undefined;
+  readonly privateAutomationVerifier?: boolean;
   readonly auditSink: AuditSink;
 }
 
@@ -857,6 +859,7 @@ export function createNativeAdminAccess(options: NativeAdminOptions) {
         readonly gatewayBase: string;
         readonly trustedHeaders: Readonly<Record<string, string>>;
         readonly nativeSubject: string;
+        readonly automationVerifier?: true;
       } & NativeAdminTargetStatus);
 
   // An exclusive Compute Driver stops the active revision's workload before a newer
@@ -972,6 +975,7 @@ export function createNativeAdminAccess(options: NativeAdminOptions) {
       mode,
       trustedHeaders: transport.headers,
       nativeSubject: transport.subject,
+      ...(transport.automationVerifier === true ? { automationVerifier: true } : {}),
     };
   }
 
@@ -1502,6 +1506,84 @@ export function createNativeAdminAccess(options: NativeAdminOptions) {
     return "dependency_failure";
   }
 
+  if (
+    options.nativeAdmin?.enabled &&
+    options.privateAutomationVerifier &&
+    options.auth.automationRequesters
+  ) {
+    const privateApp = ensurePrivateRuntimeAuditApp(options.app);
+    const automationRequesters = options.auth.automationRequesters;
+    privateApp.post<{
+      Params: { namespaceId: string; agentId: string; revisionId: string };
+      Body: { requester?: unknown; subject?: unknown } | null;
+    }>(
+      "/runtime/automation-requester/:namespaceId/:agentId/:revisionId",
+      { bodyLimit: 4096 },
+      async (request, reply) => {
+        const credential = request.headers.authorization?.match(
+          /^Bearer ([A-Za-z0-9_-]{43})$/u,
+        )?.[1];
+        if (!credential) {
+          return reply.code(401).send();
+        }
+        const { namespaceId, agentId, revisionId } = request.params;
+        const reference = request.body?.requester;
+        const requester =
+          typeof reference === "string" ? automationRequesters.open(reference) : undefined;
+        if (
+          requester === undefined ||
+          requester.installationId !== installationId ||
+          requester.namespaceId !== namespaceId ||
+          requester.agentId !== agentId ||
+          requester.delegatedSubject !== request.body?.subject
+        ) {
+          return reply.code(403).send();
+        }
+        const controller = getController();
+        if (!controller) {
+          throw dependencyUnavailable();
+        }
+        const authorization = await controller.verifyAgentAutomationRequester({
+          principalId: requester.principalId,
+          namespaceId,
+          agentId,
+          revisionId,
+          credential,
+          signal: AbortSignal.timeout(3500),
+        });
+        if (authorization === undefined) {
+          return reply.code(403).send();
+        }
+        const actorId = await resolveNativeAdminActor({
+          actorIssuer: requester.issuer,
+          actorSubject: requester.subject,
+        });
+        const allowed = authorization.decision.allowed && actorId === requester.principalId;
+        await options.auditSink.append(
+          factory.create({
+            installationId,
+            namespaceId,
+            kind: allowed ? "access" : "authorization_denial",
+            source: "occ",
+            action: "openclaw.agents.automation.start.authorize",
+            requestId: request.id,
+            actor: {
+              principalId: requester.principalId,
+              issuer: requester.issuer,
+              subject: requester.subject,
+            },
+            iamDriverId: authorization.decision.driverId,
+            authorization: authorization.request,
+            resource: { kind: "agent", id: agentId, namespaceId },
+            outcome: allowed ? "success" : "denied",
+            details: { revisionId },
+          }),
+        );
+        return reply.code(allowed ? 204 : 403).send();
+      },
+    );
+  }
+
   async function nativeAdminProxyContext(
     request: IncomingMessage,
     hostname: string,
@@ -1641,7 +1723,26 @@ export function createNativeAdminAccess(options: NativeAdminOptions) {
         revisionId: resolved.revision.id,
         target: resolved.target,
         gatewayBase: resolved.gatewayBase,
-        trustedHeaders: resolved.trustedHeaders,
+        trustedHeaders: {
+          ...resolved.trustedHeaders,
+          ...(resolved.mode === "admin" &&
+          resolved.automationVerifier &&
+          options.privateAutomationVerifier &&
+          options.auth.automationRequesters &&
+          request.headers.upgrade?.toLowerCase() === "websocket"
+            ? {
+                "x-occ-automation-requester": options.auth.automationRequesters.issue({
+                  installationId,
+                  namespaceId: resolved.agent.namespaceId,
+                  agentId: resolved.agent.id,
+                  principalId: currentActor,
+                  issuer: actorIssuer,
+                  subject: actorSubject,
+                  delegatedSubject: resolved.nativeSubject,
+                }),
+              }
+            : {}),
+        },
         nativeSubject: resolved.nativeSubject,
       };
     } catch (error) {

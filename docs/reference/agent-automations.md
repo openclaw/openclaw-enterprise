@@ -55,3 +55,18 @@ These reads cannot prove which request made a change. Do not repeat the
 mutation while its outcome is unclear.
 
 See the [runtime flow](../flows/agent-automations.md) for implementation details.
+
+## Control UI scheduled automations
+
+For a single-cluster Kubernetes installation with a compatible Gateway, enable
+`controlPlaneAudit.enabled` in the Helm release. The flag enables the private TLS
+receiver that OCC also uses to verify automation starts. Apply the chart values,
+then deploy a new Agent revision so Compute configures the Gateway to reach the
+receiver. Open the native Control UI with `agent:administer` and save the job.
+
+OCC checks the original requester's current `agent:administer` access on the
+same Agent at each start. The job can run after their browser closes or the
+Gateway restarts. Revoking the grant blocks future starts, including manual
+requests by another administrator. If the Gateway has no verifier, it saves new
+delegated jobs paused. Create a new job from the current administrator session
+if an existing job lacks a requester reference.
