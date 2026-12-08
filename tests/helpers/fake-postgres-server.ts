@@ -11,7 +11,8 @@ import { listen } from "./listen.ts";
 //
 // `onQuery(query, session)` decides an answer: undefined (success), `{ error: "message" }`
 // (an ErrorResponse; the session stays usable, as on a real server), `{ hang: true }` (no
-// answer until the client goes away), `{ rows: [{ column: "text" }] }` (text results),
+// answer until the client goes away), `{ disconnect: true }` (lost reply),
+// `{ rows: [{ column: "text" }] }` (text results),
 // or a promise of one of these (a slow statement).
 // The server must be running on the event loop: drive the code under test with an
 // asynchronous child process, never spawnSync.
@@ -26,6 +27,8 @@ type FakePostgresSession = {
 
 type FakePostgresAnswer = {
   error?: string;
+  sqlState?: string;
+  disconnect?: boolean;
   hang?: boolean;
   rows?: Record<string, string>[];
 };
@@ -39,11 +42,14 @@ type FakePostgresOptions = {
   port?: number;
   socketPath?: string;
   onQuery?: FakePostgresQuery;
+  // Hold the handshake while another cleanup advances the journal.
+  beforeReady?: () => Promise<void>;
 };
 
 export async function startFakePostgres({
   port = 0,
   socketPath,
+  beforeReady,
   onQuery = () => undefined,
 }: FakePostgresOptions = {}) {
   const sessions: FakePostgresSession[] = [];
@@ -52,7 +58,7 @@ export async function startFakePostgres({
     sockets.add(socket);
     socket.on("close", () => sockets.delete(socket));
     socket.on("error", () => {});
-    serveSession(socket, sessions, onQuery);
+    serveSession(socket, sessions, onQuery, beforeReady);
   });
   await new Promise<void>((resolve, reject) => {
     const listening = () => {
@@ -163,14 +169,14 @@ function textRows(rows: Record<string, string>[]) {
   ];
 }
 
-function errorResponse(text: string) {
+function errorResponse(text: string, sqlState = "XX000") {
   return message(
     "E",
     Buffer.concat([
       Buffer.from("S", "latin1"),
       cstring("ERROR"),
       Buffer.from("C", "latin1"),
-      cstring("XX000"),
+      cstring(sqlState),
       Buffer.from("M", "latin1"),
       cstring(text),
       Buffer.from([0]),
@@ -178,7 +184,12 @@ function errorResponse(text: string) {
   );
 }
 
-function serveSession(socket: Socket, sessions: FakePostgresSession[], onQuery: FakePostgresQuery) {
+function serveSession(
+  socket: Socket,
+  sessions: FakePostgresSession[],
+  onQuery: FakePostgresQuery,
+  beforeReady?: () => Promise<void>,
+) {
   let buffer: Buffer = Buffer.alloc(0);
   let session: FakePostgresSession | undefined;
   let queue = Promise.resolve();
@@ -244,26 +255,38 @@ function serveSession(socket: Socket, sessions: FakePostgresSession[], onQuery: 
       buffer = buffer.subarray(length + 1);
       if (type === "p") {
         session.password = body.toString("utf8").replace(/\0$/, "");
-        socket.write(
-          Buffer.concat([
-            message("R", int32(0)),
-            message("K", int32(process.pid, 1)),
-            readyForQuery(),
-          ]),
-        );
+        const ready = Buffer.concat([
+          message("R", int32(0)),
+          message("K", int32(process.pid, 1)),
+          readyForQuery(),
+        ]);
+        if (beforeReady) {
+          queue = queue.then(async () => {
+            await beforeReady();
+            socket.write(ready);
+          });
+        } else {
+          socket.write(ready);
+        }
       } else if (type === "Q") {
         const query = body.toString("utf8").replace(/\0$/, "");
         session.queries.push(query);
         const activeSession = session;
         queue = queue.then(async () => {
           const answer = await onQuery(query, activeSession);
+          if (answer?.disconnect) {
+            socket.destroy();
+            return;
+          }
           if (answer?.hang || socket.destroyed) {
             return new Promise<void>(() => {});
           }
           socket.write(
             Buffer.concat([
               ...(answer?.rows ? textRows(answer.rows) : []),
-              answer?.error ? errorResponse(answer.error) : message("C", cstring("OK")),
+              answer?.error
+                ? errorResponse(answer.error, answer.sqlState)
+                : message("C", cstring("OK")),
               readyForQuery(),
             ]),
           );

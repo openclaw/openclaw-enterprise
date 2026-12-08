@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdir, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import fs, { mkdir, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { basename, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
-import { cleanupState } from "../../scripts/ci/cleanup.ts";
+import { cleanupResourceIds, cleanupState } from "../../scripts/ci/cleanup.ts";
 import { postgresSuperuserPassword, runPostgresAdmin } from "../../scripts/ci/postgres-admin.ts";
 import { withStateLock } from "../../scripts/ci/state-lock.ts";
+import { setEnvironment } from "../helpers/environment.ts";
 import { commandCalls, writeCommand } from "../helpers/fake-commands.ts";
 import { startFakePostgres, type FakePostgresQuery } from "../helpers/fake-postgres-server.ts";
 import { stopProcess } from "../helpers/stop-process.mjs";
@@ -63,6 +65,7 @@ async function laneFakePostgres(t: TestContext, onQuery?: FakePostgresQuery) {
 type ComposePostgresFixture = {
   id: string;
   kind: "compose-postgres";
+  status: string;
   owner: string;
   name: string;
   composeFile: string;
@@ -77,6 +80,7 @@ function failedDropState(port = 55434) {
   const server: ComposePostgresFixture = {
     id: "postgres-1",
     kind: "compose-postgres",
+    status: "ready",
     owner: prefix,
     name: "openclaw_ci_pg_failed_drop",
     composeFile: join(repositoryRoot, "compose.postgres.yaml"),
@@ -85,6 +89,7 @@ function failedDropState(port = 55434) {
   const database = {
     id: "database-1",
     kind: "postgres-database",
+    status: "ready",
     owner: prefix,
     name: "openclaw_ci_failed_drop",
     composeProject: "openclaw_ci_pg_failed_drop",
@@ -110,6 +115,7 @@ export function registerRoutingResetCase(): void {
     const server = {
       id: "postgres-1",
       kind: "compose-postgres",
+      status: "ready",
       owner: prefix,
       name: "openclaw_ci_pg_reset_case",
       composeFile: join(repositoryRoot, "compose.postgres.yaml"),
@@ -118,6 +124,7 @@ export function registerRoutingResetCase(): void {
     const database = {
       id: "database-1",
       kind: "postgres-database",
+      status: "ready",
       owner: prefix,
       name: "openclaw_k8s_reset_case",
       composeProject: server.name,
@@ -151,16 +158,46 @@ export function registerRoutingResetCase(): void {
     assert.deepEqual(postgres.queries(), []);
     assert.equal(await readFile(statePath, "utf8"), before);
 
-    await writeState(statePath, state);
+    // A reset can drop its ready copy while retaining the unfinished attempt.
+    const pending = {
+      ...database,
+      id: "database-2",
+      name: "openclaw_k8s_partial",
+      status: "planned",
+    };
+    const unfinished = { ...state, resources: [server, database, pending, cluster] };
+    await writeState(statePath, unfinished);
+    const reset = await runAsync(statePath, env, argv);
+    assert.deepEqual(postgres.queries(), [
+      'postgres\tDROP DATABASE IF EXISTS "openclaw_k8s_reset_case" WITH (FORCE)',
+    ]);
+    assert.equal(reset.status, 1, reset.stderr);
+    assert.match(reset.stderr, /full lane cleanup/);
+    assert.deepEqual(await readState(statePath), {
+      ...state,
+      resources: [server, pending, cluster],
+    });
+
+    // A separate reset containing only a ready copy still succeeds.
+    const next = { ...database, id: "database-3", name: "openclaw_k8s_next" };
+    await writeState(statePath, { ...state, resources: [server, next, cluster] });
     const result = await runAsync(statePath, env, argv);
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(postgres.queries(), [
       'postgres\tDROP DATABASE IF EXISTS "openclaw_k8s_reset_case" WITH (FORCE)',
+      'postgres\tDROP DATABASE IF EXISTS "openclaw_k8s_next" WITH (FORCE)',
     ]);
     // Reset preserves the server and cluster records without invoking a container engine.
     await assert.rejects(() => readFile(containerLog, "utf8"), { code: "ENOENT" });
     assert.deepEqual(await readState(statePath), { ...state, resources: [server, cluster] });
   });
+}
+
+function projectDisposal(server: ComposePostgresFixture) {
+  return [
+    `compose -f ${server.composeFile} -p ${server.name} down --volumes --remove-orphans`,
+    `volume ls -q --filter name=${server.name}_occ_postgres_data`,
+  ];
 }
 
 export function registerPostgresResourceCases(): void {
@@ -175,6 +212,14 @@ export function registerPostgresResourceCases(): void {
     );
     const statePath = join(root, "state.json");
     const state = failedDropState(postgres.port);
+    const [server, ready] = state.resources;
+    assert.ok(ready);
+    state.resources.push({
+      ...ready,
+      id: "database-2",
+      name: "openclaw_ci_partial",
+      status: "planned",
+    });
     const directory = join(root, `${state.resources[0].name}-bootstrap`);
     await mkdir(directory);
     await writeFile(join(directory, "init-local.sql"), "-- public bootstrap\n");
@@ -194,16 +239,234 @@ export function registerPostgresResourceCases(): void {
       'postgres\tDROP DATABASE IF EXISTS "openclaw_ci_failed_drop" WITH (FORCE)',
     ]);
     // The server still goes down after the failed drop.
-    assert.match(
-      await readFile(containerLog, "utf8"),
-      /^compose .* down --volumes --remove-orphans\n$/,
-    );
+    assert.deepEqual(await commandCalls(containerLog), projectDisposal(server));
     assert.deepEqual(await readState(statePath), {
       ...state,
       resources: state.resources.filter(({ id }) => id === "database-1"),
     });
     assert.equal((await stat(statePath)).mode & 0o777, 0o600);
     await assert.rejects(stat(directory), { code: "ENOENT" });
+
+    // The failed ready drop outlived the project. Retrying retires it without SQL.
+    setEnvironment(t, { OCC_DOCKER_BIN: docker });
+    await cleanupState(statePath);
+    assert.equal(postgres.queries().length, 1);
+    await assert.rejects(stat(statePath), { code: "ENOENT" });
+  });
+
+  test("a lost final DROP receipt blocks teardown until retirement is durable", async (t) => {
+    const root = await fixture(t);
+    const statePath = join(root, "state.json");
+    const log = join(root, "docker.log");
+    const docker = await writeCommand(root, "docker", "exit 1", { log });
+    setEnvironment(t, { OCC_DOCKER_BIN: docker });
+    const postgres = await laneFakePostgres(t);
+    const state = failedDropState(postgres.port);
+    await writeState(statePath, state);
+
+    // Fail journal replacement, leaving lock operations and the last saved row intact.
+    const rename = fs.rename;
+    const fault = t.mock.method(fs, "rename", async (...args: Parameters<typeof rename>) => {
+      if (args[1] === statePath) {
+        throw new Error("journal write refused");
+      }
+      return rename(...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(cleanupState(statePath), /journal write refused/);
+    } finally {
+      fault.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.equal(postgres.queries().length, 1);
+    assert.deepEqual(await commandCalls(log), []);
+    assert.deepEqual(await readState(statePath), state);
+
+    // SQL may retry until down starts. A nonzero down may already have released the port.
+    await assert.rejects(cleanupState(statePath), /down --volumes --remove-orphans failed/);
+    assert.deepEqual(await readState(statePath), {
+      ...state,
+      resources: [{ ...state.resources[0], status: "teardown" }],
+    });
+    await writeCommand(root, "docker", "exit 0");
+    await cleanupState(statePath);
+    assert.equal(postgres.queries().length, 2);
+    await assert.rejects(stat(statePath), { code: "ENOENT" });
+  });
+
+  test("a collision defers both database IDs to project disposal", async (t) => {
+    const root = await fixture(t);
+    const statePath = join(root, "state.json");
+    const postgres = await laneFakePostgres(t);
+    const state = failedDropState(postgres.port);
+    const [server, ready] = state.resources;
+    assert.ok(ready);
+
+    // A previous DROP may have succeeded without retiring its ready row.
+    // Neither ID proves which creation the name belongs to now.
+    for (const status of ["planned", "ready"]) {
+      const log = join(root, status + ".log");
+      const docker = await writeCommand(root, "docker", "exit 0", { log });
+      setEnvironment(t, { OCC_DOCKER_BIN: docker });
+      const other = { ...ready, id: "database-2", status };
+      const journal: typeof state = { ...state, resources: [server, ready, other] };
+      await writeState(statePath, journal);
+      for (const id of [ready.id, other.id]) {
+        await assert.rejects(cleanupResourceIds(statePath, [id]), /full lane cleanup/);
+      }
+      await assert.rejects(cleanupResourceIds(statePath, [server.id, other.id]), /unselected/);
+      assert.deepEqual(await readState(statePath), journal);
+      assert.deepEqual(await commandCalls(log), []);
+      await cleanupState(statePath);
+      assert.deepEqual(await commandCalls(log), projectDisposal(server));
+      await assert.rejects(stat(statePath), { code: "ENOENT" });
+      assert.deepEqual(postgres.queries(), []);
+    }
+  });
+
+  test("retire the project before down and recover without reusing its port", async (t) => {
+    const root = await fixture(t);
+    const statePath = join(root, "state.json");
+    const captured = join(root, "at-down.json");
+    const connecting = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const postgres = await startFakePostgres({
+      async beforeReady() {
+        if (postgres.sessions.length === 1) {
+          connecting.resolve();
+          await resume.promise;
+        }
+      },
+      onQuery: () => ({ error: "drop refused" }),
+    });
+    t.after(() => postgres.close());
+    const state = failedDropState(postgres.port);
+    const [server, ready] = state.resources;
+    assert.ok(ready);
+    const pending = { ...ready, id: "database-2", name: "openclaw_ci_partial", status: "planned" };
+    const mixed = {
+      ...state,
+      lane: "postgres-auth",
+      statePath,
+      resources: [server, ready, pending],
+    };
+    const retiring = { ...mixed, resources: [{ ...server, status: "teardown" }, ready, pending] };
+    await writeState(statePath, mixed);
+    const docker = await writeCommand(root, "docker", 'cp "$STATE" "$CAPTURED" && exit 1');
+    setEnvironment(t, { OCC_DOCKER_BIN: docker, STATE: statePath, CAPTURED: captured });
+
+    // Pause an unlocked cleanup after selection. A failed down can already
+    // have released the port by the time that connection becomes usable.
+    const selected = cleanupResourceIds(statePath, [ready.id]);
+    try {
+      await Promise.race([connecting.promise, selected]);
+      const failed = await runAsync(statePath, {});
+      assert.equal(failed.status, 1, failed.stderr);
+      assert.match(failed.stderr, /drop refused/);
+      assert.match(failed.stderr, /down --volumes --remove-orphans failed/);
+      assert.deepEqual(await readState(captured), retiring);
+      assert.deepEqual(await readState(statePath), retiring);
+    } finally {
+      resume.resolve();
+      await assert.rejects(selected, /changed during the drop/);
+    }
+
+    const prepared = await runAsync(statePath, {}, [
+      join(repositoryRoot, "scripts/ci/prepare.ts"),
+      "--lane",
+      "postgres-auth",
+      "--state",
+      statePath,
+      "--file",
+      "tests/integration/native-admin-session-postgres.test.ts",
+    ]);
+    assert.equal(prepared.status, 1, prepared.stderr);
+    assert.match(prepared.stderr, /PostgreSQL server is not ready/);
+    await assert.rejects(cleanupResourceIds(statePath, [ready.id]), /full lane cleanup/);
+
+    // Compose can return success with the volume still in use.
+    await writeCommand(
+      root,
+      "docker",
+      `if [ "$1" = volume ]; then echo ${server.name}_occ_postgres_data; fi`,
+    );
+    await assert.rejects(cleanupState(statePath), /volume remains/);
+    assert.deepEqual(await readState(statePath), retiring);
+    await writeCommand(root, "docker", 'if [ "$1" = volume ]; then exit 1; fi');
+    await assert.rejects(cleanupState(statePath), /volume ls .* failed/);
+    assert.deepEqual(await readState(statePath), retiring);
+    const log = join(root, "recovery.log");
+    await writeCommand(root, "docker", "exit 0", { log });
+    await cleanupState(statePath);
+    assert.deepEqual(await commandCalls(log), projectDisposal(server));
+    assert.deepEqual(postgres.queries(), [
+      'postgres\tDROP DATABASE IF EXISTS "openclaw_ci_failed_drop" WITH (FORCE)',
+    ]);
+    await assert.rejects(stat(statePath), { code: "ENOENT" });
+  });
+
+  test("cleanup requires the matching owned project to retire an unconfirmed database", async (t) => {
+    const root = await fixture(t);
+    const statePath = join(root, "state.json");
+    const postgres = await laneFakePostgres(t);
+    const state = failedDropState(postgres.port);
+    const [server, ready] = state.resources;
+    assert.ok(ready);
+    const { status: _status, ...database } = ready;
+    const directory = join(root, `${server.name}-bootstrap`);
+    const log = join(root, "docker.log");
+    const docker = await writeCommand(root, "docker", "exit 0", { log });
+    setEnvironment(t, { OCC_DOCKER_BIN: docker });
+    for (const entry of [database, { ...database, status: {} }]) {
+      const journal = { ...state, resources: [server, entry] };
+      await writeState(statePath, journal);
+      await assert.rejects(cleanupResourceIds(statePath, [entry.id]), /full lane cleanup/);
+      assert.deepEqual(await readState(statePath), journal);
+    }
+    for (const [resources, refusal] of [
+      [[database], /full lane cleanup/],
+      [[server, { ...database, id: server.id }], /IDs must be unique/],
+      [[server, { ...database, owner: "openclaw-ci-other" }], /another prefix/],
+      [[server, { ...database, name: "unowned" }], /unowned database/],
+      [[server, { ...ready, port: server.port + 1 }], /owned PostgreSQL project/],
+      [[{ ...server, status: "planned" }, ready], /owned PostgreSQL project/],
+      [[server, { ...server, id: "other" }, ready], /owned PostgreSQL project/],
+      // Bootstrap cleanup can return early without running Compose.
+      [[{ ...server, directory, directoryCreated: false }, database], /owned PostgreSQL project/],
+    ] as const) {
+      const journal = { ...state, resources };
+      await writeState(statePath, journal);
+      await assert.rejects(cleanupState(statePath), refusal);
+      assert.deepEqual(await readState(statePath), journal);
+    }
+    assert.deepEqual(await commandCalls(log), []);
+    assert.deepEqual(postgres.queries(), []);
+  });
+
+  test("a drop before the lock cannot retire a changed database entry", async (t) => {
+    const root = await fixture(t);
+    setEnvironment(t, { OCC_DOCKER_BIN: join(root, "must-not-run") });
+    const statePath = join(root, "state.json");
+    // Replace the entry while the drop is in flight, before cleanup rereads the journal.
+    const postgres = await laneFakePostgres(t, async () => {
+      await withStateLock(statePath, () => writeState(statePath, replacement), {
+        timeoutMs: 2_000,
+      });
+    });
+    const state = failedDropState(postgres.port);
+    const [server, database] = state.resources;
+    assert.ok(database);
+    const replacement = {
+      ...state,
+      resources: [server, { ...database, name: "openclaw_ci_other" }],
+    };
+    await writeState(statePath, state);
+    await assert.rejects(cleanupResourceIds(statePath, [database.id]), /changed during the drop/);
+    assert.deepEqual(await readState(statePath), replacement);
+    assert.deepEqual(postgres.queries(), [
+      'postgres\tDROP DATABASE IF EXISTS "openclaw_ci_failed_drop" WITH (FORCE)',
+    ]);
   });
 
   for (const location of ["unrelated-name", "matching-name-under-other-parent"]) {
@@ -255,7 +518,10 @@ export function registerPostgresResourceCases(): void {
       await readFile(join(directory, "init-local.sql"), "utf8"),
       "-- public bootstrap\n",
     );
-    assert.deepEqual(await readState(statePath), state);
+    assert.deepEqual(await readState(statePath), {
+      ...state,
+      resources: [{ ...state.resources[0], status: "teardown" }],
+    });
   });
 
   for (const directoryCreated of [false, true]) {

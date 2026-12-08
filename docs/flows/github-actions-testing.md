@@ -1,7 +1,7 @@
 ---
 created: 2026-09-04
-updated: "2026-12-03 16:35"
-last_updated_session: "authoring-run/46f309af-fac9-44c6-b669-1bbf087f08f4"
+updated: "2026-12-07 04:42"
+last_updated_session: "authoring-run/af90c189-0648-4813-b468-ccfb7ff33cda"
 ---
 
 # GitHub Actions testing flow
@@ -243,7 +243,14 @@ resources and private environment values. Export, upload or runner failure can p
 `diagnostics-<artifact-prefix>-<lane>-attempt-<N>` preserves fixture bootstrap
 diagnostics through cluster/private-state cleanup.
 
-Per-file cleanup releases databases. After namespace removal,
+Reset drops only a uniquely recorded `ready` database on a ready project.
+Refusal and reply loss can leave identical planned entries. Retry
+[lane cleanup](../testing/postgresql.md#version-worker-tests) on the same engine.
+`cleanupComposePostgres` records `teardown` before stopping a ready server.
+With database rows outstanding, it checks volume removal before retiring
+uncertain entries.
+
+After namespace removal,
 `scripts/ci/reset-k3d-model.ts:main` locks the journal, rejects duplicate IDs,
 and delegates database cleanup and ownership checks to `cleanupResourceIds`.
 Job cleanup removes owned resources, including Collector objects and logs.
@@ -298,6 +305,8 @@ awaits an approved resource ledger.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 04:42: Explain recovery after uncertain database creation. (authoring-run/af90c189-0648-4813-b468-ccfb7ff33cda - d20a42a4e5be5d9158037d42b58a820111a29b7c)
 
 - 2026-12-03 16:35: Trace registry handoff. (authoring-run/46f309af-fac9-44c6-b669-1bbf087f08f4 - f582e3f8509673237c7267dedd08c4c5b153ae2d)
 
@@ -404,17 +413,5 @@ awaits an approved resource ledger.
 - 2026-11-10 17:37: Admit eligible Full Integration work before acquiring its execution lock. (authoring-run/9f72faf1-4740-48d3-8519-5d38e749b961 - c6541831756ae40d0485d16d8f0ffeab9851372d)
 
 - 2026-11-10 16:48: Consolidate native proof diagnostics and clarify observation limits. (authoring-run/62ff26b1-e2b9-4035-a938-e86a07a423b7 - faf4426fba16f164353970c5eaebd4b6b41b60f4)
-
-- 2026-11-10 16:26: Reconcile installation receipts and cleanup coverage. (authoring-run/b99ad0c3-5ba1-40a6-8719-e0216a7c49a8 - 9641a352044b81f1f00afc40870ba54cccdefa75)
-
-- 2026-11-10 16:05: Preserve cleanup failures across missing-state retries. (authoring-run/9259c9bd-8e96-4172-ba73-d945dedd0c0e - ef14f2ab13e47d703fd4bddac3c1862de65b0092)
-
-- 2026-11-10 16:02: Document installation receipt retention. (authoring-run/a06db5de-e6ec-40b7-811e-7f04ff14b7e2 - 242eed4481d16c13227383acd8b58c4d8757ae1f)
-
-- 2026-11-10 15:47: Require final lane cleanup evidence for execution coverage. (authoring-run/8af45432-2706-4ed9-aafd-7750cfea1905 - 60dba17cf36b796aee257e61499803b5dacc5a8c)
-
-- 2026-11-10 13:06: Admit navigation in docs-only CI. (authoring-run/3fcf2723-e440-4ce4-8994-00066241bc2b - 554857e441d9348adfac651bd382c17ffef67c8d)
-
-- 2026-11-10 12:53: Trace cache observations. (authoring-run/9ff30b3c-1145-4acb-9fa3-8a4eb3a5e594 - dd7a47c0e1d7428068bdc79d311ceb07fbea767f)
 
 [GitHub Actions testing documentation history](github-actions-testing/history.md) preserves the older dated entries.
