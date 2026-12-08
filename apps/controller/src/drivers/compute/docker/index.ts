@@ -294,6 +294,8 @@ function gatewayPasswordEnvironmentReference(
 }
 
 export const GATEWAY_RUNTIME_ENTRYPOINT = gatewayRuntimeEntrypoint(false);
+// The launcher of a Gateway in managed mode, the default for a new Agent.
+export const MANAGED_GATEWAY_RUNTIME_ENTRYPOINT = gatewayRuntimeEntrypoint(true);
 
 function gatewayRuntimeEntrypoint(managedMode: boolean): string {
   return String.raw`
