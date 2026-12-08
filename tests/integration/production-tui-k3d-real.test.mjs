@@ -625,6 +625,10 @@ test(
         codexImage: images.runtime,
         cluster: `production-tui-${suffix}`,
       });
+      if (!rehearsal) {
+        // Only the TUI scenario creates a model Credential Source on this Installation.
+        Object.assign(configuration.drivers, { token_service: { id: "occ", configuration: {} } });
+      }
       // The native TUI runs as a second OpenClaw process inside the gateway container.
       configuration.drivers.compute.configuration.resources.gateway.limits.memory =
         productionGatewayMemoryLimit;
