@@ -7700,6 +7700,30 @@ export class KubernetesComputeDriver implements ComputeDriver {
         earlierDocuments.push(JSON.stringify(rendering));
       }
     }
+    // Before managed Box Agents defaulted skills.allowBundled to an empty list, Compute
+    // rendered them without injecting allowBundled: []. A revision retained across the
+    // upgrade keeps that immutable document.
+    if (revision.credentialDeployment?.driver.implementation === "strands-box") {
+      const withoutBundledDefault = this.projectGatewayRevision(
+        revision,
+        repositoryConsumer?.role,
+        !this.preparedRepositoryIngress,
+        false,
+      ).admittedRevision;
+      const rendering = gatewayConfigurationDocument(
+        withoutBundledDefault,
+        nativeRuntime,
+        pluginRuntime?.runtime,
+        runtimeAuditEnabled,
+      );
+      if (!isDeepStrictEqual(rendering, nativeDocument)) {
+        earlierDocuments.push(JSON.stringify(rendering));
+        const beforeLanBind = gatewayDocumentBeforeLanBind(nativeConfiguration, rendering);
+        if (beforeLanBind !== undefined) {
+          earlierDocuments.push(beforeLanBind);
+        }
+      }
+    }
     const lanBindDocument = gatewayDocumentBeforeLanBind(nativeConfiguration, nativeDocument);
     if (lanBindDocument !== undefined) {
       earlierDocuments.push(lanBindDocument);
@@ -15177,6 +15201,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     revision: AgentRevision,
     repositoryRole: "gateway" | "agent" | undefined,
     includeRestSkill = !this.preparedRepositoryIngress,
+    hideBoxBundledSkills = true,
   ): { nativeConfiguration: OpenClawConfigurationDocument; admittedRevision: AgentRevision } {
     let nativeConfiguration =
       repositoryRole !== "gateway"
@@ -15187,7 +15212,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       revision.credentialDeployment?.driver.implementation === "strands-box"
         ? BOX_SKILLS_DIRECTORY
         : undefined;
-    if (skillsDirectory !== undefined) {
+    if (skillsDirectory !== undefined && hideBoxBundledSkills) {
       nativeConfiguration = withoutBundledSkills(nativeConfiguration);
     }
     if (isNativeStagedRepositoryRevision(revision)) {
