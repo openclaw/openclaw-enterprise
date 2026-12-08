@@ -539,6 +539,62 @@ export function registerExternalGatewayTrustCase({
 
 export function registerPrivateGatewayCertificateProfileCase(): void {
   test(
+    "private Gateway qualification issuer can retain the installed root trust",
+    tooling,
+    async () => {
+      const automatic = await resources((await render(gatewayRoutingValues)).stdout);
+      const root = automatic.find(
+        (object) => object.kind === "Certificate" && asRecord(object.spec)?.isCA === true,
+      );
+      assert.ok(root, "Expected the automatic private root Certificate");
+      const rootSpec = asRecord(root.spec);
+      assert.ok(rootSpec);
+      assert.deepEqual(rootSpec.privateKey, {
+        algorithm: "ECDSA",
+        size: 256,
+        rotationPolicy: "Never",
+      });
+      assert.equal(typeof rootSpec.secretName, "string");
+      const selected = await resources(
+        (
+          await render({
+            ...gatewayRoutingValues,
+            "gatewayRouting.private.issuerRef.name": "qa-private-ca",
+            "gatewayRouting.private.issuerRef.kind": "Issuer",
+            "gatewayRouting.private.caSecretName": String(rootSpec.secretName),
+            "gatewayRouting.private.caSecretKey": "tls.crt",
+            "gatewayRouting.private.certificateProfile": "ecdsa-p384-sha384-v1",
+          })
+        ).stdout,
+      );
+      const certificateName = `${productionGatewayName}-tls`;
+      const before = resourceSpec(automatic, "Certificate", certificateName, leafCertificateSpec);
+      const after = resourceSpec(selected, "Certificate", certificateName, leafCertificateSpec);
+      assert.deepEqual(after.issuerRef, {
+        name: "qa-private-ca",
+        kind: "Issuer",
+        group: "cert-manager.io",
+      });
+      assert.equal(after.secretName, before.secretName);
+      assert.deepEqual(after.dnsNames, before.dnsNames);
+      assert.equal(after.duration, before.duration);
+      assert.equal(after.renewBefore, before.renewBefore);
+      for (const component of ["api", "worker"]) {
+        const pod = (objects: ChartResource[]) =>
+          resourceSpec(objects, "Deployment", `openclaw-enterprise-${component}`, deploymentSpec)
+            .template.spec;
+        assert.deepEqual(
+          pod(selected).volumes.find(({ name }) => name === "gateway-ca"),
+          pod(automatic).volumes.find(({ name }) => name === "gateway-ca"),
+        );
+        assert.deepEqual(
+          pod(selected).containers.find(({ name }) => name === component)?.env,
+          pod(automatic).containers.find(({ name }) => name === component)?.env,
+        );
+      }
+    },
+  );
+  test(
     "private Gateway certificate profile preserves defaults and requests the external leaf",
     tooling,
     async (t) => {

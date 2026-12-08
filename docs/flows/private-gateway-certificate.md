@@ -1,7 +1,7 @@
 ---
 created: "2026-12-07"
 updated: "2026-12-07"
-last_updated_session: "authoring-run/8ecd78ea-ceef-4be5-9fca-efac1d93082b"
+last_updated_session: "authoring-run/606a0c06-a5fd-4aea-b00a-399f6579a1de"
 ---
 
 # Private Gateway certificate flow
@@ -54,8 +54,10 @@ renders the same leaf Certificate name, DNS SAN, issuer reference, TLS Secret,
 2,160-hour duration and 720-hour renewal window. The named profile adds ECDSA
 P-384, PKCS#8, `Always` key rotation, SHA-384 and server-auth usages. With an
 empty profile, the generated P-256 root and both issuer modes are unchanged.
-cert-manager must honor the request; unsupported issuer policy can leave the
-Certificate unready.
+The requested SHA-384 algorithm controls the CSR signature. The issuing CA's
+signing key and policy determine the certificate signature, so qualify the
+issued certificate as well as the request. Unsupported issuer policy can leave
+the Certificate unready or produce a certificate outside the selected profile.
 
 ### 3. Deliver public trust and serve the certificate
 
@@ -129,11 +131,16 @@ Secret names and renewal times, and refuses incomplete or unknown profiles.
 node --test tests/integration/production-kubernetes-packaging.test.mjs
 ```
 
-The Kubernetes/Codex QA scenario `private-gateway-certificate` uses the shipped
-installation's real cert-manager CA issuer and public trust. It applies the
-chart-rendered leaf, checks the certificate served by Envoy with normal TLS
-verification, reads a native workspace file through OCC, renews with a different
-key, and restores the original Certificate spec in cleanup. Run it through the
+The Kubernetes/Codex QA scenario `private-gateway-certificate` creates a
+disposable P-384 intermediate CA beneath the installation's existing CA. It
+checks the intermediate's public key and signature chain before applying the
+chart-rendered leaf through that issuer. Both issuance paths share the existing
+trust anchor; the original CA, OCC trust and Harness snapshots stay unchanged.
+The scenario checks the SHA-384 leaf served by Envoy with normal TLS verification,
+reads a native workspace file through OCC and renews with a different key.
+Cleanup first restores the original Certificate spec and proves native access,
+then deletes the disposable issuer, CA Certificate and signing Secret. Failed
+recovery retains the run-owned installation. Run it through the
 [QA matrix](../testing/ci.md#qa-matrix) with the installation and model prerequisites.
 It establishes compatibility for the exact images and supplier versions in that
 run; it does not designate a supported release or qualify a production CA.
@@ -160,4 +167,5 @@ qualification; ordinary CI continues to generate its local certificate.
 
 ## Changelog
 
+- 2026-12-07 23:54: Qualify the leaf with a disposable P-384 intermediate while retaining the installed trust anchor (authoring-run/606a0c06-a5fd-4aea-b00a-399f6579a1de - b1004c5303ed31855834c0551478324ac45031cd)
 - 2026-12-07 21:11: Document the accompanying private leaf profile and unchanged native trust boundary (authoring-run/8ecd78ea-ceef-4be5-9fca-efac1d93082b - d57d8c537529bd9d7f59d4e4a571eff210ca80c8)

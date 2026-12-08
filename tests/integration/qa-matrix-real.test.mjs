@@ -24,6 +24,8 @@ async function verifyPrivateGatewayCertificate(f, agent) {
   const name = gateway.spec.listeners.find(({ name }) => name === "https").tls.certificateRefs[0]
     .name;
   const original = await f.resource("certificate", name, namespace);
+  assert.equal(original.spec.issuerRef.kind ?? "Issuer", "Issuer");
+  assert.equal(original.spec.issuerRef.group ?? "cert-manager.io", "cert-manager.io");
   const issuer = await f.resource("issuer", original.spec.issuerRef.name, namespace);
   assert.ok(issuer.spec.ca?.secretName, "The disposable installation must have its own CA issuer");
   const publicCertificate = async (secret) =>
@@ -43,6 +45,33 @@ async function verifyPrivateGatewayCertificate(f, agent) {
     );
   const ca = await publicCertificate(issuer.spec.ca.secretName);
   const originalLeaf = await publicCertificate(original.spec.secretName);
+  assert.equal(originalLeaf.verify(ca.publicKey), true);
+  const qualificationName = `qa-private-ca-${randomUUID()}`;
+  const qualificationRef = {
+    name: qualificationName,
+    kind: "Issuer",
+    group: "cert-manager.io",
+  };
+  const ready = (object) =>
+    object.status?.conditions?.some(({ type, status }) => type === "Ready" && status === "True");
+  const waitForReady = (kind, resourceName) =>
+    f.waitFor(`${kind}/${resourceName} Ready`, async () => {
+      const object = await f.resource(kind, resourceName, namespace);
+      return ready(object) ? object : undefined;
+    });
+  const assertQualificationAbsent = async (kind) => {
+    const found = await f.kubectl(
+      "-n",
+      namespace,
+      "get",
+      kind,
+      qualificationName,
+      "--ignore-not-found=true",
+      "-o",
+      "name",
+    );
+    assert.equal(found.trim(), "");
+  };
   const servedCertificate = async () => {
     const encoded = await f.kubectl(
       "-n",
@@ -64,23 +93,18 @@ async function verifyPrivateGatewayCertificate(f, agent) {
     );
     return new X509Certificate(Buffer.from(encoded.trim(), "base64"));
   };
-  const waitForLeaf = (previous, profile) =>
+  const waitForLeaf = (previous, profile, signingCa) =>
     f.waitFor("private Gateway issued and served certificate", async () => {
       try {
         const certificate = await f.resource("certificate", name, namespace);
-        if (
-          !certificate.status?.conditions?.some(
-            ({ type, status }) => type === "Ready" && status === "True",
-          )
-        )
-          return undefined;
+        if (!ready(certificate)) return undefined;
         const leaf = await publicCertificate(original.spec.secretName);
         if (
           (previous && leaf.serialNumber === previous.serialNumber) ||
           (await servedCertificate()).fingerprint256 !== leaf.fingerprint256
         )
           return undefined;
-        assert.equal(leaf.verify(ca.publicKey), true);
+        if (!leaf.verify(signingCa.publicKey)) return undefined;
         assert.equal(leaf.checkHost(original.spec.dnsNames[0]), original.spec.dnsNames[0]);
         if (
           !profile &&
@@ -112,7 +136,87 @@ async function verifyPrivateGatewayCertificate(f, agent) {
   };
   let current = originalLeaf;
   let renewed;
+  let qualificationCa;
+  let recovered = false;
+  let ownsQualification = false;
+  let leafChanged = false;
+  const recover = async () => {
+    if (recovered) return;
+    try {
+      if (leafChanged) {
+        await f.apply(restore);
+      }
+      await waitForLeaf(undefined, false, ca);
+      assert.deepEqual(await f.api("GET", path), before);
+      assert.equal(
+        (await publicCertificate(issuer.spec.ca.secretName)).fingerprint256,
+        ca.fingerprint256,
+      );
+      if (ownsQualification) {
+        // Never remove the signing path until the original leaf is served and
+        // fresh native access has proved recovery. Failed recovery retains the
+        // disposable installation and its issuer for diagnosis.
+        for (const kind of ["issuer", "certificate", "secret"]) {
+          await f.kubectl(
+            "-n",
+            namespace,
+            "delete",
+            kind,
+            qualificationName,
+            "--ignore-not-found=true",
+          );
+          await assertQualificationAbsent(kind);
+        }
+      }
+      recovered = true;
+    } catch (error) {
+      f.retained = true;
+      throw error;
+    }
+  };
+  f.resources.after(recover);
   try {
+    for (const kind of ["issuer", "certificate", "secret"]) {
+      await assertQualificationAbsent(kind);
+    }
+    ownsQualification = true;
+    // The CA issuer chooses the leaf certificate signature from its signing
+    // key. A P-384 intermediate under the existing root supports SHA-384 while
+    // both issuance paths retain the same already-distributed trust anchor.
+    await f.apply({
+      apiVersion: "cert-manager.io/v1",
+      kind: "Certificate",
+      metadata: { name: qualificationName, namespace },
+      spec: {
+        isCA: true,
+        commonName: qualificationName,
+        secretName: qualificationName,
+        duration: "2160h",
+        renewBefore: "720h",
+        privateKey: {
+          algorithm: "ECDSA",
+          size: 384,
+          encoding: "PKCS8",
+          rotationPolicy: "Never",
+        },
+        usages: ["cert sign", "crl sign"],
+        issuerRef: original.spec.issuerRef,
+      },
+    });
+    await waitForReady("certificate", qualificationName);
+    qualificationCa = await publicCertificate(qualificationName);
+    assert.equal(qualificationCa.ca, true);
+    assert.equal(qualificationCa.publicKey.asymmetricKeyDetails?.namedCurve, "secp384r1");
+    assert.equal(qualificationCa.verify(ca.publicKey), true);
+    await f.apply({
+      apiVersion: "cert-manager.io/v1",
+      kind: "Issuer",
+      metadata: { name: qualificationName, namespace },
+      spec: { ca: { secretName: qualificationName } },
+    });
+    await waitForReady("issuer", qualificationName);
+    assert.equal((await servedCertificate()).fingerprint256, originalLeaf.fingerprint256);
+    assert.deepEqual(await f.api("GET", path), before);
     const rendered = await f.run(process.env.OCC_HELM_BIN ?? "helm", [
       "template",
       "openclaw-enterprise",
@@ -122,7 +226,7 @@ async function verifyPrivateGatewayCertificate(f, agent) {
       "--values",
       valuesPath,
       "--set-string",
-      `gatewayRouting.private.issuerRef.name=${original.spec.issuerRef.name}`,
+      `gatewayRouting.private.issuerRef.name=${qualificationName}`,
       "--set-string",
       "gatewayRouting.private.issuerRef.kind=Issuer",
       "--set-string",
@@ -138,13 +242,17 @@ async function verifyPrivateGatewayCertificate(f, agent) {
       (object) => object?.kind === "Certificate" && object.metadata?.name === name,
     );
     assert.ok(leaf, "The actual chart must produce the selected private Certificate");
-    // Apply only this chart-produced leaf to the run-owned installation. Its
-    // original CA/Issuer remain available for recovery; no signing key is read.
+    assert.deepEqual(leaf.spec.issuerRef, qualificationRef);
+    assert.equal(leaf.spec.secretName, original.spec.secretName);
+    assert.deepEqual(leaf.spec.dnsNames, original.spec.dnsNames);
+    // Apply only the real chart's leaf. The automatic root and both public
+    // trust consumers remain unchanged; no signing key is read.
+    leafChanged = true;
     await f.apply(leaf);
-    current = await waitForLeaf(current, true);
+    current = await waitForLeaf(current, true, qualificationCa);
     assert.deepEqual(await f.api("GET", path), before);
     await f.kubectl("-n", namespace, "delete", "secret", original.spec.secretName);
-    renewed = await waitForLeaf(current, true);
+    renewed = await waitForLeaf(current, true, qualificationCa);
     assert.notEqual(
       renewed.publicKey.export({ type: "spki", format: "der" }).toString("hex"),
       current.publicKey.export({ type: "spki", format: "der" }).toString("hex"),
@@ -152,8 +260,7 @@ async function verifyPrivateGatewayCertificate(f, agent) {
     current = renewed;
     assert.deepEqual(await f.api("GET", path), before);
   } finally {
-    await f.apply(restore);
-    await waitForLeaf(current === originalLeaf ? undefined : current, false);
+    await recover();
   }
   assert.deepEqual(await f.api("GET", path), before);
   assert.equal(
@@ -164,8 +271,10 @@ async function verifyPrivateGatewayCertificate(f, agent) {
     agentId: agent.id,
     originalSerial: originalLeaf.serialNumber,
     renewedSerial: renewed?.serialNumber,
+    qualificationIssuerFingerprint: qualificationCa?.fingerprint256,
+    unchangedTrustAnchor: ca.fingerprint256,
     CAUnchanged: true,
-    restored: true,
+    restored: recovered,
   });
 }
 
