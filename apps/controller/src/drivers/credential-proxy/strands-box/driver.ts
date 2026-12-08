@@ -562,6 +562,7 @@ function stagedSourcesFromManifest(raw: string): readonly ManifestStagedSource[]
 /** Delivery only. Stock Box handles authorized provider requests inside the Pod. */
 export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
   readonly capability = "credential_proxy" as const;
+  readonly requiresRuntimeRetirementForWithdrawal = true as const;
   readonly id: string;
   readonly implementation: string;
   private readonly sandbox: StrandsBoxSandboxDriver;
@@ -923,6 +924,11 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     context: CredentialDeploymentContext,
     expected: CredentialDeploymentConfiguration,
   ): Promise<CredentialDeploymentReadiness> {
+    const { sandboxId, ...deployment } = expected.targetRef;
+    this.requireDeployment(context, deployment);
+    if (!sandboxId) {
+      refuse();
+    }
     const target = await this.sandbox.stagedTarget(context, expected);
     const observed = target.status
       ? await this.observedMaterial(context, expected, target)

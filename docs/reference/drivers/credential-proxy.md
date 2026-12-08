@@ -37,10 +37,11 @@ defines the canonical `CredentialProxyDriver` contract, which extends `Driver`.
 
 ### Properties
 
-| Property                                                                           | Requirement | Value and meaning                                    |
-| ---------------------------------------------------------------------------------- | ----------- | ---------------------------------------------------- |
-| <a id="property-id"></a>`id`, <a id="property-implementation"></a>`implementation` | Required    | Identify the selected Driver and its implementation. |
-| <a id="property-capability"></a>`capability`                                       | Required    | `credential_proxy`; native managed delivery.         |
+| Property                                                                                                 | Requirement | Value and meaning                                                                                                                                                                                                                   |
+| -------------------------------------------------------------------------------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| <a id="property-id"></a>`id`, <a id="property-implementation"></a>`implementation`                       | Required    | Identify the selected Driver and its implementation.                                                                                                                                                                                |
+| <a id="property-capability"></a>`capability`                                                             | Required    | `credential_proxy`; native managed delivery.                                                                                                                                                                                        |
+| <a id="property-requires-runtime-retirement-for-withdrawal"></a>`requiresRuntimeRetirementForWithdrawal` | Optional    | Set `true` when staged bindings drop only at runtime stop. Withdrawals wait for retirement, maintenance reads `observeCredentialDeployment` behind a pending non-model withdrawal, and terminal credential failures retire the Pod. |
 
 Each staged [request match](../../../packages/contracts/src/deployment-request-match.ts) selects an executable (`binary`) or every Agent process (`subject: "agent"`). OCC and PostgreSQL reject missing or mixed subject kinds and require network coverage for each injection request with the same subject.
 

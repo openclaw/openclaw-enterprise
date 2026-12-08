@@ -1108,6 +1108,146 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
         sandboxId,
       );
       const writes = fixture.writes.length;
+      const writesOnPairedClient = pairedWrites;
+      // Ready-status read reuses the maintenance verdict and performs zero writes through either client.
+      assert.deepEqual(
+        await compute.observeCredentialDeployment(revision, new AbortController().signal),
+        { state: "ready" },
+      );
+      assert.equal(fixture.writes.length, writes);
+      assert.equal(pairedWrites, writesOnPairedClient);
+      await assert.rejects(
+        compute.observeCredentialDeployment(
+          { ...revision, compute: { ...revision.compute, id: "other-compute" } },
+          new AbortController().signal,
+        ),
+        /another Compute Driver/,
+      );
+      // A Terminating Namespace returns undefined instead of evaluating the deployment as failed.
+      const readNamespace = fixture.clients.core.readNamespace as (request: {
+        name: string;
+      }) => Promise<Record<string, unknown>>;
+      const statusSpy = t.mock.method(proxy, "getDeploymentStatus");
+      Object.assign(fixture.clients.core, {
+        async readNamespace(request: { name: string }) {
+          return {
+            ...(await readNamespace(request)),
+            status: { phase: "Terminating" },
+          };
+        },
+      });
+      try {
+        assert.equal(
+          await compute.observeCredentialDeployment(revision, new AbortController().signal),
+          undefined,
+        );
+        assert.equal(statusSpy.mock.callCount(), 0);
+      } finally {
+        Object.assign(fixture.clients.core, { readNamespace });
+        statusSpy.mock.restore();
+      }
+      // Execution admission, Proxy ownership, registration, and pairing are enforced before reading.
+      for (const [badRevision, expectedError] of [
+        [
+          {
+            ...revision,
+            executionAdmission: { mode: "standalone" as const, version: 7 as 8 },
+          },
+          /Missing or unsupported durable execution admission/,
+        ],
+        [
+          {
+            ...revision,
+            executionAdmission: { mode: "unprotected" as const, version: 2 as const },
+          },
+          /Staged credential deployment requires its own execution admission/,
+        ],
+        [
+          {
+            ...revision,
+            credentialDeployment: {
+              ...revision.credentialDeployment!,
+              proxyDriverId: "other-proxy",
+            },
+          },
+          DependencyUnavailableError,
+        ],
+        [
+          {
+            ...revision,
+            credentialDeployment: {
+              ...revision.credentialDeployment!,
+              driver: {
+                ...revision.credentialDeployment!.driver,
+                configurationId: sha256Hex("other-configuration"),
+              },
+            },
+          },
+          /pinned to another staged Driver registration/,
+        ],
+      ] as const) {
+        await assert.rejects(
+          compute.observeCredentialDeployment(badRevision, new AbortController().signal),
+          expectedError,
+        );
+      }
+      // An unpaired Strands Box Proxy with the exact same driver registration is rejected.
+      const unpairedSandbox = new StrandsBoxSandboxDriver(stagedOptions, {
+        id: driver.id,
+        authentication: { mode: "inCluster" },
+        routing: gatewayRouting,
+        dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
+      });
+      const unpairedProxy = new StrandsBoxCredentialProxyDriver(unpairedSandbox);
+      const savedDelivery = Reflect.get(compute, "credentialDeliveryRegistration") as
+        { ref: unknown; require: (capability: string) => unknown } | undefined;
+      assert.ok(savedDelivery);
+      Reflect.set(compute, "credentialDeliveryRegistration", {
+        ref: savedDelivery.ref,
+        require: (capability: string) =>
+          capability === "credential_proxy" ? unpairedProxy : savedDelivery.require(capability),
+      });
+      try {
+        await assert.rejects(
+          compute.observeCredentialDeployment(revision, new AbortController().signal),
+          DependencyUnavailableError,
+        );
+      } finally {
+        Reflect.set(compute, "credentialDeliveryRegistration", savedDelivery);
+      }
+      // StrandsBoxCredentialProxyDriver.getDeploymentStatus enforces requireDeployment.
+      await assert.rejects(
+        proxy.getDeploymentStatus(
+          {
+            ...context,
+            revision: {
+              ...revision,
+              credentialDeployment: {
+                ...revision.credentialDeployment!,
+                proxyDriverId: "other-proxy",
+              },
+            },
+          },
+          expected,
+        ),
+        /does not match the admitted execution/,
+      );
+      await assert.rejects(
+        proxy.getDeploymentStatus(context, {
+          ...expected,
+          targetRef: { ...expected.targetRef, agentId: "other-agent" },
+        }),
+        /does not match the admitted execution/,
+      );
+      await assert.rejects(
+        proxy.getDeploymentStatus(context, {
+          ...expected,
+          targetRef: { ...expected.targetRef, sandboxId: "" },
+        }),
+        /does not match the admitted execution/,
+      );
+      assert.equal(fixture.writes.length, writes);
+      assert.equal(pairedWrites, writesOnPairedClient);
       assert.equal((await fixture.prepare(revision, maintenance)).ready, true);
       await fixture.activate(revision, maintenance);
       const diagnosticKey = "Service/" + name + "-status";
