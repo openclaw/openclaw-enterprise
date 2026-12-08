@@ -24,6 +24,7 @@ import {
 } from "@openclaw-enterprise/contracts";
 import {
   ActivationPendingError,
+  CredentialDeploymentFailedError,
   CredentialWithdrawalRefusedError,
   DependencyUnavailableError,
   ResourceStateConflictError,
@@ -562,6 +563,7 @@ function stagedSourcesFromManifest(raw: string): readonly ManifestStagedSource[]
 /** Delivery only. Stock Box handles authorized provider requests inside the Pod. */
 export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
   readonly capability = "credential_proxy" as const;
+  readonly requiresRuntimeRetirementForWithdrawal = true as const;
   readonly id: string;
   readonly implementation: string;
   private readonly sandbox: StrandsBoxSandboxDriver;
@@ -691,12 +693,23 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
         }
         continue;
       }
-      // A held launcher needs its exact immutable seed. Only a released launcher reloads Git.
-      if (
-        target.status?.released === true &&
-        isRotatingSourceType(bindingSourceType(context, delivery.sourceId))
-      ) {
+      const rotating = isRotatingSourceType(bindingSourceType(context, delivery.sourceId));
+      // Custody that still holds this token gives its own deadline, which a shortened
+      // or closed token has moved earlier.
+      const seedExpiry = Math.min(
+        Date.parse(delivery.expiresAt ?? ""),
+        status.expiresAt === undefined ? Infinity : Date.parse(status.expiresAt),
+      );
+      if (rotating && target.status?.released === true) {
         rotations.push({ sourceRef, delivery, before: status.gitDelivery });
+      } else if (rotating && seedExpiry > Date.now()) {
+        // A renewal of a rotating Source can land while the launcher is held. Custody
+        // verified this immutable seed when it was written, and the Source is still
+        // ready and in scope. Release before the seed expires; after release the
+        // refresh Secret delivers the renewal and custody verifies it.
+        if (releaseBefore !== "mismatch") {
+          releaseBefore = Math.min(releaseBefore, seedExpiry);
+        }
       } else {
         states.push("changed");
       }
@@ -814,8 +827,8 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     }
     const target = await this.sandbox.stagedTarget(context, input);
     const installed = await this.observedMaterial(context, input, target);
-    if (installed && !installed.current) {
-      refuse();
+    if (installed && !installed.current && !installed.pending) {
+      throw new CredentialDeploymentFailedError("CREDENTIAL_SOURCE_VERSION_CHANGED");
     }
     if (!installed) {
       if (target.status) {
@@ -901,6 +914,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
       if (!observed?.current || (acknowledged !== "lost" && observed.uid !== acknowledged.uid)) {
         throw new DependencyUnavailableError("Cannot confirm the Box credential projection.");
       }
+      await this.sandbox.nudgeLauncher(retained, "material");
     }
     return {
       credentialProjections: policy.bindings.map((binding) => stockCredentialProjection(binding)),
@@ -911,6 +925,11 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     context: CredentialDeploymentContext,
     expected: CredentialDeploymentConfiguration,
   ): Promise<CredentialDeploymentReadiness> {
+    const { sandboxId, ...deployment } = expected.targetRef;
+    this.requireDeployment(context, deployment);
+    if (!sandboxId) {
+      refuse();
+    }
     const target = await this.sandbox.stagedTarget(context, expected);
     const observed = target.status
       ? await this.observedMaterial(context, expected, target)

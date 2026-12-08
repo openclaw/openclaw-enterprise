@@ -222,6 +222,12 @@ export function registerStartupYamlInputCases({
     });
     assert.ok(loaded);
     assert.equal(loaded.installation.occ.cluster, "production-west");
+    // An Installation cannot opt every deployment into development mode.
+    await writeFile(path, yaml.replace("production-west", "production-west\n  development: true"));
+    await assert.rejects(
+      loadInstallationConfiguration({ mode: "production", environment: { OCC_CONFIG_PATH: path } }),
+      /occ contains unsupported option development/,
+    );
   });
 
   test("production requires one YAML while development may start without a ConfigurationDriver", async (t) => {

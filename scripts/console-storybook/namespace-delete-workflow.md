@@ -10,8 +10,8 @@ They do not prove backend authorization, persistence, or infrastructure cleanup.
 2. Open **Delete confirmation mobile** at 390 × 844. The confirmation is a
    bottom sheet; both actions and the Namespace ID fit without horizontal scrolling.
 3. In **Delete blocked by resources**, inspect resource counts and IDs. Two
-   Configurations and the Secret are not listed: the simulated caller cannot
-   read them, so the dialog counts them without IDs. Open Agents or Secrets in
+   Configurations and the Credential Source are not listed: the simulated caller cannot
+   read them, so the dialog counts them without IDs. Open Agents or Credentials in
    the same Namespace. Expand the Configuration commands. Closing the dialog
    does not delete resources.
 4. In **Delete permission denied**, the icon looks disabled and explains that

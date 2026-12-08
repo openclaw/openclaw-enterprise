@@ -1,7 +1,7 @@
 ---
 created: 2026-08-28
-updated: 2026-12-04
-last_updated_session: authoring-run/0c25eef1-da13-400e-81e4-a4a8b3454d9f
+updated: 2026-12-07
+last_updated_session: authoring-run/c4b688f4-f7c1-4097-a482-080c405d9698
 ---
 
 # Secret Storage and Gateway Delivery Flow
@@ -13,17 +13,15 @@ variable. OCC records the Source ID. At deployment the Worker reads the value
 from the selected TokenService. Compute gives only that revision's Gateway
 a copy. In embedded OpenClaw, the Harness and its tools share that Gateway.
 
-Some direct [Harness authentication](native-service-account-credential-delivery.md)
-paths still use a Namespace Secret. Steps 1 and 2 describe that separate store.
-Step 3 starts the Gateway flow.
+The Source and the copy have different lifetimes. The selected TokenService
+owns the Source. Kubernetes Compute owns the copy. A Source update does not
+change the environment of a running process.
 
 ## Entry Points
 
-- [HTTP handlers](../../apps/controller/src/index.ts) (`createFastifyApp`) serve the Console and [OCC CLI](../guides/cli.md#provision-integration-secrets).
-- `POST /namespaces/:namespaceId/secrets` requires permission to create a Secret in a ready Namespace.
-- [OCC](../../packages/occ/src/controller.ts) checks permission to operate each [Gateway Source](../reference/configuration/secrets.md#secret-bindings) on Configuration save and Agent assignment. Deployment also checks Agent access. Each binding requires a ready static Source in the same Namespace.
-- [KubernetesSecretDriver](../../apps/controller/src/drivers/secret/kubernetes/index.ts) stores values.
-- First Agent (`scripts/first-agent.ts:main`) uses the bootstrap service key.
+- [Register a Source](../reference/credential-sources.md#register-a-source) through the Console or API.
+- [Bind a Gateway variable](../reference/configuration/secrets.md#secret-bindings) in the Agent's Configuration.
+- [Deploy the Agent](../reference/agents/deployment.md) to read the selected version.
 
 ## Flow
 
@@ -48,44 +46,29 @@ graph TD
 
 ## Execution Trace
 
-### 1. Authorize storage without requiring a gateway
+### 1. Store the credential with its owner
 
-`packages/occ/src/secret-operations.ts:createSecret`
+[Source operations](../../packages/occ/src/credential-source-operations.ts)
+authorize the caller in the exact Namespace. OCC saves the Source ID, owner
+and metadata. The API does not return the value.
 
-[createSecret](../../packages/occ/src/secret-operations.ts) validates
-nonempty UTF-8 input of at most 65,536 bytes. OCC checks Secret `create` before
-and after locking the Namespace, which must be ready. This can run before Agent
-creation. OCC generates the Secret ID and the selected Driver supplies its backend
-reference. The value stays in request and Driver memory.
+- [OCC TokenService](../../apps/controller/src/drivers/token-service/occ/driver.ts)
+  stores the value through the [Secret Driver](../reference/drivers/secret.md).
+  The address identifies the Installation and owner. A Namespace Source and an
+  Installation Client can share the backend without sharing an address.
+- [OpenShell TokenService](../reference/drivers/kubernetes-compute/gateway-credentials.md#openshell-operator-access)
+  uses its own storage. Both the API and Worker need the configured operator
+  access for operations that require a usable value.
 
-### 2. Store material and commit safe identity
+See [static Source storage](token-service-static-custody.md) for registration
+and recovery.
 
-`apps/controller/src/drivers/secret/kubernetes/index.ts:KubernetesSecretDriver.create`
+### 2. Select a recipient
 
-[KubernetesSecretDriver.create](../../apps/controller/src/drivers/secret/kubernetes/index.ts)
-uses Compute-owned verified tenant storage placement. It creates a mutable Opaque Secret with
-a Namespace-derived name, exact Namespace ownership metadata, and a fixed
-`value` key. Its result contains only backend identity, including UID. [OCC state](../../packages/occ/src/state/postgres-state.ts)
-persists immutable Namespace, driver, and backend metadata while public metadata
-omits the backend locator and returns `{ kind: "secret", namespaceId, id }`.
-
-A definite OCC transaction failure can compensate the created object; an unknown
-commit cannot. A failed create deletes the owned object under its requested name.
-A successful but refused create uses the returned UID and resourceVersion.
-There is no value journal or automatic replay; a pending create can require
-operator recovery.
-
-`createStoredCredential` uses the same conditional deletion if Kubernetes
-creates a Client Secret but returns an object that fails the ownership check.
-OCC keeps the Client's internal record and Driver ID until
-`cleanupCredentialClients` confirms the value is gone. See
-[private custody](../reference/drivers/kubernetes-secret.md#tokenservice-private-custody).
-
-Secret mutations share the 12-second Kubernetes budget of
-[Configuration writes](configuration-driver/persistence-and-revisions.md).
-A write needs at least 2 seconds remaining; otherwise it returns `503` without
-being sent. Cleanup for a sent create runs outside that budget. A create refused
-before sending needs no cleanup read.
+A Configuration binding names a Gateway variable. A [model binding](native-service-account-credential-delivery.md)
+names the Source for the Harness. A Channel proxy account supplies Envoy. Each use
+requires its own authorization. A separate Gateway does not receive a Dedicated
+model key through the Harness binding.
 
 ### 3. Bind a source, then admit references
 
@@ -109,193 +92,72 @@ owner and records references and owner identity in the revision. Values and
 storage locations stay private. Only enabled Channel environment references
 require matching bindings.
 
-Model-auth environment destinations are reserved for Agent `harnessAuth`;
-Configuration bindings cannot select or override model credentials in either
-execution topology.
-
 ### 4. Grant the first local Agent access to its model credential
 
-`scripts/first-agent.ts:main`;
-`scripts/first-agent.ts:assertManagedRevision`;
-`internal/occdev/kubernetes.go:writeInstallation`;
-`scripts/first-agent.ts:ensureModelCredentialGrant`
+[First Agent](../../scripts/first-agent.ts) checks the saved binding and the
+selected Installation before enrollment or replacement. An incomplete lookup
+cannot establish that a Source is missing. The command stops in that case.
+First Agent grants the Agent permission to use the selected Source. Embedded
+OpenClaw and plain Kubernetes Codex receive a static key directly. Both paths
+require `--development` each time First Agent deploys because tools can read
+the key. First Agent checks the choice before asking for or replacing the key.
+On retry, it can resume an accepted deployment without that flag. If it needs
+a new deployment, it checks the flag before restoring a grant or transport
+credential. Codex with OpenShell uses Credential Proxy.
 
-[First Agent](../../scripts/first-agent.ts) needs this checkout's v3 Kubernetes
-state and marker, HTTPS Console origin, browser port, Agent domain, and loopback
-OCC endpoint. Only OpenShell supports `--control-ui`. It requires `--harness codex`.
-`loadLocalInstallation` clears inherited Docker TLS settings. Compose uses the
-recorded engine socket to find the controller port and run psql. k3d uses the
-saved API port and runs psql through `kubectl`.
+Use the [Local Setup guide](../guides/deploy/local-setup.md) for the supported
+profiles and [deployment recovery](../guides/operate/local-setup-troubleshooting.md#first-agent-deployment-fails)
+for a failed first turn.
 
-First Agent verifies the Installation ID, reads the service key (`data.key`),
-and creates Configuration and Agent through OCC. `OPENCLAW_FIRST_AGENT_MODEL`
-selects the model (default `openai/gpt-6-astra`). Reruns keep the model, Harness,
-and Sandbox Driver. OCC authorizes and audits the Agent service principal's
-exact `operate` grant. Reruns recheck the Role and reuse the binding.
+### 5. Deliver a startup copy
 
-- Embedded OpenClaw uses a static OpenAI Source. Each Gateway revision gets a copy.
-- Dedicated Codex with OpenShell uses a static OpenAI or Codex PAT Source.
-  TokenService notifies Credential Proxy on replacement.
-- Dedicated Codex without OpenShell uses a Namespace Secret. Only this path
-  reads Secret metadata from PostgreSQL and enrolls only on `[]`. If output is
-  missing or invalid, check Local Setup and retry the same name.
-
-Only a missing record file starts a new record. First Agent leaves any
-unrecognized record intact and stops before credential enrollment.
-
-Without a saved ID, First Agent can recover by name. A malformed ID blocks
-lookup and `--replace-key`. Keep the record. Run `occ namespace list` in the same
-Installation. Check the name in the default Namespace with
-`occ --namespace <namespace-id> credential-source list` or, for Codex without
-OpenShell, `occ --namespace <namespace-id> secret list`.
-
-`withRecord` uses a PID lock and atomically replaces the record at `0600`
-regardless of umask. Existing locks block record access and provisioning.
-Only the creator removes the lock, even on initialization failure. Release
-failure prints the path and sets a failing exit status without masking the
-original error. Crashes can require [lock recovery](../guides/operate/local-setup-troubleshooting.md#first-agent-reports-an-existing-lock).
-The helper closes temporary output before renaming and removes it on failure,
-preserving the previous record.
-
-After `--replace-key` updates the Source or Secret, First Agent records the
-latest revision ID. That revision might still use the old key. Retries check
-for drift and reuse only a newer revision or deploy one. For stopped Agents
-the helper exits with the `occ agent deploy` command. Local OpenShell requires the Driver-owned
-`/sandbox/enterprise` workspace and frozen Codex policy: `sandbox: "danger-full-access"`
-and `approvalsReviewer: "user"` for API-key and PAT sources. Prior PAT revisions
-with `workspace-write` are recognized; new deployments use current policy.
-Other workspace or Configuration differences fail drift checks.
-After OCC selects the version, [findGateway](../../scripts/first-agent-model.ts)
-uses `openclaw.dev/namespace`. Both modes use one
-provider-owned Harness namespace.
-Selection requires exact Agent labels, the revision ConfigMap mount, and a
-Running, Ready Pod.
-`kubectl exec` runs the type-stripped verifier with nonce and optional prompt on
-stdin. Proof requires a refusal-free assistant reply matching the whole nonce
-after trimming whitespace, removing one final period, and removing one quote
-pair, backtick pair, or multiline fence. Custom answers stay verbatim.
-The key stays in the embedded OpenClaw Gateway container or dedicated Codex Pod
-or Sandbox. Kubernetes Compute owns experimental two-cluster placement.
-The helper ignores execution mode for placement.
-`scripts/first-agent.ts:main` distinguishes authentication failure from policy refusal
-before verification. See [deployment recovery](../guides/operate/local-setup-troubleshooting.md#first-agent-deployment-fails).
-On model failure, the CLI prints the original error and [revision diagnostics](../../scripts/first-agent-diagnostics.ts).
-The API resolves Kubernetes and OpenShell Harness ownership. Pod UID or restart
-count changes suppress log attribution. Diagnostics report container state, admitted startup fields, and fixed Codex
-connection, fallback, and retry classes. They exclude free-form logs and provider
-bodies.
-Collection allows ten seconds, 64 KiB per response, and two container streams per
-role. Same-stream gaps retain valid but incomplete evidence. Missing or incomplete
-evidence preserves the original failure. Startup observations cannot establish its cause.
-The tool retains installation resources on exit.
-
-<span id="4-render-only-the-exact-gateways-projection"></span>
-<span id="4.-render-only-the-exact-gateway's-projection"></span>
-
-### 5. Render only the exact gateway's projection
-
-`apps/controller/src/worker/revision-inputs.ts:createRevisionCredentialResolver`
-
-[ControllerWorker](../../apps/controller/src/worker.ts) supplies Compute with
-`gatewayStartupCredentials`. The Worker checks the claim, grants and owner
-around each `resolveCredential` call. The [OpenShell Driver](../../apps/controller/src/drivers/token-service/openshell/provider.ts)
-uses [operator access](../reference/drivers/kubernetes-compute/gateway-credentials.md#openshell-operator-access)
-to read the exact Provider. Both owners return a value and version in memory.
+The [Worker](../../apps/controller/src/worker.ts) checks the admitted owner and
+current grants. It calls `resolveCredential` on that TokenService. TokenService
+returns a usable value and its version. A Gateway startup binding accepts only
+a ready static Source. A refresh token or a signing key used to issue another
+credential stays with TokenService.
 
 [Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts)
-stages a Secret for this revision and sets `env[].valueFrom.secretKeyRef`.
-A missing key prevents startup. The ConfigMap keeps the native reference.
-Compute waits for the revision's Gateway Pods to stop before removing the copy.
+stages the Gateway values for that revision. The Gateway Pod references the
+staged keys in its environment. Compute checks authorization before launch.
+A replacement Pod can reuse the same revision's copy.
 
-In embedded OpenClaw, admission also checks that the model Source is static.
-The Worker resolves it alongside the Configuration bindings. Compute selects
-the provider's [model variable](../reference/harness-execution.md#harness-authentication).
-Dedicated model delivery stays separate. Channels require dedicated execution.
+OCC checks the revision's [development choice](../reference/agents/deployment.md#development-mode)
+before it lets Agent tools read a usable credential. Embedded OpenClaw
+shares the Gateway environment. With a separate Gateway, its Configuration
+bindings stay in the Gateway Pod. Workload managers who can change Pods in
+that namespace remain trusted.
 
-For an embedded replacement, preparation stages its immutable ConfigMap without
-requiring the old gateway to be healthy. The worker commits the selected Agent revision
-before activation replaces the gateway Deployment and checks readiness. This lets
-an explicit corrected deployment recover from a native SecretRef startup failure;
-preparation alone is not proof that the replacement runtime is ready.
+### 6. Replace, withdraw or delete
 
-Kubelet sets each environment variable. OpenClaw resolves its native
-`{ source: "env", provider, id }` reference.
+- Replace a static Source through TokenService. Deploy a new revision to pick
+  up the new value. A Proxy that supports renewal has its own update path.
+- [Withdraw access](../reference/credential-sources/withdrawal.md) to prevent
+  new use. Stop or retire the affected revision to remove an existing startup
+  copy. Compute waits for the recipient to stop before deleting the copy.
+- Delete the Source through its owner. Removing an Agent does not delete a
+  reusable Source. For OCC storage, deletion must confirm absence. A Kubernetes
+  finalizer can delay it. Retry through the owner after the object disappears.
 
-The trusted worker reads canonical sources and manages Harness runtime projections; workload
-ServiceAccounts have no Secret API verbs. A trusted workload writer can still
-project namespace Secrets, so controller compromise remains outside workload isolation.
-
-<span id="5-update-restart-or-remove"></span>
-<span id="5.-update,-restart,-or-remove"></span>
-<span id="5.-update%2C-restart%2C-or-remove"></span>
-
-### 6. Update, restart, or remove
-
-`packages/occ/src/secret-operations.ts:updateSecret`
-
-[updateSecret](../../packages/occ/src/secret-operations.ts) serializes writes.
-Kubernetes checks ownership and the resource version. Updating a value keeps
-the same reference and leaves bindings, revisions and running Pods unchanged.
-
-For coordinated channel replacement, stop the Agent before updating credentials
-individually. If an update fails, repair it before deploying. For Gateway bindings
-and embedded model Sources, update the Source and redeploy each consumer. A Pod
-restart within a running revision reuses the staged copy.
 [OCC TokenService](../../apps/controller/src/drivers/token-service/occ/driver.ts)
 checks saved revision owners before replacing a static Source value.
 Admission and replacement lock the Namespace and Source. Staged admission
 serializes the owner check and write across Namespaces. Both PostgreSQL API
 modes and the Worker check saved owners at startup.
 
-If the model uses a Namespace Secret, update it and deploy each consuming Agent.
-`KubernetesComputeDriver.deliverHarnessAuth` stages the current value for the new
-revision before the Harness starts. After activation, verify a model request before
-revoking the old key at its issuer. Pod restarts reuse the existing projection.
-Revoking `operate` blocks new OCC admission. Existing Pods retain their credential.
-
-[deleteSecret](../../packages/occ/src/secret-operations.ts) refuses Secrets referenced by
-Agent drafts, selected revisions, or pending work. The `409` response and
-`readSecret` show up to 50 references, ordered by kind and ID. OCC names references the
-caller can read and counts the rest.
-
-The Kubernetes Secret Driver checks ownership and sends DELETE with the stored UID and
-current resource version. OCC removes the PostgreSQL record after the Driver confirms
-absence. If a finalizer delays deletion, OCC returns `503` and keeps the record.
-The Driver refuses updates and new projections while deletion is pending. Retry after the finalizer clears. OCC also retains the record if ownership changes.
-
-Replacing the Gateway leaves the original Source with its owner. To revoke its use immediately,
-stop the workloads or revoke the credential at its issuer.
-
 ## Debugging and Verification
 
-- Read public Secret metadata without requesting or dumping values. Inspect safe
-  ownership/UID metadata separately as an authorized operator; do not print
-  `Secret.data`, complete process environments, or credential-bearing requests.
-- A stored Secret with no ready gateway is valid. Update success does not imply
-  delivery. Compare Agent revision/Pod identities and use noncredential sentinel values
-  for restart assertions.
-- On local failure, resolve any reported lock before rerunning with the same
-  Agent name. Agent and Agent revision IDs print only after the model responds.
-- Source selection, exact Namespace ownership, consumption authorization, missing
-  material, and concurrent backend mutations fail closed. Do not retry a denial
-  against another driver or model-key source.
-- [Real Agent acceptance](../../tests/integration/harness-topology-k3d-real.test.mjs)
-  requires explicitly selected PostgreSQL/Kubernetes, digest-pinned real runtime
-  images, and an authorized model key. It must prove the native-ref negative control,
-  genuine turn, and env restart behavior; mocked rendering is not that proof.
-- Run focused conformance, API, startup, Helm, PostgreSQL Secret-state, real
-  Compute, and real Agent suites when changing this flow's implementation. State
-  skipped credentials, infrastructure, or runtime hooks as verification gaps
-  rather than replacing them with mocked rendering.
+Check the exact Source ID, Namespace, selected owner and both principals'
+grants. For an unexpected value after replacement, compare the running revision
+with the new deployment. Use a provider operation that distinguishes the two
+versions. Keep values out of logs and diagnostics.
 
 ## Related docs
 
-- [SecretDriver implementation specification](../../specs/.archive/14-secret-driver.md)
-- [Secret access architecture](../design/safeguards.md#secret-access)
-- [Kubernetes deployment](../guides/deploy.md)
-- [Set up an OpenShell Codex Agent](../guides/deploy/local-setup.md)
-- [Configuration](../reference/configuration.md)
+- [Source lifecycle](credential-source-lifecycle.md)
 - [Kubernetes Secret Driver](../reference/drivers/kubernetes-secret.md)
+- [Gateway startup credentials](../reference/drivers/kubernetes-compute/gateway-credentials.md)
+- [Channel egress](channel-egress.md)
 
 ## Manual Notes
 
@@ -303,6 +165,15 @@ stop the workloads or revoke the credential at its issuer.
 
 ## Changelog
 
+- 2026-12-07 22:24: Require opt-in for each direct First Agent deployment. (authoring-run/c4b688f4-f7c1-4097-a482-080c405d9698 - cf05ac70fe37e165ddec22b873720724e2b373c3)
+
+- 2026-12-05 05:49: Clarify the first model grant and which workload receives the key. (authoring-run/4f6c8999-e011-45e6-b783-bd3bf0d624ad - 1c76efa6ea5218831778a5515e1c5b1c3b7ce0ac)
+
+- 2026-12-05 05:42: Separate standalone Secret storage from model and Gateway delivery. (authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5 - 4ee79c7f25f88d07c9a93c39a3d19b718457c843)
+
+- 2026-12-05 05:17: Trace Source storage and recipient-specific delivery after retiring public Secrets. (authoring-run/4f6c8999-e011-45e6-b783-bd3bf0d624ad - 5b37dc5a04a4170a2c9e877b49dcf76ff0b8cf77)
+
+- 2026-12-04 23:33: Confirm cleanup after Kubernetes returns a rejected Secret. (authoring-run/4f4015df-78d6-40c5-88e2-3bf223480fe8 - cba0ad3f0ff84d1264d03d6edcdc2fa22437a827)
 - 2026-12-04 22:23: Check revisions after key replacement. (authoring-run/0c25eef1-da13-400e-81e4-a4a8b3454d9f - 9fb66bd7866502d31a6250e2d28866a681506839)
 - 2026-12-04 20:15: Clarify Source access checks and use the standard flow diagram format. (authoring-run/36e000e5-1966-495f-a3be-15cba105f312 - d9aaaeb458a49fe50e54e15e8fd75aed34300c8f)
 - 2026-12-04 20:15: Distinguish the Embedded Source from the direct Dedicated Secret during recovery. (authoring-run/fa175d4c-facb-41bf-898d-311a35be3d2b - 7a146e82a0fc6acd8e4d2602f0b78de52558654a)

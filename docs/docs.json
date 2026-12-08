@@ -47,6 +47,10 @@
                       {
                         "page": "guides/deploy/eks-openshell-setup",
                         "label": "Amazon EKS"
+                      },
+                      {
+                        "page": "guides/deploy/argocd",
+                        "label": "Argo CD"
                       }
                     ]
                   },
@@ -102,6 +106,8 @@
             ],
             "hidden": [
               "guides/deploy/eks-openshell-installation",
+              "guides/deploy/argocd-control-plane",
+              "guides/deploy/argocd-sync",
               "guides/README",
               "guides/repository-credentials/openshell-git-renewal",
               "guides/kubernetes-setup",
@@ -206,7 +212,7 @@
                   },
                   {
                     "page": "guides/console/secrets",
-                    "label": "Manage Secrets"
+                    "label": "Manage Credentials"
                   },
                   {
                     "page": "guides/console/agent-sharing",
@@ -292,7 +298,7 @@
                   },
                   {
                     "page": "guides/topics/secrets",
-                    "label": "Secrets"
+                    "label": "Credentials"
                   },
                   {
                     "page": "design/credential-proxy",

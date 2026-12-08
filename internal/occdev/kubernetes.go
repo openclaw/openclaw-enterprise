@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -457,7 +456,8 @@ func writeInstallation(s *developmentState, reference string, openShell *openShe
 	harnessResources := map[string]any{"requests": map[string]string{"cpu": "100m", "memory": "768Mi"}, "limits": map[string]string{"cpu": "2", "memory": "6Gi"}}
 	config := map[string]any{
 		"sandboxNetworkPolicyCeiling": s.SandboxNetworkPolicyCeiling,
-		"occ":                         map[string]string{"cluster": s.Cluster}, "backend": []any{},
+		"occ":                         map[string]any{"cluster": s.Cluster},
+		"backend":                     []any{},
 		"drivers": map[string]any{
 			"token_service": map[string]any{"id": "occ", "configuration": map[string]any{}},
 			"configuration": map[string]any{"id": "config-kubernetes", "configuration": map[string]any{"authentication": auth}},
@@ -629,18 +629,11 @@ func (r *runner) prepareDevelopmentCodexSandbox(ctx context.Context, state *deve
 		return "", nil
 	}
 	fmt.Fprintln(r.opts.Out, "Verifying the dedicated Codex sandbox on the owned k3d node...")
-	command := r.command(ctx, "node", "scripts/prepare-development-codex-seccomp.ts", state.directory, runtimeImage, strconv.Itoa(timeoutSeconds))
-	command.Stderr = r.opts.Err
-	output, err := command.Output()
+	result, err := r.prepareDevelopmentCodexSeccomp(ctx, state.directory, runtimeImage, time.Duration(timeoutSeconds)*time.Second)
 	if err != nil {
+		// Do not print CRI output: even a probe inspection can include mount details.
+		writeBestEffortNoSigpipe(r.opts.Err, fmt.Appendf(nil, "Development Codex sandbox preparation failed: %s\n", err.Error()))
 		return "", fmt.Errorf("dedicated Codex sandbox preparation failed: %w", err)
-	}
-	var result struct {
-		Mode        string `json:"mode"`
-		ProfileName string `json:"profileName"`
-	}
-	if err := json.Unmarshal(output, &result, json.RejectUnknownMembers(true)); err != nil {
-		return "", fmt.Errorf("invalid dedicated Codex sandbox preparation result: %w", err)
 	}
 	if !validDevelopmentCodexSeccompResult(result.Mode, result.ProfileName) {
 		return "", fmt.Errorf("invalid dedicated Codex sandbox preparation result")

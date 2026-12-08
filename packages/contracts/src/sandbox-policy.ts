@@ -1,3 +1,4 @@
+import type { SandboxDeploymentNetworkGrant } from "./sandbox-deployment-network.ts";
 import { types } from "node:util";
 import { immutableCopy } from "@openclaw-enterprise/utils";
 import type { SandboxDriver, SandboxNetworkPolicyScope } from "./drivers/sandbox/index.ts";
@@ -56,6 +57,7 @@ export type SandboxNetworkGrant = Type.Static<typeof SandboxNetworkGrantSchema>;
 
 /** The defaults are an opaque, nonsecret Driver snapshot. OCC never interprets provider syntax. */
 export interface SandboxPolicySnapshot {
+  readonly deploymentGrants?: readonly SandboxDeploymentNetworkGrant[];
   readonly driverId: string;
   readonly implementation: string;
   readonly version: number;

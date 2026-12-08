@@ -3,7 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { isDeepStrictEqual } from "node:util";
-import { startupFailureFields } from "../../apps/controller/src/api-startup.ts";
+import { startApi, startupFailureFields } from "../../apps/controller/src/api-startup.ts";
 import { composePostgresDevelopment } from "../../apps/controller/src/composition/development-postgres.ts";
 import { loadInstallationConfiguration } from "../../apps/controller/src/composition/installation-config.ts";
 import { composeProduction } from "../../apps/controller/src/composition/production.ts";
@@ -90,6 +90,22 @@ export function registerStartupDiagnosticsCases({
   settled,
 }: StartupCaseContext & { readFile: typeof import("node:fs/promises").readFile }): void {
   const boot = safeBoot(runBoot);
+
+  test("an invalid disclosure setting cannot silently permit unrecorded reads", async () => {
+    for (const value of ["", " true ", "1"]) {
+      await assert.rejects(
+        startApi({
+          NODE_ENV: "development",
+          OCC_HOST: "127.0.0.1",
+          OCC_PORT: "3000",
+          OCC_AUTH_BASE_URL: "https://console.oce.localhost",
+          OCC_AGENT_NATIVE_ADMIN_DOMAIN: "agents.oce.localhost",
+          OCC_CONTROL_PLANE_AUDIT_REQUIRE_DISCLOSURE_RECEIPT: value,
+        }),
+        /OCC_CONTROL_PLANE_AUDIT_REQUIRE_DISCLOSURE_RECEIPT must be true or false/,
+      );
+    }
+  });
 
   test("OpenShell audit export requires at least two effective API pool connections", async (t) => {
     const configPath = await fixture(t);

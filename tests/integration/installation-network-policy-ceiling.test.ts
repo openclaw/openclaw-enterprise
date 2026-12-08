@@ -294,11 +294,16 @@ test(
             (await request("PUT", { expectedVersion: before.version, rules: [] })).status,
             403,
           );
-          const denial = await pool.query(
-            "SELECT actor_id, resource_id FROM occ.audit_events WHERE kind = 'authorization_denial' AND action = 'openclaw.installation.sandbox_network_policy_ceiling.update' ORDER BY occurred_at DESC LIMIT 1",
-          );
-          assert.equal(denial.rows[0].actor_id, principal.id);
-          assert.equal(denial.rows[0].resource_id, controller.installation.id);
+          // Request audit delivery is asynchronous; the refusal must eventually
+          // retain its actor and exact Installation in the real audit store.
+          const denial = await waitFor("ceiling denial reaches PostgreSQL audit", async () => {
+            const result = await pool.query(
+              "SELECT actor_id, resource_id FROM occ.audit_events WHERE kind = 'authorization_denial' AND action = 'openclaw.installation.sandbox_network_policy_ceiling.update' ORDER BY occurred_at DESC LIMIT 1",
+            );
+            return result.rows[0];
+          });
+          assert.equal(denial.actor_id, principal.id);
+          assert.equal(denial.resource_id, controller.installation.id);
         } finally {
           await migrator.query("DELETE FROM occ.iam_restrictions WHERE id = $1", [restriction]);
           await migrator.end();

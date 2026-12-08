@@ -37,6 +37,10 @@ logging:
       sizeLimit: 64Mi
 
 installation:
+  # For the experimental Argo CD workflow only. Omit for occ and Helm releases.
+  # Set phase in the site values. Pin installationId in the Application.
+  # Bootstrap once with zero workers, then verify the recorded ID on every full sync.
+  # argoCD: {phase: bootstrap, installationId: ""}
   # Set by occ installation install to bind retained initialization evidence.
   attemptId: ""
   # Set by upgrade-production-images for one actual Helm submission.
@@ -113,12 +117,24 @@ agentNativeAdmin:
 agentRuntimeLogs:
   enabled: true
 
-# Durable audit records and the Agent audit API. With Gateway routing, also
+# Control Plane audit collection and the Agent audit API. With Gateway routing, also
 # configures a private receiver for audit events from managed Agent runtimes.
 controlPlaneAudit:
   enabled: false
+  # Require a committed access record before returning an Agent audit page,
+  # linked message or protected content. Set the same value on every API replica.
+  # Defaults to false. Leave this key absent so Helm preserves an explicit null
+  # for validation and upgrades can reuse values from before the setting existed.
+  # requireDisclosureReceipt: false
   # Optional OpenShell OCSF exporter credential, stored in the headers key.
   openShellExporterSecret: ""
+  # Optional dedicated Secret for encrypting protected audit content (separate from
+  # auth.secretName so rotating OCC_AUTH_SECRET never invalidates retained content).
+  # Leave empty to fall back to OCC_AUTH_SECRET for simple demos; configure a dedicated
+  # Secret in production. Optional key `previous-secrets` holds retired keys for rotation.
+  contentEncryptionSecretName: ""
+  contentEncryptionSecretKey: secret
+  contentEncryptionPreviousSecretsKey: previous-secrets
 
 bootstrap:
   adminEmail: ""
@@ -132,10 +148,13 @@ backend:
     # Mount a dedicated administrator mTLS Secret only in API and worker.
     # Keys: ca.crt, tls.crt, tls.key. Configure the Backend paths separately.
     clientSecretName: ""
-    # The API and Worker share this optional operator mTLS Secret. Upgrading
-    # an API-only installation also gives the Worker operator access. Set the Backend's
-    # operatorTls paths to /etc/openclaw/openshell-operator/tls.crt and tls.key.
+    # This optional operator mTLS Secret grants access across Workspaces.
+    # Set the Backend's operatorTls paths to /etc/openclaw/openshell-operator/tls.crt and tls.key.
     operatorSecretName: ""
+    # By default the API and Worker share the key. Set true when only the Worker
+    # reads Provider values, for example to start Embedded OpenClaw. API features
+    # that read credentials, such as Slack directory lookup, need the shared mount.
+    operatorWorkerOnly: false
   chatgpt:
     enabled: false
     secretName: occ-chatgpt-admin
@@ -197,6 +216,8 @@ gatewayRouting:
   gatewayClassName: ""
   gatewayName: ""
   envoyNamespace: envoy-gateway-system
+  # Optional digest-pinned image for the private Envoy data plane.
+  # envoyImage: registry.example.invalid/envoy@sha256:...
   serviceType: ClusterIP
   tenantGatewayPort: 8080
   private:

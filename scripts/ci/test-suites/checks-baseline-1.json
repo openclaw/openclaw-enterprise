@@ -111,7 +111,7 @@
     "tests/conformance/configuration-model-policy.test.ts",
     "tests/conformance/kubernetes-real-kubectl.test.ts",
     "tests/conformance/k3d-failure-diagnostics.test.ts",
-    "tests/conformance/secret-occ.test.ts",
+    "tests/conformance/channel-directory.test.ts",
     "tests/conformance/http-errors.test.ts",
     "tests/conformance/http-error-details.test.ts",
     "tests/conformance/docker-compute.test.ts",
@@ -327,7 +327,7 @@
         "a cursor whose Pod is gone starts a new audited view of the Pod that is read",
         "runtime routes reject the Agent draft and unknown revisions without a Driver call",
         "log polls describe only the requested source and skip Event lists",
-        "runtime log failures are fixed, content-free and never read after an audit failure",
+        "permitted runtime log reads survive audit failure and keep driver errors private",
         "a version without a Sandbox names the log sources and policy suggestions it lacks",
         "runtime log reads retain allowance through backward and restored wall clocks",
         "runtime routes answer 501 when the Driver, its logging owner or the operator switch opts out",
@@ -444,7 +444,8 @@
         "staged Box routes static and rotating direct APIs via credsd://, permits /usr/bin/curl only with direct bindings, and refuses prefix overlaps",
         "strands-box-model rejects duplicate sourceId entries in revision.credentialSources",
         "stock-credsd uses Object.hasOwn when looking up refresh tokens and ignores prototype properties",
-        "the Box credential deployment hook returns false for a refusal it names"
+        "the Box credential deployment hook returns false for a refusal it names",
+        "Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-except egress, and compiles grouped GET-only Actions downloads without egress credential blocks"
       ]
     },
     {
@@ -478,7 +479,7 @@
       "path": "tests/conformance/secret-gateway-delivery.test.ts"
     },
     {
-      "path": "tests/conformance/secret-occ.test.ts"
+      "path": "tests/conformance/channel-directory.test.ts"
     },
     {
       "path": "tests/conformance/slack-configuration.test.ts"
@@ -591,7 +592,7 @@
     {
       "path": "tests/integration/configuration-startup.test.mjs",
       "expectedTests": [
-        "closed Installation observes only its operator-bound Namespace, including Secret and Configuration custody"
+        "closed Installation limits Compute and Configuration to its operator-bound Namespace"
       ]
     },
     {
@@ -654,12 +655,11 @@
       "expectedTests": [
         "credential withdrawal routes authorize the Agent, not the credential source",
         "credential source registration checks Namespace readiness before TokenService availability",
-        "a duplicate Secret name answers 409 naming the taken Secret name",
-        "Secret values with an unpaired surrogate are refused as an invalid value",
+        "Source values with an unpaired surrogate are refused as an invalid value",
         "a state conflict names what blocks the request, after authorization only",
         "Create Agent's preflight refuses what Configuration and Agent create would, writing nothing",
         "OCC Fastify enforces strict schemas, canonical errors, and its real 64 KiB limit",
-        "Configuration and Agent writes reject invalid Secret bindings as invalid requests"
+        "Configuration and Agent writes reject invalid Source bindings"
       ]
     },
     {
@@ -698,7 +698,7 @@
         "OCC rejects Namespace lifecycle Role Permissions before any IAM Driver or State write",
         "Console share grants confer only the shared Agent and Namespace discovery",
         "Namespace IAM read routes serialize broad native policy without widening mutations",
-        "Namespace IAM routes fail closed without policy management and roll back audit failures"
+        "Namespace IAM writes require policy management and survive audit failures"
       ]
     },
     {

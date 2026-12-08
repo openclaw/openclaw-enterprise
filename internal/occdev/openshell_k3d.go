@@ -28,18 +28,19 @@ const (
 )
 
 // developmentCodexProfile matches the localhost seccomp profile name
-// `scripts/lib/codex-seccomp-k3d.ts` builds for the dedicated Codex sandbox.
+// `developmentCodexProfileName` in `codex_seccomp_profile.go` builds for the
+// dedicated Codex sandbox.
 //
-// The reviewed Codex version is deliberately not pinned here. That script owns
+// The reviewed Codex version is deliberately not pinned here. That helper owns
 // the list of reviewed versions and refuses to prepare a profile for any other,
 // so repeating the version would only let the two drift apart on the next bump.
-// This checks the shape of an untrusted subprocess result: a relative path under
+// This checks the shape of the preparer result: a relative path under
 // `openclaw/` naming a reviewed version and the profile's content digest.
 var developmentCodexProfile = regexp.MustCompile(`^openclaw/codex-[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?-[a-f0-9]{64}\.json$`)
 
-// validDevelopmentCodexSeccompResult reports whether the preparation script
-// returned a result the lifecycle can act on: either the node's RuntimeDefault
-// profile already confines the Codex sandbox and no profile was installed, or a
+// validDevelopmentCodexSeccompResult reports whether the Go preparer returned
+// a result the lifecycle can act on: either the node's RuntimeDefault profile
+// already confines the Codex sandbox and no profile was installed, or a
 // localhost profile was installed and named.
 func validDevelopmentCodexSeccompResult(mode, profileName string) bool {
 	switch mode {
@@ -164,9 +165,6 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 		return err
 	}
 	required := []string{"k3d", "kubectl", "helm", "git"}
-	if sandboxDriver == "none" && r.env["OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE"] != "danger-full-access" {
-		required = append(required, "node")
-	}
 	for _, name := range required {
 		if _, err := exec.LookPath(name); err != nil {
 			return fmt.Errorf("%s is required on PATH", name)
@@ -728,6 +726,10 @@ func (r *runner) installKubernetesControlPlane(ctx context.Context, state *devel
 	if err != nil {
 		return err
 	}
+	auditContentSecret, err := randomDevelopmentSecret()
+	if err != nil {
+		return err
+	}
 	namespace := state.PlatformNamespace
 	labels := map[string]string{"app.kubernetes.io/managed-by": "openclaw-development"}
 	resources := map[string]any{"requests": map[string]string{"cpu": "100m", "memory": "128Mi"}, "limits": map[string]string{"cpu": "1", "memory": "1Gi"}}
@@ -850,21 +852,23 @@ func (r *runner) installKubernetesControlPlane(ctx context.Context, state *devel
 			map[string]any{"apiVersion": "v1", "kind": "Secret", "metadata": kubernetesMetadata("occ-installation-startup", namespace, labels), "stringData": map[string]string{"installation.yaml": string(installationData)}},
 			map[string]any{"apiVersion": "v1", "kind": "Secret", "metadata": kubernetesMetadata("occ-database", namespace, labels), "stringData": map[string]string{"application-url": fmt.Sprintf("postgresql://occ_app:%s@postgres.%s.svc.cluster.local:5432/%s", appPassword, namespace, databaseName), "migration-url": fmt.Sprintf("postgresql://occ_migrator:%s@postgres.%s.svc.cluster.local:5432/%s", migrationPassword, namespace, databaseName)}},
 			map[string]any{"apiVersion": "v1", "kind": "Secret", "metadata": kubernetesMetadata("occ-auth", namespace, labels), "stringData": map[string]string{"secret": authSecret}},
+			map[string]any{"apiVersion": "v1", "kind": "Secret", "metadata": kubernetesMetadata("occ-audit-content", namespace, labels), "stringData": map[string]string{"secret": auditContentSecret}},
 		},
 	}
 	if err := r.writeAndApply(ctx, state, "oce-secrets", secrets); err != nil {
 		return err
 	}
 	values := map[string]any{
-		"images":         map[string]string{"controller": controllerImage},
-		"installation":   map[string]string{"name": "Kubernetes development"},
-		"bootstrap":      map[string]any{"adminEmail": developmentAdministratorEmail, "credentials": map[string]string{"secretName": "bootstrap-credentials"}},
-		"database":       map[string]any{"cidrs": []string{string(postgresIP) + "/32"}},
-		"cluster":        map[string]any{"cidrs": []string{string(clusterIP) + "/32"}, "port": clusterPort},
-		"api":            map[string]any{"clients": []any{map[string]any{"namespace": namespace, "podLabels": map[string]string{"app.kubernetes.io/name": "occ-kubernetes-dev-client"}}}},
-		"resources":      resources,
-		"gatewayRouting": map[string]any{"enabled": routing},
-		"channelEgress":  channelEgress,
+		"images":            map[string]string{"controller": controllerImage},
+		"installation":      map[string]string{"name": "Kubernetes development"},
+		"bootstrap":         map[string]any{"adminEmail": developmentAdministratorEmail, "credentials": map[string]string{"secretName": "bootstrap-credentials"}},
+		"database":          map[string]any{"cidrs": []string{string(postgresIP) + "/32"}},
+		"cluster":           map[string]any{"cidrs": []string{string(clusterIP) + "/32"}, "port": clusterPort},
+		"api":               map[string]any{"clients": []any{map[string]any{"namespace": namespace, "podLabels": map[string]string{"app.kubernetes.io/name": "occ-kubernetes-dev-client"}}}},
+		"resources":         resources,
+		"gatewayRouting":    map[string]any{"enabled": routing},
+		"channelEgress":     channelEgress,
+		"controlPlaneAudit": map[string]any{"enabled": false, "contentEncryptionSecretName": "occ-audit-content"},
 	}
 	if state.authenticatedOpenShell() {
 		values["backend"] = map[string]any{"openshell": map[string]string{"clientSecretName": "openshell-client-tls"}}

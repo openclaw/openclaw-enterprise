@@ -271,6 +271,7 @@ test(
     const conflicting = await fixture.request(
       "POST",
       `/namespaces/${fixture.namespaceId}/agents/${primary.id}/deploy`,
+      { development: true },
     );
     assert.equal(conflicting.status, 202, JSON.stringify(conflicting.error));
     const failed = await fixture.waitFor(

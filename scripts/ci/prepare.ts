@@ -2118,6 +2118,19 @@ async function prepareLane({
       break;
   }
 
+  if (
+    process.env.GITHUB_ACTIONS === "true" &&
+    (name === "dev-up-podman" || name === "qa-matrix") &&
+    basename(process.env.OCC_DOCKER_BIN ?? "docker") === "podman" &&
+    !process.env.OCC_TEST_QA_RUNTIME_IMAGE
+  ) {
+    // A cold Podman build can exhaust the dev-up startup timeout. Build after
+    // the image inventory and let dev-up reuse the layers on its source path.
+    await timedPreparation(name, "installer-source-images", () =>
+      buildRuntimeImages(resolvedStatePath, state, { runtime: true, reuseEngineImages: false }),
+    );
+  }
+
   if (lanePrepare(name).keycloak) {
     const keycloak = await timedPreparation(name, "keycloak-start", () =>
       prepareKeycloak({
@@ -2467,6 +2480,7 @@ async function prepareFileWithState({
     });
     resourceIds.push(production.resourceId);
     env.OCC_PRODUCTION_WIREUP_DATABASE_URL = production.appUrl;
+    env.OCC_PRODUCTION_WIREUP_MIGRATION_DATABASE_URL = production.migrationUrl;
   }
 
   const defaults = laneDefaults(name, { ...state?.defaults, ...env });

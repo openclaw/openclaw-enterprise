@@ -37,6 +37,8 @@ export interface OpenShellGatewayPlacement {
 export interface OpenShellGatewaySelection {
   /** Replaces gRPC clients for every namespace, as when a caller owns the transport. */
   readonly gatewayClient?: OpenShellGatewayClient;
+  /** The API and Worker share configuration even when only the Worker mounts the operator key. */
+  readonly operatorMounted?: boolean;
 }
 
 /**
@@ -45,6 +47,7 @@ export interface OpenShellGatewaySelection {
  */
 export class OpenShellGateway {
   private readonly configuration: OpenShellBackendConfiguration;
+  private readonly operatorMounted: boolean;
   private readonly injectedClient: OpenShellGatewayClient | undefined;
   private readonly clients = new Map<string, OpenShellGatewayClient>();
   private readonly credentialClients = new Map<string, OpenShellGatewayClient>();
@@ -59,6 +62,7 @@ export class OpenShellGateway {
       );
     }
     this.configuration = configuration;
+    this.operatorMounted = selection.operatorMounted ?? true;
     this.injectedClient = selection.gatewayClient;
   }
 
@@ -76,18 +80,27 @@ export class OpenShellGateway {
     return created;
   }
 
+  /** Installation-wide capability used to admit Worker delivery in both processes. */
   get hasOperatorTls(): boolean {
     return this.configuration.operatorTls !== undefined;
   }
 
   get hasOperatorCredentials(): boolean {
-    return this.hasOperatorTls || this.injectedClient?.revealSecret !== undefined;
+    return (
+      this.operatorMounted &&
+      (this.hasOperatorTls || this.injectedClient?.revealSecret !== undefined)
+    );
   }
 
   /** Export uses a distinct operator identity without broadening ordinary RPC authority. */
   credentialClientForNamespace(
     namespace: string,
   ): Pick<OpenShellGatewayClient, "getProviderCredential" | "revealSecret"> {
+    if (!this.operatorMounted) {
+      throw new OpenShellBackendConfigurationFailure(
+        "The OpenShell operator key is not mounted in this process.",
+      );
+    }
     if (this.injectedClient !== undefined) {
       return this.injectedClient;
     }
@@ -169,7 +182,7 @@ export class OpenShellGateway {
   private clientOptions(namespace: string): OpenShellGatewayClientOptions {
     const configuration = this.configuration;
     return {
-      endpoint: configuration.endpoint ?? serviceEndpoint(configuration, namespace),
+      endpoint: openShellGatewayEndpoint(configuration, namespace),
       // TODO(namespaced OpenShell identities): the OAuth PoC deliberately shares one
       // installation identity for ordinary RPCs and an operator certificate for exports.
       // Namespace selection changes routing, not identity; later identity provisioning
@@ -202,7 +215,13 @@ function serviceDnsPlacement(host: string): OpenShellGatewayPlacement | undefine
   return labels[4] === "svc" ? { service: labels[2]!, namespace: labels[3]! } : undefined;
 }
 
-function serviceEndpoint(configuration: OpenShellBackendConfiguration, namespace: string): string {
+export function openShellGatewayEndpoint(
+  configuration: OpenShellBackendConfiguration,
+  namespace: string,
+): string {
+  if (configuration.endpoint !== undefined) {
+    return configuration.endpoint;
+  }
   const serviceName = configuration.serviceName as string;
   const scheme =
     configuration.scheme ?? (configuration.rootCertificatePath === undefined ? "http" : "https");
@@ -231,7 +250,15 @@ export function isOpenShellGatewayEligible(
   );
 }
 
-/** Operator-mode Workspaces reuse the exact Kubernetes namespace name. */
+/** Setup rejects this exact adopted placement before it can create any OpenShell resources. */
+export function adoptedPlacementTooLong(namespace: Readonly<Namespace>): boolean {
+  return (
+    namespace.existingNamespace === namespace.name &&
+    namespace.name.length > OPENSHELL_MAX_WORKSPACE_NAME_LENGTH
+  );
+}
+
+/** Workspaces reuse the exact Kubernetes namespace name. */
 export function openShellWorkspaceName(namespace: Readonly<Namespace>): string {
   const name = namespace.name;
   if (
@@ -240,7 +267,7 @@ export function openShellWorkspaceName(namespace: Readonly<Namespace>): string {
     !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(name)
   ) {
     throw new OpenShellBackendConfigurationFailure(
-      "OpenShell operator-mode Workspace names require a Kubernetes namespace name that is a DNS-1123 label of at most 19 characters.",
+      "OpenShell requires a Kubernetes namespace name that is a DNS-1123 label of at most 19 characters.",
     );
   }
   return name;
