@@ -990,13 +990,13 @@ jobs:
           } else if (lane === "logging-collector") {
             out["logging-collector"] = needs["logging-collector"] ?? { result: "missing" };
           }
-          for (const name of ["qa-matrix", "dev-up-k3d", "skipper-prepared-git-installed", "docker-model", "k3d-model", "gateway-routing", "production-tui", "slack", "openshell", "helper-timeout", "k3d-otel"]) {
+          for (const name of ["qa-matrix", "dev-up-k3d", "skipper-prepared-git-installed", "docker-model", "k3d-model", "gateway-routing", "production-tui", "slack", "openshell", "helper-timeout", "k3d-otel", "keycloak-oidc-k3d"]) {
+            if (name === "keycloak-oidc-k3d" && lane === "all" && needs.preflight?.outputs?.has_keycloak_oidc_k3d === "false") {
+              continue;
+            }
             if (lane === "all" || lane === name) {
               out[name] = needs[name] ?? { result: "missing" };
             }
-          }
-          if (lane === "keycloak-oidc-k3d" || (lane === "all" && needs.preflight?.outputs?.has_keycloak_oidc_k3d !== "false")) {
-            out["keycloak-oidc-k3d"] = needs["keycloak-oidc-k3d"] ?? { result: "missing" };
           }
           if (lane === "all" || lane === "openshell") {
             out.openshell = { ...out.openshell, lanes: ["openshell-policy", "openshell-installers"] };

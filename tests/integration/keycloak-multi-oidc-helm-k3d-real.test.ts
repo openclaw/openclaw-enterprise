@@ -168,7 +168,7 @@ function cookieHeaderFromResponse(response: Response): string {
 }
 
 async function createKeycloakClient(
-  t: TestContext,
+  cleanup: Pick<TestContext, "after">,
   realmIssuer: string,
   admin: RealmAdmin,
   options: {
@@ -224,7 +224,7 @@ async function createKeycloakClient(
   );
   assert.ok(client, `Expected created Keycloak client ${options.clientId}`);
   if (options.cleanup !== false) {
-    t.after(() => keycloakRealmAdmin(realmIssuer, admin, "DELETE", `/clients/${client.id}`));
+    cleanup.after(() => keycloakRealmAdmin(realmIssuer, admin, "DELETE", `/clients/${client.id}`));
   }
   return { id: client.id, clientId: options.clientId, clientSecret: options.clientSecret };
 }
@@ -245,7 +245,7 @@ async function createKeycloakGroup(realmIssuer: string, admin: RealmAdmin, name:
 }
 
 async function createKeycloakUser(
-  t: TestContext,
+  cleanup: Pick<TestContext, "after">,
   realmIssuer: string,
   admin: RealmAdmin,
   options: {
@@ -278,7 +278,7 @@ async function createKeycloakUser(
     await keycloakRealmAdmin(realmIssuer, admin, "PUT", `/users/${user.id}/groups/${groupId}`);
   }
   if (options.cleanup !== false) {
-    t.after(() => keycloakRealmAdmin(realmIssuer, admin, "DELETE", `/users/${user.id}`));
+    cleanup.after(() => keycloakRealmAdmin(realmIssuer, admin, "DELETE", `/users/${user.id}`));
   }
   return { id: user.id, username: options.username, password: options.password };
 }
@@ -409,7 +409,7 @@ async function browserApiFetch(
 }
 
 async function signInWithKeycloak(
-  t: TestContext,
+  cleanup: Pick<TestContext, "after">,
   browser: Browser,
   options: {
     origin: string;
@@ -423,7 +423,7 @@ async function signInWithKeycloak(
   },
 ) {
   const browserContext = await browser.newContext();
-  t.after(() => browserContext.close());
+  cleanup.after(() => browserContext.close());
   const page = await browserContext.newPage();
   const observedCallbacks: string[] = [];
   page.on("request", (request) => {
@@ -483,7 +483,39 @@ test(
     const suffix = randomBytes(4).toString("hex");
     const system = `oce-oidc-helm-${suffix}`;
     const release = `oidc-${suffix}`;
+    // Drain every cleanup callback in LIFO order inside one t.after hook because
+    // Node runs separate t.after hooks in FIFO order and stops on the first throw.
+    const cleanups: (() => Promise<unknown> | unknown)[] = [];
+    const registerCleanup = (cleanup: () => Promise<unknown> | unknown) => {
+      cleanups.push(cleanup);
+    };
+    const cleanupContext: Pick<TestContext, "after"> = {
+      after(fn) {
+        if (fn !== undefined) {
+          assert.ok(fn.length < 2, "Callback-style after hooks are not supported in cleanup stack");
+          registerCleanup(() => fn(t, () => undefined));
+        }
+      },
+    };
+    t.after(async () => {
+      const errors: unknown[] = [];
+      for (const cleanup of [...cleanups].reverse()) {
+        try {
+          await cleanup();
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+      if (errors.length === 1) {
+        throw errors[0];
+      }
+      if (errors.length > 1) {
+        throw new AggregateError(errors, "multi-OIDC Helm test cleanup failed");
+      }
+    });
+
     const directory = await mkdtemp(join(tmpdir(), "oce-multi-oidc-helm-"));
+    registerCleanup(() => rm(directory, { recursive: true, force: true }));
     const ownedNamespaces = new Set<string>([system]);
     const secretValues: string[] = [
       secrets.admin.password,
@@ -571,41 +603,16 @@ test(
         true,
       );
 
-    // Register namespace and Helm release teardown first (LIFO order runs it last).
-    t.after(async () => {
-      const errors: unknown[] = [];
-      for (const targetRelease of [release, `${release}-postgres`]) {
-        try {
-          await run("helm", [
-            "uninstall",
-            targetRelease,
-            ...helmScope,
-            "--ignore-not-found",
-            "--wait",
-            "--timeout",
-            "120s",
-          ]);
-        } catch (error) {
-          errors.push(error);
-        }
-      }
-      try {
-        await kubectl(
-          "delete",
-          "namespace",
-          ...ownedNamespaces,
-          "--ignore-not-found",
-          "--wait=true",
-          "--timeout=120s",
-        );
-      } catch (error) {
-        errors.push(error);
-      }
-      await rm(directory, { recursive: true, force: true });
-      if (errors.length > 0) {
-        throw new AggregateError(errors, "multi-OIDC Helm namespace cleanup failed");
-      }
-    });
+    registerCleanup(() =>
+      kubectl(
+        "delete",
+        "namespace",
+        ...ownedNamespaces,
+        "--ignore-not-found",
+        "--wait=true",
+        "--timeout=120s",
+      ),
+    );
 
     await apply({
       apiVersion: "v1",
@@ -615,7 +622,7 @@ test(
 
     // Attach the prepared Keycloak container to k3d's Docker network and route
     // https://keycloak.oce.localhost:443 -> <keycloakAddress>:8443 via Service + CoreDNS.
-    const keycloakAddress = await attachKeycloakToK3d((cleanup) => t.after(cleanup), {
+    const keycloakAddress = await attachKeycloakToK3d(registerCleanup, {
       container: keycloakContainer,
     });
     assert.ok(isIPv4(keycloakAddress), `Expected IPv4 Keycloak address, got ${keycloakAddress}`);
@@ -683,7 +690,7 @@ test(
         "--timeout=120s",
       );
     };
-    t.after(async () => {
+    registerCleanup(async () => {
       if (priorCoreDnsRaw) {
         const restored = { ...(priorCoreDnsData ?? {}) };
         delete restored[corednsServerKey];
@@ -817,6 +824,19 @@ test(
       gatewayImage: controllerImage,
       codexImage: controllerImage,
     });
+    for (const targetRelease of [`${release}-postgres`, release]) {
+      registerCleanup(() =>
+        run("helm", [
+          "uninstall",
+          targetRelease,
+          ...helmScope,
+          "--ignore-not-found",
+          "--wait",
+          "--timeout",
+          "120s",
+        ]),
+      );
+    }
     const installed = await installProductionHelmControlPlane({
       selection,
       namespace: system,
@@ -883,7 +903,7 @@ test(
       { stdio: ["ignore", "pipe", "pipe"] },
     );
     const forwardOwner = ownPortForward(forwardChild);
-    t.after(() => forwardOwner.close());
+    registerCleanup(() => forwardOwner.close());
     let forwarding = false;
     const onForwardOutput = (chunk: Buffer) => {
       if (chunk.toString().includes("Forwarding from 127.0.0.1:")) {
@@ -1182,12 +1202,12 @@ test(
 
     // Prepare real Keycloak clients and users across TWO distinct realms.
     const corpClientSecret = createSecretValue();
-    const corpClient = await createKeycloakClient(t, corpIssuer, secrets.admin, {
+    const corpClient = await createKeycloakClient(cleanupContext, corpIssuer, secrets.admin, {
       clientId: `oce-helm-corp-${suffix}`,
       clientSecret: corpClientSecret,
       redirectUris: [`${origin}/api/auth/providers/oidc/callback`],
     });
-    const corpUser = await createKeycloakUser(t, corpIssuer, secrets.admin, {
+    const corpUser = await createKeycloakUser(cleanupContext, corpIssuer, secrets.admin, {
       username: `helm-corp-${suffix}`,
       password: createSecretValue(),
       email: `helm-corp-${suffix}@corp.example.test`,
@@ -1199,37 +1219,41 @@ test(
     });
 
     const partnerRealm = await createKeycloakTestRealm(
-      t,
+      cleanupContext,
       corpIssuer,
       secrets.admin,
       `oce-helm-partner-${suffix}`,
     );
     const partnerClientSecret = createSecretValue();
-    const partnerClient = await createKeycloakClient(t, partnerRealm.issuer, secrets.admin, {
-      clientId: `oce-helm-partner-${suffix}`,
-      clientSecret: partnerClientSecret,
-      redirectUris: [`${origin}/api/auth/providers/oidc/partner/callback`],
-      includeGroupsMapper: true,
-      cleanup: false,
-    });
+    const partnerClient = await createKeycloakClient(
+      cleanupContext,
+      partnerRealm.issuer,
+      secrets.admin,
+      {
+        clientId: `oce-helm-partner-${suffix}`,
+        clientSecret: partnerClientSecret,
+        redirectUris: [`${origin}/api/auth/providers/oidc/partner/callback`],
+        includeGroupsMapper: true,
+        cleanup: false,
+      },
+    );
     const partnerGroup = await createKeycloakGroup(
       partnerRealm.issuer,
       secrets.admin,
       "partner-eng",
     );
-    const partnerAlice = await createKeycloakUser(t, partnerRealm.issuer, secrets.admin, {
-      username: `helm-partner-alice-${suffix}`,
-      password: createSecretValue(),
-      email: `helm-partner-alice-${suffix}@partner.example.test`,
-      groupIds: [partnerGroup.id],
-      cleanup: false,
-    });
-    const partnerOutsider = await createKeycloakUser(t, partnerRealm.issuer, secrets.admin, {
-      username: `helm-partner-outsider-${suffix}`,
-      password: createSecretValue(),
-      email: `helm-partner-outsider-${suffix}@partner.example.test`,
-      cleanup: false,
-    });
+    const partnerAlice = await createKeycloakUser(
+      cleanupContext,
+      partnerRealm.issuer,
+      secrets.admin,
+      {
+        username: `helm-partner-alice-${suffix}`,
+        password: createSecretValue(),
+        email: `helm-partner-alice-${suffix}@partner.example.test`,
+        groupIds: [partnerGroup.id],
+        cleanup: false,
+      },
+    );
     await createSecret(partnerSecretName, {
       "client-id": partnerClient.clientId,
       "client-secret": partnerClient.clientSecret,
@@ -1265,7 +1289,7 @@ test(
         `--ignore-certificate-errors-spki-list=${spkiHash(consoleCertPem)},${spkiHash(keycloakLeaf)}`,
       ],
     });
-    t.after(() => browser.close());
+    registerCleanup(() => browser.close());
 
     const verifyScopedRbac = async (page: Page, sessionKey: string, label: string) => {
       const readNs = await browserApiFetch(page, `/namespaces/${namespaceId}`, { sessionKey });
@@ -1353,7 +1377,7 @@ test(
       body: { subject: corpUser.id, expectedVersion: await readAliceVersion(singleAdmin.headers) },
       expectedStatus: 200,
     });
-    const preUpgradeCorp = await signInWithKeycloak(t, browser, {
+    const preUpgradeCorp = await signInWithKeycloak(cleanupContext, browser, {
       origin,
       keycloakOrigin,
       buttonLabel: "Continue with single sign-on",
@@ -1493,7 +1517,7 @@ test(
     // Fresh Chromium browser sees both buttons, hides the default password form (recovery-only),
     // and signs in through corp (legacyCallback) and partner (named callback + client_secret_basic)
     // converging onto the exact same alice account and RBAC scope.
-    const corpFresh = await signInWithKeycloak(t, browser, {
+    const corpFresh = await signInWithKeycloak(cleanupContext, browser, {
       origin,
       keycloakOrigin,
       buttonLabel: "Continue with single sign-on",
@@ -1505,7 +1529,7 @@ test(
     assert.equal(corpFresh.session.user.id, aliceUserId);
     await verifyScopedRbac(corpFresh.page, corpFresh.session.sessionKey, "fresh corp");
 
-    const partnerFresh = await signInWithKeycloak(t, browser, {
+    const partnerFresh = await signInWithKeycloak(cleanupContext, browser, {
       origin,
       keycloakOrigin,
       buttonLabel: partnerButton,
@@ -1530,15 +1554,36 @@ test(
     assert.equal(partnerFresh.session.user.id, aliceUserId);
     await verifyScopedRbac(partnerFresh.page, partnerFresh.session.sessionKey, "fresh partner");
 
-    // User outside partner-eng group is refused by partner's enrollment admission policy.
+    // Removing the already attached partner identity from partner-eng must block fresh sign-in
+    // strictly via partner's group admission rule (not unmapped subject / createAccount=false).
+    await keycloakRealmAdmin(
+      partnerRealm.issuer,
+      secrets.admin,
+      "DELETE",
+      `/users/${encodeURIComponent(partnerAlice.id)}/groups/${encodeURIComponent(partnerGroup.id)}`,
+    );
+    const remainingPartnerGroups = keycloakRealmRows(
+      await keycloakRealmAdmin(
+        partnerRealm.issuer,
+        secrets.admin,
+        "GET",
+        `/users/${encodeURIComponent(partnerAlice.id)}/groups`,
+      ),
+    );
+    assert.equal(
+      remainingPartnerGroups.some((group) => group.id === partnerGroup.id),
+      false,
+      "Expected partnerAlice to be removed from partner-eng group",
+    );
+
     const deniedContext = await browser.newContext();
-    t.after(() => deniedContext.close());
+    registerCleanup(() => deniedContext.close());
     const deniedPage = await deniedContext.newPage();
     await deniedPage.goto(`${origin}/console/`);
     await deniedPage.getByRole("button", { name: partnerButton, exact: true }).click();
     await deniedPage.waitForURL((url) => url.origin === keycloakOrigin, { timeout: 30_000 });
-    await deniedPage.locator("#username").fill(partnerOutsider.username);
-    await deniedPage.locator("#password").fill(partnerOutsider.password);
+    await deniedPage.locator("#username").fill(partnerAlice.username);
+    await deniedPage.locator("#password").fill(partnerAlice.password);
     const deniedCallback = deniedPage.waitForResponse(
       (response) =>
         new URL(response.url()).origin === origin &&
@@ -1554,6 +1599,12 @@ test(
       .first()
       .waitFor({ timeout: 20_000 });
     assert.equal(await readBrowserSession(deniedPage), null);
+    const partnerBeforeRemoval = await readBrowserSession(partnerFresh.page);
+    assert.ok(
+      partnerBeforeRemoval,
+      "Existing partner session must remain active until the provider is removed",
+    );
+    assert.equal(partnerBeforeRemoval.user.id, aliceUserId);
     t.diagnostic("Stage 2 passed: 2-provider Helm OIDC sign-in, convergence, RBAC, and denial");
 
     // -------------------------------------------------------------------------
