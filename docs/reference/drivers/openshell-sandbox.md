@@ -121,6 +121,16 @@ keeps these rules only when OCC admits [hosted plugin requests](codex-plugin.md#
 Each listed executable can download packages without the model credential.
 Other network defaults retain their scope.
 
+<a id="github-actions-download-egress"></a>
+
+### Integration deployment grants
+
+OpenShell renders [deployment grants](sandbox.md#optional-network-policy-operations)
+as inspected HTTP rules without credentials. Idle and withdrawn bindings have no rules.
+Baseline or Agent overlaps fail admission. `policy.deploymentNetworkGrants: false`
+disables new download admission; recovery retains authorized saved grants.
+[GitHub eligibility](../repository-credentials/access-levels.md#github-actions-download-egress).
+
 ### Gateway readiness and workspace
 
 Optional readiness observes an OCC-namespace Service/Pods; paired Gateways normally use Backend `endpoint`. Require positive `timeoutMs` and `pollIntervalMs` ≤ `2147483647` (default 1000). Development uses Harness readiness without `startupDelayMs`.

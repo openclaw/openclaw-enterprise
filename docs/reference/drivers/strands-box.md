@@ -23,7 +23,7 @@ providerHarness:
 Before deployment, check `/opt/oce/runtime/provenance.json` in the Gateway
 image. Verify that `source` is `https://github.com/openclaw/openclaw` and
 `commit` matches the controller checkout’s `deploy/runtime/openclaw-source.json`.
-Check the image directly. Gateway readiness alone does not verify its provenance.
+Gateway readiness does not verify image provenance.
 Pin the image by digest and use it as the base for the companion image.
 
 The first Gateway issues workspace-node setup. The trusted file node reports
@@ -257,6 +257,7 @@ agentGrants:
   - agentId: <saved Agent ID>
     sourceId: <model Source ID>
     allowRepositoryAccess: true # optional for GitHub App access
+    allowActionsDownloads: true # default with repository access and public-https-443
 ```
 
 Box substitutes credentials only for admitted requests. Leave `sandboxNetworkPolicyCeiling` empty. Managed Plugins and executable restrictions remain unsupported.
@@ -268,14 +269,21 @@ Box substitutes credentials only for admitted requests. Leave `sandboxNetworkPol
 - **Read issues and pull requests.** With that endpoint and [both read permissions](../repository-credentials/access-levels.md#reading-private-issues-and-pull-requests), any process in the Agent revision can read by repository name or ID. Box rejects paths containing `%`, `;`, or `//`. After `/issues/` or `/pulls/`, it also rejects `..` or `.+` followed by another dot. These checks ignore the query string.
 - **Issue creation.** With that endpoint, [Console-managed access](../repository-credentials/access-levels.md#console-managed-access) through OCC TokenService can also let any process in the Agent revision file issues (`POST /repos/{owner}/{repo}/issues`). The reviewed selection must permit issue creation. The App and Source must allow Issues write, and every repository on the token must have Write access.
 - **No repository access.** Omit `allowRepositoryAccess` and leave `repositoryNetworkPolicyCeiling` empty.
-- **Direct API Sources.** Attach `static` or configured `manual` OAuth Sources in `agent.credentialSources` with safe placeholder names, list each DNS host on port `443` in `policy.network.endpoints` (no IPv4 literals or wildcards), and make sure no path covers another binding's path or a public route on the same host, including `github.com`/`api.github.com` (prefer Repository Access for repository workflows); sibling paths such as `/v1/reports/**` and `/v1/reports-archive/**` do not overlap. Box admits `/usr/bin/curl` only with direct API or repository bindings and serves each over `credsd://api_<N>` (`secret-sources = true`), never the launcher environment. Static keys omit `expires_at` and `-refresh` (verified via `materialProof`); OAuth hot-reloads via `-refresh`. Adding endpoints stops refresh on running revisions until redeploy.
+- **Direct API Sources.** Bind `static` or configured `manual` OAuth Sources through `agent.credentialSources`. Use safe placeholder names and exact DNS endpoints on port 443; reject overlapping binding or public paths, including GitHub routes. Sibling prefixes such as `/v1/reports/**` and `/v1/reports-archive/**` remain disjoint. Box permits `/usr/bin/curl` with direct or repository bindings and serves credentials over `credsd://api_<N>` (`secret-sources = true`), outside the launcher environment. Static material omits expiry and refresh; OAuth hot-reloads through `-refresh`. Adding endpoints stops refresh until redeployment.
 - **Node seccomp profile.** Regenerate [stock node profiles](../../../deploy/runtime/strands-box/profiles/README.md) with `seccomp.py`; stock requires the private PID namespace and `0x1026` remount for `git`, `gh` and `curl`.
+- **Network mode.** Stock uses `policy.network.egressMode: public-https-443`:
+  TCP 443, excluding private, reserved and metadata ranges. Add canonical
+  `policy.network.excludedCidrs` for uncovered cluster ranges. Cedar enforces hosts
+  and methods. `pinned-endpoints` (receiver default) forbids `excludedCidrs`
+  and disables [Actions downloads](../repository-credentials/access-levels.md#github-actions-download-egress).
+  Public HTTPS enables them with repository access. Set `allowActionsDownloads: false`
+  to exclude them from new revisions.
 
 #### Rotation and retirement limits
 
 - **Live rotation.** OCE saves the replacement GitHub App or OAuth token and updates the refresh Secret. Kubernetes projects it without restarting the Pod. Kubelet sync can add about a minute. OAuth renews ten minutes before expiry, or halfway through shorter lifetimes.
-- **Which token a request uses.** For each rotating credential lookup, `credsd` rereads `tokens.json` and caps `expires_at` at the earlier of 30 seconds from now and token expiry. Git and GitHub API cache answers separately. Idle workloads and failed lookups delay pickup. One check polling every 10–15 seconds saw 35–87 seconds from renewal to acceptance. Timing varies. Revoking the old token before pickup can interrupt requests.
-- **Refresh on Box 0.3.3.** Box schedules [refresh](https://github.com/strands-agents/box/blob/b4e3d3999d0df8d3b916dfc081868c451b7bbfe9/crates/credentials/src/vault.rs#L164-L172) for the last fifth of the remaining lifetime, capped at one minute before expiry. For a 30-second answer, refresh is due about 24 seconds after Box reads it. The first request at or after that point asks `credsd` again and picks up any projected replacement. If refresh fails, Box can reuse its cached token until the answer's `expires_at`. Later requests need a valid replacement.
+- **Token selection.** `credsd` reads `tokens.json` per lookup. Answers expire after 30 seconds or at token expiry, whichever comes first. Git and the GitHub API cache answers separately. Idle workloads and failed lookups delay pickup. One check saw 35–87 seconds with 10–15 second polling. Early revocation can interrupt requests.
+- **Refresh on Box 0.3.3.** Box schedules [refresh](https://github.com/strands-agents/box/blob/b4e3d3999d0df8d3b916dfc081868c451b7bbfe9/crates/credentials/src/vault.rs#L164-L172) when one fifth of the lifetime remains (at most one minute). For a 30-second answer, requests after 24 seconds ask `credsd` for replacements. If refresh fails, Box can reuse the cached token until `expires_at`. Later requests need a valid replacement.
 - **Material limits.** Each JSON file (`material.json` / `tokens.json`) has a 64 KiB cap. Each secret must be 16–4096 printable ASCII bytes (`0x21`–`0x7E`) not starting with `strands_box_`. Static model/API Source updates return `409` while referenced by any active or retained revision (retire before rotating).
 - **Withdrawal.** Model Source withdrawal blocks new OCC HTTP chats; withdrawing only a GitHub or direct Source keeps chat working. After any Source withdrawal, refresh checks reject all Sources on that revision offline too (also verifying running state, grants, repository access and `credential_source:operate`). Already-authorized writes or provider mints (returning `503`) cannot be undone.
 - **Stop.** Running Pods keep static model/API keys and cached Git/OAuth tokens until expiry or provider revocation, but Stop blocks new OCC chats. Withdrawal completes as `revoked` only once the Pod and copies disappear. Retain the matching controller registration until cleanup completes; deployment, refresh and observation require an unchanged configuration while Stop and cleanup tolerate changes.

@@ -1,3 +1,7 @@
+import {
+  sandboxDeploymentNetworkRequests,
+  type SandboxDeploymentNetworkGrant,
+} from "@openclaw-enterprise/contracts";
 import { pluginCredentialRequests, selectedPluginBindings } from "./plugin-credential-bindings.ts";
 import { assertAgentConfiguration } from "./deployment-policy.ts";
 import {
@@ -21,6 +25,7 @@ import {
   modelProviderRequestApproved,
   normalizeOpenClawConfigEnvironmentKey,
   sandboxNetworkGrantsWithinCeiling,
+  deploymentNetworkDisjointFromCredentials,
   validRequestPath,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
   type Agent,
@@ -194,6 +199,7 @@ interface PreparedModelCredentialDeployment {
 }
 
 export type SupportsCredentialDeployment = (input: {
+  readonly deploymentGrants?: readonly SandboxDeploymentNetworkGrant[] | undefined;
   readonly sandbox: SandboxDriver;
   readonly proxy: CredentialProxyDriver;
   readonly policy: DeploymentPolicy;
@@ -663,6 +669,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       readonly source: Readonly<GitHubAppInstallationCredentialSource>;
       readonly credentialRequests: readonly CredentialInjectionRule[];
       readonly publicNetworkRequests: readonly DeploymentRequestMatch[];
+      readonly deploymentNetworkGrants?: readonly SandboxDeploymentNetworkGrant[];
     },
     directBindings: readonly DirectTemplateCredentialBinding[] = [],
     reservedEnvironments: ReadonlySet<string> = new Set(),
@@ -789,6 +796,7 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       extraNetwork.push(...credentialNetwork);
     }
     const repositoryNetwork = repository?.credentialRequests.map(injectionRequestMatch) ?? [];
+    const uncredentialedNetwork: DeploymentRequestMatch[] = [];
     if (repository) {
       reserveEnvironment("GITHUB_TOKEN");
       bindings.push({
@@ -798,6 +806,10 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         projection: { environment: "GITHUB_TOKEN" },
       });
       injections.push({ bindingRef: "repository", allowedRequests: repository.credentialRequests });
+      const bundleRequests = sandboxDeploymentNetworkRequests(
+        repository.deploymentNetworkGrants ?? [],
+      );
+      uncredentialedNetwork.push(...bundleRequests);
       const publicRepositoryRequests = wholeAgent
         ? repository.publicNetworkRequests
         : repository.publicNetworkRequests.filter((request) =>
@@ -805,7 +817,11 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           );
       addPublicRequests("repository", publicRepositoryRequests);
       if (wholeAgent) {
-        agentCeiling.push(...repositoryNetwork, ...publicRepositoryRequests);
+        agentCeiling.push(
+          ...repositoryNetwork,
+          ...publicRepositoryRequests,
+          ...uncredentialedNetwork,
+        );
       }
     }
     for (const { environment, source, destinations } of directBindings) {
@@ -907,7 +923,14 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
       return requests;
     });
     const network: DeploymentRequestMatch[] = [...baseNetwork, ...extraNetwork];
-    const allowedNetwork = dedupeMatches(repository ? [...network, ...repositoryNetwork] : network);
+    if (!deploymentNetworkDisjointFromCredentials(uncredentialedNetwork, injections)) {
+      throw new ResourceStateConflictError(
+        "Deployment network grants cannot overlap credential injection routes.",
+      );
+    }
+    const allowedNetwork = dedupeMatches(
+      repository ? [...network, ...repositoryNetwork, ...uncredentialedNetwork] : network,
+    );
     const policy: DeploymentPolicy = {
       networkAccessPolicy: { allowed: allowedNetwork },
       bindings,
@@ -940,6 +963,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
           sandbox: delivery.sandbox,
           proxy: delivery.proxy,
           policy,
+          ...(repository?.deploymentNetworkGrants?.length && {
+            deploymentGrants: repository.deploymentNetworkGrants,
+          }),
           explain: (reason) => {
             refusal ??= reason;
           },
@@ -1883,6 +1909,9 @@ export function createAgentDeploymentAdmission(dependencies: DeploymentAdmission
         );
       }
       const policyScope = {
+        ...(stagedRepository?.deploymentNetworkGrants?.length && {
+          deploymentGrants: stagedRepository.deploymentNetworkGrants,
+        }),
         repositoryCredentials: repositoryCredentials !== undefined,
         // Model routes use ANY_EXECUTABLE, so a hosted plugin qualifies and keeps the
         // Installation's credential-free artifact rules for each declared Codex executable.

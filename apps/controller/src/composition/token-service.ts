@@ -1,3 +1,8 @@
+import {
+  resolveGitHubRepositorySourceBinding,
+  admitGitHubRepositoryCredentials,
+  stagedRepositoryRequestsApproved,
+} from "./github-repository-admission.ts";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
@@ -35,7 +40,6 @@ import {
   kubernetesNamespaceName,
   sameStagedDriverAcrossConfiguration,
 } from "../drivers/compute/kubernetes/index.ts";
-import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box/driver.ts";
 import { OCCTokenServiceDriver } from "../drivers/token-service/occ/driver.ts";
 import { KubernetesComputeDriver } from "../drivers/compute/kubernetes/index.ts";
 import { refreshCodexOAuthGrant } from "../drivers/token-service/codex-device-authorization.ts";
@@ -51,12 +55,7 @@ import { createGitHubDiscovery } from "../connections/github-app-discovery.ts";
 import { OpenShellTokenServiceDriver } from "../drivers/token-service/openshell/driver.ts";
 import type { InstallationRuntimeDrivers } from "./installation-config.ts";
 import { requireCredentialProxySelection } from "./sandbox-drivers.ts";
-import {
-  resolveOpenShellRepositoryBinding,
-  admitOpenShellRepositoryCredentials,
-  stagedRepositoryRequestsApproved,
-} from "./openshell-credential-admission.ts";
-import { admitStrandsBoxRepositoryCredentials } from "./strands-box-credential-admission.ts";
+
 import { emitOccLogEvent, type OccLogger } from "../logging.ts";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -251,8 +250,8 @@ export async function installTokenServiceDriver(
   controller.selectDriver("token_service", owner.id);
   bindGitHubApp(controller, owner, githubApp, options.githubAppIssuerOptions);
 
-  const resolveBinding = (input: Parameters<typeof resolveOpenShellRepositoryBinding>[1]) =>
-    resolveOpenShellRepositoryBinding(drivers.repositoryRegistry, input);
+  const resolveBinding = (input: Parameters<typeof resolveGitHubRepositorySourceBinding>[1]) =>
+    resolveGitHubRepositorySourceBinding(drivers.repositoryRegistry, input);
 
   // A repository can lose a route while the shared token's aggregate permissions stay
   // the same. Recompute the allowed requests before each delivery to a running revision.
@@ -261,7 +260,7 @@ export async function installTokenServiceDriver(
     revision: Readonly<AgentRevision>,
     source: Readonly<GitHubAppInstallationCredentialSource>,
     bindingRef: string,
-    sandbox: StrandsBoxSandboxDriver | "openshell",
+    sandbox: InstallationRuntimeDrivers["sandboxDriver"],
   ) {
     const current = live
       ? await state.read((view) =>
@@ -278,10 +277,11 @@ export async function installTokenServiceDriver(
       grants: revision.sandboxPolicy?.repositoryNetworkPolicy?.grants ?? [],
       ceiling: current.repositoryNetworkPolicyCeiling,
     };
-    const approved =
-      sandbox === "openshell"
-        ? admitOpenShellRepositoryCredentials(current.registry, selection)
-        : admitStrandsBoxRepositoryCredentials(current.registry, { ...selection, sandbox });
+    const approved = admitGitHubRepositoryCredentials(current.registry, {
+      ...selection,
+      sandbox,
+      enforceAdmissionOptOut: false,
+    });
     return stagedRepositoryRequestsApproved(
       revision.credentialDeployment,
       bindingRef,
@@ -731,7 +731,7 @@ export async function installTokenServiceDriver(
             resolved.revision,
             resolved.source,
             recipient.bindingRef,
-            "openshell",
+            drivers.sandboxDriver,
           );
           if (!approved) {
             refuseDelivery("repository_policy_changed");

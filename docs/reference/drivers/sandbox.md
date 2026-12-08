@@ -227,6 +227,21 @@ rules. OCC passes it for a Dedicated Codex Agent without an enabled plugin,
 or with a managed Codex account (OAuth or PAT) and no hosted plugin requests.
 Repository admission checks the same scope.
 
+OCC can supply verified integration grants in `scope.deploymentGrants`. Each
+`SandboxDeploymentNetworkGrant` reuses the network grant fields, adds a typed HTTP
+constraint and names its credential `bindingRef`. A whole-Agent grant also sets
+`subject: "agent"` and `binary: "/**"`. This separate input permits at most 256
+grants to exact hosts. Ordinary Agent additions retain their 16,384-grant limit and
+protected execution restrictions.
+
+A supporting Driver validates the complete input and returns it unchanged in
+`snapshot.deploymentGrants`. OCC refuses omitted or expanded results. The Agent
+revision saves both the snapshot and corresponding allowed requests. The Sandbox
+must enforce the request constraints without credential injection, omit these
+routes while idle and remove them with their owning binding. A Driver that cannot
+enforce the subject, method or path must refuse admission. The SandboxPolicy API
+cannot supply deployment grants.
+
 `observeNetworkPolicy(context, snapshot)` returns provider resource version,
 policy version, load state, and whether the complete policy matches.
 `applyNetworkPolicy(context, {snapshot, expectedProviderVersion, operationId})`

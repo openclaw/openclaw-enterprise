@@ -1,3 +1,4 @@
+import { githubRepositoryGitRequests } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHmac, randomUUID } from "node:crypto";
@@ -24,7 +25,6 @@ import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandb
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import {
   strandsBoxAgentModelGrant,
-  strandsBoxRepositoryCredentialRequests,
   supportsStrandsBoxCredentialDeployment,
 } from "../../apps/controller/src/composition/strands-box-credential-admission.ts";
 import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
@@ -3271,7 +3271,7 @@ async function createBoxRenewalAuthorizerFixture(t: TestContext) {
   ];
   const configurationId = "cfg_" + randomUUID();
   const repoGrants = [{ repository: "acme/app", access: "read" as const }];
-  const repoRequests = strandsBoxRepositoryCredentialRequests(repoGrants);
+  const repoRequests = githubRepositoryGitRequests(repoGrants, { subject: "agent" });
   const oauthRequest = {
     subject: "agent" as const,
     host: "api.linear.app",

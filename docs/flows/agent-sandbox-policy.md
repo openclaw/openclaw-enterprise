@@ -1,7 +1,7 @@
 ---
 created: 2026-10-15
 updated: "2026-12-07"
-last_updated_session: "authoring-run/cc2236c7-09aa-4e9d-b750-3143c5b1f515"
+last_updated_session: "authoring-run/2f782445-ba33-4c2f-839b-d7d3ea886d1f"
 ---
 
 # Agent sandbox policy flow
@@ -88,15 +88,19 @@ Deployment admits saved additions against the Installation ceiling and the
 Sandbox Driver's policy. When the Proxy builds policy for native Git, it rejects
 general network grants that overlap an admitted Repository credential route.
 
-`packages/occ/src/agent-deployment-admission.ts:prepareGitHubRepository` refuses
-a separate repository network policy before Source enrollment. OCC derives
-Repository grants from Agent selections, the registry, the repository ceiling,
-and verified Source identities. `admitCredentialPolicy` saves public requests
-separately from credential injection when the Sandbox ceiling permits
-`/usr/bin/curl` to reach `api.github.com:443`. `apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts:stagedCredentialPolicies`
-enforces `GET /repos/{owner}/{repository}` for each covered grant. The Worker
-retains this public rule during Git Source withdrawal.
-[Public repository metadata](../reference/repository-credentials/access-levels.md#public-repository-metadata)
+`packages/occ/src/agent-deployment-admission.ts:prepareGitHubRepository` derives
+repository access from verified Sources and grants. The integration declares
+GET-only storage rules. `packages/occ/src/sandbox-policy-admission.ts:checkedSandboxPolicySnapshot`
+submits them through `admitNetworkPolicy`, separately from Agent additions, and
+rejects changed or omitted results. The revision freezes the approved policy.
+`admitCredentialPolicy` checks overlap after all credential bindings contribute.
+
+`apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts:stagedCredentialPolicies`
+compiles generic rules and tracks binding ownership for withdrawal. Public
+metadata remains available. Strands Box compiles equivalent Cedar rules.
+[Sandbox limits](../reference/drivers/sandbox.md#optional-network-policy-operations)
+and [GitHub eligibility](../reference/repository-credentials/access-levels.md#github-actions-download-egress)
+have separate reference owners.
 
 `apps/controller/src/http/sandbox-policy.ts` audits the approved additions
 and version in the save transaction. The only facet is `networking`.
@@ -265,6 +269,7 @@ counters, controls and empty rows.
 ## Changelog
 
 - 2026-12-07 17:14: Remove policy and shared write throttling; retain authorization before body reads. (authoring-run/cc2236c7-09aa-4e9d-b750-3143c5b1f515 - d75055f711)
+- 2026-12-07 20:34: Trace generic deployment grant admission and binding-owned withdrawal. (authoring-run/2f782445-ba33-4c2f-839b-d7d3ea886d1f - ff701c434)
 
 - 2026-12-03 19:38: Check retained OpenShell policies on return. (authoring-run/90ae7158-257c-416f-9617-c3d64a444480 - 81652bb359db300f0fbe213d94cbfcad501e5e39)
 
