@@ -21,15 +21,15 @@ An OCC teammate can save a native prompt automation that runs at its scheduled t
 
 ## Verification
 
-| Required outcome                         | Check                                                                                                                                                | Status  |
-| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| Browser save, then scheduled execution   | AWS Crabbox k3d, real OCC, Chromium, Keycloak, and an authorized model. Close the creator's session and replace the Gateway Pod before the due time. | Pending |
-| Same job refuses after access withdrawal | Delete the exact binding in the same environment. Observe the next schedule occurrence, OCC denial, and no model execution.                          | Pending |
-| Caller and dependency boundaries         | Cross-Agent and stale revision integration cases. Check verifier unavailability and run the existing native browser and Gateway scheduling suites.   | Pending |
+| Required outcome                         | Check                                                                                                                                              | Status                                 |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
+| Browser save, then scheduled execution   | AWS Crabbox k3d, real OCC, Chromium, Keycloak, and an authorized model. Sign out the creator and replace the Gateway Pod before the due time.      | Passed for an embedded OpenClaw Agent  |
+| Same job refuses after access withdrawal | Delete the exact binding in the same environment. Observe the next schedule occurrence, OCC denial, and no model execution.                        | Passed for the same embedded Agent job |
+| Caller and dependency boundaries         | Cross-Agent and stale revision integration cases. Check verifier unavailability and run the existing native browser and Gateway scheduling suites. | Pending                                |
 
 ## Delivery record
 
-The RFC is open in [OCE #8481](https://github.com/openclaw/openclaw-enterprise/pull/8481). The companion implementation uses the existing private runtime TLS receiver and has a separate verification credential. A compatible Gateway rollout and live verification remain pending.
+The RFC and OCC implementation are open in [OCE #8481](https://github.com/openclaw/openclaw-enterprise/pull/8481). The companion implementation uses the existing private runtime TLS receiver and has a separate verification credential. The initial [AWS proof](https://github.com/openclaw/openclaw/pull/215224#issuecomment-7504959960) used environment-based verifier settings. The same proof comment tracks the repeat with managed Gateway configuration. A compatible Gateway rollout remains pending.
 
 ## Manual Notes
 

@@ -517,7 +517,14 @@ export async function checkGatewayEndpointsAndRoutes() {
         { name: "x-openclaw-scopes", value: "operator.admin" },
         { name: "x-real-ip", value: "%DOWNSTREAM_DIRECT_REMOTE_ADDRESS_WITHOUT_PORT%" },
       ],
-      remove: ["authorization", "cookie", "forwarded", "x-forwarded-for", "x-occ-browser-key"],
+      remove: [
+        "authorization",
+        "cookie",
+        "forwarded",
+        "x-forwarded-for",
+        "x-occ-browser-key",
+        "x-occ-automation-requester",
+      ],
     },
   };
   assert.deepEqual(exactRule.filters, [

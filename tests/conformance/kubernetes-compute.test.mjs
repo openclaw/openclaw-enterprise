@@ -5164,7 +5164,12 @@ test("gateway browser routes preserve delegated authority while machine and node
       ({ type }) => type === "RequestHeaderModifier",
     ).requestHeaderModifier;
     // Only the trusted controller can reach this private, service-key protected route.
-    for (const name of ["x-occ-identity", "x-occ-browser-key", "x-openclaw-scopes"]) {
+    for (const name of [
+      "x-occ-identity",
+      "x-occ-browser-key",
+      "x-occ-automation-requester",
+      "x-openclaw-scopes",
+    ]) {
       assert.equal(
         headers.set.some((header) => header.name === name),
         false,
@@ -5178,11 +5183,9 @@ test("gateway browser routes preserve delegated authority while machine and node
     ]);
   }
   for (const mode of ["operator", "chat", "node", "node-transfer"]) {
-    assert.ok(
-      driver
-        .gatewayRouteHeaderFilter(mode)
-        .requestHeaderModifier.remove.includes("x-occ-browser-key"),
-    );
+    const removed = driver.gatewayRouteHeaderFilter(mode).requestHeaderModifier.remove;
+    assert.ok(removed.includes("x-occ-browser-key"));
+    assert.ok(removed.includes("x-occ-automation-requester"));
   }
   // HTTP completions retain the scoped machine route, not browser delegation.
   const chatHeaders = driver.gatewayRouteHeaderFilter("chat").requestHeaderModifier;
