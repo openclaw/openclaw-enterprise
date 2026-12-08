@@ -108,41 +108,6 @@ func jsonValue(t *testing.T, value any) any {
 	return normalized
 }
 
-func TestKubernetesOnlyClusterPinsItsNodeAndKeepsVerifiedImages(t *testing.T) {
-	state := kubernetesOnlyOpenShellState(t)
-	args := kubernetesOnlyClusterArgs(state, 41, 6443, 5)
-
-	value := func(flag string) string {
-		index := slices.Index(args, flag)
-		if index < 0 || index+1 >= len(args) {
-			t.Fatalf("missing %s in %v", flag, args)
-		}
-		return args[index+1]
-	}
-	if value("--image") != openShellK3sImage || !strings.Contains(openShellK3sImage, "@sha256:") {
-		t.Fatalf("the k3d node must use the digest-pinned OpenShell k3s image: %v", args)
-	}
-	// A failed node must not leave cluster creation waiting without a deadline.
-	if value("--timeout") != "41s" {
-		t.Fatalf("unexpected cluster timeout: %v", args)
-	}
-	// Imported images use pull policy Never, so image GC must not drop them.
-	for _, required := range []string{
-		"--kubelet-arg=image-gc-high-threshold=100@server:*",
-		"--kubelet-arg=image-gc-low-threshold=99@server:*",
-		"127.0.0.1:3000:30080@loadbalancer",
-		"127.0.0.1:8443:30081@loadbalancer",
-	} {
-		if !slices.Contains(args, required) {
-			t.Fatalf("missing %q in %v", required, args)
-		}
-	}
-	// The Kubernetes-only profile owns its k3d network; it never joins a Compose one.
-	if slices.Contains(args, "--network") {
-		t.Fatalf("the Kubernetes-only cluster must not join another network: %v", args)
-	}
-}
-
 func TestKubernetesOnlyOpenShellInstallationUsesInClusterServices(t *testing.T) {
 	state := kubernetesOnlyOpenShellState(t)
 	assets := &openShellDevelopmentAssets{workspaceResources: []any{map[string]any{

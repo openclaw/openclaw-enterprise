@@ -9,8 +9,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -60,6 +62,27 @@ func TestWaitReadyRetriesOnlySettledComposeFailures(t *testing.T) {
 	}
 }
 
+const composeDatabaseCommands = `
+"compose "*" config --quiet") ;;
+"compose "*" build bootstrap"|"compose "*" up --no-start --no-build --no-deps bootstrap") ;;
+"ps --all --quiet --filter "*" --filter label=com.docker.compose.service=migrate --filter label=com.docker.compose.oneoff=False") echo migrate-id ;;
+"ps --all --quiet --filter "*" --filter label=com.docker.compose.service=bootstrap --filter label=com.docker.compose.oneoff=False") echo bootstrap-id ;;
+"inspect --format "*" bootstrap-id")
+  case "$*" in
+  *State.Status*) echo exited ;;
+  *State.ExitCode*) echo 0 ;;
+  *) echo '{"image":"controller","user":"1000:1000"}' ;;
+  esac ;;
+"inspect --format "*" migrate-id")
+  case "$*" in
+  *State.Status*) echo exited ;;
+  *State.ExitCode*) echo 0 ;;
+  esac ;;
+"run "*" -p "*) echo '[1000,1000]' ;;
+"run "*" CHOWN "*) ;;
+"compose "*" build postgres migrate bootstrap"|"compose "*" up --no-build -d postgres migrate bootstrap") ;;
+`
+
 func TestComposeKubernetesClusterCreateDisablesImageGCAndRollbackVerifiesImageVolume(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
@@ -87,25 +110,7 @@ func TestComposeKubernetesClusterCreateDisablesImageGCAndRollbackVerifiesImageVo
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			commands := composeAPIPortCollisionFixture(t, "", "4000", "3000", map[string]string{
-				"docker": `
-"compose "*" config --quiet") ;;
-"compose "*" build bootstrap"|"compose "*" up --no-start --no-build --no-deps bootstrap") ;;
-"ps --all --quiet --filter "*" --filter label=com.docker.compose.service=migrate --filter label=com.docker.compose.oneoff=False") echo migrate-id ;;
-"ps --all --quiet --filter "*" --filter label=com.docker.compose.service=bootstrap --filter label=com.docker.compose.oneoff=False") echo bootstrap-id ;;
-"inspect --format "*" bootstrap-id")
-  case "$*" in
-  *State.Status*) echo exited ;;
-  *State.ExitCode*) echo 0 ;;
-  *) echo '{"image":"controller","user":"1000:1000"}' ;;
-  esac ;;
-"inspect --format "*" migrate-id")
-  case "$*" in
-  *State.Status*) echo exited ;;
-  *State.ExitCode*) echo 0 ;;
-  esac ;;
-"run "*" -p "*) echo '[1000,1000]' ;;
-"run "*" CHOWN "*) ;;
-"compose "*" build postgres migrate bootstrap"|"compose "*" up --no-build -d postgres migrate bootstrap") ;;
+				"docker": composeDatabaseCommands + `
 "exec k3d-occ-dev-hybrid-server-0 nslookup registry-1.docker.io") ;;
 "compose "*" stop controller worker-kubernetes") ;;
 "compose "*" down --volumes") ;;
@@ -163,6 +168,111 @@ func TestComposeKubernetesClusterCreateDisablesImageGCAndRollbackVerifiesImageVo
 				}
 				if _, statErr := os.Stat(stateDir); !os.IsNotExist(statErr) {
 					t.Errorf("expected state directory %s to be removed, stat = %v", stateDir, statErr)
+				}
+			}
+		})
+	}
+}
+
+func TestDockerDesktopProbeCancellationWithClosedPipes(t *testing.T) {
+	// Exercise real standard descriptors in a child so SIGPIPE fails only this
+	// test. Exit directly before the test runner prints to the closed pipes.
+	if os.Getenv("OCC_TEST_CANCEL_DNS_PROBE") == "1" {
+		developmentHostOS = "darwin"
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+		err := Up(ctx, Options{Repository: os.Getenv("OCC_TEST_REPOSITORY"), Out: os.Stdout, Err: os.Stderr})
+		stop()
+		if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "rollback incomplete") {
+			os.Exit(2)
+		}
+		os.Exit(0)
+	}
+
+	for _, route := range []string{"serial", "selected"} {
+		t.Run(route, func(t *testing.T) {
+			// With a selected runtime, cancellation also interrupts the concurrent
+			// database command. Its timing goes to stdout while the warning uses stderr.
+			commands := composeAPIPortCollisionFixture(t, "", "4000", "3000", map[string]string{
+				"docker": dockerDesktopInfoCase + `
+"compose "*" up --no-start postgres") ;;
+"compose "*" up --no-build -d postgres migrate bootstrap")
+  [ "$3" = owned ] || exit 40
+  touch "$3"
+  if [ -n "$OCC_KUBERNETES_RUNTIME_IMAGE" ]; then exec sleep 30; fi ;;
+"run --rm --label org.openclaw.dev.dns-probe="*" /etc/resolv.conf")
+  echo "$4" > probe-label && touch probing
+  exec sleep 30 ;;
+"ps --all --quiet --no-trunc --filter label=org.openclaw.dev.dns-probe="*)
+  [ "$6" = "label=$(cat probe-label)" ] || exit 41
+  touch lookup ;; # No container is visible during the pull.
+"compose "*" stop controller worker-kubernetes") echo stopping >&2 || exit 42 ;;
+"compose "*" down --volumes")
+  case "$3" in owned|owned-other) echo removing && rm "./$3" ;; *) exit 43 ;; esac ;;
+` + composeDatabaseCommands,
+			})
+			t.Setenv("OCC_DEVELOPMENT_COMPOSE_PROJECT", "owned")
+			t.Setenv("OCC_DEVELOPMENT_KUBERNETES_CLUSTER", "occ-dev-hybrid")
+			t.Setenv("OCC_DEVELOPMENT_K3D_DNS_RESOLVER", "")
+			t.Setenv("OCC_DEVELOPMENT_KEEP_ON_FAILURE", "")
+			if route == "selected" {
+				t.Setenv("OCC_KUBERNETES_RUNTIME_IMAGE", "runtime@"+profileTestDigest)
+			}
+			repo := os.Getenv("OCC_TEST_REPOSITORY")
+			unrelated := filepath.Join(repo, "owned-other")
+			if err := os.WriteFile(unrelated, []byte("keep"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestDockerDesktopProbeCancellationWithClosedPipes$")
+			cmd.Env = append(os.Environ(), "OCC_TEST_CANCEL_DNS_PROBE=1")
+			out, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			diagnostic, err := cmd.StderrPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if cmd.ProcessState == nil {
+					_ = cmd.Process.Signal(syscall.SIGTERM)
+					_ = cmd.Wait()
+				}
+			}()
+			owned := filepath.Join(repo, "owned")
+			waitForMarker(t, owned)
+			waitForMarker(t, filepath.Join(repo, "probing"))
+			// Match the QA deadline handler. A warning or progress write must not
+			// prevent rollback, even when no probe could be found and removed.
+			if err := errors.Join(out.Close(), diagnostic.Close()); err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Wait(); err != nil {
+				_, lookup := os.Stat(filepath.Join(repo, "lookup"))
+				_, project := os.Stat(owned)
+				t.Fatalf("launcher failed during cancellation: %v (lookup observed=%t, project remains=%t)", err, lookup == nil, project == nil)
+			}
+			if _, err := os.Stat(filepath.Join(repo, "lookup")); err != nil {
+				t.Fatalf("missing lookup for the in-flight probe: %v", err)
+			}
+			for _, path := range []string{owned, os.Getenv("OCC_DEVELOPMENT_STATE_DIRECTORY")} {
+				if _, err := os.Stat(path); !os.IsNotExist(err) {
+					t.Errorf("rollback left %s: %v", path, err)
+				}
+			}
+			if got, err := os.ReadFile(unrelated); err != nil || string(got) != "keep" {
+				t.Errorf("unrelated project changed: %q, %v", got, err)
+			}
+			for _, cmd := range commands() {
+				if strings.HasPrefix(cmd, "k3d cluster create ") || strings.HasPrefix(cmd, "docker rm ") {
+					t.Errorf("unexpected command after canceled probe: %s", cmd)
 				}
 			}
 		})

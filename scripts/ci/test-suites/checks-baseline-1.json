@@ -802,6 +802,10 @@
       "expectedTests": [
         "Kubernetes dev-up authenticates the Installation and cleanup uses its saved endpoint and Compose configuration",
         "Kubernetes Compute defaults to the Kubernetes control plane",
+        "Compose Kubernetes dev-up uses the selected image to probe Docker Desktop DNS before runtime import",
+        "Kubernetes dev-up on macOS Docker Desktop warns when the bridge probe has no usable IPv4 nameserver",
+        "compose dev-up rolls back before runtime import when automatic Docker Desktop DNS refuses",
+        "kubernetes dev-up rolls back before runtime import when automatic Docker Desktop DNS refuses",
         "Kubernetes dev-up rejects an unsupported control-plane selection",
         "Kubernetes dev-up rolls back owned resources after node-dns-refused",
         "Kubernetes dev-down preserves recovery state after incomplete cleanup and can retry",

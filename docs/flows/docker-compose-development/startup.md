@@ -1,7 +1,7 @@
 ---
 created: 2026-09-09
-updated: 2026-12-04
-last_updated_session: authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82
+updated: "2026-12-07 00:23"
+last_updated_session: "authoring-run/54bdbd7d-0e73-411a-9e92-77dc58df7bd2"
 ---
 
 # Compose development startup
@@ -202,9 +202,23 @@ Both k3d profiles use legacy iptables. On Linux sharing the host kernel,
 `internal/occdev/host_ports_k3d.go:checkDevelopmentHostPorts` matches TCP
 bindings overlapping exact `127.0.0.1` (and wildcards), falls back to
 `io.podman.compose.project`, and restricts the Docker stack hint to
-`dockerDevelopmentComposeProject`. Both profiles honor an IPv4 node resolver
-(Linux Docker selects the first glibc nameserver) without changing host DNS;
-`internal/occdev/node_dns_k3d.go:checkDevelopmentNodeDNS` fails on refused DNS.
+`dockerDevelopmentComposeProject`.
+
+Both k3d profiles accept `OCC_DEVELOPMENT_K3D_DNS_RESOLVER`. A non-loopback
+IPv4 address overrides node DNS. Set `k3d` to keep the default. Neither changes
+host DNS.
+
+Without an override, `internal/occdev/node_dns_k3d.go:automaticDevelopmentResolver`
+tries the upstream resolver on Linux Docker or the Docker Desktop bridge on macOS.
+Discovery failure keeps the default. Cancellation stops startup. After a failed
+or canceled probe, the launcher has two seconds to find the labeled container
+and remove it by ID. If cleanup is uncertain, it writes the lookup command to
+stderr. If the caller closes its pipes before canceling, rollback can still
+remove the stack. For cancellation before cluster creation, Docker Compose
+rollback sends piped progress to the null device.
+Before image import, `checkDevelopmentNodeDNS` stops on refusal and warns on
+an inconclusive lookup.
+
 For local registries, `internal/occdev/registry_k3d.go` treats Docker 29's
 `"invalid IP"` as unset and uses map membership (`registryNetworkAttached`) when
 disconnecting stopped containers.
@@ -432,7 +446,7 @@ Ambiguity, success and cleanup yield none; stdout is unauthenticated.
 
 ## Changelog
 
-- 2026-12-04 16:47: Create the TokenService storage Namespace before starting the API in either mode. (authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82 - 30f02fe5be7b2bd8c4220b0b4a4ea361c926c695)
-- 2026-12-04 09:05: Sync preflights, endpoint/state validation, CRD retries, Docker 29 registry checks, build CA forwarding, and Compose/Podman browser-proxy mounts with `main`.
+- 2026-12-07 00:23: Keep rollback running when the caller closes both streams during a Docker Desktop probe. (authoring-run/54bdbd7d-0e73-411a-9e92-77dc58df7bd2 - 9420002730ed5749de0cabed7092868780b47a3f)
+- 2026-12-07 00:11: Keep Podman startup progress when both profiles share cluster creation and DNS checks. (authoring-run/e6733fef-c5b2-4931-8f8b-d56378124e9c - 9420002730ed5749de0cabed7092868780b47a3f)
 
 [Compose development startup documentation history](startup/history.md) preserves the older dated entries.

@@ -8,6 +8,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -21,6 +22,18 @@ import (
 	"github.com/openclaw/openclaw-enterprise/internal/occclient"
 	"go.yaml.in/yaml/v3"
 )
+
+func canceledComposeOutput(w io.Writer, sink *os.File) io.Writer {
+	file, ok := w.(*os.File)
+	if !ok || (file != os.Stdout && file != os.Stderr) {
+		return w
+	}
+	info, err := file.Stat()
+	if err == nil && info.Mode()&(os.ModeNamedPipe|os.ModeSocket) != 0 {
+		return sink
+	}
+	return w
+}
 
 // Up provisions the disposable Kubernetes development stack.
 func Up(ctx context.Context, opts Options) (result error) {
@@ -278,6 +291,16 @@ func Up(ctx context.Context, opts Options) (result error) {
 		defer cancel()
 		var cleanupErr error
 		if started {
+			// QA can close both pipes before canceling a DNS probe. Let
+			// Compose stop and down write progress without inheriting those
+			// pipes or waiting for output from provider descendants.
+			if ctx.Err() != nil && r.engine == "docker" && !clusterAttempted {
+				if sink, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0); err == nil {
+					defer sink.Close()
+					r.opts.Out = canceledComposeOutput(r.opts.Out, sink)
+					r.opts.Err = canceledComposeOutput(r.opts.Err, sink)
+				}
+			}
 			cleanupErr = r.cleanup(cleanupCtx, state, clusterAttempted)
 		}
 		if clusterCreationFailed {
@@ -340,7 +363,7 @@ func Up(ctx context.Context, opts Options) (result error) {
 		if err := r.prepareBootstrapMounts(ctx, state); err != nil {
 			return err
 		}
-		fmt.Fprintln(r.opts.Out, "Starting the Compose database, migration, and bootstrap services...")
+		startupMessage(r.opts.Out, "Starting the Compose database, migration, and bootstrap services...\n")
 		if err := r.compose(ctx, state, "build", "postgres", "migrate", "bootstrap"); err != nil {
 			return err
 		}
@@ -355,38 +378,18 @@ func Up(ctx context.Context, opts Options) (result error) {
 		return nil
 	}
 	prepareCluster := func(ctx context.Context, r *runner) error {
-		var err error
 		fmt.Fprintf(r.opts.Out, "Creating k3d cluster %s...\n", state.Cluster)
-		clusterAttempted = true
-		clusterImage := r.setting("OCC_DEVELOPMENT_K3S_IMAGE", defaultK3sChannel)
-		clusterArgs := []string{"cluster", "create", state.Cluster, "--timeout", (time.Duration(timeout) * time.Second).String(), "--env", "IPTABLES_MODE=legacy@server:0"}
-		resolverArgs, err := r.prepareDevelopmentResolver(state)
+		failed, err := r.createDevelopmentCluster(ctx, state, developmentK3dClusterSpec{
+			nodeImage:        r.developmentK3sNodeImage(profile),
+			timeoutSeconds:   timeout,
+			apiPort:          port,
+			diskThresholdPct: threshold,
+			extraArgs:        []string{"--network", state.ComposeProject + "_development"},
+		}, func() {
+			clusterAttempted = true
+		})
 		if err != nil {
-			return err
-		}
-		clusterArgs = append(clusterArgs, resolverArgs...)
-		if sandboxDriver == "openshell" {
-			clusterImage = openShellK3sImage
-		}
-		clusterArgs = append(clusterArgs,
-			"--image", clusterImage,
-			"--servers", "1", "--agents", "0",
-			"--network", state.ComposeProject+"_development",
-			"--api-port", fmt.Sprintf("127.0.0.1:%d", port),
-			"--k3s-arg", "--tls-san=k3d-"+state.Cluster+"-serverlb@server:*",
-			"--k3s-arg", fmt.Sprintf("--kubelet-arg=eviction-hard=memory.available<100Mi,nodefs.available<%d%%,nodefs.inodesFree<5%%,imagefs.available<%d%%,imagefs.inodesFree<5%%@server:*", threshold, threshold),
-			"--kubeconfig-update-default=false", "--kubeconfig-switch-context=false",
-		)
-		clusterArgs = append(clusterArgs, developmentImageGCArgs()...)
-		r.progress("cluster-create")
-		if err := r.createK3dCluster(ctx, clusterArgs...); err != nil {
-			r.progress("clear")
-			// A create that k3d fully rolled back leaves nothing to clean up.
-			clusterCreationFailed = !r.k3dRolledBackCleanly(ctx, err, state.Cluster)
-			return err
-		}
-		r.progress("node-dns")
-		if err := r.checkDevelopmentNodeDNS(ctx, state); err != nil {
+			clusterCreationFailed = failed
 			return err
 		}
 		r.progress("kubeconfig")
