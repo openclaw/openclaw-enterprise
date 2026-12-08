@@ -109,6 +109,23 @@ export function registerDeploymentPolicyCases(): void {
       }),
     };
     assert.deepEqual(validateDeploymentPolicy(policy, qualified), []);
+    // A transport-only ceiling still distinguishes Agent scope from an executable;
+    // the compiled executable index must never admit an Agent-wide allowance.
+    const { requestPolicy: _requestPolicy, ...agentTransport } = agent;
+    const transportPolicy = {
+      ...policy,
+      networkAccessPolicy: { allowed: [agentTransport] },
+    };
+    assert.deepEqual(
+      validateDeploymentPolicy(transportPolicy, { ...qualified, ceiling: [agentTransport] }),
+      [],
+    );
+    assert.ok(
+      validateDeploymentPolicy(transportPolicy, {
+        ...qualified,
+        ceiling: [{ binary, host: agent.host, ports: agent.ports }],
+      }).some(({ code }) => code === "OUTSIDE_CEILING"),
+    );
     for (const missing of [
       { ceiling: context.ceiling },
       { authorityForBinding: () => authority },

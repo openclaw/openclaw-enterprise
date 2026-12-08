@@ -173,19 +173,25 @@ export function isPluginSelections(value: unknown): value is Selections {
   return isObject(value) && Object.values(value).every(isEditableSelection);
 }
 
-function importedServer(selection: EditableSelection, slot: AgentPluginCredentialSlot) {
-  const servers = selection.driverPolicy?.servers;
-  const server =
-    isObject(servers) && Object.hasOwn(servers, slot.id) ? servers[slot.id] : undefined;
+type AccountSlot = Pick<AgentPluginCredentialSlot, "pluginId" | "id">;
+
+function accountEntries(selection: EditableSelection, pluginId: string) {
+  const entries = pluginId.startsWith("occ-import:")
+    ? selection.driverPolicy?.servers
+    : selection.driverPolicy?.credentials;
+  return isObject(entries) ? entries : undefined;
+}
+
+function importedServer(selection: EditableSelection, slot: AccountSlot) {
+  const servers = accountEntries(selection, slot.pluginId);
+  const server = servers && Object.hasOwn(servers, slot.id) ? servers[slot.id] : undefined;
   return isObject(server) ? server : undefined;
 }
 
-function boundAccount(selection: EditableSelection, slot: AgentPluginCredentialSlot) {
-  if (slot.pluginId.startsWith("occ-import:")) {
-    return importedServer(selection, slot)?.sourceId;
-  }
-  const credentials = selection.driverPolicy?.credentials;
-  return isObject(credentials) ? credentials[slot.id] : undefined;
+function boundAccount(selection: EditableSelection, slot: AccountSlot) {
+  return slot.pluginId.startsWith("occ-import:")
+    ? importedServer(selection, slot)?.sourceId
+    : accountEntries(selection, slot.pluginId)?.[slot.id];
 }
 
 function serverPolicies(selection: EditableSelection, slot: AgentPluginCredentialSlot) {
@@ -2278,6 +2284,17 @@ export function createPluginFields({
   return {
     section,
     refresh: () => render(),
+    hasBoundAccounts() {
+      return Object.entries(selections() ?? {}).some(([pluginId, selection]) => {
+        if (!selection.enabled) {
+          return false;
+        }
+        return Object.keys(accountEntries(selection, pluginId) ?? {}).some((id) => {
+          const sourceId = boundAccount(selection, { pluginId, id });
+          return typeof sourceId === "string" && sourceId.length > 0;
+        });
+      });
+    },
     setDisabled(value: boolean) {
       disabled = value;
       if (value) {

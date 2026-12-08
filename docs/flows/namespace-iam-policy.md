@@ -1,7 +1,7 @@
 ---
 created: "2026-09-20"
-updated: "2026-11-30"
-last_updated_session: "authoring-run/01a22e6c-47da-7c23-bf64-ba3c02cbc61c"
+updated: "2026-12-07"
+last_updated_session: "authoring-run/7b741bbf-0cda-47f7-807b-6d35360b5727"
 ---
 
 # Namespace IAM Policy Flow
@@ -185,20 +185,14 @@ selected account, session, and policy writers join the same protocol.
 
 ### 6. Default users, owners, and deploy-time grants
 
-`packages/occ/src/iam-policy-operations.ts:bindCreator`
+See [Default users](../reference/authorization/default-users.md).
 
-[Default users](../reference/authorization/default-users.md) defines the
-behavior.
-
-- **Configured policy.** The compositions call `applyIAMConfiguration` at
-  startup, and the bootstrap route after bootstrap. It takes the IAM
-  configuration lock exclusively. `configuredPolicy` turns the `iam`
-  configuration into `role_config_`, `group_config_`, and `binding_config_` rows.
-  The Driver's `applyConfiguredPolicy` compares them with
-  `listConfiguredPolicy`, writes missing rows, updates changed Roles, and
-  deletes unlisted rows, but refuses to delete a Role that a binding uses.
-  `createNamespace` passes its `namespaceId` to write only what it lacks.
-  `auditConfiguredPolicy` records each change.
+- **Configured policy.** At startup and after bootstrap, `applyIAMConfiguration`
+  takes the exclusive IAM lock. `configuredPolicy` derives `role_config_`,
+  `group_config_`, and `binding_config_` rows from `iam`. The Driver compares
+  them with `listConfiguredPolicy`. It creates missing rows, updates Roles and
+  removes unlisted rows unless a binding still uses a Role. `createNamespace`
+  fills gaps for its Namespace. `auditConfiguredPolicy` records each change.
 - **Membership.** The `createAuthAccount` route adds
   `controller.defaultUserGroupIds` to the account seed and its audit event as
   `groupIds`. `insertNativeIAMPrincipal` takes the IAM configuration lock shared
@@ -226,26 +220,28 @@ behavior.
   without that grant receives `403` for both configured and unknown valid IDs.
   An authorized creator can select a compatible Backend without Installation
   `administer`; that permission still protects `GET /backends`.
-- **Owner bindings.** Each create path calls `bindCreator` after it inserts the
-  resource row, in the same unit: `createNamespace`, `createAgent`,
-  `createConfiguration`, `createSecret`, `createCredentialSource`,
-  `createPreset`, `ensureNamespaceDefaultPresets`, `createServiceAccount`, and
-  `processAgentProvisioningConfiguration` for the requester.
-  `bindCreator` skips the write without `ownerRole` or the Driver's
-  `createOwnerBinding`, or with the `authorize` option. Otherwise the Driver
-  writes `binding_owner_<resource-id>` through `createOCCBinding`, and
-  `auditBinding` appends the event with `reason: "creator"`. A Namespace's Owner binding comes before its default
-  Presets, so the creator's own grant creates them.
+- **Owner bindings.** `createNamespace`, `createAgent`, `createConfiguration`,
+  `createCredentialSource`, `createPreset`, `ensureNamespaceDefaultPresets`, and
+  `createServiceAccount` call `bindCreator` in the insert transaction.
+  With `ownerRole`, Driver support for `createOwnerBinding`, and no `authorize`
+  override, `createOCCBinding` writes `binding_owner_<resource-id>`.
+  `auditBinding` records `reason: "creator"`. Namespace ownership precedes
+  and authorizes default Preset creation.
+- **Guided provisioning.** `apps/controller/src/worker.ts` passes Installation IAM
+  settings to the provisioning controller. In `packages/occ/src/agent-provisioning-worker.ts`,
+  `processAgentProvisioningConfiguration` calls `bindCreator` for the job requester
+  on both the new Configuration and Agent.
 - **Parent checks.** `authorizationDecision` passes `parentAgentId` with each
   `agent_revision` and `sandbox_policy` check. Revision reads name the Agent
   they loaded, or the route's Agent in `getRevision`. A sandbox policy's parent
   derives from its ID, which migration 0058 ties to the Agent ID. The native
   Driver's `sameResource` then matches an exact binding on that Agent.
 - **Deployment.** `packages/occ/src/agent-credential-access.ts:grantDeployedAgentSources`
-  collects the Agent's Secret and credential source references. For each source
-  that the caller can `operate` and the Agent ServicePrincipal cannot,
-  `ensureAgentOperateGrants` writes an exact AccessBinding. OCC audits it with
-  `reason: "agent_deploy"`. A failed deploy rolls back these grants.
+  checks the deployer's and Agent's access to each bound Credential Source.
+  With managed transactional Native IAM, `ensureAgentOperateGrants` can add
+  a missing exact Agent grant. OCC audits the grant with
+  `reason: "agent_deploy"`. A failed deployment rolls it back. Other IAM
+  configurations must already authorize the Agent.
 
 ## Debugging and Verification
 
@@ -257,10 +253,10 @@ behavior.
   request-correlated authorization audit, unchanged process-local Agent,
   Configuration, IAM policy, ServicePrincipal, and operation State, and creation
   by a non-administrator with the required grants.
-- `node --test tests/integration/postgres-default-users.test.ts` checks, with
-  real PostgreSQL and HTTP admission, the configured rows, membership, Owner
-  bindings in `default`, refusal of a second member, deploy-time grants, a
-  configuration change at restart, and the authority fences.
+- `tests/integration/postgres-default-users.test.ts` checks configured policy,
+  membership, ownership, isolation, deployment grants, restarts and authority fences.
+  `tests/integration/postgres-agent-provisioning-ownership.test.ts` checks both
+  requester bindings after guided provisioning.
 - `node --test tests/conformance/occ-api-security.test.ts` checks that Agent
   responses expose `servicePrincipalId` without accepting caller-supplied values.
 - `node --test tests/integration/postgres-namespace-iam-policy.test.ts` checks
@@ -297,6 +293,8 @@ behavior.
 
 ## Changelog
 
+- 2026-12-07 17:57: Trace guided provisioning ownership. (authoring-run/7b741bbf-0cda-47f7-807b-6d35360b5727 - f9e56ddfbc479f0226ec50f346a19062371cff90)
+- 2026-12-05 05:42: Trace Source ownership and exact Agent grants after Namespace Secret retirement. (authoring-run/4f6c8999-e011-45e6-b783-bd3bf0d624ad - 9e7ef1f0d75f4e386b1220ddaaf5b7328a2faceb)
 - 2026-11-30 13:48: Explain the Namespace publication grant and policy fence. (authoring-run/01a22e6c-47da-7c23-bf64-ba3c02cbc61c - 4ae1eb1db6f89cc9fab76188f903ad7a5d0072ef)
 - 2026-11-20 17:01: Point to deployment grant creation in the Agent credential access module. (authoring-run/fda3d531-de1b-4732-984e-f4c3f1c19868 - 91d5a4bc0ddd450d83d4ec939dd9c377cc145f8e)
 

@@ -204,6 +204,7 @@ export function retiredDeploymentRules({
           namespaceId,
           agentId,
           revision: 1,
+          development: false,
           backendId: null,
           configurationId,
           configurationGeneration: 1,

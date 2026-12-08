@@ -35,6 +35,7 @@ Tracks platform Namespaces, their lifecycle status, and any existing Kubernetes 
 - `created_at`
 - `deleted_at`
 - `participants_ran`
+- `cleanup_owner`
 
 ### `agents`
 
@@ -56,7 +57,6 @@ Stores Agent drafts, their desired runtime state, and the selected version refer
 - `repository_access` (default and explicit per-repository overrides)
 - `service_principal_id`
 - `harness_auth`
-- `harness_auth_secret_id`
 - `harness_auth_service_account_id`
 - `harness_auth_credential_source_id`
 - `credential_sources` (every bound credential source)
@@ -94,6 +94,7 @@ Stores numbered, immutable snapshots of Agent settings accepted for deployment.
 - `namespace_id`
 - `agent_id`
 - `revision_number`
+- `development` (the deployer’s [choice for this revision](../agents/deployment.md#development-mode))
 - `backend_id`
 - `gateway_managed_mode`
 - `network_proxy_url`
@@ -121,7 +122,7 @@ Agent deletion. See the [workspace setup flow](../../flows/workspace-files.md).
 
 ### `configurations`
 
-Stores each Agent Configuration’s current generation and Secret bindings; the Driver stores values.
+Stores each Agent Configuration’s current generation and Credential Source bindings. The Configuration Driver stores the settings.
 
 - `id`
 - `namespace_id`
@@ -138,20 +139,6 @@ Stores reusable Agent launch templates and variable definitions within one Names
 - `namespace_id`
 - `name`
 - `template`
-- `created_at`
-
-### `secrets`
-
-Stores Secret metadata and backend references; Secret values are kept by the selected Driver.
-
-- `id`
-- `namespace_id`
-- `name`
-- `driver_id`
-- `backend_namespace_name`
-- `backend_name`
-- `backend_key`
-- `backend_uid`
 - `created_at`
 
 ### `authentication_states`
@@ -240,16 +227,15 @@ Binds an Installation to its selected TokenService Driver and private-store iden
 
 ### `credential_sources`
 
-Stores the canonical static and OAuth Sources created by the selected TokenService. The optional Template ID belongs to the Source. OAuth fields preserve the original consent and revocation state. Legacy owner rows use the separate existing storage path.
+Stores static, OAuth and GitHub App installation Sources. Each Source identifies its registered TokenService instance. OAuth fields preserve the original consent and revocation state.
 
 - `id`
 - `namespace_id`
 - `name`
 - `type`
 - `config`
-- `egress` (optional admitted source and versioned resolver references)
-- `owner_capability` (`credential_proxy` or `token_service`)
-- `driver_id` (Proxy Sources)
+- `egress`, `driver_id` (unused, always null)
+- `owner_capability` (`token_service`)
 - `token_service_instance_id` (selected TokenService owner)
 - `backend_ref` (optional private, nonsecret TokenService locator)
 - `connection_template_id` (optional immutable association)
@@ -257,6 +243,7 @@ Stores the canonical static and OAuth Sources created by the selected TokenServi
 - `oauth_consent_version`, `oauth_client_id`, `oauth_owner_principal_id`
 - `oauth_requested_scopes`, `oauth_granted_scopes`
 - `oauth_revocation_requested_by`, `oauth_revoked_at`
+- `github_app_client_id`, `github_app_scope`, `git_cleanup_after`
 - `state`
 - `created_at`
 
@@ -357,15 +344,6 @@ Mirrors each Agent draft's `credential_sources` through a trigger, so the databa
 - `namespace_id`
 - `agent_id`
 - `credential_source_id`
-
-### `credential_source_secrets`
-
-Links each credential source secret field to the Namespace Secret that supplied it.
-
-- `namespace_id`
-- `credential_source_id`
-- `field`
-- `secret_id`
 
 ### `credential_withdrawals`
 

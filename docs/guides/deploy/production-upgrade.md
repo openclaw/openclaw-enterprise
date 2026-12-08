@@ -54,10 +54,10 @@ interface. Privately record its Agent and location.
   preflight Jobs, Secrets and NetworkPolicies, lists Jobs, reads Pods, logs and
   Installation Secrets, and gets, patches and watches Deployments. Rendered
   cert-manager Certificates require server-side dry-run apply.
-  Preparation checks named `update` permission for changed mutable Installation
-  Secrets. Apply and resume check named `patch` permission before stopping a
-  running worker. A confirmed denial stops the command. An inconclusive check
-  warns. Staged immutable Secrets remain read-only.
+  Preparation and resume check `update` on the named Installation Secret only
+  for pending writes. Staged immutable Secrets remain read-only. Apply and resume
+  check `patch` before stopping a running worker. Denials stop the command.
+  Inconclusive checks warn.
 - for the bundled Collector, grant `get` on its config Secret in the release namespace.
   [Refresh that Secret](../observability.md#refresh-the-collector-configuration-on-upgrade)
   from the release checkout and restart the Collector, including for image-only releases.
@@ -314,25 +314,25 @@ scripts/upgrade-production-images "${target[@]}" \
 With repository credentials, also pass `--controller-image` (current
 digest) and `--broker-image` (selected digest). The worker and broker still restart.
 
-Check preflight warnings. The controller image checks saved Agent Configurations
-if it supports draft validation and the drafts fit in the temporary Secret.
-Otherwise, OCC checks them at deployment. Correct refused drafts or stop their
-Agents before retrying. Deployment checks Drivers, credentials, plugins and repositories.
+Automatic deployments leave [development mode](../../reference/agents/deployment.md#development-mode)
+off. If preflight refuses an Agent that needs it, stop that Agent, upgrade,
+then review and deploy it manually with `--development`.
 
-Before mutation, the command requires a complete authorized inventory, no
-deployment in progress, and a readable selected version in a ready Namespace
-for each running Agent. For missing versions, the refusal lists up to ten Agents
-by ID, name and Namespace. Stop, delete or successfully deploy each, then use
-a new evidence directory.
+Correct refused drafts. Older images and oversized Configurations can defer
+validation until deployment. Check preflight warnings.
+
+Before mutation, the command requires a complete authorized inventory,
+no pending deployment and a readable selected version in a ready Namespace
+for each running Agent. It lists up to ten Agents missing versions. Stop,
+delete or deploy each, then use a new evidence directory.
 
 After quiescing OCC, the command updates the mutable startup Secret or selects
 its staged immutable successor, then runs Helm with the selected controller. The
 checksum restarts API and Worker.
 
-After OCC recovers, the command deploys every recorded running Agent, waits for
-durable success, confirms each new selected version, and requires its Pods to be
-`Running` and `Ready` on the requested runtime digest. If OCC refuses an
-Agent's deployment, the command names the Agent and the refusal; correct it and
+After recovery, the command deploys each recorded running Agent, confirms
+success and checks that each selected version has `Running`, `Ready` Pods on
+the requested digest. If OCC refuses deployment, correct the named Agent and
 [resume](production-upgrade-recovery.md#correct-a-refused-agent-deployment).
 Stopped and deleting Agents remain untouched. An empty fleet updates defaults without proving startup.
 
@@ -353,30 +353,28 @@ for [older state](../../reference/drivers/kubernetes-compute/storage-and-credent
 Upgraded runtime image; controller image remained unchanged and <count> running Agents selected new revisions.
 ```
 
-To release both images together, pass both options; one Helm release applies
-both before deploying the recorded fleet.
+One Helm release applies the selected images before fleet deployment.
 
 ## Verify the release
 
 Keep evidence private. Match `source-revision` to the target source commit,
 `.id` in `installation-after.json` to the expected Installation ID, and `.version`
 in `after-helm-status.json` to this upgrade's deployed Helm revision.
-`after-helm-status.txt` summarizes that same response.
-The `completed` marker confirms Helm revision, API and worker rollout,
-authenticated Installation access, and any selected
-[replacement fleet checks](#upgrade-agent-runtimes) or
-[optional continuity check](#upgrade-the-control-plane).
-For errors or a missing marker, [recover before retrying](production-upgrade-recovery.md).
+`after-helm-status.txt` summarizes the response.
+`completed` confirms Helm revision, authenticated Installation access and selected
+[fleet](#upgrade-agent-runtimes) or [continuity](#upgrade-the-control-plane) checks.
+In `after-workloads.json`, each API and worker Deployment must match its rollout
+UID and generation with one updated, available replica. On error or a missing
+marker, save these observations before [recovery](production-upgrade-recovery.md).
+Resume can replace them.
 
-Confirm current readiness with [monitoring](production-handoff.md#connect-alerts-to-a-response)
-or manual checks. Before ending the interruption window, complete the
-[retained installation checks](upgrade-checklist.md#verify-the-retained-installation)
-with passing post-rollout results for the target release and expected Agent
-revision. Use manual checks for missing, stale, or inconclusive synthetic evidence. Investigate failures and reconcile uncertain writes before
-repeating checks.
+Before ending maintenance, confirm current readiness with [monitoring](production-handoff.md#connect-alerts-to-a-response)
+or manual checks. Require passing [post-rollout checks](upgrade-checklist.md#verify-the-retained-installation)
+for the target release and expected Agent revision. Check manually if synthetic
+evidence is missing, stale or inconclusive. Investigate failures and reconcile
+uncertain writes before retrying.
 
-To check continuity, reopen the test conversation, find its marker, and get a
-fresh reply.
+If you recorded a marker, reopen the conversation, find the marker and get a fresh reply.
 
 After traffic selection, [verify the served Console](production-upgrade-console.md).
 

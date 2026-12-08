@@ -1,16 +1,14 @@
-import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
-import { openShellWorkspaceProtocol } from "../helpers/openshell-workspace-protocol.ts";
 import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
 import type {
   RepositoryNetworkGrant,
   SandboxNetworkGrant,
 } from "../../packages/contracts/src/index.ts";
-import type { PlatformStateStore } from "../../packages/occ/src/index.ts";
-import { createConsoleAppFixture } from "../helpers/console-app.mjs";
-import { OpenShellGateway } from "../../apps/controller/src/backends/openshell/backend.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
+import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
+import { createRuntimeLogComputeDriver } from "../helpers/runtime-logs.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
+import { buildSandboxInstallation } from "../integration/sandbox-driver-installation-fixture.ts";
+import { createProxyModelFixture } from "./console-proxy-model-fixture.ts";
 
 export async function createPolicyConsole(
   t: TestContext,
@@ -18,66 +16,30 @@ export async function createPolicyConsole(
   defaultBinary = "/usr/bin/python3.11",
   savedRepositoryGrants?: RepositoryNetworkGrant[],
 ) {
-  const sandboxDriver = new OpenShellSandboxDriver(
-    {
-      integrationMode: "legacy",
-      gateway: {},
-      kubernetes: {
-        serviceAccount: { mode: "gatewayConfigured" },
-        sandboxDataMount: {
-          subPath: "workspace",
-          mountPath: "/sandbox/enterprise",
-          readOnly: false,
-        },
-      },
-      policy: {
-        process: { runAsUser: "1000", runAsGroup: "1000" },
-        networkPolicies: [
-          {
-            name: "python-default",
-            binaries: [{ path: defaultBinary }],
-            endpoints: [{ host: "example.com", ports: [443], tls: "skip" }],
-          },
-        ],
-      },
-    },
-    {
-      id: "policy-openshell",
-      implementation: "openshell",
-      backend: {
-        id: "openshell",
-        drivers: { sandbox: "policy-openshell" },
-        client: new OpenShellGateway(
-          { serviceName: "openshell-gateway" },
-          { gatewayClient: completeOpenShellGatewayClient(openShellWorkspaceProtocol()) },
-        ),
-      },
-    },
-  );
-  let state: PlatformStateStore | undefined;
-  const fixture = await createConsoleAppFixture(t, {
-    sandboxDriver,
+  const installation = buildSandboxInstallation();
+  const backend = installation.backend[0];
+  assert.ok(backend);
+  installation.drivers.sandbox.id = "policy-openshell";
+  backend.drivers.sandbox = "policy-openshell";
+  const pythonDefault = {
+    name: "python-default",
+    binaries: [{ path: defaultBinary }],
+    endpoints: [{ host: "example.com", ports: [443], tls: "skip" as const }],
+  };
+  installation.drivers.sandbox.configuration.policy.networkPolicies.push(pythonDefault);
+  // The test Compute Driver accepts operator-managed logins so OCC can admit an unprotected
+  // revision. OpenShell still validates the policy. Bundled Kubernetes with OpenShell uses
+  // protected model delivery and refuses live changes to those revisions.
+  const { fixture, namespace, state } = await createProxyModelFixture(t, "Policy rejection", {
+    sandboxInstallation: installation,
+    computeDriver: createRuntimeLogComputeDriver({ sandboxNamespaceName: kubernetesNamespaceName }),
     sandboxNetworkPolicyCeiling: ceiling,
-    wrapState: (current: PlatformStateStore) => {
-      state = current;
-      return current;
-    },
-    driverConfigurations: [
-      {
-        capability: "sandbox",
-        driverId: sandboxDriver.id,
-        implementation: sandboxDriver.implementation,
-        definition: OpenShellSandboxDriver,
-      },
-    ],
   });
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Policy rejection", { ready: true });
   const agent = await fixture.createAgent(
     namespace.id,
     "Policy rejection",
     createHarnessConfiguration("codex", "gpt-5.1"),
-    { executionMode: "dedicated" },
+    { executionMode: "dedicated", harnessAuth: { method: "runtime" } },
   );
   const base = `/namespaces/${namespace.id}/agents/${agent.id}/sandbox-policy/networking`;
   if (savedRepositoryGrants !== undefined) {

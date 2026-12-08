@@ -124,8 +124,6 @@ import type {
   ChannelProviderDriver,
   ResourceRef,
   Role,
-  SecretDetail,
-  SecretMetadata,
   ServiceAccount,
   ServicePrincipal,
 } from "@openclaw-enterprise/contracts";
@@ -169,7 +167,6 @@ import {
   type AgentProvisioningWorkerOptions,
   type AgentProvisioningWorkerOutcome,
 } from "./agent-provisioning-worker.ts";
-import { type CreateSecretInput, type UpdateSecretInput } from "./secret-operations.ts";
 import {
   type CreateConfigurationInput,
   type UpdateConfigurationInput,
@@ -238,6 +235,10 @@ export class OpenClawController {
 
   async validateBackendConfiguration(): Promise<void> {
     return this.composition.validateBackendConfiguration();
+  }
+
+  modelDeliveryForAgent() {
+    return this.composition.installationCapabilityQueries.modelDeliveryForAgent();
   }
 
   async getInstallation(principalId: string): Promise<Readonly<Installation>> {
@@ -1220,78 +1221,6 @@ export class OpenClawController {
     );
   }
 
-  async createSecret(
-    principalId: string,
-    input: CreateSecretInput,
-  ): Promise<Readonly<SecretMetadata>> {
-    return this.composition.secretOperations.createSecret(principalId, input);
-  }
-
-  async readSecret(
-    principalId: string,
-    namespaceId: string,
-    secretId: string,
-  ): Promise<Readonly<SecretDetail>> {
-    return this.composition.secretOperations.readSecret(principalId, namespaceId, secretId);
-  }
-
-  async listSecrets(
-    principalId: string,
-    namespaceId: string,
-  ): Promise<readonly Readonly<SecretMetadata>[]> {
-    return this.composition.secretOperations.listSecrets(principalId, namespaceId);
-  }
-
-  /**
-   * The IDs of the Namespace's Secrets the principal may read but not operate, sorted: an
-   * advisory answer for clients that bind Secrets, which needs operate on each (finding 2453).
-   * Each decision is the one binding makes. One read unit makes them all, so the selected IAM
-   * Driver reads its policy once, not once per Secret; a false decision is an answer, not an
-   * audited attempt. The caller checks Namespace read first.
-   */
-  async listSecretsOperateDenied(
-    principalId: string,
-    namespaceId: string,
-  ): Promise<readonly string[]> {
-    return (await this.secretsOperateDenied(principalId, namespaceId, new Set())).readable;
-  }
-
-  /**
-   * The Namespace's Secrets the principal may read but not operate (`readable`, sorted IDs), and
-   * how many of its Secrets in `unreadableAmong` the principal may neither read nor operate
-   * (`unreadableCount`): an advisory count for a client that deploys a draft binding them, which
-   * needs operate on each (finding D756). The count names none, since the principal may not read
-   * them. One read unit and one Secret scan; a false decision is an answer, not an audited
-   * attempt. The caller checks Namespace read first.
-   */
-  async secretsOperateDenied(
-    principalId: string,
-    namespaceId: string,
-    unreadableAmong: ReadonlySet<string>,
-  ): Promise<{ readonly readable: readonly string[]; readonly unreadableCount: number }> {
-    return this.composition.secretOperations.secretsOperateDenied(
-      principalId,
-      namespaceId,
-      unreadableAmong,
-    );
-  }
-
-  async updateSecret(
-    principalId: string,
-    input: UpdateSecretInput,
-  ): Promise<Readonly<SecretMetadata>> {
-    return this.composition.secretOperations.updateSecret(principalId, input);
-  }
-
-  /** Returns the AccessBindings removed with the Secret, for its deletion audit. */
-  async deleteSecret(
-    principalId: string,
-    namespaceId: string,
-    secretId: string,
-  ): Promise<readonly RemovedAccessBinding[]> {
-    return this.composition.secretOperations.deleteSecret(principalId, namespaceId, secretId);
-  }
-
   /** Bind the configured adapter to the actual durable credential store before use. */
   async activateTokenServiceInstance(driverId: string, storeIdentity: string): Promise<string> {
     return this.composition.credentials.managedCredentialSources.activateTokenServiceInstance(
@@ -1447,13 +1376,10 @@ export class OpenClawController {
   }
 
   /**
-   * The Secret each binding name of a Configuration binds now, from its record alone. Each save
-   * of the Configuration authorizes Secret operate on every Secret it submits, or on every bound
-   * Secret when it submits no bindings, so the caller-permissions answer checks these. Requires
-   * Configuration read. Unlike getConfiguration it skips the provisioning guard, so it also
-   * answers before provisioning has written the Configuration. That is safe: saves are refused
-   * while the Agent is provisioning, so the answer enables no save, and the guard's 409 would
-   * fail the whole caller-permissions answer.
+   * Permission advice uses these bindings to check whether the caller can
+   * operate each saved Credential Source. Require Configuration read, but allow
+   * the lookup during provisioning so the permissions response stays available.
+   * The provisioning guard still blocks saves.
    */
   async getConfigurationSecretBindingSources(
     principalId: string,
@@ -1673,6 +1599,23 @@ export class OpenClawController {
     context: ConfigurationContext,
   ): Promise<readonly DriverConfigurationDescriptor[]> {
     return this.composition.setupDiscovery.discoverConfigurations(principalId, context);
+  }
+
+  /** Authorize large policy requests before HTTP reads their body; admission repeats this check. */
+  async authorizeAgentSandboxPolicyWrite(
+    principalId: string,
+    namespaceId: string,
+    agentId: string,
+    facet: SandboxFacet,
+    operation: "save" | "apply" = "save",
+  ): Promise<void> {
+    return this.composition.sandboxPolicyOperations.authorizeAgentSandboxPolicyWrite(
+      principalId,
+      namespaceId,
+      agentId,
+      facet,
+      operation,
+    );
   }
 
   async validateAgentSandboxPolicy(

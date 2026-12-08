@@ -4,9 +4,8 @@ import {
   addSlackBotSource,
   click,
   create,
-  createModelSecret,
+  createModelCredential,
   form,
-  presetSecretsPath,
   managedStaticForm,
   provisionableForm,
   tab,
@@ -49,8 +48,8 @@ type CreateAgentScenario = {
   rules?: Parameters<typeof createFixtureFetch>[0];
   initialCredentialSources?: readonly CredentialSourceResponse["data"][];
   deviceAuthorization?: true;
+  dedicatedModelDelivery?: "direct" | "interceptor" | "proxy";
   modelCredentialSourcePresets?: InstallationCapabilities["modelCredentialSourcePresets"];
-  extraSecrets?: readonly { id: string; name: string }[];
   namespaceStatus?: NamespaceStatus;
   namespaceRechecks?: readonly (NamespaceStatus | "missing" | number)[];
   nativeWorkerSupport?: false | "custom-image";
@@ -64,6 +63,7 @@ type CreateAgentScenario = {
   oauthCatalog?: string;
   presetAgent?:
     | { executionMode: "turbo" }
+    | { harnessAuth: { method: "credential_source"; sourceId: string } }
     | {
         executionMode?: "embedded";
         harnessAuth: { method: "credential_source"; sourceId: string };
@@ -79,10 +79,7 @@ type CreateAgentScenario = {
   >;
   provisionedDeploymentError?: AgentDeploymentStatusWire["error"];
   repositoryOptions?: readonly RepositoryOption[];
-  secretOperateDenied?: readonly string[];
-  denySecretCreate?: true;
   emptyPresets?: true;
-  emptySecrets?: true;
   modelFallbackSelection?: true;
   modelRosterSelection?: true;
   nativeAdminSetup?: true;
@@ -97,7 +94,6 @@ type CreateAgentScenario = {
   repositoryDescriptionsPending?: boolean;
   repositoryNotConfigured?: true;
   sandboxDriverUnavailable?: true;
-  secretCreateNotPermitted?: true;
   standardCodexPreset?: true;
   standardOpenclawPreset?: true;
   nativePluginSettings?: OpenClawConfigurationDocument;
@@ -112,7 +108,7 @@ const openShellUserNamespacesRefusal =
 
 const oauthForm: StoryAction[] = [
   ...form,
-  { selector: "#agent-auth-method", value: "credential_source" },
+  { selector: "#agent-auth-method", value: "device_login" },
   { selector: "#agent-model-credential", value: "new" },
 ];
 
@@ -180,29 +176,21 @@ const managedOpenclawForm: StoryAction[] = [
 
 const provisionableOpenclawForm: StoryAction[] = [
   ...dedicatedOpenclawForm,
-  { selector: "#provider-credential-secret", value: "sec_demo_model" },
+  { selector: "#agent-model-credential", value: previewModelSources[0].id },
 ];
 
-const passwordPresetForm: StoryAction[] = [
+const standardPresetForm: StoryAction[] = [
   { selector: "#agent-preset", value: "pre_00000000-0000-4000-8000-000000000001" },
   { selector: "#preset-variable-name", value: "Codex assistant" },
   { selector: "#preset-variable-model", value: "gpt-5.1" },
-  { selector: "#preset-variable-modelSecret", value: "storybook-model-key" },
   click("Use Preset"),
 ];
-const nativePluginForm: StoryAction[] = [...passwordPresetForm, tab("configuration")];
+const nativePluginForm: StoryAction[] = [...standardPresetForm, tab("configuration")];
 const nativePlugins = {
   entries: { knowledge: { enabled: true, config: { collection: "team-notes" } } },
 };
 const nativePluginSteps = [
   "Inspect Configuration JSON, select Codex, then OpenClaw. Allow and deny lists stay unchanged; only Codex runtime wiring changes.",
-];
-
-const existingPresetSecret: StoryAction[] = [
-  { selector: "#agent-preset", value: "pre_00000000-0000-4000-8000-000000000001" },
-  { selector: "#preset-variable-name", value: "Codex assistant" },
-  { selector: "#preset-variable-model", value: "gpt-5.1" },
-  { selector: "#preset-variable-modelSecret-secret-source", value: "existing" },
 ];
 
 // A Preset variable that duplicates the machine identity in the trusted-proxy allowlist, which
@@ -223,9 +211,10 @@ const presetVariableRefusal = {
 } satisfies Partial<CreateAgentScenario>;
 
 const presetVariableRefused: StoryAction[] = [
-  ...passwordPresetForm.slice(0, -1),
+  ...standardPresetForm.slice(0, -1),
   { selector: "#preset-variable-human", value: "OCC-Workspace-Files" },
   click("Use Preset"),
+  ...createModelCredential("storybook-model-key"),
   click("Create Agent"),
 ];
 
@@ -248,9 +237,10 @@ const presetQuotedSettingRefusal = {
 } satisfies Partial<CreateAgentScenario>;
 
 const presetQuotedSettingRefused: StoryAction[] = [
-  ...passwordPresetForm.slice(0, -1),
+  ...standardPresetForm.slice(0, -1),
   { selector: "#preset-variable-fallback", value: "openai/gpt 5 mini" },
   click("Use Preset"),
+  ...createModelCredential("storybook-model-key"),
   click("Create Agent"),
 ];
 
@@ -300,8 +290,19 @@ const openclawPluginCatalogs = [
   },
 ] satisfies InstallationCapabilities["pluginCatalogs"];
 
+const slackAccountSourceId = "cs_00000000-0000-4000-8000-000000000031";
+const slackAccountPreviewSource = {
+  ...previewChannelProxyCredential,
+  id: slackAccountSourceId,
+  name: "Slack account (simulated)",
+  connectionTemplateId: "ctp_00000000-0000-4000-8000-000000000007",
+  ref: { ...previewChannelProxyCredential.ref, id: slackAccountSourceId },
+};
+
 const pluginDiscoveryGap =
   "The real Create Agent controls enroll a simulated Source and call simulated discovery by Source reference. Catalog pages and policy capabilities are fixtures. This verifies UI discovery and draft JSON editing, not live plugin-service access or runtime enforcement.";
+
+const presetsPath = "/namespaces/ns_00000000-0000-4000-8000-000000000001/presets";
 
 const repositoryOptionsPath =
   "/namespaces/ns_00000000-0000-4000-8000-000000000001/agents/repository-options";
@@ -310,7 +311,7 @@ const createWorkspaceFields: StoryAction[] = [
   ...form,
   { selector: "#agent-name", value: "Workspace seed demo" },
   { selector: "#agent-model", value: "gpt-5.6-sol" },
-  { selector: "#provider-credential-secret", value: "sec_demo_model" },
+  { selector: "#agent-model-credential", value: previewModelSources[0].id },
   {
     selector: "#workspace-IDENTITY-md",
     value:
@@ -331,15 +332,15 @@ const createProvisioningSources: StoryAction[] = [
   click("Apply channel settings"),
 ];
 
-function ordinarySaveRefused(permission: "Secret operate" | "Configuration read") {
-  const needsModelSecret = permission === "Secret operate";
+function ordinarySaveRefused(permission: "CredentialSource operate" | "Configuration read") {
+  const needsModelSource = permission === "CredentialSource operate";
   // The preview allocates its first new Configuration at serial 100.
-  const target = needsModelSecret
-    ? "Secret sec_demo_model"
+  const target = needsModelSource
+    ? `CredentialSource ${previewModelSources[0].id}`
     : "Configuration cfg_00000000-0000-4000-8000-000000000100";
   return {
     group: "Pages/Create Agent",
-    name: needsModelSecret
+    name: needsModelSource
       ? "Agent save refused after saving a Configuration"
       : "Configuration read denied after saving",
     path: create,
@@ -357,7 +358,7 @@ function ordinarySaveRefused(permission: "Secret operate" | "Configuration read"
     actions: [
       ...form,
       { selector: "#agent-name", value: "Research assistant" },
-      { selector: "#provider-credential-secret", value: "Demo model API key" },
+      { selector: "#agent-model-credential", value: previewModelSources[0].id },
       { selector: "#agent-model", value: "gpt-5.6-sol" },
       click("Create Agent"),
     ],
@@ -376,6 +377,7 @@ export const createAgentFormScenarios = {
     name: "Gateway channel proxy",
     path: create,
     modelCredentialSourcePresets: ["openai"],
+    dedicatedModelDelivery: "proxy",
     initialCredentialSources: [previewChannelProxyCredential, previewModelSources[0]],
     actions: [
       ...form,
@@ -400,7 +402,7 @@ export const createAgentFormScenarios = {
     path: create,
     namespaceStatus: "provisioning",
     description:
-      "Create Agent in a Namespace that is still provisioning names its status above the form, before any Secret is asked for.",
+      "Create Agent in a Namespace that is still provisioning names its status above the form, before credential enrollment.",
   },
   createFormNamespaceProvisioning: {
     group: "Pages/Create Agent",
@@ -489,6 +491,7 @@ export const createAgentFormScenarios = {
     name: "OpenAI with Codex harness",
     path: create,
     modelCredentialSourcePresets: ["openai", "codex-pat"],
+    dedicatedModelDelivery: "proxy",
     actions: form,
     description:
       "OpenAI defaults to Codex with Dedicated execution. Selecting OpenClaw starts in Embedded mode; Runtime details also offers Dedicated. No model is selected by default.",
@@ -499,24 +502,6 @@ export const createAgentFormScenarios = {
       "Choose Reset template and confirm to restore the standard runtime settings for the selected model.",
       "Open Runtime details and Tab to Execution mode. With Codex it takes focus and looks unavailable, described by its hint; keys and clicks do not change it. OpenClaw makes it selectable (finding 2945).",
     ],
-  },
-  createModelSecretPending: {
-    group: "Pages/Create Agent",
-    name: "Model Secret access check",
-    path: create,
-    actions: form,
-    extraSecrets: [
-      { id: "sec_storybook_first", name: "Sample A" },
-      { id: "sec_storybook_second", name: "Sample B" },
-    ],
-    rules: [{ suffix: "/permissions/secrets", delayMs: 15000, once: true }],
-    description: "The first Secret access check takes 15 seconds.",
-    steps: [
-      "Under OpenAI, choose Sample A. Create Agent is unavailable while the picker checks access.",
-      "Switch to Anthropic during the check. The Secret field clears and stays empty after the answer arrives.",
-      "Choose Sample B, then switch back to OpenAI. The choice, metadata link and selection message clear together.",
-    ],
-    gap: "The Secrets and permission answer are simulated.",
   },
   createNativeAdmin: {
     group: "Pages/Create Agent",
@@ -563,31 +548,7 @@ export const createAgentFormScenarios = {
     description:
       "The installation has not enabled native admin access. The unchecked control is disabled with an explanation; Agent creation remains available.",
   },
-  createSecretCreateNotPermitted: {
-    group: "Pages/Create Agent",
-    name: "Secret creation not permitted",
-    path: create,
-    actions: form,
-    secretCreateNotPermitted: true,
-    description:
-      "The Namespace permission answer denies Secret creation. Create new Secret... is disabled and names Secret create in this Namespace. The field also offers existing Secrets.",
-    steps: [
-      "Type a name no Secret has in API key Secret. Create new Secret... is listed with the access note under it and opens nothing.",
-    ],
-    gap: "The permission answer is simulated; the API still authorizes Secret creation.",
-  },
-  createSecretOperateDenied: {
-    group: "Pages/Create Agent",
-    name: "Secret operate not permitted",
-    path: create,
-    actions: [...form, { selector: "#agent-name", value: "Model credential demo" }],
-    secretOperateDenied: ["sec_demo_model_backup"],
-    description:
-      "The model Secret picker lists a readable Secret that this member cannot operate as unavailable; creating a new Secret is also unavailable when exact operate grants cover only existing Secrets.",
-    steps: ["Open the API key Secret picker and inspect the simulated backup model key's denial."],
-    gap: "The Secret permission answer is simulated; this story covers the still-supported model Secret consumer.",
-  },
-  createAgentSaveRefused: ordinarySaveRefused("Secret operate"),
+  createAgentSaveRefused: ordinarySaveRefused("CredentialSource operate"),
   createAgentSaveConfigurationReadRefused: ordinarySaveRefused("Configuration read"),
   createRepositoryNotConfigured: {
     group: "Pages/Create Agent",
@@ -652,6 +613,7 @@ export const createAgentFormScenarios = {
     pluginDiscovery,
     pluginCapabilities,
     modelCredentialSourcePresets: ["openai", "codex-pat"],
+    dedicatedModelDelivery: "proxy",
     actions: [
       ...form,
       { selector: "#agent-auth-method", value: "codex_pat" },
@@ -673,6 +635,7 @@ export const createAgentFormScenarios = {
     pluginDiscovery,
     pluginCapabilities,
     modelCredentialSourcePresets: ["openai", "codex-pat"],
+    dedicatedModelDelivery: "proxy",
     actions: pluginDiscoveryForm.slice(0, -1),
     rules: [{ suffix: "/credential-sources", method: "POST", status: 403, code: "FORBIDDEN" }],
     description: "A Source enrollment denial keeps hosted Apps unavailable and shows the reason.",
@@ -794,6 +757,7 @@ export const createAgentFormScenarios = {
     name: "Discover plugins with a service account token",
     path: create,
     modelCredentialSourcePresets: ["openai", "codex-pat"],
+    dedicatedModelDelivery: "proxy",
     pluginDiscovery,
     pluginCapabilities,
     actions: pluginDiscoveryForm,
@@ -815,6 +779,7 @@ export const createAgentFormScenarios = {
     name: "Preload plugins after entering a service account token",
     path: create,
     modelCredentialSourcePresets: ["openai", "codex-pat"],
+    dedicatedModelDelivery: "proxy",
     pluginDiscovery,
     pluginCapabilities,
     actions: pluginDiscoveryForm.slice(0, -1),
@@ -831,6 +796,7 @@ export const createAgentFormScenarios = {
     name: "Plugin search loading",
     path: create,
     modelCredentialSourcePresets: ["openai", "codex-pat"],
+    dedicatedModelDelivery: "proxy",
     pluginDiscovery,
     pluginCapabilities,
     actions: [
@@ -853,6 +819,7 @@ export const createAgentFormScenarios = {
     name: "Plugin tools loading",
     path: create,
     modelCredentialSourcePresets: ["openai", "codex-pat"],
+    dedicatedModelDelivery: "proxy",
     pluginDiscovery,
     pluginCapabilities,
     actions: [...pluginDiscoveryForm, { selector: 'button[aria-label="Calendar"]', click: true }],
@@ -871,6 +838,7 @@ export const createAgentFormScenarios = {
     name: "Load plugin tools",
     path: create,
     modelCredentialSourcePresets: ["openai", "codex-pat"],
+    dedicatedModelDelivery: "proxy",
     pluginDiscovery,
     pluginCapabilities,
     actions: [...pluginDiscoveryForm, { selector: 'button[aria-label="Calendar"]', click: true }],
@@ -887,6 +855,7 @@ export const createAgentFormScenarios = {
     name: "Configure discovered plugin policies",
     path: create,
     modelCredentialSourcePresets: ["openai", "codex-pat"],
+    dedicatedModelDelivery: "proxy",
     pluginDiscovery,
     pluginCapabilities,
     actions: [
@@ -943,6 +912,7 @@ export const createAgentFormScenarios = {
     name: "Configured plugin access reminder",
     path: create,
     modelCredentialSourcePresets: ["openai", "codex-pat"],
+    dedicatedModelDelivery: "proxy",
     pluginDiscovery,
     pluginCapabilities,
     actions: [
@@ -966,6 +936,7 @@ export const createAgentFormScenarios = {
     name: "Browse the next plugin page",
     path: create,
     modelCredentialSourcePresets: ["openai", "codex-pat"],
+    dedicatedModelDelivery: "proxy",
     pluginDiscovery,
     pluginCapabilities,
     actions: [...pluginDiscoveryForm, click("Next page")],
@@ -983,6 +954,7 @@ export const createAgentFormScenarios = {
     name: "No plugins returned",
     path: create,
     modelCredentialSourcePresets: ["openai", "codex-pat"],
+    dedicatedModelDelivery: "proxy",
     pluginDiscovery: {
       pages: { initial: { plugins: [], nextCursor: null, setup: pluginSetup } },
       details: {},
@@ -998,6 +970,7 @@ export const createAgentFormScenarios = {
     name: "Plugin discovery loading",
     path: create,
     modelCredentialSourcePresets: ["openai", "codex-pat"],
+    dedicatedModelDelivery: "proxy",
     pluginDiscovery,
     pluginCapabilities,
     actions: pluginDiscoveryForm,
@@ -1058,6 +1031,7 @@ export const createAgentFormScenarios = {
     name: "Plugin discovery token rejected",
     path: create,
     modelCredentialSourcePresets: ["openai", "codex-pat"],
+    dedicatedModelDelivery: "proxy",
     actions: pluginDiscoveryForm,
     rules: [
       {
@@ -1076,6 +1050,7 @@ export const createAgentFormScenarios = {
     name: "Plugin discovery unavailable",
     path: create,
     modelCredentialSourcePresets: ["openai", "codex-pat"],
+    dedicatedModelDelivery: "proxy",
     actions: pluginDiscoveryForm,
     rules: [
       {
@@ -1093,6 +1068,7 @@ export const createAgentFormScenarios = {
     name: "Plugin tool discovery failed",
     path: create,
     modelCredentialSourcePresets: ["openai", "codex-pat"],
+    dedicatedModelDelivery: "proxy",
     pluginDiscovery,
     pluginCapabilities,
     actions: [...pluginDiscoveryForm, { selector: 'button[aria-label="Calendar"]', click: true }],
@@ -1194,7 +1170,8 @@ export const createAgentProvisioningScenarios = {
     description:
       "Once provisioning creates the Agent and hands off its first deployment, Create Agent opens that version's Deployment tab instead of waiting for the deployment to finish.",
     steps: [
-      "Click Create Agent. The form shows “Provisioning Agent…”, then opens the new Agent on its Deployment tab.",
+      "Development mode starts unchecked for this first deployment. Select it for this simulation.",
+      "Click Create Agent. The form opens the new Agent on its Deployment tab. Open Configuration to see Development mode on.",
       "Confirm Deployment activity shows the first deployment still in progress, and the provisioning job is no longer polled.",
     ],
   },
@@ -1410,47 +1387,6 @@ export const createAgentProvisioningScenarios = {
       "A simulated 409 leaves the Source creation outcome unconfirmed. The editor clears the token and blocks another create until the operator checks Credential Sources and the credential owner, then reloads the page.",
     gap: "The error response is simulated. This does not establish whether a credential owner stored a value.",
   },
-  createSecretRequiredFields: {
-    group: "Pages/Create Agent",
-    name: "Create Secret required fields",
-    path: create,
-    actions: [
-      ...form,
-      { selector: "#agent-name", value: "Slack launch demo" },
-      { selector: "#provider-credential-secret", value: "__openclaw_create_secret__" },
-      click("Create Secret"),
-    ],
-    description:
-      "Create Secret with no value: the Value field shows its error under the control and takes focus, with no browser bubble.",
-  },
-  createSecretRefused: {
-    group: "Pages/Create Agent",
-    name: "Create Secret refused",
-    path: create,
-    rules: [{ suffix: "/secrets", method: "POST", status: 409, code: "NAMESPACE_NOT_READY" }],
-    actions: [
-      ...form,
-      { selector: "#agent-name", value: "Research assistant" },
-      ...createModelSecret("storybook-model-api-key"),
-    ],
-    description:
-      "Create Secret on a Namespace that is not ready: the refusal shows in the dialog and takes focus there, not on the page behind it.",
-  },
-  createSecretFieldsRefused: {
-    group: "Pages/Create Agent",
-    name: "Create Secret fields the API would refuse",
-    path: create,
-    actions: [
-      ...form,
-      { selector: "#agent-name", value: "Research assistant" },
-      { selector: "#provider-credential-secret", value: "__openclaw_create_secret__" },
-      { selector: "#create-provider-credential-secret-name", value: "model\tkey" },
-      { selector: "#create-provider-credential-secret-value", value: "to\u0000ken" },
-      click("Create Secret"),
-    ],
-    description:
-      "Create Secret with a tab in the name and a NUL in the value: each field names the API's rule under the control before any request; Name takes focus. Value is a masked multiline box, so a multiline credential is kept exactly.",
-  },
   createAgentNameRefused: {
     group: "Pages/Create Agent",
     name: "Agent name the API would refuse",
@@ -1475,19 +1411,6 @@ export const createAgentProvisioningScenarios = {
     ],
     description:
       "Create Agent from Basics with an AGENTS.md over 16 KiB: the check selects the Workspace files tab and AGENTS.md names itself and the rule under the field, with focus, before anything is saved.",
-  },
-  createModelSecretRequired: {
-    group: "Pages/Create Agent",
-    name: "Model credential Secret required",
-    path: create,
-    actions: [
-      ...form,
-      { selector: "#agent-name", value: "Research assistant" },
-      { selector: "#agent-auth-method", value: "codex_pat" },
-      click("Create Agent"),
-    ],
-    description:
-      "Create Agent with Service Accounts and no Secret: the error names the Service account token Secret field and the field takes focus with its list closed, so the error stays in sight.",
   },
   createSlackNativeSigningSource: {
     group: "Pages/Create Agent",
@@ -1643,6 +1566,7 @@ export const createAgentProvisioningScenarios = {
     name: "OpenAI with dedicated OpenClaw",
     path: create,
     modelCredentialSourcePresets: ["openai"],
+    dedicatedModelDelivery: "proxy",
     actions: managedOpenclawForm,
     description:
       "Dedicated OpenClaw uses the same direct API-key entry as Codex. The simulated API registers a static Credential Source and saves the Agent as a draft.",
@@ -1658,6 +1582,7 @@ export const createAgentProvisioningScenarios = {
     name: "Gateway Configuration credential binding",
     path: create,
     modelCredentialSourcePresets: ["openai"],
+    dedicatedModelDelivery: "proxy",
     initialCredentialSources: [previewTemplateSource],
     actions: [
       ...managedOpenclawForm,
@@ -1683,6 +1608,7 @@ export const createAgentProvisioningScenarios = {
     name: "Gateway binding in Embedded mode",
     path: create,
     modelCredentialSourcePresets: ["openai"],
+    dedicatedModelDelivery: "proxy",
     actions: [
       ...dedicatedOpenclawForm,
       tab("configuration"),
@@ -1706,6 +1632,7 @@ export const createAgentProvisioningScenarios = {
     name: "Codex with model Credential Source",
     path: create,
     modelCredentialSourcePresets: ["openai"],
+    dedicatedModelDelivery: "proxy",
     actions: managedStaticForm,
     description:
       "Enter a dummy API key directly. The selected TokenService owns its static Credential Source; the Agent saves as a draft using that Source.",
@@ -1719,6 +1646,7 @@ export const createAgentProvisioningScenarios = {
     name: "Credential Source outcome unknown",
     path: create,
     modelCredentialSourcePresets: ["openai"],
+    dedicatedModelDelivery: "proxy",
     rules: [
       {
         suffix: "/credential-sources",
@@ -1740,16 +1668,17 @@ export const createAgentProvisioningScenarios = {
     name: "Credential Source creation denied",
     path: create,
     modelCredentialSourcePresets: ["openai"],
+    dedicatedModelDelivery: "proxy",
     rules: [{ suffix: "/credential-sources", method: "POST", status: 403, code: "FORBIDDEN" }],
     actions: [...managedStaticForm, click("Create Agent")],
-    description:
-      "The simulated API denies Source creation. No Agent or Namespace Secret is created.",
+    description: "The simulated API denies Source creation. No Agent is created.",
   },
   createCredentialSourcePending: {
     group: "Pages/Create Agent",
     name: "Credential Source creation pending",
     path: create,
     modelCredentialSourcePresets: ["openai"],
+    dedicatedModelDelivery: "proxy",
     rules: [{ suffix: "/credential-sources", method: "POST", hold: true }],
     actions: [...managedStaticForm, click("Create Agent")],
     description:
@@ -1916,6 +1845,7 @@ export const createAgentProvisioningScenarios = {
     name: "Repository-only Credential Proxy",
     path: create,
     modelCredentialSourcePresets: ["openai"],
+    dedicatedModelDelivery: "proxy",
     actions: managedOpenclawForm,
     openclawExecutionModes: ["dedicated"],
     repositoryOptions: [
@@ -2036,6 +1966,7 @@ export const createAgentProvisioningScenarios = {
     name: "Assigned GitHub repositories",
     path: create,
     modelCredentialSourcePresets: ["openai"],
+    dedicatedModelDelivery: "proxy",
     oauthCatalog: "discovery-agent",
     actions: [...managedStaticForm.slice(0, -1), ...selectAssignedSite],
     description:
@@ -2427,50 +2358,6 @@ export const createAgentProvisioningScenarios = {
     ],
     gap: "Preset CRUD has no console page; the fixture supplies a pre-existing Preset.",
   },
-  createPresetExistingSecret: {
-    group: "Pages/Create Agent",
-    name: "Standard Codex existing Secret",
-    path: create,
-    standardCodexPreset: true,
-    extraSecrets: [{ id: "sec_devday_model_token", name: "Codex API key (simulated)" }],
-    actions: [
-      ...existingPresetSecret,
-      { selector: "#preset-variable-modelSecret-existing-secret", value: "sec_devday_model_token" },
-    ],
-    description:
-      "The standard Codex Preset reuses this Namespace Secret without reading its value; Create Agent grants access.",
-    gap: "Secret metadata and API responses are simulated. This does not validate a real API key.",
-  },
-  createPresetSecretsLoading: {
-    group: "Pages/Create Agent",
-    name: "Preset Secrets loading",
-    path: create,
-    standardCodexPreset: true,
-    actions: existingPresetSecret,
-    rules: [{ path: presetSecretsPath, hold: true }],
-    description:
-      "Existing Secret selection waits for metadata. Users can explicitly switch to creating a new Secret.",
-  },
-  createPresetSecretsDenied: {
-    group: "Pages/Create Agent",
-    name: "Preset Secret metadata denied",
-    path: create,
-    standardCodexPreset: true,
-    actions: existingPresetSecret,
-    rules: [{ path: presetSecretsPath, status: 403 }],
-    description:
-      "Denied Secret metadata prevents existing selection. New-token entry remains available through an explicit mode change.",
-  },
-  createPresetSecretsEmpty: {
-    group: "Pages/Create Agent",
-    name: "No existing Preset Secrets",
-    path: create,
-    standardCodexPreset: true,
-    emptySecrets: true,
-    actions: existingPresetSecret,
-    description:
-      "An empty Namespace Secret catalog requires creating a new Secret or returning after a Secret is available.",
-  },
   createNativePluginsUnrestricted: {
     group: "Pages/Create Agent",
     name: "Native plugins without an allowlist",
@@ -2511,7 +2398,7 @@ export const createAgentProvisioningScenarios = {
     name: "Codex allowlist round-trip",
     path: create,
     standardCodexPreset: true,
-    actions: [...passwordPresetForm, tab("configuration")],
+    actions: [...standardPresetForm, tab("configuration")],
     description: "The shipped Codex Preset keeps its codex-only allowlist across Harness switches.",
     steps: [
       'Inspect plugins.allow, switch to OpenClaw, then back to Codex. The list stays ["codex"] throughout. OpenClaw uses existing provider admission without an additional editor restriction.',
@@ -2575,49 +2462,33 @@ export const createAgentProvisioningScenarios = {
       { selector: "#agent-preset", value: "pre_00000000-0000-4000-8000-000000000001" },
       { selector: "#preset-variable-name", value: "OpenClaw assistant" },
       { selector: "#preset-variable-model", value: "gpt-5.1" },
-      { selector: "#preset-variable-modelSecret", value: "storybook-model-key" },
       click("Use Preset"),
     ],
     description:
-      "The shipped standard-openclaw Preset uses the OpenClaw harness with a masked model API key. Review its native configuration before creation.",
+      "The shipped standard-openclaw Preset selects API key authentication without collecting a key. Create Agent offers the normal Source control after the Preset is applied.",
     gap: "All credentials and API responses in this preview are simulated.",
   },
-  createPasswordPreset: {
+  createStandardCodexPreset: {
     group: "Pages/Create Agent",
-    name: "Standard Codex password variable",
+    name: "Standard Codex credential choice",
     path: create,
     standardCodexPreset: true,
     actions: [{ selector: "#agent-preset", value: "pre_00000000-0000-4000-8000-000000000001" }],
     description:
-      "The shipped Preset asks for Name, Model, and a masked Model Secret. No Namespace or Secret ID is needed.",
+      "The shipped Preset asks only for Name and Model. After Use Preset, choose a saved Credential Source or add a new credential in Create Agent.",
     steps: [
-      "Enter a name, model ID, and a dummy model key.",
-      "Use Preset and review the masked API key and restricted configuration.",
-      "Create Agent saves a same-Namespace Secret before provisioning.",
+      "Enter a name and model ID, then select Use Preset.",
+      "Choose a saved Credential Source, or select Add new credential and enter a dummy API key.",
+      "Create Agent checks placement before enrollment and saves the Source reference on the Agent draft.",
     ],
     gap: "All credentials and API responses in this preview are simulated.",
   },
-  createPasswordPresetOperateSome: {
-    group: "Pages/Create Agent",
-    name: "Standard Codex, Secret operate on some Secrets",
-    path: create,
-    standardCodexPreset: true,
-    secretOperateDenied: ["sec_demo_model_backup"],
-    actions: [{ selector: "#agent-preset", value: "pre_00000000-0000-4000-8000-000000000001" }],
-    description:
-      "The Namespace Secret answer lists the backup model key as readable but not operable, so this member's Secret operate is granted per Secret and a new Secret would have none. Secret source lists Create new Secret disabled with the reason and starts on Use existing Secret, which lists the backup model key disabled too.",
-    steps: [
-      "Open Secret source for Model Secret: Create new Secret is disabled, and the hint under the existing Secret list gives the reason.",
-      "Choose another Secret and select Use Preset: the form opens with that Secret bound.",
-    ],
-    gap: "The Secret answer is simulated; the API still authorizes Agent create and the Secrets it binds.",
-  },
-  createPasswordPresetMissingModel: {
+  createStandardCodexPresetMissingModel: {
     group: "Pages/Create Agent",
     name: "Standard Codex missing model",
     path: create,
     standardCodexPreset: true,
-    actions: passwordPresetForm.filter((action) => action.selector !== "#preset-variable-model"),
+    actions: standardPresetForm.filter((action) => action.selector !== "#preset-variable-model"),
     description:
       "Use Preset with an empty Model stops at the required Model field. Variables with defaults stay optional.",
     gap: "All credentials and API responses in this preview are simulated.",
@@ -2635,26 +2506,26 @@ export const createAgentProvisioningScenarios = {
       "Use Preset with every variable empty: each field shows its own error under the control, linked to it, and focus moves to Name. The browser's validation bubble never shows.",
     gap: "All credentials and API responses in this preview are simulated.",
   },
-  createPasswordPresetDraft: {
+  createStandardCodexPresetDraft: {
     group: "Pages/Create Agent",
-    name: "Standard Codex password draft",
+    name: "Standard Codex draft with a new credential",
     path: create,
     standardCodexPreset: true,
-    actions: passwordPresetForm,
+    actions: [...standardPresetForm, ...createModelCredential("storybook-model-key")],
     description:
-      "The password remains masked in the editable draft; Configuration JSON contains no model key. There is no raw Secret bindings JSON editor.",
+      "Create Agent collects the new API key in a masked field after applying the Preset. The Preset render and Configuration JSON contain no credential value.",
   },
   presetVariableNavigation: {
     group: "Pages/Create Agent",
     name: "Keep Preset variables",
     path: create,
     standardCodexPreset: true,
-    actions: passwordPresetForm.slice(0, -1),
+    actions: standardPresetForm.slice(0, -1),
     description:
-      "Preset variable edits and Secret reference choices survive navigation. New token bytes clear.",
+      "Preset variable edits survive navigation. Credential entry happens later in Create Agent.",
     steps: [
-      "Open Agents, then Create Agent. Check the retained name/model and cleared token.",
-      "Reenter a dummy token, then Use Preset to continue.",
+      "Open Agents, then Create Agent. Check that the selected Preset and name/model variables remain.",
+      "Select Use Preset, then choose a saved Source or add a credential.",
     ],
     gap: "Simulated UI proof only.",
   },
@@ -2663,7 +2534,7 @@ export const createAgentProvisioningScenarios = {
     name: "Keep an unsaved Preset draft",
     path: create,
     standardCodexPreset: true,
-    actions: passwordPresetForm,
+    actions: standardPresetForm,
     description:
       "Unsaved settings remain in memory while navigating the Console. Password inputs clear when leaving the form. Start over explicitly discards the draft.",
     steps: [
@@ -2673,93 +2544,6 @@ export const createAgentProvisioningScenarios = {
       "Select Start over, cancel once, then confirm. Navigate away and return to see a new form.",
     ],
     gap: "Simulated UI proof only; this walkthrough does not save or deploy an Agent.",
-  },
-  createPasswordSecretConflict: {
-    group: "Pages/Create Agent",
-    name: "Password Secret conflict recovery",
-    path: create,
-    standardCodexPreset: true,
-    actions: [...passwordPresetForm, click("Create Agent")],
-    rules: [
-      {
-        suffix: "/secrets",
-        method: "POST",
-        status: 409,
-        code: "RESOURCE_CONFLICT",
-        message:
-          "A Secret with this name already exists in this Namespace. Choose a different name.",
-        once: true,
-      },
-    ],
-    description:
-      "A confirmed duplicate model Secret keeps the draft and offers deliberate existing Secret selection or a separate new Secret name.",
-    steps: [
-      "Change Agent name after the conflict: the old collision notice clears without a write. Reset to exercise the recovery choices.",
-      "Choose existing Secret and select a readable model credential. Confirm the Agent name, model and other draft fields remain.",
-      "Reset the story. Use another Secret name, submit spaces, then a name longer than 255 characters. Both stop at field validation. Correct the name and create the Agent.",
-      "Reset the story. Tab from the collision notice through both choices. Use another Secret name focuses its input. Switch Authentication method to ChatGPT OAuth: recovery and its required input disappear. Switch back: no stale choice returns.",
-    ],
-    gap: "Simulated UI proof; native controller browser tests exercise duplicate rejection and recovery.",
-  },
-  createPasswordSecretConflictPat: {
-    group: "Pages/Create Agent",
-    name: "Secret conflict restores plugin discovery",
-    path: create,
-    standardCodexPreset: true,
-    pluginDiscovery,
-    pluginCapabilities,
-    actions: [
-      ...passwordPresetForm,
-      { selector: "#agent-auth-method", value: "codex_pat" },
-      { selector: "#provider-api-key", value: "at-storybook-pat" },
-      { selector: "#agent-model", value: "gpt-5.1" },
-      click("Create Agent"),
-      click("Choose existing Secret"),
-      { selector: "#plugin-discovery-token summary", click: true },
-    ],
-    rules: [
-      {
-        suffix: "/secrets",
-        method: "POST",
-        status: 409,
-        code: "RESOURCE_CONFLICT",
-        message:
-          "A Secret with this name already exists in this Namespace. Choose a different name.",
-        once: true,
-      },
-    ],
-    description:
-      "Choosing an existing Secret restores the normal optional service account token for plugin discovery.",
-    steps: [
-      "Enter a dummy token, then open Configure plugins. Select a Secret deliberately before creating the Agent.",
-    ],
-    gap: pluginDiscoveryGap,
-  },
-  createPasswordSecretConflictOAuth: {
-    group: "Pages/Create Agent",
-    name: "Secret conflict cleared for OAuth",
-    path: create,
-    standardCodexPreset: true,
-    actions: [
-      ...passwordPresetForm,
-      click("Create Agent"),
-      click("Use another Secret name"),
-      { selector: "#agent-auth-method", value: "credential_source" },
-    ],
-    rules: [
-      {
-        suffix: "/secrets",
-        method: "POST",
-        status: 409,
-        code: "RESOURCE_CONFLICT",
-        message:
-          "A Secret with this name already exists in this Namespace. Choose a different name.",
-        once: true,
-      },
-    ],
-    description:
-      "Switching the refused password draft to OAuth clears the Secret collision choices and required alternate name. Returning to API key requires fresh credentials without restoring the collision.",
-    gap: "Simulated UI proof; native fixtures cover the actual duplicate refusal and keyboard recovery.",
   },
   createPresetVariableRefused: {
     group: "Pages/Create Agent",
@@ -2797,21 +2581,11 @@ export const createAgentProvisioningScenarios = {
     ],
     gap: "The preflight refusal is simulated; tests/browser/console-agent-presets.test.ts covers it with the real Kubernetes Compute rules.",
   },
-  createPasswordPresetDenied: {
-    group: "Pages/Create Agent",
-    name: "Password Secret creation denied",
-    path: create,
-    standardCodexPreset: true,
-    denySecretCreate: true,
-    actions: [...passwordPresetForm, click("Create Agent")],
-    description:
-      "Missing Secret create permission leaves the draft available with its password masked. No Agent is created.",
-  },
   createDefaultPresetLoading: {
     group: "Pages/Create Agent",
     name: "Loading default Preset",
     path: create,
-    rules: [{ path: presetSecretsPath.replace(/secrets$/, "presets"), hold: true }],
+    rules: [{ path: presetsPath, hold: true }],
     description:
       "The form is usable while the authorized Namespace Preset list loads. Preset is disabled and the status under it says the Presets are loading.",
   },
@@ -2835,7 +2609,7 @@ export const createAgentProvisioningScenarios = {
     group: "Pages/Create Agent",
     name: "Default Preset access denied",
     path: create,
-    rules: [{ path: presetSecretsPath.replace(/secrets$/, "presets"), status: 403 }],
+    rules: [{ path: presetsPath, status: 403 }],
     description:
       "Denied Preset access opens the form without a Preset. Preset stays disabled, and the status under it reports the error.",
   },
@@ -2920,7 +2694,6 @@ export const createAgentProvisioningScenarios = {
         suffix: "/permissions",
         data: {
           agents: { create: false },
-          secrets: { create: false },
           installation: { administer: false },
         },
       },
@@ -2941,11 +2714,11 @@ export const createAgentProvisioningScenarios = {
     description:
       "A member whose Namespace grants Agent create cannot read the Installation, so the form reads the Namespace's Agent capabilities instead. The form goes on: an info status above it says why, the badge names the Preset, and Create Agent stays available; the API still decides at the preflight and at create.",
     steps: [
-      'Above the form, "Your access" says you can create Agents in Engineering and that deploying the new Agent gives it access to the Secrets and credential sources it uses.',
+      'Above the form, "Your access" says you can create Agents in Engineering and that deploying the new Agent gives it access to the Credential Sources it uses.',
       "The request log shows GET /installation refused and GET /namespaces/…/agent-capabilities answered.",
       "Enable browser chat is disabled. Its hint says browser chat is not enabled on this installation and asks an Installation administrator to enable it, without offering a capability retry.",
       'The form starts with the badge "From Preset · default-codex", and no mid-form note asks for Installation access.',
-      "Choose an existing API key Secret and enter a model ID. In Agent name, press Enter to confirm text with an input method. The name keeps focus and the request log shows no validation or save. After composition ends, press Enter again to create the Agent.",
+      "Choose an existing Credential Source and enter a model ID. In Agent name, press Enter to confirm text with an input method. The name keeps focus and the request log shows no validation or save. After composition ends, press Enter again to create the Agent.",
     ],
     gap: "The member creation browser test uses a member account and the real Installation permission check.",
   },
@@ -2957,7 +2730,7 @@ export const createAgentProvisioningScenarios = {
     actions: provisionableForm,
     rules: [{ path: "/installation", status: 403, code: "FORBIDDEN" }],
     description:
-      "The member selects an existing Namespace Secret. Console enrolls it with the Credential Gateway and opens the saved Agent draft with the returned Credential Source.",
+      "The member selects an existing Credential Source. Create Agent sends its exact Source binding without enrolling another credential.",
     steps: [
       "Select Create Agent. The draft shows a saved Credential Source under Check authentication and credentials.",
       "The request log shows Source enrollment before Agent creation, with no IAM or provisioning request.",
@@ -2969,6 +2742,7 @@ export const createAgentProvisioningScenarios = {
     name: "Member creates a Credential Source",
     path: create,
     modelCredentialSourcePresets: ["openai"],
+    dedicatedModelDelivery: "proxy",
     observabilityDenied: true,
     unsupportedProvisioning: true,
     actions: managedStaticForm,
@@ -3031,6 +2805,52 @@ export const createAgentProvisioningScenarios = {
     description:
       "The saved API-key credential fixes the provider. Models and compatible harnesses remain editable; JSON cannot redirect the credential to another provider.",
   },
+  createPresetPluginAccountDraft: {
+    group: "Pages/Create Agent",
+    name: "Preset model and Plugin account save a draft",
+    path: create,
+    dedicatedModelDelivery: "proxy",
+    modelCredentialSourcePresets: ["openai"],
+    initialCredentialSources: [previewModelSources[0], slackAccountPreviewSource],
+    oauthCatalog: "slack-static",
+    presetAgent: {
+      harnessAuth: { method: "credential_source", sourceId: previewModelSources[0].id },
+    },
+    pluginCatalogs: openclawPluginCatalogs,
+    pluginDiscovery: {
+      pages: {
+        initial: {
+          plugins: [{ id: "occ-plugin:slack@1.0.0", name: "Slack", tools: [] }],
+          nextCursor: null,
+          credentialSlots: [
+            {
+              pluginId: "occ-plugin:slack@1.0.0",
+              releaseSha256: "a".repeat(64),
+              id: "account",
+              label: "Slack account",
+              sources: [{ id: slackAccountSourceId, name: slackAccountPreviewSource.name }],
+            },
+          ],
+        },
+      },
+      details: {},
+    },
+    actions: [
+      { selector: "#agent-preset", value: "pre_00000000-0000-4000-8000-000000000001" },
+      { selector: "#preset-variable-name", value: "Preset Plugin Agent" },
+      { selector: "#preset-variable-model", value: "openai/gpt-4.1" },
+      click("Use Preset"),
+      { selector: "#agent-harness", value: "openclaw" },
+      { selector: "#execution-mode", value: "dedicated" },
+    ],
+    description:
+      "A Dedicated Preset's model Source alone qualifies for guided provisioning. Selecting a managed Plugin account switches the form to a draft so both bindings can be saved.",
+    steps: [
+      "Open Configure plugins, add Slack, and choose Slack account (simulated).",
+      "Choose Done. Confirm the resulting status says the Agent will be saved as a draft.",
+    ],
+    gap: "Storybook simulates the Plugin catalog, Source eligibility and save. It does not prove enrollment, authorization, or deployment.",
+  },
   createEmbeddedBoundCredentialPreset: {
     group: "Pages/Create Agent",
     name: "Embedded Preset with a saved Credential Source",
@@ -3058,13 +2878,13 @@ export const createAgentProvisioningScenarios = {
     actions: [
       ...form,
       { selector: "#model-provider", value: "anthropic" },
-      ...createModelSecret("storybook-anthropic-key"),
+      ...createModelCredential("storybook-anthropic-key"),
     ],
     description:
       "Anthropic offers only the OpenClaw harness, with Embedded execution. Authentication method stays clickable with Anthropic API key as its only option. Its fixed model list is available before credential entry and starts without a selection.",
     steps: [
       "Open Authentication method and select Anthropic API key. It remains clickable even though it is the only available method.",
-      "Confirm the selected model credential Secret stays selected after choosing the authentication method.",
+      "Confirm the selected Credential Source remains selected when the authentication method is unchanged.",
     ],
   },
   createCodexPat: {
@@ -3072,6 +2892,7 @@ export const createAgentProvisioningScenarios = {
     name: "Service Accounts",
     path: create,
     modelCredentialSourcePresets: ["openai", "codex-pat"],
+    dedicatedModelDelivery: "proxy",
     actions: [
       ...form,
       { selector: "#agent-auth-method", value: "codex_pat" },
@@ -3137,7 +2958,7 @@ export const createAgentProvisioningScenarios = {
     rules: [{ suffix: "/device-authorizations", method: "POST", hold: true }],
     actions: oauthForm,
     description:
-      "Start sign-in, navigate to Secrets, and return with Back. The retained attempt blocks a second start and asks an administrator to investigate. The fixture holds the response; it does not prove provider persistence.",
+      "Start sign-in, navigate to Credentials, and return with Back. The retained attempt blocks a second start and asks an administrator to investigate. The fixture holds the response; it does not prove provider persistence.",
   },
   createOAuthReady: {
     group: "Pages/Create Agent",
@@ -3230,7 +3051,7 @@ export const createAgentOutcomeScenarios = {
     actions: [
       ...form,
       { selector: "#agent-auth-method", value: "codex_pat" },
-      ...createModelSecret("at-storybook-pat"),
+      ...createModelCredential("at-storybook-pat"),
       { selector: "#agent-model", value: "gpt-5.6-sol" },
       { selector: "#agent-harness", value: "openclaw" },
     ],
@@ -3291,21 +3112,6 @@ export const createAgentOutcomeScenarios = {
       "On the Configuration tab, edit Configuration JSON to use an anthropic/ model. On Basics, select Choose a model from the list and confirm it offers Anthropic models.",
     ],
   },
-  createSecretDenied: {
-    group: "Pages/Create Agent",
-    name: "API key storage denied",
-    path: create,
-    actions: [...form, ...createModelSecret("storybook-model-api-key")],
-    rules: [
-      {
-        path: "/namespaces/ns_00000000-0000-4000-8000-000000000001/secrets",
-        method: "POST",
-        status: 403,
-      },
-    ],
-    description:
-      "A rejected Secret write keeps the creation dialog open and does not create a Configuration or Agent.",
-  },
   createGrantDenied: {
     unsupportedProvisioning: true,
     group: "Pages/Create Agent",
@@ -3321,7 +3127,7 @@ export const createAgentOutcomeScenarios = {
       },
     ],
     description:
-      "The Agent is saved but its Secret grant failed. Retry credential access reuses the same Agent and Secret.",
+      "The Agent is saved but its managed Source grant failed. Retry credential access reuses the same Agent and Source.",
   },
   createInvalid: {
     group: "Pages/Create Agent",
@@ -3356,7 +3162,7 @@ export const createAgentOutcomeScenarios = {
       "Provisioning admission conflicts before any separate Configuration save. The refusal replaces the submitting status and takes focus. Edit the request and retry from the same draft.",
     steps: [
       "Select the Agents link: the simulated Namespace check fails once. Select Retry.",
-      "Choose Create Agent: the refused form returns with its name, model, and Secret.",
+      "Choose Create Agent: the refused form returns with its name, model, and Credential Source.",
     ],
   },
   createRefusalReason: {
@@ -3415,7 +3221,7 @@ export const createAgentOutcomeScenarios = {
     description:
       "Another Agent in this Namespace has the name. The configuration check refuses it before anything is saved: the refusal line keeps the API's sentence, the Agent name field shows a short error under it and takes focus.",
     steps: [
-      "Confirm focus is in Agent name, the field reads Another Agent in this Namespace has this name. under it, and no Secret or Configuration saved line shows.",
+      "Confirm focus is in Agent name, the field reads Another Agent in this Namespace has this name. under it, and no Credential Source or Configuration saved line shows.",
       "Type another name: the field error clears. Select Create Agent again; the Agent is created.",
     ],
     gap: "The refusal is simulated; tests/integration/occ-api.test.mjs and tests/browser/console-agents-2.test.ts cover the API's preflight.",
@@ -3446,7 +3252,7 @@ export const createAgentOutcomeScenarios = {
     description:
       "Create Agent asks the API first whether it would refuse the plugin selections with this Configuration. The API refuses: the Configuration denies every tool of the selected plugin. Nothing is saved, so the refusal is the only line, takes focus in view, and every field stays editable, the Configuration JSON included.",
     steps: [
-      "At 360-390 px, confirm the focused refusal is on screen with no Secret or Configuration saved line and no sideways scroll.",
+      "At 360-390 px, confirm the focused refusal is on screen with no Credential Source or Configuration saved line and no sideways scroll.",
       "Open the Configuration tab and confirm Configuration JSON is editable, then select Create Agent again; the Agent is created.",
     ],
     gap: "The refusal is simulated; the in-memory API's preflight is covered by tests/browser/console-agent-plugin-refusals.test.ts and tests/integration/agent-create-validate-api.test.ts.",
@@ -3477,7 +3283,7 @@ export const createAgentOutcomeScenarios = {
     description:
       "Agent create refuses after the form saved its Configuration, as on a retry, which has no preflight: the Configuration denies every tool of the selected plugin. The refusal leads the saved-resources line, scrolls into view with focus, wraps its setting path at phone widths, and names the fix this form allows: deselect the plugin.",
     steps: [
-      "At 360-390 px, confirm the focused refusal is on screen above the Secret and Configuration saved line, with no sideways scroll.",
+      "At 360-390 px, confirm the focused refusal is on screen above the Credential Source and Configuration saved line, with no sideways scroll.",
       "Clear Plugin selections JSON to {} and select Create Agent again; the Agent is created.",
     ],
     gap: "The refusal is simulated; the in-memory API's plugin check is covered by tests/browser/console-agent-plugin-refusals.test.ts.",

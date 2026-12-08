@@ -1,8 +1,10 @@
 import { pluginOwner } from "./agent-plugin-validation.ts";
+import type { DedicatedModelDelivery } from "./agent-credential-delivery.ts";
 import type { AgentCredentialAccess } from "./agent-credential-access.ts";
 import { driverOperation } from "./driver-operation.ts";
 import { isDeepStrictEqual } from "node:util";
 import {
+  startupCodexLogin,
   importedPluginDigest,
   SOURCE_PROVIDER_PRESET_CONFIG_KEY,
   pathCovered,
@@ -75,6 +77,7 @@ type PluginTarget = {
 type SavedPluginTarget = PluginTarget & { agent: Readonly<Agent> };
 
 interface PluginDiscoveryDependencies {
+  readonly dedicatedModelDelivery: () => DedicatedModelDelivery | undefined;
   readonly transactions: Pick<ControllerTransactions, "read">;
   readonly authority: Pick<ControllerAuthority, "authorize" | "authorizationDecision" | "canRead">;
   readonly ownedTokenServiceDriver: (instanceId: string) => TokenServiceDriver;
@@ -658,6 +661,26 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
     }
   }
 
+  // Codex plugin use depends on the saved login even when browsing the curated
+  // catalog needs no credential. Discovery authorizes its own credential reads.
+  function savedHostedCredential(source: StoredCredentialSource | undefined) {
+    if (source?.ownerCapability !== "token_service" || source.state !== "ready") {
+      return undefined;
+    }
+    if (hostedAccount(source)) {
+      return "codex_account";
+    }
+    const delivery = dependencies.dedicatedModelDelivery();
+    if (delivery === "direct" || delivery === "interceptor") {
+      return startupCodexLogin(source, delivery) === "api_key" ? "api_key" : undefined;
+    }
+    return source.type === "static" &&
+      source.connectionTemplateId === undefined &&
+      source.config[SOURCE_PROVIDER_PRESET_CONFIG_KEY] === "openai"
+      ? "api_key"
+      : undefined;
+  }
+
   async function getSavedAgentPluginPolicyCapabilities(
     principalId: string,
     namespaceId: string,
@@ -668,30 +691,13 @@ export function createPluginDiscovery(dependencies: PluginDiscoveryDependencies)
       namespaceId,
       agentId,
       async ({ state, agent, driver, harness }) => {
-        let hostedCredential: "codex_account" | "api_key" | undefined;
         const binding = harnessAuthBinding(agent.harnessAuth);
-        if (harness.id === "codex" && driver.discoveryCredential !== "none") {
-          if (binding?.method === "api_key") {
-            hostedCredential = "api_key";
-          } else if (binding?.method === "credential_source") {
-            const source = await state.credentialSources.findCredentialSource(
-              namespaceId,
-              binding.sourceId,
-            );
-            // Describe the saved binding using Source metadata. Catalog requests
-            // still authorize the caller and the Agent before reading custody.
-            if (source?.ownerCapability === "token_service" && source.state === "ready") {
-              if (hostedAccount(source)) {
-                hostedCredential = "codex_account";
-              } else if (
-                source.type === "static" &&
-                source.config[SOURCE_PROVIDER_PRESET_CONFIG_KEY] === "openai"
-              ) {
-                hostedCredential = "api_key";
-              }
-            }
-          }
-        }
+        const hostedCredential =
+          harness.id === "codex" && binding?.method === "credential_source"
+            ? savedHostedCredential(
+                await state.credentialSources.findCredentialSource(namespaceId, binding.sourceId),
+              )
+            : undefined;
         return immutableCopy({
           ...(hostedCredential === undefined ? {} : { hostedCredential }),
           driver: { id: driver.id, implementation: driver.implementation },

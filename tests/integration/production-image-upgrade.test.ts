@@ -420,8 +420,10 @@ if (($# == 4)) && [[ "$1" == - && "$2" == */worker-stop-confirmed.json &&
   command -p python3 "$@"
   exit $?
 fi
-if [[ "$1" == scripts/upgrade-dispatch-state.py || "$1" == scripts/upgrade-helm-state.py ||
+if [[ "$1" == scripts/upgrade-deployment-identity.py ||
+      "$1" == scripts/upgrade-dispatch-state.py || "$1" == scripts/upgrade-helm-state.py ||
       "$1" == scripts/upgrade-preflight-state.py || "$1" == scripts/upgrade-gateway-routing.py ||
+      ( "$1" == -I && "$2" == -S && "$3" == - && "$4" =~ ^[0-9]+$ ) ||
       ( "$1" == - && "$4" == */oce-upgrade-preflight-* ) ||
       ( "$1" == - && ( "$2" == deploy/helm/openclaw-enterprise ||
         "$2" == "$UPGRADE_TEST_KUBECONFIG" || "$2" == */parameters.json ) ) ||
@@ -761,6 +763,20 @@ read_writer() {
     read -r generation replicas <"$writer_file"
   fi
 }
+show_writer() {
+  read_writer "$1"
+  PATH="$ORIGINAL_TOOL_PATH" jq -n --arg component "$component" --argjson generation "$generation" --argjson replicas "$replicas" '
+    {
+      apiVersion: "apps/v1", kind: "Deployment",
+      metadata: {
+        namespace: "openclaw-system", name: ("openclaw-enterprise-" + $component),
+        uid: ("fixture-" + $component), generation: $generation, resourceVersion: ($generation | tostring),
+        labels: {"app.kubernetes.io/instance": "oce", "app.kubernetes.io/component": $component}
+      },
+      spec: {replicas: $replicas},
+      status: {observedGeneration: $generation, replicas: $replicas, updatedReplicas: $replicas, availableReplicas: $replicas}
+    }'
+}
 write_writer() {
   printf '%s %s\\n' "$((generation + 1))" "$1" >"$writer_file"
 }
@@ -976,9 +992,7 @@ case "$*" in
     esac
     if [[ "$1" == get ]]; then
       [[ $# == 4 && "$3" == --output && "$4" == json ]] || exit 91
-      read_writer "$component"
-      printf '{"metadata":{"name":"openclaw-enterprise-%s","uid":"fixture-%s","generation":%s,"resourceVersion":"%s","labels":{"app.kubernetes.io/instance":"oce","app.kubernetes.io/component":"%s"}},"spec":{"replicas":%s}}\\n' \\
-        "$component" "$component" "$generation" "$generation" "$component" "$replicas"
+      show_writer "$component"
       exit
     fi
     [[ "$1" == patch && "$3" == --type && "$4" == json && "$5" == --patch-file && -f "$6" && "$6" != -* ]] || exit 91
@@ -1030,7 +1044,9 @@ case "$*" in
     exec "$(dirname "$0")/preflight-kubectl" "$@" ;;
 
   *'jsonpath='*) printf '%s\\n' "$OBSERVED_CONTROLLER_IMAGE" ;;
-  *'get deployments,statefulsets,pods,persistentvolumeclaims '*|*'get pods'*) printf '%s\\n' '{"items":[]}' ;;
+  *'get deployments,statefulsets,pods,persistentvolumeclaims '*)
+    { show_writer api; show_writer worker; } | PATH="$ORIGINAL_TOOL_PATH" jq -s '{items: .}' ;;
+  *'get pods'*) printf '%s\\n' '{"items":[]}' ;;
   *' get pod/'*) printf '%s\\n' '{"status":{"phase":"Succeeded"}}' ;;
   *' logs pod/'*) printf 'agent-drafts-accepted\\ninstallation-startup-ready\\n' ;;
 esac
