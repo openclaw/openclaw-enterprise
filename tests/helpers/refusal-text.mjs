@@ -69,8 +69,6 @@ export const AGENT_DELETING = "The requested Agent is being deleted.";
 // 503s that name when to retry or what to start again.
 export const DEVICE_LOGIN_FAILED =
   "The sign-in service did not complete this device login, so it was cancelled. Start a new device login. If it keeps failing, ask an operator to check the API logs.";
-export const SERVICE_ACCOUNT_CROSS_NAMESPACE =
-  "Agent setting harnessAuth.source names a ServiceAccount in another Namespace. Harness authentication can use only a ServiceAccount in the Agent's own Namespace: select one from this Namespace.";
 // The sign-in endpoints' 503 (apps/controller/src/auth/index.ts); the console words its own.
 export const SIGN_IN_UNAVAILABLE =
   "Sign-in is temporarily unavailable. Try again shortly. If it continues, ask an operator to check the API logs.";
@@ -161,7 +159,7 @@ export const AGENT_UPDATE_DENIED = notIncluded(
   "Agent update on this Agent",
 );
 export const AGENT_SOURCES_DENIED =
-  "Saving these settings needs operate on each Secret and credential source this Agent and its Configuration bind, which your access does not include. Ask an Installation administrator for that access.";
+  "Saving these settings needs operate on each Credential Source this Agent and its Configuration bind, which your access does not include. Ask an Installation administrator for that access.";
 // Device login from Create Agent (Namespace-scoped) and from Agent detail (Agent-scoped): a start
 // requires credential source create. A poll checks the Agent scope and source operate;
 // cancellation checks only the Agent scope.
@@ -185,10 +183,10 @@ export const CODEX_PLACEMENT_REFUSAL = `${DEDICATED_PLACEMENT_REQUIREMENT} Codex
 // worker records it as the permanent failure reason.
 export const DEDICATED_STORAGE_ROUTING_REQUIRED =
   "Dedicated Harness storage requires gateway routing and node enrollment.";
-// Kubernetes Compute's harness rules: embedded OpenClaw takes a Secret or static Source, and
+// Kubernetes Compute's harness rules: embedded OpenClaw takes a static Source, and
 // Dedicated Codex takes its model credential only from the Harness authentication binding.
 export const EMBEDDED_API_KEY_REQUIRED =
-  "Agent setting harnessAuth.method must be api_key or credential_source for embedded OpenClaw on Kubernetes Compute: change harnessAuth or executionMode.";
+  "Agent setting harnessAuth.method must be credential_source for embedded OpenClaw on Kubernetes Compute: change harnessAuth or executionMode.";
 export const codexApiKeyRefusal = (setting) =>
   `Configuration setting ${setting} must be unset: Dedicated Codex receives model credentials from the Agent's Harness authentication binding.`;
 // Kubernetes Agent save and deploy admission refuse a plugin setting that turns off file-transfer
@@ -319,9 +317,9 @@ export const DEPLOYMENT_FAILED = {
 
 // Console refusals for a save the caller may not make, when the API names no grant.
 export const AGENT_SAVE_DENIED =
-  "Save was refused: your access does not include saving this Agent. Ask an Installation administrator for Agent update and Configuration read on it, plus access to the Secrets, credential sources and Service Account it binds.";
+  "Save was refused: your access does not include saving this Agent. Ask an Installation administrator for Agent update and Configuration read on it, plus access to the Credential Sources and Service Account it binds.";
 export const CONFIGURATION_SAVE_DENIED =
-  "Save was refused: your access does not include saving this Configuration. Ask an Installation administrator for Configuration update on it, plus Secret operate on each Secret it binds.";
+  "Save was refused: your access does not include saving this Configuration. Ask an Installation administrator for Configuration update on it, plus Credential Source operate on each Source it binds.";
 // A Secret field lists a Secret the caller may read but not operate disabled, with this reason,
 // and a save refused on one a fresh answer names says so (finding 2453).
 export const SECRET_OPERATE_DENIED =

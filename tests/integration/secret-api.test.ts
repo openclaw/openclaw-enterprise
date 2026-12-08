@@ -29,21 +29,17 @@ import {
 import {
   AgentReadResponse,
   AgentResponse,
-  AgentRevisionResponse,
   ConfigurationResponse,
   CredentialSourceResponse,
   NamespaceResponse,
-  SecretDetailResponse,
   SecretResponse,
 } from "../../packages/contracts/src/api/resources.ts";
 import type {
-  HarnessAuthBinding,
   OpenClawConfigurationDocument,
   Permission,
   PermissionAction,
   ResourceKind,
   Principal,
-  SecretReference,
 } from "../../packages/contracts/src/index.ts";
 import { asRecord } from "../../packages/utils/src/index.ts";
 import { requestFailure } from "../../apps/controller/src/http/errors.ts";
@@ -60,7 +56,7 @@ import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import { grantRole as grantIAMRole, restrict } from "../helpers/iam-grants.ts";
-import { agentPrincipalDenied } from "../helpers/refusal-text.mjs";
+import { ensureStaticTokenService } from "../helpers/static-token-service.ts";
 
 import { registerModelDiscoveryCases } from "./secret-api-model-discovery-cases.ts";
 
@@ -69,10 +65,6 @@ const identifier = (prefix: string) => new RegExp(`^${prefix}_${uuidV4}$`);
 // These cases use only the ID. Agent configuration values have a separate validation suite.
 const configurationIdentityResponse = Type.Object({
   data: Type.Pick(ConfigurationResponse.properties.data, ["id"]),
-  meta: Meta,
-});
-const revisionBindingResponse = Type.Object({
-  data: Type.Pick(AgentRevisionResponse.properties.data, ["id", "harnessAuth"]),
   meta: Meta,
 });
 const defaultControllerBodyLimit = 64 * 1024;
@@ -634,333 +626,42 @@ test("Secret API denial and storage failures return value-free errors", async ()
   assert.equal(JSON.stringify(failingFixture.auditSink.events).includes(leakedBackendValue), false);
 });
 
-// These tests exercise API validation, Native IAM, OCC admission, and state ownership.
-// Passive Secret storage does not establish provider login or model execution proof.
-for (const [model, method, executionMode] of [
-  ["openai/gpt-5", "api_key", "embedded"],
-  ["anthropic/claude-sonnet-4-5", "api_key", "embedded"],
-  ["codex/gpt-5", "codex_pat", "dedicated"],
-] as const) {
-  test(`${model} Harness Secret binding preserves draft semantics, exact delivery grants, and revision source retention`, async () => {
-    const harnessAuthDriver = createTestKubernetesComputeDriver("compute-harness-auth");
-    const fixture = await createFixture({
-      recordOperations: true,
-      computeDriver: {
-        ...createReadyComputeDriver("compute-secret-api"),
-        validateHarnessAuth: harnessAuthDriver.validateHarnessAuth.bind(harnessAuthDriver),
-      },
-    });
-    const draft = await bootstrapAgent(
-      fixture,
-      {
-        ...(method === "codex_pat" ? createHarnessConfiguration("codex", "gpt-5") : {}),
-        agents: {
-          defaults: {
-            model,
-            models: {
-              [model]: { agentRuntime: { id: method === "codex_pat" ? "codex" : "openclaw" } },
-            },
-          },
-        },
-      },
-      executionMode,
-    );
-    const { namespace, configuration } = draft;
-    let { agent } = draft;
-    let path = `/namespaces/${namespace.id}/agents/${agent.id}`;
-    assert.equal(agent.harnessAuth, null);
-    assert.equal(
-      (await request(fixture.app, "POST", `${path}/deploy`, { body: { development: true } }))
-        .status,
-      409,
-    );
-    const value = `synthetic-harness-key-${randomUUID()}`;
-    const key = await request(fixture.app, "POST", `/namespaces/${namespace.id}/secrets`, {
-      schema: SecretResponse,
-      body: { name: "Harness key", value },
-    });
-    assert.equal(key.status, 201, JSON.stringify(key.body));
-    const binding = { method, source: key.data.ref };
-    if (method === "codex_pat") {
-      const created = await request(fixture.app, "POST", `/namespaces/${namespace.id}/agents`, {
-        schema: AgentResponse,
-        body: {
-          name: "direct-pat-agent",
-          configurationId: configuration.id,
-          executionMode,
-          harnessAuth: binding,
-        },
-      });
-      assert.equal(created.status, 201, JSON.stringify(created.body));
-      assert.deepEqual(created.data.harnessAuth, binding);
-      agent = created.data;
-      path = `/namespaces/${namespace.id}/agents/${agent.id}`;
-    }
-
-    const bound = await request(fixture.app, "PATCH", path, {
-      schema: AgentResponse,
-      body: { configurationId: configuration.id, harnessAuth: binding },
-    });
-    assert.equal(bound.status, 200);
-    assert.deepEqual(bound.data.harnessAuth, binding);
-    const unchanged = await request(fixture.app, "PATCH", path, {
-      schema: AgentResponse,
-      body: { configurationId: configuration.id },
-    });
-    assert.deepEqual(unchanged.data.harnessAuth, binding);
-    // The caller holds delete on the Secret, so the conflict names what still depends on it.
-    const blocked = await request(
-      fixture.app,
-      "DELETE",
-      `/namespaces/${namespace.id}/secrets/${key.data.id}`,
-    );
-    assert.equal(blocked.status, 409);
-    assert.equal(
-      responseError(blocked).message,
-      `The Secret is still referenced by Agent ${agent.id}. Remove those references first.`,
-    );
-    // Authorization precedes the reference check: a caller without delete learns nothing about references.
-    const { app: outsiderApp } = await fixture.createPrincipal("secret-outsider");
-    const forbidden = await request(
-      outsiderApp,
-      "DELETE",
-      `/namespaces/${namespace.id}/secrets/${key.data.id}`,
-    );
-    assertApiError(forbidden, 403, "FORBIDDEN");
-    // Administrative rights on the actor do not give the Agent permission to receive a key.
-    const { servicePrincipalId } = await fixture
-      .controller()
-      .getAgent(fixture.principal.id, namespace.id, agent.id);
-    assert.ok(servicePrincipalId);
-    // The Agent's service principal exists but holds no grant on the key.
-    fixture.state.identities.push({
-      kind: "service_principal",
-      id: servicePrincipalId,
-      namespaceId: namespace.id,
-    });
-    const denied = await request(fixture.app, "POST", `${path}/deploy`, {
-      body: { development: true },
-    });
-    assert.equal(denied.status, 403);
-    // The caller's own grants passed, so the denial audit records the caller's deploy request
-    // and names the Agent service principal and the grant it lacks, never the caller as denied.
-    const agentDenial = fixture.auditSink.events.findLast(
-      (event) => event.kind === "authorization_denial",
-    );
-    assert.ok(agentDenial);
-    assert.equal(agentDenial.reasonCode, "AGENT_PRINCIPAL_NOT_AUTHORIZED");
-    // The caller may read the key, so the answer names it; it never names the principal, which
-    // the audit event records (finding 2592).
-    assert.equal(
-      responseError(denied).message,
-      agentPrincipalDenied(`Agent ${agent.id}`, `Secret ${key.data.id}`),
-    );
-    // The route's reason passes through the audit factory like any other: redacted and capped
-    // at 120 characters. The details below still name the principal, action and resource.
-    assert.equal(
-      agentDenial.decisionReason,
-      `The Agent service principal ${servicePrincipalId} is not authorized to operate secret ${key.data.id}. Grant that principal operate on the secret, then deploy again.`.slice(
-        0,
-        120,
-      ),
-    );
-    assert.deepEqual(agentDenial.authorization, {
-      principalId: fixture.principal.id,
-      action: "deploy",
-      resource: { kind: "agent", id: agent.id, namespaceId: namespace.id },
-    });
-    const details = agentDenial.details;
-    assert.ok(details);
-    assert.equal(details.servicePrincipalId, servicePrincipalId);
-    assert.equal(details.action, "operate");
-    assert.deepEqual(details.resource, key.data.ref);
-    assert.equal(details.iamEvidence, undefined);
-    assert.equal(asRecord(details.servicePrincipalEvidence)?.identityId, servicePrincipalId);
-    grantRole(fixture.state, servicePrincipalId, {
-      id: "harness-key-delivery",
-      namespaceId: namespace.id,
-      permissions: { secret: ["operate"] },
-      resource: { kind: "secret", id: key.data.id },
-    });
-    const admitted = await request(fixture.app, "POST", `${path}/deploy`, {
-      body: { development: true },
-      schema: revisionBindingResponse,
-    });
-    assert.equal(admitted.status, 202, JSON.stringify(admitted.body));
-    assert.deepEqual(admitted.data.harnessAuth, binding);
-    const internal = await fixture
-      .controller()
-      .getRevision(fixture.principal.id, namespace.id, agent.id, admitted.data.id);
-    assert.deepEqual(internal.harnessAuth, { ...binding, secretDriverId: fixture.secretDriver.id });
-    assert.equal(JSON.stringify(admitted.body).includes("secretDriverId"), false);
-    assert.equal(JSON.stringify(admitted.body).includes(value), false);
-    const cleared = await request(fixture.app, "PATCH", path, {
-      schema: AgentResponse,
-      body: { configurationId: configuration.id, harnessAuth: null },
-    });
-    assert.equal(cleared.status, 200);
-    assert.equal(cleared.data.harnessAuth, null);
-    assert.deepEqual(
-      (
-        await fixture
-          .controller()
-          .getRevision(fixture.principal.id, namespace.id, agent.id, admitted.data.id)
-      ).harnessAuth,
-      internal.harnessAuth,
-    );
-    // Pending revision ownership outlives the current draft binding.
-    assert.equal(
-      (await request(fixture.app, "DELETE", `/namespaces/${namespace.id}/secrets/${key.data.id}`))
-        .status,
-      409,
-    );
-    assert.equal(JSON.stringify(fixture.auditSink.events).includes(value), false);
-  });
+async function enrollModel(
+  fixture: Fixture,
+  namespaceId: string,
+  name: string,
+  secret = `synthetic-${randomUUID()}`,
+) {
+  await ensureStaticTokenService(fixture.controller(), fixture.platformState);
+  const result = await request(
+    fixture.app,
+    "POST",
+    `/namespaces/${namespaceId}/credential-sources`,
+    {
+      schema: CredentialSourceResponse,
+      body: { name, type: "static", secret },
+    },
+  );
+  assert.equal(result.status, 201, JSON.stringify(result.body));
+  return result.data.id;
 }
 
-// Exercises the HTTP routes, Native IAM and in-memory platform state; PostgreSQL's reference
-// query is covered by the platform state store contract.
-test("Secret consumers name only readable references, on GET and in the delete conflict", async () => {
-  const harnessAuthDriver = createTestKubernetesComputeDriver("compute-secret-consumers");
-  const fixture = await createFixture({
-    computeDriver: {
-      ...createReadyComputeDriver("compute-secret-api"),
-      validateHarnessAuth: harnessAuthDriver.validateHarnessAuth.bind(harnessAuthDriver),
-    },
-  });
-  const namespace = await bootstrapNamespace(fixture);
-  const base = `/namespaces/${namespace.id}`;
-  const configuration = await request(fixture.app, "POST", `${base}/configurations`, {
-    schema: configurationIdentityResponse,
-    body: { kind: "agent", values: createHarnessConfiguration("openclaw", "gpt-5") },
-  });
-  const configurationId = configuration.data.id;
-  const key = await request(fixture.app, "POST", `${base}/secrets`, {
-    schema: SecretResponse,
-    body: { name: "Shared key", value: `synthetic-shared-key-${randomUUID()}` },
-  });
-  assert.equal(key.status, 201, JSON.stringify(key.body));
-  assert.equal(Object.hasOwn(key.data, "consumers"), false);
-  const keyPath = `${base}/secrets/${key.data.id}`;
-  const consumers = async (app = fixture.app) =>
-    (await request(app, "GET", keyPath, { schema: SecretDetailResponse })).data.consumers;
-  const none = {
-    agents: [],
-    credentialSources: [],
-    provisioningRequests: [],
-    unreadable: 0,
-    truncated: false,
+function modelBinding(sourceId: string | null) {
+  return {
+    harnessAuth: sourceId ? { method: "credential_source", sourceId } : null,
+    credentialSources: sourceId ? [{ sourceId }] : [],
   };
-  assert.deepEqual(await consumers(), none);
+}
 
-  // Multiple Agent drafts can share a direct Harness key.
-  const bind = async () => {
-    const created = await request(fixture.app, "POST", `${base}/agents`, {
-      schema: AgentResponse,
-      body: {
-        name: `Consumer ${randomUUID()}`,
-        configurationId,
-        harnessAuth: { method: "api_key", source: key.data.ref },
-      },
-    });
-    assert.equal(created.status, 201);
-    return created.data.id;
-  };
-  const visible = await bind();
-  const hidden = await bind();
-  const both = [visible, hidden].sort();
-  assert.deepEqual(await consumers(), { ...none, agents: both });
-  const conflict = async (app: SessionApp) => {
-    const refused = await request(app, "DELETE", keyPath);
-    assertApiError(refused, 409, "RESOURCE_CONFLICT");
-    return refused;
-  };
-  assert.equal(
-    responseError(await conflict(fixture.app)).message,
-    `The Secret is still referenced by Agents ${both.join(", ")}. Remove those references first.`,
-  );
-
-  // GET and DELETE must hide the same Agent. A delete-only caller can still
-  // learn about the Agent it can read, even without permission to read the key.
-  for (const canReadSecret of [true, false]) {
-    const { principal, app } = await fixture.createPrincipal(
-      canReadSecret ? "secret-member" : "secret-deleter",
-    );
-    grantRole(fixture.state, principal.id, {
-      id: `role-consumer-secret-${principal.id}`,
-      namespaceId: namespace.id,
-      permissions: { secret: canReadSecret ? ["read", "delete"] : ["delete"] },
-      resource: { kind: "secret", id: key.data.id },
-    });
-    grantRole(fixture.state, principal.id, {
-      id: `role-consumer-agent-${principal.id}`,
-      namespaceId: namespace.id,
-      permissions: { agent: ["read"] },
-      resource: { kind: "agent", id: visible },
-    });
-    if (canReadSecret) {
-      assert.deepEqual(await consumers(app), { ...none, agents: [visible], unreadable: 1 });
-    } else {
-      assert.equal((await request(app, "GET", keyPath)).status, 403);
-    }
-    const refused = await conflict(app);
-    assert.equal(JSON.stringify(refused.body).includes(hidden), false);
-    assert.equal(
-      responseError(refused).message,
-      `The Secret is still referenced by Agent ${visible}; 1 resource you cannot read. Remove those references first.`,
-    );
-  }
-
-  // GET caps the sorted references at 50. The shorter conflict message
-  // distinguishes omitted names from references beyond that first page.
-  const agents = [...both];
-  while (agents.length <= 50) {
-    agents.push(await bind());
-  }
-  assert.deepEqual(await consumers(), {
-    ...none,
-    agents: agents.sort().slice(0, 50),
-    truncated: true,
-  });
-  const capped = responseError(await conflict(fixture.app)).message;
-  assert.ok(capped.length <= 256);
-  assert.match(capped, / and \d+ more; and more\. Remove those references first\.$/u);
-
-  for (const id of agents) {
-    const cleared = await request(fixture.app, "PATCH", `${base}/agents/${id}`, {
-      body: { configurationId, harnessAuth: null },
-    });
-    assert.equal(cleared.status, 200, JSON.stringify(cleared.body));
-  }
-  assert.deepEqual(await consumers(), none);
-  assert.equal((await request(fixture.app, "DELETE", keyPath)).status, 204);
-});
-
-test("Changing Harness Secret bindings requires grants on both removed and replacement sources", async () => {
+test("Changing Harness bindings requires grants on both removed and replacement Sources", async () => {
   const fixture = await createFixture();
   const { namespace, configuration, agent } = await bootstrapAgent(fixture);
   const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
-  const secrets = [];
-  for (const name of ["Original", "Replacement"]) {
-    const result = await request(fixture.app, "POST", `/namespaces/${namespace.id}/secrets`, {
-      schema: SecretResponse,
-      body: { name, value: `synthetic-${randomUUID()}` },
-    });
-    assert.equal(result.status, 201);
-    secrets.push(result.data);
-  }
-  const [originalSecret, replacementSecret] = secrets;
-  assert.ok(originalSecret && replacementSecret);
-  const original: HarnessAuthBinding = { method: "api_key", source: originalSecret.ref };
-  const replacement: HarnessAuthBinding = { method: "api_key", source: replacementSecret.ref };
-  assert.equal(
-    (
-      await request(fixture.app, "PATCH", path, {
-        body: { configurationId: configuration.id, harnessAuth: original },
-      })
-    ).status,
-    200,
-  );
+  const original = await enrollModel(fixture, namespace.id, "Original");
+  const replacement = await enrollModel(fixture, namespace.id, "Replacement");
+  const body = (id: string | null) => ({ configurationId: configuration.id, ...modelBinding(id) });
+  const bound = await request(fixture.app, "PATCH", path, { body: body(original) });
+  assert.equal(bound.status, 200, JSON.stringify(bound.body));
   const { principal, app } = await fixture.createPrincipal("harness-editor");
   grantRole(fixture.state, principal.id, {
     id: "harness-editor",
@@ -970,22 +671,21 @@ test("Changing Harness Secret bindings requires grants on both removed and repla
   grantRole(fixture.state, principal.id, {
     id: "harness-source",
     namespaceId: namespace.id,
-    permissions: { secret: ["operate"] },
-    resource: { kind: "secret", id: originalSecret.id },
+    permissions: { credential_source: ["operate"] },
+    resource: { kind: "credential_source", id: original },
   });
   const grant = fixture.state.bindings.find(({ id }) => id === "harness-source");
   assert.ok(grant);
-  const patch = (harnessAuth: HarnessAuthBinding | null) =>
-    request(app, "PATCH", path, { body: { configurationId: configuration.id, harnessAuth } });
+  const patch = (sourceId: string | null) => request(app, "PATCH", path, { body: body(sourceId) });
   assert.equal((await patch(replacement)).status, 403); // Missing replacement authority.
   const grantIndex = fixture.state.bindings.indexOf(grant);
-  fixture.state.bindings[grantIndex] = { ...grant, resourceId: replacementSecret.id };
+  fixture.state.bindings[grantIndex] = { ...grant, resourceId: replacement };
   assert.equal((await patch(replacement)).status, 403); // Missing removed-source authority.
   assert.equal((await patch(null)).status, 403);
   fixture.state.bindings.push({
     ...grant,
     id: "harness-source-original",
-    resourceId: originalSecret.id,
+    resourceId: original,
   });
   assert.equal((await patch(replacement)).status, 200);
   assert.equal(
@@ -993,7 +693,7 @@ test("Changing Harness Secret bindings requires grants on both removed and repla
       await request(
         fixture.app,
         "DELETE",
-        `/namespaces/${namespace.id}/secrets/${originalSecret.id}`,
+        `/namespaces/${namespace.id}/credential-sources/${original}`,
       )
     ).status,
     204,
@@ -1004,7 +704,7 @@ test("Changing Harness Secret bindings requires grants on both removed and repla
       await request(
         fixture.app,
         "DELETE",
-        `/namespaces/${namespace.id}/secrets/${replacementSecret.id}`,
+        `/namespaces/${namespace.id}/credential-sources/${replacement}`,
       )
     ).status,
     204,
@@ -1023,44 +723,25 @@ test("Harness source admission rejects foreign references and superseded model s
     .controller()
     .handleNamespaceLifecycle(fixture.principal.id, foreign.data.id, "ready");
   const foreignValue = `synthetic-${randomUUID()}`;
-  const key = await request(fixture.app, "POST", `/namespaces/${foreign.data.id}/secrets`, {
-    schema: SecretResponse,
-    body: { name: "Foreign key", value: foreignValue },
-  });
-  assert.equal(key.status, 201, JSON.stringify(key.body));
+  const key = await enrollModel(fixture, foreign.data.id, "Foreign key", foreignValue);
   const path = `/namespaces/${namespace.id}/agents/${agent.id}`;
-  const localKey = await request(fixture.app, "POST", `/namespaces/${namespace.id}/secrets`, {
-    schema: SecretResponse,
-    body: { name: "Local model key", value: `synthetic-${randomUUID()}` },
-  });
-  assert.equal(localKey.status, 201);
-  const patch = (source: SecretReference) =>
+  const localKey = await enrollModel(fixture, namespace.id, "Local key");
+  const patch = (sourceId: string) =>
     request(fixture.app, "PATCH", path, {
-      body: { configurationId: configuration.id, harnessAuth: { method: "api_key", source } },
+      body: { configurationId: configuration.id, ...modelBinding(sourceId) },
     });
-  assert.equal((await patch(localKey.data.ref)).status, 200);
+  const bound = await patch(localKey);
+  assert.equal(bound.status, 200, JSON.stringify(bound.body));
   const before = await request(fixture.app, "GET", path, { schema: AgentReadResponse });
   assert.equal(before.status, 200);
   assert.ok("harnessAuth" in before.data);
-  assert.deepEqual(before.data.harnessAuth, { method: "api_key", source: localKey.data.ref });
+  assert.deepEqual(before.data.harnessAuth, modelBinding(localKey).harnessAuth);
 
-  // Foreign references fail validation before OCC looks up either Secret.
-  for (const source of [key.data.ref, { ...key.data.ref, id: `sec_${randomUUID()}` }]) {
-    const denied = await patch(source);
-    assert.equal(
-      JSON.stringify(denied.body).includes(foreignValue),
-      false,
-      "a denied binding must not disclose the Secret value",
-    );
-    assert.equal(denied.status, 400);
-    assert.deepEqual(denied.body, {
-      error: { code: "INVALID_REQUEST", message: "Secret references cannot cross Namespaces." },
-      meta: { requestId: denied.requestId },
-    });
-    const after = await request(fixture.app, "GET", path);
-    assert.equal(after.status, 200);
-    assert.deepEqual(after.data, before.data);
-  }
+  const denied = await patch(key);
+  assert.equal(denied.status, 404, JSON.stringify(denied.body));
+  assert.equal(JSON.stringify(denied.body).includes(foreignValue), false);
+  const after = await request(fixture.app, "GET", path);
+  assert.deepEqual(after.data, before.data);
   for (const method of ["POST", "PATCH"]) {
     const rejected = await request(
       fixture.app,
@@ -1079,7 +760,7 @@ test("Harness source admission rejects foreign references and superseded model s
   const malformed = await request(fixture.app, "PATCH", path, {
     body: {
       configurationId: configuration.id,
-      harnessAuth: { method: "api_key", source: localKey.data.ref, credential: "plaintext" },
+      harnessAuth: { method: "credential_source", sourceId: localKey, credential: "plaintext" },
     },
   });
   assert.equal(malformed.status, 400);
@@ -1154,9 +835,14 @@ test("Gateway Source bindings use exact grants, preserve reusable static Sources
       },
     });
     assert.equal(source.status, 201, JSON.stringify(source.body));
-    const modelKey = await request(fixture.app, "POST", `/namespaces/${namespace.id}/secrets`, {
-      schema: SecretResponse,
-      body: { name: "Dedicated Harness PAT", value: `synthetic-pat-${randomUUID()}` },
+    const modelKey = await request(fixture.app, "POST", sources, {
+      schema: CredentialSourceResponse,
+      body: {
+        name: "Dedicated Harness PAT",
+        type: "static",
+        config: { provider_preset: "codex-pat" },
+        secret: `synthetic-pat-${randomUUID()}`,
+      },
     });
     assert.equal(modelKey.status, 201, JSON.stringify(modelKey.body));
     const values = {
@@ -1185,7 +871,7 @@ test("Gateway Source bindings use exact grants, preserve reusable static Sources
           name: `Gateway Source Agent ${randomUUID()}`,
           configurationId,
           executionMode: "dedicated",
-          harnessAuth: { method: "codex_pat", source: modelKey.data.ref },
+          ...modelBinding(modelKey.data.id),
         },
       });
     return {
@@ -1240,16 +926,6 @@ test("Gateway Source bindings use exact grants, preserve reusable static Sources
     assert.doesNotMatch(JSON.stringify(reserved.body), new RegExp(source.ref.id), destination);
   }
 
-  // A direct Harness Secret cannot also serve as a Gateway binding.
-  const legacy = await request(fixture.app, "POST", active.configurations, {
-    body: {
-      kind: "agent",
-      values: {},
-      secretBindings: { GW_HOOK_TOKEN: { source: modelKey.ref } },
-    },
-  });
-  assertApiError(legacy, 400, "INVALID_REQUEST");
-
   const member = await fixture.createPrincipal("gateway-source-operator");
   grantRole(fixture.state, member.principal.id, {
     id: "gateway-source-configuration-and-agent",
@@ -1276,8 +952,8 @@ test("Gateway Source bindings use exact grants, preserve reusable static Sources
   grantRole(fixture.state, member.principal.id, {
     id: "gateway-source-harness-operate",
     namespaceId: namespace.id,
-    permissions: { secret: ["operate"] },
-    resource: { kind: "secret", id: modelKey.id },
+    permissions: { credential_source: ["operate"] },
+    resource: { kind: "credential_source", id: modelKey.id },
   });
   const sourceGrantIndex = fixture.state.bindings.findIndex(
     ({ id }) => id === "gateway-source-exact-operate",
@@ -1314,8 +990,8 @@ test("Gateway Source bindings use exact grants, preserve reusable static Sources
   grantRole(fixture.state, agent.servicePrincipalId, {
     id: "gateway-source-agent-harness",
     namespaceId: namespace.id,
-    permissions: { secret: ["operate"] },
-    resource: { kind: "secret", id: modelKey.id },
+    permissions: { credential_source: ["operate"] },
+    resource: { kind: "credential_source", id: modelKey.id },
   });
   fixture.state.bindings.splice(fixture.state.bindings.indexOf(sourceGrant), 1);
   assertApiError(
@@ -1367,10 +1043,10 @@ test("Gateway Source bindings use exact grants, preserve reusable static Sources
     Object.values(revision.secretBindings ?? {}).map(({ source: ref }) => ref),
     [source.ref, source.ref],
   );
-  assert.equal(
-    revision.credentialSources,
-    undefined,
-    "Gateway reuse does not create a Harness or Proxy binding",
+  assert.deepEqual(
+    revision.credentialSources?.map(({ sourceId }) => sourceId),
+    [modelKey.id],
+    "Gateway aliases do not add a Harness or Proxy binding",
   );
 
   const slackBody = {
@@ -1462,8 +1138,8 @@ test("Gateway Source bindings use exact grants, preserve reusable static Sources
   grantRole(unsupported.fixture.state, unsupportedPrivateAgent.servicePrincipalId, {
     id: "gateway-source-unsupported-harness",
     namespaceId: unsupported.namespace.id,
-    permissions: { secret: ["operate"] },
-    resource: { kind: "secret", id: unsupported.modelKey.id },
+    permissions: { credential_source: ["operate"] },
+    resource: { kind: "credential_source", id: unsupported.modelKey.id },
   });
   const ownerReads = t.mock.method(unsupported.fixture.secretDriver, "withValue");
   const unsupportedDeploy = await request(
@@ -1473,7 +1149,7 @@ test("Gateway Source bindings use exact grants, preserve reusable static Sources
     { body: { development: true } },
   );
   assert.equal(unsupportedDeploy.status, 409, JSON.stringify(unsupportedDeploy.body));
-  assert.match(responseError(unsupportedDeploy).message, /do not support Gateway Source delivery/);
+  assert.match(responseError(unsupportedDeploy).message, /do not support direct Source delivery/);
   assert.equal(ownerReads.mock.callCount(), 0, "unqualified delivery must not read Source custody");
 });
 

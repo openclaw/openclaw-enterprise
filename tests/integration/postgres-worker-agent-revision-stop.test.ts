@@ -32,6 +32,7 @@ import {
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import { resolveApprovedHarness } from "../../apps/controller/src/composition/production-harness.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
+import { gatewaySourceWorkerFixture } from "./postgres-worker-credential-scenarios.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import {
   repositoryRestartInventory,
@@ -1063,7 +1064,7 @@ for (const recovery of [false, true]) {
   revisionTest(
     `fresh worker binds SSH ownership before ${recovery ? "stopped revision recovery" : "Agent stop"}`,
     async (fixture) => {
-      const owner = await fixture.agent("cold-stop", { auth: "runtime" });
+      const owner = await fixture.agent("cold-stop");
       let candidate = await fixture.revision(owner, 1);
       await fixture.start(fixture.compute);
       await fixture.work(candidate, "succeeded");
@@ -1116,9 +1117,7 @@ for (const recovery of [false, true]) {
 }
 
 revisionTest("fresh worker binds SSH ownership before Agent deletion", async (fixture) => {
-  const { owner, candidate } = await fixture.admitInitialRevision("cold-delete", {
-    agent: { auth: "runtime" },
-  });
+  const { owner, candidate } = await fixture.admitInitialRevision("cold-delete");
   await fixture.start(fixture.compute);
   await fixture.work(candidate, "succeeded");
   await fixture.stop();
@@ -1616,27 +1615,34 @@ test(
   "deployment inventory allows a no-repository revision only while Compute owns its Namespace",
   requiresPostgres,
   async (context) => {
-    const fixture = await setup(context);
-    const compute = createTestKubernetesComputeDriver("inventory-no-repository");
-    fixture.controller.registerDriver(compute);
-    fixture.controller.selectDriver("compute", compute.id);
-    const owner = await fixture.agent("inventory-no-repository");
-    const configuration = await fixture.controller.createConfiguration(fixture.actor.id, {
-      namespaceId: fixture.namespace.id,
+    const fixture = await fixtures.setup(context);
+    const { compute, runtime, controller, enroll, namespaceId } = await gatewaySourceWorkerFixture(
+      fixture,
+      context,
+      { compute: createTestKubernetesComputeDriver("inventory-no-repository") },
+    );
+    const model = await enroll();
+    const configuration = await controller.createConfiguration(fixture.actor.id, {
+      namespaceId,
       kind: "agent",
       values: createHarnessConfiguration("openclaw", "gpt-4.1"),
     });
-    await fixture.controller.updateAgent(fixture.actor.id, {
-      namespaceId: fixture.namespace.id,
-      agentId: owner.id,
-      configurationId: configuration.id,
-      gatewayManagedMode: false,
-    });
-    // Admission uses the selected Kubernetes Compute; the worker controls only the
-    // unrelated workload transport, as in the existing revision lifecycle fixtures.
-    const revision = await fixture.controller.deployAgent(
+    const owner = await controller.createAgent(
       fixture.actor.id,
-      { development: true, namespaceId: fixture.namespace.id, agentId: owner.id },
+      {
+        namespaceId,
+        name: "inventory-no-repository",
+        executionMode: "embedded",
+        configurationId: configuration.id,
+        harnessAuth: { method: "credential_source", sourceId: model.id },
+        credentialSources: [{ sourceId: model.id }],
+        gatewayManagedMode: false,
+      },
+      resolveApprovedHarness,
+    );
+    const revision = await controller.deployAgent(
+      fixture.actor.id,
+      { development: true, namespaceId, agentId: owner.id },
       resolveApprovedHarness,
     );
     assert.equal(revision.repositoryCredentials, undefined);
@@ -1644,11 +1650,13 @@ test(
     assert.equal(revision.compute.id, compute.id);
     assert.equal(revision.compute.implementation, compute.implementation);
     assert.match(required(revision.compute.admission), /^model-provider:v1:[a-f0-9]{64}:$/u);
-    await fixture.start({
-      ...fixture.compute,
-      id: compute.id,
-      implementation: compute.implementation,
+    // Keep deployment transport local. The separate inventory API below checks
+    // Namespace ownership using the installed Kubernetes Driver.
+    Object.assign(compute, {
+      prepareRevision: fixture.compute.prepareRevision,
+      async activateRevision() {},
     });
+    await fixture.start(compute, { transformDrivers: () => runtime });
     await waitFor("the admitted no-repository revision to become active", async () => {
       const status = await fixture.deploymentStatus(owner, revision);
       return status.status === "succeeded" ? status : undefined;
@@ -1662,7 +1670,7 @@ test(
     assert.equal(await inventory.read(), "not-applicable");
     assert.deepEqual(await repositoryRestartState(fixture.observerPool, revision.id), before);
     const labels = inventory.namespace.metadata.labels;
-    const namespaceId = labels["openclaw.dev/namespace"];
+    assert.equal(labels["openclaw.dev/namespace"], namespaceId);
     labels["openclaw.dev/namespace"] = "ns_another_owner";
     assert.equal(await inventory.read(), "unknown");
     assert.deepEqual(await repositoryRestartState(fixture.observerPool, revision.id), before);
@@ -3181,14 +3189,7 @@ revisionTest(
       return deleted === undefined ? true : undefined;
     });
 
-    // Agent deletion preserves Namespace-owned inputs. Remove the surviving
-    // harness Secret through the production controller before offboarding.
-    assert.ok(owner.harnessAuth?.method === "api_key");
-    await fixture.controller.deleteSecret(
-      fixture.actor.id,
-      fixture.namespace.id,
-      owner.harnessAuth.source.id,
-    );
+    // Agent deletion preserves the Namespace-owned Configuration.
     await fixture.state.transactWithQueue(async (unit, queue) => {
       assert.equal(await unit.namespaces.hasAgents(fixture.namespace.id), false);
       assert.equal(

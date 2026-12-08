@@ -3902,31 +3902,6 @@ export class PostgresPlatformState implements PlatformStateStore {
                  SELECT 'credential_source'::text AS kind, credential_source_id AS id
                  FROM occ.credential_source_secrets
                  WHERE namespace_id = $1 AND secret_id = $2
-                 UNION
-                 SELECT 'agent', id FROM occ.agents
-                 WHERE namespace_id = $1 AND harness_auth_secret_id = $2
-                 UNION
-                 SELECT 'agent', a.id FROM occ.agents AS a
-                 JOIN occ.agent_revisions AS r ON r.namespace_id = a.namespace_id
-                   AND r.agent_id = a.id AND r.id = a.active_revision_id
-                 WHERE a.namespace_id = $1
-                   AND r.admitted_spec #>> '{harness_auth,source,kind}' = 'secret'
-                   AND r.admitted_spec #>> '{harness_auth,source,id}' = $2
-                 UNION
-                 SELECT 'agent', w.agent_id FROM occ.controller_work AS w
-                 JOIN occ.agent_revisions AS r ON r.namespace_id = w.namespace_id
-                   AND r.agent_id = w.agent_id AND r.id = w.revision_id
-                 WHERE w.namespace_id = $1 AND w.state IN ('queued', 'claimed')
-                   AND r.admitted_spec #>> '{harness_auth,source,kind}' = 'secret'
-                   AND r.admitted_spec #>> '{harness_auth,source,id}' = $2
-                 UNION
-                 -- A queued or running guided provisioning plan creates its Configuration and
-                 -- Agent from these references later. A failed plan does not block: nothing
-                 -- removes it, and reading or retrying it then names the deleted Secret.
-                 SELECT 'provisioning_request', p.work_id FROM occ.agent_provisioning_work AS p
-                 WHERE p.namespace_id = $1 AND p.status IN ('queued', 'running')
-                   AND p.plan #>> '{harnessAuth,source,kind}' = 'secret'
-                   AND p.plan #>> '{harnessAuth,source,id}' = $2
                ) AS reference
                WHERE EXISTS (
                  SELECT 1 FROM occ.secrets AS s
@@ -4515,12 +4490,18 @@ export class PostgresPlatformState implements PlatformStateStore {
                  JOIN occ.agent_revisions AS predecessor ON predecessor.namespace_id = a.namespace_id
                    AND predecessor.agent_id = a.id AND predecessor.revision_number < active.revision_number
                  WHERE a.namespace_id = $1
-                   AND (predecessor.network_proxy_credential_source_id = $2 OR EXISTS (
-                     SELECT 1 FROM jsonb_each(COALESCE(predecessor.admitted_spec->'secret_bindings', '{}'::jsonb)) AS binding(env, value)
-                     WHERE binding.value #>> '{source,kind}' = 'credential_source'
-                       AND binding.value #>> '{source,namespaceId}' = $1
-                       AND binding.value #>> '{source,id}' = $2
-                   ))
+                   AND (predecessor.network_proxy_credential_source_id = $2
+                     -- Embedded and Dedicated startup models both leave a revision copy.
+                     OR (predecessor.admitted_spec #>> '{harness_auth,sourceId}' = $2
+                         AND predecessor.admitted_spec->'harness_auth' ? 'tokenServiceInstanceId'
+                         AND (predecessor.admitted_spec #>> '{harness,mode}' = 'embedded'
+                           OR predecessor.admitted_spec->'harness_auth' ? 'startup'))
+                     OR EXISTS (
+                       SELECT 1 FROM jsonb_each(COALESCE(predecessor.admitted_spec->'secret_bindings', '{}'::jsonb)) AS binding(env, value)
+                       WHERE binding.value #>> '{source,kind}' = 'credential_source'
+                         AND binding.value #>> '{source,namespaceId}' = $1
+                         AND binding.value #>> '{source,id}' = $2
+                     ))
                    AND NOT EXISTS (
                      SELECT 1 FROM occ.agent_revisions AS retired_by
                      JOIN occ.controller_work AS completed ON completed.namespace_id = retired_by.namespace_id
@@ -4969,7 +4950,7 @@ export class PostgresPlatformState implements PlatformStateStore {
         }
         await validateSecretBindingsAvailable(agent.namespaceId, configuration.secretBindings);
         await assertHarnessAuthAvailable(
-          { secrets, serviceAccounts, credentialSources },
+          { serviceAccounts, credentialSources },
           agent.namespaceId,
           agent.harnessAuth,
         );
@@ -5051,7 +5032,7 @@ export class PostgresPlatformState implements PlatformStateStore {
       ) => {
         if (harnessAuth !== undefined) {
           await assertHarnessAuthAvailable(
-            { secrets, serviceAccounts, credentialSources },
+            { serviceAccounts, credentialSources },
             namespaceId,
             harnessAuth,
           );
@@ -5401,7 +5382,7 @@ export class PostgresPlatformState implements PlatformStateStore {
           );
         }
         const modelTemplate = await assertRevisionAuthAvailable(
-          { secrets, serviceAccounts, credentialSources },
+          { serviceAccounts, credentialSources },
           revision,
           async (ids) =>
             decodeQueryRows(

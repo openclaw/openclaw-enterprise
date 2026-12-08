@@ -192,7 +192,9 @@ test("only the stock supervisor receives the API key and unmasked procfs", async
     /context\.input\.host == "api\.openai\.com" && context\.input\.port == 443 && context\.input\.intercepted && context\.input\.method == "POST" && context\.input\.path == "\/v1\/responses" \};/u,
   );
 
-  const receiver = render(context, selection());
+  // Replaying a supervisor binding on the direct receiver would give Codex the key.
+  assert.throws(() => render(context, selection()), { code: "SANDBOX_HARNESS_UNSUPPORTED" });
+  const receiver = render(await preparedHarness("direct"), selection());
   assert.deepEqual(receiver.workload.gateway, { ...gateway, egress: receiver.network.egress![0] });
   assert.equal(receiver.pod.runtimeClassName, undefined);
   assert.ok(receiver.pod.containers.every((c) => !c.securityContext?.procMount));
@@ -206,10 +208,7 @@ test("stock Box keeps one workspace claim per Agent across revisions", async () 
   async function claim(agentId: string, revision: number) {
     const id = "rev_" + randomUUID();
     const { context, objects } = await preparedHarnessFixture(undefined, undefined, {
-      agentId,
-      revision,
-      id,
-      servicePrincipalId: `service-agent-${agentId}`,
+      identity: { agentId, revision, id, servicePrincipalId: `service-agent-${agentId}` },
     });
     assert.equal(context.revision.id, id);
     const name = workspaceClaim(render(context).pod);
@@ -816,8 +815,7 @@ test("stock AMD64 grants the x86-64 library directory and the receiver stays ARM
   const context = await preparedHarness();
   const exec = (library: string) =>
     `exec = ["/usr/bin/tini", "/usr/bin/env", "/usr/local/bin/node", "${library}", "/app/node_modules", "/opt/oce/runtime"]\n`;
-  for (const namespace of [context.namespace.name, undefined]) {
-    const arm = render(context, selection(namespace, "arm64"));
+  for (const arm of [render(context), render(await preparedHarness("direct"), selection())]) {
     assert.ok(arm.data["box.toml"]!.includes(exec("/usr/lib/aarch64-linux-gnu")));
   }
   const amd = render(context, selection(context.namespace.name, "amd64"));
@@ -2589,7 +2587,10 @@ test("custom Dedicated Codex configurations reach the revision listener in stock
     assert.equal(stock.workload.stockTransport, true);
     assert.match(stock.data["box.toml"]!, /secret\.inject = "phantom"/u);
 
-    const receiver = render(context, selection());
+    const receiver = render(
+      (await preparedHarnessFixture(raw, driver, { delivery: "direct" })).context,
+      selection(),
+    );
     assert.match(receiver.data["box.toml"]!, /container-agent = true/u);
   }
 });

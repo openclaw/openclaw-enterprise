@@ -89,7 +89,6 @@ export {
   developmentCredentialRefusal,
   type DedicatedModelDelivery,
 } from "./agent-credential-delivery.ts";
-export type { PlannedSecretHarnessAuth } from "./harness-auth.ts";
 export type { UpdateManagedCredentialSourceInput } from "./managed-credential-sources.ts";
 export type {
   AuthorityFence,

@@ -1,3 +1,4 @@
+import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import {
@@ -5,24 +6,18 @@ import {
   AgentProvisioningStatusResponse,
   InstallationResponse,
 } from "../../packages/contracts/src/api/resources.ts";
-import {
-  provisioningError,
-  type ProvisioningSecrets,
-} from "./postgres-agent-provisioning-setup.ts";
+import { provisioningError } from "./postgres-agent-provisioning-setup.ts";
 
 import {
   CodexPluginDriver,
   OCCPluginDriver,
 } from "../../apps/controller/src/drivers/plugin/index.ts";
 import {
-  type AuditEvent,
   type ConfigurationDriver,
   type OpenClawConfigurationDocument,
   type ProvisionAgentBody,
-  type SandboxDriver,
 } from "../../packages/contracts/src/index.ts";
 import {
-  ProvisioningSecretDriverError,
   type AgentProvisioningProgress,
   type AgentProvisioningRecord,
   type ControllerWorkState,
@@ -31,7 +26,11 @@ import {
 } from "../../packages/occ/src/index.ts";
 import { assertApiError } from "../helpers/api-error.ts";
 import { createTestKubernetesComputeDriver } from "../helpers/kubernetes-compute.ts";
-import { openShellSandbox } from "../helpers/openshell-sandbox.mjs";
+import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
+import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
+import { openShellWorkspaceProtocol } from "../helpers/openshell-workspace-protocol.ts";
+import { loadInstallationFile } from "../helpers/installation-file.ts";
+import { buildSandboxInstallation } from "./sandbox-driver-installation-fixture.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
 import {
   codexRuntimeOffProvider,
@@ -47,8 +46,6 @@ import {
   CODEX_MODEL_ONLY,
   selectablePrimaryRuntimeRequired,
 } from "../helpers/refusal-configuration-runtime.ts";
-import { DEDICATED_OPENCLAW_SUPPORT } from "../helpers/sandbox-driver.ts";
-import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 import type { createProvisioningFixture } from "./postgres-agent-provisioning-fixture.ts";
 import { createRuntimeComputeDriver } from "./postgres-agent-provisioning-transport-fixture.ts";
@@ -96,11 +93,8 @@ interface ControllerWorkRow {
 
 interface ProvisioningDependencies {
   createFixture: (context: TestContext, options: FixtureOptions) => Promise<Fixture>;
-  createProvisioningSecrets: (
-    fixture: Fixture,
-    namespaceId: string,
-  ) => Promise<ProvisioningSecrets>;
-  provisioningBody: (namespaceId: string, secrets: ProvisioningSecrets) => ProvisioningBody;
+  createModelSource: (fixture: Fixture, namespaceId: string, login?: "openai") => Promise<string>;
+  provisioningBody: (sourceId: string) => ProvisioningBody;
   createProvisioningConfigurationDriver: (options: { id: string }) => ExactConfigurationDriver;
   provisioningRow: (
     pool: Fixture["pool"],
@@ -124,11 +118,22 @@ interface ComputeGatewayDependencies extends ProvisioningDependencies {
 const missingCodexPluginCatalog =
   "No Plugin Driver is enabled for the codex Harness. Remove the Agent's plugins or enable its catalog.";
 
-function dedicatedOpenClawDefaults() {
-  return {
-    model: "openai/gpt-5",
-    models: { "openai/gpt-5": { agentRuntime: { id: "openclaw" } } },
-  };
+// These requests need the real Sandbox and Proxy pair. Admission ends before runtime creation.
+async function openShellDelivery(context: TestContext, userNamespaces: boolean) {
+  const installation = buildSandboxInstallation();
+  Object.assign(installation.drivers, {
+    token_service: { id: "occ", configuration: {} },
+    credential_proxy: { id: installation.drivers.sandbox.id, implementation: "openshell" },
+  });
+  Object.assign(installation.drivers.sandbox.configuration.kubernetes, { userNamespaces });
+  const runtime = await loadInstallationFile(context, installation, {
+    createOpenShellBackend: (definition) =>
+      createOpenShellBackend(definition, {
+        gatewayClient: completeOpenShellGatewayClient(openShellWorkspaceProtocol()),
+      }),
+  });
+  assert.ok(runtime?.credentialDeliveryRegistration && runtime.sandboxDriver);
+  return runtime;
 }
 
 function observeProvisioningRetry() {
@@ -166,17 +171,21 @@ function observeProvisioningRetry() {
 
 export function registerProvisioningDependencyCases({
   createFixture,
-  createProvisioningSecrets,
+  createModelSource,
   provisioningBody,
   createProvisioningConfigurationDriver,
   storedProvisioningCounts,
   provisioningRow,
   claimProvisioningWork,
 }: DependencyCases): void {
-  async function admitPlan(fixture: Fixture, configure?: (body: ProvisioningBody) => void) {
+  async function admitPlan(
+    fixture: Fixture,
+    configure?: (body: ProvisioningBody) => void,
+    login?: "openai",
+  ) {
     const { id: namespaceId } = await fixture.bootstrapNamespace();
-    const secrets = await createProvisioningSecrets(fixture, namespaceId);
-    const body = provisioningBody(namespaceId, secrets);
+    const sourceId = await createModelSource(fixture, namespaceId, login);
+    const body = provisioningBody(sourceId);
     configure?.(body);
     const provisionPath = `/namespaces/${namespaceId}/agents/provision`;
     const admitted = await fixture.requestChecked(
@@ -198,7 +207,6 @@ export function registerProvisioningDependencyCases({
     const drivers = {
       computeDriver: createRuntimeComputeDriver(),
       configurationDriver,
-      secretDriver: createTestSecretDriver({ id: "secret-provisioning" }),
     };
     const fixture = await createFixture(context, {
       ...drivers,
@@ -335,7 +343,6 @@ export function registerProvisioningDependencyCases({
         configurationDriver: createProvisioningConfigurationDriver({
           id: "configuration-provisioning-no-sandbox",
         }),
-        secretDriver: createTestSecretDriver({ id: "secret-provisioning" }),
       });
       const namespace = await fixture.bootstrapNamespace();
       // The Installation cannot admit dedicated OpenClaw, so it does not report native workers.
@@ -347,9 +354,9 @@ export function registerProvisioningDependencyCases({
       assert.equal(installation.status, 200, JSON.stringify(installation.body));
       assert.ok(installation.data);
       assert.equal(installation.data.capabilities?.nativeWorkers, undefined);
-      const secrets = await createProvisioningSecrets(fixture, namespace.id);
-      const body = provisioningBody(namespace.id, secrets);
-      body.configuration.values.agents.defaults = dedicatedOpenClawDefaults();
+      const sourceId = await createModelSource(fixture, namespace.id);
+      const body = provisioningBody(sourceId);
+      body.configuration.values = createHarnessConfiguration("openclaw", "gpt-5");
       // A fixed Installation shape refuses every attempt the same way: a 409 with the reason and
       // the next step, not a 503 the Console reads as an unknown outcome (findings 1609, 3036).
       // Codex does not run this openai model without its plugin, so it offers a Codex model.
@@ -407,8 +414,8 @@ export function registerProvisioningDependencyCases({
         ],
       ];
       for (const [defaults, providers, status, message] of runtimePolicies) {
-        const codexBody = provisioningBody(namespace.id, secrets);
-        codexBody.configuration.values.agents.defaults = defaults;
+        const codexBody = provisioningBody(sourceId);
+        codexBody.configuration.values = { agents: { defaults } };
         if (providers !== undefined) {
           codexBody.configuration.values.models = { providers };
         }
@@ -436,38 +443,21 @@ export function registerProvisioningDependencyCases({
       // and runs only after a deploy stopped its predecessors (finding 2334). Provisioning admits
       // the plan through the OpenShell Sandbox view, so a request is refused before it is stored.
       const drivers = {
-        computeDriver: createRuntimeComputeDriver(),
         configurationDriver: createProvisioningConfigurationDriver({
           id: "configuration-provisioning-openshell-openclaw",
         }),
-        secretDriver: createTestSecretDriver({ id: "secret-provisioning" }),
       };
-      const compose = (userNamespaces: boolean) => {
-        const sandbox = openShellSandbox(context, { userNamespaces }).sandboxDriver;
-        // Use the real constructed support declaration and transform. This persistence fixture
-        // ends before provider work and does not compose editable Sandbox network policy.
-        return createFixture(context, {
+      const compose = async (userNamespaces: boolean) =>
+        createFixture(context, {
           ...drivers,
-          sandboxDriver: {
-            id: sandbox.id,
-            capability: sandbox.capability,
-            implementation: sandbox.implementation,
-            facets: sandbox.facets,
-            supportsHarnessExecutionMode: sandbox.supportsHarnessExecutionMode,
-            configureAgent: sandbox.configureAgent.bind(sandbox),
-            async provisionHarness() {
-              assert.fail("this case ends at provisioning handoff");
-            },
-            async cleanup() {},
-          },
+          openShell: await openShellDelivery(context, userNamespaces),
         });
-      };
       let fixture = await compose(true);
       const namespace = await fixture.bootstrapNamespace();
-      const secrets = await createProvisioningSecrets(fixture, namespace.id);
+      const sourceId = await createModelSource(fixture, namespace.id, "openai");
       const provision = () => {
-        const body = provisioningBody(namespace.id, secrets);
-        body.configuration.values.agents.defaults = dedicatedOpenClawDefaults();
+        const body = provisioningBody(sourceId);
+        body.configuration.values = createHarnessConfiguration("openclaw", "gpt-5");
         return fixture.request("POST", `/namespaces/${namespace.id}/agents/provision`, { body });
       };
 
@@ -507,38 +497,31 @@ export function registerProvisioningDependencyCases({
   );
 
   test(
-    "losing native Sandbox containment before the worker runs leaves provisioning retryable without effects",
+    "losing the selected Sandbox before the worker runs leaves provisioning retryable without effects",
     { ...requiresPostgres, timeout: 60_000 },
     async (context) => {
       const drivers = {
-        computeDriver: createRuntimeComputeDriver(),
         configurationDriver: createProvisioningConfigurationDriver({
           id: "configuration-provisioning-native-containment",
         }),
-        secretDriver: createTestSecretDriver({ id: "secret-provisioning" }),
-        sandboxDriver: {
-          id: "sandbox-provisioning",
-          capability: "sandbox",
-          implementation: "openshell",
-          supportsHarnessExecutionMode: DEDICATED_OPENCLAW_SUPPORT,
-          facets: ["networking", "filesystem", "process"],
-          async provisionHarness() {
-            assert.fail("a refused plan never reaches the Sandbox");
-          },
-          async cleanup() {},
-        } satisfies SandboxDriver,
+        openShell: await openShellDelivery(context, false),
       };
       const fixture = await createFixture(context, drivers);
-      const { namespaceId, body, provisionPath, workId, url } = await admitPlan(fixture, (body) => {
-        body.configuration.values.agents.defaults = dedicatedOpenClawDefaults();
-      });
+      const { namespaceId, body, provisionPath, workId, url } = await admitPlan(
+        fixture,
+        (body) => {
+          body.configuration.values = createHarnessConfiguration("openclaw", "gpt-5");
+        },
+        "openai",
+      );
 
-      // The selected Driver has lost process containment since admission. The worker must
+      // The operator removed the selected Sandbox after admission. The worker must
       // revalidate the complete Sandbox contract before creating any provisioning resources.
       const retry = observeProvisioningRetry();
+      const computeDriver = createRuntimeComputeDriver();
       const switched = await createFixture(context, {
-        ...drivers,
-        sandboxDriver: { ...drivers.sandboxDriver, facets: ["networking", "filesystem"] },
+        configurationDriver: drivers.configurationDriver,
+        computeDriver,
         stopWorkerAfter: retry.stopWorkerAfter,
       });
       await retry.expectQueuedRetry(switched, workId);
@@ -564,7 +547,7 @@ export function registerProvisioningDependencyCases({
         [namespaceId],
       );
       assert.deepEqual(resources.rows[0], { agents: 0, configurations: 0, revisions: 0 });
-      assert.deepEqual(drivers.computeDriver.calls, []);
+      assert.deepEqual(computeDriver.calls, []);
 
       // Status and retry both require the current Sandbox contract. Restoring the complete
       // Driver makes the queued status readable and the existing attempt eligible again.
@@ -608,131 +591,11 @@ export function registerProvisioningDependencyCases({
       );
     },
   );
-
-  test(
-    "a Secret Driver switch before the worker runs rejects the provisioning work with the fixed message",
-    { ...requiresPostgres, timeout: 60_000 },
-    async (context) => {
-      const computeDriver = createRuntimeComputeDriver();
-      const configurationDriver = createProvisioningConfigurationDriver({
-        id: "configuration-provisioning-secret-switch",
-      });
-      const fixture = await createFixture(context, {
-        computeDriver,
-        configurationDriver,
-        secretDriver: createTestSecretDriver({ id: "secret-provisioning" }),
-      });
-      const { namespaceId, body, workId, url } = await admitPlan(fixture);
-
-      // The Installation now selects another Secret Driver, which does not own the Secrets the
-      // accepted work binds. Every attempt would refuse them the same way, so the worker fails the
-      // work on the first one with the fixed message that names the fix, as status and retry do.
-      const replacementSecretDriver = createTestSecretDriver({
-        id: "secret-provisioning-replaced",
-      });
-      const switched = await createFixture(context, {
-        computeDriver,
-        configurationDriver,
-        secretDriver: replacementSecretDriver,
-      });
-      await switched.startWorker();
-      const failed = await waitFor(
-        "the switched worker to refuse the provisioning work",
-        async () => {
-          const row = await provisioningRow(switched.pool, namespaceId, body.requestId);
-          return row.progress.error === undefined ? undefined : row;
-        },
-      );
-      await switched.stopWorker();
-      const message = new ProvisioningSecretDriverError().message;
-      assert.equal(failed.status, "failed");
-      assert.deepEqual(failed.progress.error, { code: "PROVISIONING_REJECTED", message });
-      assert.equal(failed.agent_id, null, "the refusal comes before the work creates its Agent");
-      const work = await switched.pool.query<ControllerWorkRow>(
-        "SELECT state, reason_code, attempt_count FROM occ.controller_work WHERE idempotency_key = $1",
-        [workId],
-      );
-      assert.deepEqual(work.rows, [
-        { state: "failed_permanent", reason_code: "PROVISIONING_REJECTED", attempt_count: 1 },
-      ]);
-      const audit = await switched.pool.query<
-        Pick<AuditEvent, "kind" | "outcome"> & {
-          code: string | null;
-        }
-      >(
-        `SELECT kind, outcome, details->>'code' AS code
-         FROM occ.audit_events
-         WHERE namespace_id = $1
-           AND action = 'openclaw.agents.provision.failure'
-           AND details->>'workId' = $2`,
-        [namespaceId, workId],
-      );
-      assert.deepEqual(audit.rows, [
-        { kind: "mutation", outcome: "failure", code: "PROVISIONING_REJECTED" },
-      ]);
-      assert.deepEqual(
-        replacementSecretDriver.calls,
-        [],
-        "the replacement driver never serves a Secret it does not own",
-      );
-
-      // Status and retry answer the same fixed message, so Console says the same thing either way.
-      const status = await switched.request("GET", url);
-      assert.equal(status.status, 503, JSON.stringify(status.body));
-      assert.equal(provisioningError(status).message, message);
-      const retried = await switched.request("POST", `${url}/retry`);
-      assert.equal(retried.status, 503, JSON.stringify(retried.body));
-      assert.equal(provisioningError(retried).message, message);
-    },
-  );
-
-  test(
-    "an unusable Secret Driver leaves the provisioning work retryable",
-    { ...requiresPostgres, timeout: 60_000 },
-    async (context) => {
-      const secretDriver = createTestSecretDriver({ id: "secret-provisioning" });
-      const implementation = secretDriver.implementation;
-      let breakSecretDriver = false;
-      const retry = observeProvisioningRetry();
-      const fixture = await createFixture(context, {
-        configurationDriver: createProvisioningConfigurationDriver({
-          id: "configuration-provisioning-secret-outage",
-        }),
-        secretDriver,
-        // The worker registers its Drivers at start; changing the selected Secret Driver's
-        // identity afterwards makes it unusable to the worker, as an outage would.
-        onWorkerEvent: (event) => {
-          if (breakSecretDriver && event.event === "worker.started") {
-            secretDriver.implementation = `${implementation}-unavailable`;
-          }
-        },
-        stopWorkerAfter: retry.stopWorkerAfter,
-      });
-      context.after(() => {
-        secretDriver.implementation = implementation;
-      });
-      const { namespaceId, body, workId } = await admitPlan(fixture);
-
-      // No usable Secret Driver is an outage, not an ownership refusal: the worker keeps the
-      // generic message and retries the work.
-      breakSecretDriver = true;
-      fixture.cancelQueuedWorkAtTeardown(
-        workId,
-        "Secret Driver outage test completed after its first attempt",
-      );
-      await retry.expectQueuedRetry(fixture, workId);
-      const row = await provisioningRow(fixture.pool, namespaceId, body.requestId);
-      assert.deepEqual(row.progress.error, {
-        code: "PROVISIONING_DEPENDENCY_UNAVAILABLE",
-        message: PROVISIONING_NOT_COMPLETED,
-      });
-    },
-  );
 }
 
 export function registerProvisioningComputeGatewayCase({
   createFixture,
-  createProvisioningSecrets,
+  createModelSource,
   provisioningBody,
   createProvisioningConfigurationDriver,
   provisioningRow,
@@ -750,11 +613,10 @@ export function registerProvisioningComputeGatewayCase({
         configurationDriver: createProvisioningConfigurationDriver({
           id: "configuration-provisioning-compute-refusal",
         }),
-        secretDriver: createTestSecretDriver({ id: "secret-provisioning" }),
       });
       const namespace = await fixture.bootstrapNamespace();
-      const secrets = await createProvisioningSecrets(fixture, namespace.id);
-      const body = provisioningBody(namespace.id, secrets);
+      const sourceId = await createModelSource(fixture, namespace.id);
+      const body = provisioningBody(sourceId);
       const admitted = await fixture.requestChecked(
         AgentProvisioningResponse,
         "POST",
@@ -819,8 +681,11 @@ export function registerProvisioningComputeGatewayCase({
 
       // A gateway setting in the caller's own plan that the Installation no longer accepts (its
       // trusted proxy CIDRs changed) is the caller's to fix, so status and retry name it.
-      const proxied = provisioningBody(namespace.id, secrets);
-      proxied.configuration.values.gateway = { trustedProxies: ["127.0.0.1/32"] };
+      const proxied = provisioningBody(sourceId);
+      proxied.configuration.values.gateway = {
+        ...proxied.configuration.values.gateway,
+        trustedProxies: ["127.0.0.1/32"],
+      };
       const matching = createTestKubernetesComputeDriver("compute-provisioning-loopback-proxy");
       computeDriver.validateAgentProvisioning = (input) =>
         matching.validateAgentProvisioning(input);

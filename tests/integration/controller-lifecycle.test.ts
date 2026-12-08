@@ -45,7 +45,9 @@ import {
 import { createTestConfigurationDriver } from "../helpers/configuration-driver.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { registerAndSelectDrivers } from "../helpers/development.ts";
-import { bindRole, permissionsFor } from "../helpers/iam-grants.ts";
+import { AuditEventFactory } from "../../packages/audit/src/index.ts";
+import { ensureStaticTokenService } from "../helpers/static-token-service.ts";
+import { permissionsFor } from "../helpers/iam-grants.ts";
 import { requestFailure } from "../../apps/controller/src/http/errors.ts";
 import { agentPrincipalDenied } from "../helpers/refusal-text.mjs";
 import { servedAs } from "../helpers/agent-identity.ts";
@@ -129,12 +131,12 @@ function createIAMDriver({
           permissionsFor({
             namespace: ["create", "read", "delete"],
             configuration: ["create", "read"],
-            secret: ["create", "operate"],
+            secret: ["create"],
+            credential_source: ["create", "operate"],
             agent: ["create", "read", "update", "deploy", "operate"],
           }),
         ),
       },
-      { id: "role-harness-secret", permissions: [{ action: "operate", resourceKind: "secret" }] },
       ...roles,
     ],
     bindings: [
@@ -170,10 +172,10 @@ function createDrivers(iam: IAMDriver) {
     implementation: "test-only-compute",
     // This passive lifecycle fixture represents a managed-capable Compute Driver.
     supportsGatewayManagedMode: true,
-    // It admits synthetic API-key references, not provider login.
+    // The deterministic lifecycle fixture needs no provider login.
     validateHarnessAuth(harness, auth) {
       if (
-        auth.method !== "api_key" ||
+        auth.method !== "runtime" ||
         !(
           (harness.id === "openclaw" &&
             (harness.mode === "embedded" || harness.mode === "dedicated")) ||
@@ -254,9 +256,11 @@ function createController(iam: IAMDriver = createIAMDriver(), options: Controlle
         ? `cfg_${randomUUID()}`
         : kind === "secret"
           ? `sec_${randomUUID()}`
-          : kind === "namespace"
-            ? `ns_00000000-0000-4000-8000-${String(++nextIdentifier).padStart(12, "0")}`
-            : `${kind}-${++nextIdentifier}`,
+          : kind === "credential_source"
+            ? `cs_${randomUUID()}`
+            : kind === "namespace"
+              ? `ns_00000000-0000-4000-8000-${String(++nextIdentifier).padStart(12, "0")}`
+              : `${kind}-${++nextIdentifier}`,
   });
   const drivers = createDrivers(iam);
   registerAndSelectDrivers(controller, [
@@ -269,11 +273,6 @@ function createController(iam: IAMDriver = createIAMDriver(), options: Controlle
 }
 
 async function bindHarnessAuth(controller: OpenClawController, agent: Agent) {
-  const secret = await controller.createSecret("principal-admin", {
-    namespaceId: agent.namespaceId,
-    name: `harness-key-${agent.id}`,
-    value: "synthetic-lifecycle-key",
-  });
   const iamState = iamStates.get(controller.selectedDriver("iam"));
   assert.ok(iamState);
   iamState.identities.push({
@@ -282,17 +281,11 @@ async function bindHarnessAuth(controller: OpenClawController, agent: Agent) {
     namespaceId: agent.namespaceId,
     agentId: agent.id,
   });
-  bindRole(iamState, agent.servicePrincipalId, {
-    id: `harness-secret-${agent.id}`,
-    roleId: "role-harness-secret",
-    namespaceId: agent.namespaceId,
-    resource: { kind: "secret", id: secret.id },
-  });
   await controller.updateAgent("principal-admin", {
     namespaceId: agent.namespaceId,
     agentId: agent.id,
     configurationId: agent.configurationId,
-    harnessAuth: { method: "api_key", source: secret.ref },
+    harnessAuth: { method: "runtime" },
   });
 }
 
@@ -1645,50 +1638,48 @@ test("dedicated native OpenClaw with the pinned runtime requires a full-facet pr
   }
 });
 
-async function createDedicatedNativeAgentWithUngrantedSecret(
-  controller: OpenClawController,
-  name: string,
-) {
-  const namespace = await controller.createNamespace("principal-admin", { name });
-  await controller.handleNamespaceLifecycle("principal-admin", namespace.id, "ready");
-  const configuration = await createConfiguration(controller, namespace.id, {
-    agents: {
-      defaults: {
-        model: "openai/gpt-5",
-        models: { "openai/gpt-5": { agentRuntime: { id: "openclaw" } } },
-      },
-    },
-  });
-  const agent = await controller.createAgent("principal-admin", {
-    namespaceId: namespace.id,
-    name,
-    configurationId: configuration.id,
-    executionMode: "dedicated",
-  });
-  // Bind a Harness Secret without granting the Agent service principal operate on it.
-  const secret = await controller.createSecret("principal-admin", {
-    namespaceId: namespace.id,
-    name: `harness-key-${agent.id}`,
-    value: "synthetic-lifecycle-key",
-  });
-  await controller.updateAgent("principal-admin", {
-    namespaceId: namespace.id,
-    agentId: agent.id,
-    configurationId: agent.configurationId,
-    harnessAuth: { method: "api_key", source: secret.ref },
-  });
-  return { namespace, agent, secret };
-}
-
 test("deploy refuses for the Agent service principal's missing grant without naming the principal", async () => {
-  const { controller } = createController();
-  const sandbox = createSandboxDriver();
-  controller.registerDriver(sandbox);
-  controller.selectDriver("sandbox", sandbox.id);
-  const { namespace, agent, secret } = await createDedicatedNativeAgentWithUngrantedSecret(
-    controller,
-    "Ungranted Agent principal",
+  const state = new InMemoryPlatformState();
+  const { controller } = createController(undefined, {
+    state,
+    gatewayStartupSourceDelivery: () => true,
+  });
+  const admin = "principal-admin";
+  await ensureStaticTokenService(controller, state);
+  const namespace = await controller.createNamespace(admin, { name: "Ungranted Agent principal" });
+  await controller.handleNamespaceLifecycle(admin, namespace.id, "ready");
+  const audit = new AuditEventFactory();
+  const source = await controller.createManagedCredentialSource(
+    admin,
+    namespace.id,
+    {
+      name: "Key",
+      type: "static",
+      lifecycleConfig: { settings: {} },
+      secret: "synthetic-lifecycle-key",
+    },
+    (resource, phase) =>
+      audit.create({
+        installationId: installation.id,
+        namespaceId: namespace.id,
+        actorId: admin,
+        action: "openclaw.credential_sources.create",
+        resource,
+        ...(phase === undefined ? {} : { details: { phase } }),
+      }),
   );
+  const configuration = await controller.createConfiguration(admin, {
+    namespaceId: namespace.id,
+    kind: "agent",
+    values: { hooks: { token: "${GW_HOOK_TOKEN}" } },
+    secretBindings: { GW_HOOK_TOKEN: { source: source.ref } },
+  });
+  const agent = await controller.createAgent(admin, {
+    namespaceId: namespace.id,
+    name: "Ungranted",
+    configurationId: configuration.id,
+    harnessAuth: { method: "runtime" },
+  });
 
   let refusal: unknown;
   await assert.rejects(
@@ -1707,16 +1698,23 @@ test("deploy refuses for the Agent service principal's missing grant without nam
   assert.equal(refusal.principalId, agent.servicePrincipalId);
   assert.deepEqual(refusal.authorization, {
     action: "operate",
-    resource: { kind: "secret", id: secret.id, namespaceId: namespace.id },
+    resource: source.ref,
   });
-  // This caller holds Secret operate but not Secret read, so the answer names no Secret; without
+  // This caller holds Source operate but lacks read, so the answer omits the Source ID; without
   // the request's Agent ID it names no Agent, and it never names the principal (finding 2592).
   assert.equal(refusal.agentId, agent.id);
   assert.equal(refusal.callerMayReadResource, false);
   const failure = requestFailure(refusal);
   assert.equal(failure.status, 403);
   assert.equal(failure.code, "FORBIDDEN");
-  assert.equal(failure.message, agentPrincipalDenied("This Agent", "one of its bound Secrets"));
+  assert.equal(
+    failure.message,
+    agentPrincipalDenied(
+      "This Agent",
+      "one of its bound CredentialSources",
+      "CredentialSource operate",
+    ),
+  );
   // The refused deploy records no revision.
   assert.deepEqual(
     await controller.transact((state) => state.revisions.listRevisions(namespace.id, agent.id)),
@@ -2402,7 +2400,6 @@ test("two Namespace tenants cannot create or deploy each other's Agents", async 
     id: "role-tenant-b",
     namespaceId: "ns_00000000-0000-4000-8000-000000000002",
     permissions: [
-      { action: "operate", resourceKind: "secret" },
       { action: "create", resourceKind: "configuration" },
       { action: "read", resourceKind: "configuration" },
       { action: "create", resourceKind: "agent" },

@@ -41,7 +41,7 @@ type DirectMethod = "deployAgentFirst" | "recoverAgentFirstDeployment";
 type CaptureChange = "stateful key" | "immediate target and generation mutation";
 
 export async function runUnreadyNamespace() {
-  const { controller, agent, path, intent, work, secretDriver, providerCalls } =
+  const { controller, agent, path, intent, work, sourceReads, providerCalls } =
     await firstDeploymentFixture({ ready: false });
   const before = controller.fixture.auditSink.events.length;
   const result = await controller.request("POST", `${path}/deploy-first`, { body: intent });
@@ -59,7 +59,7 @@ export async function runUnreadyNamespace() {
     [["openclaw.agents.deploy", "mutation", "failure", "NAMESPACE_NOT_READY", agent.id]],
   );
   assert.equal(work().length, 0);
-  assert.equal(secretDriver.calls.length, 0);
+  assert.equal(sourceReads(), 0);
   assert.equal(providerCalls(), 0);
 }
 
@@ -110,7 +110,7 @@ async function expectMalformedRejection(
   resolveHarness: typeof resolveApprovedHarness,
   ErrorClass: typeof ScopeViolationError,
 ) {
-  const { controller, work, secretDriver, providerCalls } = prepared;
+  const { controller, work, sourceReads, providerCalls } = prepared;
   const { fixture } = controller;
   const state = fixture.platformState;
   const boundaries = [
@@ -144,7 +144,7 @@ async function expectMalformedRejection(
   if (audit) {
     assert.equal(audit.mock.callCount(), 0);
   }
-  assert.equal(secretDriver.calls.length, 0);
+  assert.equal(sourceReads(), 0);
   assert.equal(providerCalls(), 0);
   assert.equal(fixture.auditSink.events.length, options.beforeAudit);
   assert.equal(work().length, 0);

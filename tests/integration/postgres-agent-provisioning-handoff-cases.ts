@@ -37,7 +37,7 @@ import {
 import {
   admitProvisioning,
   createFixture,
-  createProvisioningSecrets,
+  createModelSource,
   identifier,
   namespaceLockStatement,
   provisioningError,
@@ -49,8 +49,8 @@ export async function createFailedPreHandoffAgent(
   overrides: Partial<ProvisionAgentBody> = {},
 ) {
   const namespace = await fixture.bootstrapNamespace();
-  const secrets = await createProvisioningSecrets(fixture, namespace.id);
-  const admitted = await requestAcceptedProvisioning(fixture, namespace.id, secrets, overrides);
+  const sourceId = await createModelSource(fixture, namespace.id);
+  const admitted = await requestAcceptedProvisioning(fixture, namespace.id, sourceId, overrides);
 
   await fixture.startWorker();
   const observedFailure = await waitFor("Agent provisioning to fail before handoff", async () => {
@@ -142,8 +142,8 @@ async function assertCancellationAudit(
 // credential write, so a worker holds the job's claim with a pending transport effect.
 async function provisionUntilTransportWrite(fixture: Fixture, isWriting: () => boolean) {
   const namespace = await fixture.bootstrapNamespace();
-  const secrets = await createProvisioningSecrets(fixture, namespace.id);
-  const admitted = await requestAcceptedProvisioning(fixture, namespace.id, secrets);
+  const sourceId = await createModelSource(fixture, namespace.id);
+  const admitted = await requestAcceptedProvisioning(fixture, namespace.id, sourceId);
   await fixture.startWorker();
   await waitFor("the worker to begin the runtime-credential write", async () =>
     isWriting() ? true : undefined,
@@ -723,8 +723,8 @@ export function registerTransportCases() {
       const fixture = await createFixture(context, { computeDriver });
       await fixture.restartApi({ controlPlaneAuditEnabled: true });
       const namespace = await fixture.bootstrapNamespace();
-      const secrets = await createProvisioningSecrets(fixture, namespace.id);
-      const admitted = await requestAcceptedProvisioning(fixture, namespace.id, secrets);
+      const sourceId = await createModelSource(fixture, namespace.id);
+      const admitted = await requestAcceptedProvisioning(fixture, namespace.id, sourceId);
       const { workId, url } = admitted.data.provisioning;
       let handoff: ReturnType<typeof handedOff>;
       await fixture.startWorker();

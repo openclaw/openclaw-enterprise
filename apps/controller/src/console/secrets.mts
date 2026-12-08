@@ -113,7 +113,7 @@ function clearSecretInputs(dialog: HTMLDialogElement) {
 }
 
 const REPLACEMENT_NOTICE =
-  "Replacing a value keeps the Secret ID and bindings. Deploy consuming Agents again to deliver it. CredentialSources keep a separate copy and require an explicit source update. Existing values cannot be read back.";
+  "Replacing a value keeps the Secret ID. Existing values cannot be read back.";
 
 export function renderSecrets(
   context: NamespacePageContext & {
@@ -236,7 +236,7 @@ export function renderSecrets(
               ? "Try another name or ID."
               : createDenied
                 ? "Secrets in this Namespace that are shared with you appear here."
-                : "Create a Secret here, then select it when configuring an Agent.",
+                : "Create a Secret in this Namespace.",
           ),
         ),
       );

@@ -13,10 +13,9 @@ share a Configuration, but you must deploy each Agent that should use the change
 
 Use the [OCC CLI](../cli.md#connect-to-your-installation) with an identity that
 can read the Agent, read and update its Configuration, and deploy the exact
-Agent. Deploying also needs `operate` on each bound Secret or credential source,
-including an API-key or token model Secret; other
-[model credentials](../../reference/agents.md#harness-authentication) have their
-own requirements. Deployment status and version history need `agent_revision`
+Agent. Deployment requires `operate` on each bound Credential Source,
+including the [model Source](../../reference/agents.md#harness-authentication).
+Deployment status and version history need `agent_revision`
 `read` on each Agent revision by ID. Without a broader Role, an administrator
 must bind it after each deployment. OCC refuses a Namespace-scoped binding of a
 Role that grants access only to Agent revisions. The Namespace must be `ready`.

@@ -687,7 +687,9 @@ export function stockModelDelivery(
   if (launcher === undefined) {
     if (
       revision.executionAdmission.mode === "standalone" ||
-      revision.credentialDeployment !== undefined
+      revision.credentialDeployment !== undefined ||
+      revision.harnessAuth.method !== "credential_source" ||
+      revision.harnessAuth.startup?.delivery !== "direct"
     ) {
       refuse();
     }
@@ -714,7 +716,10 @@ export function stockModelDelivery(
     revision.sandboxPolicy !== undefined ||
     revision.harness.id !== "codex" ||
     revision.harness.mode !== "dedicated" ||
-    revision.harnessAuth.method !== "api_key" ||
+    revision.harnessAuth.method !== "credential_source" ||
+    revision.harnessAuth.tokenServiceInstanceId === undefined ||
+    revision.harnessAuth.startup?.delivery !== "interceptor" ||
+    revision.harnessAuth.startup.loginMode !== "api_key" ||
     revision.executionAdmission.mode !== "unprotected" ||
     revision.egressPlan !== undefined
   ) {

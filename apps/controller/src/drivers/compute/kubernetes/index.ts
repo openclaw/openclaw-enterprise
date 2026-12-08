@@ -170,6 +170,7 @@ import type {
   HarnessLaunchDescription,
   HarnessRetainedDirectory,
   HarnessAuthSnapshot,
+  PlannedModelAuth,
   SourceProviderPresetId,
   PluginDeploymentWarning,
   ResolvedHarnessAuth,
@@ -198,7 +199,7 @@ import {
   admittedLoggingLevel,
   credentialSourceMatchesSnapshot,
   revisionCredentialSourceSnapshot,
-  isSecretHarnessAuth,
+  startupModelSourceAuth,
   isServiceAccountHarnessAuth,
   normalizeSecretBindings,
 } from "@openclaw-enterprise/contracts";
@@ -1297,6 +1298,7 @@ interface RuntimeCredentialContext {
 }
 
 interface PreparedHarnessAuth {
+  readonly startupEnvironment?: string;
   readonly loginMode: HarnessWorkloadRequirements["loginMode"];
   readonly environment: readonly V1EnvVar[];
 }
@@ -1333,6 +1335,23 @@ function retainedBoxDeployment(
     },
   };
 }
+
+// Only managed delivery checks a requested destination against the Source policy.
+// Startup copies use the provider selected by the Installation.
+function allowsModelProviderOverride(
+  harness: RevisionHarnessDescriptor,
+  auth: HarnessAuthSnapshot,
+) {
+  return (
+    harness.mode === "dedicated" &&
+    auth.method === "credential_source" &&
+    auth.startup === undefined &&
+    (auth.tokenServiceInstanceId === undefined
+      ? auth.loginMode === "api_key"
+      : auth.sourceType === "static")
+  );
+}
+
 function stagedCodexStaticAuth(
   harness: RevisionHarnessDescriptor,
   auth: HarnessAuthSnapshot,
@@ -1342,6 +1361,7 @@ function stagedCodexStaticAuth(
     harness.mode === "dedicated" &&
     auth.method === "credential_source" &&
     auth.tokenServiceInstanceId !== undefined &&
+    auth.startup === undefined &&
     auth.sourceType === "static"
   );
 }
@@ -1368,6 +1388,7 @@ function stagedCodexPat(revision: Readonly<AgentRevision>, auth: HarnessAuthSnap
 function prepareHarnessAuth(
   revision: Readonly<AgentRevision>,
   resolvedAuth: ResolvedHarnessAuth,
+  stagedName: string,
 ): PreparedHarnessAuth {
   const { harness, configuration } = revision;
   const secret = (
@@ -1378,17 +1399,20 @@ function prepareHarnessAuth(
     valueFrom: { secretKeyRef: { name: reference.name, key: reference.key } },
   });
   const environment: V1EnvVar[] = [];
-  if (resolvedAuth.method === "api_key") {
-    environment.push(
-      secret(
-        harnessModelAuthentication(
-          configuration,
-          harness.id === "openclaw" && harness.mode === "embedded",
-        ).environmentName,
-        resolvedAuth.backendRef,
-      ),
-    );
-  } else if (embeddedModelSourceAuth(harness, resolvedAuth)) {
+  const model = startupModelSourceAuth(harness, resolvedAuth);
+  if (model?.startup) {
+    const { loginMode } = model.startup;
+    const key =
+      loginMode === "codex_pat"
+        ? CODEX_ACCESS_TOKEN
+        : harnessModelAuthentication(configuration).environmentName;
+    environment.push(secret(key, { name: stagedName, key }), {
+      name: "CODEX_LOGIN_MODE",
+      value: loginMode,
+    });
+    return { loginMode, environment, startupEnvironment: key };
+  }
+  if (embeddedModelSourceAuth(harness, resolvedAuth)) {
     // The Gateway's revision Secret supplies the same provider environment as an API key.
     return { loginMode: "api_key", environment };
   } else if (
@@ -1433,14 +1457,7 @@ function prepareHarnessAuth(
     harness.mode === "dedicated" &&
     harness.id === "codex"
   ) {
-    environment.push(
-      secret(
-        CODEX_ACCESS_TOKEN,
-        isServiceAccountHarnessAuth(resolvedAuth)
-          ? resolvedAuth.credential.secretRef
-          : resolvedAuth.backendRef,
-      ),
-    );
+    environment.push(secret(CODEX_ACCESS_TOKEN, resolvedAuth.credential.secretRef));
   } else {
     throw new ConfigurationFailure("Harness authentication method is unsupported.");
   }
@@ -1478,6 +1495,7 @@ const COMPUTE_PRIVATE_STATUS_ENVIRONMENT = new Set([
 ]);
 const AGENT_REVISION_ANNOTATION = "openclaw.dev/agent-revision";
 const AGENT_REVISION_ID_ANNOTATION = "openclaw.dev/agent-revision-id";
+const HARNESS_SOURCE_VERSION_ANNOTATION = "openclaw.dev/harness-source-version";
 const GATEWAY_SOURCE_VERSION_ANNOTATION = "openclaw.dev/gateway-source-versions";
 const APPLY_CONTENT_TYPE = "application/apply-patch+yaml";
 const MERGE_PATCH_CONTENT_TYPE = "application/merge-patch+json";
@@ -5285,7 +5303,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
 
   validateHarnessAuth(
     harness: RevisionHarnessDescriptor,
-    auth: HarnessAuthSnapshot,
+    auth: HarnessAuthSnapshot | PlannedModelAuth,
     configuration: OpenClawConfigurationDocument,
     secretBindings?: SecretBindings | null,
     _credentialSourceType?: CredentialSourceType,
@@ -5355,7 +5373,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
   private validateAdmittedHarnessAuth(
     stage: "admission" | "preparation",
     harness: RevisionHarnessDescriptor,
-    auth: HarnessAuthSnapshot,
+    auth: HarnessAuthSnapshot | PlannedModelAuth,
     configuration: OpenClawConfigurationDocument,
     secretBindings?: SecretBindings | null,
     revision?: AgentRevision,
@@ -5403,8 +5421,18 @@ export class KubernetesComputeDriver implements ComputeDriver {
       : native
         ? "Dedicated OpenClaw"
         : "Dedicated Codex";
-    requireHarnessAuthMethod(kubernetesHarnessAuthMethods(topology), auth.method);
+    const method =
+      auth.method !== "planned"
+        ? auth.method
+        : auth.loginMode === "codex_pat"
+          ? "codex_pat"
+          : "credential_source";
+    requireHarnessAuthMethod(kubernetesHarnessAuthMethods(topology), method);
+    if (auth.method === "planned" && (!agentSave || stage !== "admission")) {
+      throw new ConfigurationFailure("The requested model login is unavailable for this Harness.");
+    }
     if (
+      auth.method === "codex_pat" &&
       isServiceAccountHarnessAuth(auth) &&
       (auth.credential.kind !== "access_token" ||
         auth.credential.secretRef.name !==
@@ -5415,7 +5443,11 @@ export class KubernetesComputeDriver implements ComputeDriver {
         "Harness authentication credential does not match the admitted account.",
       );
     }
-    if (dedicated && auth.method === "credential_source") {
+    if (
+      dedicated &&
+      auth.method === "credential_source" &&
+      !startupModelSourceAuth(harness, auth)
+    ) {
       const proxy = this.credentialDeploymentProxyDriver;
       if (
         auth.tokenServiceInstanceId === undefined ||
@@ -5450,6 +5482,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     const authentication = harnessModelAuthentication(configuration, embedded);
     if (
       stage === "preparation" &&
+      auth.method !== "planned" &&
       (this.usesModelProvider(harness, auth, configuration) &&
         !(revision && stagedCodexPat(revision, auth))) !==
         (savedModelProvider(harness.configuration) !== undefined)
@@ -5458,7 +5491,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
         "Saved Harness settings do not match its authentication and model selection.",
       );
     }
-    if (!agentSave) {
+    if (!agentSave && auth.method !== "planned") {
       configuration = modelProviderConfiguration(
         configuration,
         harness,
@@ -5505,7 +5538,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
         configuration,
         embedded,
         callerSettingError,
-        native ? auth.method : undefined,
+        native ? method : undefined,
       );
     }
     if (codex) {
@@ -7417,7 +7450,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
         ? namespace
         : await this.controlNamespace(revision.namespaceId);
     this.validateGatewayBindings(revision, context);
-    const harnessAuth = this.harnessAuthForRevision(admittedRevision, context, sourceNamespace);
+    const harnessAuth = this.harnessAuthForRevision(admittedRevision, context);
     const credentialSources = this.credentialSourcesForRevision(admittedRevision, context);
     if (credentialSources.length > 0 && sandboxDriver?.provisionHarness === undefined) {
       throw new ConfigurationFailure(
@@ -8242,6 +8275,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
         let mayHaveUnboundProxy = false;
         try {
           if (staged === undefined) {
+            await context?.harnessStartupCredential?.authorize(this.operationSignal());
             await this.prepareRevisionStage("sandbox_provision", () =>
               harnessRuntime.prepare(harnessContext),
             );
@@ -8620,6 +8654,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
           this.addNativeWorker(agentDeployment, node.name, node.ca, workspaceSetup);
         }
       }
+      await context?.harnessStartupCredential?.authorize(this.operationSignal());
       const workloadState = await harnessRuntime.prepare({ revision, namespace }, agentDeployment);
       if (workloadState === "missing") {
         await this.lifecycle.beforeWorkloadStop(revision, { cleanup: true });
@@ -8871,12 +8906,8 @@ export class KubernetesComputeDriver implements ComputeDriver {
     await this.verifyScratchVolume(revision, namespace);
     await this.revokeUnavailablePublicGithubRead(revision, namespace);
     await this.deliverWorkspaceSetup(revision, workspaceSetup, namespace);
-    const sourceNamespace =
-      this.options.executionCluster === undefined
-        ? namespace
-        : await this.controlNamespace(revision.namespaceId);
     this.validateGatewayBindings(revision, context);
-    const harnessAuth = this.harnessAuthForRevision(admittedRevision, context, sourceNamespace);
+    const harnessAuth = this.harnessAuthForRevision(admittedRevision, context);
     const gatewayNamespace = await this.requireGatewayNamespace(revision, namespace);
     const nativeRuntime = nativeRuntimeSnapshot(admittedRevision);
     const agentName = `agent-${sha256Hex(revision.agentId, 12)}`;
@@ -9090,6 +9121,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     let providerEndpoint: SandboxHarnessEndpoint | undefined;
     const harnessRuntime = this.harnessForRevision(revision);
     if (harnessRuntime.kind === "kubernetes") {
+      await context?.harnessStartupCredential?.authorize(this.operationSignal());
       await harnessRuntime.activate({ revision, namespace }, async (deployment) => {
         if (
           repositoryMaterial === undefined ||
@@ -9115,6 +9147,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
           if (nodeSetupFile) {
             await this.prepareWorkspaceNode(revision, namespace, true);
           }
+          await context?.harnessStartupCredential?.authorize(this.operationSignal());
           await this.reconcile(replacement, { ...ownership, revisionId: revision.id }, namespace);
         } catch (error) {
           throw await failureAfterCleanup(
@@ -9660,7 +9693,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
         await this.shutdownRevisionRuntime(revision, namespace);
       }
       if (gatewayNamespace !== namespace) {
-        await this.deleteStagedGatewaySecret(revision, gatewayNamespace);
+        await this.deleteStagedSecret(revision, gatewayNamespace, "Gateway");
       }
       if (enabledChannelEntries(revision.configuration).length > 0) {
         await this.channelEgress?.retire(revision);
@@ -9751,7 +9784,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
         await this.shutdownRevisionRuntime(revision, namespace);
       }
       if (gatewayNamespace !== namespace) {
-        await this.deleteStagedGatewaySecret(revision, gatewayNamespace);
+        await this.deleteStagedSecret(revision, gatewayNamespace, "Gateway");
       }
       if (enabledChannelEntries(revision.configuration).length > 0) {
         await this.channelEgress?.retire(revision);
@@ -10201,20 +10234,19 @@ export class KubernetesComputeDriver implements ComputeDriver {
       this.pluginRuntimeOwnership(revision),
       gatewayNamespace,
     );
-    await this.deleteOwnedNamespacedResource(
-      "Secret",
-      this.harnessSecretsName(revision.agentId, revision.id),
-      this.pluginRuntimeOwnership(revision),
-      namespace,
-    );
-    await this.deleteStagedGatewaySecret(revision, gatewayNamespace);
+    await this.deleteStagedSecret(revision, namespace, "Harness");
+    await this.deleteStagedSecret(revision, gatewayNamespace, "Gateway");
   }
 
-  private async deleteStagedGatewaySecret(
+  private async deleteStagedSecret(
     revision: AgentRevision,
     namespace: KubernetesNamespaceAddress,
+    recipient: "Gateway" | "Harness",
   ): Promise<void> {
-    const name = this.gatewaySecretsName(revision.agentId, revision.id);
+    const name =
+      recipient === "Gateway"
+        ? this.gatewaySecretsName(revision.agentId, revision.id)
+        : this.harnessSecretsName(revision.agentId, revision.id);
     const ownership = this.pluginRuntimeOwnership(revision);
     const requested = await this.deleteOwnedNamespacedResource(
       "Secret",
@@ -10223,7 +10255,9 @@ export class KubernetesComputeDriver implements ComputeDriver {
       namespace,
     );
     if (requested && (await this.getOwned("Secret", name, namespace, ownership)) !== undefined) {
-      throw new DependencyUnavailableError("The revision's Gateway credentials are still staged.");
+      throw new DependencyUnavailableError(
+        `The revision's ${recipient} credentials are still staged.`,
+      );
     }
   }
 
@@ -16632,11 +16666,10 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     configuration: OpenClawConfigurationDocument,
   ): boolean {
     return (
-      (auth.method === "api_key" ||
-        (auth.method === "credential_source" &&
-          (auth.tokenServiceInstanceId !== undefined
-            ? auth.sourceType === "static"
-            : auth.loginMode === "api_key"))) &&
+      auth.method === "credential_source" &&
+      (auth.tokenServiceInstanceId !== undefined
+        ? auth.sourceType === "static" && auth.startup?.loginMode !== "codex_pat"
+        : auth.loginMode === "api_key") &&
       (harness.id === "codex" ||
         (harness.id === "openclaw" &&
           nativeOpenAiModelSelections(configuration)?.[0]?.provider === "openai"))
@@ -16658,10 +16691,10 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     const applicable = !fixedPat && this.usesModelProvider(harness, auth, configuration);
     if (
       overrides.modelProvider !== undefined &&
-      (!applicable || auth.method !== "credential_source" || harness.mode !== "dedicated")
+      (!applicable || !allowsModelProviderOverride(harness, auth))
     ) {
       throw new ConfigurationHarnessError(
-        "An explicit modelProvider override requires source-backed OpenAI API-key authentication.",
+        "An explicit modelProvider override requires a Dedicated Harness with a managed OpenAI API-key Source. Direct model delivery uses the Installation provider.",
       );
     }
     if (!applicable) {
@@ -16727,20 +16760,14 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       if (
         !isDeepStrictEqual(requested, revision.harness.overrides) ||
         (revision.harness.id === "codex" &&
-          (revision.harnessAuth.method === "api_key" ||
-            (revision.harnessAuth.method === "credential_source" &&
-              (revision.harnessAuth.tokenServiceInstanceId !== undefined
-                ? revision.harnessAuth.sourceType === "static" &&
-                  !stagedCodexPat(revision, revision.harnessAuth)
-                : revision.harnessAuth.loginMode === "api_key"))) !==
+          (this.usesModelProvider(revision.harness, revision.harnessAuth, revision.configuration) &&
+            !stagedCodexPat(revision, revision.harnessAuth)) !==
             (provider !== undefined)) ||
         (revision.harness.id === "codex" &&
           provider !== undefined &&
           provider.protocol !== "openai-responses") ||
         (requested.modelProvider !== undefined &&
-          (revision.harnessAuth.method !== "credential_source" ||
-            (revision.harnessAuth.tokenServiceInstanceId === undefined &&
-              revision.harnessAuth.loginMode !== "api_key") ||
+          (!allowsModelProviderOverride(revision.harness, revision.harnessAuth) ||
             !isDeepStrictEqual(requested.modelProvider, provider)))
       ) {
         throw new Error("Inconsistent saved Harness settings");
@@ -18389,7 +18416,6 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
   private harnessAuthForRevision(
     revision: AgentRevision,
     context: ComputeRevisionContext | undefined,
-    namespace: KubernetesNamespaceAddress,
   ): PreparedHarnessAuth {
     const auth = context?.harnessAuth;
     if (auth === undefined || auth.method !== revision.harnessAuth.method) {
@@ -18397,21 +18423,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         "Harness authentication delivery context is missing or invalid.",
       );
     }
-    if (isSecretHarnessAuth(auth)) {
-      const { backendRef, ...snapshot } = auth;
-      if (
-        !isDeepStrictEqual(snapshot, revision.harnessAuth) ||
-        auth.source.namespaceId !== revision.namespaceId ||
-        backendRef.namespaceName !== namespace.name ||
-        !backendRef.name?.trim() ||
-        !backendRef.key?.trim() ||
-        !backendRef.uid?.trim()
-      ) {
-        throw new OwnershipFailure(
-          "Harness authentication Secret does not match the admitted source.",
-        );
-      }
-    } else if (auth.method === "credential_source" && auth.tokenServiceInstanceId !== undefined) {
+    if (auth.method === "credential_source" && auth.tokenServiceInstanceId !== undefined) {
       if (auth.source !== undefined || !isDeepStrictEqual(auth, revision.harnessAuth)) {
         throw new OwnershipFailure(
           "Staged Harness authentication does not match the admitted source.",
@@ -18441,7 +18453,19 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     }
     const embedded = revision.harness.id === "openclaw" && revision.harness.mode === "embedded";
     const native = harnessModelAuthentication(revision.configuration, embedded);
-    const prepared = prepareHarnessAuth(revision, auth);
+    const prepared = prepareHarnessAuth(
+      revision,
+      auth,
+      this.harnessSecretsName(revision.agentId, revision.id),
+    );
+    if (
+      (prepared.startupEnvironment !== undefined) !==
+      (context?.harnessStartupCredential !== undefined)
+    ) {
+      throw new ConfigurationFailure(
+        "Harness authentication context does not match the admitted startup binding.",
+      );
+    }
     return {
       ...prepared,
       environment: [
@@ -18515,8 +18539,12 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     if (auth === undefined) {
       throw new ConfigurationFailure("Resolved Harness authentication is required.");
     }
+    const model = context?.harnessStartupCredential;
     await this.ensureLegacyGatewayPassword(revision, sourceNamespace);
     for (const environment of prepared.environment) {
+      if (environment.name === prepared.startupEnvironment) {
+        continue;
+      }
       const ref = environment.valueFrom?.secretKeyRef;
       if (ref === undefined) {
         continue;
@@ -18526,11 +18554,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       if (source === undefined || source.metadata.deletionTimestamp !== undefined) {
         throw new DependencyUnavailableError("Harness credential source is unavailable.");
       }
-      if (isSecretHarnessAuth(auth)) {
-        if (source.metadata.uid !== auth.backendRef.uid) {
-          throw new OwnershipFailure("Harness credential source identity changed.");
-        }
-      } else if (isServiceAccountHarnessAuth(auth)) {
+      if (isServiceAccountHarnessAuth(auth)) {
         this.verifyOwnership(source, {
           namespaceId: revision.namespaceId,
           serviceAccountId: auth.source.id,
@@ -18540,7 +18564,7 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         name: environment.name,
         namespaceId: revision.namespaceId,
         agentId: revision.agentId,
-        secretId: isSecretHarnessAuth(auth) ? auth.source.id : name,
+        secretId: name,
         backendRef: {
           namespaceName: sourceNamespace.name,
           name,
@@ -18598,6 +18622,9 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       namespace,
       this.harnessSecretsName(revision.agentId, revision.id),
       sources,
+      model && prepared.startupEnvironment
+        ? { credential: model, key: prepared.startupEnvironment }
+        : undefined,
     );
     return {
       ...prepared,
@@ -18879,19 +18906,61 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
     namespace: KubernetesNamespaceAddress,
     name: string,
     projections: readonly SecretEnvironmentProjection[],
+    model?: {
+      credential: NonNullable<ComputeRevisionContext["harnessStartupCredential"]>;
+      key: string;
+    },
   ): Promise<readonly SecretEnvironmentProjection[]> {
-    if (projections.length === 0) {
+    if (projections.length === 0 && !model) {
       return [];
     }
+    const ownership = this.pluginRuntimeOwnership(revision);
+    const data = { ...(await this.readRuntimeSecretData(revision, projections)) };
+    const existing = await this.getOwned("Secret", name, namespace, ownership);
+    let version: string | undefined;
+    if (model) {
+      // Transport can change independently. Keep the model value pinned across
+      // preparation retries and Pod replacement until this revision retires.
+      if (existing) {
+        const saved = existing.data?.[model.key];
+        if (existing.metadata.deletionTimestamp || !saved) {
+          throw new DependencyUnavailableError(
+            "The revision's staged Harness credential is unavailable.",
+          );
+        }
+        version = required(
+          existing.metadata.annotations?.[HARNESS_SOURCE_VERSION_ANNOTATION],
+          "Harness Source version",
+        );
+        data[model.key] = saved;
+      } else {
+        if ((await this.revisionPods(revision, namespace, "agent")).length > 0) {
+          throw new DependencyUnavailableError("The running Harness lost its staged credential.");
+        }
+        const resolved = await model.credential.resolve(this.operationSignal());
+        if (
+          !isNonEmptyString(resolved.version) ||
+          !resolved.value ||
+          Buffer.byteLength(resolved.value) > MAX_RUNTIME_CREDENTIAL_BYTES
+        ) {
+          throw new DependencyUnavailableError("The Harness startup credential is unavailable.");
+        }
+        version = resolved.version;
+        data[model.key] = Buffer.from(resolved.value).toString("base64");
+      }
+    }
     try {
-      const ownership = this.pluginRuntimeOwnership(revision);
-      const data = await this.readRuntimeSecretData(revision, projections);
-      const existing = await this.getOwned("Secret", name, namespace, ownership);
       const manifest = this.manifest("v1", "Secret", name, ownership, namespace);
       const body = {
         ...manifest,
         metadata: {
           ...manifest.metadata,
+          ...(version && {
+            annotations: {
+              ...manifest.metadata.annotations,
+              [HARNESS_SOURCE_VERSION_ANNOTATION]: version,
+            },
+          }),
           ...(existing === undefined
             ? {}
             : {
@@ -18916,7 +18985,13 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
         );
       }
       const observed = await this.getOwned("Secret", name, namespace, ownership);
-      if (observed === undefined) {
+      if (
+        observed === undefined ||
+        observed.metadata.deletionTimestamp ||
+        (model &&
+          (!isDeepStrictEqual(observed.data, data) ||
+            observed.metadata.annotations?.[HARNESS_SOURCE_VERSION_ANNOTATION] !== version))
+      ) {
         throw new Error("Runtime Secret readback unavailable.");
       }
       return projections.map((projection) => ({

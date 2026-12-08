@@ -7,9 +7,7 @@ import type {
   AuthorizationRequest,
   ComputeDriver,
   Driver,
-  HarnessAuthBinding,
   OpenClawConfigurationDocument,
-  SecretMetadata,
   SecretReference,
 } from "../../packages/contracts/src/index.ts";
 import { NativeIAMDriver } from "../../packages/iam/src/index.ts";
@@ -22,8 +20,6 @@ import {
   OpenClawController,
   ResourceConflictError,
   ScopeViolationError,
-  HarnessAuthSecretDriverError,
-  ProvisioningSecretDriverError,
   SecretDriverOwnershipError,
   SecretStorageDriverError,
   SecretValueError,
@@ -33,12 +29,7 @@ import {
   createDevelopmentComputeDriver,
   registerAndSelectDrivers,
 } from "../helpers/development.ts";
-import {
-  bindRole,
-  grantRole,
-  principalIAMState,
-  type ActionsByKind,
-} from "../helpers/iam-grants.ts";
+import { grantRole, principalIAMState, type ActionsByKind } from "../helpers/iam-grants.ts";
 import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 import { servedAs } from "../helpers/agent-identity.ts";
 import { withGatewaySecurityDefaults } from "../helpers/admitted-configuration.ts";
@@ -158,7 +149,9 @@ async function buildFixture(options: FixtureOptions) {
     { loadNativeIAMState: async () => iamState },
     { id: "secret-occ-iam" },
   );
-  const controller = new OpenClawController(installation, { state: new InMemoryPlatformState() });
+  const controller = new OpenClawController(installation, {
+    state: new InMemoryPlatformState(),
+  });
   const compute =
     options.computeOverrides === undefined
       ? createDevelopmentComputeDriver()
@@ -226,21 +219,14 @@ async function buildFixture(options: FixtureOptions) {
       transaction.namespaces.transitionNamespaceStatus(namespaceId, "provisioning", "ready"),
     );
     if (agent) {
-      const modelSecret = await createSecret("fixture-harness-key", "synthetic-harness-key");
       iamState.identities.push({
         kind: "service_principal",
         id: agent.servicePrincipalId,
         namespaceId,
         agentId: agent.id,
       });
-      bindRole(iamState, agent.servicePrincipalId, {
-        id: "fixture-harness-consumer",
-        roleId: "secret-occ-agent-secret-role",
-        namespaceId,
-        resource: { kind: "secret", id: modelSecret.id },
-      });
       await updateAgent(administrator, {
-        harnessAuth: { method: "api_key", source: modelSecret.ref },
+        harnessAuth: { method: "runtime" },
       });
     }
   }
@@ -312,8 +298,8 @@ test("Secret storage requires a ready Namespace and no Agent owner before any ga
   );
 });
 
-test("Secret material, metadata, and binding permissions stay separate", async () => {
-  const { controller, createAgent, namespace, ...f } = await fixture();
+test("Secret read and operate permissions do not permit mutation", async () => {
+  const { controller, namespace, ...f } = await fixture();
   const secret = await f.createSecret("permission-boundary-key", "sk-test-boundary");
 
   await assert.rejects(
@@ -328,16 +314,6 @@ test("Secret material, metadata, and binding permissions stay separate", async (
     ...secret,
     consumers: noConsumers,
   });
-
-  await assert.rejects(
-    createAgent(
-      "unauthorized-bound-agent",
-      f.agent.configurationId,
-      { harnessAuth: { method: "api_key", source: secret.ref } },
-      metadataReader,
-    ),
-    deniedFirst({ action: "operate", resource: secret.ref }),
-  );
 });
 
 test("listing Secrets requires Namespace read before filtering each Secret", async () => {
@@ -425,32 +401,6 @@ test("deployment admission stamps immutable native logging after sandbox policy"
   );
 });
 
-test("an Agent's Harness grant does not authorize the caller to deploy", async () => {
-  const { agent, controller, deploy, namespace } = await fixture();
-  const auth = (await controller.getAgent(administrator, namespace.id, agent.id)).harnessAuth;
-  assert.ok(auth?.method === "api_key");
-  await assert.rejects(
-    deploy(noSecretOperator),
-    deniedFirst({ action: "operate", resource: auth.source }),
-  );
-  assert.equal((await deploy(deployer)).agentId, agent.id);
-});
-
-test("Harness admission rejects a changed Secret backend identity", async () => {
-  const { agent, controller, deploy, namespace, secretDriver } = await fixture();
-  secretDriver.setResolveOverride((stored) => ({ ...stored.backendRef, uid: "uid-foreign" }));
-  await assert.rejects(
-    deploy(),
-    (error) =>
-      error instanceof DependencyUnavailableError &&
-      error.message === "The Harness Secret backend identity changed.",
-  );
-  assert.deepEqual(
-    (await controller.listRevisions(administrator, namespace.id, agent.id)).revisions,
-    [],
-  );
-});
-
 test("failed Secret updates do not roll back or leak the old value", async () => {
   const secretDriver = createTestSecretDriver({
     updateError: new Error("backend printed sk-test-v2"),
@@ -478,7 +428,9 @@ test("failed Secret updates do not roll back or leak the old value", async () =>
  * authorization, which this controller cannot provide.
  */
 function directoryLookup() {
-  const controller = new OpenClawController(installation, { state: new InMemoryPlatformState() });
+  const controller = new OpenClawController(installation, {
+    state: new InMemoryPlatformState(),
+  });
   return (input: Partial<Parameters<OpenClawController["lookupChannelDirectory"]>[2]>) =>
     controller.lookupChannelDirectory(administrator, "ns_directory", {
       provider: "slack",
@@ -581,10 +533,6 @@ test("after a Secret Driver change a Secret still reads, but update and delete n
     skipAgent: true,
   });
   const secret = await createSecret("model-key", "sk-test-original");
-  const bound = await createSecret("bound-key", "sk-test-bound");
-  await f.createAgent("bound-key-agent", (await f.configure()).id, {
-    harnessAuth: { method: "api_key", source: bound.ref },
-  });
   // A reconfigured Installation selects a new driver; it must not write the old driver's Secret.
   const replacement = f.replaceSecretDriver();
   const update = (principalId: string, secretId = secret.id) =>
@@ -608,16 +556,11 @@ test("after a Secret Driver change a Secret still reads, but update and delete n
     ),
   );
 
-  // Grants, the lookup and the reference check still answer first, unchanged.
+  // Grants and the lookup still answer first, unchanged.
   for (const attempt of [update, remove]) {
     await assert.rejects(attempt(metadataReader), deniedFirst());
     await assert.rejects(attempt(administrator, missingSecretId), scopeMiss);
   }
-  await assert.rejects(remove(administrator, bound.id), (error) => {
-    assert.ok(error instanceof ResourceConflictError);
-    assert.equal(error.name, "SecretReferencedError");
-    return true;
-  });
 
   // No usable selected driver is an outage, not an ownership problem: the generic text stays.
   const implementation = replacement.implementation;
@@ -645,132 +588,4 @@ test("after a Secret Driver change a Secret still reads, but update and delete n
   assert.equal(secretDriver.valueFor(secret), "sk-test-rotated");
   await remove(administrator);
   assert.equal(secretDriver.has(secret), false);
-});
-
-test("after a Secret Driver change an Agent update can replace the old Harness Secret but not keep it", async () => {
-  const { agent, controller, createAgent, iamState, namespace, updateAgent, ...f } =
-    await fixture();
-  const stored = async () =>
-    (await controller.getAgent(administrator, namespace.id, agent.id)).harnessAuth;
-  const oldHarnessAuth = await stored();
-  assert.ok(oldHarnessAuth?.method === "api_key");
-
-  // The Installation re-selects its Secret Driver; the old Harness Secret stays stored.
-  f.replaceSecretDriver();
-
-  // Keeping the old Secret is still refused, as is creating an Agent with it: deploy could not
-  // deliver it. The message names the fix.
-  const harnessFix = namesFix(HarnessAuthSecretDriverError, /set harnessAuth to another Secret/);
-  await assert.rejects(updateAgent(administrator, { harnessAuth: oldHarnessAuth }), harnessFix);
-  await assert.rejects(f.deploy(), harnessFix);
-  await assert.rejects(
-    createAgent("Second old-key agent", agent.configurationId, { harnessAuth: oldHarnessAuth }),
-    harnessFix,
-  );
-  assert.deepEqual(await stored(), oldHarnessAuth);
-
-  // Any update still needs operate on the bound Secret, denied before any lookup, including
-  // the lookup of a requested Secret that does not exist.
-  f.denyOperate(oldHarnessAuth.source.id);
-  const missing = { method: "api_key", source: f.missingRef } satisfies HarnessAuthBinding;
-  for (const fields of [{}, { harnessAuth: null }, { harnessAuth: missing }]) {
-    await assert.rejects(
-      updateAgent(administrator, fields),
-      deniedFirst({ action: "operate", resource: oldHarnessAuth.source }),
-    );
-  }
-  // A requested Harness Secret is denied before its lookup too: without operate, the old-driver
-  // Secret gets the same 403 as a missing one, never this 503 or a 404.
-  f.denyOperate(missing.source.id);
-  for (const harnessAuth of [oldHarnessAuth, missing]) {
-    await assert.rejects(
-      createAgent("Denied old-key agent", agent.configurationId, { harnessAuth }),
-      deniedFirst({ action: "operate", resource: harnessAuth.source }),
-    );
-  }
-  iamState.restrictions.length = 0;
-  // A requested Secret the Namespace does not hold stays a scope miss, not this 503.
-  await assert.rejects(updateAgent(administrator, { harnessAuth: missing }), scopeMiss);
-  assert.deepEqual(await stored(), oldHarnessAuth);
-
-  // An update that binds nothing new succeeds, and so does one that clears the old Secret.
-  assert.deepEqual((await updateAgent(administrator)).harnessAuth, oldHarnessAuth);
-  assert.equal((await updateAgent(administrator, { harnessAuth: null })).harnessAuth, null);
-
-  // A Secret stored through the new driver binds as usual.
-  const current = await f.createSecret("replacement-harness-key");
-  const harnessAuth = { method: "api_key", source: current.ref } satisfies HarnessAuthBinding;
-  assert.deepEqual((await updateAgent(administrator, { harnessAuth })).harnessAuth, harnessAuth);
-});
-
-test("after a Secret Driver change Agent provisioning names the fix for its old-driver Harness Secret", async () => {
-  const { configurationDriver, controller, createSecret, iamState, namespace, ...f } =
-    await fixture({
-      skipAgent: true,
-      computeOverrides: {
-        agentProvisioning: { executionModes: ["dedicated"] },
-        validateAgentProvisioning() {},
-        async provisionAgentRuntimeCredentials() {
-          assert.fail("Provisioning admission must not provision runtime credentials.");
-        },
-        async getAgentRuntimeCredentialStatus() {
-          return { transportConfigured: false };
-        },
-      },
-    });
-  grantRole(iamState, administrator, {
-    id: "secret-occ-installation-administrator-role",
-    permissions: { installation: ["administer"] },
-    namespaceId: undefined,
-    resource: undefined,
-  });
-  Object.assign(configurationDriver, {
-    async createExact() {
-      assert.fail("Provisioning admission must not create a Configuration.");
-    },
-    async inspectExact() {
-      assert.fail("Provisioning admission must not inspect a Configuration.");
-    },
-  });
-  const oldKey = await createSecret("old-model-key");
-  f.replaceSecretDriver();
-  const currentKey = await createSecret("current-model-key");
-
-  let request = 0;
-  const provision = (key: Pick<SecretMetadata, "ref">) =>
-    controller.provisionAgent(administrator, {
-      namespaceId: namespace.id,
-      requestId: `req_secret_occ_${(request += 1)}`,
-      name: "Provisioned agent",
-      development: true,
-      executionMode: "dedicated",
-      configuration: {
-        kind: "agent",
-        values: {
-          agents: { defaults: { model: "codex/gpt-test" } },
-          models: { providers: { codex: { agentRuntime: { id: "codex" } } } },
-        },
-      },
-      harnessAuth: { method: "api_key", source: key.ref },
-    });
-  const provisioningFix = namesFix(
-    ProvisioningSecretDriverError,
-    /submit a new provisioning request/,
-  );
-
-  await assert.rejects(provision(oldKey), provisioningFix);
-
-  // Grants and the lookup still answer first.
-  f.denyOperate(oldKey.id);
-  await assert.rejects(provision(oldKey), deniedFirst({ action: "operate", resource: oldKey.ref }));
-  iamState.restrictions.length = 0;
-  await assert.rejects(provision({ ref: f.missingRef }), scopeMiss);
-
-  // Secrets stored through the selected driver pass, reaching the PostgreSQL-only work store.
-  await assert.rejects(provision(currentKey), (error) => {
-    assert.ok(error instanceof DependencyUnavailableError);
-    assert.ok(!(error instanceof SecretDriverOwnershipError), error.message);
-    assert.match(error.message, /requires durable PostgreSQL state/);
-    return true;
-  });
 });

@@ -613,7 +613,7 @@ test(
       },
     );
     const enrollmentMaterial = randomUUID();
-    const material = [enrollmentMaterial];
+    const material: string[] = [enrollmentMaterial];
     const scannedNamespaces = [namespaceId];
     const publicResponses: string[] = [];
     const remember = <T extends { body: string }>(response: T): T => {
@@ -1410,7 +1410,7 @@ test(
       development: true,
     });
     assert.equal(authorizedDeploy.statusCode, 409, authorizedDeploy.body);
-    assert.match(authorizedDeploy.json().error.message, /do not support Gateway Source delivery/);
+    assert.match(authorizedDeploy.json().error.message, /do not support direct Source delivery/);
     assert.deepEqual(await deploymentEffects(), noDeploymentEffects);
 
     const values = createHarnessConfiguration("openclaw", "gpt-4.1");
@@ -1638,91 +1638,6 @@ test(
       namespaceId,
       kubernetesNamespace,
     );
-    const runtime = await loadSelectedOpenShellAgentInstallation(t, {
-      installation,
-      computeId: controller.selectedDriver("compute").id,
-      tokenServiceId: "occ",
-      proxyId: "openshell-delivery",
-      core,
-      gatewayClient: nativeTransport.client,
-    });
-    const admissionClients = Reflect.get(runtime.computeDriver, "apiClients");
-    const credentialDeliveryRegistration = runtime.credentialDeliveryRegistration;
-    assert.ok(credentialDeliveryRegistration);
-    const sandbox = runtime.sandboxDriver;
-    assert.ok(sandbox);
-    const proxy = credentialDeliveryRegistration.require("credential_proxy");
-    assert.ok(proxy instanceof OpenShellCredentialProxyDriver);
-    assert.notEqual(proxy.id, sandbox.id);
-    const credentialSourceDelivery = credentialSourceDeliveryBinding(runtime);
-    assert.ok(credentialSourceDelivery);
-    function selectedController(drivers: typeof runtime, tokenServiceId?: string) {
-      const selected = new OpenClawController(controller.installation, {
-        state,
-        ...installationControllerOptions(drivers),
-        credentialSourceDelivery: credentialSourceDeliveryBinding(drivers),
-        ...(tokenServiceId !== undefined && {
-          gatewayStartupSourceDelivery: gatewayStartupSourceDelivery({
-            ...drivers,
-            installation: {
-              ...drivers.installation,
-              drivers: {
-                ...drivers.installation.drivers,
-                token_service: {
-                  ...drivers.installation.drivers.token_service!,
-                  id: tokenServiceId,
-                },
-              },
-            },
-          }),
-        }),
-        namespaceLifecycleBindings: drivers.namespaceLifecycleBindings,
-        backends: drivers.installation.backend,
-        recordOperations: true,
-      });
-      for (const capability of ["iam", "configuration", "secret"] as const) {
-        const driver = controller.selectedDriver(capability);
-        selected.registerDriver(driver);
-        selected.selectDriver(capability, driver.id);
-      }
-      selected.registerDriver(drivers.computeDriver);
-      selected.selectDriver("compute", drivers.computeDriver.id);
-      installSelectedSandboxDrivers(selected, drivers);
-      return selected;
-    }
-    const nativeController = selectedController(runtime, owner.id);
-    nativeController.registerDriver(owner);
-    nativeController.selectDriver("token_service", owner.id);
-    assert.equal(
-      await nativeController.activateTokenServiceInstance(owner.id, storeIdentity),
-      instanceId,
-    );
-    assert.equal(nativeController.selectedDriver("credential_proxy"), proxy);
-    const pluginDriver = new OCCPluginDriver();
-    nativeController.installPluginDrivers([pluginDriver]);
-    const nativeApp = createApp(nativeController);
-
-    const { request, expectChat, createStaticSource, createDedicatedAgent } =
-      stagedCredentialRequests({
-        namespaceId,
-        inject,
-        app: nativeApp,
-        remember,
-        material,
-        defaults: () => ({ configurationId, sourceId: nativeSource.id }),
-      });
-    const setNetworkingAdditions = async (
-      agentId: string,
-      additions: object[],
-      expectedVersion: number,
-      enableEditing = false,
-    ) => {
-      const networkingPath = `${base}/agents/${agentId}/sandbox-policy/networking`;
-      if (enableEditing) {
-        await request("PATCH", `${networkingPath}/editing`, { enabled: true }, 200);
-      }
-      return request("PUT", networkingPath, { expectedVersion, additions }, 200);
-    };
     const {
       deferReconcileWork,
       activateRevisionDirectly,
@@ -1738,6 +1653,93 @@ test(
       tokenServiceId: owner.id,
     });
 
+    const nativeOptions = {
+      computeId: controller.selectedDriver("compute").id,
+      tokenServiceId: "occ",
+      core,
+      gatewayClient: nativeTransport.client,
+    };
+    const sandboxOnly = await loadSelectedOpenShellAgentInstallation(t, {
+      ...nativeOptions,
+      installation: structuredClone(installation),
+      proxyId: null,
+    });
+    const runtime = await loadSelectedOpenShellAgentInstallation(t, {
+      ...nativeOptions,
+      installation,
+      proxyId: "openshell-delivery",
+    });
+    const admissionClients = Reflect.get(runtime.computeDriver, "apiClients");
+    const credentialDeliveryRegistration = runtime.credentialDeliveryRegistration;
+    assert.ok(credentialDeliveryRegistration);
+    const sandbox = runtime.sandboxDriver;
+    assert.ok(sandbox);
+    const proxy = credentialDeliveryRegistration.require("credential_proxy");
+    assert.ok(proxy instanceof OpenShellCredentialProxyDriver);
+    assert.notEqual(proxy.id, sandbox.id);
+    const credentialSourceDelivery = credentialSourceDeliveryBinding(runtime);
+    assert.ok(credentialSourceDelivery);
+    const pluginDriver = new OCCPluginDriver();
+    async function selectedController(drivers: typeof runtime) {
+      const selected = new OpenClawController(controller.installation, {
+        state,
+        ...installationControllerOptions(drivers),
+        credentialSourceDelivery: credentialSourceDeliveryBinding(drivers),
+        gatewayStartupSourceDelivery: gatewayStartupSourceDelivery(withCustody(drivers)),
+        namespaceLifecycleBindings: drivers.namespaceLifecycleBindings,
+        backends: drivers.installation.backend,
+        recordOperations: true,
+      });
+      for (const capability of ["iam", "configuration", "secret"] as const) {
+        const driver = controller.selectedDriver(capability);
+        selected.registerDriver(driver);
+        selected.selectDriver(capability, driver.id);
+      }
+      selected.registerDriver(drivers.computeDriver);
+      selected.selectDriver("compute", drivers.computeDriver.id);
+      installSelectedSandboxDrivers(selected, drivers);
+      selected.installPluginDrivers([pluginDriver]);
+      selected.registerDriver(owner);
+      selected.selectDriver("token_service", owner.id);
+      assert.equal(
+        await selected.activateTokenServiceInstance(owner.id, storeIdentity),
+        instanceId,
+      );
+      return selected;
+    }
+    const nativeController = await selectedController(runtime);
+    assert.equal(nativeController.selectedDriver("credential_proxy"), proxy);
+
+    const nativeApp = createApp(nativeController);
+
+    const { request, expectChat, createStaticSource, createDedicatedAgent } =
+      stagedCredentialRequests({
+        namespaceId,
+        inject,
+        app: nativeApp,
+        remember,
+        material,
+        defaults: () => ({ configurationId, sourceId: nativeSource.id }),
+      });
+    // First Agent reads this capability before enrolling the model key.
+    const sandboxOnlyApp = createApp(await selectedController(sandboxOnly));
+    const unpaired = await request("GET", "/installation", undefined, 200, sandboxOnlyApp);
+    assert.equal(unpaired.capabilities.dedicatedModelDelivery, undefined);
+    const paired = await request("GET", "/installation", undefined, 200);
+    assert.equal(paired.capabilities.dedicatedModelDelivery, "proxy");
+
+    const setNetworkingAdditions = async (
+      agentId: string,
+      additions: object[],
+      expectedVersion: number,
+      enableEditing = false,
+    ) => {
+      const networkingPath = `${base}/agents/${agentId}/sandbox-policy/networking`;
+      if (enableEditing) {
+        await request("PATCH", `${networkingPath}/editing`, { enabled: true }, 200);
+      }
+      return request("PUT", networkingPath, { expectedVersion, additions }, 200);
+    };
     const nativeSource = await createStaticSource("Production admission source", {
       config: { provider_preset: "openai" },
     });
@@ -2133,6 +2135,20 @@ test(
     assert.deepEqual(await deploymentEffects(nativeSource.id, dedicatedAgent), noDeploymentEffects);
     // Saved exact rules for other executables on the model host lose port 443 to the model route.
     await setNetworkingAdditions(dedicatedId, [grant, ambiguousGrant], 2);
+    // The saved Agent still needs a Proxy. Only the paired controller may deploy it.
+    const noProxy = await inject(
+      "POST",
+      `${base}/agents/${dedicatedId}/deploy`,
+      {},
+      sandboxOnlyApp,
+    );
+    assert.equal(noProxy.statusCode, 409, noProxy.body);
+    assert.match(
+      noProxy.json().error.message,
+      /Sandbox and Credential Proxy have no qualified staged credential enforcement/,
+    );
+    assert.deepEqual(await deploymentEffects(nativeSource.id, dedicatedAgent), noDeploymentEffects);
+
     const admittedRevision = await request("POST", `${base}/agents/${dedicatedId}/deploy`, {}, 202);
     const expectedSources = [{ sourceId: nativeSource.id }];
     assert.deepEqual(admittedRevision.credentialSources, expectedSources);
@@ -5958,7 +5974,7 @@ test(
           409,
           app,
         );
-        assert.match(unsupportedGateway.error.message, /do not support Gateway Source delivery/);
+        assert.match(unsupportedGateway.error.message, /do not support direct Source delivery/);
         const noSandboxRefused = await directRequest(
           "POST",
           `${directBase}/agents/${openclawAgent.id}/deploy`,

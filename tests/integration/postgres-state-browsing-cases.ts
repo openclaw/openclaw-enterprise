@@ -21,7 +21,6 @@ import type {
   PluginDesiredState,
 } from "../../packages/contracts/src/index.ts";
 import { PersistedStateInvalidError, type PlatformReadView } from "../../packages/occ/src/index.ts";
-import { grantAgentSecretOperate } from "../helpers/postgres-harness-auth.ts";
 import {
   adminEmail,
   createConfiguredAgent,
@@ -572,22 +571,8 @@ export async function refuseUnreadableDeployment(context: TestContext): Promise<
     namespaceId: namespace.id,
     name: `unreadable-history-agent-${randomUUID()}`,
     configurationId: configuration.id,
+    harnessAuth: { method: "runtime" },
   });
-  const harnessSecret = await controller.createSecret(principalId, {
-    namespaceId: namespace.id,
-    name: `unreadable-history-harness-${randomUUID()}`,
-    value: "synthetic-persistence-key",
-  });
-  await controller.updateAgent(principalId, {
-    namespaceId: namespace.id,
-    agentId: agent.id,
-    configurationId: configuration.id,
-    harnessAuth: {
-      method: "api_key",
-      source: { kind: "secret", namespaceId: namespace.id, id: harnessSecret.id },
-    },
-  });
-  await grantAgentSecretOperate(pool, agent, harnessSecret.id);
   const deploy = () =>
     controller.deployAgent(
       principalId,

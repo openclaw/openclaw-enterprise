@@ -37,7 +37,7 @@ function assertChannelOnlySlackAccess(configuration: unknown) {
 }
 
 test("a Dedicated Agent admits repository access and keeps it when a draft adds Channel Sources", async (t) => {
-  const { fixture, namespace, modelSecret, grantModelAccess } =
+  const { fixture, namespace, modelSource, grantModelAccess } =
     await createConsoleRepositoryLaunchFixture(t, {
       filesystemConfiguration: true,
       gatewaySources: true,
@@ -72,7 +72,7 @@ test("a Dedicated Agent admits repository access and keeps it when a draft adds 
             defaultProfile: "git-write",
             repositories: [{ repositoryRef: "application" }],
           },
-          harnessAuth: { method: "api_key", source: modelSecret.ref },
+          harnessAuth: { method: "credential_source", sourceId: modelSource.id },
         },
         configuration: { values: createHarnessConfiguration("codex", "gpt-5.1") },
       },
@@ -96,7 +96,8 @@ test("a Dedicated Agent admits repository access and keeps it when a draft adds 
     { repositoryRef: "documentation", profile },
   ];
   assert.equal(agent.executionMode, "dedicated");
-  assert.deepEqual(agent.harnessAuth, { method: "api_key", source: modelSecret.ref });
+  assert.deepEqual(agent.harnessAuth, { method: "credential_source", sourceId: modelSource.id });
+  assert.deepEqual(agent.credentialSources, [{ sourceId: modelSource.id }]);
   assert.deepEqual(repositoryAccessSelections(agent.repositoryAccess), expectedBindings);
   await page.getByRole("heading", { name: "Prepare this version" }).waitFor();
   await page

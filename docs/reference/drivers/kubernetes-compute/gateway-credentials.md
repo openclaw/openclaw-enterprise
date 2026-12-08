@@ -4,8 +4,9 @@ Kubernetes Compute delivers ready static Credential Sources to Gateway container
 
 ## Embedded OpenClaw
 
-**Use embedded execution only for testing.** The Gateway, Harness and tools
-share a Pod and can read its credentials. Select a ready static model Source
+Select [Development mode](../../agents/deployment.md#development-mode) each
+time you deploy an Embedded Agent. The Gateway, Harness and tools share a Pod
+and can read its credentials. Select a ready static model Source
 in [Harness authentication](../../harness-execution.md#harness-authentication).
 Use Configuration bindings for other Gateway settings such as webhook tokens.
 OCC rejects renewable credentials before it queues deployment. A startup copy
@@ -48,7 +49,7 @@ Job supplies only a management client certificate.
 
 Follow the [OpenShell credential setup](../../credential-sources/openshell.md#supply-the-gateway-credentials)
 to set `backend.openshell.operatorSecretName` and the matching Backend
-`operatorTls` paths. For Embedded model keys alone, set
+`operatorTls` paths. If only the Worker needs operator access, set
 `backend.openshell.operatorWorkerOnly: true`. Leave it false if the API must
 also read Providers, for example to validate Slack credentials or search the
 directory. Without operator configuration, OCC refuses OpenShell startup

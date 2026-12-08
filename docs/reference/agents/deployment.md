@@ -41,9 +41,8 @@ Updates require `configurationId`. Omit execution mode, authentication or Backen
 to keep them. Set `harnessAuth` or `backendId` to null to clear it.
 OCC checks the caller's grant on the existing model binding, so you can replace
 it when its owner is unavailable. Selecting or deploying it requires that owner.
-If the Configuration binds Secrets from another Driver, update it or select
-another Configuration. Otherwise updates and deployments return `503`.
-See [Harness placement](../../flows/harness-execution-topology.md).
+OCC also checks Configuration bindings. See
+[Harness placement](../../flows/harness-execution-topology.md).
 
 ## Development mode
 
@@ -71,7 +70,8 @@ Sharing a Pod alone cannot establish access.
 
 Select **Development mode**, pass `--development`, or send `development: true`
 when deploying or provisioning. Permissions, routes and credential types still
-apply. Proxy failure never enables direct delivery.
+apply. Direct delivery accepts only static Credential Sources. Proxy failure
+never enables direct delivery.
 
 Each deployment defaults to off, including Start after Stop. The Worker checks
 the revision's saved choice before startup and recovery.
@@ -84,15 +84,11 @@ the revision's saved choice before startup and recovery.
 and execution settings in immutable, ordered history. `activeRevisionId` identifies
 the selected version; saving a revision does not select it or prove readiness.
 
-The Agent revision records the source `configurationId`, `configurationKind`, and
-`configurationGeneration`, [`gatewayManagedMode`](../agent-native-admin.md#gateway-managed-mode), its complete saved native `configuration`
-document, the approved Harness identity/version/mode, selected Compute identity,
-nullable `backendId`, and `harnessAuth` with its resolved internal source snapshot.
-The auth snapshot contains no credential bytes; public Agent revisions omit private
-backend locators and Backend/workspace metadata. Native Configuration values must use
-unresolved inline SecretRefs because the saved document is persisted and
-returned through the API; see [secret boundaries](../configuration/secrets.md#secret-boundaries).
-Nested objects and arrays are immutable.
+The revision fixes the Configuration ID, kind, generation and document,
+[Gateway mode](../agent-native-admin.md#gateway-managed-mode), Harness and
+Compute identities, Backend and authentication selection. Public revisions
+omit private locators, Backend and workspace metadata. Store only unresolved
+[SecretRefs](../configuration/secrets.md#secret-boundaries) in Configuration.
 
 A selected SandboxDriver's `configureAgent` hook can transform a copy before OCC
 checks and saves it. The revision records that effective document and the unchanged
@@ -113,7 +109,7 @@ before any Agent revision, deployment also requires exact-Agent `read` and
 `operate` to create them. Missing credentials after any revision
 block deployment and require operator investigation. A `202` confirms a saved
 version and queued work, not readiness. Configuration or account credential-reference
-edits affect future deployments. Snapshots freeze Secret references, not their values.
+edits affect future deployments. Snapshots record Source IDs. Startup delivery uses the authorized value for that revision.
 
 The PostgreSQL worker prepares the Agent gateway and the
 workload for that version, sets `activeRevisionId`, activates its route, and retires its
@@ -148,7 +144,7 @@ without [native worker support](../harness-execution.md#native-worker-support),
 gets its capability error even when the Agent principal lacks a grant.
 When only the Agent principal's grant is missing, the `403` names the Agent's
 missing grant and asks an Installation administrator to give it. It names the
-Secret or credential source only when you sent its ID or can read both it and
+Credential Source only when you sent its ID or can read both it and
 the Agent. Its audit
 event records your request with reason code `AGENT_PRINCIPAL_NOT_AUTHORIZED`
 and names that principal, its grant and IAM evidence.
@@ -296,12 +292,11 @@ See the [provider contract](../drivers/kubernetes-compute/model-provider.md) and
 `active` status, stopped desired state, no history, the reviewed Configuration, and
 ordinary deployment validation. `202` returns an admission receipt; conflicts create no revision.
 
-Receipts also bind the development choice, Installation, caller, Namespace,
-Agent and operation. Omission and `false` are equivalent. If you opted in,
-include `development: true` on retry and `?development=true` on recovery.
+Receipts also bind the caller, scope, operation, overrides and development choice.
 The bodyless `GET /namespaces/:namespaceId/agents/:agentId/deploy-first/:key/:expectedConfigurationId/:expectedGeneration`
 returns the receipt or `null`, with `Cache-Control: no-store`. Recovery requires
-current exact Agent `deploy` and reviewed Configuration `read`.
+current exact Agent `deploy` and reviewed Configuration `read`. Repeat the original
+overrides and development choice in the query. Omission means `false`.
 
 A matching POST or GET adds no Secret, provider, model, or work calls. Concurrent
 fresh POSTs can repeat channel credential preparation before committing.
@@ -310,19 +305,13 @@ A miss does not authorize a resend. Follow the
 
 ## Stop and resume
 
-In the console, use **Stop Agent**, and resume with **Deploy new version**; see the
-[console controls](../console.md#stop-and-resume-an-agent).
-
-`POST /namespaces/:namespaceId/agents/:agentId/stop` is bodyless and requires
-exact-Agent `operate`. A `202` response means OCC committed `desiredRuntimeState:
-"stopped"` and queued Agent-scoped work; Compute may still be stopping. The worker reauthorizes the original actor, invokes the selected
-Compute Driver's idempotent `stopRevision`, and clears the exact
-`activeRevisionId` only after shutdown succeeds.
-
-Stop terminates inbound routing and execution. A later deployment may
-[continue eligible interrupted work](interrupted-turns.md). Stop retains the Agent revision, Agent
-credentials, gateway state, and workspace, creates no revision and calls no
-destructive version retirement. Repeated stops converge safely without
+Use [**Stop Agent**](../console.md#stop-and-resume-an-agent) or the bodyless
+`POST /namespaces/:namespaceId/agents/:agentId/stop` with exact Agent `operate`.
+A `202` records stopped intent and queues work. The Worker reauthorizes the
+caller, stops routing and execution through Compute and clears the active
+revision after shutdown. Stop retains history, credentials, Gateway state
+and workspace. Later deployments may
+[continue interrupted work](interrupted-turns.md). Repeated stops converge safely without
 affecting siblings.
 
 Deployment is the resume operation. It saves the next version in a new Agent revision and

@@ -7,8 +7,11 @@ dummy OpenAI API key in a masked field after selecting **Add new credential…**
 The draft uses the returned Credential Source ID. The response does not contain
 the entered key. Deploying this draft is a separate action.
 
-Also inspect these changed states:
+Also inspect these changed states.
 
+- **Dedicated model delivery unavailable** explains why you cannot add a key.
+  Select **Service Accounts** and confirm that the form also keeps the token
+  field hidden.
 - **Credential Source creation denied** shows a simulated permission refusal.
 - **Credential Source outcome unknown** shows a simulated TokenService outage and clears the entered key.
 - **Credential Source creation pending** shows the submitting state while the request waits.
@@ -20,8 +23,6 @@ the key directly. Create the draft and inspect its **Credentials** tab. Updating
 requires a managed redeploy; this story does not deploy the Agent. **Embedded Preset with a
 saved Credential Source** shows the same notice when a Preset fixes the Source.
 
-For a password Preset, another provider, or an Installation without Source delivery for the
-selected execution mode, use the visible **Model credential Secret** picker where supported.
 **Pages/Settings → Shared model provider** remains a read-only view of Installation
 startup configuration; Source creation does not change that configuration.
 

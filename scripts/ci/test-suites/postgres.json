@@ -40,6 +40,7 @@
         "First installation requires empty migration history under the migration lock",
         "Canonical migration commands preserve main data and serialize fresh/repeat runners",
         "Configuration migration rejects legacy revision and provisioning bindings and preserves Source bindings",
+        "Harness migration refuses retained or queued Secret inputs and keeps editable Preset settings",
         "Upstream proxy Source migration refuses a legacy authenticated selection without changing it",
         "Canonical repository policy migration preserves stock TokenService metadata and revision egress",
         "Canonical migration refuses unexplained histories before mutation",

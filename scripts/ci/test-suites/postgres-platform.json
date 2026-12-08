@@ -309,7 +309,6 @@
       "path": "tests/integration/postgres-secret-state.test.ts",
       "expectedTests": [
         "in-memory state persists Secret metadata and binding references without values",
-        "PostgreSQL PAT Secret bindings enforce exact ownership and reject retired auth methods",
         "PostgreSQL provisioning plans retain their Gateway Source until cancellation",
         "PostgreSQL Source deletion waits for a published replacement to retire its predecessor",
         "PostgreSQL state persists Secret metadata and enforces binding dependencies"
@@ -339,8 +338,8 @@
         "provisioning API queues one job and replays only the exact same request",
         "provisioning status judges claim liveness by the database clock, not the controller clock",
         "provisioning worker creates the Configuration and Agent, then hands off one revision",
-        "api_key provisioning grants existing Secret access and hands off one revision",
-        "codex_pat provisioning grants existing Secret access and hands off one revision",
+        "api_key provisioning grants existing Source access and hands off one revision",
+        "codex_pat provisioning grants existing Source access and hands off one revision",
         "initial provisioning settles when a stop interrupts its first deployment",
         "queued provisioning keeps the Harness key and creates no Agent or Configuration before a worker runs",
         "a provisioning failure takes the Namespace lock before its claimed work row",

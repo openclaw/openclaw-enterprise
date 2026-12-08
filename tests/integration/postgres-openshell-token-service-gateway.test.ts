@@ -118,6 +118,12 @@ test(
   async (t) => {
     const { fixture, controller, runtime, deploy, provision, namespaceId, agent, enroll } =
       await prepare(t, false);
+    // Native Proxy delivery remains available without permission to copy a Provider value.
+    const capabilities = await controller.getNamespaceAgentCapabilities(
+      fixture.actor.id,
+      namespaceId,
+    );
+    assert.equal(capabilities.dedicatedModelDelivery, "proxy");
     const denied = { name: "ResourceStateConflictError", message: /operator certificate/ };
     const proxy = await enroll(basic());
     await assert.rejects(
@@ -385,6 +391,8 @@ async function prepareEmbedded(t: TestContext, operatorTls: boolean) {
   const { capabilities } = await controller.getInstallation(actor);
   assert.deepEqual(capabilities?.openclaw?.executionModes, ["embedded"]);
   assert.equal(capabilities?.openclaw?.embeddedModelSources, operatorTls ? true : undefined);
+  // Dedicated Codex also needs Worker access when no Sandbox handles the model.
+  assert.equal(capabilities?.dedicatedModelDelivery, operatorTls ? "direct" : undefined);
   const value = randomUUID();
   const source = await enroll(value);
   retainedSources.push(source.id);

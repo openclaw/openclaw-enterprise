@@ -74,12 +74,7 @@ import {
   requestNetworkProxy,
   type createNetworkProxySourceAuthorization,
 } from "./agent-network-proxy.ts";
-import {
-  harnessAuthBinding,
-  plannedHarnessAuth,
-  type PlannedSecretHarnessAuth,
-  type createHarnessAuthOperations,
-} from "./harness-auth.ts";
+import { harnessAuthBinding, type createHarnessAuthOperations } from "./harness-auth.ts";
 import type { PlatformReadView } from "./ports/platform-read-view.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import type {
@@ -106,10 +101,7 @@ interface AgentDraftDependencies {
   readonly transactions: Pick<ControllerTransactions, "read" | "transact">;
   readonly harnessAuth: Pick<
     ReturnType<typeof createHarnessAuthOperations>,
-    | "authorizeBoundHarnessAuth"
-    | "authorizeHarnessAuthSource"
-    | "savedHarnessAuthSnapshot"
-    | "plannedHarnessAuthSnapshot"
+    "authorizeBoundHarnessAuth" | "authorizeHarnessAuthSource"
   >;
   readonly repositoryPolicy: Pick<
     ReturnType<typeof createRepositoryPolicyOperations>,
@@ -218,11 +210,7 @@ export interface ValidateAgentCreateInput {
   readonly networkProxy?: AgentNetworkProxy;
   readonly plugins?: PluginDesiredState;
   readonly pluginApprovers?: PluginApprovers;
-  /**
-   * The binding Agent create will name, or only the method of a Secret binding whose Secret the
-   * caller saves next. Absent or null: Harness authentication is not checked.
-   */
-  readonly harnessAuth?: HarnessAuthBinding | PlannedSecretHarnessAuth | null;
+  readonly harnessAuth?: HarnessAuthBinding | { readonly method: "api_key" | "codex_pat" } | null;
 }
 
 export interface UpdateAgentInput {
@@ -534,7 +522,6 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
         namespace.id,
         existingConfiguration.id,
       );
-      rejectCrossNamespaceSecretSources(namespace.id, undefined, harnessAuth);
       await dependencies.harnessAuth.authorizeHarnessAuthSource(
         state,
         principalId,
@@ -618,8 +605,7 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
         resolveHarness,
         {
           executionMode,
-          harnessAuth: () =>
-            dependencies.harnessAuth.savedHarnessAuthSnapshot(state, namespace.id, harnessAuth),
+          harnessAuth,
           repositoryAccess,
           workspaceSetup: initialWorkspaceFiles !== undefined,
           plugins,
@@ -700,7 +686,13 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
     }
     const plugins = normalizeAgentPlugins(input.plugins);
     const pluginApprovers = normalizeAgentPluginApprovers(input.pluginApprovers);
-    const harnessAuth = plannedHarnessAuth(input.harnessAuth ?? null);
+    const proposed = input.harnessAuth;
+    const harnessAuth =
+      proposed &&
+      Object.keys(proposed).length === 1 &&
+      (proposed.method === "api_key" || proposed.method === "codex_pat")
+        ? { method: "planned" as const, loginMode: proposed.method }
+        : harnessAuthBinding(proposed ?? null);
     const networkProxy =
       input.networkProxy === undefined ? undefined : requestNetworkProxy(input.networkProxy);
     namespaceIdentity(input.namespaceId);
@@ -739,7 +731,7 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
             );
       // The form saves the Configuration first, so its content rules answer first, in
       // createConfiguration's order.
-      rejectCrossNamespaceSecretSources(namespace.id, secretBindings, undefined);
+      rejectCrossNamespaceSecretSources(namespace.id, secretBindings);
       const configurationDriver = dependencies.configurationDriver();
       // Use one unsaved Configuration for Driver admission and Agent topology checks.
       const configuration: Configuration = Object.freeze({
@@ -753,6 +745,14 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
       await configurationDriver.validateSize?.(values);
       dependencies.validateConfigurationContent(values, secretBindings);
       await configurationDriver.validate(configuration);
+      if (harnessAuth && harnessAuth.method !== "planned") {
+        await dependencies.harnessAuth.authorizeHarnessAuthSource(
+          state,
+          principalId,
+          namespace.id,
+          harnessAuth,
+        );
+      }
       const { driver, releases } = await dependencies.validateAgentPlugins(
         state,
         namespace.id,
@@ -760,11 +760,6 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
         plugins,
         pluginApprovers,
         () => values,
-      );
-      rejectCrossNamespaceSecretSources(
-        namespace.id,
-        undefined,
-        harnessAuth === null || "source" in harnessAuth ? harnessAuth : null,
       );
       const { stagedPluginIds } = await validatePluginSelection(
         state,
@@ -781,15 +776,8 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
         resolveHarness,
         {
           executionMode,
-          harnessAuth: async () =>
-            dependencies.harnessAuth.plannedHarnessAuthSnapshot(namespace.id, harnessAuth),
-          deployment:
-            input.development === undefined
-              ? undefined
-              : { development: input.development, harnessAuth },
-          plannedHarnessAuth:
-            (harnessAuth?.method === "api_key" || harnessAuth?.method === "codex_pat") &&
-            !("source" in harnessAuth),
+          harnessAuth,
+          development: input.development,
           repositoryAccess: undefined,
           workspaceSetup: initialWorkspaceFiles !== undefined,
           plugins,
@@ -932,7 +920,6 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
         agent.credentialSources ?? [],
       );
       if (requestedAuth !== undefined) {
-        rejectCrossNamespaceSecretSources(namespace.id, undefined, requestedAuth);
         await dependencies.harnessAuth.authorizeHarnessAuthSource(
           state,
           principalId,
@@ -1106,12 +1093,7 @@ export function createAgentDraftOperations(dependencies: AgentDraftDependencies)
         resolveHarness,
         {
           executionMode: input.executionMode ?? agent.executionMode,
-          harnessAuth: () =>
-            dependencies.harnessAuth.savedHarnessAuthSnapshot(
-              state,
-              namespace.id,
-              requestedAuth === undefined ? previousAuth : requestedAuth,
-            ),
+          harnessAuth: requestedAuth === undefined ? previousAuth : requestedAuth,
           repositoryAccess: repositoryAccess ?? agent.repositoryAccess,
           workspaceSetup:
             workspaceSetup !== undefined && (!workspaceSetup.completed || topologyChanged),
