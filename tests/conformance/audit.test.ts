@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
-import { chmod, copyFile, mkdir, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer as createHttpsServer } from "node:https";
 import { registerHooks } from "node:module";
 import { join } from "node:path";
@@ -627,16 +627,48 @@ test("Codex shell commands and tool content links emit deterministic eventIds an
 test("standalone runtime audit modules stay self-contained and hash empty references", async (t) => {
   // Match the package modules copied into the Gateway image's plugin directory.
   const directory = await temporaryDirectory(t, "runtime-audit-modules-");
-  const modules = ["runtime-reference.ts", "runtime-replay.ts", "runtime-tool-content.ts"];
-  for (const file of modules) {
+  const modules: ReadonlyArray<readonly [source: string, target: string]> = [
+    ["runtime-reference.ts", "runtime-reference.ts"],
+    ["runtime-replay.ts", "runtime-replay.ts"],
+    ["runtime-tool-content.ts", "runtime-tool-content.ts"],
+    ["runtime-protected-content.ts", "protected-content.ts"],
+  ];
+  for (const [source, target] of modules) {
     await copyFile(
-      new URL(`../../packages/audit/src/${file}`, import.meta.url),
-      join(directory, file),
+      new URL(`../../packages/audit/src/${source}`, import.meta.url),
+      join(directory, target),
     );
   }
-  for (const file of modules) {
-    await import(pathToFileURL(join(directory, file)).href);
+  const loaded = new Map<string, Record<string, unknown>>();
+  for (const [, target] of modules) {
+    loaded.set(
+      target,
+      (await import(pathToFileURL(join(directory, target)).href)) as Record<string, unknown>,
+    );
   }
+  const protectedContent = loaded.get("protected-content.ts");
+  assert.ok(protectedContent);
+  assert.equal(typeof protectedContent.prepareRuntimeAuditContent, "function");
+  assert.deepEqual(
+    (protectedContent.prepareRuntimeAuditContent as typeof prepareRuntimeAuditContent)(
+      "message_input",
+      "hello",
+      64,
+    ),
+    { value: "hello", redacted: false, partial: false, bytes: 7 },
+  );
+  assert.equal("auditContentCipher" in protectedContent, false);
+  assert.equal("effectiveCapturePolicy" in protectedContent, false);
+  assert.equal("validateInstallationAuditCapturePolicy" in protectedContent, false);
+  const runtimeProtectedSource = await readFile(
+    new URL("../../packages/audit/src/runtime-protected-content.ts", import.meta.url),
+    "utf8",
+  );
+  assert.doesNotMatch(
+    runtimeProtectedSource,
+    /node:crypto|createCipheriv|createDecipheriv|createHmac|auditContentCipher|effectiveCapturePolicy/,
+  );
+  assert.doesNotMatch(runtimeProtectedSource, /^import(?!\s+type\b).*@openclaw-enterprise\//mu);
   assert.match(runtimeAuditReference(""), /^sha256:[0-9a-f]{64}$/);
   assert.equal(runtimeAuditReference("session-123"), "session-123");
 });
