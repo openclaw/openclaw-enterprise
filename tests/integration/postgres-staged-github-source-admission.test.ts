@@ -5712,7 +5712,7 @@ for (const scenario of actionsAdmissionCases) {
       const github = createGitHubProtocol({
         clock,
         expectedRepositoryIds: [fixtureRepositoryId],
-        additionalPermissions: [actionsPermissions],
+        additionalPermissions: [actionsPermissions, { metadata: "read", contents: "read" }],
       });
       const apiOrigin = await listen(t, createServer(tls, github.handleRequest));
 
