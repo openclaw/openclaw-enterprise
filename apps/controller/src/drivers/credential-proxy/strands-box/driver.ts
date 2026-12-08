@@ -480,8 +480,7 @@ function rotationState(
     return "changed";
   }
   if (bindingSourceType(context, sourceRef.id) === "oauth2-refresh-token") {
-    // Custody commits a renewal before its push reaches the Pod, and a refused push
-    // stops renewal. The Pod keeps the token it holds until that token expires.
+    // A missed delivery leaves this Pod on its previous token until retry or expiry.
     const expiresAt = (refreshed ?? delivery).expiresAt;
     if (expiresAt === undefined) {
       return "changed";
@@ -1082,7 +1081,11 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
         if (!entry.rotating) {
           requireRetirement();
         }
-        await this.refreshCopy(scope, copy, source, resolve, signal);
+        // The Kubernetes client takes cancellation from the Compute context.
+        // A stalled Secret request must release the scan at the renewal deadline.
+        await withComputeAbortSignal(signal, () =>
+          this.refreshCopy(scope, copy, source, resolve, signal),
+        );
       }),
     );
     for (const result of results) {

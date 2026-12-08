@@ -211,6 +211,7 @@ export async function attachStagedBoxKubernetesHarness(
       readNamespace: SecretCore["readNamespace"];
     };
     retainedObjects?: ReturnType<typeof createDedicatedDeployKubernetesFixture>["objects"];
+    retainedPods?: readonly V1Pod[];
     core: SecretCore;
   },
 ) {
@@ -277,6 +278,7 @@ export async function attachStagedBoxKubernetesHarness(
   );
 
   const pods: V1Pod[] = [];
+  const listedPods = () => [...(options.retainedPods ?? []), ...pods];
   let orphan: { listedUid?: string; removed: ReturnType<typeof callbackGate<void>> } | undefined;
   const objectKey = (ref: KubernetesObject) =>
     transport.key(ref.kind!, ref.metadata!.name!, ref.metadata!.namespace ?? kubernetesNamespace);
@@ -456,7 +458,7 @@ export async function attachStagedBoxKubernetesHarness(
           orphan.listedUid = pod.uid;
         }
       }
-      const items = kind === "Pod" ? pods : [...transport.objects.values()];
+      const items = kind === "Pod" ? listedPods() : [...transport.objects.values()];
       return {
         items: items
           .filter((item) => {
@@ -607,7 +609,7 @@ export async function attachStagedBoxKubernetesHarness(
           },
           async listNamespacedPod(request: { labelSelector?: string; namespace: string }) {
             const matches = matchLabels(request.labelSelector);
-            const selected = pods.filter(
+            const selected = listedPods().filter(
               (pod) =>
                 pod.metadata?.namespace === request.namespace && matches(pod.metadata?.labels),
             );
@@ -805,6 +807,7 @@ export async function attachStagedBoxKubernetesHarness(
       return posts;
     },
     retainedObjects: transport.objects,
+    pods,
     hasPod: () => pods.some((pod) => pod.metadata?.uid === podUid),
     deployments,
     writes,

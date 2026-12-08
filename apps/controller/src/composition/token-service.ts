@@ -21,7 +21,6 @@ import {
   type TokenServiceDriver,
 } from "@openclaw-enterprise/contracts";
 import {
-  CredentialDeliveryFailedError,
   CredentialWithdrawalRefusedError,
   ResourceStateConflictError,
   DependencyUnavailableError,
@@ -225,29 +224,19 @@ export async function installTokenServiceDriver(
       refreshCodexOAuthGrant,
       role === "worker" || delivery === undefined
         ? undefined
-        : async (ref, version, signal) => {
-            const sourceRef = {
-              kind: "credential_source" as const,
-              namespaceId: ref.namespaceId,
-              id: ref.sourceId,
-            };
-            try {
-              if (delivery.notifyCredentialUpdated === undefined) {
-                throw new Error("The selected Credential Proxy cannot deliver a renewal.");
-              }
-              await delivery.notifyCredentialUpdated(
-                { sourceRef, version },
-                () =>
-                  owner.resolveCredential(
-                    { sourceRef, tokenServiceInstanceId: instanceId },
-                    signal,
-                  ),
-                signal,
-              );
-            } catch {
-              throw new CredentialDeliveryFailedError();
-            }
-          },
+        : (ref, version, signal) =>
+            owner.notifyCredentialUpdated(
+              {
+                sourceRef: {
+                  kind: "credential_source",
+                  namespaceId: ref.namespaceId,
+                  id: ref.sourceId,
+                },
+                tokenServiceInstanceId: instanceId,
+              },
+              version,
+              signal,
+            ),
       role,
       pair?.kind === "strands-box",
     ),

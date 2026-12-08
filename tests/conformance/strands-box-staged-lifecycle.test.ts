@@ -24,6 +24,11 @@ import { ObjectSerializer } from "../../apps/controller/node_modules/@kubernetes
 import { OAuthGrantStore } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { kubernetesNamespaceName } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { decodeReplacementRuntime } from "../../apps/controller/src/drivers/compute/kubernetes/replacement-runtime.ts";
+import {
+  createKubernetesClientConfiguration,
+  createKubernetesObjectClient,
+} from "../../apps/controller/src/drivers/kubernetes/client.ts";
+import { recordingApiServer, writeKubeconfig } from "./kubernetes-client-fixture.ts";
 import { currentComputeAbortSignal } from "../../apps/controller/src/drivers/compute/operation-context.ts";
 import { StrandsBoxCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts";
 import { StrandsBoxSandboxDriver } from "../../apps/controller/src/drivers/sandbox/strands-box/driver.ts";
@@ -2707,72 +2712,114 @@ async function stagedDirectBox(t: TestContext, oauthCount: number, sharedOAuthId
   };
 }
 
-test("two Boxes sharing an OAuth Source recover delivery independently", async (t) => {
-  const first = await stagedDirectBox(t, 1);
-  const sourceRef = first.oauth[0]!.binding.sourceRef;
-  const second = await stagedDirectBox(t, 1, sourceRef.id);
-  assert.notEqual(first.name, second.name);
-  assert.equal(second.context.revision.namespaceId, sourceRef.namespaceId);
-  // Both workloads are provisioned by the Driver. Expose their resources to
-  // the same Kubernetes client, as the API sees them after a restart.
-  for (const [key, resource] of second.resources) {
-    first.resources.set(key, resource);
-  }
-  first.pods.push(...second.pods);
-  const firstId = first.context.revision.agentId;
-  let authorized = true;
-  const authorize = async (_source: unknown, agentId: string) => agentId !== firstId || authorized;
-  first.proxy.bindRenewalAuthorizer(authorize);
-  const secret = (name: string) =>
-    first.resources.get(`Secret/${name}-refresh`) as V1Secret | undefined;
-  const delivered = (name: string) => {
-    const encoded = secret(name)?.data?.["tokens.json"];
-    return (
-      encoded && JSON.parse(Buffer.from(encoded, "base64").toString()).tokens[sourceRef.id].version
-    );
-  };
-  let version = randomUUID();
-  const resolve = async () => ({ version, credential: "token-" + version, expiresAt: expiry });
-  const expiry = new Date(Date.now() + 3600000).toISOString();
-  let proxy = first.proxy;
-  const notify = () => proxy.notifyCredentialUpdated({ sourceRef, version }, resolve, t.signal);
-  // Lose the first write. The second Box must still get this version.
-  const create = first.objects.create.bind(first.objects);
-  const unavailable = t.mock.method(first.objects, "create", async (resource: KubernetesObject) => {
-    if (resource.metadata?.name === first.name + "-refresh") {
-      throw Object.assign(new Error("unavailable"), { code: 503 });
+test(
+  "two Boxes sharing an OAuth Source recover delivery independently",
+  { timeout: 30_000 },
+  async (t) => {
+    const first = await stagedDirectBox(t, 1);
+    const sourceRef = first.oauth[0]!.binding.sourceRef;
+    const second = await stagedDirectBox(t, 1, sourceRef.id);
+    assert.notEqual(first.name, second.name);
+    assert.equal(second.context.revision.namespaceId, sourceRef.namespaceId);
+    // Both workloads are provisioned by the Driver. Expose their resources to
+    // the same Kubernetes client, as the API sees them after a restart.
+    for (const [key, resource] of second.resources) {
+      first.resources.set(key, resource);
     }
-    return create(resource);
-  });
-  await assert.rejects(notify(), /Cannot write the Box credential refresh Secret/);
-  unavailable.mock.restore();
-  assert.equal(delivered(first.name), undefined);
-  assert.equal(delivered(second.name), version);
-  const healthyVersion = secret(second.name)!.metadata!.resourceVersion;
-  // Reconstruct the delivery Driver with only the retained Kubernetes state.
-  Object.assign(second.driver, { observer: Promise.resolve(first.objects) });
-  proxy = second.proxy;
-  proxy.bindRenewalAuthorizer(authorize);
-  authorized = false;
-  await assert.rejects(notify(), /Stop the Strands Box execution/);
-  assert.equal(delivered(first.name), undefined);
-  authorized = true;
-  await notify();
-  assert.equal(delivered(first.name), version);
-  assert.equal(secret(second.name)!.metadata!.resourceVersion, healthyVersion);
-  // A revoked binding can retain an old copy during withdrawal. No retry
-  // may send it a new value or prevent updates to the authorized Box.
-  const previous = version;
-  authorized = false;
-  version = randomUUID();
-  await assert.rejects(notify(), /Stop the Strands Box execution/);
-  assert.equal(delivered(first.name), previous);
-  assert.equal(delivered(second.name), version);
-  authorized = true;
-  first.pods[0]!.metadata!.uid = randomUUID();
-  await assert.rejects(notify(), /original Box Pod/);
-  assert.equal(delivered(first.name), previous);
-});
+    first.pods.push(...second.pods);
+    const firstId = first.context.revision.agentId;
+    let authorized = true;
+    const authorize = async (_source: unknown, agentId: string) =>
+      agentId !== firstId || authorized;
+    first.proxy.bindRenewalAuthorizer(authorize);
+    const secret = (name: string) =>
+      first.resources.get(`Secret/${name}-refresh`) as V1Secret | undefined;
+    const delivered = (name: string) => {
+      const encoded = secret(name)?.data?.["tokens.json"];
+      return (
+        encoded &&
+        JSON.parse(Buffer.from(encoded, "base64").toString()).tokens[sourceRef.id].version
+      );
+    };
+    let version = randomUUID();
+    const resolve = async () => ({ version, credential: "token-" + version, expiresAt: expiry });
+    const expiry = new Date(Date.now() + 3600000).toISOString();
+    let proxy = first.proxy;
+    const notify = () => proxy.notifyCredentialUpdated({ sourceRef, version }, resolve, t.signal);
+    // Let the first Kubernetes POST hang. The second Box must receive the
+    // version before the renewal deadline, and cancellation must free the scan.
+    const directory = await temporaryDirectory(t, "box-renewal-");
+    const stalled = Promise.withResolvers<void>();
+    const deliveredToPeer = Promise.withResolvers<void>();
+    const server = await recordingApiServer(t, directory, (request, response) => {
+      if (request.method === "POST") {
+        request.resume();
+        stalled.resolve();
+        return;
+      }
+      response.setHeader("content-type", "application/json");
+      response.end(
+        JSON.stringify({
+          groupVersion: "v1",
+          resources: [{ name: "secrets", namespaced: true, kind: "Secret", verbs: ["create"] }],
+        }),
+      );
+    });
+    const { sdk, clientConfiguration } = await createKubernetesClientConfiguration(
+      await writeKubeconfig(directory, server, "fixture-token"),
+      (message) => new Error(message),
+    );
+    const client = createKubernetesObjectClient(sdk, clientConfiguration);
+    const create = first.objects.create.bind(first.objects);
+    const unavailable = t.mock.method(
+      first.objects,
+      "create",
+      async (resource: KubernetesObject) => {
+        if (resource.metadata?.name === first.name + "-refresh") {
+          return client.create(resource);
+        }
+        const written = await create(resource);
+        deliveredToPeer.resolve();
+        return written;
+      },
+    );
+    const deadline = new AbortController();
+    const pending = assert.rejects(
+      proxy.notifyCredentialUpdated({ sourceRef, version }, resolve, deadline.signal),
+      /Cannot write the Box credential refresh Secret/,
+    );
+    await Promise.all([stalled.promise, deliveredToPeer.promise]);
+    deadline.abort();
+    await pending;
+    unavailable.mock.restore();
+    assert.equal(delivered(first.name), undefined);
+    assert.equal(delivered(second.name), version);
+    const healthyVersion = secret(second.name)!.metadata!.resourceVersion;
+    // Reconstruct the delivery Driver with only the retained Kubernetes state.
+    Object.assign(second.driver, { observer: Promise.resolve(first.objects) });
+    proxy = second.proxy;
+    proxy.bindRenewalAuthorizer(authorize);
+    authorized = false;
+    await assert.rejects(notify(), /Stop the Strands Box execution/);
+    assert.equal(delivered(first.name), undefined);
+    authorized = true;
+    await notify();
+    assert.equal(delivered(first.name), version);
+    assert.equal(secret(second.name)!.metadata!.resourceVersion, healthyVersion);
+    // A revoked binding can retain an old copy during withdrawal. No retry
+    // may send it a new value or prevent updates to the authorized Box.
+    const previous = version;
+    authorized = false;
+    version = randomUUID();
+    await assert.rejects(notify(), /Stop the Strands Box execution/);
+    assert.equal(delivered(first.name), previous);
+    assert.equal(delivered(second.name), version);
+    authorized = true;
+    first.pods[0]!.metadata!.uid = randomUUID();
+    await assert.rejects(notify(), /original Box Pod/);
+    assert.equal(delivered(first.name), previous);
+  },
+);
 
 test("staged Box direct static + rotating OAuth sources verify multi-static materialProof, hot-reload -refresh with CAS, and require Stop for withdrawal", async (t) => {
   const {

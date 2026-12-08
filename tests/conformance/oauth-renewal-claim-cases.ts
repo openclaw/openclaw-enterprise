@@ -5,7 +5,6 @@ import type {
   OAuthConnectionClient,
   OAuthConnectionStatus,
 } from "../../packages/contracts/src/index.ts";
-import { OAuthGrantStore } from "../../apps/controller/src/backends/token-service/oauth-connection.ts";
 import { rotatingGrant } from "./oauth-connection-fixtures.ts";
 
 async function assertUnsentRetry(
@@ -30,23 +29,6 @@ async function assertUnsentRetry(
 }
 
 export function registerOAuthRenewalClaimCases(): void {
-  test("one pending recipient cannot postpone shared OAuth renewal until expiry", async (t) => {
-    const { driver, custody, schedule, client, received } = await rotatingGrant(t);
-    const owner = new OAuthGrantStore(driver, true);
-    const renew = () => owner.renew(custody, t.signal, async () => client, schedule.version);
-    const first = await renew();
-    assert.ok(first.schedule);
-    // Delivery to one Box failed. The timer still refers to the original version.
-    assert.equal((await renew()).schedule?.version, first.schedule.version);
-    assert.equal(received().length, 1);
-    const due = Date.parse(first.schedule.nextRefreshAt);
-    assert.ok(due < Date.parse(first.expiresAt!));
-    t.mock.timers.enable({ apis: ["Date"], now: due });
-    const next = await renew();
-    assert.ok(next.schedule);
-    assert.notEqual(next.schedule.version, first.schedule.version);
-    assert.equal(received().length, 2);
-  });
   test(
     "a lost claim reply cannot undo a competing OAuth renewal",
     { timeout: 15_000 },

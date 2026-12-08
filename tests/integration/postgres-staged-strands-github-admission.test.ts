@@ -3600,6 +3600,27 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       );
       await renewAtBoundary(45_000, 3_600_000);
 
+      // Keep delivery unavailable into the next normal mint window. The first
+      // scan retries the committed version. The next must mint for other Boxes
+      // while more than the minimum 45 seconds of lifetime remain.
+      recipientLabels["openclaw.dev/revision"] = otherId(revisionId);
+      try {
+        const refused = await active.request("POST", rotatePath);
+        assert.equal(refused.statusCode, 503, refused.body);
+        const pending = await readReceipt();
+        const issued = github.issuesOfTokens.length;
+        await advance(Date.parse(pending.expiresAt) - Date.now() - 90_000);
+        assert.equal((await boxOwner.maintainGitSources(100)).deliveryFailed, true);
+        assert.equal(github.issuesOfTokens.length, issued);
+        assert.equal((await boxOwner.maintainGitSources(100)).deliveryFailed, true);
+        assert.equal(github.issuesOfTokens.length, issued + 1);
+        assert.notEqual((await readReceipt()).version, pending.version);
+      } finally {
+        recipientLabels["openclaw.dev/revision"] = revisionId;
+      }
+      await boxOwner.maintainGitSources(100);
+      assert.equal(readRefreshSecretToken()?.version, (await readReceipt()).version);
+
       // One millisecond past the midpoint, unchanged B has just missed the mint floor.
       // Keep the exact version and its projection. Resume at the ordinary deadline.
       const unchanged = await rotateWithLifetime(180_000);

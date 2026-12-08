@@ -641,7 +641,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     return updated;
   }
 
-  private async notifyCredentialUpdated(
+  async notifyCredentialUpdated(
     source: TokenServiceSourceInstance,
     version: string,
     signal: AbortSignal,
@@ -656,7 +656,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     try {
       await proxy.notifyCredentialUpdated(
         { sourceRef: this.ownedRef(source), version },
-        () => this.readCredential(source, signal, this.projectedDelivery),
+        () => this.readCredential(source, signal, "delivery"),
         signal,
       );
     } catch {
@@ -808,13 +808,13 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     source: TokenServiceSourceInstance,
     signal: AbortSignal,
   ): Promise<ResolvedCredential> {
-    return this.readCredential(source, signal, false);
+    return this.readCredential(source, signal, "use");
   }
 
   private async readCredential(
     source: TokenServiceSourceInstance,
     signal: AbortSignal,
-    projectExpiry: boolean,
+    purpose: "use" | "delivery",
   ): Promise<ResolvedCredential> {
     signal.throwIfAborted();
     const ref = this.ownedRef(source);
@@ -827,11 +827,15 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       throw new ResourceStateConflictError("The credential source is unavailable.");
     }
     if (found.type === "oauth2-refresh-token") {
-      const token = await this.oauth?.resolve(this.oauthAccount(ref), {
-        signal,
-        deadlineAt: new Date(Date.now() + 30_000).toISOString(),
-        minimumValidityMs: 0,
-      });
+      const token = await this.oauth?.resolve(
+        this.oauthAccount(ref),
+        {
+          signal,
+          deadlineAt: new Date(Date.now() + 30_000).toISOString(),
+          minimumValidityMs: 0,
+        },
+        purpose,
+      );
       if (!token) {
         throw new ResourceStateConflictError("The OAuth credential is unavailable.");
       }
@@ -843,7 +847,12 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     }
     const resolved =
       found.type === "github-app-installation"
-        ? await this.resolveGitHubAppCredential(found, ref, signal, projectExpiry)
+        ? await this.resolveGitHubAppCredential(
+            found,
+            ref,
+            signal,
+            purpose === "delivery" && this.projectedDelivery,
+          )
         : await withComputeAbortSignal(signal, () =>
             this.store.withValue(this.storageRef(ref), async (value) => decodeCredential(value)),
           );
