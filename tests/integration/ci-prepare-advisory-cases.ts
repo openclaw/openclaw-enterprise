@@ -350,6 +350,7 @@ export function registerAdvisoryCases(repo: string) {
     const modelOnly = { qa: [qaRow("kubernetes", "OpenClaw", "model-ui", true)] };
     const keycloakModel = { ...keycloakOnly, ...modelOnly };
     const routingFile = "tests/integration/harness-topology-k3d-routing-real.test.mjs";
+    const proxyFile = "tests/integration/agent-network-proxy-kubernetes-real.test.ts";
     const browserFile = "tests/integration/oidc-agent-chat-k3d-real.test.ts";
     const qaFile = "tests/integration/qa-matrix-real.test.mjs";
     const ranked = openshellFiles
@@ -389,6 +390,7 @@ export function registerAdvisoryCases(repo: string) {
       [[], full, "workflow_dispatch", ""],
       [[], full, "workflow_dispatch", "all"],
       [[], {}, "workflow_dispatch", routingFile, { file: routingFile, media: false }],
+      [[], {}, "workflow_dispatch", proxyFile, { file: proxyFile, media: false }],
       [[], {}, "workflow_dispatch", browserFile, { file: browserFile, media: true }],
       [[], { openshell }, "workflow_dispatch", openshellFile],
       [[], keycloakOnly, "workflow_dispatch", keycloakFile],
