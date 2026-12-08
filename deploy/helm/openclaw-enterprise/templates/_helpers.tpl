@@ -64,7 +64,28 @@
 {{- end -}}
 {{- define "openclaw.auditArchive.size" -}}
 {{- /* Validate a retained PVC, but keep coordinated identity bytes stable across offline and live renders. */ -}}
-{{- $size := toString .Values.auditArchive.size -}}{{- $existing := include "openclaw.auditArchive.existing" . -}}{{- if $existing -}}{{- $active := (fromJson $existing).size -}}{{- if and (ne $size "10Gi") (not (include "openclaw.auditArchive.sameSize" (list $size $active))) -}}{{- fail "auditArchive.size cannot change an active archive claim" -}}{{- end -}}{{- $size = $active -}}{{- else -}}{{- $retained := include "openclaw.auditArchive.retained" . -}}{{- if $retained -}}{{- $active := (fromJson $retained).spec.resources.requests.storage -}}{{- $frozen := hasKey .Values.auditArchive "_provisionClaim" -}}{{- if and (or $frozen (ne $size "10Gi")) (not (include "openclaw.auditArchive.sameSize" (list $size $active))) -}}{{- fail "auditArchive.size cannot change a retained archive claim" -}}{{- end -}}{{- if not $frozen -}}{{- $size = $active -}}{{- end -}}{{- end -}}{{- end -}}{{- $size -}}
+{{- $size := toString .Values.auditArchive.size -}}
+{{- $existing := include "openclaw.auditArchive.existing" . -}}
+{{- if $existing -}}
+  {{- $active := (fromJson $existing).size -}}
+  {{- if and (ne $size "10Gi") (not (include "openclaw.auditArchive.sameSize" (list $size $active))) -}}
+    {{- fail "auditArchive.size cannot change an active archive claim" -}}
+  {{- end -}}
+  {{- $size = $active -}}
+{{- else -}}
+  {{- $retained := include "openclaw.auditArchive.retained" . -}}
+  {{- if $retained -}}
+    {{- $active := (fromJson $retained).spec.resources.requests.storage -}}
+    {{- $frozen := hasKey .Values.auditArchive "_provisionClaim" -}}
+    {{- if and (or $frozen (ne $size "10Gi")) (not (include "openclaw.auditArchive.sameSize" (list $size $active))) -}}
+      {{- fail "auditArchive.size cannot change a retained archive claim" -}}
+    {{- end -}}
+    {{- if not $frozen -}}
+      {{- $size = $active -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- $size -}}
 {{- end -}}
 {{- /* Compare whole-byte PVC sizes exactly. Unsupported or overflowing spellings fail closed. */ -}}
 {{- define "openclaw.auditArchive.bytes" -}}
@@ -86,9 +107,31 @@
 {{- $left := toString (index . 0) -}}{{- $right := toString (index . 1) -}}{{- if eq $left $right -}}true{{- else -}}{{- $a := include "openclaw.auditArchive.bytes" $left -}}{{- $b := include "openclaw.auditArchive.bytes" $right -}}{{- if and $a $b (eq $a $b) -}}true{{- end -}}{{- end -}}
 {{- end -}}
 {{- define "openclaw.auditArchive.storageClass" -}}
-{{- $class := .Values.auditArchive.storageClass -}}{{- $existing := include "openclaw.auditArchive.existing" . -}}{{- $active := "" -}}{{- $confirmed := false -}}{{- $frozenRetained := false -}}
-{{- if $existing -}}{{- $active = (fromJson $existing).storageClass | default "" -}}{{- $confirmed = true -}}{{- else -}}{{- $retained := include "openclaw.auditArchive.retained" . -}}{{- if $retained -}}{{- $active = (fromJson $retained).spec.storageClassName | default "" -}}{{- $confirmed = true -}}{{- $frozenRetained = hasKey .Values.auditArchive "_provisionClaim" -}}{{- end -}}{{- end -}}
-{{- if $confirmed -}}{{- if and $class (ne $class $active) (not (and (eq $class "-") (eq $active ""))) -}}{{- fail "auditArchive.storageClass cannot change for an active or retained archive claim" -}}{{- end -}}{{- if not $frozenRetained -}}{{- $class = $active -}}{{- end -}}{{- end -}}{{- $class -}}
+{{- $class := .Values.auditArchive.storageClass -}}
+{{- $existing := include "openclaw.auditArchive.existing" . -}}
+{{- $active := "" -}}
+{{- $confirmed := false -}}
+{{- $frozenRetained := false -}}
+{{- if $existing -}}
+  {{- $active = (fromJson $existing).storageClass | default "" -}}
+  {{- $confirmed = true -}}
+{{- else -}}
+  {{- $retained := include "openclaw.auditArchive.retained" . -}}
+  {{- if $retained -}}
+    {{- $active = (fromJson $retained).spec.storageClassName | default "" -}}
+    {{- $confirmed = true -}}
+    {{- $frozenRetained = hasKey .Values.auditArchive "_provisionClaim" -}}
+  {{- end -}}
+{{- end -}}
+{{- if $confirmed -}}
+  {{- if and $class (ne $class $active) (not (and (eq $class "-") (eq $active ""))) -}}
+    {{- fail "auditArchive.storageClass cannot change for an active or retained archive claim" -}}
+  {{- end -}}
+  {{- if not $frozenRetained -}}
+    {{- $class = $active -}}
+  {{- end -}}
+{{- end -}}
+{{- $class -}}
 {{- end -}}
 {{- define "openclaw.auditArchive.retained" -}}
 {{- if and (not .Values.auditArchive.existingClaim) (not (include "openclaw.auditArchive.existing" .)) -}}
@@ -104,9 +147,26 @@
 {{- end -}}
 {{- define "openclaw.auditArchive.provisionClaim" -}}
 {{- if and (include "openclaw.auditArchive.managed" .) (not (include "openclaw.auditArchive.existing" .)) -}}
-{{- $archive := .Values.auditArchive -}}{{- $retained := include "openclaw.auditArchive.retained" . -}}
-{{- if hasKey $archive "_provisionClaim" -}}{{- if not (kindIs "bool" $archive._provisionClaim) -}}{{- fail "auditArchive._provisionClaim must be a boolean" -}}{{- end -}}{{- if $archive._provisionClaim -}}{{- if $retained -}}{{- $prior := index ((fromJson $retained).metadata.annotations | default dict) "openclaw.dev/upgrade-attempt" -}}{{- if or (not .Values.installation.upgradeAttemptId) (ne $prior .Values.installation.upgradeAttemptId) -}}{{- fail "the frozen archive provisioning choice conflicts with the retained archive claim" -}}{{- end -}}{{- else -}}true{{- end -}}{{- end -}}
-{{- else if not $retained -}}true{{- end -}}{{- end -}}
+  {{- $archive := .Values.auditArchive -}}
+  {{- $retained := include "openclaw.auditArchive.retained" . -}}
+  {{- if hasKey $archive "_provisionClaim" -}}
+    {{- if not (kindIs "bool" $archive._provisionClaim) -}}
+      {{- fail "auditArchive._provisionClaim must be a boolean" -}}
+    {{- end -}}
+    {{- if $archive._provisionClaim -}}
+      {{- if $retained -}}
+        {{- $prior := index ((fromJson $retained).metadata.annotations | default dict) "openclaw.dev/upgrade-attempt" -}}
+        {{- if or (not .Values.installation.upgradeAttemptId) (ne $prior .Values.installation.upgradeAttemptId) -}}
+          {{- fail "the frozen archive provisioning choice conflicts with the retained archive claim" -}}
+        {{- end -}}
+      {{- else -}}
+        true
+      {{- end -}}
+    {{- end -}}
+  {{- else if not $retained -}}
+    true
+  {{- end -}}
+{{- end -}}
 {{- end -}}
 {{- define "openclaw.ipv4Host32" -}}^(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9][0-9]|[0-9])(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9][0-9]|[0-9])){3}/32${{- end -}}
 {{- /* IPv4 CIDR with prefix 1 through 32; rejects leading-zero octets the API and profile preflight refuse. */ -}}

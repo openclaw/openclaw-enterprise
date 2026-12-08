@@ -295,27 +295,38 @@ export function registerInstallationRecoveryCases({
     assert.ok(existsSync(join(deployment.evidence, "completed")));
   });
 
-  test("auto archive settings are frozen before a staged Installation upgrade and match the deployed release", async (t) => {
-    const f = await immutableInstallationSwitch(fixture, t, { agent: true });
-    const identity = {
-      apiVersion: "v1",
-      kind: "ConfigMap",
-      metadata: {
-        name: "openclaw-enterprise-audit-archive",
-        labels: {
-          "app.kubernetes.io/instance": "oce",
-          "app.kubernetes.io/component": "audit-archive",
-          "app.kubernetes.io/managed-by": "Helm",
-        },
-      },
-      data: {
-        claim: "openclaw-enterprise-audit-archive",
-        managed: "true",
-        size: "24Gi",
-        storageClass: "private",
-        locationId: "primary",
+  function archiveMetadata() {
+    return {
+      name: "openclaw-enterprise-audit-archive",
+      labels: {
+        "app.kubernetes.io/instance": "oce",
+        "app.kubernetes.io/component": "audit-archive",
+        "app.kubernetes.io/managed-by": "Helm",
       },
     };
+  }
+
+  function managedArchiveIdentity(settings: {
+    locationId: string;
+    size: string;
+    storageClass: string;
+  }) {
+    const metadata = archiveMetadata();
+    return {
+      apiVersion: "v1",
+      kind: "ConfigMap",
+      metadata,
+      data: { claim: metadata.name, managed: "true", ...settings },
+    };
+  }
+
+  test("auto archive settings are frozen before a staged Installation upgrade and match the deployed release", async (t) => {
+    const f = await immutableInstallationSwitch(fixture, t, { agent: true });
+    const identity = managedArchiveIdentity({
+      size: "24Gi",
+      storageClass: "private",
+      locationId: "primary",
+    });
     const state = await f.state();
     const pendingArchive = {
       apiVersion: "batch/v1",
@@ -396,12 +407,7 @@ export function registerInstallationRecoveryCases({
       apiVersion: "v1",
       kind: "PersistentVolumeClaim",
       metadata: {
-        name: "openclaw-enterprise-audit-archive",
-        labels: {
-          "app.kubernetes.io/instance": "oce",
-          "app.kubernetes.io/component": "audit-archive",
-          "app.kubernetes.io/managed-by": "Helm",
-        },
+        ...archiveMetadata(),
         annotations: { "openclaw.dev/archive-location-id": "custom-archive" },
         uid: "retained-claim",
       },
@@ -451,12 +457,7 @@ export function registerInstallationRecoveryCases({
           apiVersion: "v1",
           kind: "PersistentVolumeClaim",
           metadata: {
-            name: "openclaw-enterprise-audit-archive",
-            labels: {
-              "app.kubernetes.io/instance": "oce",
-              "app.kubernetes.io/component": "audit-archive",
-              "app.kubernetes.io/managed-by": "Helm",
-            },
+            ...archiveMetadata(),
             annotations: { "openclaw.dev/archive-location-id": "custom-archive" },
             uid: "retained-classless",
           },
@@ -483,25 +484,11 @@ export function registerInstallationRecoveryCases({
 
   test("coordinated archive identity drift is refused before stopping writers", async (t) => {
     const f = await fixture(t, { recoveryHooks: true });
-    const identity = {
-      apiVersion: "v1",
-      kind: "ConfigMap",
-      metadata: {
-        name: "openclaw-enterprise-audit-archive",
-        labels: {
-          "app.kubernetes.io/instance": "oce",
-          "app.kubernetes.io/component": "audit-archive",
-          "app.kubernetes.io/managed-by": "Helm",
-        },
-      },
-      data: {
-        claim: "openclaw-enterprise-audit-archive",
-        managed: "true",
-        locationId: "primary",
-        size: "10Gi",
-        storageClass: "",
-      },
-    };
+    const identity = managedArchiveIdentity({
+      locationId: "primary",
+      size: "10Gi",
+      storageClass: "",
+    });
     const state = await f.state();
     state.recoveryBaselineResources = [identity];
     state.liveArchiveIdentity = {
@@ -826,25 +813,11 @@ export function registerInstallationRecoveryCases({
   test("a partially applied opt-in safely retries an exact candidate identity without the archive Job", async (t) => {
     const f = await fixture(t, { recoveryHooks: true });
     const args = await archiveOptIn(f);
-    const identity = {
-      apiVersion: "v1",
-      kind: "ConfigMap",
-      metadata: {
-        name: "openclaw-enterprise-audit-archive",
-        labels: {
-          "app.kubernetes.io/instance": "oce",
-          "app.kubernetes.io/component": "audit-archive",
-          "app.kubernetes.io/managed-by": "Helm",
-        },
-      },
-      data: {
-        claim: "openclaw-enterprise-audit-archive",
-        managed: "true",
-        locationId: "custom-archive",
-        size: "24Gi",
-        storageClass: "private",
-      },
-    };
+    const identity = managedArchiveIdentity({
+      locationId: "custom-archive",
+      size: "24Gi",
+      storageClass: "private",
+    });
     const job = {
       apiVersion: "batch/v1",
       kind: "Job",
