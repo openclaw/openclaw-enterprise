@@ -1885,6 +1885,7 @@ revisionTest(
       );
     }
     assert.equal(prepare.mock.callCount(), 0);
+    await fixture.waitForAudit();
     const denied = await fixture.observerPool.query(
       `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
        FROM occ.audit_events WHERE namespace_id = $1 AND kind = 'authorization_denial'`,

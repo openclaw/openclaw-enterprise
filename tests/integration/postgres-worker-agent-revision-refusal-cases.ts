@@ -48,7 +48,7 @@ function refusalScenario(fixture: RefusalFixture): Parameters<typeof runPreparat
 }
 
 export async function assertFailedReplacementStaysActive(
-  fixture: RefusalFixture & Pick<RevisionFixture, "observerPool" | "revision">,
+  fixture: RefusalFixture & Pick<RevisionFixture, "observerPool" | "revision" | "waitForAudit">,
 ): Promise<void> {
   // Kubernetes embedded replacement reports a new revision ready while its
   // predecessor serves, publishes it, and only then replaces the shared
@@ -111,15 +111,6 @@ export async function assertFailedReplacementStaysActive(
   rejectCredential = true;
   const rejected = await fixture.revision(owner, 2);
   await fixture.work(rejected, "failed_permanent");
-  const codes = await fixture.observerPool.query<{ reason: string | null }, [string]>(
-    `SELECT details->>'reasonCode' AS reason FROM occ.audit_events
-         WHERE resource_id = $1 AND action = 'reconcile' ORDER BY occurred_at`,
-    [rejected.id],
-  );
-  assert.deepEqual(
-    [...new Set(codes.rows.map(({ reason }) => reason))],
-    ["REVISION_FINALIZATION_INCOMPLETE", "RUNTIME_AUTHENTICATION_FAILED"],
-  );
   const status = await refusalScenario(fixture).deploymentStatus(owner, rejected);
   assert.equal(status.status, "failed");
   assert.ok(status.error, "the failed deployment has an error");
@@ -133,6 +124,17 @@ export async function assertFailedReplacementStaysActive(
   await fixture.work(repaired, "succeeded");
   assert.equal(await activeRevision(), repaired.id);
   assert.deepEqual(retired.toSorted(), [healthy.id, rejected.id].toSorted());
+
+  await fixture.waitForAudit();
+  const codes = await fixture.observerPool.query<{ reason: string | null }, [string]>(
+    `SELECT details->>'reasonCode' AS reason FROM occ.audit_events
+         WHERE resource_id = $1 AND action = 'reconcile' ORDER BY occurred_at`,
+    [rejected.id],
+  );
+  assert.deepEqual(
+    [...new Set(codes.rows.map(({ reason }) => reason))],
+    ["REVISION_FINALIZATION_INCOMPLETE", "RUNTIME_AUTHENTICATION_FAILED"],
+  );
 }
 
 export async function assertUnsupportedSandboxRefusal(fixture: RefusalFixture): Promise<void> {
