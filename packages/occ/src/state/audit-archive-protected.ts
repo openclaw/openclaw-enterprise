@@ -175,7 +175,13 @@ export async function readProtectedManifest(
   location: string,
   entry: ArchiveIndexEntry,
 ): Promise<readonly ManifestItem[]> {
-  if (entry.protectedFormat !== 1 || typeof entry.protectedExpected !== "boolean" || entry.protectedExpected !== Boolean(entry.protected)) return fail();
+  if (
+    entry.protectedFormat !== 1 ||
+    typeof entry.protectedExpected !== "boolean" ||
+    entry.protectedExpected !== Boolean(entry.protected)
+  ) {
+    return fail();
+  }
   if (!entry.protected) {
     if (entry.contentRefs?.length || entry.protectedExpected) {
       return fail();

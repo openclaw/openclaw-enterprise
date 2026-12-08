@@ -145,7 +145,7 @@ an empty page. When a receipt is required, it inserts that same metadata
 directly with `appendAuditReceipt` and skips the queue. A failed insert withholds data. Both modes recheck the session and confirm commit. Cursors remain encrypted and scoped to session,
 Agent and window.
 
-`packages/occ/src/state/postgres-unified-audit.ts:postgresUnifiedAudit` merges verified archive candidates and PostgreSQL before the existing scoped projection. It checks exact identity and the extra row used for pagination. Missing required evidence or a changed generation withholds the result; the API never falls back to stale SQL. Exact content reads open the original sealed bytes after post-I/O authorization; legacy catalog entries retain exact SQL reads until rebuilt. Content expiry remains independent. Exact message reads use the same boundary. See the [archive flow](audit-archive.md) for the private service and bounded scan.
+`packages/occ/src/state/postgres-unified-audit.ts:postgresUnifiedAudit` merges verified archive and SQL evidence, checking identity, pagination and generation. Protected reads reauthorize before opening sealed bytes; legacy entries use exact retained SQL until rebuilt. Content expires independently. Missing required evidence withholds disclosure. See the [archive flow](audit-archive.md).
 
 ### 6. Runtime producers deliver observations in the background
 

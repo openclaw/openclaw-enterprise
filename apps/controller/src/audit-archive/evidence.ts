@@ -12,7 +12,14 @@ import {
 
 export const archiveEvidencePath = "/internal/audit-archive/evidence";
 const MAX_REQUEST = 256 * 1024;
-const MAX_RESPONSE = 12 * 1024 * 1024;
+const MAX_METADATA_RESPONSE = 8 * 1024 * 1024;
+const MAX_PROTECTED_RESPONSE = 12 * 1024 * 1024;
+const responseLimit = (request: ArchiveEvidenceRequest) =>
+  request.contentRef ? MAX_PROTECTED_RESPONSE : MAX_METADATA_RESPONSE;
+function metadataFits(value: ArchiveEvidenceResponse): boolean {
+  const { protectedContent: _content, ...metadata } = value;
+  return Buffer.byteLength(JSON.stringify(metadata)) + 28 <= MAX_METADATA_RESPONSE;
+}
 const MAX_AGE = 30_000;
 export type ArchiveCredentialSource = string | (() => Promise<string | undefined>);
 export function archiveCredentialFile(path: string): () => Promise<string | undefined> {
@@ -82,6 +89,7 @@ export function createArchiveEvidenceClient(
         if (body.byteLength > MAX_REQUEST) {
           return archiveUnavailable();
         }
+        const maximum = responseLimit(request);
         const response = await fetch(url, {
           method: "POST",
           body: Uint8Array.from(body).buffer,
@@ -92,11 +100,11 @@ export function createArchiveEvidenceClient(
         if (
           !response.ok ||
           !response.body ||
-          Number(response.headers.get("content-length") ?? 0) > MAX_RESPONSE
+          Number(response.headers.get("content-length") ?? 0) > maximum
         ) {
           return archiveUnavailable();
         }
-        const value = open(secret, `response:${id}`, await bounded(response.body, MAX_RESPONSE));
+        const value = open(secret, `response:${id}`, await bounded(response.body, maximum));
         if (
           !value ||
           typeof value !== "object" ||
@@ -104,12 +112,18 @@ export function createArchiveEvidenceClient(
           !("identityCoverage" in value) ||
           typeof value.identityCoverage !== "boolean" ||
           !Array.isArray(value.records) ||
-          !("descriptors" in value) || !Array.isArray(value.descriptors) ||
-          !("legacyDescriptorIds" in value) || !Array.isArray(value.legacyDescriptorIds)
+          !("descriptors" in value) ||
+          !Array.isArray(value.descriptors) ||
+          !("legacyDescriptorIds" in value) ||
+          !Array.isArray(value.legacyDescriptorIds)
         ) {
           return archiveUnavailable();
         }
-        return value as ArchiveEvidenceResponse;
+        const evidence = value as ArchiveEvidenceResponse;
+        if ((!request.contentRef && evidence.protectedContent) || !metadataFits(evidence)) {
+          return archiveUnavailable();
+        }
+        return evidence;
       } catch {
         return archiveUnavailable();
       }
@@ -169,8 +183,11 @@ export function createArchiveEvidenceHandler(
         locationId,
         value.request as ArchiveEvidenceRequest,
       );
+      if (!metadataFits(records)) {
+        throw new Error("Archive metadata response exceeds its limit.");
+      }
       const body = seal(secret, `response:${value.id}`, records);
-      if (body.byteLength > MAX_RESPONSE) {
+      if (body.byteLength > responseLimit(value.request as ArchiveEvidenceRequest)) {
         throw new Error("Archive response exceeds its limit.");
       }
       reply

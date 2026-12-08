@@ -303,7 +303,10 @@ async function insert(
     const seen = new Set<string>();
     for (const pair of incoming) {
       const prior = byKey.get(pair.key);
-      if (seen.has(pair.key) || (prior && (!replaceIds.has(pair.value.id) || prior.value.id !== pair.value.id))) {
+      if (
+        seen.has(pair.key) ||
+        (prior && (!replaceIds.has(pair.value.id) || prior.value.id !== pair.value.id))
+      ) {
         return fail();
       }
       seen.add(pair.key);
@@ -328,7 +331,15 @@ async function insert(
   for (let i = 0; i < n.children.length; i++) {
     children.push(
       ...(groups[i]!.length
-        ? await insert(writer, location, directory, n.children[i], groups[i]!, depth + 1, replaceIds)
+        ? await insert(
+            writer,
+            location,
+            directory,
+            n.children[i],
+            groups[i]!,
+            depth + 1,
+            replaceIds,
+          )
         : [n.children[i]!]),
     );
   }
@@ -514,9 +525,13 @@ async function readSegment(
         (!Array.isArray(e.contentRefs) ||
           e.contentRefs.length > 16 ||
           new Set(e.contentRefs).size !== e.contentRefs.length ||
-          e.contentRefs.some((ref) => !uuidPattern.test(ref))))
-      || (e.protectedFormat !== undefined && (e.protectedFormat !== 1 || typeof e.protectedExpected !== "boolean" || e.protectedExpected !== Boolean(e.protected)))
-      || (e.protectedFormat === undefined && (e.protectedExpected !== undefined || e.protected !== undefined))
+          e.contentRefs.some((ref) => !uuidPattern.test(ref)))) ||
+      (e.protectedFormat !== undefined &&
+        (e.protectedFormat !== 1 ||
+          typeof e.protectedExpected !== "boolean" ||
+          e.protectedExpected !== Boolean(e.protected))) ||
+      (e.protectedFormat === undefined &&
+        (e.protectedExpected !== undefined || e.protected !== undefined))
     ) {
       return fail();
     }
@@ -794,7 +809,9 @@ export async function writeArchiveBatch(
     ordinal,
     recordSha256: rowDigest(r),
     ...(contentRefs.get(r.id)?.length ? { contentRefs: contentRefs.get(r.id)! } : {}),
-    ...(protectedFiles ? { protectedFormat: 1 as const, protectedExpected: protectedFiles.has(r.id) } : {}),
+    ...(protectedFiles
+      ? { protectedFormat: 1 as const, protectedExpected: protectedFiles.has(r.id) }
+      : {}),
     ...(protectedFiles?.has(r.id) ? { protected: protectedFiles.get(r.id)! } : {}),
   }));
   const idx: Index = {
@@ -817,11 +834,21 @@ export async function writeArchiveBatch(
     const reader = createArchiveCatalogReader(writer, previous);
     for (let i = 0; i < entries.length; i++) {
       const entry = entries[i]!;
-      const prior = await reader.find(entry.scope, entry.id);
-      const identity = old.identities ? await reader.findIdentity(entry.id) : undefined;
-      if (identity && (!prior || JSON.stringify(identity) !== JSON.stringify(prior))) return fail();
+      const prior = old.identities
+        ? await reader.findIdentity(entry.id)
+        : await reader.find(entry.scope, entry.id);
+      if (prior && !sameScope(prior.scope, entry.scope)) {
+        return fail();
+      }
       if (prior) {
-        if (prior.protectedFormat !== undefined || !protectedFiles || prior.recordSha256 !== entry.recordSha256 || JSON.stringify(await reader.read(prior)) !== JSON.stringify(rows[i])) return fail();
+        if (
+          prior.protectedFormat !== undefined ||
+          !protectedFiles ||
+          prior.recordSha256 !== entry.recordSha256 ||
+          JSON.stringify(await reader.read(prior)) !== JSON.stringify(rows[i])
+        ) {
+          return fail();
+        }
         replaceIds.add(entry.id);
       }
     }
@@ -836,13 +863,6 @@ export async function writeArchiveBatch(
   );
   let identities: Branch | undefined;
   if (!previous || old?.identities) {
-    if (old?.identities) {
-      for (const entry of entries) {
-        if (!replaceIds.has(entry.id) && await find(writer, pointer.locationId, old.identities, archiveSha256(entry.id))) {
-          return fail();
-        }
-      }
-    }
     identities = await rootInsert(
       writer,
       pointer.locationId,
@@ -901,7 +921,14 @@ export async function writeArchiveBatch(
     }
   }
   const correlations = relations.length
-    ? await rootInsert(writer, pointer.locationId, directory, old?.correlations, relations, replaceIds)
+    ? await rootInsert(
+        writer,
+        pointer.locationId,
+        directory,
+        old?.correlations,
+        relations,
+        replaceIds,
+      )
     : old?.correlations;
   const catalog = await archivePut(
     writer,

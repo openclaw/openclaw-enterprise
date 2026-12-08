@@ -260,8 +260,13 @@ export function postgresUnifiedAudit(
               return archiveUnavailable();
             }
             if (legacyDescriptorIds.length) {
-              const retained = await query(currentUnit)("SELECT id FROM occ.audit_events WHERE id=ANY($1::text[])", [legacyDescriptorIds]);
-              if (retained.rows.length !== legacyDescriptorIds.length) return archiveUnavailable();
+              const retained = await query(currentUnit)(
+                "SELECT id FROM occ.audit_events WHERE id=ANY($1::text[])",
+                [legacyDescriptorIds],
+              );
+              if (retained.rows.length !== legacyDescriptorIds.length) {
+                return archiveUnavailable();
+              }
             }
             const mismatched =
               request.contentRef ||
@@ -269,7 +274,10 @@ export function postgresUnifiedAudit(
               request.selection?.projectionVersion === 6
                 ? await query(currentUnit)(
                     `WITH ${descriptorInput("$1")} SELECT 1 FROM occ.audit_content_descriptors d WHERE d.event_id=ANY($2::text[]) AND NOT EXISTS (SELECT 1 FROM archive_descriptor_input a WHERE a.event_id=d.event_id AND a.ordinal=d.ordinal AND a.namespace_id=d.namespace_id AND a.agent_id=d.agent_id AND a.kind=d.kind AND a.original_status=d.original_status AND a.policy_version=d.policy_version AND a.ref IS NOT DISTINCT FROM d.ref) LIMIT 1`,
-                    [JSON.stringify(descriptors), records.filter((r) => !legacyDescriptorIds.includes(r.id)).map((r) => r.id)],
+                    [
+                      JSON.stringify(descriptors),
+                      records.filter((r) => !legacyDescriptorIds.includes(r.id)).map((r) => r.id),
+                    ],
                   )
                 : { rows: [] };
             if (mismatched.rows.length) {
@@ -418,7 +426,10 @@ export function postgresUnifiedAudit(
         agentId,
         { eventId, contentRef: ref },
         async (q, _id, _boundary, _currentUnit, response) => {
-          if (!response.records.some((r) => r.id === eventId) || response.legacyDescriptorIds.includes(eventId)) {
+          if (
+            !response.records.some((r) => r.id === eventId) ||
+            response.legacyDescriptorIds.includes(eventId)
+          ) {
             return {
               kind: "ready",
               value: await findAgentAuditContent(q, namespaceId, agentId, eventId, ref),

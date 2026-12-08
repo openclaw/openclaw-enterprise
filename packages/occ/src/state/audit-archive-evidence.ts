@@ -236,7 +236,9 @@ export async function readArchiveEvidence(
     const exact = entries.get(eventId)!;
     if (globalIdentities) {
       const identity = await catalog.findIdentity(eventId);
-      if (!identity || JSON.stringify(identity) !== JSON.stringify(exact)) return archiveUnavailable();
+      if (!identity || JSON.stringify(identity) !== JSON.stringify(exact)) {
+        return archiveUnavailable();
+      }
     } else if (!hotIds.includes(eventId)) {
       return archiveUnavailable();
     }

@@ -26,6 +26,7 @@ import { createControllerWorker } from "../../apps/controller/src/worker.ts";
 import { RequestId, RevisionId, type AgentAuditPage } from "../../packages/contracts/src/index.ts";
 import {
   legacyAuditArchiveCatalog,
+  legacyProtectedArchiveEntries,
   publishedAuditArchiveDisk,
 } from "../fixtures/audit-archive-disk.ts";
 import { commitAckProxy } from "../fixtures/postgres-commit-ack-proxy.ts";
@@ -1317,6 +1318,10 @@ test(
           }
           throw new Error("The Agent page did not terminate.");
         };
+        await pool.query(
+          "INSERT INTO occ.audit_content_descriptors(event_id,ordinal,namespace_id,agent_id,kind,original_status,policy_version) VALUES($1,0,$2,$3,'message_output','disabled','off')",
+          [chatEventId, target.namespace.id, target.agent.id],
+        );
         const before5 = await pages(5);
         const before6 = await pages(6);
         assert.ok(before5.length >= 3 && before6.length > before5.length);
@@ -1435,7 +1440,7 @@ test(
             .data.events.some((event: { id: string }) => event.id === deletedEventId),
         );
         // Give this item a short independent deadline before publication. Its metadata remains retained.
-        const expiryAt = Date.now() + 25_000;
+        const expiryAt = Date.now() + 90_000;
         await withPool(verifiedMigrationUrl, (migrator: pg.Pool) =>
           migrator.query(
             "UPDATE occ.audit_content_descriptors SET expires_at=$2::timestamptz WHERE ref=$1",
@@ -1447,9 +1452,10 @@ test(
           max: 1,
           options: "-c occ.control_plane_audit_max_bytes=1",
         });
+        const archiveWriter = createArchiveWriter({ primary: archiveDirectory });
         const worker = new PostgresAuditArchiveWorker({
           pool: archivePool,
-          writer: createArchiveWriter({ primary: archiveDirectory }),
+          writer: archiveWriter,
           locationId: "primary",
           minimumAgeSeconds: 604800,
           pressurePercent: 85,
@@ -1531,10 +1537,138 @@ test(
           const setPointer = (pointer: typeof originalPointer) =>
             withPool(verifiedMigrationUrl, (migrator: pg.Pool) =>
               migrator.query(
-                "UPDATE occ.audit_archive_state SET catalog_key=$2,catalog_sha256=$3 WHERE installation_id=$1",
-                [scope.installationId, pointer.catalog.key, pointer.catalog.sha256],
+                "UPDATE occ.audit_archive_state SET catalog_key=$2,catalog_sha256=$3,generation=$4,batch_id=$5 WHERE installation_id=$1",
+                [
+                  scope.installationId,
+                  pointer.catalog.key,
+                  pointer.catalog.sha256,
+                  pointer.generation,
+                  pointer.batchId,
+                ],
               ),
             );
+          const upgradePointer = await legacyProtectedArchiveEntries(
+            archiveDirectory,
+            originalPointer,
+            new Set([protectedEvent.id, chatEventId, chatCapture.eventId]),
+          );
+          await setPointer(upgradePointer);
+          const upgradeRead = await inject("GET", contentPath);
+          assert.equal(upgradeRead.statusCode, 200, upgradeRead.body);
+          assert.deepEqual(upgradeRead.json().data, contentBefore.json().data);
+          assert.deepEqual(
+            await pages(6),
+            before6,
+            "captured and disabled legacy descriptors remain readable from exact SQL",
+          );
+          const sizes = (
+            await pool.query<{ event_id: string; bytes: number }>(
+              "SELECT d.event_id,p.stored_bytes AS bytes FROM occ.audit_content_descriptors d JOIN occ.audit_content_payloads p USING(ref) WHERE d.event_id=ANY($1::text[])",
+              [[protectedEvent.id, chatCapture.eventId]],
+            )
+          ).rows;
+          assert.equal(sizes.length, 2);
+          const limit = Math.max(...sizes.map((r) => r.bytes));
+          const splitWorker = new PostgresAuditArchiveWorker({
+            pool: archivePool,
+            writer: archiveWriter,
+            locationId: "primary",
+            minimumAgeSeconds: 604800,
+            pressurePercent: 85,
+            protectedBatchBytes: limit,
+          });
+          await sweep([protectedEvent.id, chatCapture.eventId]);
+          const inheritedJob = randomUUID();
+          await pool.query(
+            "UPDATE occ.audit_archive_state SET job_id=$1,job_ids=$2::text[] WHERE job_id IS NULL",
+            [inheritedJob, [protectedEvent.id, chatCapture.eventId]],
+          );
+          await splitWorker.runOnce();
+          const splitState = (
+            await pool.query("SELECT job_id,batch_rows,scan_id FROM occ.audit_archive_state")
+          ).rows[0];
+          assert.equal(
+            splitState.job_id,
+            null,
+            "oversized inherited job is cancelled before loading sealed payloads",
+          );
+          assert.equal(splitState.batch_rows, 1);
+          for (const id of [protectedEvent.id, chatCapture.eventId]) {
+            await sweep([id]);
+            await splitWorker.runOnce();
+          }
+          await sweep([chatEventId]);
+          await worker.runOnce();
+          const upgraded = await publishedAuditArchiveDisk(
+            pool,
+            scope.installationId,
+            "primary",
+            archiveDirectory,
+          );
+          for (const id of [protectedEvent.id, chatCapture.eventId, chatEventId]) {
+            const entry = await upgraded.catalog.find(scope, id);
+            assert.equal(entry?.protectedFormat, 1);
+            assert.equal((await upgraded.catalog.findIdentity(id))?.index.key, entry?.index.key);
+          }
+          assert.equal((await inject("GET", contentPath)).statusCode, 200);
+          // A retry near capacity must clean its unpublished staging instead of reserving the same ciphertext twice.
+          await setPointer(upgradePointer);
+          await sweep([protectedEvent.id]);
+          const size = sizes.find((r) => r.event_id === protectedEvent.id)!.bytes;
+          let available = 16 * 1024 * 1024 + size + 1;
+          let interrupt = true;
+          const capacityWriter = {
+            ...archiveWriter,
+            availability: async (id: string) => ({
+              ...(await archiveWriter.availability(id)),
+              availableBytes: available,
+            }),
+            writeImmutable: async (id: string, key: string, bytes: Uint8Array) => {
+              await archiveWriter.writeImmutable(id, key, bytes);
+              if (interrupt && key.endsWith(".sealed")) {
+                interrupt = false;
+                throw Object.assign(new Error("interrupted staged ciphertext"), { code: "EIO" });
+              }
+            },
+          };
+          const capacityWorker = new PostgresAuditArchiveWorker({
+            pool: archivePool,
+            writer: capacityWriter,
+            locationId: "primary",
+            minimumAgeSeconds: 604800,
+            pressurePercent: 85,
+          });
+          await capacityWorker.runOnce();
+          assert.ok(
+            (await pool.query("SELECT job_id FROM occ.audit_archive_state")).rows[0].job_id,
+          );
+          available = 16 * 1024 * 1024 + size - 1;
+          await capacityWorker.runOnce();
+          assert.equal(
+            (await pool.query("SELECT job_id FROM occ.audit_archive_state")).rows[0].job_id,
+            null,
+          );
+          assert.equal(
+            (await loadArchivePointer(pool, scope.installationId))?.catalog.sha256,
+            upgradePointer.catalog.sha256,
+            "cleanup does not erase or replace committed evidence",
+          );
+          available = 16 * 1024 * 1024 + size + 1;
+          await sweep([protectedEvent.id]);
+          await capacityWorker.runOnce();
+          assert.equal(
+            (
+              await (
+                await publishedAuditArchiveDisk(
+                  pool,
+                  scope.installationId,
+                  "primary",
+                  archiveDirectory,
+                )
+              ).catalog.find(scope, protectedEvent.id)
+            )?.protectedFormat,
+            1,
+          );
           await setPointer(legacyPointer);
           const legacyDisk = await publishedAuditArchiveDisk(
             pool,
@@ -1765,6 +1899,13 @@ test(
           assert.equal(contentAfter.statusCode, 200, contentAfter.body);
           assert.deepEqual(contentAfter.json().data, contentBefore.json().data);
           assert.equal(contentAfter.headers["cache-control"], "no-store");
+          await setPointer(legacyPointer);
+          assert.equal(
+            (await inject("GET", contentPath)).statusCode,
+            503,
+            "archive-only content requires full global identity coverage",
+          );
+          await setPointer(originalPointer);
           const workflowAfter = await inject("GET", workflowPath);
           assert.equal(workflowAfter.statusCode, 200, workflowAfter.body);
           assert.deepEqual(workflowAfter.json().data, workflowBefore.json().data);
@@ -2196,7 +2337,7 @@ test(
             expected,
           );
           await waitUntil("the archived content deadline", () => Date.now() >= expiryAt, {
-            timeoutMs: 30_000,
+            timeoutMs: 100_000,
             intervalMs: 100,
           });
           const expiredContent = await inject("GET", contentPath);

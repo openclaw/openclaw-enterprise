@@ -48,6 +48,8 @@ export interface AuditArchiveWorkerOptions {
   readonly pressurePercent: number;
   readonly intervalMs?: number;
   readonly passBudgetMs?: number;
+  /** Internal bounded worker limit; may only reduce the default ciphertext budget. */
+  readonly protectedBatchBytes?: number;
   readonly report?: (progress: ArchiveProgress) => void;
 }
 const sourceSql = `SELECT i.id AS "installationId", coalesce(e.namespace_id,'') AS "namespaceId",
@@ -103,7 +105,10 @@ export class PostgresAuditArchiveWorker {
       !Number.isSafeInteger(options.intervalMs ?? 30000) ||
       (options.intervalMs ?? 30000) < 100 ||
       !Number.isSafeInteger(options.passBudgetMs ?? 15000) ||
-      (options.passBudgetMs ?? 15000) < 20
+      (options.passBudgetMs ?? 15000) < 20 ||
+      !Number.isSafeInteger(options.protectedBatchBytes ?? MAX_PROTECTED_BATCH_BYTES) ||
+      (options.protectedBatchBytes ?? MAX_PROTECTED_BATCH_BYTES) < 1 ||
+      (options.protectedBatchBytes ?? MAX_PROTECTED_BATCH_BYTES) > MAX_PROTECTED_BATCH_BYTES
     ) {
       throw new TypeError("Invalid archive worker limits.");
     }
@@ -231,8 +236,12 @@ export class PostgresAuditArchiveWorker {
       });
       const previous = pointer(state);
       // Size inherited jobs before reading any bytea values into memory.
-      const protectedBytes = await this.protectedSize(client, state.job_ids!);
-      if (protectedBytes > MAX_PROTECTED_BATCH_BYTES) {
+      const protectedJob = await this.protectedSize(client, state.job_ids!);
+      const protectedBytes = protectedJob.bytes;
+      if (
+        protectedJob.orphan ||
+        protectedBytes > (this.options.protectedBatchBytes ?? MAX_PROTECTED_BATCH_BYTES)
+      ) {
         await this.abandonForSplit(client, state);
         await this.cancel(client, state, "AUDIT_ARCHIVE_RETRY_SPLIT", deadline);
         return;
@@ -247,7 +256,9 @@ export class PostgresAuditArchiveWorker {
           await writer.read(locationId, marker, 64);
           staged = true;
         } catch (error) {
-          if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+          if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
+            throw error;
+          }
         }
         if (staged) {
           await this.abandonForSplit(client, state, false);
@@ -258,7 +269,10 @@ export class PostgresAuditArchiveWorker {
         return;
       }
       const protectedSources = await this.protectedSources(client, state.job_ids!);
-      if (protectedSources.reduce((n, d) => n + (d.sealed?.byteLength ?? 0), 0) > MAX_PROTECTED_BATCH_BYTES) {
+      if (
+        protectedSources.reduce((n, d) => n + (d.sealed?.byteLength ?? 0), 0) >
+        (this.options.protectedBatchBytes ?? MAX_PROTECTED_BATCH_BYTES)
+      ) {
         await this.abandonForSplit(client, state);
         await this.cancel(client, state, "AUDIT_ARCHIVE_RETRY_SPLIT", deadline);
         return;
@@ -404,7 +418,7 @@ export class PostgresAuditArchiveWorker {
             "code" in error &&
             error.code === "AUDIT_ARCHIVE_SOURCE_CHANGED"
           ) {
-            await this.cancel(client, state);
+            await this.cancel(client, state, "AUDIT_ARCHIVE_SOURCE_CHANGED", deadline);
             return;
           }
           throw error;
@@ -498,13 +512,25 @@ export class PostgresAuditArchiveWorker {
       s.volume_verified = true;
     }
   }
-  private async protectedSize(c: pg.PoolClient, ids: string[]): Promise<number> {
-    const r = await c.query<{ bytes: string }>(`SELECT coalesce(sum(p.stored_bytes),0)::text AS bytes FROM occ.audit_content_descriptors d JOIN occ.audit_content_payloads p USING(ref) WHERE d.event_id=ANY($1::text[]) AND d.removed_at IS NULL AND d.expires_at>clock_timestamp()`, [ids]);
+  private async protectedSize(
+    c: pg.PoolClient,
+    ids: string[],
+  ): Promise<{ bytes: number; orphan: boolean }> {
+    const r = await c.query<{ bytes: string; orphan: boolean }>(
+      `SELECT coalesce(sum(p.stored_bytes),0)::text AS bytes,coalesce(bool_or(p.ref IS NULL),false) AS orphan FROM occ.audit_content_descriptors d LEFT JOIN occ.audit_content_payloads p USING(ref) WHERE d.event_id=ANY($1::text[]) AND d.ref IS NOT NULL AND d.removed_at IS NULL AND d.expires_at>clock_timestamp()`,
+      [ids],
+    );
     const bytes = Number(r.rows[0]?.bytes);
-    return Number.isSafeInteger(bytes) && bytes >= 0 ? bytes : MAX_PROTECTED_BATCH_BYTES + 1;
+    return {
+      bytes: Number.isSafeInteger(bytes) && bytes >= 0 ? bytes : MAX_PROTECTED_BATCH_BYTES + 1,
+      orphan: r.rows[0]?.orphan === true,
+    };
   }
   private async abandonForSplit(c: pg.PoolClient, s: StateRow, split = true) {
-    await c.query(`UPDATE occ.audit_archive_state SET job_abandon=true,batch_rows=CASE WHEN $3 THEN greatest(1,least(batch_rows,cardinality(job_ids))/2) ELSE batch_rows END WHERE installation_id=$1 AND job_id=$2 AND batch_id IS DISTINCT FROM $2::uuid`, [s.installation_id,s.job_id,split]);
+    await c.query(
+      `UPDATE occ.audit_archive_state SET job_abandon=true,batch_rows=CASE WHEN $3 THEN greatest(1,least(batch_rows,cardinality(job_ids))/2) ELSE batch_rows END WHERE installation_id=$1 AND job_id=$2 AND batch_id IS DISTINCT FROM $2::uuid`,
+      [s.installation_id, s.job_id, split],
+    );
     s.job_abandon = true;
   }
   private async protectedSources(c: pg.PoolClient, ids: string[]): Promise<ProtectedSource[]> {
@@ -608,11 +634,11 @@ export class PostgresAuditArchiveWorker {
       },
     };
     const reader = old ? createArchiveCatalogReader(boundedReader, old) : undefined;
-    const sizes = await c.query<{ event_id: string; bytes: string }>(
-      `SELECT d.event_id,sum(p.stored_bytes)::text AS bytes FROM occ.audit_content_descriptors d JOIN occ.audit_content_payloads p USING(ref) WHERE d.event_id=ANY($1::text[]) AND d.removed_at IS NULL AND d.expires_at>clock_timestamp() GROUP BY d.event_id`,
+    const sizes = await c.query<{ event_id: string; bytes: string; orphan: boolean }>(
+      `SELECT d.event_id,coalesce(sum(p.stored_bytes),0)::text AS bytes,bool_or(p.ref IS NULL) AS orphan FROM occ.audit_content_descriptors d LEFT JOIN occ.audit_content_payloads p USING(ref) WHERE d.event_id=ANY($1::text[]) AND d.ref IS NOT NULL AND d.removed_at IS NULL AND d.expires_at>clock_timestamp() GROUP BY d.event_id`,
       [result.rows.map((r) => r.id)],
     );
-    const byId = new Map(sizes.rows.map((r) => [r.event_id, Number(r.bytes)]));
+    const byId = new Map(sizes.rows.map((r) => [r.event_id, r]));
     const selected: ArchiveRecord[] = [];
     let bytes = 0;
     let last = result.rows[0]!;
@@ -626,8 +652,14 @@ export class PostgresAuditArchiveWorker {
         }
         const existing = reader ? await reader.find(scope(row), row.id) : undefined;
         if (!existing || existing.protectedFormat !== 1) {
-          const size = byId.get(row.id) ?? 0;
-          if (bytes + size > MAX_PROTECTED_BATCH_BYTES) {
+          const source = byId.get(row.id);
+          if (source?.orphan) {
+            this.failure("AUDIT_ARCHIVE_RETRY_DEFERRED");
+            last = row;
+            continue;
+          }
+          const size = Number(source?.bytes ?? 0);
+          if (bytes + size > (this.options.protectedBatchBytes ?? MAX_PROTECTED_BATCH_BYTES)) {
             if (!selected.length) {
               this.failure("AUDIT_ARCHIVE_RETRY_DEFERRED");
               last = row;
