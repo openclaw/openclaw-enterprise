@@ -60,7 +60,7 @@ import { emitOccLogEvent, type OccLogger } from "../logging.ts";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** The selected TokenService must be able to read the bound value for Compute. */
+/** The Worker must be able to read the bound value for Compute. */
 export function gatewayStartupSourceDelivery(
   drivers: InstallationRuntimeDrivers | undefined,
 ): (compute: ComputeDriver, owner: TokenServiceDriver) => boolean {
@@ -153,10 +153,18 @@ export async function installTokenServiceDriver(
   const policy = live ?? githubApp;
   if (selection.implementation === OpenShellTokenServiceDriver.implementation) {
     const backend = drivers.openShellTokenServiceBackend;
-    if (!backend || pair?.kind !== "openshell") {
-      throw new Error("The OpenShell TokenService requires its paired native Credential Proxy.");
+    if (!backend || backend.drivers.token_service !== selection.id) {
+      throw new Error("The OpenShell TokenService requires its configured Backend.");
     }
-    const { proxy: delivery } = pair;
+    const proxy = pair?.kind === "openshell" ? pair.proxy : undefined;
+    if (
+      delivery !== proxy ||
+      (proxy && !proxy.canAttachNativeSources(drivers.sandboxDriver, backend))
+    ) {
+      throw new Error(
+        "OpenShell native delivery requires the Sandbox and Proxy on the same Backend.",
+      );
+    }
     const storeIdentity = await OpenShellTokenServiceDriver.readStoreIdentity(
       backend,
       AbortSignal.timeout(30_000),
@@ -171,7 +179,7 @@ export async function installTokenServiceDriver(
       backend,
       storeIdentity,
       state,
-      credentialProxy: delivery,
+      ...(proxy && { credentialProxy: proxy }),
       ...(options.githubAppIssuerOptions && {
         githubAppIssuerOptions: options.githubAppIssuerOptions,
       }),
@@ -187,7 +195,7 @@ export async function installTokenServiceDriver(
         return placed;
       },
     });
-    delivery.bindNativeSourceResolver((sourceRef, signal, purpose) =>
+    proxy?.bindNativeSourceResolver((sourceRef, signal, purpose) =>
       owner.resolveNativeProvider(
         { sourceRef, tokenServiceInstanceId: instanceId },
         signal,

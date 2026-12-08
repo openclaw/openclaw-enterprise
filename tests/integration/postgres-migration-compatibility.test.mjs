@@ -1745,7 +1745,7 @@ async function canonicalData(db) {
     agent_revisions: ["gateway_managed_mode"],
     controller_work: ["work_kind", "audit_attempt_id"],
     installation: ["github_policy_version"],
-    namespaces: ["participants_ran"],
+    namespaces: ["participants_ran", "cleanup_owner"],
   };
   const hasPresets =
     (await db.app.query("SELECT to_regclass('occ.presets') AS relation")).rows[0].relation !== null;
@@ -1893,8 +1893,9 @@ test(
       [122, "preStrandsBoxGitHubRepositoryReads"],
       [123, "preSandboxPolicyCapacity"],
       [124, "preSandboxDeploymentNetworkGrants"],
-      [125, "preHarnessCredentialSources"],
-      [126, "preNamespaceSecretRetirement"],
+      [125, "preNamespaceCleanupOwner"],
+      [126, "preHarnessCredentialSources"],
+      [127, "preNamespaceSecretRetirement"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2322,7 +2323,7 @@ test(
   async (context) => {
     const fixture = await migrationHistoryFixture();
     for (const owner of ["draft", "queued", "revision", "preset"]) {
-      const db = await historyDatabase(context, fixture, `harness_${owner}`, { prefix: 125 });
+      const db = await historyDatabase(context, fixture, `harness_${owner}`, { prefix: 126 });
       if (owner === "preset") {
         const namespaceId = `ns_${randomUUID()}`;
         await db.app.query(
@@ -3836,8 +3837,9 @@ test(
       [122, "preStrandsBoxGitHubRepositoryReads"],
       [123, "preSandboxPolicyCapacity"],
       [124, "preSandboxDeploymentNetworkGrants"],
-      [125, "preHarnessCredentialSources"],
-      [126, "preNamespaceSecretRetirement"],
+      [125, "preNamespaceCleanupOwner"],
+      [126, "preHarnessCredentialSources"],
+      [127, "preNamespaceSecretRetirement"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -5776,7 +5778,7 @@ test(
       ok: false,
       code: "MIGRATION_NAMESPACE_SECRETS_REMAIN",
     });
-    await installCanonicalPrefix(db, 126, { from: 94 });
+    await installCanonicalPrefix(db, 127, { from: 94 });
     assert.deepEqual(
       (
         await db.app.query(
@@ -6734,8 +6736,9 @@ test(
       [122, "preStrandsBoxGitHubRepositoryReads"],
       [123, "preSandboxPolicyCapacity"],
       [124, "preSandboxDeploymentNetworkGrants"],
-      [125, "preHarnessCredentialSources"],
-      [126, "preNamespaceSecretRetirement"],
+      [125, "preNamespaceCleanupOwner"],
+      [126, "preHarnessCredentialSources"],
+      [127, "preNamespaceSecretRetirement"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6906,8 +6909,9 @@ test(
       [122, "preStrandsBoxGitHubRepositoryReads"],
       [123, "preSandboxPolicyCapacity"],
       [124, "preSandboxDeploymentNetworkGrants"],
-      [125, "preHarnessCredentialSources"],
-      [126, "preNamespaceSecretRetirement"],
+      [125, "preNamespaceCleanupOwner"],
+      [126, "preHarnessCredentialSources"],
+      [127, "preNamespaceSecretRetirement"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7637,8 +7641,9 @@ test(
       [122, "preStrandsBoxGitHubRepositoryReads"],
       [123, "preSandboxPolicyCapacity"],
       [124, "preSandboxDeploymentNetworkGrants"],
-      [125, "preHarnessCredentialSources"],
-      [126, "preNamespaceSecretRetirement"],
+      [125, "preNamespaceCleanupOwner"],
+      [126, "preHarnessCredentialSources"],
+      [127, "preNamespaceSecretRetirement"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7683,7 +7688,9 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
-                [126, "DROP TABLE"],
+                [127, "DROP TABLE"],
+                [126, "ALTER TABLE"],
+                [125, "GRANT"],
                 [123, "ALTER TABLE"],
                 [122, "CREATE FUNCTION"],
                 [121, "CREATE FUNCTION"],

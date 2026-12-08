@@ -274,7 +274,12 @@ export function validNamespaceLifecycleHooks(value: unknown): value is Namespace
   return (
     typeof hooks.ensureNamespace === "function" &&
     (hooks.deleteNamespace === undefined || typeof hooks.deleteNamespace === "function") &&
-    Object.keys(hooks).every((key) => key === "ensureNamespace" || key === "deleteNamespace")
+    (hooks.cleanupIdentity === undefined ||
+      (typeof hooks.cleanupIdentity === "function" &&
+        typeof hooks.deleteNamespace === "function")) &&
+    Object.keys(hooks).every(
+      (key) => key === "ensureNamespace" || key === "deleteNamespace" || key === "cleanupIdentity",
+    )
   );
 }
 

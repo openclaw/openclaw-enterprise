@@ -22,7 +22,11 @@ import {
 
 import { posix } from "node:path";
 import { randomUUID } from "node:crypto";
-import { OpenShellGatewayUnavailableError } from "../../../backends/openshell/gateway-errors.ts";
+import { namespaceIdentityRefusal } from "../../../backends/openshell/gateway-errors.ts";
+import {
+  ensureOpenShellWorkspace,
+  removeOpenShellWorkspace,
+} from "../../../backends/openshell/workspace.ts";
 import {
   validateNamespaceGatewayResources,
   reconcileNamespaceGateway,
@@ -148,10 +152,12 @@ import type {
   SandboxHarnessLostCode,
 } from "@openclaw-enterprise/contracts";
 import {
+  OpenShellBackendConfigurationFailure,
+  adoptedPlacementTooLong,
   isOpenShellProviderName,
   openShellProviderName,
   openShellSourceCredentialEnvironment,
-  openShellWorkspaceName,
+  openShellWorkspaceName as workspaceName,
   type OpenShellGateway,
 } from "../../../backends/openshell/backend.ts";
 import {
@@ -165,11 +171,9 @@ import {
   type OpenShellStoredProviderProfile,
   type OpenShellSandboxCreateRequest,
   type OpenShellSandboxResponse,
-  type OpenShellWorkspaceResponse,
   OpenShellRequestReplayRefusedError,
   OpenShellProviderAlreadyExistsError,
   OpenShellSandboxAlreadyExistsError,
-  OpenShellWorkspaceAlreadyExistsError,
   toProtobufStruct,
 } from "../../../backends/openshell/gateway-client.ts";
 import { OpenShellServiceTransportError } from "../../../backends/openshell/service-transport.ts";
@@ -291,29 +295,12 @@ const GRPC_NOT_FOUND = 5;
 const GRPC_PERMISSION_DENIED = 7;
 const GRPC_UNAUTHENTICATED = 16;
 
-/**
- * OpenShell's refusal of OCC's own gateway identity during a Namespace step, which the
- * gateway client passes through as the raw gRPC error: retrying cannot help until an
- * operator fixes the identity's token or permissions, so Compute fails the step at once
- * instead of spending attempts on it, and its reason names the gRPC code (finding 1390).
- * UNAVAILABLE and DEADLINE_EXCEEDED keep their retryable gateway failure.
- */
 function namespaceRefusal(error: unknown): unknown {
-  const record = asRecord(error);
-  // grpc-js ServiceError: a numeric status code and a string details field.
-  const code = typeof record?.details === "string" ? record.code : undefined;
-  const name =
-    code === GRPC_PERMISSION_DENIED
-      ? "PERMISSION_DENIED"
-      : code === GRPC_UNAUTHENTICATED
-        ? "UNAUTHENTICATED"
-        : undefined;
-  return name === undefined
-    ? error
-    : new SandboxNamespaceRefusedError(
-        `OpenShell refused the controller gateway identity with gRPC ${name}.`,
-        { cause: error },
-      );
+  const reason =
+    error instanceof OpenShellBackendConfigurationFailure
+      ? error.message
+      : namespaceIdentityRefusal(error);
+  return reason === undefined ? error : new SandboxNamespaceRefusedError(reason, { cause: error });
 }
 
 const NETWORK_TLS_MODES: Readonly<
@@ -1170,45 +1157,6 @@ function harnessWebSocketUrl(value: unknown): string {
 
 function namespaceName(namespace: Readonly<Namespace>): string {
   return nonempty(namespace.name, "Kubernetes namespace name");
-}
-
-export function workspaceName(namespace: Readonly<Namespace>): string {
-  return openShellWorkspaceName(namespace);
-}
-
-export function workspaceLabels(namespace: Readonly<Namespace>): Readonly<Record<string, string>> {
-  return Object.freeze({
-    [OPENSHELL_MANAGED_BY_LABEL]: OPENSHELL_MANAGED_BY,
-    [OPENSHELL_NAMESPACE_ID_LABEL]: nonempty(namespace.id, "OCC Namespace ID"),
-  });
-}
-
-export function verifyWorkspaceOwnership(
-  workspace: OpenShellWorkspaceResponse,
-  namespace: Readonly<Namespace>,
-): void {
-  const expectedName = workspaceName(namespace);
-  const expectedLabels = workspaceLabels(namespace);
-  if (
-    workspace.name !== expectedName ||
-    Object.entries(expectedLabels).some(([key, value]) => workspace.labels[key] !== value)
-  ) {
-    throw new OpenShellSandboxConfigurationFailure(
-      `Refusing OpenShell Workspace ${workspace.name} without exact OCC Namespace ownership.`,
-    );
-  }
-}
-
-export function verifyActiveWorkspace(
-  workspace: OpenShellWorkspaceResponse,
-  namespace: Readonly<Namespace>,
-): void {
-  verifyWorkspaceOwnership(workspace, namespace);
-  if (workspace.phase !== "WORKSPACE_PHASE_ACTIVE" && workspace.phase !== 1) {
-    throw new OpenShellSandboxConfigurationFailure(
-      `OpenShell Workspace ${workspace.name} is not active.`,
-    );
-  }
 }
 
 function resourceNamespace(resource: KubernetesNamespacedResource): string | undefined {
@@ -3357,14 +3305,22 @@ export class OpenShellSandboxDriver implements SandboxDriver {
 
   async ensureNamespace(context: SandboxNamespaceContext): Promise<void> {
     try {
-      await this.ensureNamespaceWorkspace(context);
+      this.requireLegacyIntegration("ensure a Namespace");
+      const name = workspaceName(context.namespace);
+      if (this.options.integrationMode !== "service") {
+        await this.ensureNamespaceWorkspace(context);
+      }
+      await ensureOpenShellWorkspace(
+        this.gatewayClientForNamespace(name),
+        context.namespace,
+        context.signal,
+      );
     } catch (error) {
       throw namespaceRefusal(error);
     }
   }
 
   private async ensureNamespaceWorkspace(context: SandboxNamespaceContext): Promise<void> {
-    this.requireLegacyIntegration("ensure a Namespace");
     const namespace = namespaceName(context.namespace);
     if (this.options.gateway.namespaceGatewayResources !== undefined) {
       const placement = this.backend.client.placement(namespace);
@@ -3469,30 +3425,6 @@ export class OpenShellSandboxDriver implements SandboxDriver {
     if (this.options.gateway.readiness !== undefined) {
       await waitForGatewayReadiness(context, this.options.gateway.readiness);
     }
-    const client = this.gatewayClientForNamespace(namespace);
-    await client.health(context.signal);
-    const name = workspaceName(context.namespace);
-    let workspace = await client.getWorkspace(name, context.signal);
-    if (workspace === undefined) {
-      try {
-        workspace = await client.createWorkspace(
-          name,
-          workspaceLabels(context.namespace),
-          context.signal,
-        );
-      } catch (error) {
-        if (!(error instanceof OpenShellWorkspaceAlreadyExistsError)) {
-          throw error;
-        }
-        workspace = await client.getWorkspace(name, context.signal);
-        if (workspace === undefined) {
-          throw new OpenShellSandboxConfigurationFailure(
-            `OpenShell Workspace ${name} disappeared during creation.`,
-          );
-        }
-      }
-    }
-    verifyActiveWorkspace(workspace, context.namespace);
   }
 
   async provisionHarness(context: SandboxHarnessContext): Promise<SandboxResourceRef> {
@@ -4601,6 +4533,9 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       return;
     }
     this.requireLegacyIntegration("clean up a Namespace");
+    if (adoptedPlacementTooLong(context.namespace)) {
+      return;
+    }
     const namespace = namespaceName(context.namespace);
     const managedResources = this.options.gateway.namespaceGatewayResources;
     // Compute removes the backing namespace asynchronously after provider cleanup. Its
@@ -4627,41 +4562,26 @@ export class OpenShellSandboxDriver implements SandboxDriver {
       context.signal.throwIfAborted();
       gatewayAvailable = pods.items.some((pod) => podReady(pod as ConfigurationRecord));
     }
-    let workspace;
     if (gatewayAvailable) {
-      try {
-        workspace = await client.getWorkspace(workspaceName(context.namespace), context.signal);
-      } catch (error) {
-        context.signal.throwIfAborted();
-        // A managed gateway and its state belong entirely to this Namespace. An unavailable
-        // transport must not strand their teardown; authorization and provider refusals still fail.
-        if (
-          managedResources === undefined ||
-          !(error instanceof OpenShellGatewayUnavailableError)
-        ) {
-          throw error;
-        }
-      }
-    }
-    if (workspace !== undefined) {
-      // A prior delete can have reached TERMINATING before its response was lost.
-      // Ownership remains the cleanup boundary, and DeleteWorkspace is idempotent.
-      verifyWorkspaceOwnership(workspace, context.namespace);
-      const providers = await client.listProviders(workspace.name, context.signal);
-      for (const provider of providers) {
-        if (
-          Object.values(RUNTIME_PROFILE_IDS).some((id) => provider.type === id) &&
-          provider.labels[OPENSHELL_MANAGED_BY_LABEL] === OPENSHELL_MANAGED_BY &&
-          provider.labels[OPENSHELL_NAMESPACE_ID_LABEL] === context.namespace.id
-        ) {
-          await client.deleteProvider(workspace.name, provider.name, context.signal);
-        }
-      }
-      for (const profileId of Object.values(RUNTIME_PROFILE_IDS)) {
-        await this.deleteRuntimeProfileIfUnused(client, workspace.name, profileId, context.signal);
-      }
-      await client.deleteWorkspace(workspace.name, context.signal);
-      if ((await client.getWorkspace(workspace.name, context.signal)) !== undefined) {
+      const removed = await removeOpenShellWorkspace(client, context.namespace, context.signal, {
+        namespaceOwnsGateway: managedResources !== undefined,
+        beforeDelete: async (name) => {
+          const providers = await client.listProviders(name, context.signal);
+          for (const provider of providers) {
+            if (
+              Object.values(RUNTIME_PROFILE_IDS).some((id) => provider.type === id) &&
+              provider.labels[OPENSHELL_MANAGED_BY_LABEL] === OPENSHELL_MANAGED_BY &&
+              provider.labels[OPENSHELL_NAMESPACE_ID_LABEL] === context.namespace.id
+            ) {
+              await client.deleteProvider(name, provider.name, context.signal);
+            }
+          }
+          for (const profileId of Object.values(RUNTIME_PROFILE_IDS)) {
+            await this.deleteRuntimeProfileIfUnused(client, name, profileId, context.signal);
+          }
+        },
+      });
+      if (!removed) {
         throw new SandboxNamespacePendingError();
       }
     }

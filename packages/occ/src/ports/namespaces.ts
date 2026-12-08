@@ -22,6 +22,8 @@ export interface PersistedNamespace extends Namespace {
    * run and hold effects outside the backing namespace.
    */
   readonly participantsRan?: boolean;
+  /** Fingerprint of the original cleanup owner and placement, when required. */
+  readonly cleanupOwner?: string;
 }
 
 /**
@@ -29,7 +31,12 @@ export interface PersistedNamespace extends Namespace {
  * Owns the strip list so every `PersistedNamespace` consumer projects the same shape.
  */
 export function publicNamespaceShape(record: Readonly<PersistedNamespace>): Readonly<Namespace> {
-  const { participantsRan: _participantsRan, deletedAt: _deletedAt, ...namespace } = record;
+  const {
+    participantsRan: _participantsRan,
+    cleanupOwner: _cleanupOwner,
+    deletedAt: _deletedAt,
+    ...namespace
+  } = record;
   return immutableCopy(namespace);
 }
 
@@ -52,10 +59,9 @@ export interface NamespaceRepository extends NamespaceReadRepository {
     next: NamespaceStatus,
   ): Promise<Readonly<PersistedNamespace> | undefined>;
   /**
-   * Record durably that participants may hold effects for this Namespace. Idempotent: it only
-   * ever sets the fact, never clears it.
+   * Record possible participant effects before setup. Retries must supply the same owner.
    */
-  noteParticipantsRan(namespaceId: string): Promise<void>;
+  noteParticipantsRan(namespaceId: string, cleanupOwner?: string): Promise<void>;
   markNamespaceDeleted(
     namespaceId: string,
     deletedAt: string,

@@ -254,9 +254,12 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preSandboxDeploymentNetworkGrants";
   }
   if (count === 125 && completedCount > 125) {
-    return "preHarnessCredentialSources";
+    return "preNamespaceCleanupOwner";
   }
   if (count === 126 && completedCount > 126) {
+    return "preHarnessCredentialSources";
+  }
+  if (count === 127 && completedCount > 127) {
     return "preNamespaceSecretRetirement";
   }
   if (count === completedCount) {
