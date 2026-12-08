@@ -168,7 +168,7 @@ export interface ControllerOptions extends CredentialDeliveryPolicy {
         signal: AbortSignal,
       ) => Promise<void>)
     | undefined;
-  /** Code-only qualification of the selected Gateway Source delivery composition. */
+  /** Checks whether OCC can read a Source for direct delivery with the selected Compute. */
   readonly gatewayStartupSourceDelivery?: (
     compute: ComputeDriver,
     owner: TokenServiceDriver,
@@ -845,7 +845,7 @@ export function createControllerComposition(
     sandboxDriver: sandboxPolicyOperations.sandboxDriver,
     tokenServiceDriver: () =>
       drivers.hasSelection("token_service") ? drivers.selectedDriver("token_service") : undefined,
-    supportsEmbeddedModelSources(owner) {
+    supportsStartupModelSources(owner) {
       const compute = drivers.selection("compute")?.driver as ComputeDriver | undefined;
       return (
         compute !== undefined && options.gatewayStartupSourceDelivery?.(compute, owner) === true
@@ -876,7 +876,7 @@ export function createControllerComposition(
       options.gatewayStartupSourceDelivery?.(compute, owner) !== true
     ) {
       throw new ResourceStateConflictError(
-        "The selected Compute and TokenService do not support Gateway Source delivery for this binding. If your TokenService requires an operator certificate, configure it for the API and Worker.",
+        "The selected Compute and TokenService do not support direct Source delivery for this binding. For OpenShell, configure operator TLS. The Worker needs the operator certificate to stage a copy. API operations that read values also need it.",
       );
     }
     return { owner, compute };

@@ -22,7 +22,7 @@ interface InstallationCapabilityDependencies {
   readonly enabledPluginDrivers: () => readonly PluginDriver[];
   readonly sandboxDriver: () => SandboxDriver | undefined;
   readonly tokenServiceDriver: () => TokenServiceDriver | undefined;
-  readonly supportsEmbeddedModelSources: (owner: TokenServiceDriver) => boolean;
+  readonly supportsStartupModelSources: (owner: TokenServiceDriver) => boolean;
   readonly modelCredentialSourcePresets: () => InstallationCapabilities["modelCredentialSourcePresets"];
 }
 
@@ -32,14 +32,15 @@ function readModelCapabilities(
 ) {
   const openclaw = openClawExecutionModes(nativeWorkerSupport, dependencies.sandboxDriver);
   const owner = dependencies.tokenServiceDriver();
-  const embeddedModelSources =
-    openclaw.executionModes.includes("embedded") &&
-    owner &&
-    dependencies.supportsEmbeddedModelSources(owner);
-  const dedicatedModelDelivery =
+  // Direct and interceptor startup both need a readable copy. A native Proxy
+  // can deliver a Provider credential without giving OCC that access.
+  const startup = owner && dependencies.supportsStartupModelSources(owner);
+  const embeddedModelSources = startup && openclaw.executionModes.includes("embedded");
+  const placement =
     owner && !openclaw.sandboxDriverUnavailable
       ? dependencies.dedicatedModelDelivery?.(dependencies.sandboxDriver())
       : undefined;
+  const dedicatedModelDelivery = placement === "proxy" || startup ? placement : undefined;
   const deviceAuthorization =
     typeof owner?.startDeviceAuthorization === "function" &&
     typeof owner.pollDeviceAuthorization === "function";

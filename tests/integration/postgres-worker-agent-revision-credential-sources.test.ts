@@ -420,11 +420,20 @@ cases.revisionTest(
       channelRuntime: true,
       privateStatus: true,
     });
+    const delivery = async () =>
+      (await controller.getNamespaceAgentCapabilities(fixture.actor.id, namespaceId))
+        .dedicatedModelDelivery;
+    assert.equal(await delivery(), "direct");
     controller.registerDriver(otherCompute);
     controller.selectDriver("compute", otherCompute.id);
     try {
+      assert.equal(
+        await delivery(),
+        undefined,
+        "do not offer a startup copy that admission will refuse",
+      );
       await assert.rejects(controller.provisionAgent(callerId, request()), {
-        message: /do not support Gateway Source delivery/,
+        message: /do not support direct Source delivery/,
       });
       assert.deepEqual(effects, { providerCalls: 0, botCustodyReads: 0, appCustodyReads: 0 });
     } finally {
