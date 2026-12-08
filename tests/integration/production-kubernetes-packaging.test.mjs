@@ -91,14 +91,7 @@ test("the chart configures API disclosure independently of private Gateway HTTPS
     { audit: true, routing: true, apiPort: 10445, metricsPort: 10446, listenerPort: 10447 },
     { audit: true, routing: false, strict: true },
   ];
-  for (const {
-    audit,
-    apiPort,
-    metricsPort,
-    routing,
-    listenerPort,
-    strict = false,
-  } of cases) {
+  for (const { audit, apiPort, metricsPort, routing, listenerPort, strict = false } of cases) {
     const privateAudit = audit && routing;
     const objects = await resources(
       (

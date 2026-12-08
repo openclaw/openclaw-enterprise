@@ -1426,7 +1426,10 @@ export function createOpenShellKubernetesFixture({
    * @param {string} namespace
    * @param {{ extraTrustPem?: string, upstreamProxy?: {url: string, noProxy: string, caPem: string} }} [options]
    */
-  async function installOpenShellGateway(namespace, { extraTrustPem, upstreamProxy, workspaceCaPem } = {}) {
+  async function installOpenShellGateway(
+    namespace,
+    { extraTrustPem, upstreamProxy, workspaceCaPem } = {},
+  ) {
     await applyOpenShellGatewayNetworkPolicies(namespace);
     await ensureOpenShellJwtSecret(namespace);
     const instance = openShellGatewayServiceName(namespace);

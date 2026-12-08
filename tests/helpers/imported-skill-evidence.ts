@@ -174,7 +174,7 @@ export async function verifyImportedSkill({
       "exec",
       workerName,
       "-n",
-      tenantNamespace,
+      harnessNamespace,
       "-c",
       "agent",
       "--",

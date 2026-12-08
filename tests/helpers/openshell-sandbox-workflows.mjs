@@ -4056,7 +4056,7 @@ async function assertToolUpstreamOutageFailsClosed(topology, replacementId) {
     "The relay must finish a failed dial to the unavailable upstream.",
   );
   await assertRead("recovered", receiptWhileDown);
-  const samePod = await waitForProviderHarnessPod(topology.placement, revision);
+  const samePod = await waitForManagedHarnessPod(topology.harnessNamespace, revision);
   assert.equal(samePod.metadata.uid, harnessPod.metadata.uid);
 }
 
