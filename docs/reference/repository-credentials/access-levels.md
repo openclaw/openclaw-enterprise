@@ -262,9 +262,13 @@ Agent additions and credential injection. Overlap with any injected host, port
 and path fails admission. Operators do not add these hosts to the Agent ceiling.
 
 Finding runs, jobs and signed URLs requires separate authenticated GitHub API
-access. Storage grants permit GET on any path of 141 exact hosts at TCP 443:
+access. New deployments permit GET on any path at TCP 443 for:
 `results-receiver.actions.githubusercontent.com` and
-`productionresultssa{0..19, 30..49, 100..199}.blob.core.windows.net`.
+`productionresultssa*.blob.core.windows.net`.
+The star matches zero or more characters within one DNS label, including the
+unsuffixed `productionresultssa` account. It does not match an extra DNS label.
+This prefix includes accounts outside the old inventory. GitHub’s exclusive
+ownership is unverified.
 They require no preceding redirect and do not bind a request to a run or
 repository. GitHub and its storage service authorize the download.
 
@@ -283,7 +287,7 @@ disables downloads entirely.
 Rules remain absent while idle and are removed with the repository binding,
 including Stop. Admission-only opt-outs preserve saved grants during recovery
 while Source, Namespace and Agent authority still covers the same repository.
-Recovery never expands the saved hosts or subject.
+Recovery retains exact grants in older revisions and never expands saved hosts or subjects.
 
 <a id="api-limits"></a>
 <a id="preview-namespace-limits"></a>

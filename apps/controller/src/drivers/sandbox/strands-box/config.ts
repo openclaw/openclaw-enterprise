@@ -1,3 +1,4 @@
+import { isLabelGlob } from "@openclaw-enterprise/contracts";
 import { githubGitOperations } from "../../repo/github/access/registry.ts";
 import { isIP } from "node:net";
 import { isDeepStrictEqual } from "node:util";
@@ -209,8 +210,20 @@ export const STOCK_HTTP_METHODS: ReadonlySet<string> = new Set<StockHttpMethod>(
 
 type StockHttpRequest = { method: StockHttpMethod; path: string; guardRepositoryRead?: boolean };
 
+/** Cedar's * crosses dots. The negative match fixes the number of DNS labels. */
+function hostPredicate(host: string): string {
+  if (!isLabelGlob(host)) {
+    throw new Error("Strands Box grants require supported DNS-label globs.");
+  }
+  if (!host.includes("*")) {
+    return `context.input.host == ${JSON.stringify(host)}`;
+  }
+  const extraLabel = Array.from({ length: host.split(".").length + 1 }, () => "*").join(".");
+  return `(context.input.host like ${JSON.stringify(host)} && !(context.input.host like ${JSON.stringify(extraLabel)}))`;
+}
+
 function endpointPermit(index: number, host: string, port: number, requestScope: string): string {
-  const endpoint = `context.input.host == ${JSON.stringify(host)} && context.input.port == ${port}`;
+  const endpoint = `${hostPredicate(host)} && context.input.port == ${port}`;
   return `// Installation-approved destination, including its HTTP authorization.
 @id("connect_${index}_${port}")
 permit (principal, action == Box::Action::"net:connect", resource)
@@ -226,7 +239,10 @@ function multiHostEndpointPermit(
   port: number,
   requestScope: string,
 ): string {
-  const endpoint = `${JSON.stringify(hosts)}.contains(context.input.host) && context.input.port == ${port}`;
+  const destinations = hosts.some((host) => host.includes("*"))
+    ? `(${hosts.map(hostPredicate).join(" || ")})`
+    : `${JSON.stringify(hosts)}.contains(context.input.host)`;
+  const endpoint = `${destinations} && context.input.port == ${port}`;
   return `// Installation-approved destinations, including their HTTP authorization.
 @id("connect_${index}_${port}")
 permit (principal, action == Box::Action::"net:connect", resource)

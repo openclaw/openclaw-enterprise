@@ -1,3 +1,4 @@
+export { isLabelGlob, hostPatternCovered, hostPatternsMayOverlap } from "./host-pattern.ts";
 import type { Static } from "typebox";
 
 import type { RuntimeAuditSource } from "./runtime-audit.ts";

@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
 updated: "2026-12-07"
-last_updated_session: "authoring-run/eff5aef4-4ca0-4db9-bb99-ed5941b4f42f"
+last_updated_session: "authoring-run/567d6ca4-7f2f-48e5-8b97-3147527d8f18"
 ---
 
 # Agent repository credential flow
@@ -358,6 +358,10 @@ Compute waits for owned Pods to stop and preserves Secrets used by Pods or curre
 Deletion checks ownership and UID. Routes and Deployments also require `resourceVersion`.
 Stop preserves newer resources. Cleanup retries partial failure. Service restart gives no revocation evidence.
 
+`github/actions-downloads.ts` declares storage patterns. Worker recovery uses
+`sandboxNetworkGrantsWithinCeiling` to retain saved exact hosts. See
+[destination scope and ownership limits](../reference/repository-credentials/access-levels.md#github-actions-download-egress).
+
 ## Debugging and Verification
 
 The [installation check](../snippets/openshell-quickstart/verify-github-installation.mts)
@@ -387,6 +391,8 @@ See [repository credential tests](../testing/repository-credentials.md).
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 17:12: Trace Driver wildcard admission and retention of saved exact grants. (authoring-run/567d6ca4-7f2f-48e5-8b97-3147527d8f18 - c9ae3a74883de99f8cd442c40d1fb2c42c981bca)
 
 - 2026-12-07 23:57: Consolidate GitHub admission and preserve Driver-specific request scopes. (authoring-run/eff5aef4-4ca0-4db9-bb99-ed5941b4f42f - 45525d29fc49348e8aa97db2f76f121643baaaae)
 

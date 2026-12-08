@@ -1,3 +1,4 @@
+import { hostPatternsMayOverlap } from "@openclaw-enterprise/contracts";
 import {
   sandboxDeploymentNetworkRequests,
   type SandboxDeploymentNetworkGrant,
@@ -508,7 +509,7 @@ export function supportsStockPolicy(
       if (
         prefixes.some(
           (cred) =>
-            cred.host === pubPrefix.host &&
+            hostPatternsMayOverlap(cred.host, pubPrefix.host) &&
             cred.port === pubPrefix.port &&
             pathPrefixCovers(cred.path, pubPrefix.path),
         )
@@ -524,7 +525,7 @@ export function supportsStockPolicy(
       ceiling: policy.networkAccessPolicy.allowed,
       targetMayHoldPlaceholders: true,
       sandbox: {
-        wildcards: false,
+        wildcards: true,
         portRanges: false,
         supportsAgentSubject: true,
         supportsNetworkPolicy: (network) => network.allowed.every(isAllowedNetworkMatch),

@@ -1,3 +1,4 @@
+import { sandboxNetworkGrantsWithinCeiling } from "@openclaw-enterprise/contracts";
 import {
   admitGitHubRepositoryCredentials,
   resolveGitHubRepositorySourceBinding,
@@ -7172,9 +7173,7 @@ export class ControllerWorker {
 
       if (
         !stagedRepositoryRequestsApproved(policy, repositoryBinding.bindingRef, matches) ||
-        !savedActionsDownloads.every((saved) =>
-          approvedActionsDownloads.some((allowed) => isDeepStrictEqual(saved, allowed)),
-        )
+        !sandboxNetworkGrantsWithinCeiling(savedActionsDownloads, approvedActionsDownloads)
       ) {
         throw new DependencyUnavailableError("The staged Repository policy is no longer approved.");
       }

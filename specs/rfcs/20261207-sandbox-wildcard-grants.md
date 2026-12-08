@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Not implemented
+implementation_status: Implemented
 author: kevinlin-openai
 ---
 
@@ -98,3 +98,24 @@ Submit this proposal before implementation. First verify native wildcard
 semantics, then update admission, ceilings, overlap checks, persistence and the
 GitHub declarations together. Update the owning Sandbox reference and flows.
 Record actual proof and unresolved runtime prerequisites here before handoff.
+
+### Implementation evidence
+
+Submitted in [#8456](https://github.com/openclaw/openclaw-enterprise/pull/8456)
+before code. The [Sandbox reference](../../docs/reference/drivers/sandbox.md#optional-network-policy-operations)
+and [policy flow](../../docs/flows/agent-sandbox-policy.md) describe the implementation.
+Both Drivers support a single star per DNS label and refuse recursive or other
+unsupported syntax. Existing exact revision grants remain unchanged.
+
+The pinned OpenShell v0.1.11 host matcher and Rego engine, and Box's pinned Cedar
+4.11.0 engine, passed prefix, zero-character, cross-label, suffix-lookalike and
+method predicate probes. PostgreSQL proof passed seven download cases, including
+both historical 141-host revisions, 21 ordinary policy cases and 65 migration
+restore checks. These tests use synthetic GitHub issuance; Worker Compute is
+stubbed for recovery qualification.
+
+Live Box execution could not start: the stock 0.3.3 containment trampoline reports
+`setgroups: Permission denied` on this host. No containment feature was disabled.
+Live log/artifact downloads and end-to-end native HTTPS enforcement remain
+unverified. Engine checks do not prove those outcomes. Build, typecheck, lint, formatting, documentation, OpenAPI and boundary checks
+passed. Final CI is pending.

@@ -5504,11 +5504,24 @@ interface ActionsAdmissionCase {
   };
   readonly allowActionsDownloads?: boolean;
   readonly recovery: boolean;
+  readonly legacyInventory?: boolean;
 }
 
 // Each Installation keeps one Credential Proxy selection. Configuration variants
 // therefore need separate disposable databases, not a live selection override.
 const actionsAdmissionCases: readonly ActionsAdmissionCase[] = [
+  {
+    name: "OpenShell exact-grant recovery after wildcard upgrade",
+    sandbox: "openshell",
+    recovery: true,
+    legacyInventory: true,
+  },
+  {
+    name: "Strands Box exact-grant recovery after wildcard upgrade",
+    sandbox: "box",
+    recovery: true,
+    legacyInventory: true,
+  },
   { name: "OpenShell admission and saved-policy recovery", sandbox: "openshell", recovery: true },
   {
     name: "Strands Box default admission and saved-policy recovery",
@@ -5670,6 +5683,50 @@ for (const scenario of actionsAdmissionCases) {
       });
 
       // 1) OpenShell: default-on with actions:read (ZERO Azure hosts in sandboxNetworkPolicyCeiling) + explicit opt-out.
+      const storageHosts = scenario.legacyInventory
+        ? [
+            "results-receiver.actions.githubusercontent.com",
+            ...[
+              [0, 19],
+              [30, 49],
+              [100, 199],
+            ].flatMap(([first, last]) =>
+              Array.from(
+                { length: last! - first! + 1 },
+                (_, index) => `productionresultssa${first! + index}.blob.core.windows.net`,
+              ),
+            ),
+          ]
+        : [...GITHUB_ACTIONS_DOWNLOAD_HOSTS];
+      const downloadHosts = new Set(storageHosts);
+      const expectedGrantCount = storageHosts.length;
+      // Seed the exact declaration shipped before wildcard support through real admission and persistence.
+      // Worker recovery below uses current GitHub authority and must retain these saved exact routes.
+      const admissionOptions = (runtime: Parameters<typeof installationControllerOptions>[0]) => {
+        const options = installationControllerOptions(runtime);
+        if (!scenario.legacyInventory) {
+          return options;
+        }
+        const admit = options.repositoryCredentialAdmission!;
+        return {
+          ...options,
+          repositoryCredentialAdmission: (input: Parameters<typeof admit>[0]) => {
+            const result = admit(input);
+            const first = result?.deploymentNetworkGrants?.[0];
+            return result && first
+              ? {
+                  ...result,
+                  deploymentNetworkGrants: storageHosts.map((host, index) => ({
+                    ...first,
+                    host,
+                    id: `github-actions-download-${index}`,
+                  })),
+                }
+              : result;
+          },
+        };
+      };
+
       const makeOpenShellRuntime = async (deploymentNetworkGrants?: boolean) => {
         const installation = structuredClone(baseInstallation);
         installation.drivers.compute.id = controller.selectedDriver("compute").id;
@@ -5733,7 +5790,7 @@ for (const scenario of actionsAdmissionCases) {
           controller.installation,
           {
             state,
-            ...installationControllerOptions(runtime),
+            ...admissionOptions(runtime),
             credentialSourceDelivery: delivery,
             namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
             backends: runtime.installation.backend,
@@ -5898,12 +5955,38 @@ for (const scenario of actionsAdmissionCases) {
           unit.revisions.findRevision(namespaceId, osAgentId, osDeployRes.json().data.id),
         );
         assert.ok(osRev?.credentialDeployment);
-        assert.equal(osRev.sandboxPolicy?.deploymentGrants?.length, 141);
+        assert.equal(osRev.sandboxPolicy?.deploymentGrants?.length, expectedGrantCount);
         assert.equal(osRev.sandboxPolicy?.additions.length, 0);
-        const osActionsAllowed = osRev.credentialDeployment.networkAccessPolicy.allowed.filter(
-          (m) => GITHUB_ACTIONS_DOWNLOAD_HOSTS.has(m.host),
+        // Exercise the database constraint's predicate on a real persisted revision.
+        // Keep request membership intact so the refusal specifically protects credential overlap.
+        const stored = await pool.query(
+          "SELECT admitted_spec FROM occ.agent_revisions WHERE id = $1",
+          [osRev.id],
         );
-        assert.equal(osActionsAllowed.length, 141);
+        const spec = structuredClone(stored.rows[0].admitted_spec);
+        const checked = async (value: unknown) =>
+          (
+            await pool.query(
+              "SELECT occ.sandbox_deployment_network_grants_are_valid($1::jsonb) AS valid",
+              [JSON.stringify(value)],
+            )
+          ).rows[0].valid;
+        assert.equal(await checked(spec), true);
+        const oldHost = spec.sandbox_policy.deploymentGrants[0].host;
+        spec.sandbox_policy.deploymentGrants[0].host = "git*ub.com";
+        spec.credential_deployment.networkAccessPolicy.allowed.find(
+          (rule: { host: string }) => rule.host === oldHost,
+        ).host = "git*ub.com";
+        assert.equal(
+          await checked(spec),
+          false,
+          "a GET-only wildcard cannot overlap a credentialed Git host",
+        );
+
+        const osActionsAllowed = osRev.credentialDeployment.networkAccessPolicy.allowed.filter(
+          (m) => downloadHosts.has(m.host),
+        );
+        assert.equal(osActionsAllowed.length, expectedGrantCount);
         assert.ok(
           osActionsAllowed.every(
             (m) =>
@@ -5916,7 +5999,7 @@ for (const scenario of actionsAdmissionCases) {
         assert.equal(
           osRev.credentialDeployment.injectionPolicies
             .flatMap((p) => p.allowedRequests)
-            .some((m) => GITHUB_ACTIONS_DOWNLOAD_HOSTS.has(m.host)),
+            .some((m) => downloadHosts.has(m.host)),
           false,
         );
         const osRoutes = narrowOpenShellRepositoryRoutes(
@@ -5941,7 +6024,7 @@ for (const scenario of actionsAdmissionCases) {
         const osGroupRule = asRecord(
           asRecord(osPolicies.combined.network_policies)![osGroupRuleName!],
         );
-        assert.equal((osGroupRule?.endpoints as unknown[])?.length, 141);
+        assert.equal((osGroupRule?.endpoints as unknown[])?.length, expectedGrantCount);
         const osWithdrawn = stagedCredentialPolicies(
           { version: 1, network_policies: osRev.sandboxPolicy!.defaults },
           osRev,
@@ -5955,7 +6038,7 @@ for (const scenario of actionsAdmissionCases) {
         );
 
         // OpenShell explicit opt-out (deploymentNetworkGrants: false):
-        // (a) Recovering the already-persisted osRev under the opt-out Worker preserves its 141 frozen hosts.
+        // (a) Recovering the already-persisted osRev under the opt-out Worker preserves its 2 frozen hosts.
         // (b) Admitting a new revision under deploymentNetworkGrants: false persists 0 Actions download hosts.
         const openShellOptOut = await makeOpenShellRuntime(false);
         await reconcileSavedRevisionWithWorker(openShellOptOut.runtime, osRev);
@@ -5989,7 +6072,7 @@ for (const scenario of actionsAdmissionCases) {
         assert.ok(osOptOutRev?.credentialDeployment);
         assert.equal(
           osOptOutRev.credentialDeployment.networkAccessPolicy.allowed.some((m) =>
-            GITHUB_ACTIONS_DOWNLOAD_HOSTS.has(m.host),
+            downloadHosts.has(m.host),
           ),
           false,
         );
@@ -5998,7 +6081,7 @@ for (const scenario of actionsAdmissionCases) {
       }
 
       // 2) Strands Box: stock Box defaults to public-https-443 (with omitted egressMode & excludedCidrs),
-      //    persisting 141 subject:"agent" GET-only hosts by default under existing migrations 0101+0103;
+      //    persisting 2 subject:"agent" GET-only hosts by default under existing migrations 0101+0103;
       //    optional excludedCidrs works cleanly; allowActionsDownloads: false and pinned-endpoints omit them.
       const boxOptions = boxSelection(k8sNamespace, "amd64");
       const boxBaseInstallation = structuredClone(baseInstallation);
@@ -6091,7 +6174,7 @@ for (const scenario of actionsAdmissionCases) {
           controller.installation,
           {
             state,
-            ...installationControllerOptions(runtime),
+            ...admissionOptions(runtime),
             credentialSourceDelivery: delivery,
             namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
             backends: runtime.installation.backend,
@@ -6178,12 +6261,12 @@ for (const scenario of actionsAdmissionCases) {
         scenario.allowActionsDownloads === false ||
         scenario.network?.egressMode === "pinned-endpoints"
           ? 0
-          : 141;
+          : expectedGrantCount;
       assert.equal(boxPublicRev.sandboxPolicy?.deploymentGrants?.length ?? 0, expectedDownloads);
       assert.equal(boxPublicRev.sandboxPolicy?.additions.length, 0);
       const boxActionsAllowed =
         boxPublicRev.credentialDeployment!.networkAccessPolicy.allowed.filter((m) =>
-          GITHUB_ACTIONS_DOWNLOAD_HOSTS.has(m.host),
+          downloadHosts.has(m.host),
         );
       assert.equal(boxActionsAllowed.length, expectedDownloads);
       assert.ok(
@@ -6194,13 +6277,17 @@ for (const scenario of actionsAdmissionCases) {
       assert.equal(
         boxPublicRev
           .credentialDeployment!.injectionPolicies.flatMap((p) => p.allowedRequests)
-          .some((m) => GITHUB_ACTIONS_DOWNLOAD_HOSTS.has(m.host)),
+          .some((m) => downloadHosts.has(m.host)),
         false,
       );
       const compiledBox = compileStockRoutes(boxPublicRev.credentialDeployment!);
       assert.equal(
         compiledBox.routes.some((r) =>
-          r.policy.includes(".contains(context.input.host) && context.input.port == 443"),
+          r.policy.includes(
+            scenario.legacyInventory
+              ? ".contains(context.input.host) && context.input.port == 443"
+              : 'context.input.host like "productionresultssa*.blob.core.windows.net"',
+          ),
         ),
         expectedDownloads > 0,
       );
@@ -6229,7 +6316,7 @@ for (const scenario of actionsAdmissionCases) {
       assert.equal(validateStockRevision(boxPublicRev, optedOutBoxConfig).sourceId, modelSourceId);
       await reconcileSavedRevisionWithWorker(boxOptOutForSameAgent.runtime, boxPublicRev);
       // Simulate completed Stop on the active revision, then deploy a fresh revision of the
-      // same Agent under allowActionsDownloads: false — the new revision must omit all 141 hosts.
+      // same Agent under allowActionsDownloads: false — the new revision must omit all 2 hosts.
       await pool.query(
         `UPDATE occ.agents
          SET active_revision_id = NULL, desired_runtime_state = 'stopped'
@@ -6252,7 +6339,7 @@ for (const scenario of actionsAdmissionCases) {
       assert.ok(boxSameAgentOptOutRev?.credentialDeployment);
       assert.equal(
         boxSameAgentOptOutRev.credentialDeployment.networkAccessPolicy.allowed.some((m) =>
-          GITHUB_ACTIONS_DOWNLOAD_HOSTS.has(m.host),
+          downloadHosts.has(m.host),
         ),
         false,
       );
