@@ -4409,9 +4409,8 @@ test("Workspace preserves focus on Deployment when the first version activates",
   const writes = apiRequests(page, fixture.origin);
   await page.evaluate(() => globalThis.document.fonts.ready);
   await strip.evaluate((node) => node.scrollIntoView({ block: "center", inline: "nearest" }));
-  await strip.getByRole("tab", { name: "Workspace files" }).focus();
-  await page.keyboard.press("ArrowRight");
-  await page.keyboard.press("ArrowRight");
+  // Reach Deployment with the keyboard without selecting it or depending on its distance from Workspace files.
+  await strip.getByRole("tab", { name: "Policy denials", exact: true }).press("ArrowRight");
   await nextFrames(page);
 
   const expectDeploymentFocus = async () => {
