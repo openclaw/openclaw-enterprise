@@ -706,7 +706,10 @@ export function createAgentLifecycle(
     }
     if (suffix === "/deploy" && method === "POST") {
       const development = optionalProperty(body, "development") === true;
-      if (!development && (saved.executionMode === "embedded" || scenario.dedicatedModelDelivery === "direct")) {
+      if (
+        !development &&
+        (saved.executionMode === "embedded" || scenario.dedicatedModelDelivery === "direct")
+      ) {
         const reason =
           saved.executionMode === "embedded"
             ? "Embedded Agents share the Gateway and its startup credentials."
