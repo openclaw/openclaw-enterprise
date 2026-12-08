@@ -221,6 +221,39 @@ the Gateway copy had the same SHA-256, and the bot replied in the thread with
 the file's line. After the grant, consent and test app were removed, Graph
 returned `403`.
 
+**2026-12-08, live rerun at `e36aa9dafc3f1e971af6d876ee1e2fb613ac976d`.** Disposable
+arm64 k3d clusters ran the Helm-installed OCC, PostgreSQL and Envoy with
+controller `sha256:cf490642…` and runtime `sha256:6e62838b…`. Microsoft Teams
+sent signed callbacks through a temporary Dev Tunnel to the `channels` domain
+of the shared public listener.
+
+- The Console deployed and redeployed a Teams Agent in development mode; the
+  bot replied in a personal chat on both revisions. A wrong password returned
+  `400 CHANNEL_CREDENTIAL_CREDENTIALS_REJECTED`, and the serving revision and
+  Gateway Pod stayed.
+- An allowed channel mention got a threaded reply. A denied sender's mention
+  reached the Gateway and got no reply in 90 seconds. The Team and channel keys
+  were native IDs.
+- Through Envoy, unsigned and reserved-identity callbacks returned `401`;
+  `GET`, a neighboring path and the native administration path returned `404`.
+  Agent deletion removed the Gateway Pod, the callback returned `404`, and the
+  Envoy egress policy returned to idle.
+- The credentialed Helm channel-egress case passed for Slack-only, Teams-only
+  and combined Agents, with cross-Agent and Harness listener denials and one
+  live Slack reply after cutover.
+- A Slack-only Agent read digits that only a PNG contained and returned the
+  same 1,002 bytes. Its Gateway had `HTTPS_PROXY`, `NO_PROXY`,
+  `NODE_USE_ENV_PROXY` and `OPENCLAW_PROXY_ACTIVE`. `files.slack.com` and
+  `slack-files.com` completed TLS through its Envoy listener, and direct
+  connections to both were denied.
+- Storybook was rebuilt at this commit.
+- Not rerun: the message without a mention, the callback for a second bot, the
+  inline image, the SharePoint file and the live directory lookups.
+
+First Agent Smoke passed in upstream CI at this commit. The Helm packaging and
+docs length checks failed there and are fixed at `2f4149ce66`, which
+regenerates the packaged OCC listener for `slack-files.com`.
+
 ## Change record
 
 - 2026-10-06: Created from the verified source baseline.
@@ -231,3 +264,4 @@ returned `403`.
 - 2026-12-01: Updated the design for the shared directory field, provider transport, callback route kind, Teams settings rules and Helm listener validation.
 - 2026-12-01: Recorded the live Teams, directory, Helm channel-egress and Storybook evidence at `5d79eef19`.
 - 2026-12-01: Recorded the SharePoint channel file download and narrowed the file hold to OneDrive chat files.
+- 2026-12-08: Recorded the live Teams, Slack file, Helm channel-egress and Storybook rerun at `e36aa9dafc`.
