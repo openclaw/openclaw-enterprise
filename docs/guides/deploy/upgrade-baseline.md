@@ -117,14 +117,11 @@ and no deployment in progress, it also checks Agent `deploy` and revision read
 access. An authorization or connection failure does not mean the endpoint is
 unavailable on that release.
 
-If the controller predates this endpoint, obtain the expected Namespace and Agent
-IDs, desired states and selected revisions from an independent inventory held by
-the resource or database owner. Include stopped Agents. Compare those records
-with the lists below before changing production. If an ID or state is missing
-or the expected inventory is unknown, stop. This fallback does not replace the
-deployment inventory required by the image helper for every upgrade.
+For older controllers, ask the resource or database owner for Namespace and
+Agent IDs, desired states and selected revisions. Include stopped Agents.
+The image helper still requires the deployment inventory endpoint.
 
-For either release, collect the remaining records in Bash:
+Collect the remaining records in Bash.
 
 ```bash
 (
@@ -141,14 +138,12 @@ For either release, collect the remaining records in Bash:
 )
 ```
 
-A failed command or unreadable Configuration leaves the baseline incomplete.
-Lists omit resources the caller cannot read. Compare IDs and states with the
-expected inventory. The Source files contain metadata. Record Client IDs
-separately if you use them. Keep credential values out of the baseline.
+Lists omit resources you cannot read. Compare IDs and states with the owner's
+inventory before changing production. Stop on any missing record, unknown
+inventory, failed command or unreadable Configuration. Record Client IDs
+separately. Keep only credential metadata.
 
-If the installed release still manages Namespace Secrets, follow the
-[cleanup procedure](one-off-upgrades.md#prepare-the-maintenance-window)
-on that release before upgrading.
+For older Namespace Secrets, [complete cleanup on the installed release](one-off-upgrades.md#prepare-the-maintenance-window).
 
 ## Record the database
 
