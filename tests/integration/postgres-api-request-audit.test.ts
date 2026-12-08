@@ -90,7 +90,7 @@ test(
     assert.ok(typeof refusedRequestId === "string");
     assert.match(refusedRequestId, /^req_[0-9a-f-]+$/);
 
-    const { agent, namespace: agentNamespace, secretRef } = await deployAgent("API audit Agent");
+    const { agent, namespace: agentNamespace } = await deployAgent("API audit Agent");
     const agentPath = `/namespaces/${agentNamespace.id}/agents/${agent.id}`;
     const nativeAdminRefused = await app.inject({
       method: "GET",
@@ -142,11 +142,11 @@ test(
     assert.equal(agentRead.json().data.id, agent.id);
     const agentHead = await inject("HEAD", agentPath);
     assert.equal(agentHead.statusCode, 200, agentHead.body);
-    const secretRead = await inject(
+    const configurationRead = await inject(
       "GET",
-      `/namespaces/${agentNamespace.id}/secrets/${secretRef.id}`,
+      `/namespaces/${agentNamespace.id}/configurations/${agent.configurationId}`,
     );
-    assert.equal(secretRead.statusCode, 200, secretRead.body);
+    assert.equal(configurationRead.statusCode, 200, configurationRead.body);
     // An existing Agent ID under another Namespace must not identify the audit target.
     const agentInWrongNamespace = await inject(
       "GET",
@@ -274,7 +274,11 @@ test(
     const installationResource = { kind: "installation", id: installation.id };
     const agentResource = { kind: "agent", id: agent.id, namespaceId: agentNamespace.id };
     const namespaceResource = { kind: "namespace", id: namespace.id, namespaceId: namespace.id };
-    const secretResource = { kind: "secret", id: secretRef.id, namespaceId: agentNamespace.id };
+    const configurationResource = {
+      kind: "configuration",
+      id: agent.configurationId,
+      namespaceId: agentNamespace.id,
+    };
 
     // Exercise route admission for the actual documented API without invoking any handler.
     // A header-only oversized request hits the early limit without allocating a large body.
@@ -374,7 +378,16 @@ test(
       [revokedKey, "revokeServiceKey", "DELETE", 200, principal.id, "success", true],
       [agentRead, "getAgent", "GET", 200, principal.id, "success", true, agentResource],
       [agentHead, "getAgent", "HEAD", 200, principal.id, "success", true, agentResource],
-      [secretRead, "getSecret", "GET", 200, principal.id, "success", true, secretResource],
+      [
+        configurationRead,
+        "getConfiguration",
+        "GET",
+        200,
+        principal.id,
+        "success",
+        true,
+        configurationResource,
+      ],
       [agentInWrongNamespace, "getAgent", "GET", 404, principal.id, "failure", true],
       [agentReadDenied, "getAgent", "GET", 403, principal.id, "denied", true],
       [denied, "deleteAgent", "DELETE", 403, principal.id, "denied", true],

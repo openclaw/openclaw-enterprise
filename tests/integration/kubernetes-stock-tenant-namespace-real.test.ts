@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
-import { KubernetesSecretDriver } from "../../apps/controller/src/drivers/secret/kubernetes/index.ts";
 import type { Namespace } from "../../packages/contracts/src/index.ts";
 import { selection as stockBoxSelection } from "../fixtures/strands-box.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
@@ -136,9 +135,8 @@ test(
       },
     });
     assert.ok(runtime);
-    const { computeDriver: bound, configurationDriver, secretDriver } = runtime;
+    const { computeDriver: bound, configurationDriver } = runtime;
     assert.ok(bound instanceof KubernetesComputeDriver);
-    assert.ok(secretDriver instanceof KubernetesSecretDriver);
     await bound.preflight();
 
     // Repeat reconciliation preserves operator-owned PSA labels on the pinned UID
@@ -159,7 +157,7 @@ test(
       "restricted",
     );
 
-    // Storage and Sandbox placement share the pinned Namespace; deletion stays blocked.
+    // Configuration and Sandbox placement share the pinned Namespace; deletion stays blocked.
     assert.equal(
       (await bound.resolveSandboxNamespaceContext(tenant, t.signal)).namespace.name,
       name,
@@ -172,21 +170,8 @@ test(
       createdAt: tenant.createdAt,
       values: {},
     };
-    const secretIdentity = {
-      namespaceId: tenant.id,
-      id: "sec_00000000-0000-4000-8000-000000000001",
-      name: "fixture-secret",
-    };
     await configurationDriver.create(configuration);
-    const backendRef = await secretDriver.create(secretIdentity, "fixture-value");
-    const secret = {
-      ...secretIdentity,
-      driverId: secretDriver.id,
-      backendRef,
-      createdAt: tenant.createdAt,
-    };
     assert.deepEqual(await configurationDriver.read(configuration), configuration);
-    assert.deepEqual(await secretDriver.resolve(secret), backendRef);
     assert.equal((await bound.checkNamespaceDeletion(tenant, t.signal)).deletionAllowed, false);
     assert.equal((await bound.deleteNamespace(tenant)).namespaceDeleted, false);
 
@@ -202,10 +187,8 @@ test(
       /Stock tenant identity/,
     );
     await assert.rejects(configurationDriver.read(configuration), /Stock tenant identity/);
-    await assert.rejects(secretDriver.resolve(secret), /Secret namespace verification failed/);
     await kubectl("label", "namespace", name, `${policy}/audit-version=v1.36`, "--overwrite");
     await configurationDriver.delete(configuration);
-    await secretDriver.delete(secret);
 
     // Removing the ownership label refuses access without recreating or relabelling.
     await kubectl("label", "namespace", name, "openclaw.dev/namespace-");
@@ -245,7 +228,6 @@ test(
       /Stock tenant identity/,
     );
     await assert.rejects(configurationDriver.read(configuration), /Stock tenant identity/);
-    await assert.rejects(secretDriver.resolve(secret), /Secret namespace verification failed/);
     assert.equal((await bound.deleteNamespace(tenant)).namespaceDeleted, false);
     assert.equal((await resource("namespace", name)).metadata.uid, replacement.metadata.uid);
   },

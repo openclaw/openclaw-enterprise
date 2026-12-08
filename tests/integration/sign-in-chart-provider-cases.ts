@@ -20,6 +20,7 @@ import {
 } from "../helpers/production-sign-in.mjs";
 import {
   type AcceptedSignInCase,
+  type ExpectedOidc,
   acceptsEach,
   googleParsed,
   recoveryUserId,
@@ -104,9 +105,9 @@ export function registerProviderCases() {
       assert.equal(rendered.OCC_AUTH_OIDC_DISPLAY_NAME, displayName);
       const environment = resolveSecrets(rendered);
       const parsed = humanLoginConfiguration(environment);
-      assert.ok(parsed.google && parsed.oidc);
+      assert.ok(parsed.google);
       assert.deepEqual(parsed.google.allowedDomains, ["example.com"]);
-      assert.equal(parsed.oidc.displayName, "Continue");
+      assert.equal(parsed.oidcProviders?.[0]?.config.displayName, "Continue");
       await startsUp(environment);
     },
   );
@@ -124,9 +125,8 @@ export function registerProviderCases() {
       const rendered = signInSettings(deploymentEnv(objects, "api"));
       assert.equal(rendered.OCC_AUTH_OIDC_DISPLAY_NAME, displayName);
       const environment = resolveSecrets(rendered);
-      const { oidc } = humanLoginConfiguration(environment);
-      assert.ok(oidc);
-      assert.equal(oidc.displayName, "single sign-on");
+      const { oidcProviders } = humanLoginConfiguration(environment);
+      assert.equal(oidcProviders?.[0]?.config.displayName, "single sign-on");
       await startsUp(environment);
     },
   );
@@ -164,7 +164,7 @@ export function registerProviderCases() {
     "the API accepts exactly the OIDC sign-in settings the chart renders, alone and with Google",
     tooling,
     async (t) => {
-      const oidc: NonNullable<AcceptedSignInCase["parsed"]["oidc"]> = {
+      const oidc: ExpectedOidc = {
         ...fixtureOidcIssuer,
         clientId: secrets["occ-oidc-login/client-id"],
         clientSecret: secrets["occ-oidc-login/client-secret"],
@@ -204,14 +204,14 @@ export function registerProviderCases() {
       const paddedBare = { ...bare, issuer: `${bare.issuer}\uFEFF\u2029` };
       const oidcOnly = (
         label: string,
-        parsed: NonNullable<AcceptedSignInCase["parsed"]["oidc"]>,
+        parsed: ExpectedOidc,
         issuer: Parameters<typeof oidcUpgradeSettings>[1] = fixtureOidcIssuer,
         extra?: Parameters<typeof oidcUpgradeSettings>[2],
       ): AcceptedSignInCase => ({
         label,
         values: oidcUpgradeValues(recoveryUserId, issuer, extra),
         settings: oidcUpgradeSettings(recoveryUserId, issuer, extra),
-        parsed: { oidc: parsed },
+        parsed: { oidcProviders: [{ route: "oidc", config: parsed }] },
       });
       // The mounted file path must match the value the selected container reads.
       const placement = render({
@@ -300,7 +300,7 @@ export function registerProviderCases() {
             },
             parsed: {
               google: googleParsed,
-              oidc,
+              oidcProviders: [{ route: "oidc", config: oidc }],
               passwordSignIn: "recovery-only",
             },
           },
@@ -416,7 +416,6 @@ export function registerProviderCases() {
             },
           ]);
           const human = humanLoginConfiguration(environment);
-          assert.equal(human.oidc, undefined);
           assert.equal(human.oidcProviders?.length, 2);
           await startsUp(environment, "multi-provider OIDC");
 

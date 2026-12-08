@@ -103,6 +103,7 @@ export function tlsPinnedWorkspaceSetupCode(url, expiresAtMs) {
  *   revisionOverrides?: Partial<import("../../packages/contracts/src/index.ts").AgentRevision>,
  *   servicePrincipalCredentials?: import("../../apps/controller/src/drivers/compute/kubernetes/index.ts").KubernetesComputeDriverOptions["servicePrincipalCredentials"],
  *   gatewayRouting?: import("../../apps/controller/src/drivers/compute/kubernetes/index.ts").KubernetesGatewayRoutingOptions,
+ *   credentialDeliveryRegistration?: import("../../packages/occ/src/index.ts").InstalledDriver,
  *   sandboxDriver?: import("../../packages/contracts/src/index.ts").SandboxDriver,
  * }} [options]
  */
@@ -115,6 +116,7 @@ export function providerEndpointFixture({
   revisionOverrides,
   servicePrincipalCredentials,
   gatewayRouting,
+  credentialDeliveryRegistration,
   sandboxDriver,
 } = {}) {
   const hooks = [];
@@ -128,6 +130,7 @@ export function providerEndpointFixture({
     revisionOverrides,
     servicePrincipalCredentials,
     gatewayRouting,
+    credentialDeliveryRegistration,
     sandboxDriver,
     // The Sandbox, and so its relay Pod's labels, exists only once provisioned.
     async workspaceNodePeerLabels({ revision: target }) {

@@ -1162,6 +1162,7 @@ test(
       id: `rev_${randomUUID()}`,
       namespaceId: namespace.id,
       agentId: owner.id,
+      development: true,
       revision: 1,
       backendId: null,
       configuration: { revision: "1" },

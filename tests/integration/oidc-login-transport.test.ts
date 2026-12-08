@@ -75,8 +75,14 @@ function idToken(state = callbackState, overrides: Record<string, unknown> = {})
   });
 }
 
-function loginFixture(providers: LoginFixtureOptions["providers"] = { oidc }) {
-  return createLoginFixture({ provider: "oidc", providers });
+function loginFixture(config = oidc, google?: LoginFixtureOptions["providers"]["google"]) {
+  return createLoginFixture({
+    provider: "oidc",
+    providers: {
+      ...(google === undefined ? {} : { google }),
+      oidcProviders: [{ route: "oidc", config }],
+    },
+  });
 }
 
 test("OIDC sign-in configuration shares the recovery user with Google", () => {
@@ -84,7 +90,7 @@ test("OIDC sign-in configuration shares the recovery user with Google", () => {
   assertSafeEqual(
     humanLoginConfiguration({ ...environment, ...recovery }),
     {
-      oidc: { ...oidc, recoveryUserId: "recovery-user" },
+      oidcProviders: [{ route: "oidc", config: { ...oidc, recoveryUserId: "recovery-user" } }],
     },
     "sign-in configuration did not match",
   );
@@ -196,7 +202,7 @@ test("OIDC callback uses independently configured TLS token and JWKS hosts", asy
     await dispatcher.destroy();
   });
   setGlobalDispatcher(dispatcher);
-  const fixture = loginFixture({ oidc: split });
+  const fixture = loginFixture(split);
   const start = await fixture.start();
   const authorization = parseAuthorizationUrl((await responseFields(start)).get("url"));
   assert.equal(`${authorization.origin}${authorization.pathname}`, split.authorizationUrl);
@@ -218,7 +224,7 @@ test("OIDC callback uses independently configured TLS token and JWKS hosts", asy
   // A redirect must not send the confidential exchange to any second host.
   redirectToken = true;
   wire.length = 0;
-  await expectProviderUnavailable(await loginFixture({ oidc: split }).callback());
+  await expectProviderUnavailable(await loginFixture(split).callback());
   assert.deepEqual(
     wire.map(({ host, path }) => [host, path]),
     [["oauth2.idp.example.test", "/token"]],
@@ -294,13 +300,16 @@ test("OIDC login fetches only its pinned URLs and binds the ID token to the atte
       providerAttemptId(providerId, oidc.clientSecret),
       "authorization attempt did not match",
     );
-    assert.equal(fixture.login.oidcProviderId, providerId);
     assertSafeEqual(
-      fixture.login.oidcSignIn,
-      {
-        label: "single sign-on",
-        authorizationUrl: oidc.authorizationUrl,
-      },
+      fixture.login.oidcProviders,
+      [
+        {
+          route: "oidc",
+          providerId,
+          label: "single sign-on",
+          authorizationUrl: oidc.authorizationUrl,
+        },
+      ],
       "sign-in configuration did not match",
     );
     assert.equal(fixture.login.googleProviderId, undefined);
@@ -496,9 +505,10 @@ test("OIDC login fetches only its pinned URLs and binds the ID token to the atte
   });
 
   await t.test("Google and OIDC share the start budget", async () => {
-    const fixture = loginFixture({
-      oidc,
-      google: { clientId: "g.apps.googleusercontent.com", clientSecret: "g", allowedDomains: [] },
+    const fixture = loginFixture(oidc, {
+      clientId: "g.apps.googleusercontent.com",
+      clientSecret: "g",
+      allowedDomains: [],
     });
     for (let i = 0; i < 15; i += 1) {
       for (const name of ["google", "oidc"]) {

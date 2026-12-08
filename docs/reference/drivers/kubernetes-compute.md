@@ -59,31 +59,36 @@ fencing during partitions or manual replacement.
 
 Harness configuration selects the Agent's execution topology:
 
-- **Embedded:** OpenClaw runs the gateway and Harness in one Pod. It accepts
-  an Agent-scoped model API key, uses `openai/` models, and does not require
-  shared storage. For custom OpenAI-compatible HTTPS endpoints, see
-  [model provider configuration](kubernetes-compute/model-provider.md).
-- **Dedicated:** The gateway and Codex Harness run in separate Pods in the same
-  tenant namespace, with separate ServiceAccounts and storage. They communicate through
-  authenticated app-server transport. The Gateway uses fully qualified Harness
-  Service DNS and the paired node for workspace operations. Codex accepts an
-  Agent-scoped API key, a managed ChatGPT account credential, or a supported
-  Credential Source, and permits `openai/` or `codex/` models.
+- **Embedded OpenClaw** runs the Gateway and Harness in one Pod without
+  shared storage. It reads the key from a
+  [static Source copy](kubernetes-compute/gateway-credentials.md#embedded-openclaw).
+  For custom endpoints, see [model provider configuration](kubernetes-compute/model-provider.md).
+- **Dedicated Codex** runs the Gateway and Harness in separate Pods with
+  separate ServiceAccounts and storage. They use authenticated app-server
+  transport. The Gateway uses Harness Service DNS and the paired node for
+  workspace operations. Codex accepts `openai/` and `codex/` models.
+  [Harness authentication](../agents.md#harness-authentication) depends
+  on the selected Sandbox. Without one, Compute delivers a static Source
+  directly to Codex.
 - **Dedicated native OpenClaw:** The gateway and paired OpenClaw Harness run in
   separate Pods with separate ServiceAccounts. Compute issues a node-only setup
   credential through the gateway and stores the resulting device identity on the
   Harness workspace claim. The node host supervises the remote worker, which owns
-  the agent loop, model inference, and coding tools. With direct Secret delivery,
-  only the Harness receives the model API key. With managed delivery, it receives a
-  placeholder and the paired Proxy injects the credential. Compute makes its generated `dedicated-native` worker-inference
+  the agent loop, model inference, and coding tools. The Harness receives
+  a placeholder. The paired Credential Proxy supplies the credential on
+  approved requests. Compute makes its generated `dedicated-native` worker-inference
   profile mandatory, so sessions use the enrolled Harness without a Cloud Worker
   selection. A missing or disconnected Harness fails the turn without gateway
   inference fallback. Explicit `openai/` models require complete API,
   token-limit, input, reasoning, and cost metadata. Custom endpoints require
   the [shared provider](kubernetes-compute/model-provider.md), endpoint-bound
   `credential_source` authentication and HTTPS on port 443 ending
-  in `/v1`. Secret-backed keys require `https://api.openai.com/v1`. Model URLs
-  reject credentials, queries, fragments and wildcards.
+  in `/v1`. Model URLs reject credentials, queries, fragments and wildcards.
+
+Direct model delivery requires
+[development mode](../agents/deployment.md#development-mode).
+Agent tools can read the credential. A separate Gateway never receives
+the Harness model binding.
 
 Dedicated replacement opts into the [exclusive preparation contract](compute.md#production-revision-stages):
 the worker stops predecessors before starting the new Harness. This permits RWO

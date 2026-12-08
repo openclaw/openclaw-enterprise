@@ -11,7 +11,6 @@ import type {
   IAMRoleResponse,
   NamespaceWire,
   Restriction,
-  SecretReference,
 } from "../../packages/contracts/src/index.ts";
 import type { RemovedAccessBinding } from "../../packages/occ/src/index.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
@@ -24,7 +23,7 @@ const byId = (left: { id: string }, right: { id: string }) =>
 
 type BindingTarget = [
   subjectId: string,
-  resourceKind: "agent" | "agent_revision" | "secret",
+  resourceKind: "agent" | "agent_revision" | "configuration",
   resourceId: string,
 ];
 type Refusal = readonly [path: string, message: string];
@@ -63,13 +62,11 @@ test(
     });
     const {
       namespace,
-      secretRef,
       agent,
       revision,
     }: {
       namespace: Pick<NamespaceWire, "id">;
-      secretRef: Pick<SecretReference, "id">;
-      agent: Pick<AgentWire, "id">;
+      agent: Pick<AgentWire, "id" | "configurationId">;
       revision: Pick<AgentRevision, "id">;
     } = await deployAgent("Agent deletion audit");
     const [persistedAgent] = (
@@ -86,7 +83,7 @@ test(
       permissions: [
         { action: "read", resourceKind: "agent" },
         { action: "read", resourceKind: "agent_revision" },
-        { action: "read", resourceKind: "secret" },
+        { action: "read", resourceKind: "configuration" },
       ],
     });
     assert.equal(role.statusCode, 201, role.body);
@@ -107,9 +104,9 @@ test(
     };
     await bind(principal.id, "agent", agent.id);
     await bind(principal.id, "agent_revision", revision.id);
-    await bind(servicePrincipalId, "secret", secretRef.id);
+    await bind(servicePrincipalId, "configuration", agent.configurationId);
     // A binding unrelated to the Agent survives its deletion and is not listed.
-    const unrelated = await bind(principal.id, "secret", secretRef.id);
+    const unrelated = await bind(principal.id, "configuration", agent.configurationId);
 
     // The bindings the deletion finalizer deletes, queried with the exact predicate of
     // occ.finalize_agent_deletion (migrations/0035). A migration that changes that
@@ -139,8 +136,7 @@ test(
         }))
         .sort(byId);
     const expected = await finalizerTargets();
-    // The Secret grant for the ServicePrincipal, plus the three bindings above.
-    assert.equal(expected.length, 4);
+    assert.equal(expected.length, 3);
     assert.equal(
       expected.some((binding) => binding.id === unrelated.id),
       false,
@@ -227,7 +223,12 @@ test(
     const refusedBindings: readonly [...BindingTarget, Refusal][] = [
       [principal.id, "agent", agent.id, deletedTarget],
       [principal.id, "agent_revision", revision.id, deletedTarget],
-      [servicePrincipalId, "secret", secretRef.id, ["/subjectId", BINDING_SUBJECT_INELIGIBLE]],
+      [
+        servicePrincipalId,
+        "configuration",
+        agent.configurationId,
+        ["/subjectId", BINDING_SUBJECT_INELIGIBLE],
+      ],
     ];
     for (const [subjectId, resourceKind, resourceId, [path, message]] of refusedBindings) {
       const refused = await inject(

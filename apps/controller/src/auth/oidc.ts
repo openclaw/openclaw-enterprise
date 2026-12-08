@@ -224,19 +224,6 @@ function parseOidcProvider(
   };
 }
 
-export function normalizeOidcProviders<C extends OidcLoginConfiguration>(
-  oidc?: C,
-  oidcProviders?: readonly ConfiguredOidcProvider<C>[],
-): readonly ConfiguredOidcProvider<C>[] {
-  if (oidc !== undefined && oidcProviders !== undefined) {
-    throw new Error("Legacy oidc and oidcProviders options cannot be combined.");
-  }
-  if (oidcProviders !== undefined) {
-    return oidcProviders;
-  }
-  return oidc === undefined ? [] : [{ route: "oidc", config: oidc }];
-}
-
 export function validateOidcProviders<C extends OidcLoginConfiguration>(
   providers: readonly ConfiguredOidcProvider<C>[],
   options?: { readonly googleEnabled?: boolean },
@@ -306,6 +293,7 @@ function rejectUnknownVariables(defined: readonly string[], allowed: ReadonlySet
 
 export function oidcLoginConfigurations(
   environment: Readonly<Record<string, string | undefined>>,
+  options?: { readonly googleEnabled?: boolean },
 ): readonly ConfiguredOidcProvider[] {
   const definedOidcVars = Object.keys(environment).filter(
     (name) => name.startsWith("OCC_AUTH_OIDC_") && environment[name] !== undefined,
@@ -357,11 +345,11 @@ export function oidcLoginConfigurations(
       providers.push({ key, route, config: parseOidcProvider(environment, prefix, key) });
     }
     rejectUnknownVariables(definedOidcVars, allowedVars);
-    return validateOidcProviders(providers);
+    return validateOidcProviders(providers, options);
   }
   rejectUnknownVariables(definedOidcVars, legacyVariableSet);
   const config = oidcLoginConfiguration(environment);
-  return config === undefined ? [] : validateOidcProviders([{ route: "oidc", config }]);
+  return config === undefined ? [] : validateOidcProviders([{ route: "oidc", config }], options);
 }
 
 /**

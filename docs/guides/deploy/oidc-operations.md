@@ -31,6 +31,14 @@ stay the same. Changing the issuer or client ID creates a new instance.
 Removing settings leaves old methods in place. Restoring the same pair can
 allow fresh sign-in and [restore access with an unexpired cookie](../../reference/authentication/external-sign-in.md#session-and-recovery-controls).
 
+For example, to name your existing provider `primary`, move its settings to
+the `OCC_AUTH_OIDC_PRIMARY_` prefix and set `OCC_AUTH_OIDC_PROVIDERS=primary`
+during the stopped change below. Keep the issuer and client ID. Omit a blank
+label or set `OCC_AUTH_OIDC_PRIMARY_DISPLAY_NAME` to `single sign-on` to keep
+the old default. To keep the browser URL, set `OCC_AUTH_OIDC_PRIMARY_LEGACY_CALLBACK=true`.
+Either way, update provisioning to use `providers/oidc/primary` with
+`expectedIssuer` and `expectedClientId`.
+
 1. Verify recovery password access. Save the settings and account mappings
    privately. [Identify the old methods](#identify-an-attached-method) while
    you can verify them. Register new callbacks first. Plan a working sign-in

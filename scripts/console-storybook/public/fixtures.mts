@@ -1,11 +1,15 @@
 import { createConnectionTemplateFixture } from "./connection-template-fixture.mts";
 import { createNetworkPolicyFixture } from "./network-policy-fixture.mts";
 import { createPresetFixtures } from "./preset-fixture.mts";
+import {
+  previewCodexOAuthSource,
+  previewCodexPatSource,
+  previewModelSources,
+} from "./scenario-groups/credential-sources.mts";
 import type {
   AgentDeviceAuthorizationResponse,
   AgentPluginCredentialSlot,
   CredentialSourceResponse,
-  SecretMetadata,
   AgentRuntimeContainerStatus,
   AgentRuntimePodStatus,
   AgentRuntimeHarnessStatus,
@@ -13,7 +17,6 @@ import type {
   HarnessAuthBinding,
   OpenClawConfigurationDocument,
   RepositoryOptionListResponse,
-  SecretReference,
 } from "@openclaw-enterprise/contracts";
 import type { Static } from "typebox";
 import {
@@ -56,7 +59,6 @@ type FixtureScenario = Parameters<typeof createConfigurationStore>[0] &
     navigationAgentLookupMismatch?: true;
     namespaceStatus?: string;
     sessionUser?: unknown;
-    extraSecrets?: readonly { id: string; name: string }[];
     slackBindings?: boolean | "app" | readonly string[];
     auth?: null | string;
     namespaceDeleteOutcome?: string;
@@ -89,16 +91,6 @@ type FixtureScenario = Parameters<typeof createConfigurationStore>[0] &
     runtimeImages?: unknown;
     runtimePod?: string;
     diagnosticsState?: string;
-    secretOperateDenied?: readonly string[];
-    unreadableSecretId?: string;
-    secretCallerPermissions?: { update?: boolean; delete?: boolean };
-    secretConsumers?: {
-      agents: readonly string[];
-      credentialSources: readonly string[];
-      provisioningRequests: readonly string[];
-      unreadable: number;
-      truncated: boolean;
-    };
     rules?: Parameters<typeof createFixtureFetch>[0];
     signedOut?: boolean;
     pendingSignIn?: PendingSignIn;
@@ -120,11 +112,8 @@ type FixtureScenario = Parameters<typeof createConfigurationStore>[0] &
     emptyPresets?: boolean;
     readOnlyPermissionSummary?: boolean;
     agentCreateRestricted?: boolean;
-    secretCreateNotPermitted?: boolean;
     bootstrapRuntime?: boolean;
     runtimeLogDownloadNoPod?: boolean;
-    denySecretCreate?: boolean;
-    emptySecrets?: boolean;
   };
 
 type FixtureEvidence = Parameters<typeof serveChannelDirectory>[2] & {
@@ -186,14 +175,16 @@ const createdAt = "2026-09-01T12:00:00.000Z";
 const namespaceId = "ns_00000000-0000-4000-8000-000000000001";
 const lookupSiblingNamespaceId = "ns_00000000-0000-4000-8000-000000000003";
 const candidateRevisionId = "rev_00000000-0000-4000-8000-000000000007";
-const secretRef = (id: string): SecretReference => ({ kind: "secret", namespaceId, id });
 const slackSources: Record<string, { id: string; name: string }> = {
   SLACK_APP_TOKEN: { id: "cs_00000000-0000-4000-8000-000000000041", name: "Slack app token" },
   SLACK_BOT_TOKEN: { id: "cs_00000000-0000-4000-8000-000000000042", name: "Slack bot token" },
   SLACK_BACKUP_TOKEN: { id: "cs_00000000-0000-4000-8000-000000000043", name: "Slack backup token" },
 };
 const sourceRef = (id: string) => ({ kind: "credential_source" as const, namespaceId, id });
-const auth: HarnessAuthBinding = { method: "api_key", source: secretRef("sec_demo_model") };
+const auth: HarnessAuthBinding = {
+  method: "credential_source",
+  sourceId: previewModelSources[0].id,
+};
 
 // This is a presentation fixture, not a controller implementation or backend test double.
 // Every request stays inside this frame. Unsupported requests fail visibly, never go live.
@@ -202,9 +193,6 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
   const previewDigest = "4db48de7d3d1e7d2986f913a3687b238d08744b86585a6f14900e5c5c8d47e74";
   const previewPluginId = "occ-import:" + previewDigest;
   const previewSource = { id: "cs_00000000-0000-4000-8000-000000000092", name: "Reports account" };
-  // Only Agent-scoped advice counts denied bindings the caller cannot read.
-  const deniedSecrets = scenario.secretOperateDenied ?? [];
-  const operateDenied = deniedSecrets.filter((id) => id !== scenario.unreadableSecretId);
   const namespaceRechecks = [...(scenario.namespaceRechecks ?? [])];
   let podRolloverStatusReads = 0;
   let harnessStatusReads = 0;
@@ -247,7 +235,10 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
   const { configs } = configurationStore;
   const credentials: Parameters<typeof createAgentLifecycle>[1]["credentials"] = new Map();
   const credentialSources = new Map<string, StoredCredentialSource>(
-    (scenario.initialCredentialSources ?? []).map((source) => [source.id, source]),
+    (
+      scenario.initialCredentialSources ??
+      (scenario.group === "Pages/Create Agent" ? [previewModelSources[0]] : [])
+    ).map((source) => [source.id, source]),
   );
   // Slack and Create Agent previews use simulated public Credential Source metadata.
   const sourceBackedSlack =
@@ -271,7 +262,6 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
   const deviceLogins = new Map<string, DeviceLogin>();
   const cancelledDeviceLogins = new Set<string>();
   let deniedDeviceSourceCreate = false;
-  const secrets = new Map<string, ReturnType<typeof secretMetadata>>();
   const roles: StoredIdentity[] = [];
   const bindings: StoredIdentity[] = [];
   const session = {
@@ -318,20 +308,6 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
   const backends = scenario.emptyBackends
     ? []
     : [{ id: "chatgpt-demo", name: "ChatGPT", type: "chatgpt" }];
-  const secretMetadata = (id: string, name: string): SecretMetadata => ({
-    id,
-    namespaceId,
-    name,
-    ref: secretRef(id),
-  });
-  for (const secret of [
-    secretMetadata("sec_demo_model", "Demo model API key (simulated)"),
-    secretMetadata("sec_demo_service_account", "Demo Service Accounts token (simulated)"),
-    secretMetadata("sec_demo_model_backup", "Backup model key (simulated)"),
-    ...(scenario.extraSecrets ?? []).map((secret) => secretMetadata(secret.id, secret.name)),
-  ]) {
-    secrets.set(secret.id, secret);
-  }
   const accounts = [
     {
       id: "sa_demo",
@@ -382,33 +358,37 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
         : scenario.auth === "service"
           ? { method: "credential_source", sourceId: "cs_00000000-0000-4000-8000-000000000010" }
           : scenario.auth === "codex_pat"
-            ? { method: "codex_pat", source: secretRef("sec_demo_service_account") }
-            : scenario.auth === "oauth" || scenario.auth === "api-source"
-              ? { method: "credential_source", sourceId: "cs_00000000-0000-4000-8000-000000000010" }
+            ? { method: "credential_source", sourceId: previewCodexPatSource.id }
+            : scenario.auth === "oauth"
+              ? { method: "credential_source", sourceId: previewCodexOAuthSource.id }
               : auth;
   if (
-    (scenario.auth === "api-source" || scenario.auth === "service") &&
-    selectedAuth?.method === "credential_source"
+    selectedAuth?.method === "credential_source" &&
+    scenario.group !== "Pages/Credentials" &&
+    scenario.group !== "Pages/Create Agent"
   ) {
-    credentialSources.set(selectedAuth.sourceId, {
-      id: selectedAuth.sourceId,
-      namespaceId,
-      name: scenario.auth === "service" ? "Research service managed token" : "Evaluation API key",
-      type: "static",
-      config: { provider_preset: scenario.auth === "service" ? "codex-pat" : "openai" },
-      ref: { kind: "credential_source", namespaceId, id: selectedAuth.sourceId },
-      state: "ready",
-      createdAt,
-    });
+    const selectedSource =
+      scenario.auth === "service"
+        ? {
+            ...previewCodexPatSource,
+            id: selectedAuth.sourceId,
+            name: "Research service managed token",
+            ref: sourceRef(selectedAuth.sourceId),
+          }
+        : scenario.auth === "codex_pat"
+          ? previewCodexPatSource
+          : scenario.auth === "oauth"
+            ? previewCodexOAuthSource
+            : previewModelSources[0];
+    if (!credentialSources.has(selectedAuth.sourceId)) {
+      credentialSources.set(selectedAuth.sourceId, selectedSource);
+    }
   }
-  // The demo Agent was granted its harness authentication Secret or credential source, unless the
-  // scenario left it out: an administrator's Credentials tab reads this grant (finding 2260).
+  // Managed Proxy previews give the Agent an exact Source grant unless the scenario omits it.
   const harnessCredential =
     selectedAuth?.method === "credential_source"
-      ? { kind: "credential_source", id: selectedAuth.sourceId }
-      : selectedAuth && "source" in selectedAuth && selectedAuth.source.kind === "secret"
-        ? { kind: "secret", id: selectedAuth.source.id }
-        : null;
+      ? { kind: "credential_source" as const, id: selectedAuth.sourceId }
+      : null;
   if (harnessCredential && !scenario.harnessGrantMissing) {
     const roleId = `role_demo_${harnessCredential.kind}_operate`;
     if (!roles.some((role) => role.id === roleId)) {
@@ -416,10 +396,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
         storedIdentity({
           id: roleId,
           namespaceId,
-          name:
-            harnessCredential.kind === "secret"
-              ? "Agent Secret operate"
-              : "Agent Credential Source operate",
+          name: "Agent Credential Source operate",
           permissions: [{ action: "operate", resourceKind: harnessCredential.kind }],
         }),
       );
@@ -454,7 +431,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
     namespaceId,
     nextId,
   );
-  const presets = createPresetFixtures(scenario, namespaceId, auth);
+  const presets = createPresetFixtures(scenario, namespaceId);
   const networkPolicy = createNetworkPolicyFixture(scenario, {
     namespaceId,
     createdAt,
@@ -577,7 +554,7 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
             409,
             "NAMESPACE_NOT_EMPTY",
             {},
-            "The requested Namespace is not empty. It still contains Agents, Configurations and Secrets.",
+            "The requested Namespace is not empty. It still contains: Agents (agt_00000000-0000-4000-8000-000000000003), Configurations (cfg_00000000-0000-4000-8000-000000000004 and 2 more), credential sources (1).",
             undefined,
             [
               { kind: "Agents", count: 1, ids: ["agt_00000000-0000-4000-8000-000000000003"] },
@@ -586,8 +563,8 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
                 count: 3,
                 ids: ["cfg_00000000-0000-4000-8000-000000000004"],
               },
-              // The caller cannot read this Secret, so the API counts it without its ID.
-              { kind: "Secrets", count: 1, ids: [] },
+              // The caller cannot read this Source, so the API counts it without its ID.
+              { kind: "credential sources", count: 1, ids: [] },
             ],
           );
         }
@@ -666,7 +643,6 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           return response({
             delete: !scenario.namespaceDeleteDenied && !scenario.namespaceDeleteRestricted,
             agents: { create: true },
-            secrets: { create: true },
             // The fixtures model a member or administrator with an advisory delete refusal.
             installation: {
               administer: !scenario.observabilityDenied && !scenario.namespaceDeleteDenied,
@@ -898,7 +874,6 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
             typeof input.name !== "string" ||
             typeof material !== "string" ||
             material.trim() === "" ||
-            "secrets" in input ||
             "driverId" in input
           ) {
             return error(400, "INVALID_REQUEST", "Choose one static credential value.");
@@ -960,7 +935,6 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
           agents: {
             create: !scenario.readOnlyPermissionSummary && !scenario.agentCreateRestricted,
           },
-          secrets: { create: !scenario.secretCreateNotPermitted },
           // A read-only member is no Installation administrator either, nor is a member refused
           // Namespace delete.
           installation: {
@@ -970,9 +944,6 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
               !scenario.namespaceDeleteDenied,
           },
         });
-      }
-      if (resource === "permissions/secrets" && method === "GET") {
-        return response({ operateDenied });
       }
       // Members can configure browser access; guided provisioning remains administrator-only.
       if (resource === "agent-capabilities" && method === "GET") {
@@ -1082,28 +1053,50 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
         }
         if (suffix === "/permissions" && method === "GET") {
           const allowed = !scenario.readOnlyPermissionSummary;
+          const capabilities = installationFixture(
+            installationScenario(scenario),
+            createdAt,
+          ).capabilities;
+          const summary = scenario.agentPermissionSummary ?? {
+            update: allowed,
+            deploy: allowed,
+            operate: allowed,
+            delete: allowed,
+            administer: allowed,
+            configurationUpdate: allowed,
+            configurationRead: true,
+            configurationSecretsOperate: allowed,
+            configurationSecretsOperateDeniedBindings: [],
+            agentSourcesOperate: allowed,
+            sandboxPolicyRead: allowed,
+            readLogs: allowed,
+          };
+          const mayInspectDelivery =
+            typeof summary === "object" &&
+            summary !== null &&
+            (("update" in summary && summary.update === true) ||
+              ("deploy" in summary && summary.deploy === true));
+          const modelDelivery =
+            mayInspectDelivery &&
+            (capabilities?.dedicatedModelDelivery || capabilities?.openclaw?.embeddedModelSources)
+              ? {
+                  ...(capabilities.dedicatedModelDelivery
+                    ? { dedicatedModelDelivery: capabilities.dedicatedModelDelivery }
+                    : {}),
+                  ...(capabilities.deviceAuthorization ? { deviceAuthorization: true } : {}),
+                  openclaw: {
+                    executionModes: capabilities.openclaw?.executionModes ?? [],
+                    ...(capabilities.openclaw?.embeddedModelSources
+                      ? { embeddedModelSources: true }
+                      : {}),
+                  },
+                }
+              : undefined;
           return response(
-            scenario.agentPermissionSummary ?? {
-              update: allowed,
-              deploy: allowed,
-              operate: allowed,
-              delete: allowed,
-              administer: allowed,
-              configurationUpdate: allowed,
-              configurationRead: true,
-              configurationSecretsOperate: allowed,
-              configurationSecretsOperateDeniedBindings: [],
-              agentSourcesOperate: allowed,
-              sandboxPolicyRead: allowed,
-              readLogs: allowed,
-            },
+            modelDelivery && typeof summary === "object" && summary !== null
+              ? { ...summary, modelDelivery }
+              : summary,
           );
-        }
-        if (suffix === "/permissions/secrets" && method === "GET") {
-          return response({
-            operateDenied,
-            unreadableOperateDenied: deniedSecrets.length - operateDenied.length,
-          });
         }
         if (
           suffix === "/native-admin/launch" &&
@@ -1624,80 +1617,6 @@ export function installFixture(scenario: FixtureScenario, evidence: FixtureEvide
         }
         bindings.splice(index, 1);
         return new Response(null, { status: 204 });
-      }
-      if (resource === "secrets") {
-        if (method === "POST" && scenario.denySecretCreate) {
-          return response(undefined, 403, "FORBIDDEN");
-        }
-        if (method === "GET") {
-          return response(
-            scenario.emptySecrets
-              ? []
-              : [...secrets.values()]
-                  .filter(({ id }) => id !== scenario.unreadableSecretId)
-                  .map((secret) => structuredClone(secret)),
-          );
-        }
-        if (method === "POST") {
-          if (
-            body === null ||
-            typeof body !== "object" ||
-            !("name" in body) ||
-            typeof body.name !== "string"
-          ) {
-            return error(400, "INVALID_REQUEST", "The preview requires a string Secret name.");
-          }
-          const name = body.name;
-          if ([...secrets.values()].some((secret) => secret.name === name.trim())) {
-            return response(undefined, 409, "RESOURCE_CONFLICT");
-          }
-          const id = nextId("sec");
-          const secret = secretMetadata(id, name);
-          secrets.set(secret.id, secret);
-          return response(structuredClone(secret), 201);
-        }
-      }
-      if (resource.startsWith("secrets/")) {
-        const id = resource.split("/")[1] ?? "";
-        const secret = secrets.get(id);
-        if (!secret || id === scenario.unreadableSecretId) {
-          return error(404);
-        }
-        if (method === "GET") {
-          return response({
-            ...structuredClone(secret),
-            consumers: structuredClone(
-              scenario.secretConsumers ?? {
-                agents: [],
-                credentialSources: [],
-                provisioningRequests: [],
-                unreadable: 0,
-                truncated: false,
-              },
-            ),
-            callerPermissions: { update: true, delete: true, ...scenario.secretCallerPermissions },
-          });
-        }
-        if (method === "PATCH") {
-          const updated = { ...secret };
-          secrets.set(id, updated);
-          return response(structuredClone(updated));
-        }
-        if (method === "DELETE") {
-          const consumers = scenario.secretConsumers;
-          if (
-            consumers &&
-            (consumers.unreadable ||
-              consumers.truncated ||
-              [consumers.agents, consumers.credentialSources, consumers.provisioningRequests].some(
-                (ids) => ids.length,
-              ))
-          ) {
-            return response(undefined, 409, "RESOURCE_CONFLICT");
-          }
-          secrets.delete(id ?? "");
-          return new Response(null, { status: 204 });
-        }
       }
     }
     evidence.unhandled.push({ method, path });

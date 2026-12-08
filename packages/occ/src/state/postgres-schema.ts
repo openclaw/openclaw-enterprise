@@ -59,7 +59,6 @@ const identifierPatterns = {
   serviceAccount: "^sa_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
   agent: "^agt_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
   revision: "^rev_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-  secret: "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
   deviceAuthorizationSession:
     "^sec_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
   credentialSource: "^cs_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -121,11 +120,16 @@ export const namespaces = occSchema.table(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     participantsRan: boolean("participants_ran").notNull().default(false),
+    cleanupOwner: text("cleanup_owner"),
   },
   (table) => [
     uniqueIndex("namespaces_existing_namespace_unique")
       .on(table.existingNamespace)
       .where(sql`${table.existingNamespace} IS NOT NULL AND ${table.deletedAt} IS NULL`),
+    check(
+      "namespaces_cleanup_owner_valid",
+      sql`${table.cleanupOwner} IS NULL OR (${table.participantsRan} AND ${table.cleanupOwner} ~ '^[0-9a-f]{64}$')`,
+    ),
     check("namespaces_id_format", sql`${table.id} ~ ${identifierPatterns.namespace}`),
     check(
       "namespaces_status_valid",
@@ -320,9 +324,6 @@ export const agents = occSchema.table(
     repositoryAccess: jsonb("repository_access").$type<RepositoryAccess>(),
     servicePrincipalId: text("service_principal_id").notNull(),
     harnessAuth: jsonb("harness_auth").$type<HarnessAuthBinding>(),
-    harnessAuthSecretId: text("harness_auth_secret_id").generatedAlwaysAs(
-      sql`CASE WHEN harness_auth #>> '{source,kind}' = 'secret' THEN harness_auth #>> '{source,id}' END`,
-    ),
     harnessAuthServiceAccountId: text("harness_auth_service_account_id").generatedAlwaysAs(
       sql`CASE WHEN harness_auth #>> '{source,kind}' = 'service_account' THEN harness_auth #>> '{source,id}' END`,
     ),
@@ -420,13 +421,6 @@ export const agents = occSchema.table(
       sql`${table.harnessAuth} IS NULL OR occ.harness_auth_is_valid(${table.harnessAuth}, ${table.namespaceId}, false)`,
     ),
     foreignKey({
-      name: "agents_harness_auth_secret_owner",
-      columns: [table.namespaceId, table.harnessAuthSecretId],
-      foreignColumns: [secrets.namespaceId, secrets.id],
-    })
-      .onUpdate("restrict")
-      .onDelete("restrict"),
-    foreignKey({
       name: "agents_harness_auth_service_account_owner",
       columns: [table.namespaceId, table.harnessAuthServiceAccountId],
       foreignColumns: [serviceAccounts.namespaceId, serviceAccounts.id],
@@ -487,57 +481,6 @@ export const workspaceSetups = occSchema.table(
   ],
 );
 
-export const secrets = occSchema.table(
-  "secrets",
-  {
-    id: text("id").primaryKey(),
-    namespaceId: text("namespace_id")
-      .notNull()
-      .references(() => namespaces.id, { onDelete: "restrict", onUpdate: "restrict" }),
-    name: collatedText("name").notNull(),
-    driverId: text("driver_id").notNull(),
-    backendNamespaceName: text("backend_namespace_name").notNull(),
-    backendName: text("backend_name").notNull(),
-    backendKey: text("backend_key").notNull(),
-    backendUid: text("backend_uid").notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    unique("secrets_namespace_id_id_unique").on(table.namespaceId, table.id),
-    unique("secrets_namespace_id_name_unique").on(table.namespaceId, table.name),
-    check("secrets_id_format", sql`${table.id} ~ ${identifierPatterns.secret}`),
-    check("secrets_name_length", sql`char_length(${table.name}) BETWEEN 1 AND 200`),
-    check(
-      "secrets_name_normalized",
-      sql`${table.name} = btrim(${table.name}) AND ${table.name} !~ '[[:cntrl:]]'`,
-    ),
-    check(
-      "secrets_driver_id_valid",
-      sql`char_length(${table.driverId}) BETWEEN 1 AND 200 AND ${table.driverId} = btrim(${table.driverId})`,
-    ),
-    check(
-      "secrets_backend_namespace_name_valid",
-      sql`char_length(${table.backendNamespaceName}) BETWEEN 1 AND 63
-        AND ${table.backendNamespaceName} ~ '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'`,
-    ),
-    check(
-      "secrets_backend_name_valid",
-      sql`char_length(${table.backendName}) BETWEEN 1 AND 253
-        AND ${table.backendName} ~ '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'`,
-    ),
-    check(
-      "secrets_backend_key_valid",
-      sql`char_length(${table.backendKey}) BETWEEN 1 AND 253
-        AND ${table.backendKey} ~ '^[-._a-zA-Z0-9]+$'
-        AND ${table.backendKey} NOT IN ('.', '..')`,
-    ),
-    check(
-      "secrets_backend_uid_valid",
-      sql`${table.backendUid} ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'`,
-    ),
-  ],
-);
-
 export const credentialSources = occSchema.table(
   "credential_sources",
   {
@@ -588,15 +531,6 @@ export const credentialSources = occSchema.table(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
-    check(
-      "credential_sources_egress_valid",
-      sql`CASE WHEN ${table.type} = 'credential-free-repository-metadata' THEN
-      ${table.config}->'authority' = '"execution"'::jsonb
-      AND ${table.config}->'agent_id' = ${table.egress} #> '{grant,isolationId}' AND ${table.config}->'origin' = ${table.egress}->'origin'
-      AND ${table.config}->'repository_id' = ${table.egress} #> '{grant,repositoryId}' AND ${table.config}->'repository' = ${table.egress} #> '{grant,repository}'
-      AND occ.credential_free_metadata_source_is_valid(${table.egress}, ${table.namespaceId}, ${table.id})
-    ELSE ${table.egress} IS NULL OR occ.egress_source_is_valid(${table.egress}, ${table.namespaceId}, ${table.id}) END IS TRUE`,
-    ),
     unique("credential_sources_namespace_id_id_unique").on(table.namespaceId, table.id),
     unique("credential_sources_namespace_id_name_unique").on(table.namespaceId, table.name),
     check(
@@ -635,7 +569,7 @@ export const credentialSources = occSchema.table(
       .onUpdate("restrict"),
     check(
       "credential_sources_owner_capability_valid",
-      sql`CASE WHEN ${table.ownerCapability}='token_service' THEN ${table.driverId} IS NULL AND ${table.egress} IS NULL AND ${table.tokenServiceInstanceId} IS NOT NULL AND ${table.type} IN ('static','oauth2-refresh-token','github-app-installation') AND (${table.type}<>'static' OR ${table.state} IN ('ready','deleting')) ELSE ${table.driverId} IS NOT NULL AND ${table.tokenServiceInstanceId} IS NULL AND ${table.connectionTemplateId} IS NULL AND ${table.ownerCapability}='credential_proxy' AND ${table.egress} IS NOT NULL END IS TRUE`,
+      sql`${table.ownerCapability}='token_service' AND ${table.driverId} IS NULL AND ${table.egress} IS NULL AND ${table.tokenServiceInstanceId} IS NOT NULL AND ${table.type} IN ('static','oauth2-refresh-token','github-app-installation') AND (${table.type}<>'static' OR ${table.state} IN ('ready','deleting'))`,
     ),
     check(
       "credential_sources_backend_ref_valid",
@@ -719,38 +653,6 @@ export const agentCredentialSources = occSchema.table(
   ],
 );
 
-export const credentialSourceSecrets = occSchema.table(
-  "credential_source_secrets",
-  {
-    namespaceId: text("namespace_id").notNull(),
-    credentialSourceId: text("credential_source_id").notNull(),
-    field: collatedText("field").notNull(),
-    secretId: text("secret_id").notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    primaryKey({
-      name: "credential_source_secrets_pkey",
-      columns: [table.credentialSourceId, table.field],
-    }),
-    foreignKey({
-      name: "credential_source_secrets_source_owner",
-      columns: [table.namespaceId, table.credentialSourceId],
-      foreignColumns: [credentialSources.namespaceId, credentialSources.id],
-    })
-      .onUpdate("restrict")
-      .onDelete("cascade"),
-    foreignKey({
-      name: "credential_source_secrets_secret_owner",
-      columns: [table.namespaceId, table.secretId],
-      foreignColumns: [secrets.namespaceId, secrets.id],
-    })
-      .onUpdate("restrict")
-      .onDelete("restrict"),
-    check("credential_source_secrets_field_format", sql`${table.field} ~ '^[a-z][a-z0-9_]{0,63}$'`),
-    index("credential_source_secrets_secret_idx").on(table.namespaceId, table.secretId),
-  ],
-);
-
 export const credentialWithdrawals = occSchema.table(
   "credential_withdrawals",
   {
@@ -809,6 +711,7 @@ export const agentRevisions = occSchema.table(
     agentId: text("agent_id").notNull(),
     revisionNumber: bigint("revision_number", { mode: "number" }).notNull(),
     backendId: text("backend_id"),
+    development: boolean("development").notNull().default(false),
     gatewayManagedMode: boolean("gateway_managed_mode").notNull().default(true),
     networkProxyUrl: text("network_proxy_url"),
     networkProxyCredentialSourceId: text("network_proxy_credential_source_id"),
@@ -932,6 +835,7 @@ export const agentRevisions = occSchema.table(
             AND ${table.admittedSpec} #> '{execution_admission,version}' = '8'::jsonb
             AND NOT (${table.admittedSpec} ? 'egress_plan')
             AND NOT ((${table.admittedSpec}->'harness_auth') ? 'protectedExecutionVersion')
+            AND NOT ((${table.admittedSpec}->'harness_auth') ? 'startup')
             AND occ.standalone_credential_deployment_is_valid(${table.admittedSpec}, ${table.namespaceId}))
         )
         AND (${table.admittedSpec} #>> '{execution_admission,mode}' = 'standalone' OR (
@@ -940,8 +844,12 @@ export const agentRevisions = occSchema.table(
             (NOT ((${table.admittedSpec}->'harness_auth') ? 'tokenServiceInstanceId')
               AND NOT COALESCE(jsonb_path_exists(${table.admittedSpec}->'credential_sources', '$[*] ? (exists(@.tokenServiceInstanceId))'), false))
             OR (${table.admittedSpec} #>> '{execution_admission,mode}' = 'unprotected'
-              AND ${table.admittedSpec} #>> '{harness,id}' = 'openclaw'
-              AND ${table.admittedSpec} #>> '{harness,mode}' = 'embedded'
+              AND ((${table.admittedSpec} #>> '{harness,id}' = 'openclaw'
+                  AND ${table.admittedSpec} #>> '{harness,mode}' = 'embedded'
+                  AND NOT ((${table.admittedSpec}->'harness_auth') ? 'startup'))
+                OR (${table.admittedSpec} #>> '{harness,id}' = 'codex'
+                  AND ${table.admittedSpec} #>> '{harness,mode}' = 'dedicated'
+                  AND (${table.admittedSpec}->'harness_auth') ? 'startup'))
               AND ${table.admittedSpec} #>> '{harness_auth,method}' = 'credential_source'
               AND ${table.admittedSpec} #>> '{harness_auth,sourceType}' = 'static'
               AND jsonb_typeof(${table.admittedSpec} #> '{harness_auth,tokenServiceInstanceId}') = 'string'
@@ -1418,7 +1326,7 @@ export const iamRestrictions = occSchema.table(
     ),
     check(
       "iam_restrictions_resource_kind_valid",
-      sql`${table.resourceKind} IN ('installation', 'namespace', 'configuration', 'preset', 'service_account', 'secret', 'credential_source', 'sandbox_policy', 'agent', 'agent_revision')`,
+      sql`${table.resourceKind} IN ('installation', 'namespace', 'configuration', 'preset', 'service_account', 'credential_source', 'sandbox_policy', 'agent', 'agent_revision')`,
     ),
     check("iam_restrictions_effect_deny", sql`${table.effect} = 'deny'`),
     check(

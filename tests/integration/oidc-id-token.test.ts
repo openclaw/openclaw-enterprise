@@ -260,7 +260,6 @@ test("named OIDC providers keep their own settings and can retain one legacy cal
     },
   ]);
   const human = humanLoginConfiguration({ ...multiEnv, ...recovery });
-  assert.equal(human.oidc, undefined);
   assert.deepEqual(
     human.oidcProviders?.map(({ key, route, config }) => [
       key,
@@ -450,7 +449,7 @@ test("flat and named OIDC can use the Google label only when Google sign-in is d
   for (const label of ["Google", "google", "GOOGLE"]) {
     const flat = { ...environment, ...recovery, OCC_AUTH_OIDC_DISPLAY_NAME: label };
     const named = { ...multiEnv, ...recovery, OCC_AUTH_OIDC_PARTNER_DISPLAY_NAME: label };
-    assert.equal(humanLoginConfiguration(flat).oidc?.displayName, label);
+    assert.equal(humanLoginConfiguration(flat).oidcProviders?.[0]?.config.displayName, label);
     assert.equal(humanLoginConfiguration(named).oidcProviders?.[1]?.config.displayName, label);
     assert.throws(() => humanLoginConfiguration({ ...flat, ...google }), duplicate, label);
     assert.throws(() => humanLoginConfiguration({ ...named, ...google }), duplicate, label);

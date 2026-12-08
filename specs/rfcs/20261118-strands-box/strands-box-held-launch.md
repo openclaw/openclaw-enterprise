@@ -65,10 +65,10 @@ config:
 flowchart TB
   Held["<b>Sandbox</b><br/>Pin TLS, stage -material,<br/>hold Box idle"] -.->|authenticate status| Read["<b>Compute</b><br/>prepareStagedHarness"]
   Read -.->|terminal failure| Stop["Report sanitized failure"]
-  Read -.->|all versions & hashes match| Gate["<b>Worker & Compute</b><br/>Reauthorize & verify readiness"]
-  Read -.->|missing or version skew| Wait["Keep child held"]
+  Read -.->|receipt matches; versions current or before deadline| Gate["<b>Worker & Compute</b><br/>Reauthorize & verify readiness"]
+  Read -.->|missing, receipt mismatch, static drift or passed deadline| Wait["Keep child held"]
   Gate -.->|all checks pass| Sign["<b>Sandbox</b><br/>activateStagedHarness (-release)"]
-  Sign -.->|challenge or version stale| Wait
+  Sign -.->|stale challenge, static drift or passed deadline| Wait
   Sign -.->|consume challenge once| Run["<b>Outer launcher</b><br/>Start Box v0.3.3 + credsd://"]
   Run -.->|serving and ready| Active["<b>Compute</b><br/>Publish chat"]
   classDef control fill:#EDF2F7,stroke:#879AB0,color:#25364A
@@ -88,44 +88,51 @@ flowchart TB
    `{ versions, challenge, configHash, policyHash, released: false }` over the pinned listener.
    CredentialProxy (`getDeploymentStatus`) checks `-material` and every copy against TokenService
    for every staged Source. Version drift returns `CREDENTIAL_SOURCE_VERSION_CHANGED`, even if
-   all copies agree on the old version. Sandbox verifies the certificate and binding
+   all copies agree on the old version, except a GitHub App or OAuth version change before the
+   staged token's deadline (step 3). Sandbox verifies the certificate and binding
    (`Pod UID + sandboxId/revisionId + configurationId + all Source IDs/versions + policyHash + configHash + fresh challenge`).
    Missing, forged, stale, foreign, or unauthenticated status holds startup.
 3. **Release (`activateStagedHarness`).** Worker reauthorizes principals, `agentGrants`, and
    repository grants for all staged Sources. Compute requires Sandbox and CredentialProxy
    `ready` on the same `configurationId`. Sandbox rechecks peer, binding, and every Source
-   version before writing the immutable Pod-owned `-release` ConfigMap. The transport bearer
+   version before writing the immutable Pod-owned `-release` ConfigMap. If TokenService committed
+   a newer GitHub App or OAuth version after staging, release proceeds on the token in
+   `-material`, current when CredentialProxy wrote it, until its deadline: its expiry, or the
+   earlier expiry TokenService records for that GitHub App token after closing or shortening it.
+   The deadline blocks only a new `-release` write; a `-release` written before it still starts
+   Box when projected later. `credsd://` serves only an unexpired staged or `-refresh` token. A
+   passed deadline, static Source drift, and a withdrawn Source block release. Box can thus start
+   on a staged token TokenService would no longer issue: one it replaced, even after closing or
+   shortening it, or an OAuth token whose grant is not failed, disconnected or awaiting
+   reauthorization. Requests with it stay within its issued scope and fail once it expires or the
+   provider revokes it. The transport bearer
    cannot release. The launcher verifies `-release`, consumes the challenge once, and starts Box.
    Compute publishes chat after authenticated Harness serving status, readiness, transport,
    and workspace-node enrollment all pass.
 
 ### Authorization at send
 
-The Worker can authorize a Driver call before the Driver discovers its target or authenticates
-to Kubernetes. A Stop or grant change can arrive during that work.
+Worker can authorize a Driver call before target discovery or Kubernetes authentication, while Stop
+or grant changes can arrive concurrently.
 
-CredentialProxy uses a Worker callback when it creates the initial `-material` Secret. Sandbox
-uses it when it creates the first `-release` ConfigMap. Once discovery and SDK authentication
-finish, the callback rechecks the claim, revision, intent and grants for all staged Sources.
-Under that decision, the Driver runs the final synchronous ownership, identity and expiry checks
-and starts the exact request. The Worker releases its database locks before waiting for the reply.
-Source version and binding checks remain mandatory. A missing callback or a refusal sends no write.
+CredentialProxy uses a Worker callback when creating the initial `-material` Secret; Sandbox uses it
+for the first `-release` ConfigMap. After discovery and SDK authentication, the callback rechecks
+claim, revision, intent, and grants for all staged Sources. The Driver then runs synchronous
+ownership, identity, and expiry checks and starts the request (Worker releases DB locks before
+waiting). Source version and binding checks remain mandatory, except per step 3. Missing callbacks
+or refusals send no write.
 
-**A send can outlive the decision.** Kubernetes can finish either write after the Worker starts
-it. If the reply is lost, reconcile the exact write before retrying.
+**A send can outlive the decision.** Kubernetes can finish either write after dispatch; on lost
+replies, reconcile the exact write before retrying.
 
-For each execution, order the actual Box spawn with admission of [Stop or withdrawal](#withdraw-with-stop).
-If OCE admits Stop or withdrawal first, the launcher must never spawn Box for that execution.
-The launcher can validate `-release`, record `released`, and start the credential bridge while
-the child is still waiting to start.
+Order Box spawn with [Stop or withdrawal](#withdraw-with-stop) admission: if Stop/withdrawal is
+admitted first, the launcher must never spawn Box (though it may validate `-release`, record
+`released`, and start the credential bridge while the child waits). Independently, an already-sent
+`-material` write must never deliver staged values to a retiring launcher after admission. If either
+guarantee needs a durable block, verify it before admitting the request; delaying HTTP replies or
+eventual cleanup is insufficient.
 
-Independently, an already sent `-material` write must never deliver staged Source values to the
-retiring launcher after admission. If either guarantee requires a separate durable block, OCE
-must verify that block before admitting the request. Delaying only the HTTP reply leaves the
-race open. Eventual cleanup cannot satisfy either requirement.
-
-Other runtimes keep their existing handoff. Running renewal PATCH operations and the split-Pod
-receiver interface are unchanged.
+Other runtimes, running renewal PATCHes, and the split-Pod receiver interface are unchanged.
 
 ### Renew while running
 
@@ -157,6 +164,44 @@ of the block before confirming admission. HTTP `202` confirms admission only.
 
 After Worker or reply loss, adopt only the authenticated original Pod and release. A replacement
 Pod or restarted launcher rejects the predecessor's challenge, projections, and `-release`.
+
+### Driver-owned retirement and retained status
+
+A `CredentialProxyDriver` that cannot detach staged bindings in place declares
+`requiresRuntimeRetirementForWithdrawal: true`. Worker uses that Driver capability—never a
+hardcoded implementation name—for staged retirement semantics:
+
+- **Read retained status while pending.** A pending withdrawal of a staged non-model Source refuses
+  active maintenance until retirement. Before that refusal, Worker can call the optional
+  `ComputeDriver.observeCredentialDeployment(revision, signal)`. Compute verifies standalone v8
+  admission, registered Proxy identity, Sandbox pairing, Namespace ownership, and `Active`
+  Namespace phase, then returns the paired CredentialProxy's `getDeploymentStatus` (which enforces
+  `requireDeployment`) for the revision's retained target and expected configuration. It never
+  configures, refreshes, releases, or authorizes delivery, and refuses another Compute's revision.
+  - `failed` records `failed_permanent` on the maintenance work with the returned code, matching an
+    unblocked pass.
+  - `ready`, `pending`, or `undefined` (absent or non-`Active` Namespace) keeps the pending
+    withdrawal outcome.
+  - Without `observeCredentialDeployment`, Worker skips the read.
+  - Worker aborts and stops waiting at 5 seconds (racing the Driver promise against the deadline
+    and claim signal), treats deadline expiry or transient errors as unavailable, and discards any
+    late result, including a late `failed` status. Claim loss and `OwnershipFailure` are rethrown.
+- **Automatic runtime retirement.** When `requiresRuntimeRetirementForWithdrawal: true`, a terminal
+  `CredentialDeploymentFailedError` during first activation, recovery, or maintenance—or a first
+  activation that a pending staged withdrawal stops, on retry exhaustion or at the convergence
+  deadline—records failure (`CREDENTIAL_WITHDRAWN` for the stopped activation) and queues
+  terminal-runtime retirement in the same `READ COMMITTED` transaction while holding the Namespace
+  and Agent locks.
+  - Stale-lease and exhausted-queued recovery (`PostgresWorkQueue.recoverStale`) enforces the same
+    driver-configured boundary—including after a second lost lease or queued exhaustion—using a
+    two-step `READ COMMITTED` transaction: acquire the work, Namespace, and Agent `FOR UPDATE`
+    locks first, then read `occ.credential_withdrawals` in a subsequent statement so any
+    withdrawal that committed during the lock wait is visible, fail `CREDENTIAL_WITHDRAWN`, and
+    transfer terminal-runtime retirement atomically.
+- **Atomic late-withdrawal settlement.** After Compute confirms Pod and credential removal, both
+  retirement cleanup and explicit Agent Stop re-scan pending staged withdrawals under the Namespace
+  and Agent locks using a Read Committed snapshot and record `revoked`
+  (`WITHDRAWAL_REVISION_RETIRED`) before clearing the matching active revision pointer.
 
 ### Withdraw in place (stretch goal only)
 
@@ -209,26 +254,21 @@ require separate authorization.
 
 Extend maintained integration coverage through the real Agent.
 
-For each startup write, change authority during SDK authentication and verify that the write
-never starts. Then test three pauses separately after dispatch.
+For each startup write, change authority during SDK auth and verify the write never starts. Then
+test three post-dispatch pauses: (1) delay initial `-material` delivery, (2) delay `-release`
+delivery, and (3) pause the launcher after validating `-release` before spawning Box. Admit Stop or
+withdrawal, then resume: verify the launcher receives no staged values after admission, the child
+never starts, and any admission block took effect beforehand. With unchanged authority, verify
+material delivery and Box startup succeed.
 
-1. Delay initial `-material` delivery.
-2. Delay `-release` before the launcher receives it.
-3. Let the launcher validate the release and pause it before it spawns Box.
-
-Admit Stop or withdrawal for that execution, then resume the paused operation. Independently
-verify that the launcher receives no staged Source value after admission and that the child
-never starts. If admission waits for a block, verify that the block took effect before admission.
-With unchanged authority, verify that the launcher receives the initial material and starts Box.
-
-| Criterion             | Required evidence                                                                                                                                                                                                                                                   |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| AC-0 — Selection (P0) | Exercise OCC Installation, package loader, and Worker/Compute. Verify legacy and v8 `standalone` selections, one typed owner, all [selection checks](#credentialproxy-contract-selection), counts, and cleanup.                                                     |
-| AC-1 — Observation    | Read pending and validated terminal status while unready with zero activation. Reject forged, cross-revision, stale, and replacement reports.                                                                                                                       |
-| AC-2 — Release        | Prove [staged release](#ownership-and-release) for every Source. Commit a version after observation and before release. Hold unseen commits or stale copies. Reject stale releases. Verify send authorization, pre-dispatch refusal, and lost-reply reconciliation. |
-| AC-3 — Authority      | Verify caller/child provenance, binding, file identity, read-only CA, `CREDSD_SOCKET` namespace isolation, and cleanup. Reject substitution, replacement, stale release, extra descriptors, and writable aliases.                                                   |
-| AC-4 — Containment    | Probe the [boundary](#trust-boundary) with sentinels. Test Policy permit/deny/absence independently of OCE and exercise [pilot criteria](strands-box-agent-policy.md#acceptance-criteria). Preserve OpenShell.                                                      |
-| AC-5 — Installation   | Complete the [clean ARM64 Helm journey](../../plans/20261118-strands-box.md#outcome-and-scope) and [ordered checks](../../plans/20261118-strands-box.md#ordered-pull-requests) with independent provider readback.                                                  |
+| Criterion             | Required evidence                                                                                                                                                                                                                                                                                                                                                                                        |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| AC-0 — Selection (P0) | Exercise OCC Installation, package loader, and Worker/Compute. Verify legacy and v8 `standalone` selections, one typed owner, all [selection checks](#credentialproxy-contract-selection), counts, and cleanup.                                                                                                                                                                                          |
+| AC-1 — Observation    | Read pending and validated terminal status while unready with zero activation. Reject forged, cross-revision, stale, and replacement reports.                                                                                                                                                                                                                                                            |
+| AC-2 — Release        | Prove [staged release](#ownership-and-release) for every Source. Commit a version after observation and before release. Hold unseen static commits or a receipt that disagrees with `-material`; release a GitHub App or OAuth version change on the staged token before its deadline, not after. Reject stale releases. Verify send authorization, pre-dispatch refusal, and lost-reply reconciliation. |
+| AC-3 — Authority      | Verify caller/child provenance, binding, file identity, read-only CA, `CREDSD_SOCKET` namespace isolation, and cleanup. Reject substitution, replacement, stale release, extra descriptors, and writable aliases.                                                                                                                                                                                        |
+| AC-4 — Containment    | Probe the [boundary](#trust-boundary) with sentinels. Test Policy permit/deny/absence independently of OCE and exercise [pilot criteria](strands-box-agent-policy.md#acceptance-criteria). Preserve OpenShell.                                                                                                                                                                                           |
+| AC-5 — Installation   | Complete the [clean ARM64 Helm journey](../../plans/20261118-strands-box.md#outcome-and-scope) and [ordered checks](../../plans/20261118-strands-box.md#ordered-pull-requests) with independent provider readback.                                                                                                                                                                                       |
 
 ## Delivery, alternatives, and open decisions
 
@@ -248,4 +288,6 @@ Kubernetes bootstrap hardening and any future proxy Pod.
 - 2026-11-19 — Select the unqualified native Box parent experiment and make descriptor-transfer requirements conditional.
 - 2026-11-30 — Align with `#7641` staged activation across multi-Source revisions, stock Box `v0.3.3` `credsd://` renewal, and verified Stop-and-redeploy withdrawal.
 - 2026-12-04 — Propose Worker authorization at send for the two initial staged Box writes.
+- 2026-12-04 — Define `CredentialProxyDriver.requiresRuntimeRetirementForWithdrawal`, the 5-second bounded `ComputeDriver.observeCredentialDeployment` read, automatic retirement on failed credentials or withdrawal-blocked activation, and atomic Read Committed late-withdrawal settlement.
 - 2026-12-05 — Require ordered launch and initial material delivery at Stop or withdrawal admission, with separate post-send acceptance checks.
+- 2026-12-07 — Release a held child on its staged GitHub App or OAuth token until that token's deadline.

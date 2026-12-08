@@ -28,7 +28,6 @@ import {
 } from "./google.ts";
 import {
   exchangeOidcSubject,
-  normalizeOidcProviders,
   oidcAuthorizationURL,
   oidcNonce,
   oidcProviderId,
@@ -48,7 +47,6 @@ import {
 export interface HumanLoginProviders {
   readonly recoveryUserId: string;
   readonly google?: GoogleLoginConfiguration;
-  readonly oidc?: ResolvedOidcLoginConfiguration;
   readonly oidcProviders?: readonly ConfiguredOidcProvider<ResolvedOidcLoginConfiguration>[];
   /** `recovery-only` admits only the recovery account's password; absent admits every one. */
   readonly passwordSignIn?: "recovery-only";
@@ -197,10 +195,10 @@ export function createHumanLogin(
   baseURL: string,
   admission: HumanLoginAdmissionOptions = {},
 ) {
-  const configuredOidc = validateOidcProviders(
-    normalizeOidcProviders(config.oidc, config.oidcProviders),
-    { googleEnabled: config.google !== undefined },
-  );
+  const { oidcProviders = [] } = config;
+  const configuredOidc = validateOidcProviders(oidcProviders, {
+    googleEnabled: config.google !== undefined,
+  });
   if (config.google === undefined && configuredOidc.length === 0) {
     throw new Error("Guarded human sign-in requires a configured external sign-in provider.");
   }
@@ -873,7 +871,6 @@ export function createHumanLogin(
       ...oidcPluginEndpoints,
     },
   } satisfies BetterAuthPlugin;
-  const legacyOidc = oidcLogins.find((entry) => entry.route === "oidc");
   return {
     plugin,
     database,
@@ -885,15 +882,6 @@ export function createHumanLogin(
       label,
       authorizationUrl,
     })),
-    ...(legacyOidc === undefined
-      ? {}
-      : {
-          oidcProviderId: legacyOidc.provider.providerId,
-          oidcSignIn: {
-            label: legacyOidc.label,
-            authorizationUrl: legacyOidc.authorizationUrl,
-          },
-        }),
     // The controller also uses this owner for malformed-email refusals before account reads.
     recordPasswordDenial,
     /** Whether `email` (normalized) is the recovery account's; its password stays reserved. */

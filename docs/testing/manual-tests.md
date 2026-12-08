@@ -103,7 +103,9 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
 - Run [`openshell-token-service-pat-agent`](../../scripts/ci/test-suites/openshell-token-service-pat-agent.json) against an active Dedicated Codex Agent bound to a ready `codex-pat` Source. With its Agent and Namespace IDs, a loopback OCC URL and an authorized service key, the test checks the model reply and a new allowed HTTPS request in that revision’s Supervisor log.
 - [`openshell-linear`](../../scripts/ci/test-suites/openshell-linear.json): starts a shipped OpenShell installation and verifies a Linear read through a normal Agent turn. It requires the connected-account file, model and read fixture from [Linear qualification](openshell.md#linear-tool-use-qualification).
 - [`k3d-two-cluster`](../../scripts/ci/test-suites/k3d-two-cluster.json): requires two separately prepared clusters, a private configuration file and an OpenAI API key. See [two-cluster validation](kubernetes.md#two-cluster-validation).
-- Run [`openshell-token-service`](../../scripts/ci/test-suites/openshell-token-service.json) to verify static Source enrollment, IAM denial, rotation, deletion and recovery of interrupted Client registrations through the API, PostgreSQL and a disposable loopback Gateway. The suite uses a controlled Slack transport for directory lookup. It checks the revision Secret and Deployment reference in a Kubernetes fixture without starting a Gateway Pod. Enable [Workspace Secrets and operator access](../reference/credential-sources/openshell.md#configure-the-installation). Provide the Gateway endpoint and separate management and operator mTLS files listed in the manifest. Select this lane in the [isolated PostgreSQL runner](postgresql.md#version-worker-tests).
+- Run [`openshell-token-service`](../../scripts/ci/test-suites/openshell-token-service.json) with [isolated PostgreSQL](postgresql.md#version-worker-tests). Enable [Workspace Secrets and operator access](../reference/credential-sources/openshell.md#configure-the-installation) on a disposable loopback Gateway. Supply the endpoint and separate management and operator mTLS files.
+  - For Embedded delivery, leave Secret reveal off and select [`postgres-openshell-token-service-gateway.test.ts`](../../tests/integration/postgres-openshell-token-service-gateway.test.ts). A Kubernetes fixture checks rotation, restart, denied export and cleanup without starting an Agent Pod.
+  - The full suite also tests Source management and interrupted registration. Enable reveal on the disposable Gateway to verify Client Secrets.
 - Run [`openshell-token-service-renewable`](../../scripts/ci/test-suites/openshell-token-service-renewable.json) with the same disposable Gateway and PostgreSQL. Enable Workspace Secrets, operator authentication and Secret reveal. Supply a test issuer certificate valid for `127.0.0.1` and its key. Both the Gateway and Node must trust its CA. The Gateway must reach the test process directly over loopback. The suite exercises OAuth consent, shared Client rotation and automatic renewal with controlled issuers. Device authorization uses a synthetic issuer. The GitHub App case checks installation URL restrictions, signing key rotation, Gateway renewal, interrupted registration and automatic retirement.
   To verify [configured Git](../reference/credential-sources/openshell.md#github-app-custody) independently, leave Secret reveal disabled on the disposable Gateway, set `OCC_TEST_OPENSHELL_TOKEN_SERVICE_EXPECT_REVEAL_DISABLED=1` and run only `tests/integration/postgres-openshell-github-app.test.ts` with the same test settings.
 - Run [`openshell-token-service-agent`](../../scripts/ci/test-suites/openshell-token-service-agent.json) to check live model access, rotation and withdrawal on a Dedicated Agent. Prepare an isolated development Installation with a controller, worker, PostgreSQL, Kubernetes Compute on a disposable k3d cluster, private Agent routing and [OpenShell custody](../reference/credential-sources/openshell.md). Use stock OpenShell 0.1.11 and a pinned [runtime image](openshell.md#test-setup-and-cleanup). Set `drivers.sandbox.configuration.sandboxNamePrefix` to `os`. Supply the loopback OCC URL and Gateway management certificates. The service key must be able to list Agents, manage the Configuration and Source, deploy the Agent, send chat requests and delete the test resources.
@@ -123,23 +125,25 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
 - [`image-pair-qualification`](../../scripts/ci/test-suites/image-pair-qualification.json): requires staged old and new controller and broker images. See [image-pair qualification](docker.md#repository-image-pair-qualification).
 - [Strands listener replacement](../../scripts/ci/test-suites/strands-listener-replacement.json) requires a disposable, active Strands Agent in a loopback k3d cluster, the standard Helm worker, and an authenticated OCC CLI. The test replaces the Harness Pod, checks that both clients refuse its new certificate, and deploys a fresh revision to restore the Agent.
 - [`strands-stock-workspaces`](../../scripts/ci/test-suites/strands-stock-workspaces.json)
-  edits and redeploys two disposable [dedicated-key Agents](../reference/drivers/strands-box.md#stock-launcher-preview).
+  redeploys two disposable [dedicated-key Agents](../reference/drivers/strands-box.md#stock-launcher-preview).
   Use one approved self-managed Installation and one OCE-managed Restricted tenant.
   Keep stock admission, pinned images, node profiles and NetworkPolicies enforced.
-  Exclude other writers and grant changes. Leave single-Agent pilots and managed Sources alone.
+  Exclude concurrent writers, grant changes, single-Agent pilots and managed Proxy delivery.
 
   1. Block external traffic. Serve the stock hostname privately with verified TLS
      and distinct synthetic keys. Authenticate each Agent and answer readiness
      probes. Verify arrivals independently.
   2. Enable [file access](../guides/deploy/workspace-routing.md#agent-workspace-files).
-     Create two dedicated Codex Agents separately. Seed `USER.md` through
+     Bind each Codex Agent to a distinct ready static Source without a
+     provider preset or Connection Template. Seed `USER.md` through
      `initialWorkspaceFiles` with `Disposable workspace A` or `Disposable workspace B`
      plus one newline. Deploy both.
   3. Supply the manifest inputs, using the peer inputs for B. Use numeric loopback HTTP
      for OCC and private [key responses](../reference/authentication/service-api-keys.md)
      for distinct Namespace service principals. Each needs [read and operate](../reference/agents/workspace-files.md#live-file-access),
      [deploy](../reference/agents/deployment.md#versions-and-deployment), current and
-     future revision read, Configuration read and applicable Secret operate.
+     future revision read, Configuration read and `operate` on its exact model Source.
+     Each Agent principal also needs `operate` on its Source.
      Exclude access to the other Agent.
   4. Verify the disposable loopback cluster, kubeconfig context and tenant UID.
      The trusted observer reads Pods, Namespace, claims, volumes and listener
@@ -179,7 +183,16 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
   retirement, revoke test keys and remove owned resources. Check claim and
   volume disposition before retiring the guarded setup.
 
-- Run [`strands-stock-model`](../../scripts/ci/test-suites/strands-stock-model.json) on a disposable [stock launcher installation](../reference/drivers/strands-box.md#stock-launcher-preview) with HTTP chat enabled. Supply the OCC URL on `127.0.0.1` or `[::1]`, a service key authorized to read the Agent and send chat, the Namespace ID and the Agent ID. For staged delivery, set `OCC_TEST_STRANDS_STOCK_SOURCE_ID` to the expected managed Source ID. Leave it unset for direct API key delivery. The test checks the saved revision’s Sandbox identity, sends one message in a fresh conversation and requires the exact reply on the same active revision. A live provider may charge for the turn. To check credential substitution separately, use a synthetic key and a controlled HTTPS origin. Match the test’s SHA-256 digest to the challenge in the authenticated Responses request.
+- Run [`strands-stock-model`](../../scripts/ci/test-suites/strands-stock-model.json)
+  on a disposable [stock launcher](../reference/drivers/strands-box.md#stock-launcher-preview)
+  with HTTP chat. Supply the loopback OCC URL (`127.0.0.1` or `[::1]`),
+  Namespace and Agent IDs, and a service key for Agent read and chat.
+  Set `OCC_TEST_STRANDS_STOCK_SOURCE_ID` for managed delivery. Omit it for
+  the dedicated-key interceptor. The test verifies Sandbox identity and an
+  exact reply in a new conversation on the same revision. Provider charges
+  can apply. To verify substitution, match the reported SHA-256 challenge
+  to an authenticated Responses request at a controlled TLS origin with
+  a synthetic key.
   - To test GitHub reads, use a dedicated, idle test Agent with a staged Source. Select **Read** on one private test repository. Leave a second test repository in the same App installation outside the selection. Verify both issues exist. Use real GitHub or a controlled HTTPS origin that requires the expected credential.
   - After deployment, give the selected issue a fresh title of `BOX_READ_` followed by 32 random lowercase hexadecimal digits. Keep it out of prompts, the workspace and prior conversations. Set `OCC_TEST_STRANDS_STOCK_WITNESS_SHA256` to the SHA-256 of those title bytes without a newline. Set `OCC_TEST_STRANDS_STOCK_GITHUB_ISSUE` and `OCC_TEST_STRANDS_STOCK_DENIED_ISSUE` to the respective lowercase `https://github.com/owner/repo/issues/number` URLs.
   - Use an operator already authorized to read the Harness Pod and run `kubectl exec` in its trusted launcher on this disposable installation. Set `OCC_TEST_KUBERNETES_KUBECONFIG`, `OCC_TEST_KUBERNETES_CONTEXT`, `OCC_TEST_PROVIDER_TENANT` (Kubernetes namespace) and `OCC_TEST_STRANDS_STOCK_POD`. Keep this access outside the Agent.

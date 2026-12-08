@@ -1947,31 +1947,10 @@ ${NATIVE_WORKER_ENTRYPOINT}
     );
     assert.deepEqual(events, [], "unsupported policy must not mutate the native runtime");
   }
-  // A Plugin account cannot substitute for the required model credential.
-  const pluginOnly = {
-    ...revision.credentialDeployment!,
-    networkAccessPolicy: { allowed: [googleRequest] },
-    bindings: [pluginBinding],
-    injectionPolicies: [
-      {
-        bindingRef: pluginBinding.bindingRef,
-        allowedRequests: [{ ...googleRequest, presentation: { header: "authorization" } }],
-      },
-    ],
-  };
+  // Even a properly admitted model must not project a raw key into OpenShell.
   await assert.rejects(
     driver.provisionStagedHarness({
       ...context,
-      revision: {
-        ...revision,
-        harnessAuth: {
-          method: "api_key",
-          source: { kind: "secret", namespaceId: revision.namespaceId, id: "sec_model" },
-          secretDriverId: "secrets",
-        },
-        credentialSources: [pluginSource],
-        credentialDeployment: pluginOnly,
-      },
       requirements: {
         ...context.requirements,
         environment: [
