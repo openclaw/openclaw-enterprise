@@ -554,6 +554,9 @@ export async function createConsoleAppFixture(t, options = {}) {
             : [sandboxNamespaceLifecycleBinding(appOptions.computeDriver, options.sandboxDriver)]),
         ...(authorizeWith === undefined ? {} : { authorize: authorizeWith(iamDriver) }),
         modelCredentialSourcePresets: options.modelCredentialSourcePresets,
+        ...(options.dedicatedModelDelivery === undefined
+          ? {}
+          : { dedicatedModelDelivery: options.dedicatedModelDelivery }),
         ...(options.modelCredentialPreset === undefined
           ? {}
           : { modelCredentialPreset: options.modelCredentialPreset }),

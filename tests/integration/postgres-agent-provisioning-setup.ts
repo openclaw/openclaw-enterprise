@@ -192,6 +192,7 @@ export function provisioningBody(
     requestId: id ?? requestId(),
     name: name ?? `Provisioned ${randomUUID().slice(0, 8)}`,
     executionMode: "dedicated",
+    development: true,
     configuration: {
       kind: "agent",
       values: {

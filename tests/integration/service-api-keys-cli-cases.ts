@@ -635,6 +635,7 @@ export async function runServiceApiKeysCliScenario(
     const deployed = await request(
       "POST",
       `/namespaces/${namespaceId}/agents/${stringField(agent.data, "id")}/deploy`,
+      { body: { development: true } },
     );
     assert.equal(deployed.status, 202);
     assert.equal(

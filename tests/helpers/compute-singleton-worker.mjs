@@ -139,6 +139,7 @@ async function setup(context, { sandboxDriver } = {}) {
       id: `rev_${randomUUID()}`,
       namespaceId: namespace.id,
       agentId: owner.id,
+      development: true,
       revision: number,
       gatewayManagedMode: owner.gatewayManagedMode,
       configuration: { revision: String(number) },

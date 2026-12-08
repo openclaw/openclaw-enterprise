@@ -25,6 +25,7 @@ const revision = Object.freeze({
   id: "revision-support-1",
   namespaceId: namespace.id,
   agentId: "agent-support",
+  development: true,
   revision: 1,
   backendId: null,
   configurationId: "configuration-support",

@@ -669,7 +669,11 @@ for (const [model, method, executionMode] of [
     let { agent } = draft;
     let path = `/namespaces/${namespace.id}/agents/${agent.id}`;
     assert.equal(agent.harnessAuth, null);
-    assert.equal((await request(fixture.app, "POST", `${path}/deploy`)).status, 409);
+    assert.equal(
+      (await request(fixture.app, "POST", `${path}/deploy`, { body: { development: true } }))
+        .status,
+      409,
+    );
     const value = `synthetic-harness-key-${randomUUID()}`;
     const key = await request(fixture.app, "POST", `/namespaces/${namespace.id}/secrets`, {
       schema: SecretResponse,
@@ -734,7 +738,9 @@ for (const [model, method, executionMode] of [
       id: servicePrincipalId,
       namespaceId: namespace.id,
     });
-    const denied = await request(fixture.app, "POST", `${path}/deploy`);
+    const denied = await request(fixture.app, "POST", `${path}/deploy`, {
+      body: { development: true },
+    });
     assert.equal(denied.status, 403);
     // The caller's own grants passed, so the denial audit records the caller's deploy request
     // and names the Agent service principal and the grant it lacks, never the caller as denied.
@@ -777,6 +783,7 @@ for (const [model, method, executionMode] of [
       resource: { kind: "secret", id: key.data.id },
     });
     const admitted = await request(fixture.app, "POST", `${path}/deploy`, {
+      body: { development: true },
       schema: revisionBindingResponse,
     });
     assert.equal(admitted.status, 202, JSON.stringify(admitted.body));
@@ -1312,7 +1319,9 @@ test("Gateway Source bindings use exact grants, preserve reusable static Sources
   });
   fixture.state.bindings.splice(fixture.state.bindings.indexOf(sourceGrant), 1);
   assertApiError(
-    await request(member.app, "POST", `${active.agents}/${agent.id}/deploy`),
+    await request(member.app, "POST", `${active.agents}/${agent.id}/deploy`, {
+      body: { development: true },
+    }),
     403,
     "FORBIDDEN",
   );
@@ -1322,7 +1331,10 @@ test("Gateway Source bindings use exact grants, preserve reusable static Sources
     source.ref,
   );
   fixture.state.bindings.push(sourceGrant);
-  const deploy = () => request(fixture.app, "POST", `${active.agents}/${agent.id}/deploy`);
+  const deploy = () =>
+    request(fixture.app, "POST", `${active.agents}/${agent.id}/deploy`, {
+      body: { development: true },
+    });
   // The administrator's Source grant does not authorize the Agent service principal.
   const agentDenied = await deploy();
   assert.equal(agentDenied.status, 403);
@@ -1458,6 +1470,7 @@ test("Gateway Source bindings use exact grants, preserve reusable static Sources
     unsupported.fixture.app,
     "POST",
     `${unsupported.agents}/${asRecord(unsupportedAgent.data)?.id}/deploy`,
+    { body: { development: true } },
   );
   assert.equal(unsupportedDeploy.status, 409, JSON.stringify(unsupportedDeploy.body));
   assert.match(responseError(unsupportedDeploy).message, /do not support Gateway Source delivery/);

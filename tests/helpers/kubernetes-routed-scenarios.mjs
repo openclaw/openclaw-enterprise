@@ -87,6 +87,7 @@ export function routedRevision(driver, overrides = {}) {
     executionAdmission: { version: 2, mode: "unprotected" },
     namespaceId: tenant.id,
     agentId: "agent-routed",
+    development: true,
     revision: 1,
     configurationId: "cfg_00000000-0000-4000-8000-000000000009",
     configurationKind: "agent",

@@ -102,6 +102,9 @@ function runFirstAgent({
   controlUi = selectedControlUi,
 }) {
   const args = [firstAgentScript, name, "--harness", harness];
+  if (selectedSandboxDriver === "none") {
+    args.push("--development");
+  }
   if (controlUi) {
     args.push("--control-ui");
   }

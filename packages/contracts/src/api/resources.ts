@@ -1596,6 +1596,9 @@ export const RepositoryRevisionStateSchema = Type.Object(
 export const AgentRevisionSchema = Type.Object(
   {
     id: RevisionId,
+    development: Type.Boolean({
+      description: "Whether the deployer opted in to development mode for this revision.",
+    }),
     namespaceId: NamespaceId,
     agentId: AgentId,
     revision: Type.Integer({ minimum: 1 }),
@@ -1681,6 +1684,7 @@ export const AgentRevisionReadSchema = Type.Union(
           "namespaceId",
           "agentId",
           "revision",
+          "development",
           "backendId",
           "createdAt",
         ]).properties,
@@ -1709,6 +1713,7 @@ export const AgentRevisionSummarySchema = Type.Object(
       "namespaceId",
       "agentId",
       "revision",
+      "development",
       "backendId",
       "configurationId",
       "configurationGeneration",

@@ -159,6 +159,7 @@ export function registerConfigurationSizeAdmissionCases({
       controller.provisionAgent(context.principal.id, {
         namespaceId: namespace.id,
         requestId: "oversized-agent",
+        development: true,
         name: "Oversized",
         executionMode: "dedicated",
         configuration: { kind: "agent", values: over },

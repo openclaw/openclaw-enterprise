@@ -88,6 +88,7 @@ export async function seedSessionRevision(
     id: `rev_${randomUUID()}`,
     namespaceId: namespace.id,
     agentId: agent.id,
+    development: true,
     revision: 1,
     configurationId: configuration.id,
     configurationKind: "agent",

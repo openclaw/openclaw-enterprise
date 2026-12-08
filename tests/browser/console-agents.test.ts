@@ -193,6 +193,7 @@ test("Agent creation stores its API key separately, grants exact access, and sav
   await openAdvancedSettings(page);
   await page.getByLabel("Configuration JSON").fill(JSON.stringify(values, null, 2));
   const stagedValues = JSON.parse(await page.getByLabel("Configuration JSON").inputValue());
+  assert.equal(await page.getByLabel("Development mode").isVisible(), false);
   await openCreateTab(page, "basics");
   await page.getByLabel("Agent name").fill("A".repeat(200));
 
@@ -1182,6 +1183,7 @@ async function routeProvisionedRevision(
     namespaceId: agent.namespaceId,
     agentId: agent.id,
     revision: 1,
+    development: true,
     backendId: agent.backendId,
     configurationId: agent.configurationId,
     configurationGeneration,
@@ -1403,6 +1405,7 @@ test("Dedicated Agent creation opens deployment details after provisioning with 
   await page.getByLabel("AGENTS.md", { exact: true }).fill("# Provision edited\n");
   await openCreateTab(page, "configuration");
   await page.getByLabel("Configuration JSON").fill(JSON.stringify(values, null, 2));
+  await page.getByLabel("Development mode").check();
   const provisionResponse = page.waitForResponse(
     (response) =>
       response.url() === `${fixture.origin}/namespaces/${namespace.id}/agents/provision` &&
@@ -1449,6 +1452,7 @@ test("Dedicated Agent creation opens deployment details after provisioning with 
     .waitFor();
 
   assert.ok(provisionBody);
+  assert.equal(provisionBody.development, true);
   assert.match(provisionBody.requestId, /^req_[0-9a-f-]{36}$/);
   assert.equal(provisionBody.name, agent.name);
   assert.deepEqual(provisionBody.repositoryAccess, {
@@ -1500,6 +1504,7 @@ test("Dedicated Agent creation keeps provisioning when optional repository disco
   await openCreateTab(page, "basics");
   await page.getByLabel("Agent name", { exact: true }).fill("Model-only Agent");
   await enterManualModel(page, "model-only-test-key", "gpt-5.1");
+  await page.getByLabel("Development mode").check();
   const admission = page.waitForResponse(
     (response) =>
       response.url().endsWith(`/namespaces/${namespace.id}/agents/provision`) &&
@@ -1884,6 +1889,7 @@ test("Dedicated Agent creation reuses its saved model Secret reference after pro
       response.url() === `${fixture.origin}/namespaces/${namespace.id}/agents/provision` &&
       response.request().method() === "POST",
   );
+  await page.getByLabel("Development mode").check();
   await page.getByRole("button", { name: "Create Agent" }).click();
   assert.equal((await firstProvisionResponse).status(), 503);
   await page

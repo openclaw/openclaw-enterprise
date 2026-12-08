@@ -129,7 +129,7 @@ async function createFixture() {
   }
   const revisionA = await controller.deployAgent(
     "principal-admin",
-    { namespaceId: namespaceA.id, agentId: agentA.id },
+    { development: true, namespaceId: namespaceA.id, agentId: agentA.id },
     resolveApprovedDevelopmentHarness,
   );
   const nextConfigurationA = await controller.createConfiguration("principal-admin", {
@@ -144,12 +144,12 @@ async function createFixture() {
   });
   const hiddenRevisionA = await controller.deployAgent(
     "principal-admin",
-    { namespaceId: namespaceA.id, agentId: agentA.id },
+    { development: true, namespaceId: namespaceA.id, agentId: agentA.id },
     resolveApprovedDevelopmentHarness,
   );
   const revisionB = await controller.deployAgent(
     "principal-admin",
-    { namespaceId: namespaceB.id, agentId: agentB.id },
+    { development: true, namespaceId: namespaceB.id, agentId: agentB.id },
     resolveApprovedDevelopmentHarness,
   );
 

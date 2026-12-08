@@ -1646,7 +1646,7 @@ export async function expectDeployHeld(
 ) {
   await card.getByText(reason, { exact: true }).waitFor();
   assert.equal(await draftDeployButton(card).isDisabled(), true, message);
-  assert.equal(await card.getByText("Ready to deploy.").count(), 0, message);
+  assert.equal(await card.getByText("Credentials ready.").count(), 0, message);
   assert.ok(((await draftFirstStep(card).textContent()) ?? "").startsWith(step), message);
 }
 
@@ -1660,6 +1660,7 @@ export async function expectDeployRefused(
   const refusedDeploy = await fixture.request(
     "POST",
     `/namespaces/${agent.namespaceId}/agents/${agent.id}/deploy`,
+    { body: { development: true } },
   );
   assert.equal(refusedDeploy.status, 400, JSON.stringify(refusedDeploy.body));
   assert.equal(refusalMessage(refusedDeploy.body), reason, JSON.stringify(refusedDeploy.body));
@@ -1677,7 +1678,7 @@ export async function saveConfigurationUntilReady(
   await edit.click();
   await page.getByLabel("Configuration JSON").fill(JSON.stringify(values, null, 2));
   await page.getByRole("button", { name: "Save Configuration", exact: true }).click();
-  await card.getByText("Ready to deploy.", { exact: true }).waitFor();
+  await card.getByText("Credentials ready.", { exact: true }).waitFor();
   assert.equal(await draftDeployButton(card).isDisabled(), false);
   assert.match((await draftFirstStep(card).textContent()) ?? "", /^Saved · Configuration /);
 }

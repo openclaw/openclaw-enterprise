@@ -198,6 +198,7 @@ export async function persistRepositoryNetworkPolicy(t: TestContext): Promise<vo
   const ordinary = await inject(
     "POST",
     `/namespaces/${live.namespace.id}/agents/${live.agent.id}/deploy`,
+    { development: true },
   );
   assert.equal(ordinary.statusCode, 202, ordinary.body);
   const { namespace, agent, revision } = await deployAgent("Repository network policy");
@@ -306,7 +307,9 @@ export async function persistRepositoryNetworkPolicy(t: TestContext): Promise<vo
       "SELECT id FROM occ.agent_revisions WHERE namespace_id=$1 AND agent_id=$2 ORDER BY revision_number",
       [namespace.id, agent.id],
     );
-  const deployed = await inject("POST", `/namespaces/${namespace.id}/agents/${agent.id}/deploy`);
+  const deployed = await inject("POST", `/namespaces/${namespace.id}/agents/${agent.id}/deploy`, {
+    development: true,
+  });
   assert.equal(deployed.statusCode, 409, deployed.body);
   assert.equal(deployed.json().error.code, "RESOURCE_CONFLICT");
   assert.deepEqual((await revisions()).rows, [{ id: revision.id }]);
@@ -860,6 +863,7 @@ export async function editStoredRepositoryGrants(
     const replacement = await inject(
       "POST",
       `/namespaces/${namespace.id}/agents/${agent.id}/deploy`,
+      { development: true },
     );
     assert.equal(replacement.statusCode, 202, replacement.body);
     const replacementId = replacement.json().data.id as string;
@@ -1009,7 +1013,8 @@ export async function verifyScopedDeploymentTransition(fixture: PolicyApp) {
   const { inject, state } = fixture;
   const next = { ...original, version: original.version + 1, repositoryNetworkPolicy: [] };
   await state.transact((unit) => unit.sandboxPolicies.save(next, original.version));
-  const deploy = () => inject("POST", `/namespaces/${namespace.id}/agents/${agent.id}/deploy`);
+  const deploy = () =>
+    inject("POST", `/namespaces/${namespace.id}/agents/${agent.id}/deploy`, { development: true });
   const denied = async () => {
     const result = await deploy();
     assert.equal(result.statusCode, 409, result.body);
@@ -1146,7 +1151,7 @@ async function createChannelDeployment(fixture: PolicyApp) {
     agent,
     source,
     owner,
-    deploy: () => inject("POST", root + "/agents/" + agent.id + "/deploy"),
+    deploy: () => inject("POST", root + "/agents/" + agent.id + "/deploy", { development: true }),
   };
 }
 

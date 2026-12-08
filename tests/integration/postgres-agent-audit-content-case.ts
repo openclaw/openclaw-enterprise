@@ -32,7 +32,7 @@ export async function checkClassifierReads(
   controller.selectDriver("compute", serving.id);
 
   // Deploy a fresh Codex revision and make only that revision active before reading its transcript.
-  const deployed = await inject("POST", `${agentPath}/deploy`);
+  const deployed = await inject("POST", `${agentPath}/deploy`, { development: true });
   assert.equal(deployed.statusCode, 202, deployed.body);
   const revision: AgentRevision = deployed.json().data;
   const active = await state.transact((unit) =>

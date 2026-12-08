@@ -250,7 +250,8 @@ export async function createPostgresAgentApp(
     await grantAgentSecretOperate(pool, agent, secretRef.id);
     const revision = await controller.deployAgent(
       principal.id,
-      { namespaceId: namespace.id, agentId: agent.id },
+      // This fixture always provisions a direct API key for the Harness.
+      { namespaceId: namespace.id, agentId: agent.id, development: true },
       resolveApprovedHarness,
     );
     return { namespace, secretRef, agent, revision, createRequestId };

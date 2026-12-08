@@ -262,6 +262,7 @@ test(
         const admitted = await post(
           `/namespaces/${namespace.id}/agents/provision`,
           {
+            development: true,
             requestId: `req_${randomUUID()}`,
             ...rendered.agent,
             harnessAuth: { method: "api_key", source: secret.data.ref },

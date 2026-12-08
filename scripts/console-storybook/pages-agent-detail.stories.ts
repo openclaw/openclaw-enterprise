@@ -451,5 +451,9 @@ export const ConfigurationSaveReadDenied = {
 
 export const HarnessOverrides = story("harnessOverrides");
 
+export const DevelopmentMode = {
+  ...story("developmentMode"),
+  name: "Development mode for one deployment",
+};
 export const HarnessDeploymentPending = story("harnessDeploymentPending");
 export const HarnessDeploymentDenied = story("harnessDeploymentDenied");

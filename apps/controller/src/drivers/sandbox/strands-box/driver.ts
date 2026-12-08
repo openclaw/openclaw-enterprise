@@ -590,6 +590,14 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
   >;
   readonly observeNetworkPolicy?: NonNullable<SandboxDriver["observeNetworkPolicy"]>;
 
+  get modelDelivery() {
+    const launcher = this.options.kubernetes.stockLauncher;
+    if (!launcher) {
+      return "direct" as const;
+    }
+    return launcher.agentGrants ? ("proxy" as const) : ("interceptor" as const);
+  }
+
   get networkEgressMode(): StrandsBoxNetworkEgressMode {
     return effectiveStrandsBoxNetworkEgressMode(this.options);
   }

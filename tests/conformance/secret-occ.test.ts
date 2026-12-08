@@ -200,7 +200,7 @@ async function buildFixture(options: FixtureOptions) {
     assert.ok(agent);
     return controller.deployAgent(
       principalId,
-      { namespaceId, agentId: agent.id },
+      { development: true, namespaceId, agentId: agent.id },
       resolveApprovedDevelopmentHarness,
     );
   };
@@ -742,6 +742,7 @@ test("after a Secret Driver change Agent provisioning names the fix for its old-
       namespaceId: namespace.id,
       requestId: `req_secret_occ_${(request += 1)}`,
       name: "Provisioned agent",
+      development: true,
       executionMode: "dedicated",
       configuration: {
         kind: "agent",

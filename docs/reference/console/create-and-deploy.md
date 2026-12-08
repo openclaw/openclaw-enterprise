@@ -66,34 +66,31 @@ as the reason Dedicated OpenClaw is disabled.
 7. Optionally edit **Plugins**, **Configuration**, or **Workspace files**. Presets prefill
    overrides. Omitted files use OpenClaw defaults. Clear a field to submit an empty file.
    The browser submits LF newlines. See [initial contents](../agents.md#initial-contents-at-creation) for limits.
-8. Select **Create Agent** to submit Configuration Source bindings, Agent inputs, any direct
-   Harness Secret reference, repositories, and workspace files for supported Dedicated provisioning.
-   A field to correct selects its tab.
-   Create opens the first revision's **Deployment** tab for progress and recovery as soon as
-   it can read the deployment. If Create sees job success first, it opens **Configuration**.
-   If a newer deployment takes over while Create is open, Create offers no retry or link.
-   For a failure on Create, follow the linked version's recovery guidance. After a Stop,
-   deploy again when ready.
-   Ordinary creation saves Configuration first and opens a draft on **Open draft**,
-   without a workload. After deployment, use the
-   [workspace editor](../console.md#edit-workspace-files). Pending inputs have no
-   update API; see [workspace recovery](../../guides/topics/workspace-files.md#set-files-when-creating-an-agent).
+8. If creation deploys the Agent, **Development mode** starts off. Select it for
+   [test deployments](../agents/deployment.md#development-mode) that run Embedded,
+   run without a Sandbox, or let the Agent, Harness or tools read credentials.
+   If creation saves a stopped draft, make this choice when you deploy.
+9. Select **Create Agent**. Correct any highlighted field. Guided creation submits
+   the configuration, credentials, repositories and workspace files. Follow
+   progress and recovery on **Deployment**. Success can open **Configuration**.
+   A newer deployment replaces recovery. After Stop, deploy again when ready.
+   Ordinary creation saves Configuration and opens a stopped draft.
+   Edit [workspace files](../console.md#edit-workspace-files) after deployment.
+   For pending files, see [workspace recovery](../../guides/topics/workspace-files.md#set-files-when-creating-an-agent).
 
 Navigation retains drafts and Preset variables and clears passwords.
 **Cancel** and **Start over** confirm discarding edits. Saved resources
 remain. Sign-out discards drafts. Reload asks first. See below
 for rejected or uncertain writes.
 
-For Codex plugins, open **Configure plugins**. With the
-[OpenAI curated catalog](../drivers/plugin-bundled.md#selection-and-catalogs),
-you can browse and select supported plugins without a discovery credential. Their
-tool inventory and account access are unknown. For a hosted catalog, complete
-Codex sign-in or [enroll a service account token](../../guides/deploy/credential-lifecycle.md#enroll-a-codex-pat-source)
-as a TokenService Source. **Previous page** and **Next page** fetch hosted pages.
-**Search plugins** queries the catalog. **Filter configured plugins** filters saved selections locally.
-Select a plugin to load tools, then **Add**. Use toggles and **Tool policy** for
-overrides. **Configured plugins** includes selections from other pages. **Done** closes the modal;
-**Create Agent** saves changes.
+Open **Configure plugins**. The
+[OpenAI curated catalog](../drivers/plugin-bundled.md#selection-and-catalogs)
+needs no discovery credential. Tools and account access remain unknown.
+For hosted discovery, sign in to Codex or
+[enroll a service account token](../../guides/deploy/credential-lifecycle.md#enroll-a-codex-pat-source).
+Search the catalog or filter saved selections locally. Select a plugin to load
+tools, then **Add**. Adjust toggles and **Tool policy** across pages. **Done**
+closes the dialog. **Create Agent** saves changes.
 
 Hosted [discovery](../../flows/agent-plugins.md#credential-scoped-discovery) requires
 `credential_source:operate` on the selected Source. The server resolves the
@@ -255,8 +252,10 @@ prove provider acceptance, runtime readiness, or a channel connection.
 
 ## Deploy a new version
 
-Open **Open draft** and select **Deploy new version** after storing
-credentials, saving channel Credential Source bindings, and selecting harness authentication.
+Select **Open draft**. Save credentials, channel bindings and Harness authentication.
+For a test deployment that needs [development mode](../agents/deployment.md#development-mode),
+select **Development mode** each time. Then select **Deploy new version**.
+The saved version shows your choice. A Preset or previous version cannot select it for you.
 To change plugins, edit **Plugins**, select **Save plugin selections**, then
 deploy. Deployment uses saved Configuration, plugins, and [Gateway managed mode](../agent-native-admin.md#gateway-managed-mode); it does
 not redeploy or roll back viewed snapshots. Each accepted deployment creates a new

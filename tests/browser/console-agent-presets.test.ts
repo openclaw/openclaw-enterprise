@@ -3363,6 +3363,7 @@ test("The Slack team Preset submits its bound Sources for guided provisioning", 
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
   const request = await submitted;
   assert.equal(request.url(), `${fixture.origin}/namespaces/${namespace.id}/agents/provision`);
+  assert.equal(request.postDataJSON().development, false, "a Preset cannot opt into development");
   const { harnessAuth, configuration } = request.postDataJSON();
   const { SLACK_APP_TOKEN, SLACK_BOT_TOKEN } = configuration.secretBindings;
   assert.deepEqual(harnessAuth, {

@@ -221,7 +221,7 @@ export async function persistPluginState(context: TestContext): Promise<void> {
   await grantAgentSecretOperate(pool, agent, harnessSecret.id);
   const revision = await controller.deployAgent(
     principalId,
-    { namespaceId: namespace.id, agentId: agent.id },
+    { development: true, namespaceId: namespace.id, agentId: agent.id },
     resolveHarness,
   );
   assert.ok(revision.plugins);
@@ -292,7 +292,7 @@ export async function persistPluginState(context: TestContext): Promise<void> {
 
   const pluginFreeRevision = await controller.deployAgent(
     principalId,
-    { namespaceId: namespace.id, agentId: agent.id },
+    { development: true, namespaceId: namespace.id, agentId: agent.id },
     resolveHarness,
   );
   assert.equal(Object.hasOwn(pluginFreeRevision, "plugins"), false);

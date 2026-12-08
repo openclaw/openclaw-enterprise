@@ -2268,7 +2268,7 @@ export async function deployAgentRevision(
 ): Promise<SubmittedAgentRevision> {
   const measure = channelProxyDeploymentStep(timing);
   const revision = await measure("submit", async () => {
-    const revision = await cliJson(stack, ["agent", "deploy", agent.id], signal);
+    const revision = await cliJson(stack, ["agent", "deploy", agent.id, "--development"], signal);
     const id = wireField(revision, "id") as string | null | undefined;
     assert.match(id ?? "", /^rev_/, `${agent.label}: deploy returned no revision`);
     return { id: id!, createdAt: wireField(revision, "createdAt") };
@@ -2296,7 +2296,7 @@ export async function deployAgentRevision(
 export async function runFirstAgent(stack: SmokeStack, modelCredential: string) {
   const { stdout } = await run(
     process.execPath,
-    [join(root, "scripts/first-agent.ts"), "smoke-embedded"],
+    [join(root, "scripts/first-agent.ts"), "smoke-embedded", "--development"],
     {
       env: {
         ...process.env,

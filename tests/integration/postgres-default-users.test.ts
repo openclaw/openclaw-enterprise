@@ -246,7 +246,9 @@ test(
     );
     assert.equal(ownerAudit.rowCount, 3);
 
-    const deployed = await alice.request("POST", `${base}/agents/${agent.data.id}/deploy`);
+    const deployed = await alice.request("POST", `${base}/agents/${agent.data.id}/deploy`, {
+      development: true,
+    });
     assert.equal(deployed.status, 202);
     const grants = await pool.query(
       `SELECT 1 FROM occ.iam_access_bindings
@@ -321,7 +323,9 @@ test(
       harnessAuth: { method: "api_key", source: bobSecret.data.ref },
     });
     assert.equal(bobAgent.status, 201);
-    const bobDeployed = await bob.request("POST", `${base}/agents/${bobAgent.data.id}/deploy`);
+    const bobDeployed = await bob.request("POST", `${base}/agents/${bobAgent.data.id}/deploy`, {
+      development: true,
+    });
     assert.equal(bobDeployed.status, 202);
     const crossed = await alice.request("GET", `${agentPath}/revisions/${bobDeployed.data.id}`);
     const unknown = await alice.request("GET", `${agentPath}/revisions/rev_${randomUUID()}`);
@@ -397,11 +401,17 @@ test(
           adminAgentPrincipal,
         ])
       ).rowCount;
-    assert.equal((await bob.request("POST", `${base}/agents/${adminAgentId}/deploy`)).status, 403);
+    assert.equal(
+      (await bob.request("POST", `${base}/agents/${adminAgentId}/deploy`, { development: true }))
+        .status,
+      403,
+    );
     assert.equal(await agentGrants(), 0);
     // Once a custom Role also lets Bob operate that Secret, his deploy grants the Agent exactly it.
     await grantBob([{ action: "operate", resourceKind: "secret" }], [["secret", adminSecretId]]);
-    const customDeploy = await bob.request("POST", `${base}/agents/${adminAgentId}/deploy`);
+    const customDeploy = await bob.request("POST", `${base}/agents/${adminAgentId}/deploy`, {
+      development: true,
+    });
     assert.equal(customDeploy.status, 202, JSON.stringify(customDeploy.error));
     const customGrant = await pool.query(
       "SELECT resource_kind, resource_id FROM occ.iam_access_bindings WHERE identity_subject_id = $1",
@@ -695,7 +705,9 @@ test(
     const revoker = await pool.connect();
     await revoker.query("BEGIN");
     await revoker.query('SELECT id FROM occ."user" WHERE id = $1 FOR UPDATE', [userId]);
-    const deploying = alice.request("POST", `${base}/agents/${agent.id}/deploy`);
+    const deploying = alice.request("POST", `${base}/agents/${agent.id}/deploy`, {
+      development: true,
+    });
     await lockWaiters(pool, 1);
     await revoker.query("DELETE FROM occ.session WHERE user_id = $1", [userId]);
     await revoker.query("COMMIT");
@@ -822,7 +834,9 @@ test(
     ]);
     const revoking = inject("DELETE", `${base}/iam/access-bindings/binding_owner_${agent.id}`);
     await lockWaiters(pool, 1);
-    const deploying = alice.request("POST", `${base}/agents/${agent.id}/deploy`);
+    const deploying = alice.request("POST", `${base}/agents/${agent.id}/deploy`, {
+      development: true,
+    });
     await lockWaiters(pool, 2);
     await namespaceLock.query("COMMIT");
     namespaceLock.release();

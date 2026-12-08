@@ -1683,7 +1683,7 @@ run_preflight_jobs() {
             grep -qx agent-draft-check-unavailable "$evidence_dir/preflight-api.log"; then
             warn "the selected controller image cannot check Agent drafts before the upgrade; OCC checks each draft when the upgrade deploys it."
           elif [[ -z "$message" && "$component" == api && -n "$drafts" ]] &&
-            ! grep -qx agent-drafts-accepted "$evidence_dir/preflight-api.log"; then
+            ! grep -Eq '^(agent-drafts-accepted|agent-configuration-omitted)$' "$evidence_dir/preflight-api.log"; then
             message="the api startup preflight succeeded without checking the Agent drafts; no ${writer_qualifier}OCC writer was stopped."
           fi
           if [[ -z "$message" && "$component" == worker && -n "${channel_targets:-}" ]] &&
@@ -1854,7 +1854,7 @@ preflight_startup() {
   ((resume == 0)) || writer_qualifier='additional '
   [[ "$evidence_dir" == "$upgrade_evidence_dir" ]] || attempt=${evidence_dir##*/}
   local suffix secret delete_options
-  local drafts='' channel_targets='' drafts_flag=none drafts_status=0 guarded_migration_id=''
+  local drafts='' channel_targets='' drafts_flag=none guarded_migration_id=''
   suffix=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
   if [[ "$preflight_action" == job && -s "${agent_drafts:-}" ]]; then
     drafts="$evidence_dir/inventory/agent-drafts.json.gz"
@@ -1862,16 +1862,10 @@ preflight_startup() {
       channel_targets="$evidence_dir/inventory/channel-targets.json.gz"
     fi
     node scripts/upgrade-startup-preflight.ts drafts "$agent_drafts" "$candidate_installation" \
-      "$drafts" "$channel_targets" >/dev/null || drafts_status=$?
-    [[ -s "$channel_targets" ]] || channel_targets=''
-    if ((drafts_status == 3)); then
-      warn "the recorded Agents' drafts do not fit in the startup preflight Secret beside the candidate Installation, so it does not check them; OCC checks each draft when the upgrade deploys it."
-      drafts=
-    elif ((drafts_status != 0)); then
+      "$drafts" "$channel_targets" >/dev/null ||
       die "cannot gather the recorded Agents' drafts for the startup preflight; no ${writer_qualifier}OCC writer was stopped."
-    else
-      drafts_flag=drafts
-    fi
+    [[ -s "$channel_targets" ]] || channel_targets=''
+    drafts_flag=drafts
   fi
   secret="$release-upgrade-preflight-$suffix"
   yq -p=yaml -o=json -I=0 '.' "$rendered" >"$evidence_dir/preflight-rendered.jsonl" ||
@@ -2763,7 +2757,9 @@ Stop or delete each running Agent without an active revision (occ --namespace NA
       --slurpfile agent "$prefix.agent.json" '
       select(.id == $configurationId and (.values | type) == "object") |
       {namespaceId: $namespaceId, agentId: $agentId, name: $agent[0].name,
-        configurationId: $configurationId, executionMode: $executionMode, values: .values}
+        configurationId: $configurationId, executionMode: $executionMode,
+        harnessAuth: ($agent[0].harnessAuth | if . == null then null else {method} end),
+        repositoryAccess: $agent[0].repositoryAccess, values: .values}
     ' "$prefix.configuration.json" >>"$agent_drafts" ||
       die "OCC returned no values for Configuration $configuration_id of Agent $agent_id; no cluster changes were made."
   done <"$targets"
