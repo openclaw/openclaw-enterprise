@@ -22,7 +22,7 @@ type InstallationScenario = {
   openclawSettingRefusal?: string;
   sandboxDriverUnavailable?: boolean;
   deviceAuthorization?: true;
-  dedicatedModelDelivery?: "direct" | "interceptor" | "proxy";
+  dedicatedModelDelivery?: "direct" | "interceptor" | "proxy" | null;
   modelCredentialSourcePresets?: InstallationCapabilities["modelCredentialSourcePresets"];
   pluginCatalogs?: InstallationCapabilities["pluginCatalogs"];
   pluginCapabilities?: NonNullable<
@@ -197,13 +197,13 @@ export function installationFixture(
   scenario: InstallationScenario,
   createdAt: Installation["createdAt"],
 ): Installation {
-  const dedicatedModelDelivery =
-    scenario.dedicatedModelDelivery ??
-    (scenario.group === "Pages/Create Agent" ||
+  const {
+    dedicatedModelDelivery = scenario.group === "Pages/Create Agent" ||
     scenario.group === "Components/Credentials" ||
     scenario.group === "Pages/Agent detail"
       ? "proxy"
-      : undefined);
+      : undefined,
+  } = scenario;
   const modelCredentialSourcePresets: InstallationCapabilities["modelCredentialSourcePresets"] =
     scenario.modelCredentialSourcePresets ??
     (dedicatedModelDelivery === "proxy" ? ["openai", "codex-pat"] : undefined);
