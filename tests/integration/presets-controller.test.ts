@@ -1777,6 +1777,13 @@ describe("Presets", { concurrency: 2 }, () => {
       await presetNames(fixture, existing.id),
       runtime.defaultPresets.map((preset) => preset.name).sort(),
     );
+    await waitUntil(
+      "the seeded Preset observations for the existing Namespace",
+      () =>
+        auditFrom(fixture, "installation-defaults").filter(
+          (event) => event.namespaceId === existing.id,
+        ).length >= runtime.defaultPresets.length,
+    );
     const audit = auditFrom(fixture, "installation-defaults").filter(
       (event) => event.namespaceId === existing.id,
     );
@@ -1968,6 +1975,7 @@ describe("Presets", { concurrency: 2 }, () => {
 
     // Each refresh is audited with the version it replaced.
     const refreshes = () => auditFrom(fixture, "installation-defaults-refresh");
+    await waitUntil("the refreshed default Preset observations", () => refreshes().length >= 2);
     const versions = Object.fromEntries(
       runtime.bundledPresetVersions
         .filter((version) => version.current)
@@ -2186,6 +2194,10 @@ describe("Presets", { concurrency: 2 }, () => {
       (await readPreset(fixture, namespace.id, copy.id)).data;
     assert.deepEqual(await read(frozen), frozen.copy);
     assert.notDeepEqual((await read(open)).template, open.copy.template);
+    await waitUntil(
+      "the open Namespace default refresh observation",
+      () => refreshes().length >= 1,
+    );
     assert.deepEqual(
       refreshes().map((event) => [event.resource.id, event.actorId]),
       [[open.copy.id, principal.id]],
