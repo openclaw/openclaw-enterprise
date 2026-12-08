@@ -7425,6 +7425,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [125, "CREATE FUNCTION"],
                 [123, "ALTER TABLE"],
                 [122, "CREATE FUNCTION"],
                 [121, "CREATE FUNCTION"],
@@ -7494,6 +7495,10 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preSandboxWildcardGrants") {
+          // Abort the final validator replacement after the new overlap function and grants exist.
+          failAt =
+            "IF to_regprocedure('occ.sandbox_hosts_may_overlap(text,text)') IS NULL THEN RETURN; END IF;";
         } else if (history === "preStrandsBoxGitHubRepositoryReads") {
           rollbackEvent = "ddl_command_end";
           failAt = `IF NOT EXISTS (
