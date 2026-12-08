@@ -16,12 +16,10 @@ export function findResource<T extends { kind: string; metadata: { name: string 
   return objects.find((object) => object.kind === kind && object.metadata.name === name);
 }
 
-export function findChartJob(documents: readonly unknown[], name?: string) {
+export function findChartJob(documents: readonly unknown[], name: string) {
   const job = documents.find((document) => {
     const resource = asRecord(document);
-    return (
-      resource?.kind === "Job" && (name === undefined || asRecord(resource.metadata)?.name === name)
-    );
+    return resource?.kind === "Job" && asRecord(resource.metadata)?.name === name;
   });
   const jobShape = Type.Intersect([
     namedChartResource,
@@ -30,9 +28,6 @@ export function findChartJob(documents: readonly unknown[], name?: string) {
       spec: Type.Record(Type.String(), Type.Unknown()),
     }),
   ]);
-  assert.ok(
-    Check(jobShape, job),
-    `Expected Helm to render a named Job with a spec (${name ?? "first Job"})`,
-  );
+  assert.ok(Check(jobShape, job), `Expected Helm to render a named Job with a spec (${name})`);
   return job;
 }

@@ -714,7 +714,7 @@ test("first install retains exact attempt evidence after a lost client", { skip 
     { "installation.attemptId": intent.attempt },
     { namespace, release, isUpgrade: true },
   );
-  const replacement = findChartJob(await parseProductionChart(rendered.stdout));
+  const replacement = findChartJob(await parseProductionChart(rendered.stdout), name);
   const annotations = asRecord(replacement.metadata.annotations);
   assert.ok(annotations, "Expected initialization Job annotations");
   assert.equal(annotations["openclaw.dev/installation-attempt"], undefined);

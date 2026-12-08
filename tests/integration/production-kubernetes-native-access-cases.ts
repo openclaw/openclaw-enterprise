@@ -1110,7 +1110,7 @@ export async function checkRetiredBootstrapOutputs(): Promise<void> {
   // The legacy credential PVC belongs to the operator. The upgrade Job must not mount it.
   const upgradeObjects = await renderObjects({ ...noCredentials, ...retired }, upgrade);
   const initializerPod = resourceSpec(
-    upgradeObjects.find(({ kind }) => kind === "Job"),
+    findResource(upgradeObjects, "Job", "oce-initialization"),
     jobVolumesSpec,
   ).template.spec;
   assert.ok(!initializerPod.volumes.some(({ persistentVolumeClaim }) => persistentVolumeClaim));

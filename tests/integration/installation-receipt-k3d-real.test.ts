@@ -487,7 +487,7 @@ test(
         {},
         { namespace, release, isUpgrade: false, valuesFiles: [valuesPath] },
       );
-      const replacement = findChartJob(await parseProductionChart(render.stdout));
+      const replacement = findChartJob(await parseProductionChart(render.stdout), jobName);
       const annotations = asRecord(replacement.metadata.annotations);
       assert.ok(annotations, "Expected initialization Job annotations");
       annotations["openclaw.dev/installation-attempt"] = asRecord(original.annotations)?.[
