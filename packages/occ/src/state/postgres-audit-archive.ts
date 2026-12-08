@@ -178,17 +178,41 @@ export class PostgresAuditArchiveWorker {
       if (state.location_id !== locationId) {
         throw new Error("Archive location changed without a verified move.");
       }
+      if (state.job_id && !state.volume_verified) {
+        this.failure("AUDIT_ARCHIVE_UNAVAILABLE");
+        return;
+      }
+      // A pending job may need cleanup even when a write probe cannot succeed.
+      // Check its recorded volume without writing before probing or removing files.
+      const pendingVerified = Boolean(state.job_id && state.volume_verified);
+      if (pendingVerified) {
+        await this.verifyVolume(client, state);
+      }
       const availability = await writer.availability(locationId);
       if (
         availability.state !== "available" &&
-        !((state.cleanup_epoch || state.job_abandon) && availability.state === "full")
+        !(
+          state.volume_verified &&
+          (state.cleanup_epoch || state.job_abandon || state.job_id) &&
+          availability.state === "full"
+        )
       ) {
         this.failure(
           availability.state === "full" ? "AUDIT_ARCHIVE_FULL" : "AUDIT_ARCHIVE_UNAVAILABLE",
         );
         return;
       }
-      await this.verifyVolume(client, state);
+      const belowReserve =
+        availability.state === "full" ||
+        availability.availableBytes === null ||
+        availability.availableBytes < 16 * 1024 * 1024;
+      if (belowReserve && !state.volume_verified) {
+        this.failure("AUDIT_ARCHIVE_FULL");
+        return;
+      }
+      if (!pendingVerified) {
+        await this.verifyVolume(client, state);
+      }
       if (state.cleanup_epoch) {
         const done = await writer.removeUnreferencedBatch(
           locationId,
@@ -213,8 +237,13 @@ export class PostgresAuditArchiveWorker {
         return;
       }
       checkArchiveDeadline(deadline);
-      if (availability.availableBytes === null || availability.availableBytes < 16 * 1024 * 1024) {
-        this.failure("AUDIT_ARCHIVE_FULL");
+      if (belowReserve) {
+        if (state.job_id) {
+          await this.abandonForSplit(client, state, false);
+          await this.cancel(client, state, "AUDIT_ARCHIVE_RETRY_SPLIT", deadline);
+        } else {
+          this.failure("AUDIT_ARCHIVE_FULL");
+        }
         return;
       }
       if (!state.job_id) {
@@ -246,7 +275,7 @@ export class PostgresAuditArchiveWorker {
         await this.cancel(client, state, "AUDIT_ARCHIVE_RETRY_SPLIT", deadline);
         return;
       }
-      if (availability.availableBytes < 16 * 1024 * 1024 + protectedBytes) {
+      if (availability.availableBytes! < 16 * 1024 * 1024 + protectedBytes) {
         // An interrupted pass may have consumed free space with verified but unpublished
         // ciphertext. Clean only that fenced job rather than reserving its bytes twice.
         const marker = `epochs/${state.epoch}/jobs/${state.job_id}/protected/snapshot`;
@@ -743,10 +772,15 @@ export class PostgresAuditArchiveWorker {
       !current ||
       current.job_id !== s.job_id ||
       current.epoch !== s.epoch ||
-      current.batch_id === s.job_id
+      current.location_id !== s.location_id ||
+      current.volume_id !== s.volume_id ||
+      !current.volume_verified ||
+      current.batch_id === s.job_id ||
+      current.catalog_key?.startsWith(`epochs/${s.epoch}/jobs/${s.job_id}/`)
     ) {
       return;
     }
+    await this.verifyVolume(c, current);
     if (
       await this.options.writer.removeUnreferencedBatch(
         s.location_id,

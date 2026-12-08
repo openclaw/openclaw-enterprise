@@ -1611,64 +1611,151 @@ test(
             assert.equal((await upgraded.catalog.findIdentity(id))?.index.key, entry?.index.key);
           }
           assert.equal((await inject("GET", contentPath)).statusCode, 200);
-          // A retry near capacity must clean its unpublished staging instead of reserving the same ciphertext twice.
-          await setPointer(upgradePointer);
-          await sweep([protectedEvent.id]);
+          // Interrupted staging must be recoverable above, below, and at the filesystem reserve.
+          const reserve = 16 * 1024 * 1024;
           const size = sizes.find((r) => r.event_id === protectedEvent.id)!.bytes;
-          let available = 16 * 1024 * 1024 + size + 1;
-          let interrupt = true;
-          const capacityWriter = {
-            ...archiveWriter,
-            availability: async (id: string) => ({
-              ...(await archiveWriter.availability(id)),
-              availableBytes: available,
-            }),
-            writeImmutable: async (id: string, key: string, bytes: Uint8Array) => {
-              await archiveWriter.writeImmutable(id, key, bytes);
-              if (interrupt && key.endsWith(".sealed")) {
-                interrupt = false;
-                throw Object.assign(new Error("interrupted staged ciphertext"), { code: "EIO" });
-              }
+          for (const scenario of [
+            {
+              name: "remaining ciphertext",
+              state: "available" as const,
+              bytes: reserve + size - 1,
             },
-          };
-          const capacityWorker = new PostgresAuditArchiveWorker({
-            pool: archivePool,
-            writer: capacityWriter,
-            locationId: "primary",
-            minimumAgeSeconds: 604800,
-            pressurePercent: 85,
-          });
-          await capacityWorker.runOnce();
-          assert.ok(
-            (await pool.query("SELECT job_id FROM occ.audit_archive_state")).rows[0].job_id,
-          );
-          available = 16 * 1024 * 1024 + size - 1;
-          await capacityWorker.runOnce();
-          assert.equal(
-            (await pool.query("SELECT job_id FROM occ.audit_archive_state")).rows[0].job_id,
-            null,
-          );
-          assert.equal(
-            (await loadArchivePointer(pool, scope.installationId))?.catalog.sha256,
-            upgradePointer.catalog.sha256,
-            "cleanup does not erase or replace committed evidence",
-          );
-          available = 16 * 1024 * 1024 + size + 1;
-          await sweep([protectedEvent.id]);
-          await capacityWorker.runOnce();
-          assert.equal(
-            (
-              await (
-                await publishedAuditArchiveDisk(
-                  pool,
-                  scope.installationId,
-                  "primary",
-                  archiveDirectory,
-                )
-              ).catalog.find(scope, protectedEvent.id)
-            )?.protectedFormat,
-            1,
-          );
+            { name: "below reserve", state: "available" as const, bytes: reserve - 1 },
+            { name: "full volume", state: "full" as const, bytes: 0 },
+          ]) {
+            await setPointer(upgradePointer);
+            await sweep([protectedEvent.id]);
+            let available = reserve + size + 1;
+            let reportedState: "available" | "full" = "available";
+            let interrupt = true;
+            let interruptCleanup = scenario.state === "full" || scenario.bytes < reserve;
+            let identityFault: "missing" | "wrong" | undefined;
+            let probes = 0;
+            let writes = 0;
+            let removals = 0;
+            const capacityWriter = {
+              ...archiveWriter,
+              availability: async (id: string) => {
+                probes++;
+                return {
+                  ...(await archiveWriter.availability(id)),
+                  state: reportedState,
+                  availableBytes: available,
+                };
+              },
+              read: async (id: string, key: string, max: number) => {
+                if (key === "volume-identity.json" && identityFault === "missing") {
+                  throw Object.assign(new Error("missing archive volume"), { code: "ENOENT" });
+                }
+                if (key === "volume-identity.json" && identityFault === "wrong") {
+                  return Buffer.from("different volume");
+                }
+                return archiveWriter.read(id, key, max);
+              },
+              writeImmutable: async (id: string, key: string, bytes: Uint8Array) => {
+                writes++;
+                await archiveWriter.writeImmutable(id, key, bytes);
+                if (interrupt && key.endsWith(".sealed")) {
+                  interrupt = false;
+                  throw Object.assign(new Error("interrupted staged ciphertext"), { code: "EIO" });
+                }
+              },
+              removeUnreferencedBatch: async (
+                id: string,
+                key: string,
+                limit: number,
+                deadline: number,
+              ) => {
+                removals++;
+                if (interruptCleanup) {
+                  interruptCleanup = false;
+                  await archiveWriter.removeUnreferencedBatch(id, key, 1, deadline);
+                  throw Object.assign(new Error("interrupted cleanup"), { code: "EIO" });
+                }
+                return archiveWriter.removeUnreferencedBatch(id, key, limit, deadline);
+              },
+            };
+            const capacityWorker = new PostgresAuditArchiveWorker({
+              pool: archivePool,
+              writer: capacityWriter,
+              locationId: "primary",
+              minimumAgeSeconds: 604800,
+              pressurePercent: 85,
+            });
+            await capacityWorker.runOnce();
+            const stagedJob = (await pool.query("SELECT job_id FROM occ.audit_archive_state"))
+              .rows[0].job_id;
+            assert.ok(stagedJob, scenario.name);
+            available = scenario.bytes;
+            reportedState = scenario.state;
+            if (scenario.bytes < reserve) {
+              for (const fault of ["missing", "wrong"] as const) {
+                identityFault = fault;
+                const before = { probes, writes, removals };
+                await capacityWorker.runOnce();
+                assert.deepEqual(
+                  { probes, writes, removals },
+                  before,
+                  "unverified storage is never probed, written or cleaned",
+                );
+                assert.equal(
+                  (await pool.query("SELECT job_id FROM occ.audit_archive_state")).rows[0].job_id,
+                  stagedJob,
+                );
+              }
+              identityFault = undefined;
+              await capacityWorker.runOnce();
+              const interrupted = (
+                await pool.query("SELECT job_id,job_abandon FROM occ.audit_archive_state")
+              ).rows[0];
+              assert.equal(interrupted.job_id, stagedJob);
+              assert.equal(
+                interrupted.job_abandon,
+                true,
+                "cleanup intent survives an interruption",
+              );
+            }
+            await capacityWorker.runOnce();
+            assert.equal(
+              (await pool.query("SELECT job_id FROM occ.audit_archive_state")).rows[0].job_id,
+              null,
+              scenario.name,
+            );
+            assert.equal(
+              (await loadArchivePointer(pool, scope.installationId))?.catalog.sha256,
+              upgradePointer.catalog.sha256,
+              "cleanup preserves the published catalog",
+            );
+            const committed = await publishedAuditArchiveDisk(
+              pool,
+              scope.installationId,
+              "primary",
+              archiveDirectory,
+            );
+            const shared = await committed.catalog.find(scope, chatEventId);
+            assert.ok(
+              shared && (await committed.catalog.read(shared)).id === chatEventId,
+              "committed shared files remain readable",
+            );
+            available = reserve + size + 1;
+            reportedState = "available";
+            await sweep([protectedEvent.id]);
+            await capacityWorker.runOnce();
+            assert.equal(
+              (
+                await (
+                  await publishedAuditArchiveDisk(
+                    pool,
+                    scope.installationId,
+                    "primary",
+                    archiveDirectory,
+                  )
+                ).catalog.find(scope, protectedEvent.id)
+              )?.protectedFormat,
+              1,
+              "writer resumes publication",
+            );
+          }
           await setPointer(legacyPointer);
           const legacyDisk = await publishedAuditArchiveDisk(
             pool,
