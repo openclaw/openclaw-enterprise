@@ -546,7 +546,9 @@ async function assertStopRedeployPreservesWorkspaceFile(
   );
 
   const deployEventStart = topology.events.length;
-  const redeployed = await topology.request("POST", agentPath(topology, "/deploy"));
+  const redeployed = await topology.request("POST", agentPath(topology, "/deploy"), {
+    development: true,
+  });
   assert.equal(redeployed.status, 202, JSON.stringify(redeployed.error));
   assert.equal(redeployed.data.gatewayManagedMode, true);
   assert.notEqual(
@@ -1307,6 +1309,7 @@ async function assertRevisionDelegationBoundaries(context, topology) {
     {
       requestId: `req_${randomUUID()}`,
       name: `delegation-boundary-${randomUUID()}`,
+      development: true,
       executionMode: "dedicated",
       harnessAuth: topology.agent.harnessAuth,
       nativeAdmin: true,
