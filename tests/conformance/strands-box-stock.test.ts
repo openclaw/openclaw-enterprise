@@ -1378,6 +1378,17 @@ test("staged Box with allowRepositoryAccess renders GitHub Git, PR API, gitconfi
   );
 });
 
+test("a managed Box Gateway defaults to an empty bundled list without Repository access", async () => {
+  const { fixture } = await stagedStockFixture();
+  const document = [...fixture.objects.values()].find(
+    (object) => object.kind === "ConfigMap" && object.data?.["openclaw.json"] !== undefined,
+  );
+  assert.ok(document);
+  const { skills } = JSON.parse(document.data["openclaw.json"]);
+  assert.deepEqual(skills?.allowBundled, []);
+  assert.deepEqual(skills.load?.extraDirs ?? [], []);
+});
+
 test("stock-credsd never restores a superseded token across Git and draft lookups", async (t) => {
   const dir = await temporaryDirectory(t, "strands-expiry-");
   const socketPath = await credsdSocketPath(t);
@@ -2563,7 +2574,10 @@ test("custom Dedicated Codex configurations reach the revision listener in stock
       (object) => object.kind === "ConfigMap" && object.data?.["openclaw.json"] !== undefined,
     );
     assert.ok(gatewayDocument);
-    const { codex } = JSON.parse(gatewayDocument.data["openclaw.json"]).plugins.entries;
+    const document = JSON.parse(gatewayDocument.data["openclaw.json"]);
+    // Adding a default here would change the immutable document of existing dedicated-key revisions.
+    assert.equal(document.skills?.allowBundled, undefined);
+    const { codex } = document.plugins.entries;
     // Compute adds its own native hook relay to the same block.
     const { nativeHookRelay: _relay, ...appServer } = codex.config.appServer;
     assert.deepEqual(

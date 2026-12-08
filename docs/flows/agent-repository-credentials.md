@@ -281,27 +281,26 @@ Codex checks the named profile at thread start, resume, fork and turns.
 `projectGatewayRevision` disables bundled `github` for Dedicated TokenService Git.
 For issue creation, pull request creation or private reads, Compute maps
 `github` to `github-repository-rest` in `/usr/local/lib/oce/skills`.
-With Box, both Pods copy the skills to `/home/node/.oce/skills` so the
-Gateway can list the path that the Shell reads. [Retire managed Box revisions
-before replacing the controller](../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair).
+Box and Gateway Pods copy skills to `/home/node/.oce/skills` so the Shell
+can read the listed path. With managed credentials, Box hides unreadable
+bundled skills by default (`skills.allowBundled: []`). Explicit lists win.
+[Retire managed Box revisions before replacing the controller](../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair).
 Codex calls `skills_read`. The binding supplies the placeholder.
 
 Configuration routes canonical HTTPS hosts to the Gateway. The helper checks
 host, path, generation and deadline before returning a bearer.
-`OCE_REPOSITORY_REF` selects bindings. See [routing limits](../reference/repository-credentials.md#client-routing-and-limits).
-`pushRefAllowlist` selects image-owned hooks. `scripts/build-repository-credentials.ts:stage`
-builds launchers that resolve dispatcher URLs through symlinks and relocations.
+[`OCE_REPOSITORY_REF`](../reference/repository-credentials.md#client-routing-and-limits) selects bindings.
+`pushRefAllowlist` selects [image-owned hooks](../reference/repository-credentials/push-ref-guardrail.md).
+`scripts/build-repository-credentials.ts:stage` builds launchers that resolve
+dispatcher URLs through symlinks and relocations.
 `apps/controller/src/drivers/repo/github/access/client/hook-dispatch.ts:checkPush`
-rejects disallowed refs before updates and forwards arguments and input to
-common-directory hooks. See [hook limits](../reference/repository-credentials/push-ref-guardrail.md).
+rejects disallowed refs before updates and forwards arguments and input to common-directory hooks.
 
-For a prepared grant that permits a draft, the Agent uses
+For prepared drafts, the Agent runs
 [`oce-github pr-create --draft`](../../apps/controller/src/drivers/repo/github/access/client/draft-pr.ts).
-The broker checks the grant's head, base and draft allowance. The runtime
-leaves `gh` at `/usr/local/bin/gh` for Source-backed requests. A prepared
-session does not configure that command.
-
-See the [service exchange flow](repository-credentials.md#4-reserve-acquire-and-dispatch).
+The [broker](repository-credentials.md#4-reserve-acquire-and-dispatch) checks head,
+base and draft permission. Prepared sessions leave `/usr/local/bin/gh` unchanged
+for Source-backed requests.
 
 ### 6. Maintain, recover and retire ownership
 
@@ -389,7 +388,7 @@ See [repository credential tests](../testing/repository-credentials.md).
 ## Changelog
 
 - 2026-12-07 23:57: Consolidate GitHub admission and preserve Driver-specific request scopes. (authoring-run/eff5aef4-4ca0-4db9-bb99-ed5941b4f42f - 45525d29fc49348e8aa97db2f76f121643baaaae)
-
+- 2026-12-07 10:50: Record the managed Box skill default. (authoring-run/d800ee49-55bc-4316-9ac5-c056808cb602 - d9d60aae1ecc605cc4bb458f97345f0f89b15ca6)
 - 2026-12-07 00:12: Trace Box skill copies. (authoring-run/304fd23c-463b-4e60-8f98-80d6b6ef33f5 - 2c53f2c50030ecd2a54e8f5594923bec56e2d9d1)
 - 2026-12-06 17:06: Clarify Git delivery and withdrawal. (authoring-run/913380e3-d6b1-4bd8-826f-73d2fad5b043 - e67c0f6ed89faa8e563e35dc6bcdaa5d94eeb5fb)
 - 2026-12-04 23:45: Explain when Compute loads the GitHub REST skill for Source grants. (authoring-run/a078fc36-c196-4fa5-898a-090572529bbd - 8e16945c9ed3cb0a857b7423ede9528dedf5aa96)

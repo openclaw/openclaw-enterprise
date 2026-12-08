@@ -171,7 +171,8 @@ const boxGitCases = [
   ],
   [
     "Strands Box discovers GitHub after startup and withdraws serving access when PR permission narrows",
-    { kind: "discovery", when: "serving", reduction: "pull_request" },
+    // This revision also checks that adding the REST skill preserves an explicit selection.
+    { kind: "discovery", when: "serving", reduction: "pull_request", allowBundled: ["weather"] },
   ],
   [
     "A local Read grant preserves another Client's Box writer until an Installation cap withdraws it",
@@ -249,6 +250,7 @@ function assertRepositorySkill(
   harness: Awaited<ReturnType<typeof attachStagedBoxKubernetesHarness>>,
   revisionId: string,
   api: boolean,
+  expectedBundled: readonly string[],
 ) {
   const pod = (name: string) => {
     const template = harness.getObject<V1Deployment>("Deployment", name)?.spec?.template;
@@ -262,6 +264,7 @@ function assertRepositorySkill(
     return harness.getObject<V1ConfigMap>("ConfigMap", name)!.data!;
   };
   const { skills } = JSON.parse(config(gateway, "openclaw-configuration")["openclaw.json"]!);
+  assert.deepEqual(skills.allowBundled, expectedBundled);
   assert.equal(skills.entries.github.enabled, false);
   assert.equal(skills.entries["github-repository-rest"]?.enabled !== false, api);
   assert.deepEqual(
@@ -642,9 +645,13 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       directSourceId = directSource.json().data.id;
     }
 
+    const allowBundled = "allowBundled" in scenario ? scenario.allowBundled : undefined;
     const configRes = await bootstrap.request("POST", `${base}/configurations`, {
       kind: "agent",
-      values: createHarnessConfiguration("codex", "gpt-4.1"),
+      values: {
+        ...createHarnessConfiguration("codex", "gpt-4.1"),
+        ...(allowBundled && { skills: { allowBundled } }),
+      },
     });
     assert.equal(configRes.statusCode, 201, configRes.body);
 
@@ -2259,7 +2266,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           const initial = await settled(reconcile);
           assert.equal(initial.state, "succeeded", initial.reasonCode ?? "initial release");
           assert.ok(release());
-          assertRepositorySkill(harness, revisionId, api);
+          assertRepositorySkill(harness, revisionId, api, allowBundled ?? []);
           const { git } = assertSeed();
           assert.ok(github.authorize("Bearer " + String(git.value)));
           const token = github.issuesOfTokens.find(
