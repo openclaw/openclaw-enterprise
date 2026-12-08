@@ -112,32 +112,27 @@ flowchart TB
 
 ### Authorization at send
 
-The Worker can authorize a Driver call before the Driver discovers its target or authenticates
-to Kubernetes. A Stop or grant change can arrive during that work.
+Worker can authorize a Driver call before target discovery or Kubernetes authentication, while Stop
+or grant changes can arrive concurrently.
 
-CredentialProxy uses a Worker callback when it creates the initial `-material` Secret. Sandbox
-uses it when it creates the first `-release` ConfigMap. Once discovery and SDK authentication
-finish, the callback rechecks the claim, revision, intent and grants for all staged Sources.
-Under that decision, the Driver runs the final synchronous ownership, identity and expiry checks
-and starts the exact request. The Worker releases its database locks before waiting for the reply.
-Source version and binding checks remain mandatory, with the exception in step 3. A missing
-callback or a refusal sends no write.
+CredentialProxy uses a Worker callback when creating the initial `-material` Secret; Sandbox uses it
+for the first `-release` ConfigMap. After discovery and SDK authentication, the callback rechecks
+claim, revision, intent, and grants for all staged Sources. The Driver then runs synchronous
+ownership, identity, and expiry checks and starts the request (Worker releases DB locks before
+waiting). Source version and binding checks remain mandatory, except per step 3. Missing callbacks
+or refusals send no write.
 
-**A send can outlive the decision.** Kubernetes can finish either write after the Worker starts
-it. If the reply is lost, reconcile the exact write before retrying.
+**A send can outlive the decision.** Kubernetes can finish either write after dispatch; on lost
+replies, reconcile the exact write before retrying.
 
-For each execution, order the actual Box spawn with admission of [Stop or withdrawal](#withdraw-with-stop).
-If OCE admits Stop or withdrawal first, the launcher must never spawn Box for that execution.
-The launcher can validate `-release`, record `released`, and start the credential bridge while
-the child is still waiting to start.
+Order Box spawn with [Stop or withdrawal](#withdraw-with-stop) admission: if Stop/withdrawal is
+admitted first, the launcher must never spawn Box (though it may validate `-release`, record
+`released`, and start the credential bridge while the child waits). Independently, an already-sent
+`-material` write must never deliver staged values to a retiring launcher after admission. If either
+guarantee needs a durable block, verify it before admitting the request; delaying HTTP replies or
+eventual cleanup is insufficient.
 
-Independently, an already sent `-material` write must never deliver staged Source values to the
-retiring launcher after admission. If either guarantee requires a separate durable block, OCE
-must verify that block before admitting the request. Delaying only the HTTP reply leaves the
-race open. Eventual cleanup cannot satisfy either requirement.
-
-Other runtimes keep their existing handoff. Running renewal PATCH operations and the split-Pod
-receiver interface are unchanged.
+Other runtimes, running renewal PATCHes, and the split-Pod receiver interface are unchanged.
 
 ### Renew while running
 
@@ -221,17 +216,12 @@ require separate authorization.
 
 Extend maintained integration coverage through the real Agent.
 
-For each startup write, change authority during SDK authentication and verify that the write
-never starts. Then test three pauses separately after dispatch.
-
-1. Delay initial `-material` delivery.
-2. Delay `-release` before the launcher receives it.
-3. Let the launcher validate the release and pause it before it spawns Box.
-
-Admit Stop or withdrawal for that execution, then resume the paused operation. Independently
-verify that the launcher receives no staged Source value after admission and that the child
-never starts. If admission waits for a block, verify that the block took effect before admission.
-With unchanged authority, verify that the launcher receives the initial material and starts Box.
+For each startup write, change authority during SDK auth and verify the write never starts. Then
+test three post-dispatch pauses: (1) delay initial `-material` delivery, (2) delay `-release`
+delivery, and (3) pause the launcher after validating `-release` before spawning Box. Admit Stop or
+withdrawal, then resume: verify the launcher receives no staged values after admission, the child
+never starts, and any admission block took effect beforehand. With unchanged authority, verify
+material delivery and Box startup succeed.
 
 | Criterion             | Required evidence                                                                                                                                                                                                                                                                                                                                                                                        |
 | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
