@@ -350,6 +350,18 @@ function decodeRows(value: unknown[]): PostgresRow[] {
   });
 }
 
+// The Worker completes activation only after retiring all earlier revisions.
+// A superseded deployment or a Stop that skipped another Compute owner proves less.
+const retiringSuccessors = `SELECT 1 FROM occ.agent_revisions AS retired_by
+  JOIN occ.controller_work AS completed ON completed.namespace_id = retired_by.namespace_id
+    AND completed.agent_id = retired_by.agent_id AND completed.revision_id = retired_by.id
+    AND completed.idempotency_key = 'agent_revision:' || retired_by.id || ':reconcile'
+    AND completed.state = 'succeeded'
+    AND completed.reason_code IN ('REVISION_ACTIVATED', 'REVISION_ALREADY_ACTIVE')
+  WHERE retired_by.namespace_id = predecessor.namespace_id
+    AND retired_by.agent_id = predecessor.agent_id
+    AND retired_by.revision_number > predecessor.revision_number`;
+
 function proxySourceBinding({ kind, namespaceId, id }: CredentialSourceReference): string {
   return JSON.stringify({ bindings: [{ sourceRef: { kind, namespaceId, id } }] });
 }
@@ -4233,15 +4245,7 @@ export class PostgresPlatformState implements PlatformStateStore {
                          AND binding.value #>> '{source,id}' = $2
                      ))
                    AND NOT EXISTS (
-                     SELECT 1 FROM occ.agent_revisions AS retired_by
-                     JOIN occ.controller_work AS completed ON completed.namespace_id = retired_by.namespace_id
-                       AND completed.agent_id = retired_by.agent_id AND completed.revision_id = retired_by.id
-                       AND completed.idempotency_key = 'agent_revision:' || retired_by.id || ':reconcile'
-                       AND completed.state = 'succeeded'
-                       AND completed.reason_code IN ('REVISION_ACTIVATED', 'REVISION_ALREADY_ACTIVE')
-                     WHERE retired_by.namespace_id = predecessor.namespace_id
-                       AND retired_by.agent_id = predecessor.agent_id
-                       AND retired_by.revision_number > predecessor.revision_number
+                     ${retiringSuccessors}
                        AND retired_by.revision_number <= active.revision_number
                    )
                ) OR EXISTS (
@@ -4989,7 +4993,7 @@ export class PostgresPlatformState implements PlatformStateStore {
         // candidate fails. Compute checks those copies. The Proxy owns its own inventory.
         const found = await client.query(
           `WITH targets AS (
-             SELECT r.agent_id, r.id, r.admitted_spec #>> '{compute,id}' AS compute_id,
+             SELECT r.namespace_id, r.agent_id, r.revision_number, r.id, r.admitted_spec #>> '{compute,id}' AS compute_id,
                (r.admitted_spec->'harness_auth') @> $3::jsonb AS interceptor,
                (r.id IS NOT DISTINCT FROM a.active_revision_id OR EXISTS (
                  SELECT 1 FROM occ.controller_work AS w
@@ -5008,7 +5012,8 @@ export class PostgresPlatformState implements PlatformStateStore {
                ($4 AND (r.admitted_spec->'credential_deployment') @> $2::jsonb)
              )
            )
-           SELECT * FROM targets WHERE interceptor OR in_use`,
+           SELECT * FROM targets AS predecessor
+           WHERE in_use OR (interceptor AND NOT EXISTS (${retiringSuccessors}))`,
           [
             source.namespaceId,
             proxySourceBinding(source),

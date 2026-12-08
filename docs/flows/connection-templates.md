@@ -168,7 +168,7 @@ registering Source in the transaction that grants creator access and records
 completion. A Source left in `registering` cannot supply credentials. See
 [Source recovery](../reference/credential-sources.md#read-and-list-sources).
 
-OCC records the requested scopes and the issuer’s valid initial granted scopes separately, even when the issuer grants more than requested. If the issuer omits `scope`, OCC records the requested scopes as granted. The OCC refresh parser refuses any scope outside the prior grant.
+OCC records requested and granted scopes separately. If the issuer omits `scope`, OCC treats the requested scopes as granted. Refresh cannot expand the grant.
 
 ### 5. Renew the grant
 
@@ -188,28 +188,24 @@ Client still allows the token URL pinned at consent. Later Template edits or
 metadata changes cannot redirect renewal. OCC requires HTTPS, pins addresses
 and rejects redirects. MCP requires every resolved address to be public.
 
-TokenService records the next renewal and any narrower scopes. When delivery
-notifications are configured, it signals each new access token version before
-updating the schedule. Maintenance can retry delivery without another exchange.
+TokenService saves the next renewal and any narrower scopes. Maintenance can
+retry a current access token without another exchange.
 
-- **Failed delivery.** For [Box](strands-box-companion.md#renewal-after-release), TokenService
-  records a due check before dispatch. A missed copy can retry after restart,
-  and the next renewal can proceed. For shared Provider delivery,
-  TokenService can mark an active schedule due unless
-  delivery was acknowledged. If the scheduled version changed, it first
-  verifies that the failed notification still matches the ready grant.
-- **Concurrent renewal.** Under the Source lock, TokenService rereads the
-  grant. If a different version is ready, it preserves the scheduled version and
-  scopes. For unacknowledged delivery, it can bring a later check forward
-  to the grant’s renewal time. Stopped, due and earlier checks stay unchanged.
-- **Codex refresh token rotation.** A read skips notification when only the
-  refresh token changes. With delivery enabled, TokenService checks acknowledgment
-  under the Source lock. It preserves outstanding retries and advances the
-  normal schedule after acknowledgment.
+- **Failed delivery.** For [Box](strands-box-companion.md#renewal-after-release),
+  TokenService schedules retry before dispatch. A missed copy survives restart
+  without delaying renewal. For shared Providers, a failed notification can
+  make an unacknowledged schedule due. If the scheduled version changed,
+  TokenService first verifies the failure still applies.
+- **Concurrent renewal.** TokenService rereads the grant under lock. For a
+  different ready version it preserves the scheduled version and scopes.
+  Pending delivery can advance a later check to renewal time. Stopped, due
+  and earlier checks stay unchanged.
+- **Codex refresh token rotation.** When only the refresh token changes, a read
+  skips notification. Under lock, TokenService preserves outstanding retries
+  or advances the schedule after acknowledgment.
 
 If rotation leaves no usable access token, TokenService schedules another
-attempt. The old timer can remain if the retry write fails and no owner
-observes the grant.
+attempt. The old timer can remain if that write fails and nobody reads the grant.
 
 The upgrade to explicit Client URLs expires older Template consent attempts.
 It leaves prior versions unconfigured and prior Client lists empty. In

@@ -182,15 +182,15 @@ OCC checks permission on the Source. Under the admission locks, [TokenService](.
 
 `apps/controller/src/composition/token-service.ts:installTokenServiceDriver`, `apps/controller/src/drivers/token-service/occ/driver.ts:updateSource`, `apps/controller/src/drivers/credential-proxy/openshell/driver.ts:notifyCredentialUpdated`
 
-Before each push, TokenService checks the recipient Agent’s `operate` grant. Each Box must still qualify for its own copy. A refusal leaves other eligible recipients independent.
+Before each push, TokenService checks the recipient Agent’s `operate` grant. If one Box loses access, OCC can still update the others.
 
 With OCC custody, OpenShell Proxy uses trusted Namespace placement, checks each Provider’s recipients and resource version before resolving the Source, and rechecks recipients before writing against that version (withdrawal can still race with the write). For matching Source versions, Proxy re-lists recipients after resolution and checks authorization and serving receipts without rewriting; versionless repairs rewrite copies until the version changes. Earlier writes stand.
 
-For [Box renewal](strands-box-companion.md#renewal-after-release), Proxy reads each refresh Secret before resolving the token. On conflict it checks authority and reads both again.
+On conflict, [Box Proxy](strands-box-companion.md#renewal-after-release) rechecks authority, the refresh Secret and the token.
 
 With OpenShell custody, TokenService updates the authoritative Workspace Provider, Proxy checks its new resource version, and OpenShell updates attached Sandboxes.
 
-After a delivery failure, custody retains the committed material. PATCH audits update and failure separately and returns `503 DEPENDENCY_UNAVAILABLE`. OAuth retries a current version until the next renewal is due.
+Failed delivery preserves custody. PATCH audits both outcomes and returns `503 DEPENDENCY_UNAVAILABLE`. OAuth retries until renewal.
 
 <a id="6-issue-and-renew-a-github-installation-token"></a>
 

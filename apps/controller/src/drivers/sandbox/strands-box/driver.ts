@@ -2105,9 +2105,8 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
       context.revision === undefined
         ? undefined
         : this.harnessResource({ namespace: context.namespace, revision: context.revision });
-    const staged = context.revision?.credentialDeployment !== undefined;
     try {
-      await this.cleanupResources(context, exact, staged);
+      await this.cleanupResources(context, exact, context.revision);
     } catch (error) {
       // Compute may have deleted the namespace and its RoleBindings between passes.
       // All Strands resources for this hook disappear with it. Revision cleanup
@@ -2127,8 +2126,12 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
   private async cleanupResources(
     context: SandboxNamespaceContext,
     exact: SandboxResourceRef | undefined,
-    staged: boolean,
+    revision: Readonly<AgentRevision> | undefined,
   ): Promise<void> {
+    const staged = revision?.credentialDeployment !== undefined;
+    const auth = revision?.harnessAuth;
+    const pinned =
+      staged || (auth?.method === "credential_source" && auth.startup?.delivery === "interceptor");
     // Stop the workload before deleting its immutable inputs or exposure. A
     // retry resumes at the same ownership-fenced objects; PVCs are never listed.
     for (const [apiVersion, kind, suffix = ""] of [
@@ -2197,7 +2200,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
         if (!uid) {
           throw new Error("Cannot remove a Strands Box resource without its exact UID.");
         }
-        if (kind === "Deployment" && staged) {
+        if (kind === "Deployment" && pinned) {
           const pin = await read(context, {
             apiVersion: "v1",
             kind: "ConfigMap",
@@ -2233,7 +2236,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
           await delay(250, undefined, { signal: context.signal });
         }
       }
-      if (kind === "Deployment" && (staged || !exact)) {
+      if (kind === "Deployment" && (pinned || !exact)) {
         // Foreground deletion does not account for an orphan. Keep the
         // listener pin and other evidence until the execution Pod is absent.
         const pin =

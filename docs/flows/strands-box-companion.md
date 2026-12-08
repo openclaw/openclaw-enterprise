@@ -203,7 +203,8 @@ also handles exhausted work. It checks withdrawals after acquiring the locks so 
 can see requests committed during the wait. See the
 [retirement contract](../../specs/rfcs/20261118-strands-box/strands-box-held-launch.md#driver-owned-retirement-and-retained-status).
 
-After Compute confirms Pod and credential removal, retirement and Stop settle late withdrawals
+For both stock delivery paths, Stop checks the pinned Pod UID before removing copies.
+After Compute confirms removal, retirement and Stop settle late withdrawals
 (`WITHDRAWAL_REVISION_RETIRED`) under those locks at `READ COMMITTED` before clearing the
 matching active revision. A newer deployment can supersede Stop.
 

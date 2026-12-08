@@ -413,48 +413,74 @@ test(
             heldStartup,
             core,
           });
-          await withWorker(box.drivers, async () => {
-            const deployment = await waitFor("the Box Deployment", () =>
-              harness.getObject<V1Deployment>("Deployment", harness.harnessName),
-            );
-            const pod = deployment.spec?.template.spec;
-            let copyName: string | undefined;
-            let key = "OPENAI_API_KEY";
-            if (stockLauncher) {
-              const projection = pod?.containers
-                .find(({ name }) => name === "box-workload")
-                ?.env?.find(({ name }) => name === "OCE_STRANDS_OPENAI_KEY")
-                ?.valueFrom?.secretKeyRef;
-              assert.ok(projection);
-              copyName = projection.name;
-              key = projection.key;
-            } else {
-              copyName = pod?.volumes?.find(({ secret }) =>
-                secret?.items?.some((item) => item.key === key),
-              )?.secret?.secretName;
-            }
-            assert.ok(copyName);
-            const copy = harness.getObject<V1Secret>("Secret", copyName);
-            assert.ok(
-              copy?.data?.[key] === Buffer.from(expected).toString("base64"),
-              `the ${recipient} must get the selected Source value`,
-            );
-            if (heldStartup) {
-              // A failed, unpublished candidate can retain the protected copy for diagnosis.
-              const queue = new PostgresWorkQueue(pool);
-              const failure = await waitFor("the held startup failure", async () => {
-                const work = await queue.findWork(`agent_revision:${revision.id}:reconcile`);
-                return work?.state === "failed_permanent" ? work : undefined;
-              });
-              assert.equal(failure.reasonCode, "RUNTIME_STATE_LOCK_UNVERIFIED");
-              assert.equal(harness.hasObject("Secret", copyName), true);
-            }
-            await replace(stockLauncher ? 409 : 200);
-            await request("POST", `${path}/stop`, undefined, 202, box.app);
-            const stopped = await waitForStopWork(target.id);
-            assert.equal(stopped.state, "succeeded", stopped.reason_code ?? "");
-            assert.equal(harness.hasObject("Secret", copyName), false);
-          });
+          await withWorker(
+            box.drivers,
+            async () => {
+              const deployment = await waitFor("the Box Deployment", () =>
+                harness.getObject<V1Deployment>("Deployment", harness.harnessName),
+              );
+              const pod = deployment.spec?.template.spec;
+              let copyName: string | undefined;
+              let key = "OPENAI_API_KEY";
+              if (stockLauncher) {
+                const projection = pod?.containers
+                  .find(({ name }) => name === "box-workload")
+                  ?.env?.find(({ name }) => name === "OCE_STRANDS_OPENAI_KEY")
+                  ?.valueFrom?.secretKeyRef;
+                assert.ok(projection);
+                copyName = projection.name;
+                key = projection.key;
+              } else {
+                copyName = pod?.volumes?.find(({ secret }) =>
+                  secret?.items?.some((item) => item.key === key),
+                )?.secret?.secretName;
+              }
+              assert.ok(copyName);
+              const copy = harness.getObject<V1Secret>("Secret", copyName);
+              assert.ok(
+                copy?.data?.[key] === Buffer.from(expected).toString("base64"),
+                `the ${recipient} must get the selected Source value`,
+              );
+              if (heldStartup) {
+                // A failed, unpublished candidate can retain the protected copy for diagnosis.
+                const queue = new PostgresWorkQueue(pool);
+                const failure = await waitFor("the held startup failure", async () => {
+                  const work = await queue.findWork(`agent_revision:${revision.id}:reconcile`);
+                  return work?.state === "failed_permanent" ? work : undefined;
+                });
+                assert.equal(failure.reasonCode, "RUNTIME_STATE_LOCK_UNVERIFIED");
+                assert.equal(harness.hasObject("Secret", copyName), true);
+              } else if (stockLauncher) {
+                await waitForReconcileWork(target.id, revision.id, "the interceptor to activate");
+              }
+              await replace(stockLauncher ? 409 : 200);
+              assert.ok(
+                harness.getObject<V1Secret>("Secret", copyName)?.data?.[key] === copy?.data?.[key],
+              );
+
+              // A terminating Pod can lose its labels. Keep the startup copy protected
+              // until the listener's exact Pod UID disappears, even without an active revision.
+              const held = heldStartup ? harness.holdPodOnDelete() : undefined;
+              try {
+                await request("POST", `${path}/stop`, undefined, 202, box.app);
+                if (held) {
+                  await waitUntil(
+                    "Stop to check the held Pod",
+                    () => held.listedUid() || !harness.hasObject("Secret", copyName),
+                  );
+                  assert.equal(held.listedUid(), harness.podUid);
+                  assert.equal(harness.hasObject("Secret", copyName), true);
+                  await replace(409);
+                }
+              } finally {
+                held?.release();
+              }
+              const stopped = await waitForStopWork(target.id);
+              assert.equal(stopped.state, "succeeded", stopped.reason_code ?? "");
+              assert.equal(harness.hasObject("Secret", copyName), false);
+            },
+            5,
+          );
         };
 
         await deployAndStop(secret);

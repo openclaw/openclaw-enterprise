@@ -300,14 +300,17 @@ export async function installTokenServiceDriver(
       );
     }
     // A failed or retiring interceptor can still hold its Compute-owned startup copy.
-    for (const target of targets) {
+    if (targets.length > 0) {
       const compute = drivers.computeDriver;
-      if (!(compute instanceof KubernetesComputeDriver) || compute.id !== target.computeId) {
+      if (
+        !(compute instanceof KubernetesComputeDriver) ||
+        targets.some((target) => compute.id !== target.computeId)
+      ) {
         throw new DependencyUnavailableError("Cannot verify retirement of the model credential.");
       }
       if (
         await withComputeAbortSignal(signal, () =>
-          compute.hasStagedHarnessSecret(source.namespaceId, target.agentId, target.revisionId),
+          compute.hasStagedHarnessSecret(source.namespaceId, targets),
         )
       ) {
         throw new ResourceStateConflictError("Retire the target before replacing its credential.");
