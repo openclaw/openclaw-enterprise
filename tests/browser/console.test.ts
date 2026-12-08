@@ -1072,9 +1072,9 @@ test("Agents with no readable Namespace names it once and keeps one Refresh", as
   }
 });
 
-// Secrets are scoped to a Namespace as Agents are: a URL naming one the caller cannot read shows
+// Credentials are scoped to a Namespace as Agents are: a URL naming one the caller cannot read shows
 // the unavailable panel and reads nothing for it.
-test("Secrets for a Namespace the caller cannot read shows Namespace unavailable", async (t) => {
+test("Credentials for a Namespace the caller cannot read shows Namespace unavailable", async (t) => {
   const fixture = await createConsoleAppFixture(t);
   await fixture.bootstrap();
   await fixture.createNamespace("Readable", { ready: true });
@@ -1082,7 +1082,7 @@ test("Secrets for a Namespace the caller cannot read shows Namespace unavailable
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
   await trackSettledFetches(page);
-  await login(page, fixture, `/console/secrets?namespace=${unreadable}`);
+  await login(page, fixture, `/console/credentials?namespace=${unreadable}`);
   await page
     .locator(".state-panel")
     .getByRole("heading", { name: "Namespace unavailable", exact: true })
@@ -3696,7 +3696,7 @@ test("Namespaces recovers stale selection inline and handles losing all readable
   const selector = page.getByRole("combobox", { name: "Choose a valid Namespace", exact: true });
   assert.equal(await selector.isVisible(), true);
   assert.equal(await page.locator(".page-header select").count(), 0);
-  // The panel gives the reason Agents and Secrets give for the same ID, not a bare heading
+  // The panel gives the reason Agents and Credentials give for the same ID, not a bare heading
   // (finding 2956).
   const reason = page
     .getByRole("status")
@@ -3829,15 +3829,15 @@ test("compact navigation preserves the page position while its drawer can still 
   const namespace = namedResource(
     await fixture.createNamespace("Drawer scrolling", { ready: true }),
   );
-  // Agent credentials make a long Secret library; debug image rows later make the drawer scroll.
+  // The Agent rows make the page scroll. Debug image rows later make the drawer scroll.
   for (let index = 1; index <= 6; index += 1) {
     await fixture.createAgent(namespace.id, `Scroll Agent ${index}`);
   }
   const { page } = await newPage(t, fixture, {
     context: { viewport: { width: 390, height: 480 } },
   });
-  const secretsPath = `/console/secrets?namespace=${namespace.id}`;
-  await login(page, fixture, secretsPath);
+  const agentsPath = `/console/agents?namespace=${namespace.id}`;
+  await login(page, fixture, agentsPath);
   await page.locator(settledView).waitFor();
   assert.ok(
     await page.evaluate(
@@ -3863,13 +3863,13 @@ test("compact navigation preserves the page position while its drawer can still 
   await page.getByRole("link", { name: "Namespaces", exact: true }).click();
   await page.getByRole("list", { name: "Namespaces", exact: true }).waitFor();
   await toggle.click();
-  await page.getByRole("link", { name: "Credentials", exact: true }).click();
+  await page.getByRole("link", { name: "Agents", exact: true }).click();
   await page.locator(settledView).waitFor();
   const returned = await page.evaluate(() => {
     const heading = globalThis.document.querySelector("h1");
-    const search = globalThis.document.querySelector("#secret-search");
+    const search = globalThis.document.querySelector('input[aria-label="Search Agents"]');
     if (heading === null || search === null) {
-      throw new Error("Expected Secrets heading and search");
+      throw new Error("Expected Agents heading and search");
     }
     return {
       scrollY: globalThis.scrollY,
@@ -3890,7 +3890,7 @@ test("compact navigation preserves the page position while its drawer can still 
 
   await page.goto(`${fixture.origin}/console/settings?namespace=${namespace.id}`);
   await page.getByRole("switch", { name: "Debug mode" }).check();
-  await page.goto(`${fixture.origin}${secretsPath}`);
+  await page.goto(`${fixture.origin}${agentsPath}`);
   await page.locator(settledView).waitFor();
   await toggle.click();
   const diagnostics = page.getByRole("region", { name: "Build and runtime images" });

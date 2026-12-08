@@ -74,20 +74,18 @@ export async function runServiceApiKeysCliScenario(
     adminKeyFile,
     bodyFile,
     ambiguousBodyFile,
-    secretFile,
-    secretUpdateFile,
     roleFile,
     env,
     installationPrincipal,
     adminEnv,
   } = await prepareCli();
-  const cliSecret = await exerciseConfigurationAndSecret();
+  await exerciseConfiguration();
   await exercisePresets();
   const { agent, boundAgent } = await prepareAgent();
-  const { role, binding } = await exerciseIam(cliSecret, boundAgent);
+  const { role, binding } = await exerciseIam(boundAgent);
   await exerciseServiceKeys();
   await exerciseRefusals(role, boundAgent);
-  await exerciseRuntimeAndCleanup(agent, binding, role, cliSecret);
+  await exerciseRuntimeAndCleanup(agent, binding, role);
   await exerciseRequestTimeRotation();
 
   function jsonRecord(text: string): Record<string, unknown> {
@@ -118,24 +116,16 @@ export async function runServiceApiKeysCliScenario(
     const adminKeyFile = join(directory, "admin-service-key.json");
     const bodyFile = join(directory, "configuration.json");
     const ambiguousBodyFile = join(directory, "ambiguous-configuration.json");
-    const secretFile = join(directory, "secret.json");
-    const secretUpdateFile = join(directory, "secret-update.json");
     const roleFile = join(directory, "role.json");
     await writeFile(keyFile, JSON.stringify(issued), { mode: 0o600 });
     await writeFile(bodyFile, JSON.stringify({ kind: "agent", values: { model: "gpt-test" } }), {
       mode: 0o600,
     });
-    await writeFile(secretFile, JSON.stringify({ name: "cli-secret", value: "initial-secret" }), {
-      mode: 0o600,
-    });
-    await writeFile(secretUpdateFile, JSON.stringify({ value: "rotated-secret" }), {
-      mode: 0o600,
-    });
     await writeFile(
       roleFile,
       JSON.stringify({
-        name: "CLI secret operator",
-        permissions: [{ action: "operate", resourceKind: "secret" }],
+        name: "CLI Configuration reader",
+        permissions: [{ action: "read", resourceKind: "configuration" }],
       }),
       { mode: 0o600 },
     );
@@ -182,8 +172,6 @@ export async function runServiceApiKeysCliScenario(
       adminKeyFile,
       bodyFile,
       ambiguousBodyFile,
-      secretFile,
-      secretUpdateFile,
       roleFile,
       env,
       installationPrincipal,
@@ -191,7 +179,7 @@ export async function runServiceApiKeysCliScenario(
     };
   }
 
-  async function exerciseConfigurationAndSecret() {
+  async function exerciseConfiguration() {
     // Reject ambiguous object members before a credentialed mutation can reach OCC.
     await assert.rejects(
       run(occCli, ["configuration", "create", "--file", ambiguousBodyFile], { env }),
@@ -228,7 +216,7 @@ export async function runServiceApiKeysCliScenario(
     });
     assert.equal((await request("GET", configurationPath)).status, 404);
 
-    // Secret material and Agent runtime operations require a ready Namespace.
+    // Agent runtime operations require a ready Namespace.
     const readyNamespace = await controller.handleNamespaceLifecycle(
       administratorId,
       namespaceId,
@@ -236,26 +224,6 @@ export async function runServiceApiKeysCliScenario(
     );
     assert.ok(readyNamespace);
     assert.equal(readyNamespace.status, "ready");
-    const secretCreated = await run(
-      occCli,
-      ["secret", "create", "--file", secretFile, "--output", "json"],
-      { env },
-    );
-    const cliSecret = jsonRecord(secretCreated.stdout);
-    assertStringFields(cliSecret, "id");
-    assert.equal(cliSecret.name, "cli-secret");
-    assert.equal(Object.hasOwn(cliSecret, "value"), false);
-    const secretRead = await run(occCli, ["secret", "get", cliSecret.id, "--output", "json"], {
-      env,
-    });
-    assert.equal(jsonRecord(secretRead.stdout).id, cliSecret.id);
-    const secretUpdated = await run(
-      occCli,
-      ["secret", "update", cliSecret.id, "--file", secretUpdateFile, "--output", "json"],
-      { env },
-    );
-    assert.deepEqual(jsonValue(secretUpdated.stdout), cliSecret);
-    return cliSecret;
   }
 
   async function exercisePresets() {
@@ -343,8 +311,10 @@ export async function runServiceApiKeysCliScenario(
   }
 
   async function exerciseIam(
-    cliSecret: Record<string, unknown> & { id: string },
-    boundAgent: Pick<Awaited<ReturnType<OpenClawController["updateAgent"]>>, "servicePrincipalId">,
+    boundAgent: Pick<
+      Awaited<ReturnType<OpenClawController["updateAgent"]>>,
+      "servicePrincipalId" | "configurationId"
+    >,
   ) {
     const roleCreated = await run(
       occCli,
@@ -355,8 +325,8 @@ export async function runServiceApiKeysCliScenario(
     );
     const role = jsonRecord(roleCreated.stdout);
     assertStringFields(role, "id");
-    assert.equal(role.name, "CLI secret operator");
-    assert.deepEqual(role.permissions, [{ action: "operate", resourceKind: "secret" }]);
+    assert.equal(role.name, "CLI Configuration reader");
+    assert.deepEqual(role.permissions, [{ action: "read", resourceKind: "configuration" }]);
     const roleList = await run(occCli, ["iam", "role", "list", "-o", "json"], {
       env: adminEnv,
     });
@@ -366,10 +336,10 @@ export async function runServiceApiKeysCliScenario(
     });
     assert.deepEqual(jsonValue(roleRead.stdout), role);
     grantRole(policy, installationPrincipal.id, {
-      id: "cli-installation-secret-reader",
+      id: "cli-installation-configuration-reader",
       namespaceId,
-      permissions: { secret: ["read"] },
-      resource: { kind: "secret", id: cliSecret.id },
+      permissions: { configuration: ["read"] },
+      resource: { kind: "configuration", id: boundAgent.configurationId },
     });
     const bindingFile = join(directory, "binding.json");
     await writeFile(
@@ -378,8 +348,8 @@ export async function runServiceApiKeysCliScenario(
         subjectKind: "identity",
         subjectId: boundAgent.servicePrincipalId,
         roleId: role.id,
-        resourceKind: "secret",
-        resourceId: cliSecret.id,
+        resourceKind: "configuration",
+        resourceId: boundAgent.configurationId,
       }),
       { mode: 0o600 },
     );
@@ -392,7 +362,7 @@ export async function runServiceApiKeysCliScenario(
     assertStringFields(binding, "id");
     assert.equal(binding.subjectId, boundAgent.servicePrincipalId);
     assert.equal(binding.roleId, role.id);
-    assert.equal(binding.resourceId, cliSecret.id);
+    assert.equal(binding.resourceId, boundAgent.configurationId);
     const bindingList = await run(occCli, ["iam", "access-binding", "list", "-o", "json"], {
       env: adminEnv,
     });
@@ -562,7 +532,7 @@ export async function runServiceApiKeysCliScenario(
         commandError(error);
         assert.match(
           error.stderr,
-          /HTTP 400\): INVALID_REQUEST: Role \S+ grants nothing on the namespace target: its Permissions \(secret:operate\)/,
+          /HTTP 400\): INVALID_REQUEST: Role \S+ grants nothing on the namespace target: its Permissions \(configuration:read\)/,
         );
         return true;
       },
@@ -602,7 +572,6 @@ export async function runServiceApiKeysCliScenario(
     agent: HttpResult,
     binding: Record<string, unknown> & { id: string },
     role: Record<string, unknown> & { id: string },
-    cliSecret: Record<string, unknown> & { id: string },
   ) {
     const runtimeInitial = await run(
       occCli,
@@ -667,19 +636,6 @@ export async function runServiceApiKeysCliScenario(
       id: role.id,
       kind: "iam role",
     });
-    const secretDeleted = await run(occCli, ["secret", "delete", cliSecret.id, "-o", "json"], {
-      env,
-    });
-    assert.deepEqual(jsonValue(secretDeleted.stdout), {
-      deleted: true,
-      id: cliSecret.id,
-      kind: "secret",
-    });
-    assert.equal(
-      (await request("GET", `/namespaces/${namespaceId}/secrets/${cliSecret.id}`)).status,
-      404,
-    );
-
     const deleting = await run(occCli, ["agent", "delete", stringField(agent.data, "id")], { env });
     assert.match(deleting.stdout, /LIFECYCLE/);
     assert.match(deleting.stdout, new RegExp(`${stringField(agent.data, "id")}.*deleting`));

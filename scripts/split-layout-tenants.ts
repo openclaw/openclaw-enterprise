@@ -549,10 +549,23 @@ const list = async (api: Api, path: string): Promise<Resource[]> => {
   });
 };
 
-async function requireNoNamespaceSecrets(api: Api, base: string) {
-  if ((await list(api, `${base}/secrets`)).length > 0) {
+// Older controllers advertise Namespace Secrets even when this caller cannot
+// see any of them. An empty list cannot establish that the controller retired them.
+async function requireSourceOnlyController(api: Api, base: string) {
+  const { data } = await api.expect("GET", `${base}/permissions`);
+  if (
+    !isRecord(data) ||
+    typeof data.publishPlugins !== "boolean" ||
+    typeof data.delete !== "boolean" ||
+    !isRecord(data.agents) ||
+    typeof data.agents.create !== "boolean" ||
+    !isRecord(data.installation) ||
+    typeof data.installation.administer !== "boolean" ||
+    "secrets" in data
+  ) {
     throw new SplitLayoutError(
-      `${base} still has Namespace Secrets. Remove them before continuing or adopt the tenant in place.`,
+      "This helper requires a controller that has retired Namespace Secrets. " +
+        "For an older release, adopt the tenant in place or export with the matching release and restore manually.",
     );
   }
 }
@@ -663,7 +676,7 @@ export async function exportTenants(
   for (const namespace of await list(api, "/namespaces")) {
     const namespaceIdentity = identity(namespace, "/namespaces");
     const base = ns(namespaceIdentity.id);
-    await requireNoNamespaceSecrets(api, base);
+    await requireSourceOnlyController(api, base);
     const agents = [];
     const configurationIds = new Set<unknown>();
     for (const listed of await list(api, `${base}/agents`)) {
@@ -896,7 +909,7 @@ export async function discardTenants(
   }
   for (const namespace of namespaces) {
     const base = ns(namespace.id);
-    await requireNoNamespaceSecrets(api, base);
+    await requireSourceOnlyController(api, base);
     const exported = new Set(
       [...bundleRecords(namespace, "agents"), ...bundleRecords(namespace, "credentialSources")].map(
         ({ id }) => id,
@@ -1119,6 +1132,18 @@ export async function importTenants(
     }
     destinations.set(destination, namespace.name);
   }
+
+  // The permissions shape is controller-wide. Check a destination (including
+  // on resume) or any readable Namespace before the first write.
+  let checkedNamespace = resolved.find(
+    ([source, id]) => id !== undefined && !skip.includes(source.name),
+  )?.[1];
+  if (checkedNamespace === undefined && namespaces.length > 0 && existing[0]) {
+    checkedNamespace = responseId(existing[0], "GET /namespaces");
+  }
+  if (checkedNamespace !== undefined) {
+    await requireSourceOnlyController(api, ns(checkedNamespace));
+  }
   for (const namespace of namespaces) {
     if (ids.has(namespace.id)) {
       continue;
@@ -1129,7 +1154,6 @@ export async function importTenants(
       // Only an empty live Namespace is safe to fill: adopting a populated one would merge
       // the bundle into someone else's Credential Sources and Agents.
       const base = ns(same.id);
-      await requireNoNamespaceSecrets(api, base);
       const populated =
         (await list(api, `${base}/agents`)).length +
         (await list(api, `${base}/credential-sources`)).length;
@@ -1155,8 +1179,13 @@ export async function importTenants(
       }
     }
     const id = responseId(created, same ? "GET /namespaces" : "POST /namespaces");
-    record(namespace.id, id);
     log(`${same ? "reusing" : "created"} Namespace ${name}: ${id}`);
+    // With no readable Namespace, the first requested one is the earliest check.
+    if (checkedNamespace === undefined) {
+      await requireSourceOnlyController(api, ns(id));
+      checkedNamespace = id;
+    }
+    record(namespace.id, id);
   }
   // One short shared wait: a Namespace stays provisioning until its RoleBindings exist.
   const notReady = async () => {

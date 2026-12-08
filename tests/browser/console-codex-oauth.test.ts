@@ -196,7 +196,7 @@ test("An administrator can disconnect a registering OAuth Source but cannot sele
   await page.getByRole("button", { name: "Refresh Source list", exact: true }).waitFor();
   assert.equal(await picker.locator(`option[value="${id}"]`).count(), 0);
 
-  await page.goto(`${fixture.origin}/console/secrets?namespace=${namespace.id}`);
+  await page.goto(`${fixture.origin}/console/credentials?namespace=${namespace.id}`);
   const row = page.getByRole("row").filter({ hasText: id });
   await row.getByText("Registering", { exact: true }).waitFor();
   assert.deepEqual(await row.getByRole("button").allTextContents(), ["Disconnect"]);
@@ -232,7 +232,7 @@ test("Credentials keeps an in-flight Codex sign-in and offers a fresh login afte
   assert.equal((await held.requested)?.status(), 200);
   assert.equal(await choice.isDisabled(), true);
   await page.goBack();
-  await page.waitForURL(`**/console/secrets?namespace=${namespace.id}`);
+  await page.waitForURL(`**/console/credentials?namespace=${namespace.id}`);
   assert.equal(await dialog.isVisible(), true);
   held.release();
   await dialog
@@ -1032,7 +1032,7 @@ for (const savedAgent of [false, true]) {
     );
     assert.equal(stored?.phase, "pending");
     await page.getByRole("link", { name: "Credentials", exact: true }).click();
-    await page.waitForURL("**/console/secrets?**");
+    await page.waitForURL("**/console/credentials?**");
     held.release();
     await waitForSettledFetches(page, beginPath, 1);
     await page.goBack();

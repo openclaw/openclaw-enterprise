@@ -93,7 +93,6 @@ export type {
   OAuthConnectionStatus,
   OAuthAccountRef,
   PreparedTokenKind,
-  PreparedTokenRegistration,
   PreparedTokenRef,
   TokenResolveOptions,
   TokenService,
@@ -440,7 +439,6 @@ export const RESOURCE_KINDS = Object.freeze([
   "configuration",
   "preset",
   "service_account",
-  "secret",
   "agent",
   "agent_revision",
   "credential_source",
@@ -510,8 +508,9 @@ export interface OpenClawConfigurationDocument {
   readonly [key: string]: OpenClawConfigurationValue;
 }
 
-/** Secret material is never part of an OCC resource or revision. */
-export interface SecretReference extends ResourceRef {
+/** Retained audit and older revision records can name a retired Namespace Secret. */
+export interface HistoricalSecretReference {
+  readonly id: string;
   readonly kind: "secret";
   readonly namespaceId: string;
 }
@@ -521,62 +520,12 @@ export interface ServiceAccountReference extends ResourceRef {
   readonly namespaceId: string;
 }
 
-export interface SecretIdentity {
-  readonly id: string;
-  readonly namespaceId: string;
-  readonly name: string;
-}
-
-/** Backend identity is internal OCC metadata, not a public selector. */
-export interface SecretBackendRef {
-  readonly namespaceName: string;
-  readonly name: string;
-  readonly key: string;
-  readonly uid: string;
-}
-
-export interface Secret extends SecretIdentity {
-  readonly driverId: string;
-  readonly backendRef: SecretBackendRef;
-  readonly createdAt: string;
-}
-
-export interface SecretMetadata extends SecretIdentity {
-  readonly ref: SecretReference;
-}
-
-/**
- * Current references that keep a Secret from deletion, limited to resources the caller may
- * read. `unreadable` counts the examined references the caller may not read, without naming
- * them; `truncated` means more references exist than OCC examined.
- */
-export interface SecretConsumers {
-  readonly agents: readonly string[];
-  readonly credentialSources: readonly string[];
-  readonly provisioningRequests: readonly string[];
-  readonly unreadable: number;
-  readonly truncated: boolean;
-}
-
-export interface SecretDetail extends SecretMetadata {
-  readonly consumers: SecretConsumers;
-}
-
 export interface SecretBinding {
   readonly source: CredentialSourceReference;
   readonly delivery?: { readonly type: "env" };
 }
 
 export type SecretBindings = Readonly<Record<string, SecretBinding>>;
-
-/** Prepared from authoritative OCC metadata; never persisted in AgentRevision. */
-export interface SecretEnvironmentProjection {
-  readonly name: string;
-  readonly secretId: string;
-  readonly namespaceId: string;
-  readonly agentId: string;
-  readonly backendRef: SecretBackendRef;
-}
 
 export interface CredentialSourceReference extends ResourceRef {
   readonly kind: "credential_source";
@@ -709,7 +658,7 @@ export interface GitHubAppInstallationCredentialSource extends TokenServiceCrede
 export type CredentialSource =
   StaticCredentialSource | OAuthCredentialSource | GitHubAppInstallationCredentialSource;
 
-/** Existing Gateway and Proxy records remain internal to their current runtime owners. */
+/** Historical Gateway and Proxy shapes used by revision contracts. */
 export interface LegacyCredentialSource {
   readonly ownerCapability: "credential_gateway" | "credential_proxy";
   readonly driverId: string;
@@ -719,15 +668,15 @@ export interface LegacyCredentialSource {
   readonly name: string;
   readonly type: string;
   readonly config: Readonly<Record<string, string>>;
-  readonly secrets: Readonly<Record<string, SecretReference>>;
+  readonly secrets: Readonly<Record<string, HistoricalSecretReference>>;
   readonly state: CredentialSourceState;
   readonly createdAt: string;
 }
 
-/** Shared persistence still serves existing runtime owners; it is not the public Source contract. */
+/** Revision readers can encounter older owner shapes. The live catalog stores CredentialSource. */
 export type StoredCredentialSource = CredentialSource | LegacyCredentialSource;
 
-export type CredentialSourceOwnerCapability = StoredCredentialSource["ownerCapability"];
+export type CredentialSourceOwnerCapability = CredentialSource["ownerCapability"];
 
 interface OAuthIssuerMetadata {
   readonly issuer: string;
@@ -1609,7 +1558,6 @@ export const SUPPORTED_PERMISSION_ACTIONS: Readonly<
   configuration: Object.freeze(["create", "read", "update", "delete"] as const),
   preset: Object.freeze(["create", "read", "update", "delete"] as const),
   service_account: Object.freeze(["create", "read", "update", "delete"] as const),
-  secret: Object.freeze(["create", "read", "update", "delete", "operate"] as const),
   credential_source: Object.freeze(["create", "read", "update", "delete", "operate"] as const),
   sandbox_policy: Object.freeze(["read", "update"] as const),
   agent: Object.freeze([
@@ -1777,6 +1725,12 @@ export type ApiRequestAuditObservation =
       readonly reasonCode?: "COMMIT_OUTCOME_UNKNOWN" | "PERMISSION_CHECK_UNAVAILABLE";
     };
 
+// Historical evidence retains the original resource kind after its API retires.
+interface AuditResource extends Scope {
+  readonly id: string;
+  readonly kind: ResourceKind | "secret";
+}
+
 export interface AuditEvent extends Scope {
   readonly id: string;
   readonly installationId: string;
@@ -1797,9 +1751,11 @@ export interface AuditEvent extends Scope {
     readonly unresolved?: true;
   };
   readonly action: string;
-  readonly resource: ResourceRef;
+  readonly resource: AuditResource;
   readonly iamDriverId?: string;
-  readonly authorization?: AuthorizationRequest;
+  readonly authorization?: Omit<AuthorizationRequest, "resource"> & {
+    readonly resource: AuditResource;
+  };
   readonly decisionReason?: string;
   readonly reasonCode?: string;
   readonly outcome: AuditOutcome;

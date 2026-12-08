@@ -917,7 +917,6 @@ const reference = (() => {
       "configuration",
       "preset",
       "service_account",
-      "secret",
       "credential_source",
       "sandbox_policy",
     ].includes(request.resource.kind) ||
@@ -1318,7 +1317,7 @@ function randomPolicies(seed: number) {
         namespaceId === undefined &&
         ["configuration", "preset", "service_account"].some((kind) => kind === resourceKind)
       ) {
-        resourceKind = "secret";
+        resourceKind = "credential_source";
       }
       let resourceId = resourceKind === undefined ? undefined : pickRequired(resourceIds);
       if (resourceKind === "namespace" && namespaceId !== undefined) {

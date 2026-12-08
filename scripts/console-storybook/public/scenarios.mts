@@ -54,7 +54,6 @@ import {
   pluginSetup,
 } from "./plugin-scenario-data.mts";
 import { namespacesScenarios } from "./scenario-groups/namespaces.mts";
-import { secretsScenarios } from "./scenario-groups/secrets.mts";
 import { connectionTemplateScenarios } from "./scenario-groups/connection-templates.mts";
 import {
   credentialSourceScenarios,
@@ -300,8 +299,6 @@ const deploymentRefocusSteps = [
 ];
 
 const authoredScenarios = {
-  ...secretsScenarios({ click }),
-
   runtimeImages: {
     group: "Pages/Navigation",
     name: "Debug runtime images",
@@ -1508,14 +1505,14 @@ const authoredScenarios = {
   navigationDrawerScroll: {
     group: "Components/Navigation",
     name: "Compact drawer scroll position",
-    path: "/console/secrets?namespace=ns_00000000-0000-4000-8000-000000000001",
+    path: "/console/agents?namespace=ns_00000000-0000-4000-8000-000000000001",
     mobile: true,
     description:
       "The compact drawer keeps the document in place while its own contents scroll. API responses are simulated.",
     steps: [
-      "At 390×480, open navigation and press Page Down on the focused link. Wheel over the overlay: the Credentials page behind it stays in place.",
-      "Choose Namespaces, then use Back. The Credentials heading and Secret search return in view.",
-      "Open navigation and press Escape. Scroll Credentials normally. Reopen navigation, widen past 760px, and check that desktop scrolling is available.",
+      "At 390×480, open navigation and press Page Down on the focused link. Wheel over the overlay: the Agents page behind it stays in place.",
+      "Choose Namespaces, then use Back. The Agents heading and search return in view.",
+      "Open navigation and press Escape. Scroll Agents normally. Reopen navigation, widen past 760px, and check that desktop scrolling is available.",
     ],
   } satisfies LocalScenario,
   ...channelsScenarios({
