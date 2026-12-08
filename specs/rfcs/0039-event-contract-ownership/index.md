@@ -8,7 +8,7 @@ author: kevinlin-openai
 
 - **ID:** RFC-0039
 - **Created:** 2026-11-06
-- **Last updated:** 2026-12-01
+- **Last updated:** 2026-12-03
 - **RFC PR:** [#4974](https://github.com/openclaw/openclaw-enterprise/pull/4974)
 - **Related:** [Platform audit](../0013-platform-audit/index.md), [production observability](../0012-production-observability.md), [platform design](../../../docs/design.md#implementation-status).
 - **Plan:** [Control-plane audit coverage](../../plans/0039-event-contract-ownership.md)
@@ -41,7 +41,8 @@ compliance APIs, without copying their infrastructure or schemas.
 
 Diagnostic logs explain component behavior. Their level, sampling and external
 backend remain configurable. Required events record facts durably and cannot be
-disabled by log level or sampled away. Keep the Collector's content filters.
+disabled by log level or sampled away. Runtime tool events follow the selected
+[tool delivery mode](#runtime-tool-audit-delivery). Keep the Collector's content filters.
 
 The event's registered `kind` and `action` determine its schema, producer,
 required fields and access policy. Producers cannot choose whether a required
@@ -85,7 +86,12 @@ Gateway which tool requested approval.
 
 The Helm chart leaves Control Plane audit off by default; while audit is off,
 neither mode emits approval records. When audit is enabled, the Installation
-operator chooses `controlPlaneAudit.approvalReporting`.
+operator chooses `controlPlaneAudit.approvalReporting`. The call column applies
+only when [tool collection](#runtime-tool-audit-delivery) is enabled. With
+`toolDelivery: none`, omit call-bound approvals in either reporting mode.
+Do not relabel a known call as a turn-only decision. Independently eligible
+turn-only decisions still follow the last column. The tool must obtain the
+same human decision whether or not OCE records it.
 
 | Setting               | When the enforcement owner can verify the call | When it can verify only the turn and the human decision |
 | --------------------- | ---------------------------------------------- | ------------------------------------------------------- |
@@ -159,13 +165,15 @@ Preserve these requirements:
 - Require authenticated, execution-bound runtime producers. Establish scope at
   ingestion; payload fields and Pod labels are not authentication.
 - Persist required admission evidence before executing an action. Stop admitting
-  such actions when durable recording is unavailable. Continue denying
-  unauthorized access and report the audit outage independently.
+  such actions when durable recording is unavailable. Runtime tool dispatch has
+  the explicit exception below. Continue denying unauthorized access and report
+  the audit outage independently.
 - Preserve an event's identity across delivery retries. Identical duplicates are
   harmless; conflicting reuse of an identity is rejected. Append later outcomes
   and corrections rather than rewriting recorded facts.
-- Record intent before external effects. A timeout or uncertain commit cannot
-  prove success or justify automatic repetition of the effect.
+- Record required intent before external effects, subject to the runtime tool
+  delivery exception below. A timeout or uncertain commit cannot prove success
+  or justify automatic repetition of the effect.
 - Declare observation boundaries and expose missing evidence. Define limits and
   recovery before enablement; “every request” does not include traffic the
   instrumented listener never observes.
@@ -173,6 +181,73 @@ Preserve these requirements:
 External log/export outages must not stop locally durable recording while its
 capacity remains available. State and export owners must settle retention versus
 pending delivery in M5; this is not an unlimited-backlog guarantee.
+
+#### Runtime tool audit delivery
+
+The chart defaults Control Plane audit off. Without managed runtime collection,
+reject an explicit `controlPlaneAudit.toolDelivery` setting during configuration
+or revision admission. Revisions admitted without collection skip tool audit.
+With collection enabled, omitting the setting keeps `require_ack` on install
+and upgrade.
+
+| Mode | What happens before a permitted tool runs |
+| --- | --- |
+| `none` | Skip tool audit. Keep other enabled observations, including session, turn and model records. |
+| `async` | Try the [bounded local queue](runtime-audit-producers.md#write-and-read-behavior). Dispatch without waiting for an audit receipt, even with a full queue or unavailable recorder. Report missing evidence. |
+| `require_ack` | Refuse covered Gateway and managed MCP calls unless OCC acknowledges each required record before dispatch. |
+
+In every mode enforce tool policy, human approval, cancellation and native
+duplicate-attempt checks. A missing recorder cannot grant permission. Never
+change modes on failure. Worker tools that already report asynchronously
+acquire no new wait.
+
+With `none`, omit tool requests, policy decisions, call-bound approvals,
+attempts, results and tool content links. This includes observations that
+dedicated workers relay when they bypass the Gateway admission hook. Keep
+other enabled observations, including
+[independently eligible turn-only decisions](#a-reviewer-is-known-but-the-tool-call-is-unknown).
+
+Reject unknown modes. Bind the mode to the deployed revision. The Gateway
+and managed MCP must honor it across restarts and recorder failures.
+
+**Pilot today.** Use matching current controller, worker and Gateway images.
+OCC can register before startup, and readiness alone cannot prove plugin
+behavior. Withhold traffic until you verify the running image on the target
+platform and exercise the selected mode through each required plugin.
+Mixed versions are outside the pilot. Replacement can interrupt service.
+
+**Required automation.** Before enrolling a revision in `async` or `none`,
+OCC must automatically verify support in the managed runtime audit plugin
+and any applicable managed MCP policy plugin. Bind trusted evidence to the
+Gateway image digest, runtime path and mode. Before readiness, verify the
+running image against the qualified platform image. For an index, resolve
+the platform manifest first. Its digest can differ from the index digest.
+Refuse enrollment on failure or uncertainty. Leave the candidate unready
+and unregistered for audit. Report the revision, image, mode and remedy.
+
+Reserve `tool_attempt.admitted` for centrally recorded admission. In `async`,
+report the request, decision and observed execution stages as they occur.
+Replay evidence by original ID under the producing revision’s policy, even
+through a successor. Never replay the tool. Preserve receipt requirements for HTTP
+chat admission, State mutations, disclosure, repositories and egress.
+
+**Verification.** Through normal dispatch, check an allowed call, a denial and a
+human approval during an OCC outage. Repeat with a missing recorder, full queue,
+cancellation and duplicate attempt. Check invocation counts and evidence.
+A lost reply after strict admission commits must still prevent dispatch.
+
+With OCC available and content capture enabled, check both approval settings
+under `none`. Run an approved Gateway call and a dedicated worker call that
+skips the Gateway hook. Verify one execution each. After the queue drains,
+expect turn and model records but no tool records, call-bound approvals or
+tool content links. Only `include-turn` records an independently eligible
+turn decision. Repeat with `require_ack` to confirm both paths produce
+evidence, including approvals and links.
+
+Verify readiness, registration, dispatch and recording with default and
+explicit modes. Accept a qualified platform image from an index. Test missing
+plugin support and a wrong running image. Check the diagnostic and verify
+that neither failure leaves the candidate ready or registered.
 
 ### 4. Protect content separately
 
@@ -232,7 +307,8 @@ The [Milestone 3 network proposal](network-audit-producer.md) defines how
 the Sandbox Driver registers the source of network decisions. For tool calls,
 extend the enrolled runtime's reporting role to cover requests, local policy
 decisions, approval requests and resolutions, and attempt admissions and results.
-Require durable admission wherever the Gateway plugin can stop a call.
+Apply the [selected tool delivery mode](#runtime-tool-audit-delivery) at the
+Gateway and managed MCP boundaries.
 The managed MCP policy can stop the node invocation after review. A runtime
 hook can stop the call at the hook. Label each boundary so a reader can
 distinguish permission to proceed from a reported result. The repository and
