@@ -2570,21 +2570,31 @@ cases.revisionTest(
       }),
     });
     const harnessAuth = { method: "credential_source", sourceId: model.id };
-    const accepted = await app.inject({
-      method: "POST",
-      url: `/namespaces/${namespaceId}/agents/provision`,
-      headers,
-      payload: {
-        requestId: `req_${randomUUID()}`,
-        name: `Guided model Source ${randomUUID()}`,
-        executionMode: "dedicated",
-        harnessAuth,
-        configuration,
-      },
-    });
+    const input = {
+      requestId: `req_${randomUUID()}`,
+      name: `Guided model Source ${randomUUID()}`,
+      executionMode: "dedicated",
+      harnessAuth,
+      configuration,
+    };
+    const provision = (payload: typeof input & { development?: boolean }) =>
+      app.inject({
+        method: "POST",
+        url: `/namespaces/${namespaceId}/agents/provision`,
+        headers,
+        payload,
+      });
+    const accepted = await provision(input);
     assert.equal(accepted.statusCode, 202, accepted.body);
     const { workId } = accepted.json().data.provisioning;
     assert.ok(workId);
+
+    // Omission and an explicit false identify the same request. Opting in changes the plan.
+    const replay = await provision({ ...input, development: false });
+    assert.equal(replay.statusCode, 202, replay.body);
+    assert.equal(replay.json().data.provisioning.workId, workId);
+    const changed = await provision({ ...input, development: true });
+    assert.equal(changed.statusCode, 409, changed.body);
 
     // The regular Worker must use ordinary deployment admission to save the first revision.
     const revision = await waitFor("guided Source deployment admission", () =>

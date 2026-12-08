@@ -119,8 +119,8 @@ function createDeploymentRequests(dependencies: DeploymentRequestDependencies) {
           capturedIntent.key,
           capturedIntent.expectedConfigurationId,
           capturedIntent.expectedGeneration,
-          target.development,
           canonicalProvisioningJson(target.harnessOverrides),
+          ...(target.development ? [true] : []),
         ]),
       )
       .digest("hex");

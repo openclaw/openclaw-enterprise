@@ -505,14 +505,42 @@ test(
             box.app,
           );
           const path = `${base}/agents/${agent.id}`;
-          const deployed = await request("POST", `${path}/deploy`, {}, 202, box.app);
+          const intent = {
+            key: "stock",
+            expectedConfigurationId: codexConfiguration.id,
+            expectedGeneration: 1,
+          };
+          const first = await request("POST", `${path}/deploy-first`, intent, 202, box.app);
           const revision = await state.read((view) =>
-            view.revisions.findRevision(namespaceId, agent.id, deployed.id),
+            view.revisions.findRevision(namespaceId, agent.id, first.revisionId),
           );
           assert.ok(revision);
+          assert.equal(
+            revision.development,
+            false,
+            "the isolated stock interceptor needs no opt-in",
+          );
+          if (change === "none") {
+            // Only the effective choice identifies a retry. An explicit false is the default.
+            const replay = await request(
+              "POST",
+              `${path}/deploy-first`,
+              { ...intent, development: false },
+              202,
+              box.app,
+            );
+            assert.equal(replay.revisionId, first.revisionId);
+            await request(
+              "POST",
+              `${path}/deploy-first`,
+              { ...intent, development: true },
+              409,
+              box.app,
+            );
+          }
           const published = await request(
             "GET",
-            `${path}/revisions/${deployed.id}`,
+            `${path}/revisions/${first.revisionId}`,
             undefined,
             200,
             box.app,

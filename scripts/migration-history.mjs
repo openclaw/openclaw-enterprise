@@ -257,9 +257,12 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preNamespaceCleanupOwner";
   }
   if (count === 126 && completedCount > 126) {
-    return "preHarnessCredentialSources";
+    return "preAgentRevisionDevelopment";
   }
   if (count === 127 && completedCount > 127) {
+    return "preHarnessCredentialSources";
+  }
+  if (count === 128 && completedCount > 128) {
     return "preNamespaceSecretRetirement";
   }
   if (count === completedCount) {

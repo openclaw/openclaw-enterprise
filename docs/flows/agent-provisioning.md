@@ -1,7 +1,7 @@
 ---
 created: "2026-09-23"
-updated: 2026-12-07
-last_updated_session: authoring-run/b524071a-ca00-4be7-932b-b5ee0eea679c
+updated: 2026-12-08
+last_updated_session: authoring-run/ff33f2e8-13a8-49f2-97a2-9e7942dab616
 ---
 
 # Agent provisioning flow
@@ -241,8 +241,7 @@ remain; for migration `0049` blockers, see [legacy bindings](../reference/settin
 
 ## Changelog
 
-- 2026-12-07 22:34: Record the explicit deployment choice on guided plans and revisions. (authoring-run/b524071a-ca00-4be7-932b-b5ee0eea679c - cf05ac70fe37e165ddec22b873720724e2b373c3)
-
+- 2026-12-08 02:28: Trace the deployment choice through guided creation and Worker startup. (authoring-run/ff33f2e8-13a8-49f2-97a2-9e7942dab616 - d57d8c537529bd9d7f59d4e4a571eff210ca80c8)
 - 2026-12-05 05:40: Trace model Source selection, the draft decision and retry after Source deletion. (authoring-run/4f6c8999-e011-45e6-b783-bd3bf0d624ad - 88d2605f75f97a7df82fa0d3e09a9ffd4bd655c8)
 
 - 2026-12-02 19:57: Include both Gateway Source owners in Slack validation. (authoring-run/2223a603-f90c-4a96-b565-5433a4d4fb6a - 7d7b1952e62c86c89c06827361c3d8fbf1bd0699)

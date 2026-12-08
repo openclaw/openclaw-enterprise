@@ -1162,12 +1162,16 @@ test("Storybook creation routes preserve persistence, recovery and malformed ter
       await request(`${agentPath}/workspace/files/AGENTS.md`, "PUT", {
         content: "Edited guidance",
       });
-      await request(`${agentPath}/deploy`, "POST", {});
+      assert.equal(
+        (await request(`${agentPath}/deploy`, "POST", { development: true })).status,
+        202,
+      );
       assert.partialDeepStrictEqual(
         await (await request(`${agentPath}/revisions/${firstRevision}`)).json(),
         {
           data: {
             revision: 1,
+            development: false,
             configurationGeneration: 1,
             harness: { mode: "dedicated" },
             configuration: { agents: { defaults: { model: "codex/gpt-4.1" } } },
@@ -1177,7 +1181,12 @@ test("Storybook creation routes preserve persistence, recovery and malformed ter
       assert.partialDeepStrictEqual(
         await (await request(`${agentPath}/revisions/${id("rev", 102)}`)).json(),
         {
-          data: { revision: 2, configurationGeneration: 2, harness: { mode: "embedded" } },
+          data: {
+            revision: 2,
+            development: true,
+            configurationGeneration: 2,
+            harness: { mode: "embedded" },
+          },
         },
       );
       assert.partialDeepStrictEqual(

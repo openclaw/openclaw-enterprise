@@ -36,11 +36,13 @@ Keep ordinary Slack user and channel IDs in Configuration.
 
 ## Development mode
 
-[#8235](https://github.com/openclaw/openclaw-enterprise/pull/8235) implements
+[#8460](https://github.com/openclaw/openclaw-enterprise/pull/8460) adds
 [per-deployment consent](../rfcs/20261205-development-mode.md). The
 [deployment reference](../../docs/reference/agents/deployment.md#development-mode)
-lists the three conditions. Plain Kubernetes Codex and the default Strands
-receiver can use a static Source with consent.
+lists the three conditions.
+[#8233](https://github.com/openclaw/openclaw-enterprise/pull/8233) lets plain
+Kubernetes Codex and the default Strands receiver use a static Source with
+consent. A separate Gateway never receives that Harness binding.
 
 - **Admission.** The SSH deployment test refuses a credential-free Embedded
   Agent until the deployer opts in. The Console test does the same for Codex

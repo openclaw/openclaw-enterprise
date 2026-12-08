@@ -1582,8 +1582,8 @@ async function assertSignInResultStorage(app) {
 const legacyExecutionAdmission = { version: 2, mode: "unprotected" };
 
 // A revision admitted before 0060 carries no execution admission. The upgrade records
-// the unprotected decision it was admitted under. Existing revisions have no first-deployment
-// recovery binding; every other stored field stays identical.
+// the unprotected decision it was admitted under. Revisions saved before 0129
+// did not opt into development mode.
 function upgradedCanonicalData(data) {
   // Agent drafts and admitted revisions both replace the old proxy Secret reference.
   function upgradedProxy({ network_proxy_secret_id: _old, ...value }) {
@@ -1612,7 +1612,7 @@ function upgradedCanonicalData(data) {
         network_proxy_token_service_instance_id:
           value.network_proxy_token_service_instance_id ?? null,
         first_deployment_digest: null,
-        development: false,
+        development: value.development ?? false,
         admitted_spec: Object.hasOwn(value.admitted_spec, "execution_admission")
           ? withRequestHeaders(value.admitted_spec)
           : {
@@ -1894,8 +1894,9 @@ test(
       [123, "preSandboxPolicyCapacity"],
       [124, "preSandboxDeploymentNetworkGrants"],
       [125, "preNamespaceCleanupOwner"],
-      [126, "preHarnessCredentialSources"],
-      [127, "preNamespaceSecretRetirement"],
+      [126, "preAgentRevisionDevelopment"],
+      [127, "preHarnessCredentialSources"],
+      [128, "preNamespaceSecretRetirement"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2295,11 +2296,7 @@ WHERE s.id=$1`,
         ok: true,
         history: "preConfigurationCredentialSources",
       });
-      // A pre-existing revision never opts into development during migration.
-      for (const { value } of before.agent_revisions) {
-        value.development = false;
-      }
-      assert.deepEqual(await canonicalData(db), before);
+      assert.deepEqual(await canonicalData(db), upgradedCanonicalData(before));
       assert.deepEqual(await owners(), originalOwners);
       assert.equal(
         (await db.app.query("SELECT to_regclass('occ.secrets') AS old")).rows[0].old,
@@ -2323,7 +2320,7 @@ test(
   async (context) => {
     const fixture = await migrationHistoryFixture();
     for (const owner of ["draft", "queued", "revision", "preset"]) {
-      const db = await historyDatabase(context, fixture, `harness_${owner}`, { prefix: 126 });
+      const db = await historyDatabase(context, fixture, `harness_${owner}`, { prefix: 127 });
       if (owner === "preset") {
         const namespaceId = `ns_${randomUUID()}`;
         await db.app.query(
@@ -3838,8 +3835,9 @@ test(
       [123, "preSandboxPolicyCapacity"],
       [124, "preSandboxDeploymentNetworkGrants"],
       [125, "preNamespaceCleanupOwner"],
-      [126, "preHarnessCredentialSources"],
-      [127, "preNamespaceSecretRetirement"],
+      [126, "preAgentRevisionDevelopment"],
+      [127, "preHarnessCredentialSources"],
+      [128, "preNamespaceSecretRetirement"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -5778,7 +5776,7 @@ test(
       ok: false,
       code: "MIGRATION_NAMESPACE_SECRETS_REMAIN",
     });
-    await installCanonicalPrefix(db, 127, { from: 94 });
+    await installCanonicalPrefix(db, 128, { from: 94 });
     assert.deepEqual(
       (
         await db.app.query(
@@ -6737,8 +6735,9 @@ test(
       [123, "preSandboxPolicyCapacity"],
       [124, "preSandboxDeploymentNetworkGrants"],
       [125, "preNamespaceCleanupOwner"],
-      [126, "preHarnessCredentialSources"],
-      [127, "preNamespaceSecretRetirement"],
+      [126, "preAgentRevisionDevelopment"],
+      [127, "preHarnessCredentialSources"],
+      [128, "preNamespaceSecretRetirement"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6910,8 +6909,9 @@ test(
       [123, "preSandboxPolicyCapacity"],
       [124, "preSandboxDeploymentNetworkGrants"],
       [125, "preNamespaceCleanupOwner"],
-      [126, "preHarnessCredentialSources"],
-      [127, "preNamespaceSecretRetirement"],
+      [126, "preAgentRevisionDevelopment"],
+      [127, "preHarnessCredentialSources"],
+      [128, "preNamespaceSecretRetirement"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7642,8 +7642,9 @@ test(
       [123, "preSandboxPolicyCapacity"],
       [124, "preSandboxDeploymentNetworkGrants"],
       [125, "preNamespaceCleanupOwner"],
-      [126, "preHarnessCredentialSources"],
-      [127, "preNamespaceSecretRetirement"],
+      [126, "preAgentRevisionDevelopment"],
+      [127, "preHarnessCredentialSources"],
+      [128, "preNamespaceSecretRetirement"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7688,7 +7689,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
-                [127, "DROP TABLE"],
+                [128, "DROP TABLE"],
                 [126, "ALTER TABLE"],
                 [125, "GRANT"],
                 [123, "ALTER TABLE"],
@@ -7764,6 +7765,9 @@ test(
           // Let the link table go. Abort at the final public table after IAM cleanup.
           failAt =
             "IF to_regclass('occ.credential_source_secrets') IS NOT NULL THEN RETURN; END IF;";
+        } else if (history === "preAgentRevisionDevelopment") {
+          // Fail after the only ALTER so rollback must remove the new column.
+          rollbackEvent = "ddl_command_end";
         } else if (history === "preStrandsBoxGitHubRepositoryReads") {
           rollbackEvent = "ddl_command_end";
           failAt = `IF NOT EXISTS (
