@@ -81,7 +81,7 @@ import { fixtureRelease } from "../helpers/inspected-workspace-release.ts";
 import { loadInstallationFile } from "../helpers/installation-file.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
 import { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
-import { databaseUrl } from "../helpers/postgres-database.mjs";
+import { databaseUrl, testPool } from "../helpers/postgres-database.mjs";
 import { WITHDRAWAL_SOURCE_NOT_USED } from "../helpers/refusal-credential-admission.ts";
 import { temporaryDirectory } from "../helpers/temporary-directory.ts";
 import { waitFor } from "../helpers/wait-for.ts";
@@ -129,6 +129,8 @@ function openShellGitCase(mode: "configured" | "live") {
         label: "staged-repository-source-admission",
         bootstrapDatabaseUrl: databaseUrl,
         transportDatabaseUrl: commitProxy.url,
+        // Only business transactions can consume the lost-COMMIT fault.
+        stateOptions: { auditPool: testPool(t, { connectionString: databaseUrl, max: 1 }) },
         authSecret: "staged-repository-source-admission-secret",
         requestAudit: true,
         controllerOptions: {
@@ -1269,11 +1271,14 @@ function openShellGitCase(mode: "configured" | "live") {
       });
       assert.equal(observed.statusCode, 409, observed.body);
       assert.equal(observed.json().error.code, "RESOURCE_CONFLICT");
-      const discovery = await pool.query(
-        `SELECT outcome FROM occ.audit_events WHERE actor_id=$1 AND details->>'credentialClientId'=$2
+      const discovery = await waitFor("credential client discovery record", async () => {
+        const result = await pool.query(
+          `SELECT outcome FROM occ.audit_events WHERE actor_id=$1 AND details->>'credentialClientId'=$2
           AND action='openclaw.credential_clients.github_app.discover'`,
-        [editor.id, clientId],
-      );
+          [editor.id, clientId],
+        );
+        return result.rows.length > 0 ? result : undefined;
+      });
       assert.deepEqual(discovery.rows, [{ outcome: "success" }]);
       assert.equal(
         (await state.read((view) => view.operations.findWork(key)))?.actorId,
@@ -1883,11 +1888,14 @@ function openShellGitCase(mode: "configured" | "live") {
         assert.equal(denied.statusCode, 403, denied.body);
         assert.match(denied.json().error.message, /CredentialSource create/);
         assert.equal(github.issuesOfTokens.length, issueCountBeforeSave);
-        const denial = await pool.query(
-          `SELECT kind,outcome FROM occ.audit_events
+        const denial = await waitFor("denied deployment audit", async () => {
+          const observed = await pool.query(
+            `SELECT kind,outcome FROM occ.audit_events
              WHERE actor_id=$1 AND resource_id=$2 AND action='openclaw.agents.deploy'`,
-          [delegateId, agent.id],
-        );
+            [delegateId, agent.id],
+          );
+          return observed.rows.length >= 1 ? observed : undefined;
+        });
         assert.deepEqual(denial.rows, [{ kind: "authorization_denial", outcome: "denied" }]);
 
         // A Client saved before Clients recorded an installation token URL has an empty list
@@ -3048,24 +3056,27 @@ function openShellGitCase(mode: "configured" | "live") {
     assert.ok(observedCredentials.at(-1) === manuallyRenewed.credential);
     assert.ok((await driver.withValue(signerStorage, async (value) => value)) === signerBefore);
 
-    async function rotationAudit(requestId: unknown) {
+    async function rotationAudit(requestId: unknown, count: number) {
       assert.equal(typeof requestId, "string");
-      return (
-        await pool.query(
-          `SELECT outcome, details->'__occAuditMetadata'->>'reasonCode' AS reason
+      return waitFor("rotation records for this request", async () => {
+        const rows = (
+          await pool.query(
+            `SELECT outcome, details->'__occAuditMetadata'->>'reasonCode' AS reason
            FROM occ.audit_events WHERE resource_id=$1 AND action='openclaw.credential_sources.rotate'
              AND details->'__occAuditMetadata'->>'requestId'=$2
            ORDER BY outcome DESC`,
-          [gitSource.id, requestId],
-        )
-      ).rows;
+            [gitSource.id, requestId],
+          )
+        ).rows;
+        return rows.length >= count ? rows : undefined;
+      });
     }
 
     // A direct mint commits before delivery fails, so its requester owns the mutation audit.
     failNextDelivery = true;
     const interrupted = await inject("POST", renewalPath, undefined, resumedAPI);
     assert.equal(interrupted.statusCode, 503, interrupted.body);
-    assert.deepEqual(await rotationAudit(interrupted.headers["x-request-id"]), [
+    assert.deepEqual(await rotationAudit(interrupted.headers["x-request-id"], 2), [
       { outcome: "success", reason: null },
       { outcome: "failure", reason: "CREDENTIAL_DELIVERY_FAILED" },
     ]);
@@ -3077,7 +3088,7 @@ function openShellGitCase(mode: "configured" | "live") {
     const joinedFailure = await rotateDuringMaintenance();
     await resumedAPI.close();
     assert.equal(joinedFailure.statusCode, 503, joinedFailure.body);
-    assert.deepEqual(await rotationAudit(joinedFailure.headers["x-request-id"]), [
+    assert.deepEqual(await rotationAudit(joinedFailure.headers["x-request-id"], 1), [
       { outcome: "failure", reason: "CREDENTIAL_DELIVERY_FAILED" },
     ]);
     assert.equal(github.issuesOfTokens.length, mintsBeforeSharedFailure + 1);

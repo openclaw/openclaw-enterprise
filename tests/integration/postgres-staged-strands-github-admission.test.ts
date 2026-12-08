@@ -2097,20 +2097,19 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
                 : revision.servicePrincipalId;
             const expectedSourceId =
               scenario.change === "revoke-actor-model" ? modelSourceId : sourceId;
-            const events = await state.transact((unit) => unit.audit.list());
-            const denial = events.find(
-              (event) =>
-                event.kind === "authorization_denial" &&
-                event.namespaceId === namespaceId &&
-                event.details?.revisionId === revisionId &&
-                event.authorization?.principalId === expectedPrincipalId &&
-                event.authorization?.action === "operate" &&
-                event.authorization?.resource.kind === "credential_source" &&
-                event.authorization?.resource.id === expectedSourceId,
-            );
-            assert.ok(
-              denial,
-              `expected persisted authorization_denial for ${expectedPrincipalId} on ${expectedSourceId}`,
+            await waitFor(
+              `persisted authorization_denial for ${expectedPrincipalId} on ${expectedSourceId}`,
+              async () =>
+                (await state.transact((unit) => unit.audit.list())).find(
+                  (event) =>
+                    event.kind === "authorization_denial" &&
+                    event.namespaceId === namespaceId &&
+                    event.details?.revisionId === revisionId &&
+                    event.authorization?.principalId === expectedPrincipalId &&
+                    event.authorization?.action === "operate" &&
+                    event.authorization?.resource.kind === "credential_source" &&
+                    event.authorization?.resource.id === expectedSourceId,
+                ),
             );
           }
         } finally {
@@ -2347,20 +2346,19 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
               "bindAgent IAM denial must not be swallowed into COMPUTE_BINDING_INCOMPLETE",
             );
             assert.equal(targetBinds, 0, "the denied maintenance pass must not bind the Agent");
-            const events = await state.transact((unit) => unit.audit.list());
-            const auditDenial = events.find(
-              (event) =>
-                event.kind === "authorization_denial" &&
-                event.namespaceId === namespaceId &&
-                event.details?.revisionId === revisionId &&
-                event.authorization?.principalId === bindDeployer.id &&
-                event.authorization?.action === "deploy" &&
-                event.authorization?.resource.kind === "agent" &&
-                event.authorization?.resource.id === agentId,
-            );
-            assert.ok(
-              auditDenial,
-              `expected persisted authorization_denial for ${bindDeployer.id} on ${agentId}`,
+            await waitFor(
+              `persisted authorization_denial for ${bindDeployer.id} on ${agentId}`,
+              async () =>
+                (await state.transact((unit) => unit.audit.list())).find(
+                  (event) =>
+                    event.kind === "authorization_denial" &&
+                    event.namespaceId === namespaceId &&
+                    event.details?.revisionId === revisionId &&
+                    event.authorization?.principalId === bindDeployer.id &&
+                    event.authorization?.action === "deploy" &&
+                    event.authorization?.resource.kind === "agent" &&
+                    event.authorization?.resource.id === agentId,
+                ),
             );
           } finally {
             await maintenanceWorker.stop();

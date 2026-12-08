@@ -536,6 +536,11 @@ test(
           ) => provision(...args),
         },
       });
+    const waitForAudit = () =>
+      waitUntil(
+        "staged Agent audit delivery",
+        () => state.auditDelivery.health().queuedEvents === 0,
+      );
     const provision = createPostgresAuthAccountProvisioner({
       state,
       installationId: controller.installation.id,
@@ -1028,6 +1033,7 @@ test(
       }),
     );
     assert.equal(deniedEnrollment.statusCode, 403, deniedEnrollment.body);
+    await waitForAudit();
     const enrollmentDenial = await pool.query(
       `SELECT kind,outcome FROM occ.audit_events
        WHERE action='openclaw.credential_sources.create' AND resource_id=$1 AND actor_id=$2`,
@@ -1050,11 +1056,15 @@ test(
       { label: "unauthorized Source update" },
     );
     assert.equal(await resolve(), enrollmentMaterial);
-    const denialAudit = await pool.query(
-      `SELECT kind,outcome FROM occ.audit_events
+    await waitForAudit();
+    const denialAudit = await waitFor("source update denial record", async () => {
+      const result = await pool.query(
+        `SELECT kind,outcome FROM occ.audit_events
        WHERE action='openclaw.credential_sources.update' AND resource_id=$1 AND actor_id=$2`,
-      [sourceId, authorId],
-    );
+        [sourceId, authorId],
+      );
+      return result.rows.length > 0 ? result : undefined;
+    });
     assert.deepEqual(denialAudit.rows, [{ kind: "authorization_denial", outcome: "denied" }]);
     const updateRole = await inject("POST", `${base}/iam/roles`, {
       name: "Exact source updater",
@@ -1130,6 +1140,7 @@ test(
       },
       { namespaceId, credentialSourceId: sourceId, code: "CREDENTIAL_DELIVERY_FAILED" },
     );
+    await waitForAudit();
     const deliveryAudit = await pool.query<{
       actor_id: string;
       outcome: string;
@@ -1180,6 +1191,7 @@ test(
       const attemptLogs = logs.slice(logOffset);
       assert.ok(attemptLogs.length > 0, "the actual API logger must record the failed PATCH");
       assert.equal(JSON.stringify(attemptLogs).includes(submittedMaterial), false);
+      await waitForAudit();
       const attemptAudit = await pool.query(
         `SELECT action,outcome,to_jsonb(a)::text AS event FROM occ.audit_events AS a
          WHERE namespace_id=$1 AND details->'__occAuditMetadata'->>'requestId'=$2`,
@@ -1500,6 +1512,7 @@ test(
     ).rows;
     const retired = remember(await inject("DELETE", sourcePath));
     assert.equal(retired.statusCode, 204, retired.body);
+    await waitForAudit();
     const deletionAudit = (
       await pool.query(
         "SELECT details->'removedAccessBindings' AS removed FROM occ.audit_events WHERE action='openclaw.credential_sources.delete' AND resource_id=$1 AND outcome='success'",
@@ -1915,6 +1928,7 @@ test(
       nativeApp,
     );
     assert.equal(deniedSelection.statusCode, 403, deniedSelection.body);
+    await waitForAudit();
     const selectionDenial = await pool.query(
       `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
        FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND actor_id=$3
@@ -2920,6 +2934,7 @@ test(
         twoSourceRevision.id,
       );
       assert.deepEqual([...core.secrets], custodyBeforeStop);
+      await waitForAudit();
       const { rows: audit } = await pool.query(
         `SELECT actor_id, outcome, details->'credentialSourceIds' AS sources FROM occ.audit_events
          WHERE namespace_id=$1 AND resource_id=$2 AND action='openclaw.agents.lifecycle.credentials_withdraw'`,
@@ -3524,21 +3539,22 @@ test(
             }
             assert.equal(activate.mock.callCount(), 0);
 
-            const auditEvents = await state.transact((unit) => unit.audit.list());
-            const denial = auditEvents.find(
-              (event) =>
-                event.kind === "authorization_denial" &&
-                event.namespaceId === namespaceId &&
-                event.details?.revisionId === iamRevision.id &&
-                event.authorization?.principalId === iamRevision.servicePrincipalId &&
-                event.authorization?.action === "operate" &&
-                event.authorization?.resource.kind === "credential_source" &&
-                event.authorization?.resource.namespaceId === namespaceId &&
-                event.authorization?.resource.id === directSourceId,
-            );
-            assert.ok(
-              denial,
-              `expected persisted authorization_denial for ${iamRevision.servicePrincipalId} operate on ${directSourceId}`,
+            await waitUntil(
+              `persisted authorization_denial for ${iamRevision.servicePrincipalId} operate on ${directSourceId}`,
+              async () => {
+                const auditEvents = await state.transact((unit) => unit.audit.list());
+                return auditEvents.some(
+                  (event) =>
+                    event.kind === "authorization_denial" &&
+                    event.namespaceId === namespaceId &&
+                    event.details?.revisionId === iamRevision.id &&
+                    event.authorization?.principalId === iamRevision.servicePrincipalId &&
+                    event.authorization?.action === "operate" &&
+                    event.authorization?.resource.kind === "credential_source" &&
+                    event.authorization?.resource.namespaceId === namespaceId &&
+                    event.authorization?.resource.id === directSourceId,
+                );
+              },
             );
           },
           2,
@@ -3645,6 +3661,7 @@ test(
             assert.deepEqual((nativeTransport.sandbox(mixedSandboxName)!.spec as Wire).providers, [
               mixedProvider,
             ]);
+            await waitForAudit();
             const { rows: audit } = await pool.query(
               "SELECT count(*)::int AS count FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND action='openclaw.agents.lifecycle.credentials_withdraw' AND outcome='success'",
               [namespaceId, mixedAgent.id],
@@ -3678,6 +3695,7 @@ test(
               ),
               "per-Agent revocation does not claim Source-owned Provider custody was erased",
             );
+            await waitForAudit();
             const { rows: confirmation } = await pool.query(
               "SELECT actor_id, details->>'revisionId' AS revision_id FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND action='openclaw.agents.lifecycle.credentials_withdraw' AND outcome='success'",
               [namespaceId, mixedAgent.id],
@@ -5699,6 +5717,7 @@ test(
           403,
           manualGrantApp,
         );
+        await waitForAudit();
         const spDenialAudit = await pool.query(
           `SELECT details->>'servicePrincipalId' AS "servicePrincipalId",
                   details->>'action' AS action,
@@ -7004,6 +7023,7 @@ test(
       );
     });
 
+    await waitForAudit();
     for (const value of material) {
       assert.equal(metadata.rows[0].metadata.includes(value), false);
     }

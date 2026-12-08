@@ -1810,30 +1810,28 @@ export class PostgresHumanAuthentication {
     ) {
       throw new ScopeViolationError("The authentication denial classification is invalid.");
     }
-    await this.state.transact(async (unit) =>
-      unit.audit.append({
-        id: `aud_${randomUUID()}`,
-        installationId: this.installationId,
-        occurredAt: new Date().toISOString(),
-        kind: "authorization_denial",
-        actorId: "unresolved",
-        actor: { unresolved: true },
-        action: "authentication.login",
-        resource: { kind: "installation", id: this.installationId },
-        outcome: "denied",
-        reasonCode: reason,
-        ...(requestId === undefined ? {} : { requestId }),
-        ...(provider === undefined
-          ? {}
-          : {
-              details: {
-                provider,
-                ...(subject === undefined ? {} : { subject }),
-                ...(userId === undefined ? {} : { userId }),
-                ...audit,
-              },
-            }),
-      }),
-    );
+    await this.state.auditSink.append({
+      id: `aud_${randomUUID()}`,
+      installationId: this.installationId,
+      occurredAt: new Date().toISOString(),
+      kind: "authorization_denial",
+      actorId: "unresolved",
+      actor: { unresolved: true },
+      action: "authentication.login",
+      resource: { kind: "installation", id: this.installationId },
+      outcome: "denied",
+      reasonCode: reason,
+      ...(requestId === undefined ? {} : { requestId }),
+      ...(provider === undefined
+        ? {}
+        : {
+            details: {
+              provider,
+              ...(subject === undefined ? {} : { subject }),
+              ...(userId === undefined ? {} : { userId }),
+              ...audit,
+            },
+          }),
+    });
   }
 }

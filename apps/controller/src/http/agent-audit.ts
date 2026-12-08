@@ -1,9 +1,15 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
-import type { AuditEventFactory } from "@openclaw-enterprise/audit";
+import {
+  auditContentCipher,
+  type AuditContentSecret,
+  type AuditEventFactory,
+} from "@openclaw-enterprise/audit";
 import {
   AGENT_AUDIT_PROJECTION_VERSION,
+  type AgentAuditMessageLink,
   type AgentAuditPage,
   type AgentAuditQuery,
+  type AgentRevision,
   type ResourceRef,
 } from "@openclaw-enterprise/contracts";
 import {
@@ -70,6 +76,52 @@ function reportFailure(input: AgentAuditRead, error: unknown): never {
   throw error;
 }
 
+export async function getAgentAuditEventContent(
+  input: AgentAuditRead,
+  auditEventId: string,
+  ref: string,
+  secret: AuditContentSecret,
+) {
+  const { controller, auth, session, actorId, namespaceId, agentId, request, reply } = input;
+  reply.header("cache-control", "no-store");
+  const read = auth.withSessionAuthority(session, () =>
+    controller.readAgentAuditContent(
+      actorId,
+      namespaceId,
+      agentId,
+      auditEventId,
+      ref,
+      (unit) => auth.holdSession(unit, session, request),
+      (payload) => {
+        try {
+          return {
+            descriptor: payload.descriptor,
+            mediaType: payload.mediaType,
+            content: auditContentCipher(secret).open(
+              {
+                installationId: controller.installation.id,
+                namespaceId,
+                agentId,
+                eventId: auditEventId,
+              },
+              payload,
+            ),
+          };
+        } catch {
+          throw failure(
+            503,
+            "DEPENDENCY_UNAVAILABLE",
+            "The protected audit content key is unavailable.",
+          );
+        }
+      },
+      (decision) => disclosure(input, decision, "audit.content.read", { auditEventId, ref }),
+    ),
+  );
+  const data = await read.catch((error: unknown) => reportFailure(input, error));
+  reply.send({ data, meta: { requestId: request.id } });
+}
+
 export async function getAgentAuditEventMessage(
   input: AgentAuditRead,
   auditEventId: string,
@@ -79,7 +131,7 @@ export async function getAgentAuditEventMessage(
   reply.header("cache-control", "no-store");
   const record = (decision: DeployAgentAuthorization) =>
     disclosure(input, decision, "openclaw.audit.agent.message.read", { auditEventId });
-  const select = (onRead?: typeof record) =>
+  const select = (expected?: { event: AgentAuditMessageLink; revision: AgentRevision }) =>
     auth.withSessionAuthority(session, () =>
       controller.selectAgentAuditMessage(
         actorId,
@@ -87,11 +139,11 @@ export async function getAgentAuditEventMessage(
         agentId,
         auditEventId,
         (unit) => auth.holdSession(unit, session, request),
-        onRead,
+        expected && { expected, record },
       ),
     );
 
-  // Read the immutable event by ID. The client cannot choose a session or message.
+  // Only the selected event can identify the session and message.
   const { revision, event } = await select();
   const { sessionId, turnId } = event.details;
   const toolLink =
@@ -116,9 +168,8 @@ export async function getAgentAuditEventMessage(
     throw error;
   }
 
-  // Release the database locks during the Gateway call. Recheck the session,
-  // both grants and the active revision, and commit disclosure before sending text.
-  await select(record).catch((error: unknown) => reportFailure(input, error));
+  // Reauthorize the exact selection after Gateway I/O, before recording disclosure.
+  await select({ event, revision }).catch((error: unknown) => reportFailure(input, error));
   reply.send({ data: { event, message }, meta: { requestId: request.id } });
 }
 
@@ -172,9 +223,11 @@ export function createAgentAuditReader(secret: string) {
   return async (input: AgentAuditRead): Promise<void> => {
     const { controller, auth, session, actorId, namespaceId, agentId, request, reply } = input;
     const query = request.query as AgentAuditQuery;
+    const projectionVersion: 5 | 6 =
+      query.projectionVersion === "6" ? 6 : AGENT_AUDIT_PROJECTION_VERSION;
     const scope = Buffer.from(
       JSON.stringify([
-        AGENT_AUDIT_PROJECTION_VERSION,
+        projectionVersion,
         controller.installation.id,
         namespaceId,
         agentId,
@@ -217,7 +270,7 @@ export function createAgentAuditReader(secret: string) {
         expiresAt: now + CURSOR_LIFETIME_MS,
       };
     };
-    const selection = selectWindow();
+    const selection = { ...selectWindow(), projectionVersion };
     const { start, end, limit } = selection;
     const page = await auth
       .withSessionAuthority(session, () =>
@@ -232,14 +285,17 @@ export function createAgentAuditReader(secret: string) {
               windowStart: start,
               windowEnd: end,
               returnedCount: count,
-              projectionVersion: AGENT_AUDIT_PROJECTION_VERSION,
+              projectionVersion,
             }),
         ),
       )
       .catch((error: unknown) => reportFailure(input, error));
     const last = page.events.at(-1);
     const data: AgentAuditPage = {
-      projectionVersion: AGENT_AUDIT_PROJECTION_VERSION,
+      projectionVersion,
+      ...(projectionVersion === 6 && page.historyCoverage
+        ? { historyCoverage: page.historyCoverage }
+        : {}),
       window: { start, end },
       events: page.events,
       nextCursor:

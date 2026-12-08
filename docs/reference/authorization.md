@@ -192,7 +192,7 @@ write before calling the Driver, so a later denial cannot leave an external gran
 
 Human-session policy mutations retain the assigning session through the transaction.
 Completed revocation prevents a pending write. PostgreSQL validates session expiry
-during COMMIT and rolls back policy and its success audit if the session expired.
+during COMMIT and rolls back policy if the session expired. State discards the staged success event.
 A protected write may finish before logout completes.
 See the [Namespace IAM flow](../flows/namespace-iam-policy.md) for the implementation.
 
@@ -294,9 +294,8 @@ ServiceAccount resource is not an IAM identity. Caller IDs, scope, wildcard
 targets, Groups, and unknown permissions are rejected. An invalid Permission,
 or a subject, Role or target that is not usable in the path Namespace (including an Agent being
 deleted), returns `400 INVALID_REQUEST` with the offending field as the detail
-path. Native IAM commits validated policy and its
-attributable audit event together; later requests on other replicas see it
-without a restart.
+path. Later requests on other replicas see committed Native IAM policy without a
+restart. PostgreSQL queues [audit delivery](../flows/audit-ledger.md) after confirming the commit.
 
 For human discovery, grant exact Namespace `read` and separately grant the
 required actions on each exact Agent. Human enrollment and grants are separate.

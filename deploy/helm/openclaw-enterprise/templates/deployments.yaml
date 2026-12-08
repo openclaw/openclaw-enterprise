@@ -355,6 +355,10 @@ spec:
               value: production
             - name: OCC_CONTROL_PLANE_AUDIT_ENABLED
               value: {{ ternary "true" "false" $.Values.controlPlaneAudit.enabled | quote }}
+            {{- if eq $component "api" }}
+            - name: OCC_CONTROL_PLANE_AUDIT_REQUIRE_DISCLOSURE_RECEIPT
+              value: {{ $.Values.controlPlaneAudit.requireDisclosureReceipt | default false | quote }}
+            {{- end }}
             {{- if $openShellAudit }}
             - name: OCC_CHART_OPENSHELL_AUDIT
               value: "true"
@@ -413,6 +417,15 @@ spec:
             - name: OCC_PORT
               value: {{ $.Values.api.port | quote }}
             {{- include "openclaw.secretEnv" (dict "name" "OCC_AUTH_SECRET" "secretName" $.Values.auth.secretName "key" $.Values.auth.secretKey) | nindent 12 }}
+            {{- if $.Values.controlPlaneAudit.contentEncryptionSecretName }}
+            {{- include "openclaw.secretEnv" (dict "name" "OCC_AUDIT_CONTENT_SECRET" "secretName" $.Values.controlPlaneAudit.contentEncryptionSecretName "key" $.Values.controlPlaneAudit.contentEncryptionSecretKey) | nindent 12 }}
+            - name: OCC_AUDIT_CONTENT_PREVIOUS_SECRETS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.controlPlaneAudit.contentEncryptionSecretName | quote }}
+                  key: {{ $.Values.controlPlaneAudit.contentEncryptionPreviousSecretsKey | quote }}
+                  optional: true
+            {{- end }}
             {{- if and $.Values.auth.google $.Values.auth.google.enabled }}
             {{- include "openclaw.secretEnv" (dict "name" "OCC_AUTH_GOOGLE_CLIENT_ID" "secretName" $.Values.auth.google.secretName "key" $.Values.auth.google.clientIdKey) | nindent 12 }}
             {{- include "openclaw.secretEnv" (dict "name" "OCC_AUTH_GOOGLE_CLIENT_SECRET" "secretName" $.Values.auth.google.secretName "key" $.Values.auth.google.clientSecretKey) | nindent 12 }}

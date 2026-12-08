@@ -139,6 +139,13 @@ true
 {{- if not (kindIs "bool" .Values.backend.openshell.operatorWorkerOnly) -}}{{- fail "backend.openshell.operatorWorkerOnly must be a boolean" -}}{{- end -}}
 {{- if and .Values.backend.openshell.operatorWorkerOnly (not .Values.backend.openshell.operatorSecretName) -}}{{- fail "backend.openshell.operatorWorkerOnly requires backend.openshell.operatorSecretName" -}}{{- end -}}
 {{- if or (not (kindIs "map" .Values.controlPlaneAudit)) (not (kindIs "bool" .Values.controlPlaneAudit.enabled)) -}}{{- fail "controlPlaneAudit.enabled must be a boolean" -}}{{- end -}}
+{{- if and (hasKey .Values.controlPlaneAudit "requireDisclosureReceipt") (not (kindIs "bool" .Values.controlPlaneAudit.requireDisclosureReceipt)) -}}{{- fail "controlPlaneAudit.requireDisclosureReceipt must be a boolean" -}}{{- end -}}
+{{- if .Values.controlPlaneAudit.contentEncryptionSecretName -}}
+{{- if not (kindIs "string" .Values.controlPlaneAudit.contentEncryptionSecretName) -}}{{- fail "controlPlaneAudit.contentEncryptionSecretName must be a string" -}}{{- end -}}
+{{- if or (not (kindIs "string" .Values.controlPlaneAudit.contentEncryptionSecretKey)) (not .Values.controlPlaneAudit.contentEncryptionSecretKey) -}}{{- fail "controlPlaneAudit.contentEncryptionSecretKey must be a non-empty string" -}}{{- end -}}
+{{- if or (not (kindIs "string" .Values.controlPlaneAudit.contentEncryptionPreviousSecretsKey)) (not .Values.controlPlaneAudit.contentEncryptionPreviousSecretsKey) -}}{{- fail "controlPlaneAudit.contentEncryptionPreviousSecretsKey must be a non-empty string" -}}{{- end -}}
+{{- if eq .Values.controlPlaneAudit.contentEncryptionSecretKey .Values.controlPlaneAudit.contentEncryptionPreviousSecretsKey -}}{{- fail "controlPlaneAudit.contentEncryptionPreviousSecretsKey must differ from controlPlaneAudit.contentEncryptionSecretKey" -}}{{- end -}}
+{{- end -}}
 {{- range $name, $image := .Values.images -}}
 {{- include "openclaw.validateImageReference" (dict "label" (printf "images.%s" $name) "image" $image) -}}
 {{- end -}}
@@ -649,6 +656,9 @@ an allowlist without its provider is refused: the API treats it as a startup err
 {{- end -}}
 {{- if and $routing.enabled (not $routing.private.issuerRef.name) -}}{{- $roles = append $roles (list "the generated Gateway root CA" (include "openclaw.gatewayRouting.rootSecretName" .)) -}}{{- end -}}
 {{- $roles = concat $roles (list (list "installation.secretName" .Values.installation.secretName) (list "database.secretName" .Values.database.secretName) (list "auth.secretName" .Values.auth.secretName)) -}}
+{{- if .Values.controlPlaneAudit.contentEncryptionSecretName -}}
+{{- $roles = append $roles (list "controlPlaneAudit.contentEncryptionSecretName" .Values.controlPlaneAudit.contentEncryptionSecretName) -}}
+{{- end -}}
 {{- /* Reserve the bootstrap Secret even when Argo verifies without mounting it. */ -}}
 {{- if .Release.IsInstall -}}{{- $roles = append $roles (list "bootstrap.credentials.secretName" .Values.bootstrap.credentials.secretName) -}}{{- end -}}
 {{- if $routing.enabled -}}{{- $roles = append $roles (list "gatewayRouting.private.tlsSecretName" (include "openclaw.gatewayRouting.tlsSecretName" .)) -}}{{- end -}}

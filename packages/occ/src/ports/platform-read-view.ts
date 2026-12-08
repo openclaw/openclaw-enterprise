@@ -164,7 +164,12 @@ export function createPlatformReadView(
     credentialSources: bind(repositories.credentialSources, methods.credentialSources),
     serviceAccounts: bind(repositories.serviceAccounts, methods.serviceAccounts),
     workspaceSetups: bind(repositories.workspaceSetups, methods.workspaceSetups),
-    agents: bind(repositories.agents, methods.agents),
+    agents: Object.freeze({
+      ...bind(repositories.agents, methods.agents),
+      ...(typeof repositories.agents.hasDeletedAgent === "function"
+        ? bind(repositories.agents, ["hasDeletedAgent"])
+        : {}),
+    }),
     revisions: bind(repositories.revisions, methods.revisions),
     iamPolicy: bind(repositories.iamPolicy, methods.iamPolicy),
     repositorySessions: bind(repositories.repositorySessions, methods.repositorySessions),

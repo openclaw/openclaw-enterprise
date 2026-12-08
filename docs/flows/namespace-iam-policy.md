@@ -8,9 +8,8 @@ last_updated_session: "authoring-run/7b741bbf-0cda-47f7-807b-6d35360b5727"
 
 ## Overview
 
-OCC lists, reads and creates Namespace Roles, AccessBindings and ServicePrincipals.
-Callers can delete Roles and AccessBindings. OCC authorizes each write in its
-Namespace. Policy and audit commit together.
+OCC authorizes Namespace Role, AccessBinding and ServicePrincipal changes
+in the target Namespace. PostgreSQL commits policy before [audit delivery](audit-ledger.md).
 
 ## Entry Points
 
@@ -40,14 +39,14 @@ graph TD
   E --> T{"IAM Driver joins transaction?"}
   T -->|yes| F["Selected IAM Driver mutates platform IAM policy"]
   T -->|no| U["Reject with 503 before policy write"]
-  F --> G["Controller appends audit event in the same transaction"]
+  F --> G["Controller stages the audit event"]
   D --> H["API returns policy metadata"]
   G -->|COMMIT validates held session| H
   G -->|held session expired| X
   M["Startup applies the iam configuration"] --> P["IAM Driver writes configured Roles, Groups, and Group bindings"]
   N["Caller creates a resource in an existing Namespace or deploys an Agent"] --> AC["OCC authorizes the exact operation under the Namespace lock"]
   AC --> O["OCC writes the Owner binding or missing Agent operate grants"]
-  P --> Q["Policy and audit commit in the same transaction"]
+  P --> Q["Commit policy before delivering audit events"]
   O --> Q
 ```
 
@@ -65,9 +64,8 @@ grants even when the caller can access the target.
 `apps/controller/src/http/iam.ts:iamHandlers`
 
 List and read call `OpenClawController` IAM methods and return policy metadata.
-Create and delete use `transactIAM` and return after policy and attributable audit
-commit. Authentication wraps `controller.transact` for human sessions. It holds the
-session before the command and checks expiry after the command and audit append.
+Create and delete use `transactIAM` and return after the policy commit. Authentication wraps `controller.transact` for human sessions. It holds the
+session before the command and checks expiry after the command stages the event.
 For guarded profiles,
 `packages/occ/src/state/human-authentication.ts:PostgresHumanAuthentication.holdSession`
 validates the bound account and sign-in method through the actor guard.
@@ -78,7 +76,7 @@ keep exclusive locks, a five-second lock limit, and a ten-second statement limit
 Independent sessions can write different Namespaces concurrently. Logout and
 account or method revocation wait for protected writes, and a revocation that
 finishes first prevents the write. Expiry during the write or at server-side
-COMMIT validation rolls back policy and its success audit. The memory adapter serializes writes
+COMMIT validation rolls back policy and discards the staged success event. The memory adapter serializes writes
 with local logout and rechecks the session inside the transaction. Non-session
 credentials use their usual admission path.
 
@@ -149,17 +147,17 @@ reads fresh policy.
 
 `packages/occ/src/agent-drafts.ts:updateAgent` rechecks Agent `update` after the Namespace lock. IAM writes share this lock. If a withdrawal commits first and leaves no Agent update grant, save returns `403` and preserves the draft.
 
-### 5. Platform state commits policy and audit together
+### 5. Platform State commits policy
 
 `packages/occ/src/state/postgres-state.ts:PostgresPlatformState`
 
-PostgreSQL commits Role and AccessBinding writes with API audit. An unchanged-row
+PostgreSQL stages observations during Role and AccessBinding writes. An unchanged-row
 UPDATE locks a held session, preserving its lifetime and authentication metadata.
 It queues the deferred `occ.require_held_authentication_session` constraint to
 check expiry with the database clock at COMMIT, including when the client delays
 COMMIT after its final authentication check. Expiry raises
-`held_authentication_session_is_current`. State maps it to `403`, rolls back
-policy and success audit, and the API audits the denial separately.
+`held_authentication_session_is_current`. State maps it to `403`, rolls back policy
+and discards the success event. The API reports the denial separately.
 On unknown commit, State discards the connection without another query. OCC
 reports dependency failure. The caller must neither assume rollback nor replay
 the mutation. Later requests read current policy through the IAM Driver.
@@ -213,8 +211,8 @@ See [Default users](../reference/authorization/default-users.md).
   `repositoryStandingApproval`; ordinary edits are unchanged. Startup's
   `initializeDefaultPresets` takes the same
   lock before Installation authorization and Namespace locks. A configured
-  permission withdrawal commits before these decisions or after durable
-  authority and success audit commit.
+  permission withdrawal commits before these decisions or after the resulting
+  authority commits.
 - **Agent Backend selection.** `createAgent` resolves a supplied Backend ID and
   checks its type only after the second `agent:create` authorization. A caller
   without that grant receives `403` for both configured and unknown valid IDs.
@@ -260,7 +258,7 @@ See [Default users](../reference/authorization/default-users.md).
 - `node --test tests/conformance/occ-api-security.test.ts` checks that Agent
   responses expose `servicePrincipalId` without accepting caller-supplied values.
 - `node --test tests/integration/postgres-namespace-iam-policy.test.ts` checks
-  PostgreSQL persistence, audit atomicity, and deletion behavior with real state.
+  PostgreSQL persistence, audit delivery and deletion behavior with real state.
 - `node --test tests/conformance/postgres-transaction-unknown-commit.test.ts`
   checks that an unknown commit does not wait for a later rollback query.
 - The production bootstrap Sharing case in
@@ -294,6 +292,7 @@ See [Default users](../reference/authorization/default-users.md).
 ## Changelog
 
 - 2026-12-07 17:57: Trace guided provisioning ownership. (authoring-run/7b741bbf-0cda-47f7-807b-6d35360b5727 - f9e56ddfbc479f0226ec50f346a19062371cff90)
+- 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
 - 2026-12-05 05:42: Trace Source ownership and exact Agent grants after Namespace Secret retirement. (authoring-run/4f6c8999-e011-45e6-b783-bd3bf0d624ad - 9e7ef1f0d75f4e386b1220ddaaf5b7328a2faceb)
 - 2026-11-30 13:48: Explain the Namespace publication grant and policy fence. (authoring-run/01a22e6c-47da-7c23-bf64-ba3c02cbc61c - 4ae1eb1db6f89cc9fab76188f903ad7a5d0072ef)
 - 2026-11-20 17:01: Point to deployment grant creation in the Agent credential access module. (authoring-run/fda3d531-de1b-4732-984e-f4c3f1c19868 - 91d5a4bc0ddd450d83d4ec939dd9c377cc145f8e)

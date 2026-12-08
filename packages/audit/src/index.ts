@@ -260,7 +260,7 @@ export class AuditEventFactory {
         : occurredAt.toISOString();
 
     const event: AuditEvent = {
-      schemaVersion: 1,
+      schemaVersion: input.schemaVersion ?? 1,
       id: this.idGenerator(),
       installationId: input.installationId,
       ...(input.namespaceId === undefined ? {} : { namespaceId: input.namespaceId }),
@@ -289,3 +289,20 @@ export class AuditEventFactory {
     return sanitizeEvent(event);
   }
 }
+
+export { AuditWriteFailure, BackgroundAuditDelivery } from "./background-delivery.ts";
+export type { AuditDeliveryHealth, BackgroundAuditDeliveryOptions } from "./background-delivery.ts";
+
+export {
+  auditContentCipher,
+  effectiveCapturePolicy,
+  validateInstallationAuditCapturePolicy,
+} from "./protected-content.ts";
+export type {
+  AuditContentScope,
+  AuditContentSecret,
+  EffectiveCapturePolicy,
+  ProtectedAuditContent,
+  SealedAuditContent,
+  VersionedPolicy,
+} from "./protected-content.ts";

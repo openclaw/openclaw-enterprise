@@ -139,9 +139,9 @@ clear the application record.
 `pending` means enforcement is unconfirmed. `applied` requires the provider's
 complete desired policy to match the admitted candidate and its active, loaded
 version to match. `failed` includes an unconfirmed outcome: the provider may have
-accepted a request before a connection or worker was lost. Exhausted stale work,
-its failed application, and audit evidence commit in one transaction; interruption
-rolls back all three so a later worker can retry recovery. Refresh, inspect, and
+accepted a request before a connection or worker was lost. The worker commits exhausted stale work and
+its failed application together. Rollback leaves both recoverable.
+[Audit delivery](../flows/audit-ledger.md) follows confirmed commit. Refresh, inspect, and
 retry explicitly. Failure never triggers automatic redeployment.
 
 For `failed` applications, the Console explains `reason`. The worker rechecks

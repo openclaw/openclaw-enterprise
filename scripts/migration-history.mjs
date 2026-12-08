@@ -265,6 +265,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 128 && completedCount > 128) {
     return "preNamespaceSecretRetirement";
   }
+  if (count === 129 && completedCount > 129) {
+    return "preAuditMilestone4";
+  }
   if (count === completedCount) {
     return "completed";
   }

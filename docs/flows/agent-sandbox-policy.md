@@ -102,8 +102,8 @@ metadata remains available. Strands Box compiles equivalent Cedar rules.
 and [GitHub eligibility](../reference/repository-credentials/access-levels.md#github-actions-download-egress)
 have separate reference owners.
 
-`apps/controller/src/http/sandbox-policy.ts` audits the approved additions
-and version in the save transaction. The only facet is `networking`.
+`apps/controller/src/http/sandbox-policy.ts` stages an observation of the approved
+additions and version in the save transaction. The only facet is `networking`.
 `TEMPORARY_API_WILL_BREAK_IN_FUTURE_setAgentSandboxPolicyEditing` requires
 Installation and Agent administration. New Agents start with editing disabled.
 
@@ -166,7 +166,7 @@ same lifecycle owners and rechecks current authority, ceiling, Driver identity,
 and Compute placement. Shared definition and provider admission are rerun before
 provider effects. One pass records the provider CAS version; a later pass
 can mutate with that fixed version and operation ID. Provider reads and effects
-are bounded by the claim lease. Database and audit failures roll back the pass.
+are bounded by the claim lease. A database transaction failure rolls back the pass.
 
 `apps/controller/src/drivers/sandbox/openshell/driver.ts` verifies exact provider
 ownership, preserves the Sandbox's static policy and generated access, and uses
@@ -180,8 +180,8 @@ only for a loaded active match, and a changed resource version with a nonmatch f
 that read rolls back so the next worker recovers the claim; other outcomes retry within limits;
 exhausted abandoned claims become unconfirmed failures. The worker calls
 `failAbandonedSandboxPolicies` inside the same `transactWithQueue` that recovers
-exhausted work, so queue failure, application failure, and audit either all commit
-or remain recoverable after interruption. A failed live request does
+exhausted work, so the queue and application failures commit together or
+remain recoverable after interruption. [Audit delivery](audit-ledger.md) follows commit. A failed live request does
 not deploy another revision. Last confirmed live evidence is retained separately.
 
 ### 4. Read contextual evidence
@@ -268,8 +268,9 @@ counters, controls and empty rows.
 
 ## Changelog
 
-- 2026-12-07 17:14: Remove policy and shared write throttling; retain authorization before body reads. (authoring-run/cc2236c7-09aa-4e9d-b750-3143c5b1f515 - d75055f711)
 - 2026-12-07 20:34: Trace generic deployment grant admission and binding-owned withdrawal. (authoring-run/2f782445-ba33-4c2f-839b-d7d3ea886d1f - ff701c434)
+- 2026-12-07 17:14: Remove policy and shared write throttling; retain authorization before body reads. (authoring-run/cc2236c7-09aa-4e9d-b750-3143c5b1f515 - d75055f711)
+- 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
 
 - 2026-12-03 19:38: Check retained OpenShell policies on return. (authoring-run/90ae7158-257c-416f-9617-c3d64a444480 - 81652bb359db300f0fbe213d94cbfcad501e5e39)
 

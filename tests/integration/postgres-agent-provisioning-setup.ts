@@ -8,6 +8,8 @@ import { ErrorResponse } from "../../packages/contracts/src/api/common.ts";
 import {
   AgentProvisioningResponse,
   CredentialSourceResponse,
+  IAMAccessBindingResponse,
+  IAMRoleResponse,
 } from "../../packages/contracts/src/api/resources.ts";
 import type {
   AgentProvisioningStatusWire,
@@ -276,13 +278,14 @@ export async function createFixture<
 >(
   context: TestContext,
   options: Omit<FixtureOptions, "computeDriver"> & { computeDriver?: Compute } = {},
+  credentials?: { email: string; password: string; authSecret: string },
 ) {
   return createProvisioningFixture(context, options, {
     databaseUrl: requireDatabaseUrl(),
-    adminEmail,
-    adminPassword,
+    adminEmail: credentials?.email ?? adminEmail,
+    adminPassword: credentials?.password ?? adminPassword,
     authBaseURL,
-    authSecret,
+    authSecret: credentials?.authSecret ?? authSecret,
     ensureProvisioningBootstrap,
     signInToControllerApp,
     createRuntimeComputeDriver,
@@ -378,4 +381,35 @@ export async function admitProvisioning(
   const provisioning = admitted.data.provisioning;
   assert.ok(provisioning.requestId);
   return { namespace, provisioning: { ...provisioning, requestId: provisioning.requestId } };
+}
+
+export async function grantProvisioningAuditRead(
+  fixture: Fixture,
+  namespaceId: string,
+  agentIds: readonly string[],
+) {
+  const subjectId = await fixture.administratorPrincipalId();
+  const iam = `/namespaces/${namespaceId}/iam`;
+  const role = await fixture.requestChecked(IAMRoleResponse, "POST", `${iam}/roles`, {
+    body: { permissions: [{ action: "read_audit", resourceKind: "agent" }] },
+  });
+  assert.equal(role.status, 201);
+  for (const resourceId of agentIds) {
+    const binding = await fixture.requestChecked(
+      IAMAccessBindingResponse,
+      "POST",
+      `${iam}/access-bindings`,
+      {
+        body: {
+          subjectKind: "identity",
+          subjectId,
+          roleId: role.data.id,
+          resourceKind: "agent",
+          resourceId,
+        },
+      },
+    );
+    assert.equal(binding.status, 201);
+  }
+  return subjectId;
 }

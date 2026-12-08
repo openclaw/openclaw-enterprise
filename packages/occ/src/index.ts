@@ -374,7 +374,9 @@ export type {
   RepositoryStandingApproval,
 } from "./ports/repository-sessions.ts";
 export {
-  appendReceiptAuthorization,
+  type ReceiptAuditObserver,
+  type ReceiptAuditScope,
+  type ReceiptAuditDetails,
   PostgresCertificateRejectedError,
   PostgresPlatformState,
 } from "./state/postgres-state.ts";

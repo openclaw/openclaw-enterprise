@@ -9,6 +9,7 @@ import {
   fakeOidc,
   fixtureOidcIssuer,
   googleUpgradeSettings,
+  memoryLogger,
   oidcUpgradeSettings,
 } from "../helpers/production-sign-in.mjs";
 import { fakeGoogle, googleSignIn } from "../helpers/google-sign-in.ts";
@@ -22,6 +23,7 @@ import {
 } from "../helpers/postgres-sign-in-installation.ts";
 import {
   accountPrincipalId,
+  events,
   first,
   oidcSignIn,
   passwordSignIn,
@@ -29,6 +31,7 @@ import {
   signedInHeaders,
 } from "../helpers/postgres-sign-in-test-boundaries.ts";
 import type { SignInSettings } from "../helpers/sign-in-chart.ts";
+import { waitUntil } from "../helpers/wait-for.ts";
 
 const googleClientId = "session-provider.apps.googleusercontent.com";
 const oidcClientId = "session-provider-oidc-client";
@@ -124,12 +127,19 @@ test(
       return app;
     }
 
+    const log = memoryLogger();
     async function restart(options: ProviderOptions = {}, overrides: SecretOverrides = {}) {
       await app?.close();
       app = undefined;
+      // close() drains this app's writer, but a shutdown timeout can lose observations.
+      const gap = events(log.events.splice(0)).some(
+        ({ event, state }) => event === "audit.delivery_health" && state === "gap",
+      );
       app = await composeApp(settingsFor(admin.id, options), {
         secrets: { ...secrets, ...overrides },
+        logger: log.logger,
       });
+      assert.equal(gap, false, "session audits must finish delivery without gaps");
     }
     // One session of the member per sign-in method, all under the full configuration.
     async function signInEverywhere(): Promise<SessionCookies> {
@@ -161,6 +171,7 @@ test(
       (await state.transact((unit) => unit.audit.list())).filter(
         ({ action }) => action === "authentication.session.end",
       );
+    const endedIds = async () => new Set((await ended()).map(({ id }) => id));
     const memberPrincipal = () => accountPrincipalId(pool, member.id);
     // Restarts under a changed configuration and expects exactly `gone` to have ended.
     async function assertEnds(
@@ -169,13 +180,24 @@ test(
       overrides: SecretOverrides,
       gone: ExternalProvider,
     ) {
-      const before = (await ended()).length;
-      await restart(options, overrides);
+      const before = await endedIds();
       const expected = Object.fromEntries(kinds.map((kind) => [kind, kind !== gone]));
-      assert.deepEqual(await live(cookies), expected);
-      // A second read neither revives the session nor audits it again.
-      assert.deepEqual(await live(cookies), expected);
-      const audits = (await ended()).slice(before);
+      try {
+        await restart(options, overrides);
+        // The previous writer has stopped. Only reading the session should end it.
+        assert.deepEqual(await endedIds(), before);
+        assert.deepEqual(await live(cookies), expected);
+        // A second read neither revives the session nor audits it again.
+        assert.deepEqual(await live(cookies), expected);
+        await waitUntil(`the ${gone} session end audit`, async () =>
+          (await ended()).some(
+            ({ id, details }) => !before.has(id) && details?.providerId === instances[gone],
+          ),
+        );
+      } finally {
+        await restart();
+      }
+      const audits = (await ended()).filter(({ id }) => !before.has(id));
       assert.equal(audits.length, 1, `one audit for the ${gone} session`);
       const audit = first(audits);
       assert.equal(audit.kind, "mutation");
@@ -192,7 +214,6 @@ test(
       const method = first(rows);
       assert.equal(method.provider_id, instances[gone]);
       // Restoring the configuration does not revive an ended session.
-      await restart();
       assert.deepEqual(await live(cookies), expected);
     }
 
@@ -213,14 +234,15 @@ test(
 
     await t.test("an unchanged configuration keeps every session", async () => {
       const cookies = await signInEverywhere();
-      const before = (await ended()).length;
+      const before = await endedIds();
       await restart();
       assert.deepEqual(await live(cookies), {
         password: true,
         google: true,
         oidc: true,
       });
-      assert.equal((await ended()).length, before);
+      await restart();
+      assert.deepEqual(await endedIds(), before);
     });
 
     await t.test("an OIDC issuer change ends only OIDC sessions", async () => {

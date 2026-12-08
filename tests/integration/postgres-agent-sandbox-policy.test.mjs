@@ -1,3 +1,4 @@
+import { waitUntil } from "../helpers/wait-for.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
 import { openShellWorkspaceProtocol } from "../helpers/openshell-workspace-protocol.ts";
 import { sandboxNamespaceLifecycleBinding } from "../../apps/controller/src/composition/namespace-lifecycle.ts";
@@ -750,6 +751,7 @@ test(
     assert.equal((await inject("GET", base)).statusCode, 403);
     const refused = await inject("PUT", base, { expectedVersion: 2, additions: [grant] });
     assert.equal(refused.statusCode, 403, refused.body);
+    await waitUntil("policy denial records", () => state.auditDelivery.health().queuedEvents === 0);
     const denial = await pool.query(
       "SELECT actor_id FROM occ.audit_events WHERE kind = 'authorization_denial' AND details#>>'{__occAuditMetadata,authorization,resource,id}' = $1",
       [original.id],
@@ -861,11 +863,16 @@ test(
               [namespace.id],
             )
           ).rows;
-        const audits = () =>
-          pool.query(
+        const audits = async () => {
+          await waitUntil(
+            "policy audit snapshot",
+            () => state.auditDelivery.health().queuedEvents === 0,
+          );
+          return pool.query(
             "SELECT id FROM occ.audit_events WHERE kind='mutation' AND outcome='success' AND resource_id=$1 ORDER BY id",
             [before.id],
           );
+        };
         if (incompatibleDefaults) {
           const workBefore = await work();
           const auditBefore = (await audits()).rows;
