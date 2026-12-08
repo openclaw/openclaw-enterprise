@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 import pg from "pg";
@@ -1354,6 +1355,7 @@ test(
             },
           });
         });
+        const seedExpiresAt = Date.now() + 3_600_000;
         const linearSource = await owner.createSource(
           {
             type: "oauth2-refresh-token",
@@ -1369,7 +1371,7 @@ test(
             grant: {
               accessToken: `lin-initial-${randomUUID()}`,
               refreshToken: randomUUID(),
-              expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+              expiresAt: new Date(seedExpiresAt).toISOString(),
               requestedScopes: ["read"],
               grantedScopes: ["read"],
             },
@@ -1476,7 +1478,7 @@ test(
                 access_token: `lin-rotated-${randomUUID()}`,
                 refresh_token: randomUUID(),
                 token_type: "Bearer",
-                expires_in: 3600,
+                expires_in: 7200,
                 scope: "read",
               }),
           ),
@@ -1624,8 +1626,8 @@ test(
             },
           );
         }
-        // Rotate after publication but before the first activation checks its held seed.
-        // The real Compute status failure must register retirement in the same commit as failure.
+        // Rotation leaves the held seed usable until its original expiry. At expiry the Worker
+        // must commit failure and retirement together, even with a valid replacement.
         {
           const { revision: held, harness: target } = await deployDirectBox();
           assert.equal(held.repositoryCredentials, undefined);
@@ -1636,20 +1638,27 @@ test(
           const retirementKey = repositoryRetirementWorkKey(held.id);
           const present = (suffix: string) =>
             target.hasObject("Secret", target.harnessName + suffix);
+          // Advance only this activation. The concurrent queue poll and Worker keep real time.
+          const activationTime = new AsyncLocalStorage<number>();
+          const now = Date.now;
+          const clock = subtest.mock.method(Date, "now", () => activationTime.getStore() ?? now());
           let rotated = false;
           let rotationError: unknown;
           const hook = subtest.mock.method(
             compute,
             "activateRevision",
             async (...args: Parameters<typeof activate>) => {
-              if (args[0].id === held.id && !rotated) {
+              if (args[0].id !== held.id) {
+                return activate(...args);
+              }
+              if (!rotated) {
                 try {
                   const agent = await request("GET", directAgentPath, undefined, 200, box.app);
                   assert.equal(agent.activeRevisionId, held.id);
                   assert.equal(target.hasPod(), true);
                   assert.equal(target.releaseCreates(), 0);
                   assert.equal(present("-material"), true);
-                  await request(
+                  const renewed = await request(
                     "POST",
                     `${base}/credential-sources/${linearSource.id}/rotate`,
                     undefined,
@@ -1657,13 +1666,18 @@ test(
                     box.app,
                   );
                   assert.equal(present("-refresh"), true);
+                  assert.ok(Date.parse(renewed.status.refresh.expiresAt) > seedExpiresAt);
+                  assert.ok(Date.now() < seedExpiresAt);
+                  const fresh = await compute.observeCredentialDeployment(held, subtest.signal);
+                  assert.deepEqual(fresh, { state: "ready" });
+                  assert.equal(target.releaseCreates(), 0);
                   rotated = true;
                 } catch (error) {
                   rotationError = error;
                   throw error;
                 }
               }
-              return activate(...args);
+              return activationTime.run(seedExpiresAt, () => activate(...args));
             },
           );
           try {
@@ -1708,6 +1722,7 @@ test(
             );
           } finally {
             hook.mock.restore();
+            clock.mock.restore();
           }
         }
 
