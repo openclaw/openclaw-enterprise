@@ -2700,13 +2700,16 @@ function renderAgentForm(
       ["workspace", "Workspace files", workspacePanel],
     ],
     (panel) => {
-      if (!presetBadge || presetBadge.parentElement === panel) {
+      if (!presetBadge || panel.contains(presetBadge)) {
         return;
       }
       // On Basics the chooser can show a different, unapplied Preset. Keep the origin
       // beside the fields it filled. Channels lives outside the form.
       if (panel === basicsPanel) {
         presetSection.after(presetBadge);
+      } else if (panel === configurationPanel) {
+        // In the Settings | JSON row, so the editor stays still when a Preset arrives.
+        configurationViews.head.prepend(presetBadge);
       } else {
         panel.prepend(presetBadge);
       }

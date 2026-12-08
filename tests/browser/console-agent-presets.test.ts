@@ -4444,6 +4444,13 @@ for (const viewport of consoleViewports) {
   });
 }
 
+// The Settings | JSON switch sits between the Configuration tab and the editor.
+async function tabToConfigurationEditor(page: Page) {
+  for (let stop = 0; stop < 3; stop += 1) {
+    await page.keyboard.press("Tab");
+  }
+}
+
 async function enterConfigurationWhileLoading(
   t: TestContext,
   fixture: ConsoleFixture,
@@ -4462,7 +4469,7 @@ async function enterConfigurationWhileLoading(
   await page.getByRole("button", { name: "Start with default Preset" }).click();
   assert.equal((await held.requested)?.status(), 200);
   await tab.click();
-  await page.keyboard.press("Tab");
+  await tabToConfigurationEditor(page);
   assert.equal(await hasFocus(editor), true);
   const apply = async () => {
     held.release();
@@ -4549,7 +4556,7 @@ test("Configuration JSON waits for Tab before editing different default Preset t
   assert.equal(await accessibleDescription(tab), origin);
   await page.keyboard.press("x");
   assert.equal(await editor.inputValue(), changed);
-  await page.keyboard.press("Tab");
+  await tabToConfigurationEditor(page);
   assert.equal(await hasFocus(editor), true);
   await page.keyboard.press("Control+Home");
   await page.keyboard.press("Space");

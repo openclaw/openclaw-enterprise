@@ -2830,24 +2830,11 @@ input.control-unavailable:not([type="checkbox"], [type="radio"]) {
 .create-agent-origin:first-child {
   margin-bottom: var(--space-2);
 }
-/* Keep the editor still when a Preset arrives. Its name fits beside the JSON
-   label on wider screens. Let the whole label move below longer names. */
-#create-panel-configuration > .create-agent-origin:has(+ .field) {
-  float: inline-end;
-  max-width: 100%;
-  margin-bottom: var(--space-1);
-  padding-inline-start: var(--space-2);
-}
-#create-panel-configuration > .create-agent-origin:has(+ .field) .badge {
-  padding: 0 var(--space-1);
-}
-#create-panel-configuration > .create-agent-origin + .field {
-  margin-top: 0;
-}
-#create-panel-configuration > .create-agent-origin + .field > label {
-  display: flow-root;
-  width: max-content;
-  max-width: 100%;
+/* Keep the editor still when a Preset arrives: its name takes the free start of the
+   Settings | JSON row. The switch moves below a longer name. */
+.configuration-head > .create-agent-origin {
+  min-width: 0;
+  margin: 0;
 }
 /* A long Preset name wraps within the panel at phone width. */
 .create-agent-origin .badge {
@@ -7009,6 +6996,9 @@ html:has(#create-agent-form) {
 }
 @media (max-width: 520px) {
   /* A phone keeps the heading and the switch on one row; the search takes the next. */
+  .configuration-head {
+    column-gap: var(--space-2);
+  }
   .configuration-head-search {
     flex-basis: 100%;
     order: 1;
