@@ -616,7 +616,7 @@ describe("runtime image Gateway workspace", { concurrency: 3 }, () => {
       // models.providers.codex rows to models.providers.openai and keep its codex/<model>
       // refs, so sessions_spawn refuses those models.
       // TODO: also prove this with managed mode off, once the Dedicated Codex projection
-      // survives that migration.
+      // survives that migration (#8504).
       const { containerName } = await runGatewaySmoke(t, "codex", {
         configuration,
         entrypoint: DOCKER_MANAGED_GATEWAY_RUNTIME_ENTRYPOINT,
@@ -702,7 +702,7 @@ describe("runtime image Gateway workspace", { concurrency: 3 }, () => {
       // Managed mode keeps the projected models.providers.codex rows through the first
       // start, as in the subagent case above. Without them the approval gets no answer.
       // TODO: also prove this with managed mode off, once the Dedicated Codex projection
-      // survives OpenClaw's first-start config migration.
+      // survives OpenClaw's first-start config migration (#8504).
       const { containerName } = await runGatewaySmoke(t, "codex", {
         configuration,
         entrypoint: DOCKER_MANAGED_GATEWAY_RUNTIME_ENTRYPOINT,
