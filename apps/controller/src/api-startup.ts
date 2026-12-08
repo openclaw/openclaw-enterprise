@@ -16,7 +16,7 @@ import {
 } from "./auth/index.ts";
 import { readFile } from "node:fs/promises";
 import { isIP } from "node:net";
-import { closeResources } from "./composition/close-resources.ts";
+import { closeDriverResources } from "./composition/close-resources.ts";
 import { ConsoleThemeError, loadConsoleTheme } from "./composition/console-theme.ts";
 import {
   CHART_RUNTIME_AUDIT_TLS_DIRECTORY,
@@ -417,14 +417,11 @@ export async function startApi(env: ApiEnvironment): Promise<void> {
   });
   const privateGatewayRuntimeAudit = drivers?.privateGatewayRuntimeAudit === true;
   let app: Awaited<ReturnType<typeof composeProduction>>;
-  // Composition owns cleanup once it returns an app. InstalledDriver.close is idempotent.
+  // Startup and composition can both unwind. Driver and Gateway close are idempotent.
   await using _startupCleanup = {
     async [Symbol.asyncDispose]() {
       if (app === undefined) {
-        await closeResources(
-          drivers?.credentialDeliveryRegistration,
-          drivers?.sandboxRegistration,
-        ).catch(() => undefined);
+        await closeDriverResources(drivers).catch(() => undefined);
       }
     },
   };

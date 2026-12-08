@@ -19,6 +19,7 @@ import {
   PersistedStateInvalidError,
   PostgresPlatformState,
   ResourceStateConflictError,
+  repositoryRetirementWorkKey,
   type PlatformReadView,
 } from "../../packages/occ/src/index.ts";
 import { installationControllerOptions } from "../../apps/controller/src/composition/installation-config.ts";
@@ -53,7 +54,6 @@ import { channelEgressOptions } from "../helpers/channel-egress.ts";
 import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
 import { createPostgresControllerAuth } from "../helpers/password-hasher.ts";
 import { createDedicatedDeployKubernetesFixture } from "../conformance/kubernetes-dedicated-deploy-fixture.ts";
-import { readyServiceEndpointSliceList } from "../conformance/kubernetes-gateway-readiness-fixture.ts";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import type { RevisionFixture } from "../helpers/postgres-worker-refused-candidate.ts";
 import { requiresPostgres } from "../helpers/postgres-database.mjs";
@@ -70,6 +70,7 @@ import { createRuntimeComputeDriver } from "./postgres-agent-provisioning-transp
 import {
   createCredentialSourceRevisionCases,
   gatewaySourceWorkerFixture,
+  reportGatewayReady,
   removeSourceGrant,
 } from "./postgres-worker-credential-scenarios.ts";
 
@@ -1891,6 +1892,7 @@ async function stagedCredentialScenario(
     gatewayTransport,
     secretDriver,
     core,
+    sandbox,
     configureCalls: () => configureCalls,
     currentAgent: () => fixture.currentAgent(owner),
   };
@@ -2181,19 +2183,7 @@ cases.revisionTest(
       credentialSources: [{ sourceId: source.id }],
     });
     const agentPath = `/agents/${agent.id}`;
-    const clients = (await Reflect.get(compute, "apiClients")) as typeof transport.clients;
-    const patchDeployment = clients.apps.patchNamespacedDeployment!;
-    // Kubernetes availability is controlled. Compute and Worker still perform every real
-    // stage and activation step, including replacing the shared Gateway Deployment.
-    clients.apps.patchNamespacedDeployment = async (input) => {
-      const deployment = await patchDeployment(input);
-      transport.markReady(input.body.metadata.name);
-      return deployment;
-    };
-    clients.discovery.listNamespacedEndpointSlice = async (query?: { labelSelector?: string }) => {
-      assert.ok(query?.labelSelector);
-      return readyServiceEndpointSliceList(query.labelSelector.split("=")[1]!);
-    };
+    const clients = await reportGatewayReady(compute, transport);
     const deploy = async () => {
       const revision = await request<AgentRevision>("POST", `${agentPath}/deploy`, 202, {});
       placeholder.id = revision.id;
@@ -2316,7 +2306,7 @@ cases.revisionTest(
 cases.revisionTest(
   "queued model provisioning rechecks the caller grant on replay and the Template before Worker effects",
   async (fixture, context) => {
-    const worker = await gatewaySourceWorkerFixture(fixture, context, { paired: "occ" });
+    const worker = await gatewaySourceWorkerFixture(fixture, context, { sandbox: true });
     const { controller, compute, runtime, namespaceId } = worker;
     const {
       configuration,
@@ -2404,7 +2394,7 @@ cases.revisionTest(
 cases.revisionTest(
   "guided provisioning admits a dedicated model Source through the Worker handoff",
   async (fixture, context) => {
-    const worker = await gatewaySourceWorkerFixture(fixture, context, { paired: "occ" });
+    const worker = await gatewaySourceWorkerFixture(fixture, context, { sandbox: true });
     const { controller, compute, runtime, namespaceId, enroll, core } = worker;
     const { channel, configuration, configurationDriver, effects } = await enrollSlack(worker);
     const before = new Set(core.secrets.keys());
@@ -2754,6 +2744,138 @@ for (const stage of ["preparation", "activation"] as const) {
     },
   );
 }
+
+cases.revisionTest(
+  "Worker contract keeps a published revision active on maintenance credential failure when the Credential Proxy does not require runtime retirement",
+  async (fixture, context) => {
+    const sandboxId = randomUUID();
+    let failCredential = false;
+    const { controller, owner, namespaceId, actorId, currentAgent } =
+      await stagedCredentialScenario(
+        fixture,
+        context,
+        // Substitute Compute supplies a maintenance interval to exercise the Worker contract
+        // against a Credential Proxy that leaves requiresRuntimeRetirementForWithdrawal unset.
+        (compute) => ({
+          ...compute,
+          maintenanceIntervalMs: 3_600_000,
+          async prepareRevision(revision, revisionContext) {
+            if (failCredential) {
+              throw new CredentialDeploymentFailedError("OAUTH_RECONNECT_REQUIRED");
+            }
+            assert.ok(revisionContext?.configureCredentialDeployment);
+            await revisionContext.configureCredentialDeployment(
+              {
+                targetRef: {
+                  namespaceId: revision.namespaceId,
+                  agentId: revision.agentId,
+                  revisionId: revision.id,
+                  sandboxId,
+                },
+                configurationId: revision.configurationId,
+              },
+              context.signal,
+            );
+            return compute.prepareRevision(revision, revisionContext);
+          },
+          async activateRevision() {},
+        }),
+        "builtin_codex",
+      );
+    const revision = await controller.deployAgent(
+      actorId,
+      { namespaceId, agentId: owner.id },
+      resolveApprovedHarness,
+    );
+    await fixture.work(
+      { id: revision.id, idempotencyKey: `agent_revision:${revision.id}:reconcile` },
+      "succeeded",
+    );
+    assert.equal((await currentAgent())?.activeRevisionId, revision.id);
+    failCredential = true;
+    const maintenance = (await fixture.advanceMaintenance(revision)).rows[0];
+    assert.ok(maintenance, "activation scheduled revision maintenance");
+    await fixture.work(
+      { id: revision.id, idempotencyKey: maintenance.idempotency_key },
+      "failed_permanent",
+    );
+    // Without CredentialProxyDriver.requiresRuntimeRetirementForWithdrawal, maintenance failure
+    // does not queue terminal-runtime retirement and keeps the published revision selected.
+    const retirement = await fixture.observerPool.query(
+      "SELECT 1 FROM occ.controller_work WHERE idempotency_key = $1",
+      [repositoryRetirementWorkKey(revision.id)],
+    );
+    assert.equal(retirement.rowCount, 0);
+    assert.equal((await currentAgent())?.activeRevisionId, revision.id);
+  },
+);
+
+cases.revisionTest(
+  "Worker fails closed before prepareRevision on retained maintenance with a non-retiring Proxy and substitute ComputeDriver",
+  async (fixture, context) => {
+    const sandboxId = randomUUID();
+    let maintenancePrepareCalls = 0;
+    let enteredMaintenance = false;
+    const { controller, owner, namespaceId, actorId, currentAgent, sandbox, source } =
+      await stagedCredentialScenario(
+        fixture,
+        context,
+        (compute) => ({
+          ...compute,
+          maintenanceIntervalMs: 3_600_000,
+          async prepareRevision(revision, revisionContext) {
+            if (enteredMaintenance) {
+              maintenancePrepareCalls += 1;
+              return compute.prepareRevision(revision, revisionContext);
+            }
+            assert.ok(revisionContext?.configureCredentialDeployment);
+            await revisionContext.configureCredentialDeployment(
+              {
+                targetRef: {
+                  namespaceId: revision.namespaceId,
+                  agentId: revision.agentId,
+                  revisionId: revision.id,
+                  sandboxId,
+                },
+                configurationId: revision.configurationId,
+              },
+              context.signal,
+            );
+            return compute.prepareRevision(revision, revisionContext);
+          },
+          async activateRevision() {},
+        }),
+        "builtin_codex",
+      );
+    // Enable existingHarnessOnly maintenance on the Sandbox Driver while keeping
+    // CredentialProxyDriver.requiresRuntimeRetirementForWithdrawal unset.
+    Object.assign(sandbox, { maintenanceIntervalMs: 3_600_000 });
+    const revision = await controller.deployAgent(
+      actorId,
+      { namespaceId, agentId: owner.id },
+      resolveApprovedHarness,
+    );
+    await fixture.work(
+      { id: revision.id, idempotencyKey: `agent_revision:${revision.id}:reconcile` },
+      "succeeded",
+    );
+    assert.equal((await currentAgent())?.activeRevisionId, revision.id);
+    // Revoke the Agent's Source operate grant so pre-prepareRevision authorization must fail closed.
+    await removeSourceGrant(fixture, owner, source.id);
+    enteredMaintenance = true;
+    const maintenance = (await fixture.advanceMaintenance(revision)).rows[0];
+    assert.ok(maintenance, "activation scheduled revision maintenance");
+    await fixture.work(
+      { id: revision.id, idempotencyKey: maintenance.idempotency_key },
+      "failed_permanent",
+    );
+    assert.equal(
+      maintenancePrepareCalls,
+      0,
+      "prepareAfterPredecessors must run authorizedCredentialDeployment before prepareRevision whenever existingHarnessOnly is set",
+    );
+  },
+);
 
 cases.revisionTest(
   "manual Agent push fully preflights deployed Source authority and recovers a stale serving copy",

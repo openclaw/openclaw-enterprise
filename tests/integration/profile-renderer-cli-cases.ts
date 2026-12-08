@@ -198,7 +198,7 @@ export function registerCliCases(): void {
       spawnSync(
         process.execPath,
         [
-          join(repository, "deploy/runtime/strands-box/admission/render.mjs"),
+          join(repository, "deploy/runtime/strands-box/admission/render.ts"),
           bound.namespaceName,
           reference,
           "system:serviceaccount:kube-system:replicaset-controller",

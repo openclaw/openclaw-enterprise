@@ -2,6 +2,8 @@
 {{- $repositoryGit := include "openclaw.repositoryCredentials.gitEnabled" . }}
 {{- $repositoryRegistry := .Values.repositoryCredentials.registryConfigMapName }}
 {{- range $component := list "api" "worker" }}
+{{- $omitOperator := and (eq $component "api") $.Values.backend.openshell.operatorWorkerOnly }}
+{{- $mountOperator := and $.Values.backend.openshell.operatorSecretName (not $omitOperator) }}
 {{- $oidcCa := and (eq $component "api") $.Values.auth.oidc $.Values.auth.oidc.enabled $.Values.auth.oidc.caSecretName }}
 {{- $privateRuntimeAudit := and $.Values.controlPlaneAudit.enabled $.Values.gatewayRouting.enabled }}
 {{- $openShellAudit := and $privateRuntimeAudit $.Values.controlPlaneAudit.openShellExporterSecret }}
@@ -103,7 +105,7 @@ spec:
               - {key: tls.crt, path: tls.crt}
               - {key: tls.key, path: tls.key}
         {{- end }}
-        {{- if $.Values.backend.openshell.operatorSecretName }}
+        {{- if $mountOperator }}
         - name: openshell-operator
           secret:
             secretName: {{ $.Values.backend.openshell.operatorSecretName | quote }}
@@ -382,6 +384,10 @@ spec:
             - name: OCC_CONFIG_PATH
               value: /etc/openclaw/installation/installation.yaml
             {{- include "openclaw.listenerEnv" $ | trim | nindent 12 }}
+            {{- if $omitOperator }}
+            - name: OCC_CHART_OPENSHELL_OPERATOR_MOUNTED
+              value: "false"
+            {{- end }}
             {{- with $.Values.preprovisionedNamespace }}
             - name: OCC_PREPROVISIONED_NAMESPACE
               value: {{ . | toJson | quote }}
@@ -490,7 +496,7 @@ spec:
               mountPath: /etc/openclaw/openshell
               readOnly: true
             {{- end }}
-            {{- if $.Values.backend.openshell.operatorSecretName }}
+            {{- if $mountOperator }}
             - name: openshell-operator
               mountPath: {{ include "openclaw.openShellOperatorDir" $ }}
               readOnly: true

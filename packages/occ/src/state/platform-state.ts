@@ -1814,13 +1814,26 @@ function repositories(
       snapshot.namespaces.set(key, saved);
       return saved;
     },
-    noteParticipantsRan: async (namespaceId) => {
+    noteParticipantsRan: async (namespaceId, cleanupOwner) => {
       const namespace = snapshot.namespaces.get(namespaceId);
-      if (namespace === undefined || namespace.deletedAt !== undefined) {
-        return;
+      if (
+        !namespace ||
+        namespace.deletedAt !== undefined ||
+        (namespace.participantsRan && namespace.cleanupOwner !== cleanupOwner)
+      ) {
+        throw new ResourceStateConflictError("The Namespace or its cleanup owner changed.");
       }
-      // Idempotent: recording the fact never clears it.
-      snapshot.namespaces.set(namespaceId, immutableCopy({ ...namespace, participantsRan: true }));
+      if (cleanupOwner !== undefined && !/^[0-9a-f]{64}$/u.test(cleanupOwner)) {
+        throw new ScopeViolationError("The Namespace cleanup owner is invalid.");
+      }
+      snapshot.namespaces.set(
+        namespaceId,
+        immutableCopy({
+          ...namespace,
+          participantsRan: true,
+          ...(cleanupOwner !== undefined && { cleanupOwner }),
+        }),
+      );
     },
     markNamespaceDeleted: async (namespaceId, deletedAt) => {
       const key = namespaceId;

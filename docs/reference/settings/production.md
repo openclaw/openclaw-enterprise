@@ -3,6 +3,10 @@
 For startup configuration and precedence, see the
 [settings reference](../settings.md).
 
+Omit `installation.argoCD` for Helm releases. The [direct Argo CD experiment](../../guides/deploy/argocd-control-plane.md)
+requires full syncs, one guarded bootstrap and the recorded Installation ID on
+later verification. Pending migrations block rollout.
+
 ## Required production controller environment
 
 The production API is internal-only by default. Operators must provision an

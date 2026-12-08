@@ -3141,7 +3141,7 @@ function deploymentPodSpec(objects, component) {
 test(
   "private Envoy Gateway routing defaults on with automatic CA and deterministic hostnames",
   tooling,
-  async () => {
+  async (t) => {
     const gatewayName = "oce-agent-gateways";
     const gatewayNamespace = "openclaw-system";
     const envoyNamespace = "envoy-gateway-system";
@@ -3149,8 +3149,13 @@ test(
     const serviceName = gatewayServiceName(gatewayNamespace, gatewayName);
     const hostname = defaultGatewayHostname(gatewayNamespace, gatewayName, envoyNamespace);
     const rootSecret = rootSecretName(gatewayNamespace, gatewayName);
+    const image = `registry.example.invalid/envoy@sha256:${"b".repeat(64)}`;
     const configured = await renderObjects(
-      { ...gatewayRoutingValues, ...controlPlaneSelectorValues },
+      {
+        ...gatewayRoutingValues,
+        ...controlPlaneSelectorValues,
+        "gatewayRouting.envoyImage": image,
+      },
       { omit: ["gatewayRouting.enabled"] },
     );
     const alternateNamespace = "openclaw-alt";
@@ -3217,6 +3222,40 @@ test(
     const envoyProxy = configured.find(({ kind }) => kind === "EnvoyProxy");
     assert.equal(envoyProxy.metadata.name, gatewayName);
     assert.equal(envoyProxy.metadata.namespace, gatewayNamespace);
+    assert.equal(envoyProxy.spec.provider.kubernetes.envoyDeployment.container.image, image);
+    const envoyImageOnly = findResource(
+      await renderObjects({ ...gatewayRoutingValues, "gatewayRouting.envoyImage": image }),
+      "EnvoyProxy",
+      gatewayName,
+    );
+    assert.deepEqual(envoyImageOnly.spec.provider.kubernetes.envoyDeployment, {
+      container: { image },
+    });
+    const unpinned = findResource(alternateObjects, "EnvoyProxy", gatewayName);
+    assert.equal(unpinned.spec.provider.kubernetes.envoyDeployment?.container?.image, undefined);
+    const emptyEnvoyImage = findResource(
+      await renderObjects({ ...gatewayRoutingValues, "gatewayRouting.envoyImage": "" }),
+      "EnvoyProxy",
+      gatewayName,
+    );
+    assert.equal(emptyEnvoyImage.spec.provider.kubernetes.envoyDeployment, undefined);
+    await assert.rejects(
+      renderObjects({ ...gatewayRoutingValues, "gatewayRouting.envoyImage": "envoy:latest" }),
+      /gatewayRouting.envoyImage must be an approved immutable SHA-256 image reference/,
+    );
+    const envoyImageDir = await temporaryDirectory(t, "envoy-image-type-");
+    for (const [index, invalidEnvoyImage] of [false, 0, [], {}].entries()) {
+      const valuesFile = join(envoyImageDir, `invalid-${index}.json`);
+      await writeFile(
+        valuesFile,
+        JSON.stringify({ gatewayRouting: { envoyImage: invalidEnvoyImage } }),
+        { mode: 0o600 },
+      );
+      await assert.rejects(
+        renderObjects(gatewayRoutingValues, { valuesFiles: [valuesFile] }),
+        /gatewayRouting\.envoyImage must be a string/,
+      );
+    }
     // The credential-checking proxy must stay on the trusted control-plane pool.
     assert.deepEqual(envoyProxy.spec.provider.kubernetes.envoyDeployment?.pod?.nodeSelector, {
       "oce-role": "control",
@@ -3428,7 +3467,7 @@ registerExecutionGatewayHostnameCase();
 registerExecutionPortAndDnsCase();
 
 test(
-  "OpenShell management and operator TLS mount only in the API and Worker",
+  "OpenShell management and operator TLS mount only in the selected control plane processes",
   tooling,
   async () => {
     const volumeOwners = (objects, volumeName) =>
@@ -3504,6 +3543,45 @@ test(
         "/etc/openclaw/openshell-operator",
       );
     }
+    // Embedded model delivery reads the Provider in the Worker. The API must still
+    // validate the same Backend paths without receiving the operator key.
+    const workerOnly = await renderObjects({
+      ...values,
+      "backend.openshell.operatorWorkerOnly": true,
+    });
+    assert.deepEqual(volumeOwners(workerOnly, "openshell-operator"), [
+      "openclaw-enterprise-worker",
+    ]);
+    for (const component of ["api", "worker"]) {
+      const pod = findResource(workerOnly, "Deployment", `openclaw-enterprise-${component}`).spec
+        .template.spec;
+      const container = [...(pod.initContainers ?? []), ...pod.containers].find(
+        ({ name }) => name === component,
+      );
+      const env = (key) => container.env.find(({ name }) => name === key)?.value;
+      assert.equal(env("OCC_CHART_OPENSHELL_OPERATOR_DIR"), "/etc/openclaw/openshell-operator");
+      assert.equal(
+        env("OCC_CHART_OPENSHELL_OPERATOR_MOUNTED"),
+        component === "api" ? "false" : undefined,
+      );
+      assert.equal(
+        container.volumeMounts.some(({ name }) => name === "openshell-operator"),
+        component === "worker",
+      );
+    }
+    await assert.rejects(
+      render({ "backend.openshell.operatorWorkerOnly": true }),
+      /operatorWorkerOnly requires backend.openshell.operatorSecretName/,
+    );
+    await assert.rejects(
+      render(values, { strings: { "backend.openshell.operatorWorkerOnly": "false" } }),
+      /operatorWorkerOnly must be a boolean/,
+    );
+    // A typo must not silently share the Worker key with the API.
+    await assert.rejects(
+      render({ ...values, "backend.openshell.operatorWorkerOnlyy": true }),
+      /Unknown backend.openshell setting/,
+    );
     await assert.rejects(
       render({ ...values, "backend.openshell.operatorSecretName": "dedicated-openshell-admin" }),
       /backend.openshell.operatorSecretName must name a dedicated Secret.*backend.openshell.clientSecretName/,

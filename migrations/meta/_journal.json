@@ -867,28 +867,49 @@
       "idx": 126,
       "version": "7",
       "when": 1787000000126,
-      "tag": "0126_async_audit_work_progress",
+      "tag": "0126_sandbox_policy_capacity",
       "breakpoints": true
     },
     {
       "idx": 127,
       "version": "7",
       "when": 1787000000127,
-      "tag": "0127_protected_audit_content",
+      "tag": "0127_sandbox_deployment_network_grants",
       "breakpoints": true
     },
     {
       "idx": 128,
       "version": "7",
       "when": 1787000000128,
-      "tag": "0128_deleted_agent_audit",
+      "tag": "0128_namespace_cleanup_owner",
       "breakpoints": true
     },
     {
       "idx": 129,
       "version": "7",
       "when": 1787000000129,
-      "tag": "0129_audit_purge_lifecycle",
+      "tag": "0129_async_audit_work_progress",
+      "breakpoints": true
+    },
+    {
+      "idx": 130,
+      "version": "7",
+      "when": 1787000000130,
+      "tag": "0130_protected_audit_content",
+      "breakpoints": true
+    },
+    {
+      "idx": 131,
+      "version": "7",
+      "when": 1787000000131,
+      "tag": "0131_deleted_agent_audit",
+      "breakpoints": true
+    },
+    {
+      "idx": 132,
+      "version": "7",
+      "when": 1787000000132,
+      "tag": "0132_audit_purge_lifecycle",
       "breakpoints": true
     }
   ]

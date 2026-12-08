@@ -248,15 +248,24 @@ function catalogAtMigrationCount(count, completedCount) {
     return "preStrandsBoxGitHubRepositoryReads";
   }
   if (count === 123 && completedCount > 123) {
-    return "preAsyncAuditWorkProgress";
+    return "preSandboxPolicyCapacity";
   }
   if (count === 124 && completedCount > 124) {
-    return "preProtectedAuditContent";
+    return "preSandboxDeploymentNetworkGrants";
   }
   if (count === 125 && completedCount > 125) {
-    return "preDeletedAgentAudit";
+    return "preNamespaceCleanupOwner";
   }
   if (count === 126 && completedCount > 126) {
+    return "preAsyncAuditWorkProgress";
+  }
+  if (count === 127 && completedCount > 127) {
+    return "preProtectedAuditContent";
+  }
+  if (count === 128 && completedCount > 128) {
+    return "preDeletedAgentAudit";
+  }
+  if (count === 129 && completedCount > 129) {
     return "preAuditPurgeLifecycle";
   }
   if (count === completedCount) {
