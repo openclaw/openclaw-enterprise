@@ -227,16 +227,19 @@ Failures go to stderr and the CLI exits nonzero. For HTTP errors, the CLI prints
 the status and, when present, the API error code and message, and the
 `Retry-After` delay. Delay-seconds and HTTP-date values
 ([HTTP semantics](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.3))
-up to one hour are accepted and rounded up to whole seconds for notices and
-waits; an expired or invalid date keeps the normal follow interval. It does not print
-the server's request ID. To capture that ID for a failed request, use the
-[HTTP API directly](../guides/http-api.md#troubleshoot).
+up to one hour round up to whole seconds. An expired or invalid date keeps the
+normal follow interval.
 
-OCC's `403` names the grant you lack. A generic `403` from an older OCC gets a
-`hint:` line naming the grants the command needs, and a Namespace-scoped key
-used elsewhere gets one naming its Namespace. A create's hint says only an
-Installation administrator can create that resource. OCC refuses a missing ID the same
-way as one you cannot read.
+On some HTTP 503 errors, `occ agent deploy` shows a request ID for
+[Agent audit lookup](../guides/topics/agent-revisions.md).
+Never redeploy to obtain it. For [HTTP API calls](../guides/http-api.md#troubleshoot),
+save the ID from the original reply.
+
+OCC's `403` names the missing grant. For a generic `403` from an older OCC,
+`hint:` lists the required grants. A Namespace-scoped key used elsewhere gets
+a hint naming its Namespace. Creation hints identify resources that only an
+Installation administrator can create. OCC gives the same refusal for missing
+and unreadable IDs.
 
 ## Local development
 

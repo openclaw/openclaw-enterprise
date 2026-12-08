@@ -562,10 +562,71 @@ export function githubCredentialRule(request: DeploymentRequestMatch): Credentia
   return { ...request, presentation: { header: "authorization" } };
 }
 
-/** The exact request used by stock gh for publication in an authorized repository. */
-export function githubPullRequestCreationRequest(repository: string) {
+export type GitHubRequestSubject =
+  | { readonly binary: string; readonly subject?: never }
+  | { readonly subject: "agent"; readonly binary?: never };
+
+/** Request subjects and route availability supplied by the selected Sandbox. */
+export interface GitHubRepositoryRequestScope {
+  readonly git: GitHubRequestSubject;
+  readonly api:
+    | {
+        readonly publication: GitHubRequestSubject;
+        readonly read:
+          | { readonly binary: "/**"; readonly subject?: never }
+          | { readonly subject: "agent"; readonly binary?: never };
+        readonly metadata: GitHubRequestSubject;
+      }
+    | undefined;
+  readonly downloads: "binary" | "agent" | undefined;
+}
+
+export function githubGitOperations(repository: string, access: RepositoryNetworkGrant["access"]) {
+  const root = `/${repository}.git`;
+  const operations: { method: "GET" | "POST"; path: string }[] = [
+    { method: "GET", path: `${root}/info/refs` },
+    { method: "POST", path: `${root}/git-upload-pack` },
+  ];
+  if (access === "write") {
+    operations.push({ method: "POST", path: `${root}/git-receive-pack` });
+  }
+  return operations;
+}
+
+export function githubRepositoryGitRequests(
+  grants: readonly RepositoryNetworkGrant[],
+  caller: GitHubRequestSubject,
+): readonly DeploymentRequestMatch[] {
+  return grants.flatMap(({ repository, access }) =>
+    githubGitOperations(repository, access).map((operation) => ({
+      ...caller,
+      host: "github.com",
+      ports: [{ from: 443, to: 443 }],
+      requestPolicy: { type: "http", ...operation },
+    })),
+  );
+}
+
+/** Public metadata retains its own subject and survives credential withdrawal. */
+export function githubRepositoryMetadataRequest(
+  repository: string,
+  caller: GitHubRequestSubject = { binary: "/usr/bin/curl" },
+) {
   return {
-    binary: "/usr/local/bin/gh",
+    ...caller,
+    host: "api.github.com",
+    ports: [{ from: 443, to: 443 }],
+    requestPolicy: { type: "http", method: "GET", path: `/repos/${repository}` },
+  } satisfies DeploymentRequestMatch;
+}
+
+/** The exact request used by stock gh for publication in an authorized repository. */
+export function githubPullRequestCreationRequest(
+  repository: string,
+  caller: GitHubRequestSubject = { binary: "/usr/local/bin/gh" },
+) {
+  return {
+    ...caller,
     host: "api.github.com",
     ports: [{ from: 443, to: 443 }],
     requestPolicy: { type: "http", method: "POST", path: `/repos/${repository}/pulls` },
@@ -1037,6 +1098,7 @@ function narrowGitHubRepositorySourcePermissions(
   permissions: Readonly<Record<string, string>>,
   createIssues: boolean,
   repositoryReads: boolean,
+  actionsDownloads: boolean,
 ): Readonly<Record<string, string>> {
   const contents = permissions.contents;
   const workflows = contents === "write" && permissions.workflows === "write" ? "write" : undefined;
@@ -1044,8 +1106,15 @@ function narrowGitHubRepositorySourcePermissions(
     contents === "write" &&
     permissions.pull_requests === "write" &&
     selected.some(({ policy }) => scopedRestPermissions(policy)?.createPullRequests === true);
+  // Storage downloads need Actions read on the same Namespace-approved repository.
+  // The Sandbox and repository operation policy still gate every request independently.
+  const actions =
+    actionsDownloads &&
+    (permissions.actions === "read" || permissions.actions === "write") &&
+    selected.some(({ policy }) => policy.apiLimits?.default !== "none");
   return canonicalPermissions({
     metadata: "read",
+    ...(actions && { actions: "read" }),
     ...(contents !== undefined && { contents }),
     ...(workflows !== undefined && { workflows }),
     ...(repositoryReads && { issues: "read", pull_requests: "read" }),
@@ -1161,6 +1230,7 @@ export function resolveGitHubRepositorySourceScope(
   namespaceId: string,
   selection: readonly string[] | GitHubAppRepositorySelection["repositories"],
   deployment = false,
+  actionsDownloads = false,
 ) {
   if (!selection.length || selection.length > 16) {
     throw new Error("invalid-selected-repository-set");
@@ -1194,6 +1264,7 @@ export function resolveGitHubRepositorySourceScope(
       permissions,
       deployment && createIssues,
       deployment && registry.repositoryReads === true,
+      actionsDownloads,
     ),
   };
 }
