@@ -1,7 +1,7 @@
 ---
 created: 2026-09-23
 updated: 2026-12-08
-last_updated_session: authoring-run/6bc1f6a8-04f9-43f4-b820-96e0f67fdcc8
+last_updated_session: authoring-run/ff78a4b4-fc5e-40de-9ad5-68fdd975502f
 ---
 
 # Production image upgrade flow
@@ -115,6 +115,8 @@ copies and preserves the original files for recovery.
 Other exceptions cover curated Codex plugins, registration wrapping and
 retired `agentNativeAdmin.sharedCookieDomain`. Immutable switches require string keys.
 `resolve_archive` confirms retained claim identity and freezes archive values before both Helm renders.
+If a failed attempt already provisioned the claim, `reconcile_archive_retry` binds
+its UID, original attempt and specification to the retry before suppressing the PVC hook.
 
 For distinct stock Strands Box images, `preview_inputs` refuses fresh runtime selection on the baseline. `check_stock_box_images` runs before evidence allocation and after matching the live Secret; controller-only upgrades and recovery continue. Preparation rejects extra active drain-selector Deployments or StatefulSets.
 
@@ -216,6 +218,9 @@ Recheck Helm status and terminal initializers before submission.
 For [same-candidate recovery](../guides/deploy/production-helm-recovery.md),
 `scripts/upgrade-helm-state.py:recover` checks Helm payload, ownership, completed
 Job and Pod, and security contexts. `pod_matches` compares resource quantities.
+On a retry, recovery also confirms the original archive claim receipt before rollback,
+after rollback and on acknowledged resume. PVC storage requests use Kubernetes quantity
+comparison so equivalent representations are accepted.
 Reads use manifest namespaces and release ownership. `check-recovery` checks the
 original attempt before preflight and both application identities before rollback.
 Repeat admission before exclusive intent and dispatch. Accepted or uncertain
@@ -380,6 +385,8 @@ requires no Agents or Secrets.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-08 14:57: Trace archive claim verification across retry recovery. (authoring-run/ff78a4b4-fc5e-40de-9ad5-68fdd975502f - c69f3d3d46963adc453b05c388a8af471baac11b)
 
 - 2026-12-08 12:09: Confirm retained archive claim identity. (authoring-run/6bc1f6a8-04f9-43f4-b820-96e0f67fdcc8 - e94a6424fec7e8699a69cda231e428921fa36a6f)
 

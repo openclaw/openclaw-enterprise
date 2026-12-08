@@ -425,6 +425,15 @@ def check_archive_claim(desired, nonce, release, kubeconfig, context, namespace,
     return actual
 
 
+def check_receipted_archive_claim(directory, root, record, release, kubeconfig, context, namespace):
+    if "archiveClaimSha256" not in record:
+        return None
+    receipt = load(root / "archive-claim.json")
+    desired = validate_archive_receipt(directory, receipt)
+    actual = check_archive_claim(desired, receipt["sourceNonce"], release, kubeconfig, context, namespace, receipt["uid"])
+    return desired, actual
+
+
 def reconcile_archive_retry(directory, release, helm_args):
     baseline = documents(read(directory / "candidate-values.yaml"))[0].get("auditArchive", {})
     if baseline.get("_provisionClaim") is not True:
@@ -579,6 +588,23 @@ def same_security_context(actual, expected):
     return ({} if left is None else left) == ({} if right is None else right)
 
 
+def resource_quantities_equal(quantities):
+    if not quantities:
+        return True
+    # Reuse the existing Kubernetes fixed-point comparator, including native
+    # precision and capping, rather than maintaining a second quantity parser.
+    comparator = Path(__file__).resolve().parents[1] / "apps/controller/src/drivers/compute/kubernetes/resource-quantities.ts"
+    equal = command(["node", "--input-type=module", "--eval", """
+import { readFileSync } from "node:fs";
+const { compareResourceQuantities } = await import(process.argv[1]);
+process.stdout.write(JSON.stringify(JSON.parse(readFileSync(0, "utf8")).map(
+  ([actual, expected]) => typeof actual === "string" && typeof expected === "string" && compareResourceQuantities(actual, expected) === 0
+)));
+""", comparator.as_uri()], input=json.dumps(quantities).encode(), timeout=15)
+    compared = json.loads(equal)
+    return isinstance(compared, list) and len(compared) == len(quantities) and all(value is True for value in compared)
+
+
 def pod_matches(actual, expected):
     if not same_security_context(actual, expected):
         return False
@@ -605,22 +631,7 @@ def pod_matches(actual, expected):
                     observed = live.get("resources", {}).get(section, {}).get(resource)
                     quantities.append([str(observed), str(quantity)])
                     candidate["resources"][section][resource] = observed
-    if quantities:
-        # Reuse Compute's fixed-point Kubernetes semantics, including native
-        # precision/capping rules, rather than maintaining a second parser.
-        comparator = Path(__file__).resolve().parents[1] / "apps/controller/src/drivers/compute/kubernetes/resource-quantities.ts"
-        equal = command(["node", "--input-type=module", "--eval", """
-import { readFileSync } from "node:fs";
-const { compareResourceQuantities } = await import(process.argv[1]);
-process.stdout.write(JSON.stringify(JSON.parse(readFileSync(0, "utf8")).map(
-  ([actual, expected]) => compareResourceQuantities(actual, expected) === 0
-)));
-""", comparator.as_uri()], input=json.dumps(quantities).encode(), timeout=15)
-        compared = json.loads(equal)
-        if not isinstance(compared, list) or len(compared) != len(quantities) or not all(
-                value is True for value in compared):
-            return False
-    return contains(actual, normalized)
+    return resource_quantities_equal(quantities) and contains(actual, normalized)
 
 
 def candidate_release_matches(state, rendered, values, release, namespace):
@@ -682,6 +693,12 @@ def verify_hook(desired, actual, nonce, kube):
     if desired["kind"] == "Job":
         # Pod comparison below understands API quantity normalization.
         expected_hook["spec"]["template"]["spec"] = {}
+    elif desired["kind"] == "PersistentVolumeClaim":
+        requested = expected_hook.get("spec", {}).get("resources", {}).get("requests", {})
+        observed = actual.get("spec", {}).get("resources", {}).get("requests", {}).get("storage")
+        require(resource_quantities_equal([[observed, requested.get("storage")]]),
+                "live archive claim storage quantity differs from its candidate")
+        requested["storage"] = observed
     require(contains(actual, expected_hook), "live hook specification differs from its candidate")
     if desired["kind"] == "Job":
         require(pod_matches(actual["spec"]["template"]["spec"], desired["spec"]["template"]["spec"]),
@@ -745,6 +762,9 @@ def recover(directory, release, kubeconfig, context, namespace, check_only=False
     verify_custom_specs(custom_specs, kubeconfig, context, namespace)
     verify_workload_changes(changed_workloads, kubeconfig, context, namespace, retired_only=True)
     observed = []
+    receipted_claim = check_receipted_archive_claim(directory, root, record, release, kubeconfig, context, namespace)
+    if receipted_claim:
+        observed.append(receipted_claim)
     for desired in [*ordinary, *hooks]:
         actual = get(desired)
         metadata = actual["metadata"]
@@ -803,6 +823,7 @@ def recover(directory, release, kubeconfig, context, namespace, check_only=False
     verify_custom_specs(custom_specs, kubeconfig, context, namespace)
     verify_workload_changes(changed_workloads, kubeconfig, context, namespace, retired_only=True)
     installation_switch_secrets(directory, kubeconfig, context, namespace)
+    check_receipted_archive_claim(directory, root, record, release, kubeconfig, context, namespace)
     # Stock rollback runs rollback-event hooks only. release_matches refused
     # those events, so this exact candidate has no hooks to suppress or rerun.
     with (target / "rollback.log").open("xb") as output:
@@ -827,6 +848,7 @@ def recover(directory, release, kubeconfig, context, namespace, check_only=False
     verify_custom_specs(custom_specs, kubeconfig, context, namespace)
     verify_workload_changes(changed_workloads, kubeconfig, context, namespace)
     installation_switch_secrets(directory, kubeconfig, context, namespace)
+    check_receipted_archive_claim(directory, root, record, release, kubeconfig, context, namespace)
     write_json(target / "acknowledged.json", {"intentSha256": sha(read(target / "intent.json")),
                                                "release": after})
 
@@ -941,6 +963,7 @@ def verify_recovery(directory, release, kubeconfig, context, namespace):
                     recovered_running={hook.get("name") for hook in before.get("hooks", [])
                                        if before.get("info", {}).get("status") == "pending-upgrade"
                                        and hook.get("last_run", {}).get("phase") == "Running"})
+    check_receipted_archive_claim(directory, root, record, release, kubeconfig, context, namespace)
     installation_switch_secrets(directory, kubeconfig, context, namespace)
     require_absent(predecessor_only(submission, before, namespace), kubeconfig, context, namespace)
     verify_workload_changes(workload_changes(submission, before, namespace), kubeconfig, context, namespace)

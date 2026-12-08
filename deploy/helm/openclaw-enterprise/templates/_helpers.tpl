@@ -32,9 +32,15 @@
 {{- if or (not (has $managed (list "true" "false"))) (not (kindIs "string" $id.claim)) (not $id.claim) (not (kindIs "string" $id.locationId)) (not (regexMatch "^[a-z0-9][a-z0-9_-]{0,63}$" $id.locationId)) (not (kindIs "string" $id.size)) (not $id.size) (not (kindIs "string" $id.storageClass)) -}}{{- fail "the active archive identity is invalid" -}}{{- end -}}
 {{- include "openclaw.validateResourceName" (dict "label" "active archive claim" "value" $id.claim) -}}
 {{- if and (eq $managed "true") (ne $id.claim "openclaw-enterprise-audit-archive") -}}{{- fail "the managed archive identity has a conflicting claim" -}}{{- end -}}
-{{- if hasKey $root.Values.auditArchive "_provisionClaim" -}}
 {{- $a := $root.Values.auditArchive -}}{{- $expectedClaim := default "openclaw-enterprise-audit-archive" $a.existingClaim -}}{{- $expectedManaged := ternary "false" "true" (not (empty $a.existingClaim)) -}}
-{{- if or $a._provisionClaim (ne $id.claim $expectedClaim) (ne $managed $expectedManaged) (ne $id.locationId $a.locationId) (ne $id.size (toString $a.size)) (and (ne $id.storageClass $a.storageClass) (not (and (eq $a.storageClass "-") (eq $id.storageClass "")))) -}}{{- fail "the live archive identity differs from the frozen upgrade candidate" -}}{{- end -}}
+{{- if or (ne $id.claim $expectedClaim) (ne $managed $expectedManaged) -}}{{- fail "the active archive claim ownership differs from the configured claim" -}}{{- end -}}
+{{- if hasKey $root.Values.auditArchive "_provisionClaim" -}}
+{{- if not (kindIs "bool" $a._provisionClaim) -}}{{- fail "auditArchive._provisionClaim must be a boolean" -}}{{- end -}}
+{{- if or (ne $id.locationId $a.locationId) (ne $id.size (toString $a.size)) (and (ne $id.storageClass $a.storageClass) (not (and (eq $a.storageClass "-") (eq $id.storageClass "")))) -}}{{- fail "the live archive identity differs from the frozen upgrade candidate" -}}{{- end -}}
+{{- if $a._provisionClaim -}}
+{{- $claim := lookup "v1" "PersistentVolumeClaim" $root.Release.Namespace "openclaw-enterprise-audit-archive" -}}{{- $labels := dig "metadata" "labels" dict ($claim | default dict) -}}{{- $annotations := dig "metadata" "annotations" dict ($claim | default dict) -}}{{- $attempt := $root.Values.installation.upgradeAttemptId -}}
+{{- if not (and (eq $managed "true") $claim (not $claim.metadata.deletionTimestamp) $attempt (eq (index $annotations "openclaw.dev/upgrade-attempt") $attempt) (eq (index $annotations "openclaw.dev/archive-location-id") $id.locationId) (eq (index $labels "app.kubernetes.io/instance") $root.Release.Name) (eq (index $labels "app.kubernetes.io/component") "audit-archive") (eq (index $labels "app.kubernetes.io/managed-by") "Helm")) -}}{{- fail "the saved archive provisioning attempt does not identify the active managed claim" -}}{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- define "openclaw.auditArchive.enabled" -}}

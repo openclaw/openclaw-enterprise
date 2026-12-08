@@ -24,9 +24,11 @@ export async function loseHelmResponseWithCompletedHook(
   >,
   run: (...args: string[]) => Promise<unknown> = f.run,
 ) {
+  const before = await f.state();
   await f.failNext("lost-helm-response");
   await assert.rejects(run(), injectedFault);
-  const intent = await assertHelmIntent(f, 1, 2);
+  const previousRevision = Number(before.version);
+  const intent = await assertHelmIntent(f, previousRevision, previousRevision + 1);
   const state = await f.state();
   const directory = join(f.evidence, "helm-attempts", intent.attempt.nonce);
   const docs = renderedDocuments(await readFile(join(directory, "rendered.yaml"), "utf8"));
@@ -56,7 +58,7 @@ export async function loseHelmResponseWithCompletedHook(
   const recoveryRelease = {
     name: state.release,
     namespace: "system",
-    version: 2,
+    version: intent.expectedRevision,
     config: await yamlFile(join(directory, "values.yaml")),
     manifest: docs
       .filter((doc) => doc !== hook && !claims.includes(doc))
@@ -136,6 +138,10 @@ export async function loseHelmResponseWithCompletedHook(
   };
   // Both simulated Kubernetes read paths must see the same Pod mutations.
   recoveryResources["Pod/initializer-pod"] = recoveryPod;
+  if (!claims.length && state.retainedArchiveClaim) {
+    recoveryResources["PersistentVolumeClaim/openclaw-enterprise-audit-archive"] =
+      state.retainedArchiveClaim;
+  }
   const interrupted: RecoveryState & {
     recoveryRelease: typeof recoveryRelease;
     recoveryResources: typeof recoveryResources;

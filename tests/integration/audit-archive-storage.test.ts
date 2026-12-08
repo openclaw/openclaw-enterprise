@@ -298,6 +298,8 @@ test("archive chart upgrades opt in and selected or existing claims preserve own
   });
   const selectedOrdinary = await upgradeWithLookup(
     named(selectedFresh, "ConfigMap", active.metadata.name)!,
+    undefined,
+    { "auditArchive.existingClaim": "retained-archive", "auditArchive.locationId": "loc-a" },
   );
   assert.equal(named(selectedOrdinary, "PersistentVolumeClaim", active.metadata.name), undefined);
   assert.equal(
@@ -407,6 +409,39 @@ test("active archive identity rejects drift and unsupported size changes", async
       /archive identity|frozen upgrade candidate/,
     );
   }
+  const redirected = structuredClone(active);
+  Object.assign(redirected.data!, { managed: "false", claim: "another-pvc" });
+  await assert.rejects(upgradeWithLookup(redirected), /archive.*claim|ownership/);
+});
+
+test("a direct upgrade can reuse prepared provisioning values only for the original claim attempt", async () => {
+  const fresh = await chart({
+    "auditArchive.locationId": "custom-archive",
+    "auditArchive.size": "1024Mi",
+  });
+  const name = "openclaw-enterprise-audit-archive";
+  const identity = named(fresh, "ConfigMap", name)!;
+  const claim = named(fresh, "PersistentVolumeClaim", name)!;
+  const attempt = "11111111-1111-4111-8111-111111111111";
+  claim.metadata.annotations!["openclaw.dev/upgrade-attempt"] = attempt;
+  claim.spec.resources.requests.storage = "1Gi";
+  const prepared = {
+    "auditArchive.enabled": true,
+    "auditArchive.locationId": "custom-archive",
+    "auditArchive.size": "1024Mi",
+    "auditArchive._provisionClaim": true,
+    "installation.upgradeAttemptId": attempt,
+  };
+  const reused = await upgradeWithLookup(identity, claim, prepared);
+  assert.equal(named(reused, "PersistentVolumeClaim", name), undefined);
+  assert.equal(
+    archiveJob(reused)?.spec.template.spec.volumes[0]?.persistentVolumeClaim?.claimName,
+    name,
+  );
+  await assert.rejects(upgradeWithLookup(identity, undefined, prepared), /provisioning attempt/);
+  claim.metadata.annotations!["openclaw.dev/upgrade-attempt"] =
+    "22222222-2222-4222-8222-222222222222";
+  await assert.rejects(upgradeWithLookup(identity, claim, prepared), /provisioning attempt/);
 });
 
 test("Argo bootstrap and verify auto renders stay within the supplied AppProject", async () => {

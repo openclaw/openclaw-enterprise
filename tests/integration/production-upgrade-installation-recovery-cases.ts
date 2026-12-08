@@ -509,13 +509,13 @@ export function registerInstallationRecoveryCases({
     assert.equal((await f.state()).helmSubmissions ?? 0, 0);
   });
 
-  async function archiveOptIn(f: Awaited<ReturnType<RecoveryFixtureFactory>>) {
+  async function archiveOptIn(f: Awaited<ReturnType<RecoveryFixtureFactory>>, size = "24Gi") {
     const path = join(f.directory, "archive-opt-in.json");
     const values = mapping(await yamlFile(join(f.directory, "values.json")));
     values.auditArchive = {
       enabled: true,
       locationId: "custom-archive",
-      size: "24Gi",
+      size,
       storageClass: "private",
       existingClaim: "",
     };
@@ -525,10 +525,11 @@ export function registerInstallationRecoveryCases({
 
   test("lost Helm client reconciles a Running archive PVC hook against the live claim", async (t) => {
     const f = await fixture(t, { recoveryHooks: true });
-    const args = await archiveOptIn(f);
+    const args = await archiveOptIn(f, "1024Mi");
     const pending = await loseHelmResponseWithCompletedHook(f, () => f.run(...args));
     const key = "PersistentVolumeClaim/openclaw-enterprise-audit-archive";
     const claim = mapping(pending.recoveryResources[key]);
+    mappingAt(claim, "spec", "resources", "requests").storage = "1Gi";
     assert.equal(
       pending.recoveryRelease.hooks.find((h) => h.name === "openclaw-enterprise-audit-archive")
         ?.last_run.phase,
@@ -570,10 +571,11 @@ export function registerInstallationRecoveryCases({
 
   test("archive provisioning is reconciled across failed and repeated Helm retries", async (t) => {
     const f = await fixture(t, { recoveryHooks: true });
-    const args = await archiveOptIn(f);
+    const args = await archiveOptIn(f, "1024Mi");
     await runWithInjectedFault(f, "fail-after-archive-claim", ...args);
     const initial = await f.state();
     const original = structuredClone(mapping(initial.retainedArchiveClaim));
+    mappingAt(original, "spec", "resources", "requests").storage = "1Gi";
     const events = await f.events();
     for (const change of [
       (claim: Record<string, unknown>) => {
@@ -654,6 +656,56 @@ export function registerInstallationRecoveryCases({
       ).length,
       2,
     );
+    assert.ok(existsSync(join(f.evidence, "completed")));
+  });
+
+  test("lost-client recovery on a retry preserves the original provisioned claim through rollback and resume", async (t) => {
+    const f = await fixture(t, { recoveryHooks: true });
+    const args = await archiveOptIn(f);
+    await runWithInjectedFault(f, "fail-after-archive-claim", ...args);
+    const first = await f.state();
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(first));
+    const pending = await loseHelmResponseWithCompletedHook(f, () =>
+      f.run(...args, "--resume", "--migration-history-checked"),
+    );
+    const key = "PersistentVolumeClaim/openclaw-enterprise-audit-archive";
+    assert.equal(
+      pending.recoveryRelease.hooks.some((hook) => hook.name === key.split("/")[1]),
+      false,
+    );
+    for (const mutate of [
+      (claim: Record<string, unknown>) => {
+        mapping(claim.metadata).uid = "replacement";
+      },
+      (claim: Record<string, unknown>) => {
+        mappingAt(claim, "metadata", "annotations")["openclaw.dev/upgrade-attempt"] = "wrong";
+      },
+      (claim: Record<string, unknown>) => {
+        mappingAt(claim, "spec", "resources", "requests").storage = "2Gi";
+      },
+    ]) {
+      const changed = structuredClone(pending);
+      const claim = mapping(changed.retainedArchiveClaim);
+      mutate(claim);
+      changed.recoveryResources[key] = claim;
+      await writeFile(join(f.directory, "state.json"), JSON.stringify(changed));
+      await assert.rejects(f.run(...args, ...recoverHelm), /recovery preconditions failed/);
+      assert.equal((await f.state()).rollbackSubmissions ?? 0, 0);
+    }
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(pending));
+    await runWithInjectedFault(f, "fail-rollout-api", ...args, ...recoverHelm);
+    const acknowledged = await f.state();
+    assert.equal(acknowledged.rollbackSubmissions, 1);
+    const changed = structuredClone(acknowledged);
+    mappingAt(changed.retainedArchiveClaim, "spec", "resources", "requests").storage = "2Gi";
+    mapping(changed.recoveryResources)[key] = changed.retainedArchiveClaim;
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(changed));
+    await assert.rejects(f.run(...args, "--resume"), /archive claim storage quantity differs/);
+    assert.equal((await f.state()).rollbackSubmissions, 1);
+    assert.equal(existsSync(join(f.evidence, "completed")), false);
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(acknowledged));
+    await f.run(...args, "--resume");
+    assert.equal((await f.state()).rollbackSubmissions, 1);
     assert.ok(existsSync(join(f.evidence, "completed")));
   });
 

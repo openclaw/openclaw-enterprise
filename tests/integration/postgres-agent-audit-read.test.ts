@@ -111,8 +111,7 @@ test(
       port: 0,
       writerStatusUrl: `http://127.0.0.1:${serverPort(archiveWriter)}/internal/audit-archive/status`,
     });
-    const healthyArchiveUrl = `http://127.0.0.1:${serverPort(archiveReader)}/internal/audit-archive/status`;
-    let archiveUrl = healthyArchiveUrl;
+    let archiveUrl = `http://127.0.0.1:${serverPort(archiveReader)}/internal/audit-archive/status`;
     t.after(async () => {
       for (const server of [archiveReader, archiveWriter]) {
         await new Promise<void>((resolve, reject) => {
@@ -150,6 +149,7 @@ test(
     assert.equal(archiveStatus.statusCode, 200, archiveStatus.body);
     assert.equal(archiveStatus.json().data.archive.state, "available");
     assert.ok(archiveStatus.json().data.metadata.totalRelationBytes > 0);
+    const healthyArchiveUrl = archiveUrl;
     const malformedArchive = createServer((_request, reply) =>
       reply.end(
         JSON.stringify({

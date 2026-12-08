@@ -41,6 +41,8 @@ resolved identity and provisioning choice in its candidate values before both re
 It refuses live identity drift before stopping writers. After an interrupted
 provisioning attempt, retries reuse a claim only when its original attempt, UID,
 ownership and specification can be confirmed; an uncertain outcome requires reconciliation.
+Direct upgrades must keep an operator-owned claim explicitly configured. Reusing saved
+coordinated provisioning values also requires the managed PVC to identify that original attempt.
 Legacy `--reuse-values` releases without an archive map remain disabled. The API
 and ordinary worker have no archive mount or startup check. Helm supplies
 `OCC_CHART_AUDIT_ARCHIVE` to the API for on-demand status; it is not an operator input.
