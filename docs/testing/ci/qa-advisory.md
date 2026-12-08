@@ -177,9 +177,8 @@ See [channel upgrade](../slack.md#one-off-channel-upgrade-proof) and
 Each cell runs supported scenarios from the selection. Select
 `namespace-lifecycle` explicitly. Set `OCC_TEST_QA_MATRIX=1` to run the suite.
 
-With OpenClaw, select `namespace-service-principal-role-binding`. The same
-key reads a deployed Agent only while the binding exists. Setup requires an
-OpenAI key. The scenario sends no model request.
+OpenClaw `namespace-service-principal-role-binding` checks Agent read before
+grant, after grant, and after revocation. Setup requires an OpenAI key.
 
 `native-restart`: [recovery qualification](../harness-restart-recovery.md).
 
