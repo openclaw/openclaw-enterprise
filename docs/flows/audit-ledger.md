@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-08"
-last_updated_session: "authoring-run/6bc1f6a8-04f9-43f4-b820-96e0f67fdcc8"
+last_updated_session: "authoring-run/a410938a-a4f9-4586-a39c-5bc78c430935"
 ---
 
 # Audit ledger flow
@@ -231,7 +231,7 @@ the native Credential Proxy does not issue those receipts.
 
 ### 8. Archive status does not gate Agent work
 
-`audit-archive.yaml` retains claim identity and manages a separate Job with writer and read-only reader mounts. Lock acquisition retries; status stays unavailable until ownership. Helm readiness excludes archive binding. Disable or uninstall retires the writer. `createArchiveWriter` atomically publishes synced files without replacement. `handleAuditPolicyOperation` rechecks authority after status I/O.
+`audit-archive.yaml` retains claim identity and manages a separate Job with writer and read-only reader mounts. Lock acquisition retries; status stays unavailable until ownership. Helm readiness excludes archive binding. Disable or uninstall retires the writer. `packages/occ/src/state/audit-archive-storage.ts:createArchiveWriter` atomically publishes synced files without replacement. `handleAuditPolicyOperation` rechecks authority after status I/O.
 
 ## Debugging and Verification
 
@@ -251,6 +251,8 @@ the native Credential Proxy does not issue those receipts.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-08 15:56: Identify the archive writer source. (authoring-run/a410938a-a4f9-4586-a39c-5bc78c430935 - fec61fe88f4812e562be58a1c35dcd97e8d452f1)
 
 - 2026-12-08 12:09: Preserve retained identity and recover writer locks. (authoring-run/6bc1f6a8-04f9-43f4-b820-96e0f67fdcc8 - e94a6424fec7e8699a69cda231e428921fa36a6f)
 
