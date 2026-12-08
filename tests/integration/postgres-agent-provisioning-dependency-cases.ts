@@ -436,47 +436,28 @@ export function registerProvisioningDependencyCases({
   );
 
   test(
-    "OpenShell refuses dedicated OpenClaw at provisioning admission unless user namespaces are off, and status reads still report stored work",
+    "managed OpenShell admits dedicated OpenClaw with user namespaces and reports the queued work",
     { ...requiresPostgres, timeout: 60_000 },
     async (context) => {
-      // Native OpenClaw's private workspace preparation needs kubernetes.userNamespaces: false
-      // and runs only after a deploy stopped its predecessors (finding 2334). Provisioning admits
-      // the plan through the OpenShell Sandbox view, so a request is refused before it is stored.
+      // Managed OpenShell initializes the workspace inside the Sandbox. Enabling user
+      // namespaces must not prevent the API from persisting a dedicated provisioning request.
       const drivers = {
         configurationDriver: createProvisioningConfigurationDriver({
           id: "configuration-provisioning-openshell-openclaw",
         }),
       };
-      const compose = async (userNamespaces: boolean) =>
-        createFixture(context, {
-          ...drivers,
-          openShell: await openShellDelivery(context, userNamespaces),
-        });
-      let fixture = await compose(true);
+      const fixture = await createFixture(context, {
+        ...drivers,
+        openShell: await openShellDelivery(context, true),
+      });
       const namespace = await fixture.bootstrapNamespace();
       const sourceId = await createModelSource(fixture, namespace.id, "openai");
-      const provision = () => {
-        const body = provisioningBody(sourceId);
-        body.configuration.values = createHarnessConfiguration("openclaw", "gpt-5");
-        return fixture.request("POST", `/namespaces/${namespace.id}/agents/provision`, { body });
-      };
-
-      const refused = await provision();
-      assert.equal(refused.status, 400, JSON.stringify(refused.body));
-      assert.deepEqual(provisioningError(refused), {
-        code: "INVALID_REQUEST",
-        message:
-          "Dedicated OpenClaw needs kubernetes.userNamespaces: false in the OpenShell Sandbox Driver configuration. Select Codex, or ask an operator to set it.",
-      });
-      assert.deepEqual(await storedProvisioningCounts(fixture.pool, namespace.id), {
-        jobs: 0,
-        agents: 0,
-      });
-
-      // Admitted while the setting is off. After an operator turns it back on, a status read
-      // still reports the stored work; only writes go through the Sandbox view again.
-      fixture = await compose(false);
-      const admitted = fixture.readResponse(AgentProvisioningResponse, await provision());
+      const body = provisioningBody(sourceId);
+      body.configuration.values = createHarnessConfiguration("openclaw", "gpt-5");
+      const admitted = fixture.readResponse(
+        AgentProvisioningResponse,
+        await fixture.request("POST", `/namespaces/${namespace.id}/agents/provision`, { body }),
+      );
       assert.equal(admitted.status, 202, JSON.stringify(admitted.body));
       assert.ok(admitted.data);
       // No worker runs here; a later test's worker must not run this job with its Drivers.
@@ -484,7 +465,6 @@ export function registerProvisioningDependencyCases({
         admitted.data.provisioning.workId,
         "OpenShell admission case ends at the status read",
       );
-      fixture = await compose(true);
       const status = await fixture.requestChecked(
         AgentProvisioningStatusResponse,
         "GET",

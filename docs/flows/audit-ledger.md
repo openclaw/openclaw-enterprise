@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-07"
-last_updated_session: "authoring-run/f737d204-1254-48a8-97df-7c2560da9728"
+last_updated_session: "authoring-run/bc127eda-c852-4d63-9f77-f99108e9d526"
 ---
 
 # Audit ledger flow
@@ -180,9 +180,11 @@ Treat captured content as sensitive.
 `deploy/runtime/managed-runtime-audit/sink.mjs:createAuditDelivery` stores signed
 metadata observations in the bounded Gateway SQLite spool and retries private
 HTTPS delivery. The receiver authenticates revision scope before committing;
-its 204 confirms evidence persistence. Gateway and OpenShell capacity tiers
-still return retryable failures to their evidence producers. OpenShell network
-policy enforcement remains independent of this receiver.
+its 204 confirms evidence persistence. Gateway capacity tiers still return
+retryable failures to evidence producers. Helm rejects a non-empty
+`controlPlaneAudit.openShellExporterSecret` before changing workloads. This
+rejects network decision export for the bundled Driver because the same Sandbox
+ID can span Agent revisions. [Network policy enforcement remains active](../guides/topics/openshell-audit.md).
 
 `hook-observations.ts:observeChannelHook` reports only channel facts supplied by
 the public hooks. Telegram `edited_message` and `edited_channel_post` updates
@@ -239,6 +241,8 @@ the native Credential Proxy does not issue those receipts.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 09:48: Trace rejection of the retired OpenShell exporter at chart render. (authoring-run/bc127eda-c852-4d63-9f77-f99108e9d526 - e492eb277c369a3dc90ca2202816c3b09f4ed23c)
 
 - 2026-12-07 09:20: Recheck the selected event and revision before disclosure. (authoring-run/f737d204-1254-48a8-97df-7c2560da9728 - dfbf02a135b84d685eac53f857b4b02d5d07066c)
 

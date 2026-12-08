@@ -38,9 +38,11 @@ the API origin; the native-administration browser domain requires the
 in-cluster gateway, so `OCC_DEVELOPMENT_BROWSER_PORT` must be unset. The Installation's `openshell` Backend
 authenticates with an OIDC client-credentials grant (see the
 [OpenShell Backend](../../reference/backends.md#openshell-gateway) reference),
-and the profile's NetworkPolicies admit the API, worker, and supervisor
-callbacks to the gateway's resolved addresses. The client secret is copied into
+and the profile's NetworkPolicies admit the API, worker, and Agent Gateway
+egress to the gateway's resolved addresses. The client secret is copied into
 the private state directory and mounted read-only into the OCC API and worker.
+Supervisor Pods run in the Workspaces the external gateway reconciles, so their
+network policies come from that gateway, not from this profile.
 
 ## Prepare the gateway
 

@@ -313,7 +313,7 @@ function openShellGitCase(mode: "configured" | "live") {
     assert.equal(installation.drivers.compute.configuration.images.gateway, fixtureRelease.gateway);
     assert.equal(installation.drivers.compute.configuration.images.agent, fixtureRelease.agent);
     const sandboxConfiguration = installation.drivers.sandbox.configuration;
-    sandboxConfiguration.integrationMode = "service";
+
     sandboxConfiguration.kubernetes.sandboxDataMount.mountPath = "/sandbox/oce/workspace";
     sandboxConfiguration.policy.networkPolicies[0]!.endpoints[0]!.host = "baseline.example.test";
     Object.assign(installation.drivers, {
@@ -4275,7 +4275,7 @@ test(
       agent: fixtureRelease.agent,
     };
     const sandboxConfiguration = installation.drivers.sandbox.configuration;
-    sandboxConfiguration.integrationMode = "service";
+
     sandboxConfiguration.kubernetes.sandboxDataMount.mountPath = "/sandbox/oce/workspace";
     sandboxConfiguration.policy.networkPolicies[0]!.endpoints[0]!.host = "baseline.example.test";
     Object.assign(installation.drivers, {
@@ -4983,8 +4983,6 @@ test(
       agent: fixtureRelease.agent,
     };
     const sandboxConfiguration = installation.drivers.sandbox.configuration;
-    sandboxConfiguration.integrationMode = "service";
-    sandboxConfiguration.kubernetes.sandboxDataMount.mountPath = "/sandbox/oce/workspace";
     sandboxConfiguration.policy.networkPolicies[0]!.endpoints[0]!.host = "baseline.example.test";
     Object.assign(installation.drivers, {
       credential_proxy: { id: "openshell-repository-delivery", implementation: "openshell" },
@@ -5671,8 +5669,6 @@ for (const scenario of actionsAdmissionCases) {
         const installation = structuredClone(baseInstallation);
         installation.drivers.compute.id = controller.selectedDriver("compute").id;
         const sandboxConfig = installation.drivers.sandbox.configuration;
-        sandboxConfig.integrationMode = "service";
-        sandboxConfig.kubernetes.sandboxDataMount.mountPath = "/sandbox/oce/workspace";
         sandboxConfig.policy.networkPolicies[0]!.endpoints[0]!.host = "baseline.example.test";
         if (deploymentNetworkGrants !== undefined) {
           Object.assign(sandboxConfig.policy, { deploymentNetworkGrants });

@@ -520,7 +520,7 @@ func writeInstallation(s *developmentState, reference string, openShell *openShe
 			"address":   openShellGatewayAddress,
 			"port":      harnessPort,
 		}
-		config["drivers"].(map[string]any)["sandbox"] = openShellInstallationConfiguration(s, openShell.workspaceResources, harnessResources)
+		config["drivers"].(map[string]any)["sandbox"] = openShellInstallationConfiguration(s, harnessResources)
 		config["drivers"].(map[string]any)["credential_proxy"] = map[string]string{
 			"id": openShellSandboxID, "implementation": "openshell",
 		}
@@ -615,96 +615,29 @@ func openShellOidcAuthConfiguration(external *externalOpenShell) map[string]any 
 	}
 }
 
-func openShellInstallationConfiguration(s *developmentState, workspaceResources []any, harnessResources map[string]any) map[string]any {
+func openShellInstallationConfiguration(s *developmentState, harnessResources map[string]any) map[string]any {
 	return map[string]any{
 		"id": openShellSandboxID,
 		"configuration": map[string]any{
-			"integrationMode": "legacy",
-			"gateway": map[string]any{
-				"operatorNamespaceLabels": map[string]string{
-					openShellOperatorNamespaceLabel: openShellOperatorNamespaceValue,
-				},
-				"operatorWorkspaceResources": workspaceResources,
-				"networkPolicyResources":     openShellSandboxCallbackPolicies(s),
-			},
+			"gateway": map[string]any{},
 			"kubernetes": map[string]any{
 				"userNamespaces": false,
 				// Provider-owned Harness Pods need the same budget as Compute-owned
 				// Harnesses; otherwise the namespace's smaller default applies.
 				"agentResources":   harnessResources,
 				"serviceAccount":   map[string]string{"mode": "gatewayConfigured"},
-				"sandboxDataMount": map[string]any{"subPath": "workspace", "mountPath": "/sandbox/enterprise", "readOnly": false},
+				"sandboxDataMount": map[string]any{"subPath": "workspace", "mountPath": "/sandbox/oce/workspace", "readOnly": false},
 			},
 			"policy": map[string]any{
-				"process": map[string]string{"runAsUser": "1000", "runAsGroup": "1000"},
+				"process": map[string]string{"runAsUser": "10001", "runAsGroup": "10001"},
 				"networkPolicies": append([]any{
 					// Model egress comes from the credential source's OpenShell profile, which
 					// terminates TLS so the proxy can inject the key; an uninspected rule would conflict.
 					map[string]any{"name": "source-control", "endpoints": []any{map[string]any{"host": "github.com", "ports": []int{443}, "tls": "skip"}}, "binaries": []any{map[string]string{"path": "/usr/bin/git"}}},
 				}, s.SandboxNetworkPolicies...),
 			},
-			"sandboxNamePrefix": "os",
 		},
 	}
-}
-
-// openShellSandboxCallbackPolicies renders the supervisor callback NetworkPolicy:
-// supervisor Pods may call back to the selected gateway - the in-cluster gateway's
-// Pods for the owned profiles, or the external gateway's translated exact
-// addresses when an operator selected one.
-func openShellSandboxCallbackPolicies(s *developmentState) []any {
-	callback := map[string]any{
-		"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
-		"metadata": map[string]string{"name": "allow-openshell-sandbox-callback"},
-		"spec": map[string]any{
-			"podSelector": map[string]any{"matchLabels": map[string]string{
-				openShellManagedByLabel:    openShellManagedByValue,
-				openShellBoundaryRoleLabel: openShellSupervisorRole,
-			}},
-			"policyTypes": []string{"Egress"},
-		},
-	}
-	spec := callback["spec"].(map[string]any)
-	if s.openShellExternal != nil {
-		targets := make([]any, 0, len(s.openShellExternal.addresses))
-		for _, cidr := range s.openShellExternal.addresses {
-			targets = append(targets, map[string]any{"ipBlock": map[string]any{"cidr": cidr}})
-		}
-		spec["egress"] = []any{map[string]any{"to": targets, "ports": []any{map[string]any{"protocol": "TCP", "port": s.openShellExternal.port}}}}
-		// The compute driver's harness egress policy uses a pod-selector peer from the
-		// providerHarness labels, but the external bridge Service is selectorless and has
-		// no pods, so that peer matches nothing and the workspace's default-deny blocks
-		// the agent gateway's harness connection. Admit the gateway pods' egress to the
-		// external gateway's translated endpoint addresses directly: most CNIs (including
-		// k3d's kube-router) evaluate NetworkPolicy after the Service ClusterIP is
-		// DNAT'd to the Endpoints, so the ipBlock must carry the endpoint addresses,
-		// not the bridge's ClusterIP.
-		harness := map[string]any{
-			"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
-			"metadata": map[string]string{"name": "allow-openshell-harness-egress"},
-			"spec": map[string]any{
-				"podSelector": map[string]any{"matchLabels": map[string]string{
-					"openclaw.dev/workload-role": "gateway",
-				}},
-				"policyTypes": []string{"Egress"},
-				"egress":      []any{map[string]any{"to": targets, "ports": []any{map[string]any{"protocol": "TCP", "port": s.openShellExternal.port}}}},
-			},
-		}
-		return []any{callback, harness}
-	}
-	gatewayNamespace := openShellGatewayNamespace
-	if s.DeploymentMode == "k3d" {
-		gatewayNamespace = s.PlatformNamespace
-	}
-	gatewayLabels := map[string]string{
-		"app.kubernetes.io/name":     "openshell",
-		"app.kubernetes.io/instance": openShellGatewayService,
-	}
-	spec["egress"] = []any{map[string]any{"to": []any{map[string]any{
-		"namespaceSelector": map[string]any{"matchLabels": map[string]string{"kubernetes.io/metadata.name": gatewayNamespace}},
-		"podSelector":       map[string]any{"matchLabels": gatewayLabels},
-	}}, "ports": []any{map[string]any{"protocol": "TCP", "port": 8080}}}}
-	return []any{callback}
 }
 
 // prepareDevelopmentCodexSandbox verifies workspace-write confinement unless the

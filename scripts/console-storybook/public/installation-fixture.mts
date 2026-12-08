@@ -130,11 +130,23 @@ export function installationDriverConfigurations(scenario: DriverConfigurationsS
           ...(scenario.installationValuesUnavailable ? { writeOnly: true } : {}),
           additionalProperties: false,
           properties: {
-            integrationMode: { type: "string", enum: ["service", "legacy"], default: "legacy" },
             gateway: {
               type: "object",
               properties: {
-                operatorWorkspaceResources: { type: "array", writeOnly: true },
+                managedPluginMiddleware: { type: "string", pattern: "^https://" },
+              },
+            },
+            kubernetes: {
+              type: "object",
+              properties: {
+                sandboxDataMount: {
+                  type: "object",
+                  properties: {
+                    mountPath: { type: "string" },
+                    subPath: { type: "string" },
+                    readOnly: { type: "boolean" },
+                  },
+                },
               },
             },
           },
@@ -143,9 +155,13 @@ export function installationDriverConfigurations(scenario: DriverConfigurationsS
           ? {}
           : {
               startupConfiguration: {
-                integrationMode: "legacy",
-                gateway: {
-                  operatorWorkspaceResources: "[redacted]",
+                gateway: {},
+                kubernetes: {
+                  sandboxDataMount: {
+                    mountPath: "/sandbox/oce/workspace",
+                    subPath: "workspace",
+                    readOnly: false,
+                  },
                 },
               },
             }),

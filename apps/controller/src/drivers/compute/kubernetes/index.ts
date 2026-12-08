@@ -4820,18 +4820,6 @@ export class KubernetesComputeDriver implements ComputeDriver {
           this.sandboxNamespaceForRevision(revision, namespace),
           namespace,
         ),
-      // A stop renders no Harness requirements; the status read needs only the Harness port.
-      harnessStatusContext: async ({ revision, namespace }) => ({
-        ...(await this.sandboxNamespaceContext(
-          this.sandboxNamespaceForRevision(revision, namespace),
-          namespace,
-        )),
-        revision,
-        requirements: {
-          environment: [{ name: "APP_SERVER_PORT", value: String(AGENT_TRANSPORT_PORT) }],
-        },
-        transportToken: await this.sandboxTransportTokenText(revision),
-      }),
     };
     this.nativeHarness = new KubernetesHarnessRuntime(harnessResources);
     this.selectedHarness = createHarnessRuntime(harnessResources, this.sandboxDriver);
@@ -17106,12 +17094,9 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       );
     }
     const url = this.getGatewayEndpoint(revision) + "/node";
-    const mode =
-      this.selectedHarness instanceof ManagedOpenShellHarnessRuntime ? "service" : "legacy";
     const strandsBoxStaged = this.sandboxDriver?.implementation === "strands-box";
     const inspectedWorkspace =
-      !strandsBoxStaged &&
-      (revision.harness.id !== "openclaw" || mode === "service") &&
+      this.selectedHarness instanceof ManagedOpenShellHarnessRuntime &&
       admitsRepositoryWorkspace(revision, url);
     if (!strandsBoxStaged && !inspectedWorkspace) {
       throw new ConfigurationFailure(
@@ -17123,7 +17108,9 @@ chmodSync(${JSON.stringify(nodeStatePath)}, 0o700);`;
       agent,
       compatibility: this.runtimeCompatibility(revision, revision.compute.admission),
       scope: "repository-policy",
-      ...(inspectedWorkspace && { workspace: { url, mode } }),
+      ...(inspectedWorkspace && {
+        workspace: { url, mode: "service" },
+      }),
     };
   }
 

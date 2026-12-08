@@ -212,9 +212,7 @@ func TestOpenShellExternalAddressesTranslateIPLiteralEndpoints(t *testing.T) {
 
 func TestExternalOpenShellInstallationAuthenticatesWithOidc(t *testing.T) {
 	state := externalTestState(t)
-	assets := &openShellDevelopmentAssets{workspaceResources: []any{map[string]any{
-		"apiVersion": "v1", "kind": "ServiceAccount", "metadata": map[string]any{"name": "openshell-sandbox"},
-	}}}
+	assets := &openShellDevelopmentAssets{}
 	if err := writeInstallation(state, "runtime@"+profileTestDigest, assets, "10.43.0.99", "", "10.42.0.1/32"); err != nil {
 		t.Fatal(err)
 	}
@@ -250,20 +248,6 @@ func TestExternalOpenShellInstallationAuthenticatesWithOidc(t *testing.T) {
 			} `yaml:"configuration"`
 		} `yaml:"backend"`
 		Drivers struct {
-			Sandbox struct {
-				Configuration struct {
-					Gateway struct {
-						NetworkPolicyResources []struct {
-							Spec struct {
-								Egress []struct {
-									To    []map[string]any `yaml:"to"`
-									Ports []map[string]any `yaml:"ports"`
-								} `yaml:"egress"`
-							} `yaml:"spec"`
-						} `yaml:"networkPolicyResources"`
-					} `yaml:"gateway"`
-				} `yaml:"configuration"`
-			} `yaml:"sandbox"`
 			Compute struct {
 				Configuration struct {
 					Network struct {
@@ -285,17 +269,6 @@ func TestExternalOpenShellInstallationAuthenticatesWithOidc(t *testing.T) {
 	}) {
 		t.Fatalf("unexpected external Backend auth: %#v", installation.Backend)
 	}
-	// Supervisor callbacks target the translated external address, not Pod selection.
-	callback := installation.Drivers.Sandbox.Configuration.Gateway.NetworkPolicyResources
-	if len(callback) != 2 || len(callback[0].Spec.Egress) != 1 {
-		t.Fatalf("expected callback and harness policies: %#v", callback)
-	}
-	if !reflect.DeepEqual(callback[0].Spec.Egress[0].To, []map[string]any{{"ipBlock": map[string]any{"cidr": "203.0.113.10/32"}}}) {
-		t.Fatalf("unexpected callback egress targets: %#v", callback[0].Spec.Egress[0].To)
-	}
-	if !reflect.DeepEqual(callback[0].Spec.Egress[0].Ports, []map[string]any{{"protocol": "TCP", "port": 8443}}) {
-		t.Fatalf("unexpected callback egress ports: %#v", callback[0].Spec.Egress[0].Ports)
-	}
 	// The external bridge Service gives the compute driver its providerHarness
 	// route: the selectorless Service's ClusterIP and the external port.
 	harness := installation.Drivers.Compute.Configuration.Network.ProviderHarness
@@ -309,6 +282,48 @@ func TestExternalOpenShellInstallationAuthenticatesWithOidc(t *testing.T) {
 		"port":    8443,
 	}) {
 		t.Fatalf("unexpected external providerHarness: %#v", harness)
+	}
+}
+
+func TestExternalOpenShellHarnessEgressPolicyTargetsTheTranslatedAddress(t *testing.T) {
+	state := externalTestState(t)
+	labels := map[string]string{"app.kubernetes.io/managed-by": "openclaw-development"}
+	policy := openShellExternalHarnessEgressPolicy(state.openShellExternal, "oce-tenant", labels)
+	encoded, err := json.Marshal(policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed struct {
+		Metadata struct {
+			Name      string `json:"name"`
+			Namespace string `json:"namespace"`
+		} `json:"metadata"`
+		Spec struct {
+			PodSelector map[string]any `json:"podSelector"`
+			Egress      []struct {
+				To    []map[string]any `json:"to"`
+				Ports []map[string]any `json:"ports"`
+			} `json:"egress"`
+		} `json:"spec"`
+	}
+	if err := json.Unmarshal(encoded, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Metadata.Name != "allow-openshell-harness-egress" || parsed.Metadata.Namespace != "oce-tenant" {
+		t.Fatalf("unexpected policy identity: %s %s", parsed.Metadata.Namespace, parsed.Metadata.Name)
+	}
+	// Only Agent Gateway Pods are admitted, and only to the external gateway's
+	// translated endpoint address: the selectorless bridge Service has no Pods for
+	// the compute driver's pod-selector peer to match.
+	if !reflect.DeepEqual(parsed.Spec.PodSelector, map[string]any{
+		"matchLabels": map[string]any{"openclaw.dev/workload-role": "gateway"},
+	}) {
+		t.Fatalf("unexpected pod selector: %#v", parsed.Spec.PodSelector)
+	}
+	if len(parsed.Spec.Egress) != 1 ||
+		!reflect.DeepEqual(parsed.Spec.Egress[0].To, []map[string]any{{"ipBlock": map[string]any{"cidr": "203.0.113.10/32"}}}) ||
+		!reflect.DeepEqual(parsed.Spec.Egress[0].Ports, []map[string]any{{"protocol": "TCP", "port": float64(8443)}}) {
+		t.Fatalf("unexpected harness egress: %#v", parsed.Spec.Egress)
 	}
 }
 

@@ -234,3 +234,29 @@ func openShellExternalAddresses(endpoint string) ([]string, int, error) {
 	}
 	return cidrs, number, nil
 }
+
+// openShellExternalHarnessEgressPolicy admits Agent Gateway Pod egress to an
+// external OpenShell gateway. The compute driver's harness egress policy uses a
+// pod-selector peer from the providerHarness labels, but the external bridge
+// Service is selectorless and has no pods, so that peer matches nothing and the
+// tenant's default-deny blocks the agent gateway's harness connection. Most CNIs
+// (including k3d's kube-router) evaluate NetworkPolicy after the Service
+// ClusterIP is DNAT'd to the Endpoints, so the ipBlock must carry the endpoint
+// addresses, not the bridge's ClusterIP.
+func openShellExternalHarnessEgressPolicy(external *externalOpenShell, namespace string, labels map[string]string) map[string]any {
+	targets := make([]any, 0, len(external.addresses))
+	for _, cidr := range external.addresses {
+		targets = append(targets, map[string]any{"ipBlock": map[string]any{"cidr": cidr}})
+	}
+	return map[string]any{
+		"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
+		"metadata":    kubernetesMetadata("allow-openshell-harness-egress", namespace, labels),
+		"spec": map[string]any{
+			"podSelector": map[string]any{"matchLabels": map[string]string{
+				"openclaw.dev/workload-role": "gateway",
+			}},
+			"policyTypes": []string{"Egress"},
+			"egress":      []any{map[string]any{"to": targets, "ports": []any{map[string]any{"protocol": "TCP", "port": external.port}}}},
+		},
+	}
+}
