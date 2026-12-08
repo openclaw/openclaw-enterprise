@@ -20,6 +20,7 @@ import {
   isAllowedOpenShellGitBinary,
 } from "./repository-requests.ts";
 import {
+  githubRepositoryGitRequests,
   githubIssueCreationRequest,
   githubPullRequestCreationRequest,
   githubRepositoryReadRequests,
@@ -65,18 +66,7 @@ function checkedGrants(
 export function openShellRepositoryCredentialRequests(
   grants: readonly RepositoryNetworkGrant[],
 ): readonly DeploymentRequestMatch[] {
-  return checkedGrants(grants).flatMap((grant) => {
-    // Discovery may allow two service queries with the same generic method and path.
-    const requests = new Map(
-      openShellGitServiceRules(grant).map(({ allow }) => [allow.path, allow]),
-    );
-    return [...requests.values()].map(({ method, path }) => ({
-      binary: ANY_EXECUTABLE,
-      host: "github.com",
-      ports: [{ from: 443, to: 443 }],
-      requestPolicy: { type: "http" as const, method, path },
-    }));
-  });
+  return githubRepositoryGitRequests(checkedGrants(grants), { binary: ANY_EXECUTABLE });
 }
 
 /** Narrow admitted method/path bounds using the frozen Agent repository grants. */
@@ -119,7 +109,7 @@ export function narrowOpenShellRepositoryRoutes(
       return [];
     }
     // A retained revision keeps its `gh` route; it renders and withdraws as admitted.
-    const request = githubPullRequestCreationRequest(repository);
+    const request = githubPullRequestCreationRequest(repository, { binary: ANY_EXECUTABLE });
     const allowed = admitted.find((saved) =>
       isDeepStrictEqual(currentRepositoryRequest(saved), request),
     );
@@ -231,6 +221,8 @@ export function openShellRepositoryDeploymentPolicy(
   readonly idle: Readonly<Record<string, unknown>>;
   readonly generic: Readonly<Record<string, unknown>>;
   readonly combined: Readonly<Record<string, unknown>>;
+  readonly repositoryPublicRuleNames: ReadonlySet<string>;
+  readonly deploymentRuleBindings: ReadonlyMap<string, string>;
 } {
   const snapshot = revision.sandboxPolicy;
   const deployment = revision.credentialDeployment;
@@ -266,13 +258,12 @@ export function openShellRepositoryDeploymentPolicy(
     throw new Error("A generic network grant overlaps the Repository credential route.");
   }
   const activeBindingRefs = new Set(routes.map(({ binding }) => binding.bindingRef));
-  const { idle, admitted: generic } = stagedCredentialPolicies(
-    baseline,
-    revision,
-    snapshot,
-    activeBindingRefs,
-    nativeSourceOwner,
-  );
+  const {
+    idle,
+    admitted: generic,
+    repositoryPublicRuleNames,
+    deploymentRuleBindings,
+  } = stagedCredentialPolicies(baseline, revision, snapshot, activeBindingRefs, nativeSourceOwner);
   const genericNetworks = asRecord(generic.network_policies);
   if (!genericNetworks) {
     throw new Error("The admitted Sandbox network policy is unavailable.");
@@ -300,5 +291,11 @@ export function openShellRepositoryDeploymentPolicy(
       ],
     };
   }
-  return { idle, generic, combined: { ...generic, network_policies: networks } };
+  return {
+    idle,
+    generic,
+    combined: { ...generic, network_policies: networks },
+    repositoryPublicRuleNames,
+    deploymentRuleBindings,
+  };
 }

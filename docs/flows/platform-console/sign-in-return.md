@@ -1,7 +1,7 @@
 ---
 created: 2026-10-15
-updated: 2026-11-24
-last_updated_session: authoring-run/9f7e7f75-a9d9-41c1-9261-57b348b67fa5
+updated: 2026-12-07
+last_updated_session: authoring-run/56f72f53-2fe7-44d3-a532-68faac5bd104
 ---
 
 # Console sign-in and destination recovery
@@ -20,21 +20,23 @@ only after session admission and ends at ordinary Agent detail.
 
 ## Flow
 
+An ordinary visit starts at the session check. After password sign-in or a
+provider return, the Console also checks that the session matches this tab’s
+sign-in.
+
 ```mermaid
 graph TD
-  A["Open console route or recovery link"] --> B["Check session"]
-  B -->|Null result| C["Sign in"]
-  C --> B
-  B -->|Malformed reply| R["Show Session unavailable"]
-  R -->|Retry| B
-  B -->|Valid account and binding| D["Confirm session"]
-  D -->|page intent| E["Authorize page reads"]
-  D -->|Agent key| F["Resolve authorized Agent"]
-  F -->|allowed| E
-  F -->|unavailable| G["Select Agents"]
-  G --> E
-  E --> H["Render allowed page"]
+  A["Confirm this tab’s<br/>provider return"] -->|Confirmed| B["Check the<br/>browser session"]
+  A -->|Cannot confirm| C["Show sign-in"]
+  B -->|Missing or changed| C
+  B -->|Valid| D["Resolve the destination"]
+  D --> E["Check access and<br/>show the page"]
 ```
+
+If the session check is unavailable or the reply is malformed, **Retry**
+repeats that check before any private reads. For an Agent link, the Console
+resolves the key after confirming the session. If it cannot open the Agent,
+it falls back to the Agents list.
 
 ## Execution Trace
 
@@ -65,49 +67,86 @@ takes the status over in place while checking the session and announces
 and name. If the reply is malformed, the console shows **Session unavailable**
 and withholds private content and reads. **Retry** repeats the session check.
 
-`showLogin` reads `GET /api/auth/providers`; a true `google` flag adds its **Continue
-with Google** button, and discovery failure keeps password login. A true `oidc` flag adds a button
-labelled from `oidcSignIn.label` only when `oidcSignIn.authorizationUrl` is `https:`; its start
-URL must use that endpoint's origin and path, as Google's must use its fixed endpoint.
-An explicit `password: false` makes the form recovery-only and changes the
-provider-error advice from "use your password" to asking an administrator. The
-console keeps the password form behind **Recovery sign-in** while discovery is
-pending, so early focus or autofill cannot make it the default sign-in method.
-Selecting recovery opens the form immediately; a later discovery reply preserves
-that choice, its input, and keyboard focus. Discovery that permits passwords or
-fails shows the form without requiring the recovery action. If that action has
-keyboard focus, focus moves to Email when the form replaces it.
+`showLogin` reads `GET /api/auth/providers`. It offers Google first when
+`google` is true. If the controller supplies an `oidcProviders` array,
+`discoverOidcProviders` keeps the first valid entry for each route in server
+order. Each entry must have a valid key, label and HTTPS endpoint. Its route
+must be `oidc` or `oidc/<key>` for that key. Without an array, the Console
+still uses `oidc: true` and a valid `oidcSignIn` to show one OIDC button.
+Named sign-in requires a controller that advertises and serves the named routes.
 
-While sign-in is pending, the console ignores repeat password submissions and
-provider activations. Keyboard focus stays on the control that started the
-request unless the reader moves it. Generations reject late redirects. With
-`sessionBinding`, `loadPage`
-exchanges the button's stored `attemptId` once for its key. Tabs then send
-their pinned `x-occ-session-key`, so a replaced cookie yields login.
-A refused callback returns with `authError` and makes no exchange, so a failed
-exchange (`providerExchangeFailure`) reports a rate limit, an outage, the
-browser-origin check, a provider that the API no longer configures (`403`), or
-an attempt that expired or was replaced (`401`), never a refused identity.
-Password sign-in reports `429` with the `Retry-After` wait. The provider
-budgets send no `Retry-After`, so provider start and the exchange say to wait a
-minute. Each reports the origin check with its own text; every other password
-`400`, `401` or `403` keeps one message. On the API side, `sendAuthEndpoint`
-answers `429` with the wait and `503` with an outage message; every refusal
-keeps the endpoint's one message.
-When login interrupts a recognized console route, `navigation.mts` records its
-page, validated Namespace ID, recognized Agent version and tab, and a Secrets page
-link's validated Secret ID, without unrelated query parameters. Password
-sign-in carries that intent in the current view; external sign-in stores it in
-tab `sessionStorage` with the one-use attempt ID and a ten-minute limit. The
-console consumes it only after confirming that attempt and its session, and
-clears it on failure or logout. `showExpiredLogin` captures the validated current
-route before clearing private state on an API `401` or foreground session
-recheck. A null session result in `loadPage` also retains the requested route,
-including after a failed check. It says the session expired only when this tab
-had one: a mark in tab `sessionStorage`, set when a session resolves and cleared
-by logout, tells a reload after expiry from a first visit. Sign-in reauthorizes
-that destination; it never restores drafts or replays a mutation. A `403` remains
-an access denial and does not start login. The login page accepts no return URL.
+During discovery, **Recovery sign-in** opens the password form. Discovery
+preserves that choice, the input and keyboard focus. An explicit
+`password: false` reserves passwords for recovery, even if the Console
+cannot use any provider. In that case it asks the reader to contact an
+Installation administrator. If discovery permits passwords, omits the policy
+or fails, the form opens. If **Recovery sign-in** had focus, focus moves to Email.
+
+Each button posts to `/api/auth/providers/<route>/start`. The redirect must
+match the selected HTTPS origin and path and omit user information. Google
+uses a fixed endpoint. While a request is pending, the Console ignores repeat
+activation and keeps focus on the initiating control unless the reader
+moves it. A late response cannot redirect a different view.
+
+Before leaving, the Console sets the tab's `occ.console.signedIn` state to
+`provider`. It then saves the route, label, `attemptId`, time and validated
+destination in `occ.console.providerAttempt`. If it cannot save and read both
+values, it stays on the form and asks the reader to check site storage.
+
+On entry, `takeSignInReturn` checks the tab before reading the shared
+session. A recognized `authError` at the Console root shows sign-in even
+without an attempt. A matching route uses the saved label. Without an attempt,
+the Console can use a cached label for display. A conflicting route, ambiguous
+error, obsolete record or malformed attempt requires a fresh sign-in.
+
+The Console removes the attempt before exchange and keeps the tab state
+through confirmation. Only a return to the bare Console root can exchange
+the attempt. The tab posts its ID once to the selected route's `/result`
+endpoint. It sends the returned key as `x-occ-session-key` on the session
+check. **Retry** in this page keeps that key. A missing or different session
+requires a fresh sign-in. Exchange can fail because of a rate limit, outage,
+origin refusal, removed provider or expired attempt.
+
+A refusal discards the old destination and leaves the cookie alone. The tab
+now requires a fresh sign-in (`restart`). Even if that write fails, the earlier
+`provider` state without its attempt protects Back to the original login.
+If storage permits removal but refuses writes, the Console removes the current
+proof and keeps older records as evidence that this tab must restart.
+The fixed fragment `/console/login#restart-sign-in` protects reload of the
+refused entry when storage cannot record the refusal. With no earlier tab
+state it cannot protect other history entries. A bare root return after
+complete loss of tab state looks like an ordinary visit and can use the
+browser session.
+
+Password sign-in pins a supplied key. On a password-only Installation the
+reply can omit it. The Console then compares the session email with the
+normalized email it submitted before opening a page. This check cannot
+distinguish two sessions for the same account. After an interrupted password
+reply, an ordinary login can check the cookie on reload. A tab that must
+restart instead asks the user to sign in again.
+
+For a password rate limit (`429`), the Console shows the `Retry-After` wait.
+Provider limits omit that header, so the Console suggests waiting a minute.
+It explains an origin refusal separately. Other password refusals keep the
+same message to avoid disclosing account state.
+
+When login interrupts a recognized Console route, `navigation.mts` keeps
+the page, validated Namespace ID, recognized Agent version and tab, and a
+Secrets link's validated Secret ID. It drops unrelated query parameters.
+Password sign-in carries this destination in the current view. A new link
+can supply its own destination even if an older attempt remains or the tab
+cannot read storage. Unreadable storage requires a fresh sign-in. A refusal
+never uses a native fragment attached to the callback. A saved provider
+destination must still pass validation and have a numeric timestamp no
+more than ten minutes old and no later than the current time. The Console
+opens it only after session confirmation.
+
+Outside sign-in confirmation, a null session or an API `401` can retain a
+validated route across login. A tab that previously had a session reports
+expiry on a protected page. Logout clears the tab's signed-in mark and
+destination. Sign-in checks access again. It never restores drafts or
+replays a mutation. A `403` on a private read remains an access denial.
+The login page accepts no return URL.
 
 A native Agent recovery link can supply a 32-character lowercase hexadecimal key
 in the console root fragment. `loadPage` removes the fragment before sign-in and
@@ -116,10 +155,8 @@ confirmation with `GET /native-admin/return/:key`.
 A valid authorized response routes to ordinary Agent detail; failed or malformed
 responses open Agents, and a failed lookup says so once. The [native Agent host](../agent-native-admin.md) redirects
 a qualifying root or chat navigation here. Opening native chat still requires a separate user action.
-`authError=<provider>` shows a generic, one-time error. With Google or OIDC,
-`account-disabled` says the account is disabled and to ask
-an administrator to enable it; `provider-unavailable` and `unavailable` say to try again
-later. The
+The callback message directs a disabled account to an administrator.
+For a provider or service outage, it suggests trying later. The
 [authentication flow](../local-password-authentication.md#3-construct-session-authentication)
 owns the server side.
 
@@ -152,9 +189,15 @@ See the [parent flow](../platform-console.md#3-authorize-the-selected-page-resou
 
 The focused cases in `tests/browser/console.test.ts` exercise the console
 against controller sessions and resource reads, including a late startup observer
-after a native entry failure and during a pending session read. Their external provider exchange
-and recovery endpoint are modeled; they do not establish a deployed OAuth or
-native-gateway integration.
+after a native entry failure and during a pending session read. The two-tab
+cases use real password sessions. With writes blocked on the refused return,
+go Back through the provider to the original login before reloading. Only
+discovery should run in that login. The second tab must still read its Agent.
+With storage reads blocked, check that a new Agent or native link survives
+password sign-in. After a temporary session failure, **Retry** must keep
+the destination and any expected key without another exchange. These tests
+simulate provider responses and native recovery. They cannot verify a
+deployed provider or native gateway.
 
 The registered case “a session reply missing its binding blocks private reads
 until Retry” in `tests/browser/console-refocus-focus.test.ts` checks that a
@@ -171,6 +214,10 @@ reads. After **Retry**, Namespace and Agent reads carry the confirmed binding.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-07 13:00: Show the sign-in and session checks before destination recovery. (authoring-run/56f72f53-2fe7-44d3-a532-68faac5bd104 - 0db22fdc29a8c44d3ced669fc738caf3f8830b3c)
+
+- 2026-12-07 10:53: Explain how the Console confirms sign-in across Back, reload and storage failures. (authoring-run/5ad6db94-60b5-44dd-82a6-279a905820cb - 0db22fdc29a8c44d3ced669fc738caf3f8830b3c)
 
 - 2026-11-24 10:03: Distinguish the session cookie and origin checks for sign-in and sign-out. (authoring-run/9f7e7f75-a9d9-41c1-9261-57b348b67fa5 - 265dfda012f6c161342bcc7a2f6c98d6fe0b919f)
 

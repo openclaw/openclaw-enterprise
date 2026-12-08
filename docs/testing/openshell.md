@@ -56,6 +56,51 @@ call, use [Linear tool-use qualification](#linear-tool-use-qualification).
 The [archived OpenShell scenario](https://github.com/openclaw/openclaw-enterprise/blob/bfe2cc4cac1ba1de94a471a0c24e1f47ef0247db/tests/integration/openshell-plugin-install-real.test.ts)
 used the retired Credential Gateway fixture.
 
+## Create draft pull requests
+
+Run the [pull request test](../../scripts/ci/test-suites/openshell-token-service-pull-request-agent.json)
+once per Dedicated Harness on an approved disposable Installation. Reserve
+the test repository for this run through cleanup. Another writer could change
+a draft after the final check.
+
+Use the selected Harness image. The following inputs have the
+`OCC_TEST_OPENSHELL_TOKEN_SERVICE_GIT_AGENT_` prefix.
+
+- Set `PR_HARNESS` to `codex` with a ready Codex OAuth Source or `openclaw`
+  with a ready static OpenAI Source. For Codex, also set `MODEL_BINARY` and
+  `MODEL_HOST` as for the native Git test.
+- Enroll a shared Git Source for two approved private repositories with
+  `contents: write` and `pull_requests: write`. Wait for the Source to be
+  ready. Set `SHARED_GIT_SOURCE_ID` to its ID.
+  Set `DISPOSABLE_WRITE_REPOSITORY` to the target `owner/name` and
+  `ALLOWED_REPOSITORY_REF` to its reference. Set `DENIED_REPOSITORY_REF`
+  to the sibling reference. The Agent gets Read access to that repository.
+- Point `PR_OBSERVER_APP_INPUT_DIR` at the GitHub observer directory.
+  Its private `registry.json` must identify only the disposable repository.
+  Keep `private-key.pem` on the test host.
+
+```sh
+node scripts/ci/run-tests.ts run openshell-token-service-pull-request-agent --lifecycle complete \
+  --attempt "${PRIVATE_FRESH_ATTEMPT:?}"
+```
+
+The observer prepares a branch and file change for each turn. The same Agent
+opens the first draft with `curl`. The second turn specifies only the goal,
+title, body, head and base. For each turn the test checks a fresh OpenShell
+allow decision and the exact draft on GitHub. The second reply must link to
+its draft.
+
+A lost reply can leave the Agent running. Before cleanup, confirm the Agent
+has stopped with no active revision, its original Sandbox has stopped and
+the GitHub Provider has detached. If uncertain, keep both branches and drafts.
+
+Check each branch separately. Require confirmed creation and the exact
+prepared commit. If the Agent never tried to publish, require no pull requests.
+Otherwise, even with a lost reply, require one matching draft. Keep the
+branch if that draft is missing, ambiguous or changed. The test
+checks the draft again before closing it and deletes the branch only if
+the commit still matches.
+
 ## Linear tool-use qualification
 
 The opt-in `openshell-linear-read` scenario boots the shipped Kubernetes and

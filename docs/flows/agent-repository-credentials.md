@@ -1,7 +1,7 @@
 ---
 created: "2026-09-18"
-updated: "2026-12-06"
-last_updated_session: "authoring-run/913380e3-d6b1-4bd8-826f-73d2fad5b043"
+updated: "2026-12-07"
+last_updated_session: "authoring-run/eff5aef4-4ca0-4db9-bb99-ed5941b4f42f"
 ---
 
 # Agent repository credential flow
@@ -171,22 +171,20 @@ can also register programmatically.
 identity and grants. Legacy sessions include the configured deadline.
 `validateRepositoryBrokerNetworkProxy` rejects Codex settings that block the broker.
 
-`apps/controller/src/composition/openshell-credential-admission.ts:prepareOpenShellRepositorySource`
-reuses a ready GitHub App Source only for an exact repository set; issuance drops
-unreachable permissions. `admitOpenShellRepositoryCredentials` adds PR creation for every process for
-[eligible Write targets](../reference/repository-credentials/access-levels.md#pull-request-creation)
-when the Agent reads every Source repo. On a live GitHub App account with OCC
-TokenService, a reviewed Agent with Write on every repository on the token
-can also create issues if the App permits Issues write. OpenShell and Box
-admit `POST /repos/{owner}/{repo}/issues`. Box needs the GitHub API endpoint. GitHub handles
-all issue fields, including parent links. Verify uncertain writes before retrying.
-Eligible OpenShell and Box revisions can [read private issues and pull requests](../reference/repository-credentials/access-levels.md#reading-private-issues-and-pull-requests)
-on `/repos/{owner}/{repo}/{issues,pulls}/**` (plus `/repositories/{id}/{issues,pulls}/**` for pagination links).
-OCC freezes Source and rules. Worker and Proxy
-enforce them. OCC renewal rechecks attached recipients' saved access (`resolveGitHubAdmittedRepository`)
-and withdrawals fail-closed: on downgrade or Client switch, renewal pauses
+`apps/controller/src/composition/github-repository-admission.ts:prepareGitHubRepositorySource`
+reuses a ready Source only for an exact repository set and requests only reachable
+permissions. `admitGitHubRepositoryCredentials` owns shared eligibility and GitHub
+request assembly for OpenShell and Box. Driver helpers select executable or
+whole-Agent subjects, API availability, egress mode and admission-only opt-outs.
+Native compilers retain enforcement and withdrawal.
+
+The [access-level reference](../reference/repository-credentials/access-levels.md)
+owns publication, issue, read and download conditions. OCC freezes the Source and
+requests. Worker and token delivery use the same admission function to recheck
+current authority without expanding saved requests. Verify uncertain writes before
+retrying. On downgrade or Client switch, renewal pauses
 (`git-source.delivery-recipient-warning`), queues `withdrawFinite` if missing, and
-resumes after detachment (independent per-peer refresh is tracked as a follow-up).
+resumes after detachment. Independent per-peer refresh remains a follow-up.
 
 Ownership changes after approval lookup return 503. Unbound deploys recheck
 their Driver. Denial or changed bindings or scope block admission.
@@ -281,11 +279,12 @@ Codex checks the named profile at thread start, resume, fork and turns.
 ### 5. Authenticate native Git and route GitHub CLI commands
 
 `projectGatewayRevision` disables bundled `github` for Dedicated TokenService Git.
-Compute loads `github-repository-rest` from `/usr/local/lib/oce/skills` when
-the Source grant permits issue or pull request creation or private reads.
-It remaps `github` selections. Both Harnesses use the catalog. Codex calls
-`skills_read`. The binding supplies the placeholder.
-A retained revision with the skill keeps its ConfigMap.
+For issue creation, pull request creation or private reads, Compute maps
+`github` to `github-repository-rest` in `/usr/local/lib/oce/skills`.
+With Box, both Pods copy the skills to `/home/node/.oce/skills` so the
+Gateway can list the path that the Shell reads. [Retire managed Box revisions
+before replacing the controller](../guides/integrations/build-strands-box-companion.md#upgrade-or-roll-back-the-image-pair).
+Codex calls `skills_read`. The binding supplies the placeholder.
 
 Configuration routes canonical HTTPS hosts to the Gateway. The helper checks
 host, path, generation and deadline before returning a bearer.
@@ -389,6 +388,9 @@ See [repository credential tests](../testing/repository-credentials.md).
 
 ## Changelog
 
+- 2026-12-07 23:57: Consolidate GitHub admission and preserve Driver-specific request scopes. (authoring-run/eff5aef4-4ca0-4db9-bb99-ed5941b4f42f - 45525d29fc49348e8aa97db2f76f121643baaaae)
+
+- 2026-12-07 00:12: Trace Box skill copies. (authoring-run/304fd23c-463b-4e60-8f98-80d6b6ef33f5 - 2c53f2c50030ecd2a54e8f5594923bec56e2d9d1)
 - 2026-12-06 17:06: Clarify Git delivery and withdrawal. (authoring-run/913380e3-d6b1-4bd8-826f-73d2fad5b043 - e67c0f6ed89faa8e563e35dc6bcdaa5d94eeb5fb)
 - 2026-12-04 23:45: Explain when Compute loads the GitHub REST skill for Source grants. (authoring-run/a078fc36-c196-4fa5-898a-090572529bbd - 8e16945c9ed3cb0a857b7423ede9528dedf5aa96)
 - 2026-12-04 23:40: Trace conflict recovery for overlapping repository removals. (authoring-run/60ded7a9-af9d-4fc4-a84a-a2adcc37e7c7 - 0c9e14893f3d6c18c0c8dc9e3398b5d2d6619e33)

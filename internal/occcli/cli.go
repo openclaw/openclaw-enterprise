@@ -791,9 +791,10 @@ func (app *application) agentCommand() *cobra.Command {
 			"\"occ agent recover-first-deployment --help\". Use the original caller,\n" +
 			"Installation, Namespace and deployment inputs. A missing receipt can mean\n" +
 			"the request is still in progress.\n\n" +
-			"If ordinary deploy times out, OCC may still create the revision. Do not retry\n" +
-			"while the outcome is unknown. Run \"occ agent revisions ID\". If you can identify\n" +
-			"your revision, run \"occ agent deployment-status ID REVISION_ID\".",
+			"If ordinary deploy times out, loses the reply, or returns HTTP 408 or 5xx,\n" +
+			"OCC may still create the revision. Do not retry while the outcome is unknown,\n" +
+			"even after a Retry-After delay. Run \"occ agent revisions ID\". If you can\n" +
+			"identify your revision, run \"occ agent deployment-status ID REVISION_ID\".",
 		Args: idArgs(agentIDArg),
 		RunE: func(command *cobra.Command, args []string) error {
 			namespace, err := app.requiredNamespace()
@@ -825,13 +826,7 @@ func (app *application) agentCommand() *cobra.Command {
 			}
 			revision, err := client.DeployAgent(namespace, args[0], overrides)
 			if err != nil {
-				if lostMutationReply(err) || errors.Is(err, occclient.ErrInvalidDeploymentResponse) {
-					notices := command.ErrOrStderr()
-					fmt.Fprintln(notices, "Deployment outcome is unconfirmed. Another deploy can create a second revision.")
-					fmt.Fprintf(notices, "Keep the same connection options and use these read-only commands, replacing REVISION_ID with the matching revision ID.\n  occ --namespace %s agent revisions %s\n  occ --namespace %s agent deployment-status %s REVISION_ID\n", namespace, args[0], namespace, args[0])
-					fmt.Fprintln(notices, "Your request may still commit, permissions may hide its revision, or another caller may deploy concurrently. Leave the outcome unresolved if you cannot identify your revision.")
-				}
-				return err
+				return ordinaryDeployFailure(command.ErrOrStderr(), namespace, args[0], err)
 			}
 			if err := app.printItems(revision, false, []column{
 				{title: "ID", key: "id"},
@@ -1202,7 +1197,7 @@ func revisionSummary(client *occclient.Client, namespace, agentID, revisionID st
 }
 
 // A lost connection or interrupted request can leave a mutation unconfirmed.
-// HTTP responses and certificate errors do not trigger recovery guidance.
+// Each command handles HTTP responses separately.
 func lostMutationReply(err error) bool {
 	var op *net.OpError
 	if errors.As(err, &op) {
@@ -1210,6 +1205,20 @@ func lostMutationReply(err error) bool {
 	}
 	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+}
+
+func ordinaryDeployFailure(notices io.Writer, namespace, agentID string, err error) error {
+	var unconfirmed *occclient.UnconfirmedDeployError
+	if !errors.As(err, &unconfirmed) && !lostMutationReply(err) && !errors.Is(err, occclient.ErrInvalidDeploymentResponse) {
+		return err
+	}
+	fmt.Fprintln(notices, "Deployment outcome is unconfirmed. Do not retry yet. Another deploy can create a second revision.")
+	if unconfirmed != nil && unconfirmed.RequestID != "" {
+		fmt.Fprintf(notices, "Agent audit lookup hint (request ID %s)\nIf you trust this OCC reply, ask an authorized reader to check the deployment event. A missing event does not make retrying safe.\n", unconfirmed.RequestID)
+	}
+	fmt.Fprintf(notices, "Keep the same connection options and use these read-only commands, replacing REVISION_ID with the matching revision ID.\n  occ --namespace %s agent revisions %s\n  occ --namespace %s agent deployment-status %s REVISION_ID\n", namespace, agentID, namespace, agentID)
+	fmt.Fprintln(notices, "Your request may still commit, permissions may hide its revision, or another caller may deploy concurrently. Leave the outcome unresolved if you cannot identify your revision.")
+	return err
 }
 
 func (app *application) firstDeploymentRecoveryNotice(notices io.Writer, namespace, agentID string, intent occclient.FirstDeploymentIntent, err error, overridesFile string) {
