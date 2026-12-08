@@ -255,6 +255,7 @@ test(
         id: `rev-setup-lock-${number}-${randomUUID()}`,
         namespaceId: namespace.id,
         agentId,
+        development: true,
         revision: number,
         backendId: null,
         configurationId: `cfg-setup-lock-${randomUUID()}`,

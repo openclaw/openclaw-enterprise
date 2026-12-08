@@ -5,6 +5,7 @@ import pg from "pg";
 
 import { KubernetesObjectApi } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import { createControllerWorker } from "../../apps/controller/src/worker.ts";
+import { installationSettingFailureCode } from "../../apps/controller/src/startup-failure.ts";
 import { ResourceStateConflictError } from "../../packages/occ/src/index.ts";
 import { createDedicatedDeployKubernetesFixture } from "../conformance/kubernetes-dedicated-deploy-fixture.ts";
 import { authenticatedHeaders, signInToControllerApp } from "../helpers/auth-session.ts";
@@ -69,6 +70,8 @@ test(
           : {
               id: "credential-proxy-restart-workspace",
               name,
+              // Stop can confirm an absent Sandbox only in an active, owned Workspace.
+              phase: "WORKSPACE_PHASE_ACTIVE",
               labels: {
                 "app.kubernetes.io/managed-by": "openclaw-enterprise",
                 "openclaw.dev/namespace-id": id,
@@ -295,7 +298,17 @@ test(
 
     const refuseOtherSelectors = async () => {
       for (const selector of [null, losing.proxyId]) {
-        const reject = { name: ResourceStateConflictError.name, message: restoreOwner };
+        // The API and Worker start-up logs name this refusal by its code.
+        const reject = (error: unknown) => {
+          assert.ok(error instanceof Error);
+          assert.equal(error.name, ResourceStateConflictError.name);
+          assert.match(error.message, restoreOwner);
+          assert.equal(
+            installationSettingFailureCode(error.message),
+            "CREDENTIAL_PROXY_SELECTION_CONFLICT",
+          );
+          return true;
+        };
         await assert.rejects(
           async () => (await startApi(await loadDrivers(selector))).close(),
           reject,

@@ -37,8 +37,8 @@ import { fixtureOAuthIssuer } from "./oauth-issuer.ts";
 import {
   createOpenShellTokenServiceInstallationConfiguration,
   createOpenShellKubernetesFixture,
-  waitForOpenShellRevisionActivation,
 } from "./openshell-kubernetes-real.mjs";
+import { observeOptionalActivation } from "./openshell-optional-activation.ts";
 import { createPostgresAgentApp } from "./postgres-agent-app.mjs";
 import { databaseUrl } from "./postgres-database.mjs";
 import { temporaryDirectory } from "./temporary-directory.ts";
@@ -61,7 +61,10 @@ function endpoints(policy: unknown) {
   return networkEntries(policy).map(({ endpoint }) => endpoint);
 }
 
-export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): Promise<void> {
+export async function verifyOpenShellOptionalPluginWithdrawal(
+  t: TestContext,
+  reportAt: "read" | "cleanup" = "read",
+): Promise<void> {
   assert.ok(
     databaseUrl,
     "The native withdrawal scenario requires a migrated disposable PostgreSQL database.",
@@ -82,7 +85,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
     openShellSupervisorImage: process.env.OCC_TEST_OPENSHELL_SUPERVISOR_IMAGE,
     openShellHelmPath: process.env.OCC_TEST_OPENSHELL_HELM,
     openShellHelmChart: process.env.OCC_TEST_OPENSHELL_HELM_CHART,
-    openShellWorkspaceHelmChart: process.env.OCC_TEST_OPENSHELL_WORKSPACE_HELM_CHART,
+    openShellChartVersion: process.env.OCC_TEST_OPENSHELL_CHART_VERSION,
     signal: t.signal,
   });
   assert.equal(process.env.OCC_TEST_OPENSHELL_HARNESS, "openclaw");
@@ -94,26 +97,32 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   const platformNamespace = `oce-optional-${randomUUID().slice(0, 8)}`;
   const resources: {
     tenantNamespace?: string;
+    managedGatewayStarted?: boolean;
     worker?: ReturnType<typeof createControllerWorker>;
+    finishActivation?: () => void;
   } = {};
   t.after(async () => {
     await resources.worker?.stop();
-    if (resources.tenantNamespace) {
-      await fixture.kubectl(
-        "delete",
-        "namespace",
-        resources.tenantNamespace,
-        "--ignore-not-found=true",
-        "--wait=false",
-      );
+    try {
+      if (resources.tenantNamespace && resources.managedGatewayStarted) {
+        await fixture.removeManagedOpenShellGateway(resources.tenantNamespace);
+      }
+    } finally {
+      for (const namespace of [resources.tenantNamespace, platformNamespace]) {
+        if (namespace) {
+          await fixture.kubectl(
+            "delete",
+            "namespace",
+            namespace,
+            "--ignore-not-found=true",
+            "--wait=false",
+          );
+        }
+      }
     }
-    await fixture.kubectl(
-      "delete",
-      "namespace",
-      platformNamespace,
-      "--ignore-not-found=true",
-      "--wait=false",
-    );
+    if (!t.signal.aborted) {
+      resources.finishActivation?.();
+    }
   });
   await fixture.kubectl("create", "namespace", platformNamespace);
   const gateway = await createEnvoyWorkspaceGatewayPlan(t, { platformNamespace }, fixture);
@@ -166,6 +175,15 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   const backend = asRecord((startup.backend as unknown[])[0])!;
   const sandbox = asRecord(asRecord(drivers.sandbox)?.configuration)!;
   const sandboxKubernetes = asRecord(sandbox.kubernetes)!;
+  // The MCP and skill turns share a node with retained session workers. The second
+  // turn can OOM-kill the Harness at 2 GiB. OpenShell copies its budget from Compute.
+  const computeResources = configuration.drivers.compute.configuration.resources;
+  computeResources.agent.limits.memory = "6Gi";
+  const agentResources = asRecord(sandboxKubernetes.agentResources)!;
+  asRecord(agentResources.limits)!.memory = computeResources.agent.limits.memory;
+  // Allow 6 GiB for the Harness, 4 GiB for the Agent Gateway, 2 GiB for the
+  // OpenShell Gateway and 1 GiB for the supervisor.
+  Object.assign(computeResources.namespace.quota, { "limits.memory": "13Gi" });
   Object.assign(drivers, {
     plugin: [{ id: "occ-plugin", configuration: {} }],
   });
@@ -191,7 +209,6 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
     gateway.nativeOptions.gatewayAuth.trustedProxies;
   sandbox.gateway = {};
   sandboxKubernetes.serviceAccount = { mode: "gatewayConfigured" };
-  Reflect.deleteProperty(asRecord(sandboxKubernetes.sandboxDataMount)!, "claimName");
   const initial = await loadInstallationFile(t, configuration, { environment });
   assert.ok(initial);
   controller.registerDriver(initial.secretDriver);
@@ -208,13 +225,18 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   const tenantNamespace = kubernetesNamespaceName(namespace.id);
   resources.tenantNamespace = tenantNamespace;
   assert.equal((await initial.computeDriver.ensureNamespace(namespace)).namespaceReady, true);
+  resources.managedGatewayStarted = true;
   await fixture.installOpenShellGateway(tenantNamespace, {
-    sandboxServiceAccountName: "openshell-sandbox",
     upstreamProxy: {
       ...peer.upstreamProxy,
       noProxy: ["api.openai.com", ".svc.cluster.local", "localhost", "127.0.0.1"].join(","),
     },
   });
+  const removeSupervisorRoute = await fixture.allowManagedSupervisorRoute(
+    tenantNamespace,
+    gateway.routing,
+  );
+  t.after(removeSupervisorRoute);
   const forward = await fixture.startOpenShellGatewayPortForward(tenantNamespace);
   t.after(() => forward.stop());
   backend.configuration = {
@@ -482,15 +504,24 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   );
   const service = new GrpcOpenShellGatewayClient({ endpoint: forward.url });
   t.after(() => service.close());
+  // Keep the existing five attempts and bind the observation to this Worker's budget.
+  const maxAttempts = 5;
+  const activation = observeOptionalActivation({
+    namespaceId: admitted.namespaceId,
+    agentId: admitted.agentId,
+    revisionId: admitted.id,
+    maxAttempts,
+  });
   const worker = createControllerWorker({
     pool: new pg.Pool({ connectionString: databaseUrl }),
     drivers: runtime,
     pollIntervalMs: 100,
-    emit() {},
+    maxAttempts,
+    emit: activation.emit,
   });
   resources.worker = worker;
   await worker.start();
-  await waitForOpenShellRevisionActivation(
+  await activation.wait(
     (description, read) => waitFor(description, read, { timeoutMs: 180_000, intervalMs: 500 }),
     {
       request: async (method, path) => {
@@ -509,13 +540,54 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
       },
       agentPath,
       revisionId: revision.id,
+      // The Worker publishes the active ID before creating the credential-backed chat route.
+      requireDeploymentSuccess: true,
       reportDeploymentStatusOnTimeout: true,
     },
+    reportAt === "cleanup"
+      ? (report) => {
+          resources.finishActivation = report;
+        }
+      : undefined,
   );
   assert.ok(runtime.sandboxDriver.harnessResource);
+  // Gateway and logical Workspace stay in the tenant's scope. Only OpenShell
+  // places the Harness and its claim in the separate managed namespace.
+  const harnessNamespace = fixture.managedHarnessNamespace(tenantNamespace);
+  const harness = await fixture.waitForManagedHarnessPod(harnessNamespace, admitted);
+  const managedSandbox = await fixture.waitForManagedSandbox(tenantNamespace, agent.id);
+  fixture.assertManagedHarnessBinding(harnessNamespace, admitted, managedSandbox, harness);
+  await fixture.requireManagedWorkspaceClaim(harnessNamespace, harness);
   const target = runtime.sandboxDriver.harnessResource({
     namespace: sandboxContext.namespace,
     revision: admitted,
+  });
+  // Activation can precede Envoy's observation of the revision-scoped chat route.
+  await fixture.waitFor("accepted revision chat route", async () => {
+    const routes = (await fixture.resources("httproutes", tenantNamespace)) ?? [];
+    return routes.map(asRecord).find((route) => {
+      const metadata = asRecord(route?.metadata);
+      const status = asRecord(route?.status);
+      return (
+        typeof metadata?.name === "string" &&
+        metadata.name.startsWith("chat-") &&
+        asRecord(metadata.annotations)?.["openclaw.dev/agent-revision-id"] === revision.id &&
+        Array.isArray(status?.parents) &&
+        status.parents.some((entry) => {
+          const parent = asRecord(entry);
+          const reference = asRecord(parent?.parentRef);
+          return (
+            reference?.name === gateway.routing.gatewayName &&
+            reference.namespace === gateway.routing.gatewayNamespace &&
+            Array.isArray(parent?.conditions) &&
+            parent.conditions.some(
+              (condition) =>
+                asRecord(condition)?.type === "Accepted" && asRecord(condition)?.status === "True",
+            )
+          );
+        })
+      );
+    });
   });
   const submit = (method: string, path: string, body: unknown) => inject(method, path, body, app);
   // Keep all three results visible, even if another runtime check fails.
@@ -525,11 +597,10 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   await t.test("MCP policy forwards the selected tool and blocks the excluded tool", async () => {
     // The receiver accepts both names. A scripted call tries the unselected name under
     // the same credential, to prove enforcement beyond the tools advertised to the model.
-    const pod = await fixture.waitForProviderHarnessPod(tenantNamespace, admitted);
-    const workerName = asRecord(asRecord(pod)?.metadata)?.name;
+    const workerName = asRecord(asRecord(harness)?.metadata)?.name;
     assert.ok(typeof workerName === "string" && workerName.length > 0);
     const podExec = (...args: string[]) =>
-      fixture.kubectl("exec", "-n", tenantNamespace, workerName, "-c", "agent", "--", ...args);
+      fixture.kubectl("exec", "-n", harnessNamespace, workerName, "-c", "agent", "--", ...args);
     const workerDirectory = async (variable: string) => {
       const value = (
         await podExec(
@@ -582,7 +653,7 @@ export async function verifyOpenShellOptionalPluginWithdrawal(t: TestContext): P
   await t.test("The mixed package mounts and runs the imported skill", async () => {
     await verifyImportedSkill({
       fixture,
-      tenantNamespace,
+      harnessNamespace,
       gatewayNamespace: tenantNamespace,
       revision: admitted,
       agentId: agent.id,

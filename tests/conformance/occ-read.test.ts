@@ -15,7 +15,6 @@ import {
   registerAndSelectDrivers,
 } from "../helpers/development.ts";
 import { grantRole } from "../helpers/iam-grants.ts";
-import { createTestSecretDriver } from "../helpers/secret-driver.ts";
 
 const installation = Object.freeze({
   id: "installation-read-test",
@@ -51,7 +50,6 @@ async function createFixture() {
       namespace: ["read", "create"],
       agent: ["read", "create", "update", "deploy"],
       agent_revision: ["read"],
-      secret: ["create", "operate"],
       configuration: ["create", "read"],
     },
   });
@@ -68,8 +66,7 @@ async function createFixture() {
     id: "compute-read-test",
     implementation: "deterministic-read-test",
   };
-  const secretDriver = createTestSecretDriver();
-  registerAndSelectDrivers(controller, [iam, configurationDriver, compute, secretDriver]);
+  registerAndSelectDrivers(controller, [iam, configurationDriver, compute]);
 
   const namespaceA = await controller.createNamespace("principal-admin", { name: "Namespace A" });
   const namespaceB = await controller.createNamespace("principal-admin", { name: "Namespace B" });
@@ -103,33 +100,22 @@ async function createFixture() {
     await state.namespaces.transitionNamespaceStatus(namespaceB.id, "provisioning", "ready");
   });
   for (const agent of [agentA, hiddenAgentA, agentB]) {
-    const secret = await controller.createSecret("principal-admin", {
-      namespaceId: agent.namespaceId,
-      name: `harness-${agent.id}`,
-      value: "synthetic-harness-key",
-    });
     iamState.identities.push({
       kind: "service_principal",
       id: agent.servicePrincipalId,
       namespaceId: agent.namespaceId,
       agentId: agent.id,
     });
-    grantRole(iamState, agent.servicePrincipalId, {
-      id: `role-${agent.id}`,
-      namespaceId: agent.namespaceId,
-      permissions: { secret: ["operate"] },
-      resource: { kind: "secret", id: secret.id },
-    });
     await controller.updateAgent("principal-admin", {
       namespaceId: agent.namespaceId,
       agentId: agent.id,
       configurationId: agent.configurationId,
-      harnessAuth: { method: "api_key", source: secret.ref },
+      harnessAuth: { method: "runtime" },
     });
   }
   const revisionA = await controller.deployAgent(
     "principal-admin",
-    { namespaceId: namespaceA.id, agentId: agentA.id },
+    { development: true, namespaceId: namespaceA.id, agentId: agentA.id },
     resolveApprovedDevelopmentHarness,
   );
   const nextConfigurationA = await controller.createConfiguration("principal-admin", {
@@ -144,12 +130,12 @@ async function createFixture() {
   });
   const hiddenRevisionA = await controller.deployAgent(
     "principal-admin",
-    { namespaceId: namespaceA.id, agentId: agentA.id },
+    { development: true, namespaceId: namespaceA.id, agentId: agentA.id },
     resolveApprovedDevelopmentHarness,
   );
   const revisionB = await controller.deployAgent(
     "principal-admin",
-    { namespaceId: namespaceB.id, agentId: agentB.id },
+    { development: true, namespaceId: namespaceB.id, agentId: agentB.id },
     resolveApprovedDevelopmentHarness,
   );
 

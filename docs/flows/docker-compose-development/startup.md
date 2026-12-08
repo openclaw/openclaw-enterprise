@@ -1,6 +1,6 @@
 ---
 created: 2026-09-09
-updated: 2026-12-04
+updated: 2026-12-07
 last_updated_session: authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82
 ---
 
@@ -39,7 +39,7 @@ graph TD
   F2 -- "Yes" --> F3["<b>Expose browser endpoint</b><br/>Loopback HTTPS console and Agent hosts"]
   F3 --> F4["<b>Admit exact browser origin</b><br/>Trusted bridge peer only"]
   F4 --> R
-  F3 --> H["<b>Own Workspace</b><br/>OpenShell operator mode"]
+  F3 --> H["<b>Own Workspace</b><br/>OpenShell managed workspace"]
   E --> R
   R -- "Validated cni0 source" --> G
   R -- "Deadline or query failure" --> X["<b>Fail startup</b><br/>Skip Installation writing"]
@@ -64,10 +64,10 @@ graph TD
 
 Build `bin/occ` with `pnpm cli:build`; arguments after `--` go to Compose.
 [Step 12](#12-select-kubernetes-development-and-preserve-cleanup-ownership) covers Kubernetes Compute.
-Compose Kubernetes requires Node without a Sandbox Driver.
+Compose Kubernetes preflights `k3d` and `kubectl` (plus `helm` with a Sandbox Driver); neither Kubernetes profile requires host `node` for `workspace-write` verification.
 
 Engine and Compose probes select Docker or Podman despite `docker` aliases.
-Docker Compute on Podman pins `podman-compose` and requires `yq` v4; Compose
+Docker Compute on Podman pins `podman-compose` and converts rendered YAML via hidden `occ dev yaml-to-json` (`go.yaml.in/yaml/v3`, no external `yq`); Compose
 Kubernetes honors `PODMAN_COMPOSE_PROVIDER` (`docker-compose` then
 `podman-compose`), uses absolute paths, omits `--project-directory`, and cleans
 up directly via Podman. On Linux without `CONTAINER_HOST` or
@@ -123,9 +123,9 @@ created browser TLS directory on write or ownership failure. With
 `compose.native-admin.yaml`, `dev-up` calls `prepare-bootstrap-mounts --browser-tls`
 (`internal/occdev/bootstrap_mounts.go:PrepareBrowserTLSMounts`).
 `prepareServiceMounts` assigns disposable bootstrap and TLS copies to each
-reader's UID/GID; `internal/occdev/command.go:invokeComposeCommand` runs
-`build` per reader before `up --no-start --no-build --no-deps` (omitting
-redundant `--build`). `composeServiceContainerID` requires one match: Docker
+reader's UID/GID, sequencing `build` per reader before
+`up --no-start --no-build --no-deps` through
+`internal/occdev/command.go:invokeComposeCommand` (omitting redundant `--build`). `composeServiceContainerID` requires one match: Docker
 queries the service; standalone `podman-compose` filters `ps --format json` by
 `Service` or service label. From mount preparation onward, failures retain the
 directory; originals stay host-owned (`0600`). Compose mounts bootstrap-only
@@ -190,8 +190,11 @@ PostgreSQL, and reauthorizes the actor before Compute. Only it has engine access
 
 Before tools or state creation, `upK3d` requires a Namespace DNS label (`<= 63`
 chars); cleanup accepts longer historical names after checking ownership.
-`upK3d` preflights `k3d`, `kubectl`, `helm`, `python3`, `yq` v4 (`-o=json`),
-`git`, and (Sandbox `none`) `node`.
+`upK3d` preflights `k3d`, `kubectl`, `helm`, and `git` without host `node`
+(including Sandbox `none` `workspace-write` verification). Local
+managed channel egress is disabled by default (`OCC_DEVELOPMENT_CHANNEL_EGRESS=1`
+opts in using the pinned Envoy Gateway `gateway_k3d.go` installs), so `occ dev up`
+does not call `scripts/setup-channel-egress` and requires neither `python3` nor `yq`.
 
 Both k3d profiles use legacy iptables. On Linux sharing the host kernel,
 `internal/occdev/iptables_k3d.go:checkLegacyNATTable` checks legacy iptables and
@@ -225,13 +228,19 @@ profile and reports workspace-write proof not applicable/not performed. Startup
 does not verify containment; real Agent QA must. Requires Sandbox `none`;
 presets are unchanged. See [development verification](../../guides/deploy/codex-sandbox.md#explicit-container-only-development-verification).
 
-In default workspace-write mode, before Installation,
-`scripts/prepare-development-codex-seccomp.ts` probes
-`RuntimeDefault` in a credential-free Pod. Confirmed denial triggers
-[verified, content-addressed Localhost profile derivation](../../guides/deploy/local-kubernetes-development.md#start-the-profile).
-Failure triggers cluster rollback. On readiness failure, writable stderr receives
-`OCE_CODEX_SECCOMP_READINESS_FAILURE` before cleanup with operation
-`runtime-default-pod-readiness` and a recognized waiting reason or `null`.
+In default workspace-write mode, before Installation, the in-process Go preparer
+(`internal/occdev/codex_seccomp_k3d.go`, embedding `codex_sandbox_probe.sh`)
+validates owned single-node k3d state and probes `RuntimeDefault` in an ephemeral
+Namespace with a credential-free Pod. Confirmed denial triggers
+[content-addressed `Localhost` profile derivation](../../guides/deploy/local-kubernetes-development.md#start-the-profile)
+(`codex_seccomp_profile.go`), create-only `ln` install, CRI policy equality,
+confinement and missing-profile fail-closed checks, and private
+`codex-seccomp-provenance.json`. Before cleanup, non-canceled failures emit
+`OCE_CODEX_SECCOMP_READINESS_FAILURE` (`runtime-default-pod-readiness` plus
+allowlisted reason or `null`) or `OCE_CODEX_SECCOMP_PROBE_FAILURE` via
+SIGPIPE-safe, 250 ms-bounded pipe/socket writes. Cleanup uses a fresh context to
+delete the Namespace (`--wait=true`) and `codex-seccomp-*` scratch directory,
+preserving primary errors; failure triggers rollback.
 
 Startup awaits Gateway, certificate and proxy Pods. Envoy sources must match the
 node's Pod CIDR; tenant ingress admits only the Gateway's exact proxy peer.
@@ -340,8 +349,8 @@ storage class, and 4 GiB Gateway / 6 GiB Harness memory limits.
 `internal/occdev/up.go:Up` writes the kubeconfig, then creates
 `oce-installation-secrets` for the OCC TokenService custody marker before API
 startup. Creation failure aborts startup. Deleting the owned cluster removes the
-Namespace. With OpenShell, `Up` also installs the Gateway in
-[operator workspace mode](../openshell-sandbox-provisioning.md#0-create-the-development-control-plane).
+Namespace. With OpenShell, `Up` installs the Gateway in
+[managed workspace mode](../openshell-sandbox-provisioning.md#0-create-the-development-control-plane).
 
 `internal/occdev/compose_routing.go:prepareComposePrivateFiles` builds selected
 services before `--no-build` startup, assigning `0600` browser TLS files to the
@@ -429,6 +438,7 @@ Ambiguity, success and cleanup yield none; stdout is unauthenticated.
 
 ## Changelog
 
+- 2026-12-07: Document in-process Go Codex seccomp preparation and dropped host `node` preflight.
 - 2026-12-04 16:47: Create the TokenService storage Namespace before starting the API in either mode. (authoring-run/b14a8318-a87d-44a4-a956-c51e4a48ce82 - 30f02fe5be7b2bd8c4220b0b4a4ea361c926c695)
 - 2026-12-04 09:05: Sync preflights, endpoint/state validation, CRD retries, Docker 29 registry checks, build CA forwarding, and Compose/Podman browser-proxy mounts with `main`.
 

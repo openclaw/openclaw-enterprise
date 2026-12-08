@@ -1,19 +1,23 @@
 ---
 created: 2026-08-24
-updated: 2026-12-03
-last_updated_session: authoring-run/b2f6c370-5c3f-4797-ad55-035eed2d6cbd
+updated: 2026-12-07
+last_updated_session: authoring-run/b524071a-ca00-4be7-932b-b5ee0eea679c
 ---
 
 # Harness Authentication Binding Flow
 
 ## Overview
 
-Select an OCC Secret or TokenService Credential Source through Agent `harnessAuth`.
-Deployment freezes the authorized binding and the Worker rechecks it. Kubernetes
-projects a direct Secret into the model-executing workload. For a managed Source,
-Credential Proxy serves the admitted model requests and the Sandbox receives a
-placeholder. The workload authenticates before activation. SSH `runtime` uses
-operator credentials and checks Gateway readiness without model authentication.
+Bind a Credential Source in [Agent authentication](../reference/agents.md#harness-authentication).
+OCC saves the authorized binding at deployment. The Worker checks it again
+before launch. The Installation determines who can use the value.
+
+- **Direct startup.** The Harness and its tools can read a static key or a
+  supported Codex PAT. This requires [development mode](../reference/agents/deployment.md#development-mode).
+- **Proxy.** The trusted interceptor supplies the credential. The Harness
+  uses a placeholder.
+- **SSH.** The `runtime` method uses host credentials. OCC checks Gateway
+  readiness without enrolling a Source or probing model access.
 
 TokenService owns Codex OAuth grants. See the [launch limits](../reference/drivers/kubernetes-compute/codex-oauth-storage.md#oauth-launch-limits).
 
@@ -23,24 +27,19 @@ TokenService owns Codex OAuth grants. See the [launch limits](../reference/drive
   exact-Agent deployment action.
 - Sources: `packages/occ/src/agent-drafts.ts:createAgent`, `updateAgent`,
   and `packages/occ/src/agent-deployment-admission.ts:admitAgentDeployment`.
-- Assumptions: ready Namespace at deployment, same-Namespace Secret or ready
-  Source, exact actor permissions, a compatible
+- Assumptions: ready Namespace at deployment, a Source in that Namespace
+  for Kubernetes, exact actor permissions, a compatible
   configured Harness/model, and selected Compute support.
 
 ## Flow
 
 ```mermaid
----
-config:
-  htmlLabels: true
----
-flowchart TB
-  Secret["<b>Namespace Secret</b><br/>API key or imported PAT"] --> Binding
-  Managed["<b>TokenService Source</b><br/>Managed model credential"] --> Binding
+graph TD
+  Managed["<b>TokenService Source</b><br/>Select by ID"] --> Binding
   Host["<b>Protected SSH host</b><br/>Operator supplies host env"] --> Binding
   Binding["<b>Agent deployment</b><br/>Authorize and save binding"] --> Worker["<b>Worker</b><br/>Recheck authorization"]
-  Worker -->|Namespace Secret| Project["<b>Kubernetes</b><br/>Project into model workload"]
-  Worker -->|TokenService Source| Deliver["<b>Credential Proxy</b><br/>Prepare placeholder delivery"]
+  Worker -->|Direct startup| Project["<b>Kubernetes</b><br/>Copy the static key<br/>for this revision"]
+  Worker -->|Proxied requests| Deliver["<b>Trusted interceptor</b><br/>Give the Harness a placeholder"]
   Worker -->|SSH runtime| Ready["<b>SSH</b><br/>Check Gateway readiness"]
   Project --> Probe{"Model probe<br/>passes?"}
   Deliver --> Probe
@@ -51,7 +50,7 @@ flowchart TB
   classDef state fill:#EDF2F7,stroke:#879AB0,color:#25364A,stroke-width:1px
   classDef operation fill:#EBF3F0,stroke:#7F9D93,color:#2B4038,stroke-width:1px
   classDef condition fill:#F7F1E5,stroke:#B3A078,color:#514532,stroke-width:1px
-  class Secret,Managed,Host input
+  class Managed,Host input
   class Binding state
   class Worker,Project,Deliver,Ready,Activate operation
   class Probe,Fail condition
@@ -79,10 +78,9 @@ service-account catalogs remain unfiltered. Discovery does not prove a model cal
 `packages/occ/src/harness-auth.ts:authorizeHarnessAuthSource`
 
 Create and PATCH follow the [`harnessAuth` field semantics](../reference/agents.md#harness-authentication).
-On compatible deployments, API keys and imported `codex_pat` tokens use stable
-OCC Secret references and require exact Secret `operate`. Issuing a PAT for an
-OCC-managed ChatGPT ServiceAccount creates a static `codex-pat` Source. Select
-the issued Source by ID. OCC rejects a direct ServiceAccount binding.
+For an API key or imported PAT, register a static Source. Issuing a PAT for
+an OCC-managed ChatGPT ServiceAccount creates a static `codex-pat` Source.
+Select the issued Source by ID. Deployment refuses a direct account binding.
 
 The caller needs exact Source `operate`. The Source must belong to the Agent's
 Namespace and the selected TokenService instance. The model Source appears in
@@ -104,16 +102,14 @@ credentials and their private Backend binding.
 `credentialSourceHarnessAuthSnapshot`
 
 Deployment requires a nonnull binding, exact Agent `deploy`, and Configuration
-`read`. For a Secret-backed key or PAT, OCC checks the actor's and Agent
-principal's exact Secret `operate`, resolves the backend through the selected
-Secret Driver, and freezes the reference and Driver identity. `runtime` needs
-no source grant, lookup, or delivery metadata. SSH accepts only embedded
-OpenClaw with `runtime`. Kubernetes requires dedicated Codex for a Secret-backed
-PAT. Managed Codex PAT and OAuth Sources require dedicated Codex, a compatible
-Sandbox, and Credential Proxy.
-Unsupported combinations fail before OCC queues deployment.
+`read`. OCC checks the deployer and Agent service principal for `operate` on
+the model Source. It records the ready Source ID, type and TokenService owner.
+A startup copy requires a static Source. For Dedicated Codex, admission also
+records the recipient and login mode. It refuses the same startup Source in
+the separate Gateway. SSH accepts `runtime` for Embedded OpenClaw without
+a Source grant.
 
-For a managed TokenService Source, deployment checks the caller's and Agent principal's source `operate` grants, the approved model route, and the applicable saved or preset network grant. Supported admission saves the Source reference and separate network and injection policies in the Agent revision; see the [credential lifecycle](credential-source-lifecycle.md#2-bind-and-admit-an-agent-revision). Unsupported routes are refused before revision or work creation. If admission fails after Native IAM creates the Agent's source grant, the transaction rolls back that grant, any new Role, and its success audit. Agent save records Source references only.
+For Credential Proxy, deployment checks the approved model route and the applicable saved or preset network grant. Supported admission saves the Source reference and separate network and injection policies in the Agent revision; see the [credential lifecycle](credential-source-lifecycle.md#2-bind-and-admit-an-agent-revision). Unsupported routes are refused before revision or work creation. If admission fails after Native IAM creates the Agent's source grant, the transaction rolls back that grant, any new Role, and its success audit. Agent save records Source references only.
 
 Host credential changes can affect a runtime version after restart without
 redeployment; see the
@@ -130,53 +126,39 @@ deployment.
 
 ### 3. Recheck authorization before provisioning the Agent revision
 
-`apps/controller/src/worker.ts:ControllerWorker.resolveRevisionBackend`,
-`resolveRevisionSecretContext`
+`apps/controller/src/worker.ts:ControllerWorker.withStartupCredentials`,
+`authorizeStartupDelivery`, `resolveStartupSource`
 
-The Worker rechecks the original deploying actor's authorization, the Agent's
-exact Secret grants, and Secret ownership against the saved revision. Revocation
-or a changed owner rejects work before projection. For a managed Source, see
+The Worker checks the current claim, revision, owner and exact grants around
+TokenService resolution. For a startup copy, Compute gets the value and version
+in memory. A changed owner or revoked grant blocks launch. The Worker checks
+again before starting the workload. For a managed Proxy, see
 [Worker checks before delivery](credential-source-lifecycle.md#3-prepare-credential-delivery).
-For `runtime`, only Agent/Configuration authorization runs; the dispatch context
-carries only the method, and SSH neither reads the operator credential file nor
-issues a model probe.
-
-For a Secret-backed API key or PAT, the Worker resolves
-backend ownership from OCC state and passes an ephemeral `ComputeRevisionContext`
-without reading credential bytes or rewriting the Agent revision. Compute then reads
-the canonical CP source, verifies the admitted Secret UID, and delivers the
-selected fields into the DP Secret for that Agent revision.
-Missing or replaced Secrets fail preparation.
-Previous versions keep references without retaining their sources
-indefinitely; drafts, selected versions, and pending deployments block source deletion.
 
 ### 4. Prepare and place the one credential projection
 
 `apps/controller/src/drivers/compute/kubernetes/index.ts:prepareHarnessAuth`,
 `KubernetesComputeDriver.prepareRevision`
 
-For a TokenService Source, Compute matches the revision's model binding
-against the Source, configured provider, credential environment, and Bearer
-presentation. The Worker rechecks Source access and asks Credential Proxy to
-prepare the placeholder. Compute never projects the Source's material into a
-runtime Secret.
+With Credential Proxy, the Worker prepares the admitted model requests.
+The Harness receives a placeholder. The stock Strands launcher can also
+receive a plain static key for its interceptor. Its Codex child still
+receives a placeholder.
 
-Compute projects the admitted Secret into the combined embedded workload as
-`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or, for explicit custom providers,
+For direct Embedded delivery, Compute stages a
+[Gateway copy](../reference/drivers/kubernetes-compute/gateway-credentials.md)
+as `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or, for an explicit custom provider,
 `OCE_MODEL_API_KEY`. `harnessModelAuthentication` and `requireProviderApiKeys`
 require a matching provider key reference. Configuration environment and generic
 Secret bindings cannot override it. All selections retain the same provider.
 `harnessProbeConfiguration` preserves custom transport/model IDs and supplies a
 default env SecretRef; native probe results must name `models.json` for this path,
-`env` for built-ins. Dedicated Codex receives only its key or `CODEX_ACCESS_TOKEN`;
-its Gateway receives neither. Initial runtime credentials supply transport/channel
-groups, not model authentication.
+`env` for built-ins.
 
-The selected Sandbox consumes these already-rendered
-`HarnessWorkloadRequirements` and selects or looks up no other credential. An
-upstream runtime unable to honor genuine Secret projection fails explicitly. Network policies keep the
-provider-login egress the admitted auth method requires. Gateway transport
-and Kubernetes workload identity credentials stay separate.
+For direct Dedicated Codex, Compute stages the selected key or
+`CODEX_ACCESS_TOKEN` for that Harness revision. Its separate Gateway never
+receives the model binding. Transport credentials and Kubernetes workload
+identity remain separate.
 
 ### 5. Authenticate during runtime startup
 
@@ -184,8 +166,8 @@ and Kubernetes workload identity credentials stay separate.
 `GATEWAY_RUNTIME_ENTRYPOINT`
 
 Codex consumes an explicit `CODEX_LOGIN_MODE`. API-key login receives the key
-through stdin. A Secret-backed PAT uses `codex_pat` and `--with-access-token`.
-For a managed `codex-pat` Source, the launcher writes the placeholder to the PAT
+through stdin. A directly delivered PAT uses `codex_pat` and `--with-access-token`.
+For a proxied `codex-pat` Source, the launcher writes the placeholder to the PAT
 auth file and runs `codex login status`. Credential Proxy supplies the real PAT
 for the [admitted native requests](../reference/credential-sources/managed-static.md#codex-pat).
 Native whoami validates and hydrates identity from the token without a runtime
@@ -193,7 +175,7 @@ workspace override. The launcher removes credential environment variables before
 the model probe and app-server start. Missing or conflicting
 inputs, failed login, or a failed primary-model probe
 (under the restricted [probe policy](../reference/harness-execution.md#harness-authentication))
-prevent app-server startup and readiness. API-key and service-account login
+prevent app-server startup and readiness. API-key and PAT login
 state remains in the temporary home. Its volume has a `1Gi` size limit.
 Managed Codex OAuth startup writes
 placeholder-only auth state (step 6).
@@ -235,17 +217,16 @@ incur usage charges.
 
 After readiness, the [activation and recovery flow](harness-execution-topology.md#3-publish-safely-and-complete-activation-once)
 completes activation.
-Updating a Secret leaves existing process environments and DP runtime copies
-unchanged until preparation: deploy each consumer, verify a real turn, then
-revoke the previous key upstream. Version history cannot restore historical
-Secret values.
+A running startup copy keeps its value after a Source update. Redeploy each
+consumer and verify a real turn before routine revocation. Version history
+cannot restore historical key values.
 
 <a id="6-deliver-externally-managed-oauth-authentication"></a>
 
 ### 6. Start Codex with a managed OAuth Source
 
-`apps/controller/src/drivers/compute/kubernetes/index.ts`,
-`apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts`
+`apps/controller/src/drivers/compute/kubernetes/index.ts:prepareHarnessAuth`,
+`apps/controller/src/drivers/compute/kubernetes/runtime-entrypoints.ts:agentRuntimeEntrypoint`
 
 Compute matches the admitted model projection to `harnessAuth.sourceId`.
 The launcher receives a placeholder and trusted account metadata. It writes
@@ -300,6 +281,9 @@ admitted requests. Recovery requires an authorized model binding. See
 
 ## Changelog
 
+- 2026-12-07 22:34: Link the direct delivery requirements for each deployment. (authoring-run/b524071a-ca00-4be7-932b-b5ee0eea679c - cf05ac70fe37e165ddec22b873720724e2b373c3)
+
+- 2026-12-05 05:42: Trace model Source admission, startup delivery and proxied authentication. (authoring-run/1f50850f-8048-4393-8600-3deb7a52a3b5 - 4ee79c7f25f88d07c9a93c39a3d19b718457c843)
 - 2026-12-03 08:47: Document the embedded Gateway's response when it cannot create the probe directory. (authoring-run/b2f6c370-5c3f-4797-ad55-035eed2d6cbd - 637ad46e5547832515bdcfee75655fc424e86009)
 
 - 2026-12-03 07:27: Document the held Codex startup failure when probe directory creation fails. (authoring-run/00d73863-ea86-4be1-94e9-919fe7fd39e7 - 3c3e099fbc06ef12e0bf3002e426f936a881dce8)

@@ -18,6 +18,13 @@ Resource-command flags override connection settings. See the [CLI reference](../
 - `OCC_TIMEOUT_SECONDS` — OCC request or installation handoff timeout in whole seconds; default: `30`.
 - `XDG_STATE_HOME` — Absolute local state root for generated installation recovery inputs; defaults to `$HOME/.local/state`. Keep it outside the checkout.
 
+For the [CLI installer](../../guides/cli.md#install-the-cli-and-start-a-local-stack):
+
+- `OCC_VERSION` selects the release tag. `--version` takes precedence.
+- `OCC_INSTALL_DIR` selects the binary directory when you omit `--bin-dir`. The fallback is `XDG_BIN_HOME`, then `$HOME/.local/bin`.
+- `OCC_INSTALL_RELEASES_URL` selects the source for both the CLI and its checksum. Use a trusted release host.
+- `OCC_INSTALL_KUBECTL_BASE_URL`, `OCC_INSTALL_K3D_BASE_URL`, and `OCC_INSTALL_HELM_BASE_URL` select tool mirrors. Downloaded tools must match the installer’s pinned checksums.
+
 ## Controller and authentication
 
 See the [production settings](../settings/production.md) or
@@ -47,7 +54,8 @@ console uses the current origin and has no separate environment settings.
 - `OCC_AUTH_CLIENT_IP_HEADER` — Lowercase header carrying the client address, such as `x-real-ip`; required by `generic` only.
 - `OCC_AGENT_NATIVE_ADMIN_ENABLED` — Enables the Agent native admin pilot; default: `false`.
 - `OCC_AGENT_RUNTIME_LOGS_ENABLED` — `false` makes the Agent runtime status and log routes answer `501`; default: `true`. Set by the chart's `agentRuntimeLogs.enabled`.
-- `OCC_CONTROL_PLANE_AUDIT_ENABLED` — Enables durable Control Plane request and worker audit and authorized Agent audit reads. Defaults to `true` in development and `false` in production. Set both processes together with `controlPlaneAudit.enabled` in Helm. See the [audit guide](../../guides/topics/audit-log.md).
+- `OCC_CONTROL_PLANE_AUDIT_ENABLED` — Enables Control Plane request and worker audit and authorized Agent audit reads. Defaults to `true` in development and `false` in production. Set both processes together with `controlPlaneAudit.enabled` in Helm. See the [audit guide](../../guides/topics/audit-log.md).
+- `OCC_CONTROL_PLANE_AUDIT_REQUIRE_DISCLOSURE_RECEIPT` — Require a committed record for each authorized Agent audit page or content read. API only. Defaults to `false`. See [production settings](../settings/production.md#control-plane-audit).
 - `OCC_AGENT_NATIVE_ADMIN_SESSION_MODE` — `shared-cookie` (default) or guarded OIDC `host-only-exchange`; see [native access](../agent-native-admin.md#host-only-session-exchange).
 - `OCC_AGENT_NATIVE_ADMIN_DOMAIN` — Agent hostname suffix; required for shared browser sessions even when native access is disabled.
 - `OCC_GATEWAY_API_KEY_PATH` — API/worker absolute path to the private gateway service-key file for operator RPCs and dedicated node enrollment.
@@ -56,10 +64,11 @@ console uses the current origin and has no separate environment settings.
 - `NODE_EXTRA_CA_CERTS` — Additional process-wide Node.js PEM trust, read at startup. The chart combines API roots ([OIDC CA settings](../settings/oidc.md)); Compute combines public [Sandbox endpoint](../drivers/sandbox.md#interface) and execution-cluster roots for the dedicated Gateway.
 - `OCC_GATEWAY_CA_PATH` — API-only path to the Gateway-only CA bundle that dedicated Harness nodes trust; empty means none. Unset, node enrollment uses `NODE_EXTRA_CA_CERTS`. Helm sets it with OIDC CA values.
 - `OCC_CA_SOURCES`, `OCC_DATABASE_CA_SOURCE` — Chart-set labels (value, Secret and key) that the OIDC CA startup checks print in their errors instead of mount paths. Helm sets them with OIDC CA values; not operator inputs.
-- `OCC_CHART_OPENSHELL_AUDIT` — Chart-set flag (`true`) on the API, worker, and initialization Job (`jobs.yaml`) when audit and Gateway routing are enabled and `controlPlaneAudit.openShellExporterSecret` is set. Enables the private OTLP receiver, startup check, and OpenShell Sandbox enrollment in `legacy` mode; not an operator input. See [OpenShell network decisions](../../guides/topics/openshell-audit.md).
+- `OCC_CHART_OPENSHELL_AUDIT` — Retired chart flag. Helm rejects `controlPlaneAudit.openShellExporterSecret`; bundled OpenShell startup still refuses the flag if it is present. Not an operator input. See [OpenShell network decisions](../../guides/topics/openshell-audit.md).
 - `OCC_CHART_RUNTIME_AUDIT` — Chart-set service identity and ports for the private runtime audit listener when audit and Gateway routing are enabled; not an operator input. See [production settings](../settings/production.md#control-plane-audit).
 - `OCC_CHART_GATEWAY_ROUTING` — Helm supplies the routing mode and listener settings to the check Job, API and worker. Omit routing from the Installation. See [production settings](../settings/production.md).
 - `OCC_CHART_OPENSHELL_OPERATOR_DIR` — Helm sets the shared [OpenShell operator certificate directory](../backends.md#openshell-gateway) for startup checks. It is empty when `backend.openshell.operatorSecretName` is unset.
+- `OCC_CHART_OPENSHELL_OPERATOR_MOUNTED` — Helm sets this to `false` in the API when `backend.openshell.operatorWorkerOnly` is true. The API still validates the Worker’s paths and cannot use operator credentials.
 - `OCC_CHART_STRANDS_BOX_WORKER_READINESS` — Helm sets `enabled` when both `strandsBox.workerReadiness` and `gatewayRouting.enabled` are true. Otherwise it sets `disabled` and startup refuses the bundled [Strands Box Driver](../drivers/strands-box.md).
 
 ## PostgreSQL and migrations
@@ -114,6 +123,7 @@ for supported engines, images, and security restrictions.
 - `OCC_DEVELOPMENT_CODEX_VERIFICATION_MODE` — `workspace-write` (default) or explicit `danger-full-access`; controls [workspace-write startup verification](../../guides/deploy/codex-sandbox.md#explicit-container-only-development-verification), without changing Agent presets.
 - `OCC_DEVELOPMENT_SANDBOX_DRIVER` — `none` (default) or `openshell`; OpenShell requires Kubernetes Compute.
 - `OCC_DEVELOPMENT_CONTROL_PLANE` — `kubernetes` or `compose`; the default follows the Compute Driver (`kubernetes` on Kubernetes Compute, `compose` on Docker Compute). Kubernetes control plane requires Kubernetes Compute. Compose mode keeps PostgreSQL and OCC in Compose while Kubernetes Compute runs in k3d.
+- `OCC_DEVELOPMENT_CHANNEL_EGRESS` — Optional `0` (default) or `1` for Kubernetes-only `occ dev up`; enables managed channel egress proxy when set to `1`.
 - `OCC_DEVELOPMENT_PROTECTED_EGRESS` — Unset, empty or `0` preserves ordinary startup; `1` is retired and rejected before effects, including with Kubernetes/OpenShell. Other values are invalid. See the [retirement notice](../../guides/deploy/local-openshell-images.md#select-the-protected-profile). Gateway authentication remains enabled independently.
 - `OCC_DEVELOPMENT_OPENSHELL_HOST_GATEWAY_IP` — Retired; any presence, including an empty value, is rejected. Remove it from the environment; see [development settings](../settings/development.md).
 - `OCC_DEVELOPMENT_DATABASE_NAME` — Optional disposable `openclaw_k8s_` database for the Kubernetes control plane; see [development settings](../settings/development.md).
@@ -128,7 +138,7 @@ for supported engines, images, and security restrictions.
 - `OCC_DOCKER_GATEWAY_IMAGE` — Docker gateway image when a shared image is not used.
 - `OCC_DOCKER_AGENT_IMAGE` — Docker Codex Agent image when a shared image is not used.
 - `OCC_KUBERNETES_RUNTIME_IMAGE` — Existing local or loopback-registry Kubernetes runtime image; Kubernetes-only startup requires a matching controller digest and checkout commit.
-- `OCC_DEVELOPMENT_BUILD_CA_FILE` — Optional host PEM trust bundle for HTTPS downloads during the local Kubernetes runtime image build.
+- `OCC_DEVELOPMENT_BUILD_CA_FILE` — Optional host public PEM trust bundle for HTTPS downloads during direct local Kubernetes runtime, controller, and repository image builds and `scripts/dev-up` direct runtime builds.
 - `OCC_DEVELOPMENT_CONTROLLER_IMAGE` — Existing local or loopback-registry OCE controller digest matching the runtime and checkout commit for the Kubernetes-only profile.
 - `OCC_DEVELOPMENT_REPOSITORY_INPUT_DIRECTORY` — Private local repository registry, App key, and approved upstream IPv4 `/32` endpoint inputs.
 - `OCC_DEVELOPMENT_REPOSITORY_IMAGE` — Optional matching immutable repository service image for the Kubernetes-only profile.
@@ -147,8 +157,7 @@ for supported engines, images, and security restrictions.
 - `OCC_DEVELOPMENT_KUBERNETES_DISK_THRESHOLD_PERCENT` — Disposable cluster disk-pressure threshold; default: `5`.
 - `OCC_DEVELOPMENT_OPENSHELL_GATEWAY_IMAGE`, `OCC_DEVELOPMENT_OPENSHELL_SANDBOX_IMAGE`, `OCC_DEVELOPMENT_OPENSHELL_SUPERVISOR_IMAGE` — Complete set of local SHA-256 image references for an explicit [OpenShell candidate](../../guides/deploy/local-openshell-images.md); requires the source revision selector.
 - `OCC_DEVELOPMENT_OPENSHELL_SOURCE_REVISION` — Full OpenShell commit that all three candidate image revision labels must match; consistency evidence, not build provenance.
-- `OCC_DEVELOPMENT_OPENSHELL_HELM_CHART` — Optional absolute OpenShell Gateway chart directory or archive; set it together with the workspace chart override.
-- `OCC_DEVELOPMENT_OPENSHELL_WORKSPACE_HELM_CHART` — Optional absolute OpenShell workspace chart directory or archive; set it together with the Gateway chart override.
+- `OCC_DEVELOPMENT_OPENSHELL_HELM_CHART` — Optional absolute OpenShell Gateway chart directory or archive.
 - `OCC_DEVELOPMENT_OPENSHELL_AGENT_SANDBOX_MANIFEST` — Optional absolute Agent Sandbox manifest; otherwise the helper downloads its checksum-verified pinned manifest.
 - `PODMAN_COMPOSE_PROVIDER` — Select `podman-compose` or `docker-compose` for Compose with Kubernetes Compute on Podman. Without a selection, the launcher looks for `docker-compose` first.
 - `OCC_CONTAINER_ENGINE_SOCKET` — Podman API socket; the development helper supplies it automatically.

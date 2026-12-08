@@ -50,21 +50,19 @@ node --test tests/integration/first-agent-startup.test.ts
 ## Check packaged OpenShell Workspace resources
 
 With Helm and `jq` installed, point the test at a directory containing the
-stock OpenShell `0.1.11` chart archives `openshell-0.1.11.tgz` and
-`openshell-workspace-0.1.11.tgz`. Use `helm pull` with `--version 0.1.11` for
-`oci://quay.io/ai-openshell/charts/openshell` and
-`oci://quay.io/ai-openshell/charts/openshell-workspace`.
+stock OpenShell `0.1.11` archive `openshell-0.1.11.tgz`. Pull it with
+`helm pull oci://quay.io/ai-openshell/charts/openshell --version 0.1.11`.
 
 ```sh
 OCC_TEST_OPENSHELL_STOCK_CHART_DIRECTORY=/path/to/stock/charts \
   go test -count=1 -tags openshell_chart_integration ./internal/occdev \
-  -run '^TestOpenShellPackagedWorkspaceResources$'
+  -run '^TestOpenShellPackagedManagedGateway$'
 ```
 
-The test checks both package versions and compares the Workspace chart rendered
-by the launcher with the quickstart resources, including RBAC and RoleBinding.
-The tagged run fails if its inputs are missing. It uses local files and Helm
-rendering without a cluster. The baseline Go lane runs without this build tag.
+The test renders the quickstart's Gateway settings and checks managed mode,
+the selected workspace StorageClass, and refusal of per-Sandbox Driver
+configuration. It does not start a Gateway or Harness. Missing inputs fail the
+tagged run. The baseline Go lane runs without this build tag.
 
 ## Linting and formatting
 

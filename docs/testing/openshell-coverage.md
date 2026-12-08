@@ -7,9 +7,8 @@ last_verified: "2026-11-04"
 # What the OpenShell Sandbox suite proves
 
 The [OpenShell workflow fixture](../../tests/helpers/openshell-sandbox-workflows.mjs)
-uses OCC TokenService for Gateway tool policy, Scratch, and model Source withdrawal.
-Namespace bootstrap also uses OCC TokenService. The upstream outage scenario still uses the retired
-Credential Gateway Driver and requires a matching pre-cutover release.
+uses OCC TokenService for Gateway tool policy, Scratch, model Source withdrawal,
+and upstream outages. Namespace bootstrap also uses OCC TokenService.
 The [archived scenarios](https://github.com/openclaw/openclaw-enterprise/blob/bfe2cc4cac1ba1de94a471a0c24e1f47ef0247db/docs/testing/openshell-coverage.md)
 describe the former Gateway OAuth refresh, generic credential injection, and
 in-place network policy tests.
@@ -67,19 +66,37 @@ for requirement/grant comparisons, fallback-source observations and proof limits
 
 ## Outages
 
-The upstream outage test replaces the Harness after a successful model turn, then
-redirects the model host to a receiver with an untrusted certificate. The turn
-must fail with a rejected handshake and no HTTP request at the receiver. The
-test restores DNS before it checks each outage.
+The upstream outage case uses a dedicated Codex Agent, TokenService, and the
+OpenShell Credential Proxy. Supply `OPENAI_API_KEY` and `OCC_TEST_OPENAI_MODEL`.
+The case needs no GitHub or Codex PAT. It uses the OpenAI preset for the standard
+endpoint or a Namespace-scoped Static Template for an approved custom HTTPS
+endpoint with a DNS host and a base path ending in `/v1`. Native OpenClaw
+qualification remains separate.
 
-- **Tool upstream.** The echo Service selects no Pod. OpenShell must end the
-  request without a response (curl exit 52), or hold it until curl's bounded
-  timeout (exit 28). The upstream must receive the source's own token again once
-  the Service is restored.
-- **Model provider.** For a DNS endpoint, cluster DNS sends the model host to a
-  Service with no endpoints. The turn must fail without exposing the model
-  credential, and the same version must serve the next turn once DNS is
-  restored. An IP endpoint reports this check as not run.
+After a successful Gateway shell turn, the test suspends the original provider
+Sandbox and waits for its Pod to disappear. Redeploying the active Agent must be
+refused. Stop retires the old Sandbox. The replacement must serve the same
+Workspace file. The supervisor trusts the Workspace Gateway CA for inspected
+node enrollment and the Git receiver CA for the relay. Redirecting the model
+hostname to a receiver with an untrusted certificate must fail the TLS handshake
+without sending an HTTP request. The test restores DNS before checking the outages.
+
+- **Git upstream.** A local GitHub App issuer grants read access to one repository.
+  From the same Harness, stock Git runs `ls-remote` through CONNECT to a disposable
+  HTTPS receiver. The admitted revision must bind the model to `OPENAI_API_KEY`
+  and Git to `GITHUB_TOKEN`. Before and after the outage, the receiver hashes
+  the Authorization header. The fixture compares that digest with the expected
+  Basic header digest for the issued token. During the outage the dial must fail
+  and the receiver must see no request.
+- **Model provider.** A client in the Agent Gateway Pod asks the Codex app
+  server to start a turn. Codex must acknowledge the turn and report that same
+  turn failed. Before and after the request, the model hostname in that Pod
+  must resolve to the same TCP relay. The relay must receive a TLS connection
+  during the turn. Each connection attempt from the relay to the same Service
+  with no endpoints must fail. The relay closes the client connection after
+  a failed dial or a two-second timeout. It does not decrypt the request.
+  After DNS restoration, the client must receive the recovery reply on the
+  same active revision. Neither result may expose the model credential.
 
 ## Update and withdrawal
 

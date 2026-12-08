@@ -13,6 +13,7 @@ import {
   nativeValues,
   newPage,
 } from "./console-agents-browser-helpers.ts";
+import { directModelOptions } from "./console-agents-test-support.ts";
 import {
   createAgentThroughForm,
   enterManualModel,
@@ -631,7 +632,8 @@ test("a setting with no form control sends the reader to the JSON, and the form 
 // completes Basics first, so that Create Agent and an Enter that submitted the form reach the
 // Configuration.
 async function openCreate(t: TestContext, name: string) {
-  const { fixture, namespace } = await createReadyConsoleNamespace(t, name);
+  // Create offers a new model credential only where the Installation can deliver it.
+  const { fixture, namespace } = await createReadyConsoleNamespace(t, name, directModelOptions);
   const { page } = await newPage(t, fixture, {
     browser,
     context: { viewport: { width: 1280, height: 900 } },

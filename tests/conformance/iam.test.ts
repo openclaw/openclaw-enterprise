@@ -814,7 +814,11 @@ test("identity access coverage counts Agent administer for a delegated read_logs
 });
 
 test("identity access coverage counts only direct human Agent audit grants", async () => {
-  const auditPermission: Permission = { action: "read_audit", resourceKind: "agent" };
+  const auditActions = ["read_audit", "read_audit_content", "delete_audit"] as const;
+  const auditPermissions = auditActions.map((action): Permission => ({
+    action,
+    resourceKind: "agent",
+  }));
   const readPermission: Permission = { action: "read", resourceKind: "agent" };
   const agentA: BindingScope = {
     namespaceId: "namespace-a",
@@ -823,9 +827,9 @@ test("identity access coverage counts only direct human Agent audit grants", asy
   };
   const driver = createDriver({
     roles: [
-      { id: "audit-only", permissions: [auditPermission] },
+      { id: "audit-only", permissions: auditPermissions },
       { id: "read-only", permissions: [readPermission] },
-      { id: "read-and-audit", permissions: [readPermission, auditPermission] },
+      { id: "read-and-audit", permissions: [readPermission, ...auditPermissions] },
     ],
     bindings: [
       coverageBinding("direct", "principal-reader-a", "read-and-audit", agentA),
@@ -852,12 +856,25 @@ test("identity access coverage counts only direct human Agent audit grants", asy
   assert.equal(await covers("principal-reader-a", "principal-reader-a"), true);
   assert.equal(await covers("principal-reader-b", "principal-reader-a"), false);
   assert.equal(await covers("principal-group-reader", "principal-reader-a"), false);
-  const unscoped = await driver.authorize({
-    principalId: "principal-unbound",
-    action: "read_audit",
-    resource: { kind: "agent", id: "agent-a" },
-  });
-  assert.equal(unscoped.allowed, false);
+  for (const action of auditActions) {
+    const resource = { kind: "agent", id: "agent-a", namespaceId: "namespace-a" } as const;
+    for (const principalId of [
+      "principal-reader-a",
+      "principal-reader-b",
+      "principal-group-reader",
+      "service-principal-reader-a",
+      "principal-unbound",
+    ]) {
+      const decision = await driver.authorize({ principalId, action, resource });
+      assert.equal(decision.allowed, principalId === "principal-reader-a");
+    }
+    const unscoped = await driver.authorize({
+      principalId: "principal-unbound",
+      action,
+      resource: { kind: "agent", id: "agent-a" },
+    });
+    assert.equal(unscoped.allowed, false);
+  }
 });
 
 // The Driver's decisions before it indexed policies: linear scans over a validated state,
@@ -917,7 +934,6 @@ const reference = (() => {
       "configuration",
       "preset",
       "service_account",
-      "secret",
       "credential_source",
       "sandbox_policy",
     ].includes(request.resource.kind) ||
@@ -971,7 +987,9 @@ const reference = (() => {
     const roleIds: string[] = [];
     const grantingGroupIds: string[] = [];
     const candidates =
-      request.action === "read_audit" || request.action === "read_audit_content"
+      request.action === "read_audit" ||
+      request.action === "read_audit_content" ||
+      request.action === "delete_audit"
         ? auditBindings(state, identity).filter(
             (binding) =>
               resource.kind === "agent" &&
@@ -1116,7 +1134,9 @@ const reference = (() => {
           resourceId: binding.resourceId,
           permissions: role.permissions.filter(
             (permission) =>
-              ((permission.action !== "read_audit" && permission.action !== "read_audit_content") ||
+              ((permission.action !== "read_audit" &&
+                permission.action !== "read_audit_content" &&
+                permission.action !== "delete_audit") ||
                 (permission.resourceKind === "agent" && directAuditBindings.includes(binding))) &&
               (binding.resourceKind === undefined ||
                 permission.resourceKind === binding.resourceKind ||
@@ -1318,7 +1338,7 @@ function randomPolicies(seed: number) {
         namespaceId === undefined &&
         ["configuration", "preset", "service_account"].some((kind) => kind === resourceKind)
       ) {
-        resourceKind = "secret";
+        resourceKind = "credential_source";
       }
       let resourceId = resourceKind === undefined ? undefined : pickRequired(resourceIds);
       if (resourceKind === "namespace" && namespaceId !== undefined) {

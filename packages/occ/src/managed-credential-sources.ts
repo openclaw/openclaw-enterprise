@@ -52,6 +52,7 @@ import {
 import { selectedPluginBindings } from "./plugin-credential-bindings.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 import type { TokenServiceInstance } from "./ports/token-service.ts";
+import { publicNamespaceShape } from "./ports/namespaces.ts";
 import { exactNamespace, lockNamespace, namespaceIdentity } from "./resource-scope.ts";
 
 type CreateStaticCredentialSourceInput = Omit<
@@ -1082,7 +1083,7 @@ export function createManagedCredentialSources(dependencies: ManagedCredentialSo
         ) {
           return;
         }
-        return { namespace, source };
+        return { namespace: publicNamespaceShape(namespace), source };
       });
       if (!retiring) {
         continue;

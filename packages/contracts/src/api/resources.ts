@@ -6,7 +6,6 @@ import { OAuthScope } from "./oauth.ts";
 
 import {
   AgentId,
-  AgentProvisioningWorkId,
   RepositoryNetworkGrantSchema,
   PresetId,
   PresetTemplateSchema,
@@ -40,13 +39,12 @@ import {
   RepositoryBindingSelectionSchema,
   RepositoryBindingSelectionsSchema,
   RepositoryAccessSchema,
+  RepositoryAssignmentVersion,
   RepositoryReview,
   RevisionId,
   RequestId,
   ResourceKindSchema,
   SecretBindings,
-  SecretId,
-  SecretReference,
   ServiceAccountId,
   Timestamp,
   WorkspaceFileName,
@@ -382,6 +380,9 @@ const InstallationCapabilitiesSchema = Type.Object(
   {
     nativeAdmin: Type.Optional(Type.Literal(true)),
     deviceAuthorization: Type.Optional(Type.Literal(true)),
+    dedicatedModelDelivery: Type.Optional(
+      Type.Union([Type.Literal("direct"), Type.Literal("interceptor"), Type.Literal("proxy")]),
+    ),
     modelCredentialSourcePresets: Type.Optional(
       Type.Array(Type.Union([Type.Literal("openai"), Type.Literal("codex-pat")])),
     ),
@@ -497,6 +498,7 @@ export const AgentSchema = Type.Object(
     plugins: Type.Optional(Type.Ref("PluginDesiredState")),
     pluginApprovers: Type.Optional(Type.Ref("PluginApprovers")),
     repositoryAccess: Type.Optional(RepositoryAccessSchema),
+    repositoryAssignmentVersion: Type.Optional(RepositoryAssignmentVersion),
     desiredRuntimeState: Type.Union([Type.Literal("running"), Type.Literal("stopped")]),
     activeRevisionId: Type.Optional(RevisionId),
     status: Type.Union([Type.Literal("active"), Type.Literal("deleting")]),
@@ -524,7 +526,7 @@ const ConfigurationReadErrorSchema = Type.Object(
 );
 
 const agentReadDescription =
-  "An Agent with readable saved settings, or Agent metadata with configurationReadError (code SAVED_CONFIGURATION_UNREADABLE and the unreadable field). The error variant omits pluginDriver, plugins, pluginApprovers, repositoryAccess, networkProxy, harnessAuth, and credentialSources.";
+  "An Agent with readable saved settings, or Agent metadata with configurationReadError (code SAVED_CONFIGURATION_UNREADABLE and the unreadable field). The error variant omits pluginDriver, plugins, pluginApprovers, repositoryAccess, repositoryAssignmentVersion, networkProxy, harnessAuth, and credentialSources.";
 
 export const AgentReadSchema = Type.Union(
   [
@@ -536,6 +538,7 @@ export const AgentReadSchema = Type.Union(
           "plugins",
           "pluginApprovers",
           "repositoryAccess",
+          "repositoryAssignmentVersion",
           "networkProxy",
           "harnessAuth",
           "credentialSources",
@@ -619,79 +622,6 @@ export const ConfigurationSchema = Type.Object(
     values: ConfigurationValues,
     secretBindings: Type.Optional(SecretBindings),
     createdAt: Timestamp,
-  },
-  { additionalProperties: false },
-);
-
-export const SecretSchema = Type.Object(
-  {
-    id: SecretId,
-    namespaceId: NamespaceId,
-    name: Name,
-    ref: SecretReference,
-  },
-  { additionalProperties: false },
-);
-
-/** Mirrors `SECRET_CONSUMER_LIMIT` in OCC: the most references one read examines. */
-const SECRET_CONSUMER_LIMIT = 50;
-
-export const SecretConsumersSchema = Type.Object(
-  {
-    agents: Type.Array(AgentId, {
-      maxItems: SECRET_CONSUMER_LIMIT,
-      description:
-        "Agents that you can read. Each Agent has a Secret reference in its saved settings, selected Agent revision, or pending deployment. Deploy each Agent again to use a rotated value.",
-    }),
-    credentialSources: Type.Array(CredentialSourceId, {
-      maxItems: SECRET_CONSUMER_LIMIT,
-      description: "Readable credential sources that hold the Secret.",
-    }),
-    provisioningRequests: Type.Array(AgentProvisioningWorkId, {
-      maxItems: SECRET_CONSUMER_LIMIT,
-      description:
-        "Work IDs of queued or running Agent provisioning requests that reference the Secret, listed only for the actor that started them.",
-    }),
-    unreadable: Type.Integer({
-      minimum: 0,
-      maximum: SECRET_CONSUMER_LIMIT,
-      description:
-        "Examined references to resources the caller may not read. They are counted, never named.",
-    }),
-    truncated: Type.Boolean({
-      description: `\`true\` when the Secret has more than ${SECRET_CONSUMER_LIMIT} references; only the first ${SECRET_CONSUMER_LIMIT}, ordered by kind and ID, are examined.`,
-    }),
-  },
-  {
-    additionalProperties: false,
-    description:
-      "Current references that block deletion of the Secret. Returned by the exact Secret read only.",
-  },
-);
-
-export const SecretCallerPermissionsSchema = Type.Object(
-  {
-    update: Type.Boolean({
-      description:
-        "Whether the selected IAM Driver allows you to replace this Secret's value now (Secret update). Advisory only: lifecycle state or a later authorization decision can still prevent the operation.",
-    }),
-    delete: Type.Boolean({
-      description:
-        "Whether the selected IAM Driver allows you to delete this Secret now (Secret delete). Advisory only: current references, lifecycle state or a later authorization decision can still prevent the operation.",
-    }),
-  },
-  {
-    additionalProperties: false,
-    description:
-      "What the selected IAM Driver allows you to do to this Secret now. Checking it records no authorization denial. Returned by the exact Secret read only.",
-  },
-);
-
-export const SecretDetailSchema = Type.Object(
-  {
-    ...SecretSchema.properties,
-    consumers: SecretConsumersSchema,
-    callerPermissions: SecretCallerPermissionsSchema,
   },
   { additionalProperties: false },
 );
@@ -937,6 +867,16 @@ export const AgentCallerPermissionsResponse = Type.Object(
   {
     data: Type.Object(
       {
+        modelDelivery: Type.Optional(
+          Type.Pick(
+            InstallationCapabilitiesSchema,
+            ["dedicatedModelDelivery", "deviceAuthorization", "openclaw"],
+            {
+              description:
+                "Current model delivery options for callers who can update or deploy this Agent. Each Source operation and deployment still requires authorization.",
+            },
+          ),
+        ),
         update: Type.Boolean({
           description:
             "Whether the selected IAM Driver allows Agent update now. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
@@ -976,7 +916,7 @@ export const AgentCallerPermissionsResponse = Type.Object(
         }),
         agentSourcesOperate: Type.Boolean({
           description:
-            "True if the caller can update the Agent, read its Configuration and saved settings, and operate each Source in the Configuration and credentialSources. OCC also checks operate on the Harness Secret or Source, or read on the Harness ServiceAccount. Plugin and network proxy bindings have separate checks. Saving requires credential_source:operate on the current proxy Source even if the request omits it.",
+            "True if the caller can update the Agent, read its Configuration and saved settings, and operate each Source in the Configuration and credentialSources. OCC also checks operate on the Harness Source, or read on the Harness ServiceAccount. Plugin and network proxy bindings have separate checks. Saving requires credential_source:operate on the current proxy Source even if the request omits it.",
         }),
         sandboxPolicyRead: Type.Boolean({
           description:
@@ -994,49 +934,6 @@ export const AgentCallerPermissionsResponse = Type.Object(
   { additionalProperties: false },
 );
 
-// Kept apart from the Agent answer, which list pages read for each row: this one reads every
-// readable Secret in the Namespace.
-export const AgentSecretPermissionsResponse = Type.Object(
-  {
-    data: Type.Object(
-      {
-        operateDenied: Type.Array(Type.String({ minLength: 1 }), {
-          description:
-            "Sorted IDs of readable Namespace Secrets the caller cannot operate. Callers need Namespace and Configuration read to see any IDs. Agent editors see all such IDs. Deployers without Agent update see only the current Harness Secret if denied. Other callers receive an empty list. Binding a Harness Secret requires secret:operate on that Secret.",
-        }),
-        unreadableOperateDenied: Type.Integer({
-          minimum: 0,
-          description:
-            "Number of bound Harness Secrets the caller can neither read nor operate. Only callers who can update or deploy the Agent and read the Namespace and Configuration receive this count.",
-        }),
-      },
-      { additionalProperties: false },
-    ),
-    meta: Meta,
-  },
-  { additionalProperties: false },
-);
-
-// Kept apart from the Namespace answer, which every Namespace page reads: this one reads every
-// readable Secret in the Namespace.
-export const NamespaceSecretPermissionsResponse = Type.Object(
-  {
-    data: Type.Object(
-      {
-        operateDenied: Type.Array(Type.String({ minLength: 1 }), {
-          description:
-            "Readable Namespace Secrets the caller cannot operate, sorted by ID. Direct Harness authentication requires permission to operate the selected Secret. Only callers with Agent create permission receive this advice.",
-        }),
-      },
-      { additionalProperties: false },
-    ),
-    meta: Meta,
-  },
-  { additionalProperties: false },
-);
-
-// A member who may create Agents here cannot read the Installation; this answer gives that caller
-// the capabilities the Agent create form needs (RFC-0026).
 export const NamespaceAgentCapabilitiesResponse = Type.Object(
   {
     data: Type.Object(
@@ -1120,15 +1017,6 @@ export const NamespaceCallerPermissionsResponse = Type.Object(
             create: Type.Boolean({
               description:
                 "Whether the selected IAM Driver allows Agent creation in this Namespace now. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
-            }),
-          },
-          { additionalProperties: false },
-        ),
-        secrets: Type.Object(
-          {
-            create: Type.Boolean({
-              description:
-                "Whether the selected IAM Driver allows Secret creation in this Namespace now. Advisory only: other required permissions, lifecycle state, or a later authorization decision can still prevent the operation.",
             }),
           },
           { additionalProperties: false },
@@ -1392,19 +1280,6 @@ export const ConfigurationResponse = Type.Object(
   { additionalProperties: false },
 );
 
-export const SecretResponse = Type.Object(
-  { data: SecretSchema, meta: Meta },
-  {
-    $id: "SecretResponse",
-    additionalProperties: false,
-  },
-);
-
-export const SecretDetailResponse = Type.Object(
-  { data: SecretDetailSchema, meta: Meta },
-  { additionalProperties: false },
-);
-
 export const CredentialSourceResponse = Type.Object(
   { data: CredentialSourceSchema, meta: Meta },
   {
@@ -1461,11 +1336,6 @@ export const CredentialSourceListResponse = Type.Object(
   { additionalProperties: false },
 );
 
-export const SecretListResponse = Type.Object(
-  { data: Type.Array(SecretSchema), meta: Meta },
-  { additionalProperties: false },
-);
-
 export const ServiceAccountResponse = Type.Object(
   { data: ServiceAccountSchema, meta: Meta },
   { additionalProperties: false },
@@ -1490,7 +1360,7 @@ export const ServiceAccountForceDeletionResponse = Type.Object(
   {
     additionalProperties: false,
     description:
-      "A forced deletion removed the account and its credential Secret but could not revoke its issued access token.",
+      "A forced deletion removed the account but could not revoke its issued access token.",
   },
 );
 
@@ -1643,6 +1513,9 @@ export const RepositoryRevisionStateSchema = Type.Object(
 export const AgentRevisionSchema = Type.Object(
   {
     id: RevisionId,
+    development: Type.Boolean({
+      description: "Whether the deployer opted in to development mode for this revision.",
+    }),
     namespaceId: NamespaceId,
     agentId: AgentId,
     revision: Type.Integer({ minimum: 1 }),
@@ -1728,6 +1601,7 @@ export const AgentRevisionReadSchema = Type.Union(
           "namespaceId",
           "agentId",
           "revision",
+          "development",
           "backendId",
           "createdAt",
         ]).properties,
@@ -1756,6 +1630,7 @@ export const AgentRevisionSummarySchema = Type.Object(
       "namespaceId",
       "agentId",
       "revision",
+      "development",
       "backendId",
       "configurationId",
       "configurationGeneration",
@@ -2332,7 +2207,6 @@ export type InstallationDeploymentInventoryWire = Type.Static<
 >;
 export type NamespaceWire = Type.Static<typeof NamespaceSchema>;
 export type ConfigurationWire = Type.Static<typeof ConfigurationSchema>;
-export type SecretWire = Type.Static<typeof SecretSchema>;
 export type ServiceAccountWire = Type.Static<typeof ServiceAccountSchema>;
 export type BackendSummaryWire = Type.Static<typeof BackendSummarySchema>;
 export type AgentReadWire = Type.Static<typeof AgentReadSchema>;
@@ -2362,14 +2236,11 @@ export type InstallationDeploymentInventoryResponse = Type.Static<
 export type NamespaceResponse = Type.Static<typeof NamespaceResponse>;
 export type NamespaceListResponse = Type.Static<typeof NamespaceListResponse>;
 export type ConfigurationResponse = Type.Static<typeof ConfigurationResponse>;
-export type SecretResponse = Type.Static<typeof SecretResponse>;
-export type SecretDetailResponse = Type.Static<typeof SecretDetailResponse>;
 export type CredentialSourceWire = Type.Static<typeof CredentialSourceSchema>;
 export type CredentialSourceResponse = Type.Static<typeof CredentialSourceResponse>;
 export type CredentialSourceListResponse = Type.Static<typeof CredentialSourceListResponse>;
 export type CredentialWithdrawalWire = Type.Static<typeof CredentialWithdrawalSchema>;
 export type CredentialWithdrawalResponse = Type.Static<typeof CredentialWithdrawalResponse>;
-export type SecretListResponse = Type.Static<typeof SecretListResponse>;
 export type ServiceAccountResponse = Type.Static<typeof ServiceAccountResponse>;
 export type ServiceAccountForceDeletionResponse = Type.Static<
   typeof ServiceAccountForceDeletionResponse

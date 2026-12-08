@@ -5,19 +5,102 @@ import type { TestContext } from "node:test";
 import pg from "pg";
 import type { InstallationRuntimeDrivers } from "../../apps/controller/src/composition/installation-config.ts";
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
-import { createControllerWorker } from "../../apps/controller/src/worker.ts";
+import { createControllerWorker, type ControllerWorker } from "../../apps/controller/src/worker.ts";
 import type {
   AgentRevision,
   ComputeDriver,
   SecretDriver,
 } from "../../packages/contracts/src/index.ts";
+import { PostgresWorkQueue, repositoryRetirementWorkKey } from "../../packages/occ/src/index.ts";
 import type { createPostgresAgentApp } from "../helpers/postgres-agent-app.mjs";
 import { databaseUrl } from "../helpers/postgres-database.mjs";
 import { listen } from "../helpers/listen.ts";
-import { waitFor } from "../helpers/wait-for.ts";
+import { callbackGate, waitFor } from "../helpers/wait-for.ts";
 
 type PostgresAgentFixture = Awaited<ReturnType<typeof createPostgresAgentApp>>;
 type App = PostgresAgentFixture["app"];
+
+// Pause only the runtime status read. Let the caller order its concurrent change against
+// the answer, then stop the serial Worker before recovery or removal can mask the first result.
+export async function assertCredentialFailureRetirement(
+  t: TestContext,
+  options: {
+    pool: pg.Pool;
+    compute: KubernetesComputeDriver;
+    key: string;
+    revisionId: string;
+    makeWorker: (emit: (event: Readonly<Record<string, unknown>>) => void) => ControllerWorker;
+    duringRead: (reportFailure: () => void) => Promise<void>;
+  },
+) {
+  const { pool, compute, key, revisionId, makeWorker, duringRead } = options;
+  const queue = new PostgresWorkQueue(pool);
+  const retirement = repositoryRetirementWorkKey(revisionId);
+  const code = "CREDENTIAL_SOURCE_VERSION_CHANGED";
+  const reading = callbackGate<string>("retained credential status read");
+  const answer = Promise.withResolvers<void>();
+  const observed = t.mock.method(
+    compute,
+    "observeCredentialDeployment",
+    async (revision: Readonly<AgentRevision>) => {
+      reading.resolve(revision.id);
+      await answer.promise;
+      return { state: "failed" as const, code };
+    },
+  );
+  const prepare = t.mock.method(compute, "prepareRevision");
+  const first = callbackGate<{ drained: Promise<void> }>("first maintenance transaction");
+  const worker = makeWorker((event) => {
+    if (
+      event.event === "worker.error" ||
+      (event.event === "worker.completed" && event.workId === key)
+    ) {
+      const drained = worker.stopLoop();
+      void drained.catch(() => {});
+      first.resolve({ drained });
+    }
+  });
+  try {
+    await worker.start();
+    assert.equal(await reading.reached(), revisionId);
+    const claim = await queue.findWork(key);
+    assert.equal(claim?.state, "claimed");
+    assert.equal(claim.revisionId, revisionId);
+    assert.ok(claim.auditAttemptId);
+    assert.equal(await queue.findWork(retirement), undefined);
+    await duringRead(() => answer.resolve());
+    const { drained } = await first.reached();
+    await drained;
+    const failed = await queue.findWork(key);
+    assert.equal(failed?.state, "failed_permanent", "the original credential failure must commit");
+    assert.equal(failed.auditAttemptId, claim.auditAttemptId);
+    assert.equal(failed.reasonCode, code);
+    assert.equal(observed.mock.callCount(), 1);
+    assert.equal(
+      prepare.mock.calls.some(({ arguments: [read] }) => read.id === revisionId),
+      false,
+    );
+    assert.equal(
+      (await queue.findWork(retirement))?.state,
+      "queued",
+      "credential failure must commit terminal retirement even with finite removal",
+    );
+    // No subsequent claim has touched either version. Equal inserting transaction IDs
+    // distinguish atomic registration from two successful, separately committed writes.
+    const sameCommit = await pool.query(
+      `SELECT 1 FROM occ.controller_work failure JOIN occ.controller_work cleanup
+         ON failure.xmin = cleanup.xmin
+       WHERE failure.idempotency_key=$1 AND cleanup.idempotency_key=$2`,
+      [key, retirement],
+    );
+    assert.equal(sameCommit.rowCount, 1, "failure and retirement must share a transaction");
+  } finally {
+    answer.resolve();
+    await worker.stop();
+    prepare.mock.restore();
+    observed.mock.restore();
+  }
+}
 
 export const observeGateway = async (context: TestContext, driver: ComputeDriver) => {
   const arrivals: string[] = [];
@@ -92,10 +175,10 @@ export function stagedCredentialRequests({
   };
   const createStaticSource = async (
     name: string,
-    options: { config?: object; connectionTemplateId?: string } = {},
+    options: { config?: object; connectionTemplateId?: string; secret?: string } = {},
     selectedApp = app,
   ) => {
-    const secret = randomUUID();
+    const secret = options.secret ?? randomUUID();
     material.push(secret);
     return request(
       "POST",
@@ -179,12 +262,15 @@ export function stagedCredentialWork({
     run: () => Promise<T>,
     maxAttempts = 1,
     emit: (event: Readonly<Record<string, unknown>>) => void = () => {},
+    workerPool = new pg.Pool({ connectionString: databaseUrl }),
+    convergenceTimeoutMs?: number,
   ): Promise<T> => {
     const worker = createControllerWorker({
-      pool: new pg.Pool({ connectionString: databaseUrl }),
+      pool: workerPool,
       drivers: withCustody(drivers),
       pollIntervalMs: 15,
       maxAttempts,
+      ...(convergenceTimeoutMs !== undefined && { convergenceTimeoutMs }),
       emit,
     });
     try {

@@ -1,32 +1,65 @@
 # Credential Proxy architecture
 
-OCC decides which credentials an Agent revision can use. TokenService maintains
-the credentials. Sandbox enforces network access and Credential Proxy configures
-injection for approved requests. In native OpenShell delivery, the Sandbox
-supervisor applies both policies when the Agent sends a request. Network policy
-can allow a request on its own. Injection also requires a match against the
-credential binding's policy.
+For requests through Credential Proxy, OpenClaw Control Plane (OCC) decides
+which requests an Agent can send and which can carry each credential. The selected
+Drivers must enforce both decisions. A request can have network permission
+and still have no permission to use a credential.
+
+See [how Agent credentials work](credential-proxy.md) for other delivery paths,
+including [Gateway startup credentials](../reference/drivers/kubernetes-compute/gateway-credentials.md#embedded-openclaw).
 
 <a id="how-does-the-token-get-there"></a>
 
 ## Deploy an Agent with credentials
 
-1. The operator selects the Sources the Agent needs for its model and Plugin
-   slots. For native Git, the operator selects approved repositories and a
-   GitHub App Client.
-2. OCC checks the caller's and Agent's authority and saves one binding list with
-   the Agent revision. The network policy limits the requests the Agent can
-   send. Each credential injection policy limits the requests that can carry
-   its credential.
-3. Compute prepares an idle Sandbox. Credential Proxy configures injection. For
-   OCC custody, it resolves the Source through TokenService and attaches a
-   delivery Provider. For native custody, it attaches the Source's Provider.
-   OpenShell loads the policies. The Worker rechecks authorization and releases
-   the Agent after Compute confirms policy and delivery are ready. The Harness
-   receives placeholders.
+1. **Select the request.** For API key inference, Compute resolves the
+   [provider defaults and overrides](../reference/drivers/kubernetes-compute/model-provider.md)
+   for the revision. The Harness integration configures the client
+   and its login. The resulting request must fit the Source's provider preset
+   or approved Connection Template, even when the operator overrides a default.
+   Plugin and Repository integrations supply their own request requirements.
+2. **Admit the policy.** OCC checks the deployer's and Agent's permissions,
+   the requests allowed for each Source and the applicable Installation limits.
+   It saves a [deployment policy](../../packages/contracts/src/deployment-policy.ts)
+   in the Agent revision. Each binding names a Source, its consumer and where
+   to supply a placeholder. The revision has one network policy and a separate
+   injection policy for each binding.
+3. **Prepare the target.** Compute prepares the Sandbox. The Worker checks
+   authority to deliver each Source through Credential Proxy. The Drivers
+   compile the saved rules for the runtime and must reject rules they cannot
+   enforce. Recreating permissions from defaults or reachable hosts could
+   expose a credential. Startup requires policy and delivery checks for this
+   target and a fresh authorization check.
+4. **Send a request.** The Harness uses placeholders. TokenService keeps
+   custody. Sandbox enforces network access. Credential Proxy configures
+   substitution only for requests that match the binding's rule, including
+   caller, destination, operation and header. See the
+   [current enforcement limits](../reference/drivers/credential-proxy.md#limits),
+   including accepted OpenShell exceptions.
 
-See [Credential Sources](../reference/credential-sources.md#implementation-status)
-for the supported model, Git, and Plugin paths.
+See the [Driver contract](../reference/drivers/credential-proxy.md) and
+[current support](../reference/credential-sources.md#implementation-status).
+To change delivery, [trace a binding from admission to the launcher](../contributing/credential-proxy-driver.md).
+
+## Which limits belong to the runtime?
+
+The [managed stock Strands Box preview](../reference/drivers/strands-box.md#use-a-managed-openai-source)
+requires a static OpenAI model Source and one Responses route. Check the
+[model-only startup path](../../apps/controller/src/drivers/credential-proxy/README.md#strands-box)
+as well as deployments with other bindings. They pass different inputs to
+the launcher. The shared policy can describe other routes. For example,
+[OpenShell supports custom model endpoints](../reference/credential-sources/managed-static.md#custom-openai-compatible-endpoints)
+subject to Source approval and transport limits.
+
+Box applies request rules to every process in the Agent. If a grant names one
+executable, another process could use the same placeholder on the same route.
+Box must reject that grant even if the host and operation match. Allowing the
+whole Agent requires separate, explicit authority.
+
+The [proposed Strands model changes](https://github.com/openclaw/openclaw-enterprise/pull/8191)
+would support custom Responses endpoints and renewable Codex device login.
+The proposal requires an explicit grant for device login. An executable grant
+would still be insufficient.
 
 <a id="from-the-user-to-github"></a>
 <a id="how-does-openshell-authorize-a-git-request"></a>
@@ -34,11 +67,11 @@ for the supported model, Git, and Plugin paths.
 
 ## Authorize a native OpenShell Git request
 
-For Source-backed Git, the operator chooses repositories and Read or Read/write access. OCC saves those grants with the Agent
-revision. Agents in the Namespace can share a GitHub installation token while
-keeping their own grants. Sandbox compiles the saved grants into OpenShell Git
-network rules. Credential Proxy prepares the token's delivery Provider, which
-Sandbox binds to the matching rules.
+For Source-backed Git, the operator chooses repositories and Read or Read/write
+access. OCC saves those grants with the Agent revision. Agents in the Namespace
+can share a GitHub installation token while keeping their own grants. Sandbox
+compiles the saved grants into OpenShell Git network rules. Credential Proxy
+prepares the token's delivery Provider. Sandbox binds it to the matching rules.
 
 ```mermaid
 ---
@@ -74,22 +107,29 @@ flowchart TB
   class Match,Deny condition
 ```
 
-OpenShell decides locally from the installed policy. It matches the executable,
-destination, HTTP method, repository path, and Git service query where
-applicable. A push needs the write rules for
+OpenShell decides locally from the installed policy. New Git grants cover
+every process in the Sandbox. Earlier revisions keep their saved executable
+rules. OpenShell checks the destination, HTTP method, repository path and Git
+service query where applicable. A push needs the write rules for
 `git-receive-pack`. OpenShell injects the installation token only on a match.
 GitHub applies the token's permissions. See the
 [native Git flow](../flows/agent-repository-credentials.md#tokenservice-git).
+Access to [private issues and pull requests](../reference/repository-credentials/access-levels.md#reading-private-issues-and-pull-requests)
+has additional requirements.
 
 ## Renew or withdraw delivery
 
-TokenService commits a credential update. With OCC custody, it notifies
-Credential Proxy to update the delivery copy. After a delivery failure, retry
-with the committed value. With native custody, the Source's Provider holds the
-updated value. Git renewal keeps the Agent's saved repository grants. OCC marks a
-withdrawal revoked after it confirms policy reduction and detachment, or confirms
-the Sandbox is gone.
-When OpenShell reduces policy in place, independent, non-overlapping grants remain.
+The Proxy chooses how to deliver each Source according to its type and lifetime.
+TokenService renews eligible tokens. For example, stock Box can refresh a GitHub
+installation token in a running Agent, but the operator must retire the
+execution before replacing its static model key. Renewal preserves the
+revision's request limits.
+
+With OCC custody, a committed update can still be pending delivery. Retry with
+the committed value. With OpenShell custody, the Proxy attaches the Source's
+Provider and TokenService updates it there. Withdrawal requires confirmation
+that access ended. OpenShell can remove a binding while keeping independent
+grants. Stock Box requires retirement to remove retained copies.
 See [renewal](../reference/credential-sources.md#request-renewal) and
 [withdrawal](../reference/credential-sources/withdrawal.md).
 
@@ -97,13 +137,12 @@ See [renewal](../reference/credential-sources.md#request-renewal) and
 
 ## Credential-free requests and retired exchanges
 
-A credential-free request needs only admitted Sandbox network access. For
-example, grant the requesting executable access to `api.github.com:443`;
-`GET /repos/acme/widgets` then returns GitHub's full response. Current editable
-[network additions](../reference/sandbox-policies.md#authority-and-admission)
-cannot restrict the method or path. The Git-only Repository grant does not allow
-that REST endpoint. No Source, credential injection, or request-time OCC check
-participates.
+OpenShell can grant [public repository metadata access](../reference/repository-credentials/access-levels.md#public-repository-metadata)
+without injecting a credential. If the Installation ceiling permits
+`/usr/bin/curl` to reach `api.github.com:443`, OpenShell adds a rule for each
+admitted repository. For example, the rule for `acme/widgets` allows
+`GET /repos/acme/widgets`. GitHub decides what the caller can read.
+Withdrawing the Git Source leaves this separate network rule in place.
 
 The retired legacy credential-egress Driver filtered metadata responses,
 authorized each protected send through OCC, and enforced its Git ref and pull

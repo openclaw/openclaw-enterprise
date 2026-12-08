@@ -1653,14 +1653,17 @@ async function prepareLane({
     case "k3d-fixture-state":
     case "k3d-fixture-network":
     case "k3d-fixture-plugins": {
-      // Publish PostgreSQL's daemon-assigned port before k3d probes its fixed API
-      // port. The independent image build can overlap both resource startups.
-      const [cluster, built] = await timedPreparation(name, "postgres-cluster-fixture-build", () =>
+      const { postgres } = lanePrepare(name);
+      const phase = postgres ? "postgres-cluster-fixture-build" : "cluster-fixture-build";
+      const [cluster, built] = await timedPreparation(name, phase, () =>
         prepareTogether([
           async () => {
-            await timedPreparation(name, "postgres-start", () =>
-              ensurePostgresServer(resolvedStatePath, state),
-            );
+            // Publish PostgreSQL's daemon-assigned port before k3d probes its fixed API port.
+            if (postgres) {
+              await timedPreparation(name, "postgres-start", () =>
+                ensurePostgresServer(resolvedStatePath, state),
+              );
+            }
             return timedPreparation(name, "k3d-create", () =>
               ensureK3dCluster(resolvedStatePath, state),
             );
@@ -2115,6 +2118,19 @@ async function prepareLane({
       break;
   }
 
+  if (
+    process.env.GITHUB_ACTIONS === "true" &&
+    (name === "dev-up-podman" || name === "qa-matrix") &&
+    basename(process.env.OCC_DOCKER_BIN ?? "docker") === "podman" &&
+    !process.env.OCC_TEST_QA_RUNTIME_IMAGE
+  ) {
+    // A cold Podman build can exhaust the dev-up startup timeout. Build after
+    // the image inventory and let dev-up reuse the layers on its source path.
+    await timedPreparation(name, "installer-source-images", () =>
+      buildRuntimeImages(resolvedStatePath, state, { runtime: true, reuseEngineImages: false }),
+    );
+  }
+
   if (lanePrepare(name).keycloak) {
     const keycloak = await timedPreparation(name, "keycloak-start", () =>
       prepareKeycloak({
@@ -2464,6 +2480,7 @@ async function prepareFileWithState({
     });
     resourceIds.push(production.resourceId);
     env.OCC_PRODUCTION_WIREUP_DATABASE_URL = production.appUrl;
+    env.OCC_PRODUCTION_WIREUP_MIGRATION_DATABASE_URL = production.migrationUrl;
   }
 
   const defaults = laneDefaults(name, { ...state?.defaults, ...env });
