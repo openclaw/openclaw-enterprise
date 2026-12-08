@@ -1,3 +1,8 @@
+import {
+  admitGitHubRepositoryCredentials,
+  githubRepositorySourceCeiling,
+  prepareGitHubRepositorySource,
+} from "./github-repository-admission.ts";
 import { createHash } from "node:crypto";
 
 import {
@@ -11,15 +16,9 @@ import {
   type PlatformReadView,
 } from "@openclaw-enterprise/occ";
 
-import { StrandsBoxSandboxDriver } from "../drivers/sandbox/strands-box/driver.ts";
 import { GitHubRepositoryPolicy } from "../drivers/repo/github/policy.ts";
 import { type GitHubRepositoryRegistration } from "../drivers/repo/github/access/registry.ts";
-import {
-  admitOpenShellRepositoryCredentials,
-  openShellRepositorySourceCeiling,
-  prepareOpenShellRepositorySource,
-} from "./openshell-credential-admission.ts";
-import { admitStrandsBoxRepositoryCredentials } from "./strands-box-credential-admission.ts";
+
 import {
   repositoryPolicyOwner,
   type RepositoryPolicyInput,
@@ -156,12 +155,9 @@ export function composeLiveRepositoryPolicy(
       policy: selected,
       version,
       options,
-      prepare: (selection) => prepareOpenShellRepositorySource(registry, selection),
-      projectCeiling: (selection) => openShellRepositorySourceCeiling(registry, selection),
-      admit: (selection) =>
-        selection.sandbox instanceof StrandsBoxSandboxDriver
-          ? admitStrandsBoxRepositoryCredentials(registry, selection)
-          : admitOpenShellRepositoryCredentials(registry, selection),
+      prepare: (selection) => prepareGitHubRepositorySource(registry, selection),
+      projectCeiling: (selection) => githubRepositorySourceCeiling(registry, selection),
+      admit: (selection) => admitGitHubRepositoryCredentials(registry, selection),
     };
   };
   return Object.freeze({

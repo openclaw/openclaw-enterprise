@@ -1,3 +1,4 @@
+import type { SandboxDeploymentNetworkGrant } from "@openclaw-enterprise/contracts";
 import type { ManagedCredentialSources } from "./managed-credential-sources.ts";
 import {
   onlyRemovesRepositories,
@@ -129,10 +130,12 @@ export type StagedRepositoryCredentialAdmission = (input: {
   readonly grants: readonly RepositoryNetworkGrant[];
   readonly ceiling: RepositoryNetworkPolicyCeiling;
   readonly sandbox?: SandboxDriver | undefined;
+  readonly enforceAdmissionOptOut?: boolean;
 }) =>
   | {
       readonly credentialRequests: readonly CredentialInjectionRule[];
       readonly publicNetworkRequests: readonly DeploymentRequestMatch[];
+      readonly deploymentNetworkGrants?: readonly SandboxDeploymentNetworkGrant[];
     }
   | undefined;
 

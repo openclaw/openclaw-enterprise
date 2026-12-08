@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
 import { createOpenShellBackend } from "../../apps/controller/src/backends/openshell/backend.ts";
 import type { OpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
-import type { OpenShellSandboxDriverOptions } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
+import {
+  OpenShellSandboxDriver,
+  type OpenShellSandboxDriverOptions,
+} from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import {
   ConfigurationValidationError,
   type OpenShellBackendConfiguration,
@@ -173,5 +176,13 @@ export async function assertStartupRefusal(
     assert.ok(error instanceof ConfigurationValidationError);
     assert.deepEqual(error.error.details, expected);
     return true;
+  });
+}
+
+export function openShellAdmissionSandbox() {
+  const installation = buildSandboxInstallation();
+  return new OpenShellSandboxDriver(installation.drivers.sandbox.configuration, {
+    id: installation.drivers.sandbox.id,
+    backend: createOpenShellBackend({ ...installation.backend[0]!, type: "openshell" }),
   });
 }
