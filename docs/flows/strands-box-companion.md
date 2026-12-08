@@ -219,8 +219,6 @@ Both Services require `ClusterIP`, the revision selector and one TCP port matchi
 
 The Driver converts the live NetworkPolicy to its [wire representation](../../apps/controller/src/drivers/kubernetes/network-policy.ts) and compares selector, policy types, ingress and static egress against the [rendered policy](../../apps/controller/src/drivers/sandbox/strands-box/resources.ts). Receiver default `pinned-endpoints` mode (also the stock hardening opt-out) checks IPv4 `/32` or IPv6 `/128` rules on approved TCP ports and replaces stale endpoints using the UID and `resourceVersion`; stock default `public-https-443` mode verifies static IPv4/IPv6 `ipBlock.except` TCP `443` rules without DNS refresh. The [adoption tests](../../tests/conformance/strands-box-adoption.test.ts) cover these checks.
 
-The Driver normalizes the live NetworkPolicy to its [wire representation](../../apps/controller/src/drivers/kubernetes/network-policy.ts) and matches selector, policy types, ingress and static egress to the [rendered policy](../../apps/controller/src/drivers/sandbox/strands-box/resources.ts). Endpoint rules must use IPv4 `/32` or IPv6 `/128` addresses and approved TCP ports. It updates stale endpoint rules using UID and `resourceVersion` and verifies the full returned spec. See [adoption tests](../../tests/conformance/strands-box-adoption.test.ts).
-
 With an existing Deployment, the Driver checks metadata, refreshes policy and verifies or recreates the diagnostic Service. It skips ConfigMap rendering and full Pod template comparison. Concurrent writes and extra policies remain possible. Refusal preserves workloads and stored mutations.
 
 ## Inspect standalone Git routes
