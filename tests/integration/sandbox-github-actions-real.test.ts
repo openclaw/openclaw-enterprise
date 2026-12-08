@@ -265,6 +265,7 @@ for (const [driver, name] of [
       );
       assert.ok(revision.harness.id === "codex" && revision.harness.mode === "dedicated");
       assert.equal(revision.harnessAuth.method, "credential_source");
+      assert.equal(revision.development, false, "Qualify the normal isolated deployment path.");
       assert.ok(
         revision.sandboxDriverId &&
           revision.repositoryCredentials?.grants?.some((g) => g.repository === fixture.repository),
