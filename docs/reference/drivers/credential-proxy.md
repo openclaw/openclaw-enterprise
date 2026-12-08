@@ -170,7 +170,10 @@ activation stays pending until the next rotation or repair rewrites that copy.
 
 ## Configuration
 
-For managed delivery, select TokenService and a compatible Sandbox. Set
+[OpenShell TokenService](../credential-sources/openshell.md) can store credentials
+without a Sandbox or Proxy.
+
+For native delivery, select TokenService and a compatible Sandbox. Set
 `id` and `implementation` in [`drivers.credential_proxy`](selection.md#select-a-credential-proxy).
 OpenShell can use one registration or two. Both configurations share the
 same Sandbox and Gateway.

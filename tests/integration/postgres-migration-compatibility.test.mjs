@@ -1744,7 +1744,7 @@ async function canonicalData(db) {
     agent_revisions: ["gateway_managed_mode"],
     controller_work: ["work_kind", "audit_attempt_id"],
     installation: ["github_policy_version"],
-    namespaces: ["participants_ran"],
+    namespaces: ["participants_ran", "cleanup_owner"],
   };
   const hasPresets =
     (await db.app.query("SELECT to_regclass('occ.presets') AS relation")).rows[0].relation !== null;
@@ -1892,7 +1892,8 @@ test(
       [122, "preStrandsBoxGitHubRepositoryReads"],
       [123, "preSandboxPolicyCapacity"],
       [124, "preSandboxDeploymentNetworkGrants"],
-      [125, "preHarnessCredentialSources"],
+      [125, "preNamespaceCleanupOwner"],
+      [126, "preHarnessCredentialSources"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2300,7 +2301,7 @@ test(
   async (context) => {
     const fixture = await migrationHistoryFixture();
     for (const owner of ["draft", "queued", "revision", "preset"]) {
-      const db = await historyDatabase(context, fixture, `harness_${owner}`, { prefix: 125 });
+      const db = await historyDatabase(context, fixture, `harness_${owner}`, { prefix: 126 });
       const { namespaceId, revision, values, harnessAuth } = await seedCredentialMigration(db);
       if (owner === "preset") {
         // Namespace copies of the shipped template contain a prompt, never the user's key.
@@ -3807,7 +3808,8 @@ test(
       [122, "preStrandsBoxGitHubRepositoryReads"],
       [123, "preSandboxPolicyCapacity"],
       [124, "preSandboxDeploymentNetworkGrants"],
-      [125, "preHarnessCredentialSources"],
+      [125, "preNamespaceCleanupOwner"],
+      [126, "preHarnessCredentialSources"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6703,7 +6705,8 @@ test(
       [122, "preStrandsBoxGitHubRepositoryReads"],
       [123, "preSandboxPolicyCapacity"],
       [124, "preSandboxDeploymentNetworkGrants"],
-      [125, "preHarnessCredentialSources"],
+      [125, "preNamespaceCleanupOwner"],
+      [126, "preHarnessCredentialSources"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6874,7 +6877,8 @@ test(
       [122, "preStrandsBoxGitHubRepositoryReads"],
       [123, "preSandboxPolicyCapacity"],
       [124, "preSandboxDeploymentNetworkGrants"],
-      [125, "preHarnessCredentialSources"],
+      [125, "preNamespaceCleanupOwner"],
+      [126, "preHarnessCredentialSources"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7547,7 +7551,8 @@ test(
       [122, "preStrandsBoxGitHubRepositoryReads"],
       [123, "preSandboxPolicyCapacity"],
       [124, "preSandboxDeploymentNetworkGrants"],
-      [125, "preHarnessCredentialSources"],
+      [125, "preNamespaceCleanupOwner"],
+      [126, "preHarnessCredentialSources"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7587,6 +7592,8 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [126, "ALTER TABLE"],
+                [125, "GRANT"],
                 [123, "ALTER TABLE"],
                 [122, "CREATE FUNCTION"],
                 [121, "CREATE FUNCTION"],
