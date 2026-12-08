@@ -104,7 +104,7 @@ async function setup(t: TestContext) {
     async deploy(agent: Readonly<Agent>) {
       return controller.deployAgent(
         actor.id,
-        { namespaceId: namespace.id, agentId: agent.id },
+        { development: true, namespaceId: namespace.id, agentId: agent.id },
         resolveApprovedHarness,
       );
     },

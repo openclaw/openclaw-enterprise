@@ -191,6 +191,7 @@ const admitRevision = async (
   });
   const deployed = await call(`/namespaces/${namespaceId}/agents/${agent.id}/deploy`, {
     method: "POST",
+    body: { development: true },
   });
   assert.equal(deployed.response.status, 202, JSON.stringify(deployed.payload));
   const { id: revisionId, harness: reportedHarness } = responseRecord(deployed.payload.data);

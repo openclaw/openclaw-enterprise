@@ -1,3 +1,7 @@
+import {
+  requireCredentialDelivery,
+  type CredentialDeliveryPolicy,
+} from "./agent-credential-delivery.ts";
 import { createHash } from "node:crypto";
 
 import {
@@ -106,6 +110,7 @@ import type { PlatformReadView } from "./ports/platform-read-view.ts";
 import type { PlatformUnitOfWork } from "./ports/platform-unit-of-work.ts";
 
 interface ProvisioningRequestDependencies {
+  readonly credentialPolicy: CredentialDeliveryPolicy;
   readonly installationId: string;
   readonly resourceValues: Pick<ControllerResourceValues, "now" | "timestamp" | "nextIdentifier">;
   readonly requestAuditId: () => string | undefined;
@@ -195,6 +200,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     if (!validExecutionMode(executionMode)) {
       throw new ScopeViolationError("The Agent Harness execution mode is invalid.");
     }
+    const development = input.development === true;
     const gatewayManagedMode = normalizeGatewayManagedMode(input.gatewayManagedMode, true);
     const networkProxy =
       input.networkProxy === undefined ? undefined : requestNetworkProxy(input.networkProxy);
@@ -252,6 +258,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       ...(backendId === undefined ? {} : { backendId }),
       harnessAuth,
       executionMode,
+      ...(development ? { development } : {}),
       gatewayManagedMode,
       ...(networkProxy === undefined ? {} : { networkProxy }),
       ...(plugins === undefined ? {} : { plugins }),
@@ -302,6 +309,12 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
         });
       }
       // A replay is checked against the current Installation by authorizeProvisioningRecord.
+      requireCredentialDelivery(
+        dependencies.credentialPolicy,
+        sandboxPolicy.sandboxDriver(),
+        { executionMode, harnessAuth, repositoryAccess: input.repositoryAccess },
+        development,
+      );
       harnessOperations.requireSavedHarnessAuth(
         input.namespaceId,
         compute,
@@ -509,6 +522,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
             configuration: configurationInput,
             harnessAuth,
             executionMode,
+            development,
             gatewayManagedMode,
             ...(networkProxy === undefined ? {} : { networkProxy }),
             ...(backendId === undefined ? {} : { backendId }),
@@ -805,6 +819,23 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
     // gateway or routing change makes the Compute Driver refuse the plan.
     if (!statusRead) {
       validateComputeAgentProvisioning(compute, plan.executionMode, plan.configuration.values);
+      // Opting in cannot make an unsupported Repository profile usable.
+      const repositoryAccess = validRepositoryAccess(record.plan.repositoryAccess)
+        ? record.plan.repositoryAccess
+        : undefined;
+      if (repositoryAccess) {
+        validateRepositoryDeliveryProfiles(repositoryAccessSelections(repositoryAccess));
+      }
+      requireCredentialDelivery(
+        dependencies.credentialPolicy,
+        sandboxPolicy.sandboxDriver(),
+        {
+          executionMode: plan.executionMode,
+          harnessAuth: plan.harnessAuth,
+          repositoryAccess,
+        },
+        plan.development,
+      );
     }
     if (record.status === "failed") {
       // A failed plan does not keep its credential sources from deletion; say which is gone.
@@ -948,11 +979,7 @@ export function createProvisioningRequests(dependencies: ProvisioningRequestDepe
       }
       // The request checks repository bindings before queueing (provisionAgent); retry and the
       // worker check them again until the Agent exists, when admitRepositoryCredentials does.
-      const repositoryAccess = record.plan.repositoryAccess;
-      if (validRepositoryAccess(repositoryAccess)) {
-        validateRepositoryDeliveryProfiles(repositoryAccessSelections(repositoryAccess));
-      }
-      const repositories = asRecord(repositoryAccess)?.repositories;
+      const repositories = asRecord(record.plan.repositoryAccess)?.repositories;
       if (agent === undefined && Array.isArray(repositories) && repositories.length > 0) {
         validateRepositoryTopology(compute, harness, sandbox?.id);
       }

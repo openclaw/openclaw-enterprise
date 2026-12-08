@@ -95,6 +95,7 @@ Stores numbered, immutable snapshots of Agent settings accepted for deployment.
 - `namespace_id`
 - `agent_id`
 - `revision_number`
+- `development` (the deployer’s [choice for this revision](../agents/deployment.md#development-mode))
 - `backend_id`
 - `gateway_managed_mode`
 - `network_proxy_url`

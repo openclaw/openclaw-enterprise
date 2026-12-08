@@ -1151,7 +1151,12 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
       );
       break;
     } else {
-      revision = await api("POST", `${agentPath}/deploy`, undefined, 202);
+      revision = await api(
+        "POST",
+        `${agentPath}/deploy`,
+        upgrade ? undefined : { development: true },
+        202,
+      );
     }
     await waitFor(
       "the Helm worker's admitted revision to activate",

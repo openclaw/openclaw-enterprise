@@ -406,7 +406,11 @@ async function prepareEmbedded(t: TestContext, operatorTls: boolean) {
     resolveApprovedHarness,
   );
   const deploy = (principal = actor) =>
-    controller.deployAgent(principal, { namespaceId, agentId: agent.id }, resolveApprovedHarness);
+    controller.deployAgent(
+      principal,
+      { namespaceId, agentId: agent.id, development: true },
+      resolveApprovedHarness,
+    );
   return {
     ...scenario,
     fixture,

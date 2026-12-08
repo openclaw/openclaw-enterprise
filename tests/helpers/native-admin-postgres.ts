@@ -430,7 +430,7 @@ export async function createNativeAgent(
 
   const revision = await api.controller.deployAgent(
     principal.id,
-    { namespaceId: namespace.id, agentId: agent.id },
+    { development: true, namespaceId: namespace.id, agentId: agent.id },
     resolveApprovedHarness,
   );
   await api.state.transact((unit) =>

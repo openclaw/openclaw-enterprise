@@ -1580,8 +1580,8 @@ async function assertSignInResultStorage(app) {
 const legacyExecutionAdmission = { version: 2, mode: "unprotected" };
 
 // A revision admitted before 0060 carries no execution admission. The upgrade records
-// the unprotected decision it was admitted under. Existing revisions have no first-deployment
-// recovery binding; every other stored field stays identical.
+// the unprotected decision it was admitted under. Revisions saved before 0129
+// did not opt into development mode.
 function upgradedCanonicalData(data) {
   // Agent drafts and admitted revisions both replace the old proxy Secret reference.
   function upgradedProxy({ network_proxy_secret_id: _old, ...value }) {
@@ -1610,6 +1610,7 @@ function upgradedCanonicalData(data) {
         network_proxy_token_service_instance_id:
           value.network_proxy_token_service_instance_id ?? null,
         first_deployment_digest: null,
+        development: value.development ?? false,
         admitted_spec: Object.hasOwn(value.admitted_spec, "execution_admission")
           ? withRequestHeaders(value.admitted_spec)
           : {
@@ -1890,6 +1891,7 @@ test(
       [123, "preSandboxPolicyCapacity"],
       [124, "preSandboxDeploymentNetworkGrants"],
       [125, "preNamespaceCleanupOwner"],
+      [126, "preAgentRevisionDevelopment"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -2260,7 +2262,7 @@ test(
         ok: true,
         history: "preConfigurationCredentialSources",
       });
-      assert.deepEqual(await canonicalData(db), before);
+      assert.deepEqual(await canonicalData(db), upgradedCanonicalData(before));
       await assert.rejects(setBindings(old), {
         code: "23514",
         constraint: "configurations_secret_bindings_valid",
@@ -3653,6 +3655,7 @@ test(
       [123, "preSandboxPolicyCapacity"],
       [124, "preSandboxDeploymentNetworkGrants"],
       [125, "preNamespaceCleanupOwner"],
+      [126, "preAgentRevisionDevelopment"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6549,6 +6552,7 @@ test(
       [123, "preSandboxPolicyCapacity"],
       [124, "preSandboxDeploymentNetworkGrants"],
       [125, "preNamespaceCleanupOwner"],
+      [126, "preAgentRevisionDevelopment"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6720,6 +6724,7 @@ test(
       [123, "preSandboxPolicyCapacity"],
       [124, "preSandboxDeploymentNetworkGrants"],
       [125, "preNamespaceCleanupOwner"],
+      [126, "preAgentRevisionDevelopment"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7393,6 +7398,7 @@ test(
       [123, "preSandboxPolicyCapacity"],
       [124, "preSandboxDeploymentNetworkGrants"],
       [125, "preNamespaceCleanupOwner"],
+      [126, "preAgentRevisionDevelopment"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });
@@ -7425,6 +7431,7 @@ test(
           prefix === 0
             ? "CREATE TRIGGER"
             : [
+                [126, "ALTER TABLE"],
                 [125, "GRANT"],
                 [123, "ALTER TABLE"],
                 [122, "CREATE FUNCTION"],
@@ -7495,6 +7502,9 @@ test(
         let failAt = "";
         if (prefix === 0) {
           failAt = "IF to_regclass('occ.token_service_instances') IS NULL THEN RETURN; END IF;";
+        } else if (history === "preAgentRevisionDevelopment") {
+          // Fail after the only ALTER so rollback must remove the new column.
+          rollbackEvent = "ddl_command_end";
         } else if (history === "preStrandsBoxGitHubRepositoryReads") {
           rollbackEvent = "ddl_command_end";
           failAt = `IF NOT EXISTS (

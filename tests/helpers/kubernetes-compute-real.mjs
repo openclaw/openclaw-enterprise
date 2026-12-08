@@ -187,6 +187,7 @@ export function revision(driver, owner, agentId, number) {
     id: `rev_${randomUUID()}`,
     namespaceId: owner.id,
     agentId,
+    development: true,
     revision: number,
     configurationId,
     configurationKind: "agent",

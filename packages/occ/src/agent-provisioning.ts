@@ -35,6 +35,7 @@ export interface AgentProvisioningConfigurationInput {
 }
 
 export interface ProvisionAgentInput {
+  readonly development?: boolean;
   readonly requestId: string;
   readonly namespaceId: string;
   readonly name: string;
@@ -314,6 +315,7 @@ export function parseProvisioningPlan(record: Readonly<AgentProvisioningRecord>)
   readonly configuration: AgentProvisioningConfigurationInput;
   readonly harnessAuth: HarnessAuthBinding | null;
   readonly executionMode: HarnessExecutionMode;
+  readonly development: boolean;
   readonly gatewayManagedMode: boolean;
   readonly networkProxy?: AgentNetworkProxy;
 } {
@@ -347,6 +349,7 @@ export function parseProvisioningPlan(record: Readonly<AgentProvisioningRecord>)
   return {
     configuration,
     harnessAuth: normalizeProvisioningHarnessAuth(plan?.harnessAuth ?? null),
+    development: plan?.development === true,
     executionMode,
     gatewayManagedMode: normalizeGatewayManagedMode(plan?.gatewayManagedMode, true),
     ...(networkProxy === undefined ? {} : { networkProxy }),

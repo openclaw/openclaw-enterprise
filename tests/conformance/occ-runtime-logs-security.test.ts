@@ -388,6 +388,7 @@ test("an Agent-level read_logs grant covers every revision, including later depl
   const redeployed = await fixture.request(
     "POST",
     `/namespaces/${target.namespace.id}/agents/${target.agent.id}/deploy`,
+    { body: { development: true } },
   );
   assert.equal(redeployed.status, 202, redeployed.text);
   assert.ok(

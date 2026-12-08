@@ -1194,6 +1194,7 @@ export const createAgentProvisioningScenarios = {
     description:
       "Once provisioning creates the Agent and hands off its first deployment, Create Agent opens that version's Deployment tab instead of waiting for the deployment to finish.",
     steps: [
+      "Development mode starts unchecked. Select it for this test deployment.",
       "Click Create Agent. The form shows “Provisioning Agent…”, then opens the new Agent on its Deployment tab.",
       "Confirm Deployment activity shows the first deployment still in progress, and the provisioning job is no longer polled.",
     ],

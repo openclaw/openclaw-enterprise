@@ -4,6 +4,10 @@ Create an Agent with a dedicated Codex Harness, give its ServicePrincipal access
 to a model Secret, and request deployment. Use the [API explorer](../reference/api-explorer.md)
 to inspect complete request and response examples for each operation.
 
+This example runs Codex without a Sandbox. Use a test key. The Harness and
+its tools can copy it. Each deployment requires an explicit choice of
+[development mode](../reference/agents/deployment.md#development-mode).
+
 After deployment, [submit work over HTTP](agent-http-chat.md).
 
 ## Before you start
@@ -165,7 +169,8 @@ other Secrets in the Namespace. See [authorization](../reference/authorization.m
 ## Deploy and inspect the result
 
 ```bash
-occ_request POST "/namespaces/$namespace_id/agents/$agent_id/deploy" \
+printf '%s' '{"development":true}' > "$work/deploy.json"
+occ_request POST "/namespaces/$namespace_id/agents/$agent_id/deploy" "$work/deploy.json" \
   > "$work/deployment-result.json"
 revision_id="$(jq -er '.data.id' "$work/deployment-result.json")"
 deployment="/namespaces/$namespace_id/agents/$agent_id/deployments/$revision_id"

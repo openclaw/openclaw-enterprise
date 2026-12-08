@@ -335,6 +335,7 @@ export function registerRepositoryCases() {
       assert.equal(revision.status, 200, JSON.stringify(revision.body));
       assert.ok("repositoryCredentials" in revision.data);
       assert.equal(revision.data.gatewayManagedMode, false);
+      assert.equal(revision.data.development, true);
       assert.deepEqual(required(revision.data.repositoryCredentials).bindings, repositoryBindings);
       assert.equal(
         required(required(required(revisions[0]).repositoryCredentials).bindings[0]).grant

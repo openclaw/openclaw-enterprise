@@ -491,7 +491,7 @@ test(
           const response = await inject(
             "POST",
             `/namespaces/${namespace.id}/agents/${agent.id}/deploy`,
-            undefined,
+            { development: true },
             app,
           );
           assert.equal(response.body.includes("PRIVATE_PRODUCER_DETAIL"), false);
@@ -702,7 +702,9 @@ test(
       (await inject("PUT", base, { expectedVersion: 2, additions: [] })).statusCode,
       409,
     );
-    const deployed = await inject("POST", `/namespaces/${namespace.id}/agents/${agent.id}/deploy`);
+    const deployed = await inject("POST", `/namespaces/${namespace.id}/agents/${agent.id}/deploy`, {
+      development: true,
+    });
     assert.equal(deployed.statusCode, 202, deployed.body);
     const saved = await state.read((view) =>
       view.revisions.findRevision(namespace.id, agent.id, deployed.json().data.id),
@@ -1109,7 +1111,7 @@ test(
     for (const [method, url, body] of [
       ["PUT", path, { expectedVersion: 2, additions: [grant] }],
       ["POST", `${path}/apply`, { expectedVersion: 2, revisionId: revision.id }],
-      ["POST", `/namespaces/${namespace.id}/agents/${agent.id}/deploy`, undefined],
+      ["POST", `/namespaces/${namespace.id}/agents/${agent.id}/deploy`, { development: true }],
     ]) {
       const refused = await inject(method, url, body, app);
       assert.equal(refused.statusCode, 409, refused.body);
@@ -1148,7 +1150,7 @@ test(
     const unreadable = await inject(
       "POST",
       `/namespaces/${namespace.id}/agents/${agent.id}/deploy`,
-      undefined,
+      { development: true },
       app,
     );
     assert.equal(unreadable.statusCode, 403, unreadable.body);

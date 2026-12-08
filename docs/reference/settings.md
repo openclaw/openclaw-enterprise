@@ -90,6 +90,9 @@ paired native Credential Proxy for managed Source delivery.
 For contributor test variables, fixtures, and commands, see the
 [testing guides](../testing/README.md).
 
+Choose [development mode](agents/deployment.md#development-mode) separately
+for each Agent deployment. The controller process environment cannot opt in.
+
 ## Deployment and startup
 
 [Local Setup](../guides/quickstart.md) covers the Kubernetes development profile

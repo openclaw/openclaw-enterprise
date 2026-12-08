@@ -753,7 +753,10 @@ test("caller permission summaries report primary IAM decisions without authorizi
   const revisionsPath = `${agentPath}/revisions`;
   const before = await fixture.request("GET", revisionsPath);
   assert.equal(before.status, 200);
-  const deploy = await fixture.request("POST", `${agentPath}/deploy`, { session });
+  const deploy = await fixture.request("POST", `${agentPath}/deploy`, {
+    body: { development: true },
+    session,
+  });
   assertApiError(deploy, 403, "FORBIDDEN");
   assert.equal(denials().at(-1)?.action, "openclaw.agents.deploy");
   const after = await fixture.request("GET", revisionsPath);
@@ -872,7 +875,11 @@ test("Configuration permission advice names each denied Source binding and match
     ["operate", "secret"],
   ]);
   const caller = await fixture.signIn(deployer.credentials);
-  const deploy = () => fixture.request("POST", `${agentPath}/deploy`, { session: caller });
+  const deploy = () =>
+    fixture.request("POST", `${agentPath}/deploy`, {
+      body: { development: true },
+      session: caller,
+    });
   assert.deepEqual((await answer(caller)).configurationSecretsOperateDeniedBindings, []);
   grant("deploy-read", "read", "configuration", agent.configurationId, deployer.principal);
   assert.deepEqual(
@@ -982,6 +989,7 @@ test("Agent Secret advice distinguishes editing and deploying Harness authentica
   const deploy = () =>
     fixture.request("POST", `/namespaces/${namespace.id}/agents/${agent.id}/deploy`, {
       session: blind.session,
+      body: { development: true },
     });
   assert.equal(authorizationDenials(fixture.auditSink).length, 0);
   assertApiError(await deploy(), 403, "FORBIDDEN");
@@ -2081,6 +2089,7 @@ test("deployment delivers a Channel Source only through the captured validator",
   const first = await fixture.request("POST", `${path}/deploy-first`, {
     body: {
       key: "channel-validator",
+      development: true,
       expectedConfigurationId: agent.configurationId,
       expectedGeneration: 1,
     },
@@ -2124,7 +2133,7 @@ test("deployment delivers a Channel Source only through the captured validator",
       return validate;
     },
   });
-  const later = await fixture.request("POST", `${path}/deploy`);
+  const later = await fixture.request("POST", `${path}/deploy`, { body: { development: true } });
   assert.equal(diverted.mock.callCount(), 0, "the alternate callback must never receive the value");
   assert.equal(later.status, 202);
   assert.equal(accepted.mock.callCount(), 2);
@@ -2298,6 +2307,7 @@ test("Console hides foreign Repository delegation and checks saved policy author
   const desired = await setDesiredRepositoryPolicy(controller, namespace.id, agent.id, []);
   const intent = {
     key: "saved-repository-policy",
+    development: true,
     expectedConfigurationId: agent.configurationId,
     expectedGeneration: 1,
   };
@@ -2313,7 +2323,7 @@ test("Console hides foreign Repository delegation and checks saved policy author
     try {
       const denied = guarded
         ? await fixture.request("POST", `${path}/deploy-first`, { body: intent })
-        : await fixture.request("POST", `${path}/deploy`);
+        : await fixture.request("POST", `${path}/deploy`, { body: { development: true } });
       assert.match(checkedRefusal(fixture, denied, 403, "FORBIDDEN").message, message);
       assert.deepEqual(await readRevisions(), []);
     } finally {
@@ -2399,6 +2409,7 @@ test("Channel deployment guards the bound Source across policy refusal and recei
   const historicalPath = `/namespaces/${namespace.id}/agents/${historical.id}`;
   const intent = {
     key: "channel-deployment",
+    development: true,
     expectedConfigurationId: bound.configurationId,
     expectedGeneration: 1,
   };
@@ -2419,11 +2430,11 @@ test("Channel deployment guards the bound Source across policy refusal and recei
   const deployBound = (guarded: boolean) =>
     guarded
       ? fixture.request("POST", boundPath + "/deploy-first", { body: intent })
-      : fixture.request("POST", boundPath + "/deploy");
+      : fixture.request("POST", boundPath + "/deploy", { body: { development: true } });
   const deployHistorical = (guarded: boolean) =>
     guarded
       ? fixture.request("POST", historicalPath + "/deploy-first", { body: historicalIntent })
-      : fixture.request("POST", historicalPath + "/deploy");
+      : fixture.request("POST", historicalPath + "/deploy", { body: { development: true } });
   const readIamGrants = () =>
     controller.transact(async (unit) => ({
       roles: await unit.iamPolicy.listRoles(namespace.id),
@@ -2513,7 +2524,9 @@ test("Channel deployment guards the bound Source across policy refusal and recei
     namespaceId: namespace.id,
     resourceId: token.id,
   });
-  const ordinaryDenied = await fixture.request("POST", peerPath + "/deploy");
+  const ordinaryDenied = await fixture.request("POST", peerPath + "/deploy", {
+    body: { development: true },
+  });
   checkedRefusal(fixture, ordinaryDenied, 403, "FORBIDDEN");
   await expectRefusal(bound, () => deployBound(true), 403, "FORBIDDEN");
   liftRestriction(fixture.policy, denied);
@@ -2544,7 +2557,9 @@ test("Channel deployment guards the bound Source across policy refusal and recei
   provider.mock.mockImplementationOnce(async () => {
     throw new DependencyUnavailableError(providerDiagnostic);
   });
-  const providerFailure = await fixture.request("POST", peerPath + "/deploy");
+  const providerFailure = await fixture.request("POST", peerPath + "/deploy", {
+    body: { development: true },
+  });
   const failure = checkedRefusal(fixture, providerFailure, 503, "CHANNEL_CREDENTIAL_UNAVAILABLE");
   assert.deepEqual(failure.details, [{ path: slackBotTokenPath, code: "INVALID_VALUE" }]);
   assert.ok(!JSON.stringify(providerFailure.body).includes(providerDiagnostic));
@@ -2567,7 +2582,9 @@ test("deploy refuses empty and nonempty saved repository policies without native
     createHarnessConfiguration("openclaw", "gpt-4.1"),
   );
   const deploy = () =>
-    fixture.request("POST", `/namespaces/${namespace.id}/agents/${agent.id}/deploy`);
+    fixture.request("POST", `/namespaces/${namespace.id}/agents/${agent.id}/deploy`, {
+      body: { development: true },
+    });
   const savedPolicies: readonly (readonly RepositoryNetworkGrant[])[] = [
     [],
     [{ repository: "example/project", access: "read" }],

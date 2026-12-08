@@ -4,31 +4,18 @@ Select an [Agent](../agents.md) execution mode. Creating or editing an Agent doe
 
 ## Agent service principal and workload credentials
 
-Each Agent has one immutable, platform-owned service principal for all its
-versions. Agents in the same Namespace have distinct service principals.
+OCC assigns each Agent a distinct, immutable service principal for all its revisions.
+The Agent does not inherit its creator's session or permissions. Administrators
+can read `servicePrincipalId` and grant exact access, including administrative
+actions. Namespace scope and Restrictions apply. Clients cannot replace the
+principal or assume a sibling's identity.
 
-Inheriting the creator's identity, permissions, session cookie, or provider
-credentials is not yet supported. An Agent service principal cannot assume
-another Agent's identity. It has the same
-role-granted capabilities as a human Principal: an appropriately scoped Role
-and AccessBinding can grant any platform action, including administrative
-actions and access to another Agent in the same Namespace. Its Namespace scope,
-exact resource grants, and matching Restrictions still apply. Authorized Agent
-responses expose this internal `servicePrincipalId` as a read-only identifier
-so administrators can bind exact IAM policy to the Agent-owned principal.
-Create and update requests cannot set or replace it.
-
-Workload identity is execution credential evidence, not a third platform
-principal. For a `dedicated` Agent, the
-[Kubernetes Compute Driver](../drivers/kubernetes-compute.md) uses separate
-gateway and Codex ServiceAccounts. Only Codex receives the short-lived,
-audience-scoped projected token for its exact Agent's existing
-`servicePrincipalId`; production requires this projection. An `embedded`
-gateway necessarily shares its exact Agent's projected workload identity and
-Agent-specific model credential because that same process runs the built-in
-Harness. Both modes are supported in production. OCC token verification,
-identity exchange, and ServicePrincipal
-authentication through the controller API remain deferred.
+[Kubernetes Compute](../drivers/kubernetes-compute.md) separates the Gateway
+and Dedicated Codex ServiceAccounts. Only Codex receives the short-lived,
+audience-scoped workload identity token required in production. Embedded
+OpenClaw shares the Gateway identity and model key. OCC token verification,
+identity exchange and ServicePrincipal authentication through the API remain
+deferred.
 
 To use a PAT issued for a same-Namespace [ServiceAccount](../service-accounts.md#version-snapshots-and-credential-delivery),
 bind its Credential Source through `harnessAuth`. Model authentication is
@@ -38,13 +25,9 @@ separate from the Agent's ServicePrincipal and Kubernetes ServiceAccount.
 
 Each Agent explicitly records how its selected Harness runs:
 
-- `embedded` starts one OpenClaw gateway with its built-in Harness. It is the
-  default when creation omits `executionMode` and is supported in development
-  and production; the combined workload receives its own Agent identity and
-  model key.
-- `dedicated` starts an Agent-owned gateway and a separate Harness. Codex uses
-  an authenticated app-server transport. Dedicated native OpenClaw enrolls a
-  worker with the gateway. Only the Harness can use the model credential.
+- `embedded` (default) runs the built-in OpenClaw Harness inside the Gateway.
+- `dedicated` runs it separately. Codex uses authenticated app-server transport.
+  Dedicated native OpenClaw enrolls a worker with the Gateway.
 
 The Agent's native Configuration selects a Harness through model/provider
 `agentRuntime.id` policy. The [Harness execution reference](../harness-execution.md)
@@ -54,19 +37,35 @@ selections before admitting a version: deploy returns `400 INVALID_REQUEST`
 with a reason that names the setting to change. A selected Sandbox Driver
 requires `dedicated` execution. Check the supported Harnesses for that Driver.
 
-An Agent update may include `executionMode`, `harnessAuth`, and `backendId`
-alongside its required `configurationId`. Omission preserves the current value;
-`harnessAuth: null` clears authentication and `backendId: null` clears the
-Backend. Existing versions retain their immutable placement, auth binding, and
-Backend association. For the current `harnessAuth` source, an update checks only
-the caller's grant on the existing credential without reading its record.
-An update can omit, clear, or replace that binding after its owner becomes
-unavailable. Naming it again or deploying with it requires the correct owner.
-OCC checks the named Configuration's Secret bindings on every update. Updates
-and deploys return `503` until the Configuration binds Secrets stored through
-the selected Driver. Update the Configuration or select another one. See the
-[Harness execution topology flow](../../flows/harness-execution-topology.md) for
-runtime selection, identity boundaries, and activation.
+Updates require `configurationId`. Omit execution mode, authentication or Backend
+to keep them. Set `harnessAuth` or `backendId` to null to clear it.
+OCC checks the caller's grant on the existing model binding, so you can replace
+it when its owner is unavailable. Selecting or deploying it requires that owner.
+If the Configuration binds Secrets from another Driver, update it or select
+another Configuration. Otherwise updates and deployments return `503`.
+See [Harness placement](../../flows/harness-execution-topology.md).
+
+## Development mode
+
+For example, Embedded tools can copy a webhook token from the Gateway
+environment. Use disposable credentials. Revoke them at the provider if
+access must end. Stop cannot invalidate a copy.
+
+Select **Development mode**, pass `--development` to the CLI, or send
+`development: true` on deployment or guided creation if **any** condition applies.
+
+- The Agent runs Embedded.
+- No Sandbox isolates execution.
+- Agent code, its Harness or tools can read a usable application credential,
+  directly or indirectly. This includes a short-lived Repository broker token.
+
+Check every recipient. An isolated Gateway or Envoy can hold its own credential.
+A Proxy placeholder alone gives no readable value. Existing permissions,
+routes and credential types still apply. A Proxy failure never switches
+the Agent to direct delivery.
+
+Each deployment defaults to off, including Start after Stop. OCC records the
+choice on the revision. The Worker checks it before startup and recovery.
 
 <a id="revisions-and-deployment" class="anchor-alias"></a>
 
@@ -96,7 +95,7 @@ Deployment saves the Agent `name` as the sole roster entry's `identity.name`,
 under `agents.entries.main` if no roster exists. The native admin UI shows up to
 50 characters. OCC preserves configured names and does not name larger rosters.
 
-The bodyless `POST /namespaces/:namespaceId/agents/:agentId/deploy` requires a
+The `POST /namespaces/:namespaceId/agents/:agentId/deploy` requires a
 `ready` Namespace, exact-Agent `deploy`, exact
 Configuration `read`, and, for managed credentials, the selected
 [harness source permissions](../agents.md#harness-authentication). If the selected
@@ -284,7 +283,9 @@ See the [provider contract](../drivers/kubernetes-compute/model-provider.md) and
 `active` status, stopped desired state, no history, the reviewed Configuration, and
 ordinary deployment validation. `202` returns an admission receipt; conflicts create no revision.
 
-Receipts bind those inputs, Installation, caller, Namespace, Agent, and operation.
+Receipts also bind the development choice, Installation, caller, Namespace,
+Agent and operation. Omission and `false` are equivalent. If you opted in,
+include `development: true` on retry and `?development=true` on recovery.
 The bodyless `GET /namespaces/:namespaceId/agents/:agentId/deploy-first/:key/:expectedConfigurationId/:expectedGeneration`
 returns the receipt or `null`, with `Cache-Control: no-store`. Recovery requires
 current exact Agent `deploy` and reviewed Configuration `read`.

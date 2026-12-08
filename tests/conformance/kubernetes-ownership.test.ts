@@ -150,6 +150,7 @@ function admittedRevision(driver: KubernetesComputeDriver): {
     id: revisionId,
     namespaceId: tenant.id,
     agentId,
+    development: true,
     revision: 1,
     backendId: null,
     configurationId: "cfg_00000000-0000-4000-8000-000000000009",

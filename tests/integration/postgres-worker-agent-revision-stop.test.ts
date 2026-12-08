@@ -1636,7 +1636,7 @@ test(
     // unrelated workload transport, as in the existing revision lifecycle fixtures.
     const revision = await fixture.controller.deployAgent(
       fixture.actor.id,
-      { namespaceId: fixture.namespace.id, agentId: owner.id },
+      { development: true, namespaceId: fixture.namespace.id, agentId: owner.id },
       resolveApprovedHarness,
     );
     assert.equal(revision.repositoryCredentials, undefined);

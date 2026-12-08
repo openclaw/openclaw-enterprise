@@ -80,6 +80,7 @@ export function provisioningRequestBody({
 }) {
   const model = `codex/${defaultAgentModel}`;
   return {
+    development: true,
     requestId: `req_${randomUUID()}`,
     name: `Kubernetes provisioned ${randomUUID().slice(0, 8)}`,
     executionMode: "dedicated",

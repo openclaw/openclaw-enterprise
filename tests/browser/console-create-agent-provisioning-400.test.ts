@@ -334,10 +334,11 @@ async function modelSourceFixture(
 }
 
 // Codex with its "Service Accounts" sign-in, a new model Secret and a listed model.
-async function pickCodexCredential(page: Page, secretValue = `model-secret-${randomUUID()}`) {
+async function prepareCodexDeployment(page: Page, secretValue = `model-secret-${randomUUID()}`) {
   await page.getByLabel("Authentication method").selectOption("codex_pat");
   await createModelCredentialSecret(page, secretValue);
   await page.getByLabel("Model", { exact: true }).selectOption("gpt-6-sol");
+  await page.getByLabel("Development mode").check();
 }
 
 async function openModelSourceForm(
@@ -379,7 +380,7 @@ test("Dedicated Agent provisioning shows the API's 400 message for an inline mod
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Agent name").fill("Provisioned inline credential");
-  await pickCodexCredential(page);
+  await prepareCodexDeployment(page);
   await openAdvancedSettings(page);
   // A pasted provider key is a value, not the Secret reference the field requires.
   const sentinel = `synthetic-inline-key-${randomUUID()}`;
@@ -438,7 +439,7 @@ test("Dedicated Agent provisioning refuses a taken Agent name at admission and m
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Agent name").fill("Taken provisioned");
-  await pickCodexCredential(page);
+  await prepareCodexDeployment(page);
   const provisionUrl = `${fixture.origin}/namespaces/${namespace.id}/agents/provision`;
   const provisionPost = (response: BrowserResponse) =>
     response.url() === provisionUrl && response.request().method() === "POST";
@@ -463,6 +464,7 @@ test("Dedicated Agent provisioning refuses a taken Agent name at admission and m
   assert.equal(await page.getByLabel("Agent name").getAttribute("aria-invalid"), null);
   await waitForEnabled(page.getByRole("button", { name: "Create Agent" }));
   const refused = page.waitForResponse(provisionPost);
+  await page.getByLabel("Development mode").check();
   await page.getByRole("button", { name: "Create Agent" }).click();
   const response = await refused;
   // Admission answers Agent create's 409 instead of accepting a job that can only fail
@@ -507,6 +509,7 @@ test("A refused provisioning request reads the Secret answer again", async (t) =
   }
   await model.fill("gpt-5.1");
   await model.press("Tab");
+  await page.getByLabel("Development mode").check();
   // Secret operate is revoked after the key is staged: the real admission refuses the request.
   revokeAdministratorGrant(fixture, ["operate", "secret"]);
   await submitCreateAgent(page, fixture, namespace.id, { path: "agents/provision", status: 403 });
@@ -546,7 +549,7 @@ test("A taken-name refusal after an unknown provisioning outcome unlocks the nam
   await page.locator("#create-agent-form").waitFor();
   const name = page.getByLabel("Agent name");
   await name.fill("Taken after loss");
-  await pickCodexCredential(page);
+  await prepareCodexDeployment(page);
   await page.getByRole("button", { name: "Create Agent" }).click();
   await page
     .getByText(/^Outcome unknown\. Retry resubmits the same request ID and saved references\./)
@@ -564,6 +567,7 @@ test("A taken-name refusal after an unknown provisioning outcome unlocks the nam
   // fixture has no transactional provisioning queue, so an accepted plan ends at its 503 (as in
   // the pinned-runtime test below), not at a taken-name or different-plan 409.
   await name.fill("Free after loss");
+  await page.getByLabel("Development mode").check();
   const resent = page.waitForResponse(
     (response) => response.url() === provisionUrl && response.request().method() === "POST",
   );
@@ -2545,7 +2549,7 @@ test("A refused Create Agent submit clears its progress and focuses the refusal"
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Agent name").fill("Provisioned refusal focus");
-  await pickCodexCredential(page);
+  await prepareCodexDeployment(page);
   await openAdvancedSettings(page);
   const configuration = page.getByLabel("Configuration JSON");
   const edited = object(JSON.parse(await configuration.inputValue()));
@@ -2609,7 +2613,7 @@ test("Dedicated Agent provisioning names a Namespace that is not ready", async (
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Agent name").fill("Provisioned before ready");
-  await pickCodexCredential(page);
+  await prepareCodexDeployment(page);
   // The API's answer while the Namespace is provisioning.
   const provisionUrl = `${fixture.origin}/namespaces/${namespace.id}/agents/provision`;
   await page.route(provisionUrl, (route) =>
@@ -3053,7 +3057,12 @@ test("When the Sandbox Driver's settings refuse Dedicated OpenClaw, Create Agent
 // fixture built with `options` whose Kubernetes Compute cannot place a Dedicated Agent, and
 // submits it. The binding fixes the harness to Codex, so the refusal's "select Embedded
 // OpenClaw" advice is one this form cannot follow.
-async function submitBoundCodexPreset(t: TestContext, options: ConsoleOptions, name: string) {
+async function submitBoundCodexPreset(
+  t: TestContext,
+  options: ConsoleOptions,
+  name: string,
+  development = false,
+) {
   const fixture = await createConsoleAppFixture(t, options);
   await fixture.bootstrap();
   const namespace = await readyNamespace(fixture, name);
@@ -3085,6 +3094,9 @@ async function submitBoundCodexPreset(t: TestContext, options: ConsoleOptions, n
   await page.getByLabel("Name", { exact: true }).fill("bound-codex");
   await page.locator(".create-preset").getByLabel("Model", { exact: true }).fill("gpt-4.1");
   await page.getByRole("button", { name: "Use Preset" }).click();
+  if (development) {
+    await page.getByLabel("Development mode").check();
+  }
   const agentsPath = `${fixture.origin}/namespaces/${namespace.id}/agents`;
   const refused = page.waitForResponse(
     (response) =>
@@ -3113,6 +3125,7 @@ test("Provisioning names the placement setting a Codex-bound Preset cannot work 
     t,
     provisioningDrivers({ channelRuntime: true, routed: false }),
     "Unplaceable bound Codex",
+    true,
   );
   assert.equal(new URL(response.url()).pathname, `/namespaces/${namespace.id}/agents/provision`);
   await assertPlacementRequirement(page, response);
@@ -3749,7 +3762,7 @@ test("Create Agent shows a provisioning refusal's own reason and keeps catch-all
       await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
       await page.locator("#create-agent-form").waitFor();
       await page.getByLabel("Agent name").fill(`Provision refusal ${index}`);
-      await pickCodexCredential(page);
+      await prepareCodexDeployment(page);
       const requestId = `req_00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
       const provisionUrl = `${fixture.origin}/namespaces/${namespace.id}/agents/provision`;
       await page.route(provisionUrl, (route) =>
@@ -3783,7 +3796,7 @@ test("Agent name counts characters, as the API does, not UTF-16 code units", asy
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   await page.locator("#create-agent-form").waitFor();
-  await pickCodexCredential(page);
+  await prepareCodexDeployment(page);
   const name = page.getByLabel("Agent name");
   // Only the writes a submit makes. Once a credential is selected, the form also prefetches
   // the plugin catalog with a read-only POST .../agents/plugins after a 300 ms debounce,

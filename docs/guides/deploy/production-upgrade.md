@@ -314,16 +314,17 @@ scripts/upgrade-production-images "${target[@]}" \
 With repository credentials, also pass `--controller-image` (current
 digest) and `--broker-image` (selected digest). The worker and broker still restart.
 
-Check preflight warnings. The controller image checks saved Agent Configurations
-if it supports draft validation and the drafts fit in the temporary Secret.
-Otherwise, OCC checks them at deployment. Correct refused drafts or stop their
-Agents before retrying. Deployment checks Drivers, credentials, plugins and repositories.
+Automatic deployments leave [development mode](../../reference/agents/deployment.md#development-mode)
+off. If preflight refuses an Agent that needs it, stop that Agent, upgrade,
+then review and deploy it manually with `--development`.
 
-Before mutation, the command requires a complete authorized inventory, no
-deployment in progress, and a readable selected version in a ready Namespace
-for each running Agent. For missing versions, the refusal lists up to ten Agents
-by ID, name and Namespace. Stop, delete or successfully deploy each, then use
-a new evidence directory.
+Correct refused drafts. Older images and oversized Configurations can defer
+validation until deployment. Check preflight warnings.
+
+Before mutation, the command requires a complete authorized inventory,
+no pending deployment and a readable selected version in a ready Namespace
+for each running Agent. It lists up to ten Agents missing versions. Stop,
+delete or deploy each, then use a new evidence directory.
 
 After quiescing OCC, the command updates the mutable startup Secret or selects
 its staged immutable successor, then runs Helm with the selected controller. The

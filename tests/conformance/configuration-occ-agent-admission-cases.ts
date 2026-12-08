@@ -26,7 +26,7 @@ export function registerAgentAdmissionCases(): void {
     };
     const revision = await controller.deployAgent(
       administrator,
-      { namespaceId: namespace.id, agentId: agent.id },
+      { development: true, namespaceId: namespace.id, agentId: agent.id },
       resolveApprovedDevelopmentHarness,
     );
     decision = "peer-two";

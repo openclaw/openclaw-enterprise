@@ -884,6 +884,7 @@ test(
       const result = await request<AgentRevisionResponse>(
         "POST",
         `/namespaces/${namespaceId}/agents/${agentId}/deploy`,
+        { development: true },
       );
       assert.equal(result.status, 202, JSON.stringify(result.error));
       assert.ok(result.data);

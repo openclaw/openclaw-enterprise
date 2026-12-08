@@ -1472,6 +1472,8 @@ export interface AgentRevision extends Scope {
   readonly configurationKind: ConfigurationKind;
   readonly configurationGeneration: number;
   readonly configuration: OpenClawConfigurationDocument;
+  /** Explicit opt-in for this deployment, independent of the editable Agent. */
+  readonly development: boolean;
   readonly gatewayManagedMode: boolean;
   readonly harness: RevisionHarnessDescriptor & {
     readonly overrides: Readonly<Record<string, unknown>>;
@@ -1513,7 +1515,7 @@ export interface FirstDeploymentReceipt {
 
 export type AgentRevisionMetadata = Pick<
   AgentRevision,
-  "id" | "namespaceId" | "agentId" | "revision" | "backendId" | "createdAt"
+  "id" | "namespaceId" | "agentId" | "revision" | "backendId" | "development" | "createdAt"
 >;
 
 /**

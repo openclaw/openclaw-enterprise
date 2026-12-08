@@ -202,7 +202,7 @@ interface ProvisioningWorkerDependencies {
   >;
   readonly deploy: (
     principalId: string,
-    input: { namespaceId: string; agentId: string },
+    input: { namespaceId: string; agentId: string; development: boolean },
     resolveHarness: HarnessResolver,
   ) => Promise<Readonly<AgentRevision>>;
 }
@@ -328,7 +328,11 @@ export function createProvisioningWorker(dependencies: ProvisioningWorkerDepende
           const revision = await handoffClaim.run(claim, () =>
             dependencies.deploy(
               current.actorId,
-              { namespaceId: current.namespaceId, agentId: current.agentId! },
+              {
+                namespaceId: current.namespaceId,
+                agentId: current.agentId!,
+                development: current.plan.development === true,
+              },
               resolveHarness,
             ),
           );

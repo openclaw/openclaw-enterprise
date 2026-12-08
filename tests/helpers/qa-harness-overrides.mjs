@@ -156,9 +156,12 @@ export async function verifyQaHarnessOverrides(context, artifacts, presets) {
       const inherited = agents[2].agent;
       const count = (await f.api("GET", `${root}/agents/${inherited.id}/revisions`)).length;
       if ((next?.baseUrl ?? "https://api.openai.com/v1") !== endpoints[0]) {
-        await assert.rejects(f.api("POST", `${root}/agents/${inherited.id}/deploy`, {}), {
-          message: /HTTP 409/,
-        });
+        await assert.rejects(
+          f.api("POST", `${root}/agents/${inherited.id}/deploy`, { development: true }),
+          {
+            message: /HTTP 409/,
+          },
+        );
         assert.equal(
           (await f.api("GET", `${root}/agents/${inherited.id}/revisions`)).length,
           count,

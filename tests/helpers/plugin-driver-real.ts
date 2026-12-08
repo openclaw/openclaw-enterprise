@@ -1070,7 +1070,9 @@ export async function createPluginDriverRealFixture(
       gatewayPasswords.set(agent.id, gatewayPassword);
     }
     const revision = responseData(
-      await request("POST", `/namespaces/${namespaceId}/agents/${agent.id}/deploy`),
+      await request("POST", `/namespaces/${namespaceId}/agents/${agent.id}/deploy`, {
+        development: true,
+      }),
       202,
       AgentRevisionResponse,
     );

@@ -151,6 +151,7 @@ test("SSH Compute deployment refuses an enabled channel without an installed Cha
     return fixture.request(
       "POST",
       `/namespaces/${namespace.id}/agents/${agent.body.data.id}/deploy`,
+      { body: { development: true } },
     );
   };
   // Without the Slack Driver, an Agent with Slack enabled records no revision.
@@ -206,6 +207,7 @@ test("Agent provisioning refuses an enabled channel without an installed Channel
   });
   const provision = (enabled: boolean, requestId: string) =>
     controller.provisionAgent(fixture.principal.id, {
+      development: true,
       namespaceId: namespace.id,
       requestId,
       name: requestId,

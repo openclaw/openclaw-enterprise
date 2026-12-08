@@ -311,6 +311,8 @@ printf '{"name":"production-agent","configurationId":"%s","executionMode":"%s","
   "$CONFIGURATION_ID" "$AGENT_EXECUTION_MODE" "$MODEL_SOURCE_ID" "$MODEL_SOURCE_ID" > agent.json
 ```
 
+Use test keys for Embedded and plain Kubernetes Codex. Tools can copy them.
+
 **Dedicated Codex** can use [OpenShell and a Credential Source](deploy-first-agent.md).
 For the configuration above without OpenShell, use a [Namespace Secret](../../reference/drivers/kubernetes-secret.md#create-a-namespace-owned-secret).
 The caller needs exact Secret `operate`.
@@ -504,11 +506,13 @@ read -r -p 'Reviewed Configuration generation: ' CONFIGURATION_GENERATION
 FIRST_DEPLOYMENT_KEY=production-agent-first
 ```
 
-Submit the guarded first deployment once. OCC checks that the Agent has no
-revision history and still uses the Configuration and generation you reviewed.
+Include [`--development`](../../reference/agents/deployment.md#development-mode)
+for these placements and receipt recovery. Omit it for isolated production Agents.
+
+Submit once. OCC checks for an empty revision history and the reviewed Configuration generation.
 
 ```bash
-REVISION_RESPONSE="$(occ agent deploy-first "$AGENT_ID" --configuration "$CONFIGURATION_ID" \
+REVISION_RESPONSE="$(occ agent deploy-first "$AGENT_ID" --development --configuration "$CONFIGURATION_ID" \
   --generation "$CONFIGURATION_GENERATION" --key "$FIRST_DEPLOYMENT_KEY" --output json)" &&
 REVISION_ID="$(printf '%s' "$REVISION_RESPONSE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["revisionId"])')" &&
 export REVISION_ID &&

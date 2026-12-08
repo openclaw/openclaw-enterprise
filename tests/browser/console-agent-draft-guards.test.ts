@@ -1774,6 +1774,7 @@ test("Console approves a discovered GitHub account and saves only assigned repos
     "POST",
     fixture.origin + agents + "/" + agent.id + "/deploy",
   );
+  await editor.getByLabel("Development mode").check();
   await editor.getByRole("button", { name: "Deploy new version", exact: true }).click();
   const admitted = await deployment;
   assert.equal(admitted.status(), 202, await admitted.text());
@@ -3053,6 +3054,7 @@ test("Deploy new version keeps keyboard focus and shows one delayed status", asy
   const admitted = await holdRequests(t, page, `${fixture.origin}${path}/deploy`, {
     method: "POST",
   });
+  await page.getByLabel("Development mode").check();
   await pressDeploy();
   await admitted.requested;
   assert.equal(await focusedRole(), "status");
@@ -3113,6 +3115,7 @@ for (const [scenario, heldRead, heldMs, reader] of [
     const admitted = await holdRequests(t, page, `${fixture.origin}${path}/deploy`, {
       method: "POST",
     });
+    await page.getByLabel("Development mode").check();
     await page.getByRole("button", { name: "Deploy new version" }).focus();
     await page.keyboard.press("Enter");
     await admitted.requested;
@@ -3375,6 +3378,7 @@ for (const tab of ["configuration", "repositories"]) {
         response.url() === `${fixture.origin}${path}/deploy` &&
         response.request().method() === "POST",
     );
+    await page.getByLabel("Development mode").check();
     await deploy.click();
     await preflight.requested;
     // Edits made during an admitted deployment would otherwise block its revision navigation.
@@ -3448,6 +3452,7 @@ test("Deploy names the bound Secrets an operator may not operate", async (t) => 
     await page.getByRole("heading", { name: "Operator Secret Agent" }).waitFor();
     const deploy = page.getByRole("button", { name: "Deploy new version" });
     await waitForEnabled(deploy);
+    await page.getByLabel("Development mode").check();
     await deploy.click();
     const response = await refused;
     assert.equal(response.status(), 403);
@@ -3502,6 +3507,7 @@ test("Deploy names the bound Secrets an operator may not operate", async (t) => 
         response.url() === `${fixture.origin}${path}/deploy` &&
         response.request().method() === "POST",
     );
+    await page.getByLabel("Development mode").check();
     await deploy.click();
     assert.equal((await admitted).status(), 202);
     await page.waitForURL(/revision=rev_/);
@@ -3511,7 +3517,7 @@ test("Deploy names the bound Secrets an operator may not operate", async (t) => 
 // Finding D756. A bound Secret the operator may not read is not in the Secret operate answer's
 // list, which names only Secrets she may read. Deploying still needs Secret operate on it, so the
 // answer counts the bound Secrets she may neither read nor operate, and Deploy is disabled beside
-// a reason that names no Secret, instead of "Ready to deploy." and a 403 on click. Operate alone
+// a reason that names no Secret, instead of "Credentials ready." and a 403 on click. Operate alone
 // is enough to deploy: with it and still no read, the same operator deploys. An Installation
 // administrator may operate every Secret, so the gate never holds for one.
 test("Deploy says a bound Secret the operator may neither read nor operate needs a grant", async (t) => {
@@ -3534,6 +3540,7 @@ test("Deploy says a bound Secret the operator may neither read nor operate needs
         response.url() === `${fixture.origin}${path}/deploy` &&
         response.request().method() === "POST",
     );
+    await page.getByLabel("Development mode").check();
     await deploy.click();
     assert.equal((await admitted).status(), 202);
     await page.waitForURL(/revision=rev_/);
@@ -3547,7 +3554,7 @@ test("Deploy says a bound Secret the operator may neither read nor operate needs
     await page.getByText(reason, { exact: true }).waitFor();
     const deploy = page.getByRole("button", { name: "Deploy new version" });
     assert.equal(await deploy.isDisabled(), true);
-    assert.equal(await page.getByText("Ready to deploy.").count(), 0);
+    assert.equal(await page.getByText("Credentials ready.").count(), 0);
     assert.equal(await page.getByText("Demo model credential").count(), 0);
     assert.deepEqual(pathRequests(requests, "POST", `${path}/deploy`), []);
   }
@@ -3613,6 +3620,7 @@ test("Agent deployment shows the API's typed 403 and 409 refusals", async (t) =>
     );
   async function refusal(status: number) {
     const response = deployResponse();
+    await page.getByLabel("Development mode").check();
     await deploy.click();
     const body = record(await (await response).json());
     assert.equal((await response).status(), status, JSON.stringify(body));
@@ -3728,7 +3736,7 @@ test("Agent deployment waits for authentication writes and their recovery", asyn
   const { page } = await newPage(t, fixture);
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, detailUrl(fixture, namespace.id, agent.id, "draft", "credentials"));
-  await page.getByText("Ready to deploy.", { exact: true }).waitFor();
+  await page.getByText("Credentials ready.", { exact: true }).waitFor();
   const deploy = page.getByRole("button", { name: "Deploy new version" });
   await waitForEnabled(deploy);
   const denied = restrict(fixture.policy, "update", "agent", {
@@ -3768,7 +3776,7 @@ test("Agent deployment waits for authentication writes and their recovery", asyn
   await page
     .getByText("Outcome unknown. Reload authentication source before saving again.")
     .waitFor({ state: "hidden" });
-  await page.getByText("Ready to deploy.", { exact: true }).waitFor();
+  await page.getByText("Credentials ready.", { exact: true }).waitFor();
   await waitForEnabled(deploy);
   assert.equal(pathRequests(requests, "POST", `${path}/deploy`).length, 0);
 });
@@ -4141,7 +4149,7 @@ test("Agent deployment guides a rejected model credential and gates unsaved auth
   const deploy = page.getByRole("button", { name: "Deploy new version" });
   await waitForEnabled(deploy);
   const nextStep = page.locator(".agent-draft-actions");
-  assert.equal(await nextStep.getByText("Ready to deploy.").count(), 0);
+  assert.equal(await nextStep.getByText("Credentials ready.").count(), 0);
   const credentialStep = nextStep.getByRole("listitem").filter({
     hasText: "Check authentication and credentials",
   });
@@ -4176,7 +4184,7 @@ test("Agent deployment guides a rejected model credential and gates unsaved auth
   await page.getByRole("button", { name: "Save authentication source" }).click();
   assert.equal((await saved).status(), 200);
   // The saved binding differs from the rejected version's, so the warning clears.
-  await page.getByText("Ready to deploy.", { exact: true }).waitFor();
+  await page.getByText("Credentials ready.", { exact: true }).waitFor();
   await waitForEnabled(deploy);
   assert.equal(await credentialStep.getAttribute("data-state"), "done");
 });
@@ -4254,7 +4262,7 @@ test("a refocus after a Secret operate grant updates the Deploy note", async (t)
 
   // Without a grant, the recheck keeps the note and Deploy stays refused, also while it reads the
   // Secret operate answer again: the last answer stands until the fresh one lands. The recheck
-  // cleared it first, so each refocus enabled Deploy and said "Ready to deploy." until the
+  // cleared it first, so each refocus enabled Deploy and said "Credentials ready." until the
   // answer came back (finding 2987).
   const recheck = await holdRequests(t, page, `${fixture.origin}${path}/permissions/secrets`, {
     once: true,

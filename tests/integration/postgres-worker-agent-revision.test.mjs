@@ -1873,7 +1873,11 @@ revisionTest(
       { ...target, configurationId: saved.id, gatewayManagedMode: true },
       resolveApprovedHarness,
     );
-    const revision = await controller.deployAgent(actor.id, target, resolveApprovedHarness);
+    const revision = await controller.deployAgent(
+      actor.id,
+      { ...target, development: true },
+      resolveApprovedHarness,
+    );
     await fixture.start(driver, {
       transformDrivers: (drivers) => ({ ...drivers, channelDrivers }),
     });

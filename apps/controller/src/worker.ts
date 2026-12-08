@@ -33,6 +33,7 @@ import { isDeepStrictEqual } from "node:util";
 import { closeDriverResources } from "./composition/close-resources.ts";
 import {
   credentialSourceDeliveryBinding,
+  dedicatedModelDelivery,
   installationControllerOptions,
   installationDriverConfigurations,
 } from "./composition/installation-config.ts";
@@ -103,6 +104,7 @@ import {
   ActivationFailedError,
   ComputePreparationFailedError,
   ActivationPendingError,
+  developmentCredentialRefusal,
   CredentialDeploymentAuthorizationError as BaseCredentialDeploymentAuthorizationError,
   CredentialDeploymentFailedError,
   CredentialSourceRevisionError,
@@ -1727,6 +1729,7 @@ export class ControllerWorker {
       this.tokenServiceDrivers,
     );
     const provisioningOptions = {
+      dedicatedModelDelivery,
       oauthIssuer: oauthIssuerOperations,
       namespaceLifecycleBindings: this.namespaceLifecycleBindings,
       credentialSourceDelivery: credentialSourceDeliveryBinding(this.tokenServiceDrivers),
@@ -5642,10 +5645,27 @@ export class ControllerWorker {
       if (activeMaintenance) {
         await this.recoverPendingCredentialWithdrawals(claim, revision);
       }
-      // Deploy and repair work must never re-attach a withdrawn source.
-      const secretContext = historySupported
-        ? await this.resolveRevisionSecretContext(revision, "reconcile")
-        : { result: { outcome: "permanent", code: INCOMPATIBLE_REPOSITORY_HISTORY } as const };
+      const sandbox = revision.sandboxDriverId === this.sandbox?.id ? this.sandbox : undefined;
+      const exposure = developmentCredentialRefusal(
+        { dedicatedModelDelivery },
+        {
+          mode: revision.harness.mode,
+          sandbox,
+          harnessAuth: revision.harnessAuth,
+          development: revision.development,
+          repositorySession:
+            revision.repositoryCredentials !== undefined &&
+            revision.repositoryCredentials.authorization !== "credential_source",
+        },
+      );
+      const refusal = !historySupported
+        ? INCOMPATIBLE_REPOSITORY_HISTORY
+        : exposure
+          ? "DEVELOPMENT_MODE_REQUIRED"
+          : undefined;
+      const secretContext = refusal
+        ? { result: { outcome: "permanent", code: refusal } as const }
+        : await this.resolveRevisionSecretContext(revision, "reconcile");
       if ("result" in secretContext) {
         if (active) {
           await this.finalizeActiveRevision(claim, revision, secretContext.result.code);
