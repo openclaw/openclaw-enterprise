@@ -6159,7 +6159,7 @@ export class ControllerWorker {
     maintenance: boolean,
   ): Promise<void> {
     let resultData: Readonly<Record<string, unknown>> | undefined;
-    let retiredPredecessors: readonly Readonly<AgentRevision>[] = [];
+    let retiredPredecessors: readonly Readonly<AgentRevision>[];
     try {
       const compute = this.compute;
       // Publishing the active pointer precedes activation. Reobserve even when
@@ -8047,7 +8047,7 @@ export class ControllerWorker {
     if (transition.kind === "published") {
       const activated = transition.revision;
       const compute = this.compute;
-      let retiredPredecessors: readonly Readonly<AgentRevision>[] = [];
+      let retiredPredecessors: readonly Readonly<AgentRevision>[];
       try {
         const current = await this.state.read((view) =>
           view.agents.findAgent(claim.namespaceId, claim.agentId!),
