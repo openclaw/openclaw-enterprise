@@ -66,6 +66,7 @@ const podView = Type.Object({
   metadata: Type.Object({
     name: Type.String(),
     namespace: Type.Optional(Type.String()),
+    deletionTimestamp: Type.Optional(Type.String()),
     labels: Type.Optional(Type.Record(Type.String(), Type.String())),
   }),
   spec: Type.Object({
@@ -907,10 +908,10 @@ test(
         "Agent deployment must reuse the Workspace created by Namespace reconciliation",
       );
       assert.deepEqual(workspaceAfter.labels, workspaceBefore.labels);
-      // Enrollment updates the Gateway Pod template. Wait for its replacement to carry
-      // the node ID before comparing that ID with the live Gateway's connection.
+      // Enrollment replaces the Gateway Pod. Its spec contains the node ID even while
+      // the container is starting, before it can serve the authenticated WebSocket.
       const workspaceNodeId = await fixture.waitFor(
-        "the revision's single Gateway Pod with its enrolled node ID",
+        "the revision's single ready Gateway Pod with its enrolled node ID",
         async () => {
           const gatewayPods = (await observedPods(placement)).filter(
             (pod) =>
@@ -923,6 +924,14 @@ test(
           }
           assert.equal(gatewayPod.metadata.labels?.["openclaw.dev/namespace"], namespaceId);
           assert.equal(gatewayPod.metadata.labels?.["openclaw.dev/revision"], deployed.data.id);
+          if (
+            gatewayPod.metadata.deletionTimestamp !== undefined ||
+            !gatewayPod.status?.conditions?.some(
+              (condition) => condition.type === "Ready" && condition.status === "True",
+            )
+          ) {
+            return undefined;
+          }
           const gateway = gatewayPod.spec.containers.find(
             (container) => container.name === "gateway",
           );
