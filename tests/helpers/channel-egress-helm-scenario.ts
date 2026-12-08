@@ -260,10 +260,12 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
     .slice(0, 12);
   // The upgrade lane starts from a controller that predates Teams; only the fresh install
   // exercises the Teams callback on the shared public listener and Driver selection.
+  // The chart refuses a public domain inside the session cookie domain that the Console and
+  // native admin hosts share, here oce.localhost, so the callback hostname stays outside it.
   const channels = upgrade
     ? undefined
     : {
-        domains: [{ hostname: "teams.oce.localhost", purpose: "channels" as const }],
+        domains: [{ hostname: "teams-callbacks.localhost", purpose: "channels" as const }],
         tlsSecretName: "teams-callback-tls",
         ingressPeers: [
           { namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": namespace } } },
