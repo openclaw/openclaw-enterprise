@@ -869,6 +869,13 @@
       "when": 1787000000126,
       "tag": "0126_sandbox_policy_capacity",
       "breakpoints": true
+    },
+    {
+      "idx": 127,
+      "version": "7",
+      "when": 1787000000127,
+      "tag": "0127_sandbox_deployment_network_grants",
+      "breakpoints": true
     }
   ]
 }

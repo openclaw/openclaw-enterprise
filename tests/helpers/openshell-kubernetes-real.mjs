@@ -305,6 +305,7 @@ export function waitForOpenShellRevisionActivation(
    *   revisionId: string,
    *   workerEvents?: readonly Readonly<Record<string, unknown>>[],
    *   checkDeploymentBeforeActivation?: boolean,
+   *   requireDeploymentSuccess?: boolean,
    *   reportDeploymentStatusOnTimeout?: boolean,
    * }} */
   {
@@ -313,6 +314,7 @@ export function waitForOpenShellRevisionActivation(
     revisionId,
     workerEvents = [],
     checkDeploymentBeforeActivation = false,
+    requireDeploymentSuccess = false,
     reportDeploymentStatusOnTimeout = false,
   },
 ) {
@@ -322,14 +324,28 @@ export function waitForOpenShellRevisionActivation(
     lastDeploymentStatus === undefined
       ? description
       : `${description} (last deployment status: ${lastDeploymentStatus})`;
-  return waitFor(reportDeploymentStatusOnTimeout ? describeTimeout : description, async () => {
+  const readAgent = async () => {
     const observed = await request("GET", agentPath);
     assert.equal(observed.status, 200, "OpenShell Agent status read failed.");
-    if (observed.data.activeRevisionId === revisionId && !checkDeploymentBeforeActivation) {
-      return observed.data;
+    return observed.data;
+  };
+  return waitFor(reportDeploymentStatusOnTimeout ? describeTimeout : description, async () => {
+    const observed = requireDeploymentSuccess ? undefined : await readAgent();
+    if (
+      !requireDeploymentSuccess &&
+      observed.activeRevisionId === revisionId &&
+      !checkDeploymentBeforeActivation
+    ) {
+      return observed;
     }
     const deployment = await request("GET", `${agentPath}/deployments/${revisionId}`);
     assert.equal(deployment.status, 200, "OpenShell deployment status read failed.");
+    if (requireDeploymentSuccess) {
+      assert.ok(
+        deployment.data?.deploymentId === revisionId,
+        "Unexpected OpenShell deployment ID.",
+      );
+    }
     const status = deployment.data.status;
     if (status === "failed") {
       throw new OpenShellDeploymentFailedError(revisionId, deployment.data.error?.code, {
@@ -341,7 +357,11 @@ export function waitForOpenShellRevisionActivation(
       lastDeploymentStatus =
         status === "queued" || status === "running" || status === "succeeded" ? status : undefined;
     }
-    return observed.data.activeRevisionId === revisionId ? observed.data : undefined;
+    if (requireDeploymentSuccess && status !== "succeeded") {
+      return undefined;
+    }
+    const agent = requireDeploymentSuccess ? await readAgent() : observed;
+    return agent.activeRevisionId === revisionId ? agent : undefined;
   });
 }
 

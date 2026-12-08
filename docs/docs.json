@@ -47,6 +47,10 @@
                       {
                         "page": "guides/deploy/eks-openshell-setup",
                         "label": "Amazon EKS"
+                      },
+                      {
+                        "page": "guides/deploy/argocd",
+                        "label": "Argo CD"
                       }
                     ]
                   },
