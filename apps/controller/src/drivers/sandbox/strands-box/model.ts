@@ -1,9 +1,11 @@
+import { hostPatternsMayOverlap } from "@openclaw-enterprise/contracts";
 import {
   sandboxDeploymentNetworkRequests,
   type SandboxDeploymentNetworkGrant,
 } from "@openclaw-enterprise/contracts";
 import {
   isGitHubIssueCreationRequest,
+  isGitHubActionsReadRequest,
   isGitHubRepositoryReadRequest,
 } from "../../repo/github/access/registry.ts";
 import { immutableCopy } from "@openclaw-enterprise/utils";
@@ -288,6 +290,7 @@ function isValidRepositoryMatch(rule: CredentialInjectionRule): boolean {
       (method === "POST" &&
         /^\/repos\/[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9][a-z0-9._-]{0,99}\/pulls$/u.test(path)) ||
       isGitHubIssueCreationRequest(match) ||
+      isGitHubActionsReadRequest(match) ||
       isGitHubRepositoryReadRequest(match)
     );
   }
@@ -508,7 +511,7 @@ export function supportsStockPolicy(
       if (
         prefixes.some(
           (cred) =>
-            cred.host === pubPrefix.host &&
+            hostPatternsMayOverlap(cred.host, pubPrefix.host) &&
             cred.port === pubPrefix.port &&
             pathPrefixCovers(cred.path, pubPrefix.path),
         )
@@ -524,7 +527,7 @@ export function supportsStockPolicy(
       ceiling: policy.networkAccessPolicy.allowed,
       targetMayHoldPlaceholders: true,
       sandbox: {
-        wildcards: false,
+        wildcards: true,
         portRanges: false,
         supportsAgentSubject: true,
         supportsNetworkPolicy: (network) => network.allowed.every(isAllowedNetworkMatch),

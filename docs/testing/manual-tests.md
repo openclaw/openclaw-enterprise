@@ -183,6 +183,7 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
   retirement, revoke test keys and remove owned resources. Check claim and
   volume disposition before retiring the guarded setup.
 
+- [`sandbox-github-actions`](sandbox-github-actions.md): real OpenShell and Strands Box Agents download logs and artifacts with managed credentials. The runner compares bytes with independent references.
 - Run [`strands-stock-model`](../../scripts/ci/test-suites/strands-stock-model.json)
   on a disposable [stock launcher](../reference/drivers/strands-box.md#stock-launcher-preview)
   with HTTP chat. Supply the loopback OCC URL (`127.0.0.1` or `[::1]`),
@@ -193,8 +194,10 @@ completing its linked setup; see [lane execution and cleanup](ci/run-lanes.md#re
   can apply. To verify substitution, match the reported SHA-256 challenge
   to an authenticated Responses request at a controlled TLS origin with
   a synthetic key.
+
   - To test GitHub reads, use a dedicated, idle test Agent with a staged Source. Select **Read** on one private test repository. Leave a second test repository in the same App installation outside the selection. Verify both issues exist. Use real GitHub or a controlled HTTPS origin that requires the expected credential.
   - After deployment, give the selected issue a fresh title of `BOX_READ_` followed by 32 random lowercase hexadecimal digits. Keep it out of prompts, the workspace and prior conversations. Set `OCC_TEST_STRANDS_STOCK_WITNESS_SHA256` to the SHA-256 of those title bytes without a newline. Set `OCC_TEST_STRANDS_STOCK_GITHUB_ISSUE` and `OCC_TEST_STRANDS_STOCK_DENIED_ISSUE` to the respective lowercase `https://github.com/owner/repo/issues/number` URLs.
   - Use an operator already authorized to read the Harness Pod and run `kubectl exec` in its trusted launcher on this disposable installation. Set `OCC_TEST_KUBERNETES_KUBECONFIG`, `OCC_TEST_KUBERNETES_CONTEXT`, `OCC_TEST_PROVIDER_TENANT` (Kubernetes namespace) and `OCC_TEST_STRANDS_STOCK_POD`. Keep this access outside the Agent.
   - The test checks the installed skill against this checkout and asks the Agent to use it in two more chats. It checks the private title and fresh Box decisions for both GET requests in the same run. The journal stays in the Pod. Inspect the tool trace separately to verify which skill and client the Agent used. On a controlled origin, also verify authenticated arrival for the first issue and no request for the second.
+
 - [`provider-cutover`](../../scripts/ci/test-suites/provider-cutover.json) requires a disposable, active dedicated Agent with namespace-local Harness routing, its tenant on local k3d, and an authenticated loopback OCC CLI. The [test](../../tests/integration/provider-cutover-real.test.ts) deploys a new revision, temporarily denies its Harness Deployment, verifies that the Gateway has no candidate route, then releases the hold and checks the activated route.

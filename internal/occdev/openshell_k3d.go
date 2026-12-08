@@ -413,6 +413,11 @@ func upK3d(ctx context.Context, opts Options, sandboxDriver string, networkPolic
 		if _, err := r.waitDevelopmentRouting(ctx, state.PlatformNamespace, routingPodCIDR, timeout); err != nil {
 			return err
 		}
+		if assets != nil {
+			if err := r.configureOpenShellDestinationTrust(ctx, state, assets, timeout); err != nil {
+				return startupError("openshell-destination-trust", err)
+			}
+		}
 	}
 	var keycloakSecrets developmentKeycloakSecrets
 	var keycloakRealm []byte

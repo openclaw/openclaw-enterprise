@@ -7126,6 +7126,26 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
   const defaultSandbox = makeSandbox();
   const optOutSandbox = makeSandbox(false);
   const deploymentGrants = githubActionsDownloadGrants("binary");
+  const patternGrant = { ...deploymentGrants[0]!, host: "assets-*.downloads.example.test" };
+  assert.equal(
+    defaultSandbox.admitNetworkPolicy([], 1, undefined, { deploymentGrants: [patternGrant] })
+      .deploymentGrants?.[0]?.host,
+    patternGrant.host,
+  );
+  for (const host of [
+    "assets-**.example.test",
+    "assets-?*.example.test",
+    "assets-*.example..test",
+  ]) {
+    assert.throws(
+      () =>
+        defaultSandbox.admitNetworkPolicy([], 1, undefined, {
+          deploymentGrants: [{ ...patternGrant, host }],
+        }),
+      { name: host.includes("**") ? "Error" : "ConfigurationValidationError" },
+    );
+  }
+
   assert.throws(() => defaultDeploymentSandboxPolicy(undefined, 1, { deploymentGrants }), {
     name: "ResourceStateConflictError",
   });
@@ -7139,7 +7159,7 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
     deploymentGrants,
   });
   assert.equal(admittedNetwork.additions.length, 16_384);
-  assert.equal(admittedNetwork.deploymentGrants?.length, 141);
+  assert.equal(admittedNetwork.deploymentGrants?.length, 2);
   assert.throws(
     () =>
       defaultSandbox.admitNetworkPolicy(
@@ -7221,8 +7241,12 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
   });
   assert.ok(withoutActions);
   assert.equal(withoutActions.deploymentNetworkGrants, undefined);
+  assert.equal(
+    withoutActions.credentialRequests.some(({ host }) => host === "api.github.com"),
+    false,
+  );
 
-  // With actions: read, all 141 hosts are admitted by default (without sandboxNetworkPolicyCeiling).
+  // With actions: read, all 2 hosts are admitted by default (without sandboxNetworkPolicyCeiling).
   const actionsPerms = { metadata: "read", contents: "read", actions: "read" };
   const actionsReg = makeRegistry(actionsPerms);
   const actionsBinding = resolveGitHubRepositoryBinding(actionsReg, {
@@ -7239,7 +7263,23 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
     sandbox: defaultSandbox,
   });
   assert.ok(withActions);
-  assert.equal(withActions.deploymentNetworkGrants?.length, 141);
+  assert.equal(withActions.deploymentNetworkGrants?.length, 2);
+  // The Agent must obtain signed log/artifact redirects with its own repository
+  // credential before the separate credential-free storage grants can be used.
+  const actionsApiRequests = withActions.credentialRequests.filter(
+    ({ host }) => host === "api.github.com",
+  );
+  assert.deepEqual(
+    actionsApiRequests.map(({ binary, requestPolicy }) => ({ binary, requestPolicy })),
+    ["runs", "jobs", "artifacts"].map((resource) => ({
+      binary: "/usr/local/bin/gh",
+      requestPolicy: {
+        type: "http",
+        method: "GET",
+        path: `/repos/acme/app/actions/${resource}/**`,
+      },
+    })),
+  );
 
   // A Namespace and an Agent must both permit the same repository. In particular,
   // allowing the Namespace on one and the Agent on another must not enable storage.
@@ -7282,6 +7322,17 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
     });
     assert.ok(result);
     assert.ok(result.credentialRequests.length > 0);
+    assert.deepEqual(
+      result.credentialRequests
+        .filter(({ host }) => host === "api.github.com")
+        .map(({ requestPolicy }) => requestPolicy?.path),
+      selected.some(
+        ({ repository, apiLimits }) => repository === "acme/app" && apiLimits?.default !== "none",
+      )
+        ? ["runs", "jobs", "artifacts"].map((resource) => `/repos/acme/app/actions/${resource}/**`)
+        : [],
+      "only the same verified repository permitted by Namespace and Agent receives API credentials",
+    );
     return result.deploymentNetworkGrants?.length ?? 0;
   };
   assert.deepEqual(
@@ -7291,7 +7342,7 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
       disjoint: destinations([{ ...app, ...deny }, peer]),
       shared: destinations([app, peer]),
     },
-    { namespaceNone: 0, agentNone: 0, disjoint: 0, shared: 141 },
+    { namespaceNone: 0, agentNone: 0, disjoint: 0, shared: 2 },
   );
 
   await t.test(
@@ -7442,7 +7493,7 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
         withActions.credentialRequests.map(({ requestPolicy }) => requestPolicy),
       );
       assert.equal(admitted.publicNetworkRequests[0]?.subject, "agent");
-      assert.equal(admitted.deploymentNetworkGrants?.length, 141);
+      assert.equal(admitted.deploymentNetworkGrants?.length, 2);
       assert.ok(
         admitted.deploymentNetworkGrants?.every(
           (grant) => grant.subject === "agent" && grant.requestPolicy.method === "GET",
@@ -7454,7 +7505,7 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
       assert.ok(noApi.credentialRequests.every(({ host }) => host === "github.com"));
       assert.equal(
         noApi.deploymentNetworkGrants?.length,
-        141,
+        2,
         "signed storage access is independent of the API endpoint",
       );
       assert.equal(
@@ -7468,7 +7519,7 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
           sandbox: box(true, false),
           enforceAdmissionOptOut: false,
         })?.deploymentNetworkGrants?.length,
-        141,
+        2,
       );
       assert.equal(
         admitGitHubRepositoryCredentials(actionsReg, {
@@ -7492,7 +7543,7 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
       );
       for (const [selected, count] of [
         [[{ ...app, ...deny }, peer], 0],
-        [[app, peer], 141],
+        [[app, peer], 2],
       ] as const) {
         const current = admitGitHubRepositoryCredentials(paired, {
           ...pairedInput,
@@ -7501,6 +7552,10 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
         });
         assert.ok(current);
         assert.equal(current.deploymentNetworkGrants?.length ?? 0, count);
+        assert.equal(
+          current.credentialRequests.filter(({ host }) => host === "api.github.com").length,
+          count === 0 ? 0 : 3,
+        );
       }
     },
   );
@@ -7516,6 +7571,10 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
   });
   assert.ok(optedOut);
   assert.equal(optedOut.deploymentNetworkGrants, undefined);
+  assert.equal(
+    optedOut.credentialRequests.some(({ host }) => host === "api.github.com"),
+    false,
+  );
 
   // Saved-revision recovery (enforceAdmissionOptOut: false) preserves frozen download hosts while
   // Source + Namespace actions:read remain granted, and still revokes them if actions:read is removed.
@@ -7529,7 +7588,8 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
     enforceAdmissionOptOut: false,
   });
   assert.ok(recoveredUnderOptOut);
-  assert.equal(recoveredUnderOptOut.deploymentNetworkGrants?.length, 141);
+  assert.equal(recoveredUnderOptOut.deploymentNetworkGrants?.length, 2);
+  assert.deepEqual(recoveredUnderOptOut.credentialRequests, withActions.credentialRequests);
   const revokedActionsRecovery = admitGitHubRepositoryCredentials(noActionsReg, {
     namespaceId: namespace.id,
     source: makeSource(noActionsPerms),
@@ -7541,8 +7601,12 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
   });
   assert.ok(revokedActionsRecovery);
   assert.equal(revokedActionsRecovery.deploymentNetworkGrants, undefined);
+  assert.equal(
+    revokedActionsRecovery.credentialRequests.some(({ host }) => host === "api.github.com"),
+    false,
+  );
 
-  // OpenShell compiles all 141 hosts into ONE grouped oce-staged-http-* rule (GET-only + HEAD deny, omitted tls, no credential_binding).
+  // OpenShell compiles all 2 hosts into ONE grouped oce-staged-http-* rule (GET-only + HEAD deny, omitted tls, no credential_binding).
   const repoBinding = {
     bindingRef: "repository",
     sourceRef: { kind: "credential_source" as const, id: "cs_repo", namespaceId: namespace.id },
@@ -7593,8 +7657,16 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
     credentialDeployment: deployment,
   };
   const baseline = { version: 1, network_policies: baselineDefaults };
+  assert.equal(
+    stagedRepositoryRequestsApproved(deployment, "repository", withActions.credentialRequests),
+    true,
+  );
+  assert.equal(
+    stagedRepositoryRequestsApproved(deployment, "repository", withoutActions.credentialRequests),
+    false,
+  );
   const compiled = compileOpenShellCredentialPolicy(deployment, snapshot.defaults, false);
-  assert.equal(compiled.publicRoutes.length, 141);
+  assert.equal(compiled.publicRoutes.length, 2);
 
   const deployedPolicies = openShellRepositoryDeploymentPolicy(
     repoRevision,
@@ -7609,12 +7681,12 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
   const idleNetworks = record(deployedPolicies.idle.network_policies);
   assert.equal(Object.hasOwn(idleNetworks, groupRuleName!), false);
 
-  // Present as ONE grouped rule in combined policy with all 141 endpoints!
+  // Present as ONE grouped rule in combined policy with all 2 endpoints!
   const combinedNetworks = record(deployedPolicies.combined.network_policies);
   const groupRule = record(combinedNetworks[groupRuleName!]);
   assert.deepEqual(groupRule.binaries, [{ path: "/usr/local/bin/gh" }]);
   const endpoints = groupRule.endpoints as Wire[];
-  assert.equal(endpoints.length, 141);
+  assert.equal(endpoints.length, 2);
   for (const endpoint of endpoints) {
     assert.deepEqual(endpoint.ports, [443]);
     assert.equal(endpoint.path, "/**");
@@ -7748,6 +7820,15 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
     record(record(f.state.policyStatus!.revision).policy).network_policies,
   );
   assert.equal(Object.hasOwn(loadedAfterWithdraw, groupRuleName!), false);
+  assert.equal(
+    Object.values(loadedAfterWithdraw).some((rule) =>
+      (record(rule).endpoints as Wire[]).some(
+        (endpoint) => endpoint.host === "api.github.com" && endpoint.credential_binding,
+      ),
+    ),
+    false,
+    "repository withdrawal removes Actions API credential injection as well as storage access",
+  );
   // Idempotent retry of repository withdrawal succeeds cleanly.
   await f.proxy.removeDeployment(repoContext, {
     targetRef: configuration.targetRef,

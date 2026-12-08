@@ -235,7 +235,9 @@
         "GitHub Actions deployment grants: Strands Box default admission and saved-policy recovery",
         "GitHub Actions deployment grants: Strands Box cluster CIDR exclusions",
         "GitHub Actions deployment grants: Strands Box admission opt-out",
-        "GitHub Actions deployment grants: Strands Box pinned endpoints"
+        "GitHub Actions deployment grants: Strands Box pinned endpoints",
+        "GitHub Actions deployment grants: OpenShell exact-grant recovery after wildcard upgrade",
+        "GitHub Actions deployment grants: Strands Box exact-grant recovery after wildcard upgrade"
       ]
     },
     {
