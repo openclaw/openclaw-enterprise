@@ -82,33 +82,29 @@ export class ArchiveCapacitySamples {
       this.window = null;
     } else {
       const previous = this.previous;
+      const current = {
+        locationId: status.locationId,
+        total: status.totalBytes,
+        available: status.availableBytes,
+        at,
+      };
       if (
         !previous ||
-        previous.locationId !== status.locationId ||
-        previous.total !== status.totalBytes ||
+        previous.locationId !== current.locationId ||
+        previous.total !== current.total ||
         at < previous.at
       ) {
         this.rate = null;
         this.window = null;
-        this.previous = {
-          locationId: status.locationId,
-          total: status.totalBytes,
-          available: status.availableBytes,
-          at,
-        };
+        this.previous = current;
       } else if (at - previous.at >= 60_000) {
         this.window = (at - previous.at) / 1000;
-        const consumed = previous.available - status.availableBytes;
+        const consumed = previous.available - current.available;
         this.rate = consumed > 0 ? consumed / this.window : null;
-        this.previous = {
-          locationId: status.locationId,
-          total: status.totalBytes,
-          available: status.availableBytes,
-          at,
-        };
+        this.previous = current;
       }
       if (this.rate !== null) {
-        const days = status.availableBytes / this.rate / 86400;
+        const days = current.available / this.rate / 86400;
         if (Number.isFinite(days)) {
           estimatedDaysLeft = days;
         }

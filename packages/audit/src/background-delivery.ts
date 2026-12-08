@@ -35,6 +35,8 @@ export class AuditWriteFailure extends Error {
   }
 }
 
+type DeliveryDisposition = "delivered" | "suppressed" | "lost" | "unconfirmed";
+
 export interface BackgroundAuditDeliveryOptions {
   readonly write: (
     event: AuditEvent,
@@ -44,10 +46,7 @@ export interface BackgroundAuditDeliveryOptions {
   ) => Promise<void | "suppressed">;
   readonly report?: (health: AuditDeliveryHealth) => void;
   /** One terminal disposition per ordinary event; callbacks cannot affect delivery. */
-  readonly onDisposition?: (
-    event: AuditEvent,
-    outcome: "delivered" | "suppressed" | "lost" | "unconfirmed",
-  ) => void;
+  readonly onDisposition?: (event: AuditEvent, outcome: DeliveryDisposition) => void;
   readonly maxEvents?: number;
   readonly maxBytes?: number;
   readonly maxAttempts?: number;
@@ -286,10 +285,7 @@ export class BackgroundAuditDelivery {
     return accepted;
   }
 
-  private disposition(
-    event: AuditEvent,
-    outcome: "delivered" | "suppressed" | "lost" | "unconfirmed",
-  ): void {
+  private disposition(event: AuditEvent, outcome: DeliveryDisposition): void {
     if (outcome === "delivered") {
       this.deliveredEvents++;
     }

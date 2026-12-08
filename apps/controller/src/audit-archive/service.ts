@@ -26,6 +26,7 @@ export type ArchiveServiceStatus = ArchiveAvailability & {
 
 const count = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+const validBytes = (value: unknown): value is number | null => value === null || count(value);
 const timestamp = (value: unknown): value is string | null =>
   value === null ||
   (typeof value === "string" &&
@@ -108,21 +109,16 @@ export async function fetchArchiveStatus(
     ) {
       return unavailableArchive(locationId);
     }
-    const validBytes = (bytes: unknown) =>
-      bytes === null || (typeof bytes === "number" && Number.isSafeInteger(bytes) && bytes >= 0);
+    const { availableBytes, totalBytes } = value;
     const usedBytes = "usedBytes" in value ? value.usedBytes : null;
     const rawProgress = "progress" in value ? value.progress : null;
     const progress = safeProgress(rawProgress);
     if (
-      !validBytes(value.availableBytes) ||
-      !validBytes(value.totalBytes) ||
+      !validBytes(availableBytes) ||
+      !validBytes(totalBytes) ||
       !validBytes(usedBytes) ||
-      (typeof value.totalBytes === "number" &&
-        ((typeof value.availableBytes === "number" && value.availableBytes > value.totalBytes) ||
-          (typeof usedBytes === "number" && usedBytes > value.totalBytes) ||
-          (typeof value.availableBytes === "number" &&
-            typeof usedBytes === "number" &&
-            usedBytes > value.totalBytes - value.availableBytes))) ||
+      // Known counts must fit the filesystem. Reserved blocks can leave space unaccounted for.
+      (totalBytes !== null && (usedBytes ?? 0) > totalBytes - (availableBytes ?? 0)) ||
       (rawProgress !== null && progress === null)
     ) {
       return unavailableArchive(locationId);
@@ -130,9 +126,9 @@ export async function fetchArchiveStatus(
     return {
       state: value.state as ArchiveAvailability["state"],
       locationId,
-      availableBytes: value.availableBytes as number | null,
-      totalBytes: value.totalBytes as number | null,
-      usedBytes: usedBytes as number | null,
+      availableBytes,
+      totalBytes,
+      usedBytes,
       progress,
     };
   } catch {
