@@ -30,6 +30,7 @@ import {
 
 const coreKinds = [
   "ConfigMap",
+  "LimitRange",
   "Secret",
   "Service",
   "ServiceAccount",

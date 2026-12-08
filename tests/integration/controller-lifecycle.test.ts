@@ -1925,6 +1925,52 @@ test("the one-shot lifecycle harness gates deployment and tombstones an empty Na
   );
 });
 
+test("Namespace cleanup waits for the original store and Compute claim after partial setup", async () => {
+  const { controller, compute, calls } = createController();
+  let store = "original";
+  let claimed = true;
+  const removed: string[] = [];
+  compute.checkNamespaceDeletion = async (target) => ({
+    namespaceId: target.id,
+    deletionAllowed: true,
+    ...(!claimed && { skipParticipantCleanup: true as const }),
+  });
+  const hooks: NamespaceLifecycleHooks = {
+    async cleanupIdentity() {
+      return store;
+    },
+    async ensureNamespace({ namespace }) {
+      // A write may have landed before the participant reported success.
+      return { namespaceId: namespace.id, namespaceReady: false };
+    },
+    async deleteNamespace({ namespace }) {
+      assert.equal(Object.hasOwn(namespace, "cleanupOwner"), false);
+      removed.push(store);
+      return { namespaceId: namespace.id, namespaceDeleted: true };
+    },
+  };
+  const sandbox = Object.assign(createSandboxDriver(), { namespaceLifecycleHooks: hooks });
+  controller.registerDriver(sandbox);
+  controller.selectDriver("sandbox", sandbox.id);
+  const { id } = await controller.createNamespace("principal-admin", { name: "Interrupted setup" });
+  await controller.handleNamespaceLifecycle("principal-admin", id, "ready");
+  await controller.deleteNamespace("principal-admin", id);
+  const cleanup = () => controller.handleNamespaceLifecycle("principal-admin", id, "deleted");
+
+  store = "replacement";
+  await cleanup();
+  store = "original";
+  claimed = false;
+  await cleanup();
+  assert.deepEqual(removed, []);
+  assert.equal(calls.deleteNamespace, 0);
+
+  claimed = true;
+  await cleanup();
+  assert.deepEqual(removed, ["original"]);
+  assert.equal(calls.deleteNamespace, 1);
+});
+
 test("the one-shot lifecycle harness skips participant cleanup only for a never-ready Namespace it owns", async () => {
   const { controller, compute, calls } = createController();
   // Compute reports a claimed, eligible backing namespace so OCC alone decides to skip.

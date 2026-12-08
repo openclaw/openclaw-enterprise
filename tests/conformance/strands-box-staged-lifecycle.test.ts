@@ -1,3 +1,4 @@
+import { githubRepositoryGitRequests } from "../../apps/controller/src/drivers/repo/github/access/registry.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHmac, randomUUID } from "node:crypto";
@@ -30,7 +31,6 @@ import { STOCK_RESPONSES_MATCH } from "../../apps/controller/src/drivers/sandbox
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
 import {
   strandsBoxAgentModelGrant,
-  strandsBoxRepositoryCredentialRequests,
   supportsStrandsBoxCredentialDeployment,
 } from "../../apps/controller/src/composition/strands-box-credential-admission.ts";
 import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
@@ -1428,6 +1428,7 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   let now = deadline - 1;
   let expireAtDispatch = false;
   let deliveryPending = false;
+  let custodyDeadline: string | undefined;
   t.mock.method(Date, "now", () => now);
   proxy.bindProjectionVerifier(async (source, projected) => ({
     version: currentVersions[source.sourceRef.id] === projected.version ? "current" : "changed",
@@ -1436,10 +1437,12 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
       : {}),
     ...(source.sourceRef.id === repoSourceId && projected.version === repoVer
       ? { expiresAt: sourceExpiry }
-      : {}),
+      : custodyDeadline && source.sourceRef.id === repoSourceId
+        ? { expiresAt: custodyDeadline }
+        : {}),
     checkSelection: () => {
       if (expireAtDispatch && source.sourceRef.id === repoSourceId) {
-        now = deadline;
+        now = custodyDeadline ? Date.parse(custodyDeadline) : deadline;
       }
       return undefined;
     },
@@ -1519,6 +1522,43 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   receipt = report;
   assert.equal((await proxy.getDeploymentStatus(context, expected)).state, "ready");
   await driver.prepareStagedHarness(context, credentialProjections);
+  // A later revision starts from the Source's existing token, so a scheduled renewal can
+  // land while its launcher is held. The unexpired seed can still be released.
+  const seedVersion = repoVer;
+  repoVer = randomUUID();
+  currentVersions[repoSourceId] = repoVer;
+  deliveryPending = true;
+  assert.deepEqual(await proxy.getDeploymentStatus(context, expected), { state: "ready" });
+  await driver.prepareStagedHarness(context, credentialProjections);
+  // The renewed seed's own expiry is the release deadline, also when the clock
+  // reaches it between the observation and the final owner check.
+  expireAtDispatch = true;
+  await assert.rejects(driver.activateStagedHarness(context), {
+    code: "CREDENTIAL_ACTIVATION_PENDING",
+  });
+  assert.equal(resources.has("ConfigMap/" + name + "-release"), false);
+  expireAtDispatch = false;
+  // Custody that still holds the seed's bytes under the new version gives its own earlier
+  // deadline: ready before it, the old failure at it, and it bounds the dispatch.
+  custodyDeadline = new Date(deadline - 60_000).toISOString();
+  now = deadline - 60_000;
+  assert.deepEqual(await proxy.getDeploymentStatus(context, expected), {
+    state: "failed",
+    code: "CREDENTIAL_SOURCE_VERSION_CHANGED",
+  });
+  now = deadline - 60_001;
+  assert.deepEqual(await proxy.getDeploymentStatus(context, expected), { state: "ready" });
+  expireAtDispatch = true;
+  await assert.rejects(driver.activateStagedHarness(context), {
+    code: "CREDENTIAL_ACTIVATION_PENDING",
+  });
+  assert.equal(resources.has("ConfigMap/" + name + "-release"), false);
+  expireAtDispatch = false;
+  custodyDeadline = undefined;
+  now = deadline - 1;
+  repoVer = seedVersion;
+  currentVersions[repoSourceId] = seedVersion;
+  deliveryPending = false;
   const releaseKey = "ConfigMap/" + name + "-release";
   const expired = { code: "CREDENTIAL_ACTIVATION_PENDING" };
   // Even a matching held receipt cannot authorize a fresh release at or after
@@ -1848,7 +1888,7 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
 
   const changed = { state: "failed", code: "CREDENTIAL_SOURCE_VERSION_CHANGED" };
   const status = () => proxy.getDeploymentStatus(context, expected);
-  // Even a current refresh cannot satisfy an unreleased launcher.
+  // A held launcher whose rotated seed has expired cannot be released.
   receipt = report;
   assert.deepEqual(await status(), changed);
   receipt = released;
@@ -1878,7 +1918,7 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
     };
     if (timing === "already pending") {
       mint();
-      // Neither an unreleased launcher nor a changed static model can defer failure.
+      // Neither a held launcher with an expired seed nor a changed static model can defer failure.
       receipt = report;
       assert.deepEqual(await status(), changed);
       receipt = released;
@@ -2881,6 +2921,77 @@ test("staged Box verifies a direct OAuth Source against its grant store through 
   });
   t.mock.timers.reset();
 
+  // A later revision starts from the Source's existing token, so a scheduled renewal can
+  // land while its launcher is held. Release uses the unexpired seed; the refresh Secret
+  // then delivers the current token.
+  const renewedWhileHeld = await deliver();
+  await renewedWhileHeld.renew(new Date(Date.now() + 1_800_000).toISOString());
+  assert.deepEqual(await renewedWhileHeld.status(), { state: "ready" });
+  await renewedWhileHeld.box.driver.activateStagedHarness(renewedWhileHeld.driverContext);
+  assert.ok(renewedWhileHeld.box.resources.has(`ConfigMap/${renewedWhileHeld.box.name}-release`));
+  renewedWhileHeld.box.setReceipt({ ...renewedWhileHeld.report, released: true });
+  assert.deepEqual(await renewedWhileHeld.status(), { state: "pending" });
+  await renewedWhileHeld.box.proxy.notifyCredentialUpdated(
+    { sourceRef: renewedWhileHeld.oauthRef },
+    renewedWhileHeld.token,
+    t.signal,
+  );
+  assert.deepEqual(await renewedWhileHeld.status(), { state: "ready" });
+  const renewedToken = await renewedWhileHeld.token();
+  const renewedRefresh = renewedWhileHeld.box.resources.get(
+    `Secret/${renewedWhileHeld.box.name}-refresh`,
+  ) as V1Secret;
+  assert.deepEqual(
+    JSON.parse(Buffer.from(renewedRefresh.data!["tokens.json"]!, "base64").toString("utf8")).tokens[
+      renewedWhileHeld.oauthRef.id
+    ],
+    {
+      version: renewedToken.version,
+      value: renewedToken.credential,
+      expiresAt: renewedToken.expiresAt,
+    },
+  );
+
+  // A renewed Source whose held seed expires before release still fails permanently.
+  const expiredWhileHeld = await deliver();
+  await expiredWhileHeld.renew(new Date(Date.now() + 7_200_000).toISOString());
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 3_601_000 });
+  try {
+    assert.deepEqual(await expiredWhileHeld.status(), {
+      state: "failed",
+      code: "CREDENTIAL_SOURCE_VERSION_CHANGED",
+    });
+    await assert.rejects(
+      expiredWhileHeld.box.driver.activateStagedHarness(expiredWhileHeld.driverContext),
+      /The projected Box credential version changed/u,
+    );
+    assert.equal(
+      expiredWhileHeld.box.resources.has(`ConfigMap/${expiredWhileHeld.box.name}-release`),
+      false,
+    );
+  } finally {
+    t.mock.timers.reset();
+  }
+
+  // Custody refuses a renewed Source it no longer serves (withdrawn, deleted, disabled or
+  // disconnected) before the held seed's expiry is considered, so the seed is never released.
+  const withdrawnWhileHeld = await deliver();
+  await withdrawnWhileHeld.renew(new Date(Date.now() + 1_800_000).toISOString());
+  withdrawnWhileHeld.box.proxy.bindProjectionVerifier(async (source, projected, signal) =>
+    source.sourceRef.id === withdrawnWhileHeld.oauthRef.id
+      ? { conflict: "The credential source is unavailable." }
+      : withdrawnWhileHeld.verify(source, projected, signal),
+  );
+  await assert.rejects(withdrawnWhileHeld.status(), { name: "ResourceStateConflictError" });
+  await assert.rejects(
+    withdrawnWhileHeld.box.driver.activateStagedHarness(withdrawnWhileHeld.driverContext),
+    { name: "ResourceStateConflictError" },
+  );
+  assert.equal(
+    withdrawnWhileHeld.box.resources.has(`ConfigMap/${withdrawnWhileHeld.box.name}-release`),
+    false,
+  );
+
   // Custody renews before its push reaches the Pod: pending, then ready once pushed.
   const live = await deliver();
   await live.box.driver.activateStagedHarness(live.driverContext);
@@ -3328,7 +3439,7 @@ async function createBoxRenewalAuthorizerFixture(t: TestContext) {
   ];
   const configurationId = "cfg_" + randomUUID();
   const repoGrants = [{ repository: "acme/app", access: "read" as const }];
-  const repoRequests = strandsBoxRepositoryCredentialRequests(repoGrants);
+  const repoRequests = githubRepositoryGitRequests(repoGrants, { subject: "agent" });
   const oauthRequest = {
     subject: "agent" as const,
     host: "api.linear.app",

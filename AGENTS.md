@@ -13,11 +13,14 @@ authorize every exact resource operation through the selected IAM Driver, and
 emit attributable audit evidence for bootstrap, successful mutations, and
 authorization denials.
 
-The authoritative architecture is the repository's
-[platform design](docs/design.md).
-Read its [implementation status](docs/design.md#implementation-status) before
-treating a target-design capability as implemented; verify current code and tests.
-Do not create a competing architecture specification in this checkout.
+Read the authoritative [platform design and implementation status](docs/design.md#implementation-status).
+Verify current support in the feature reference, flow, code and tests. Do not
+create a competing architecture specification.
+
+For fixes and features, use the [design guidance](docs/contributing/design-philosophy.md).
+Trace a real caller. Choose the simplest change that covers the agreed behavior,
+including ordinary variations the contract allows. Then minimize the diff.
+For managed credentials, see [who decides and enforces each rule](docs/design/credential-proxy-architecture.md).
 
 ## Repository layout
 
@@ -56,11 +59,9 @@ for human feedback on architectural RFCs early. Driver contract changes require
 [RFC submission before code](#submit-an-rfc-before-changing-a-driver-contract);
 after submission, implementation and RFC revision can proceed in parallel.
 Follow the [RFC process](docs/contributing/rfcs.md).
-New contributors wait for maintainer feedback.
+New contributors wait for maintainer feedback before merging.
 
 ## Development style
-
-Follow these rules when developing or changing code.
 
 Do not maintain forks or patched builds of core dependencies in OCE. Report bugs
 and submit fixes upstream only after human approval (record locally).
@@ -71,17 +72,14 @@ Every new capability must belong to a platform primitive. Identify its existing
 owner, extend that contract when insufficient, or introduce a primitive only
 when none fits and the approved architecture and milestones permit it.
 
-Implement the primitive's contract and integrate it with platform lifecycle and
-composition. Internal helpers may support this work; a standalone helper or
-suitably named class does not establish platform integration.
+Implement the approved behavior through that owner, including composition and
+lifecycle. Connect it to the regular Agent workflow. Test-only callers and
+standalone helpers are insufficient. Defer speculative work.
 
-Deliver capabilities with callers in the regular Agent workflow. Defer
-speculative components; test-only callers do not satisfy this requirement.
-
-For example, GitHub App token issuance implemented as a Backend must follow the
-[Backend contract](docs/reference/backends.md) and participate in composition.
-Token minting and revocation alone are insufficient; see
-[PR #136](https://github.com/openclaw/openclaw-enterprise/pull/136).
+Keep each policy decision in one place. Recheck what can change or cross a trust
+boundary. Justify restrictions by the requirement or failure they address.
+A verified example alone cannot define the supported inputs. Preserve
+authorization and reject rules the implementation cannot enforce.
 
 ### Submit an RFC before changing a Driver contract
 
@@ -98,7 +96,6 @@ RFC review can proceed in parallel unless a specific decision or hold says to wa
 
 **Do not add or run tests for documentation changes, including docs-site
 presentation.** Use builds, formatting, link checks, and visual inspection.
-**Do not add low-value tests** that restate implementation or duplicate coverage.
 
 **New platform functionality requires integration tests. Omitting them requires an
 explicit human override.** Record the approved scope and reason in the PR.
@@ -114,7 +111,7 @@ do not prove workflow integration. Mocks that replace the
 behavior being proved do not satisfy this requirement. Follow the repository's
 [testing skills](#developer-skills) for test selection and proof.
 
-Avoid tests that merely restate implementation details, assert mock behavior,
+Do not add tests that merely restate implementation details, assert mock behavior,
 check framework guarantees, or duplicate existing coverage without protecting
 an additional behavior. Add a unit test only when it protects a meaningful
 behavior economically; it does not replace required integration coverage.
@@ -146,8 +143,9 @@ Use [spec](.agents/skills/spec/SKILL.md) to draft or update RFCs and implementat
 plans. Its `rfc` and `plan` commands follow the
 [specification process](docs/contributing/specifications.md).
 
-Use [test-audit](.agents/skills/test-audit/SKILL.md) when authoring or reviewing
-tests, and [enterprise-testing](.agents/skills/enterprise-testing/SKILL.md) to
+Use [design-review](.agents/skills/design-review/SKILL.md) for design and
+maintainability review. Use [test-audit](.agents/skills/test-audit/SKILL.md) when
+authoring or reviewing tests and [enterprise-testing](.agents/skills/enterprise-testing/SKILL.md) to
 select proof or diagnose CI. For requested diff cleanup, use
 [deslop](.agents/skills/deslop/SKILL.md) before independent review.
 
@@ -452,13 +450,17 @@ use approved digest-pinned gateway/Codex images, import local tags into k3d, and
 register their immutable references inside k3s. Select an authorized model and
 provide existing credentials without printing them. Preserve exact Agent-owned
 transport/model Secrets, projected workload identity, bounded Pod-local writable
-state, and default-deny networking. Model credentials belong only in the embedded
-OpenClaw Pod or dedicated Codex Pod, never a separate gateway, controller,
-fixture, log, or shell history. Missing Agent-owned credentials fail closed.
-Dedicated native configuration must register only its selected `codex/<model>`
-under `models.providers.codex`, with `api: "openai-responses"` and a fail-closed
-`baseUrl: "http://127.0.0.1:9"`; authenticated WebSocket execution remains in
-the Codex Agent, which alone receives the model credential.
+state, and default-deny networking. Fail closed if Agent credentials are missing.
+Keep model keys out of fixtures, logs, shell history and controller configuration.
+
+In this suite, [embedded OpenClaw](docs/reference/drivers/kubernetes-compute/gateway-credentials.md#embedded-openclaw)
+uses a static Credential Source. The Worker reads the key for Compute to stage
+in the embedded Gateway Pod. Dedicated Codex uses a Namespace Secret. Only
+the Codex Pod receives that key. Its separate Gateway registers the selected
+`codex/<model>` under `models.providers.codex`, with `api: "openai-responses"`
+and a fail-closed `baseUrl: "http://127.0.0.1:9"`. The Gateway uses authenticated
+WebSocket transport to Codex, which calls the model endpoint.
+For delivery through a Proxy, follow the [Credential Proxy contract](docs/reference/drivers/credential-proxy.md).
 
 Routing, Slack, and OTLP proofs have separate prerequisites. Follow the
 [Slack guide](docs/testing/slack.md#slack) before running a case that posts real
@@ -498,11 +500,11 @@ controls:
 - Do not commit PR evidence, including screenshots, recordings, or generated
   evidence reports, to the repository. Keep local captures outside the checkout.
   Upload screenshots and a short video as native GitHub attachments. Do not use
-  gists for PR evidence. Show the attachments in the PR's Verification section. Before and
+  gists for PR evidence. Show the attachments in the PR's Evidence section. Before and
   after views are preferred. Both are required before merging UI changes.
 - Include the screenshots, video, and Storybook story names or links in the task
   conversation. Include the story names or links and uploaded media in the
-  PR's Verification section. Embed media where supported; otherwise provide
+  PR's Evidence section. Embed media where supported; otherwise provide
   direct, reviewer-accessible links with captions. A local path or a claim that
   evidence exists is not a usable PR attachment.
   When no PR exists yet, deliver the evidence in the conversation and carry the

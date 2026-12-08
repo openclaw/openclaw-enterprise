@@ -3,12 +3,15 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { mkdir, rename, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:https";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import test, { type TestContext } from "node:test";
 import { isDeepStrictEqual } from "node:util";
 import pg from "pg";
 
-import type { V1ConfigMap } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
+import type {
+  V1ConfigMap,
+  V1Deployment,
+} from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
 import { createPostgresAuthAccountProvisioner } from "../../apps/controller/src/auth/index.ts";
 import {
   credentialSourceDeliveryBinding,
@@ -42,6 +45,7 @@ import { asRecord } from "../../packages/utils/src/index.ts";
 import { createControlledClock } from "../fixtures/repository-credentials/clock.ts";
 import { startStockCredsd } from "../../deploy/runtime/strands-box/stock-credsd.mjs";
 import {
+  boxWorkspaceProgram,
   selection as boxSelection,
   credsdClient,
   credsdSocketPath,
@@ -158,6 +162,10 @@ const boxGitCases = [
     { kind: "recheck", during: "activation", change: "revoke-agent-repo" },
   ],
   [
+    "Strands Box grants issue and pull request reads by name and ID until repository withdrawal",
+    { kind: "discovery", when: "serving", reduction: "reader" },
+  ],
+  [
     "Box omits issue creation without the API host",
     { kind: "discovery", when: "serving", reduction: "pull_request", omit: "api.github.com" },
   ],
@@ -215,6 +223,14 @@ const boxGitCases = [
     { kind: "expiry", firstRelease: "at", expectedCreates: 0 },
   ],
   [
+    "Strands Box refuses first release once custody shortens the held Git token",
+    { kind: "expiry", firstRelease: "shortened", expectedCreates: 0 },
+  ],
+  [
+    "Strands Box refuses first release once custody closes the held Git token",
+    { kind: "expiry", firstRelease: "closed", expectedCreates: 0 },
+  ],
+  [
     "Strands Box keeps a released revision active when Git rotation overlaps maintenance",
     { kind: "rotation", during: "maintenance", reason: "REVISION_INCOMPLETE" },
   ],
@@ -226,6 +242,65 @@ const boxGitCases = [
 
 for (const [name, scenario] of boxGitCases) {
   test(name, boxGitOptions, boxGitCase(scenario));
+}
+
+// OpenClaw discovers the skill in the Gateway. Box must serve the catalog path from its own home.
+function assertRepositorySkill(
+  harness: Awaited<ReturnType<typeof attachStagedBoxKubernetesHarness>>,
+  revisionId: string,
+  api: boolean,
+) {
+  const pod = (name: string) => {
+    const template = harness.getObject<V1Deployment>("Deployment", name)?.spec?.template;
+    assert.equal(template?.metadata?.labels?.["openclaw.dev/revision"], revisionId);
+    return template!.spec!;
+  };
+  const gateway = pod(harness.gatewayName);
+  const box = pod(harness.harnessName);
+  const config = (spec: typeof gateway, volume: string) => {
+    const name = spec.volumes!.find((v) => v.name === volume)!.configMap!.name!;
+    return harness.getObject<V1ConfigMap>("ConfigMap", name)!.data!;
+  };
+  const { skills } = JSON.parse(config(gateway, "openclaw-configuration")["openclaw.json"]!);
+  assert.equal(skills.entries.github.enabled, false);
+  assert.equal(skills.entries["github-repository-rest"]?.enabled !== false, api);
+  assert.deepEqual(
+    skills.load?.extraDirs ?? [],
+    api ? ["/home/node/.oce/skills/github-repository-rest"] : [],
+  );
+
+  const prepare = gateway.initContainers!.find((c) => c.name === "prepare-private-state")!;
+  if (!api) {
+    assert.doesNotMatch(prepare.args![0]!, /oce\/skills/u);
+    return;
+  }
+  const initialize = box.initContainers!.find(
+    (c) => c.name === "initialize-workspace-directories",
+  )!;
+  for (const [spec, container, init, program] of [
+    [gateway, "gateway", prepare, prepare.args![0]!],
+    [box, "box-workload", initialize, boxWorkspaceProgram(initialize.command!)],
+  ] as const) {
+    // The Gateway mounts a subdirectory of its init volume. Box mounts the whole volume.
+    const workload = spec.containers.find((c) => c.name === container)!;
+    const home = workload.volumeMounts!.find((m) => m.mountPath === "/home/node")!;
+    const source = init.volumeMounts!.find((m) => m.name === home.name)!;
+    assert.equal(source.subPath ?? "", "");
+    const directory = posix.dirname(skills.load.extraDirs[0]);
+    const destination = posix.join(
+      source.mountPath,
+      home.subPath ?? "",
+      posix.relative(home.mountPath, directory),
+    );
+    assert.ok(
+      program.includes(`fs.cpSync("/usr/local/lib/oce/skills","${destination}",{recursive:true})`),
+      `${container} must copy the skill to ${destination}`,
+    );
+  }
+  const inputs = config(box, "inputs");
+  assert.match(inputs["box.toml"]!, /^read = \[[^\n]*"\/home\/node\/\.oce\/skills"/mu);
+  assert.doesNotMatch(inputs["box.toml"]!, /^write = \[[^\n]*\.oce\/skills/mu);
+  assert.ok(inputs["policy.dw"]!.includes('context.input.path like "~/.oce/skills/*"'));
 }
 
 function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
@@ -267,6 +342,10 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     const base = `/namespaces/${namespaceId}`;
     const { core, driver } = useInstallationSecretDriver(controller);
 
+    const reader =
+      scenario.kind === "discovery" &&
+      scenario.when === "serving" &&
+      scenario.reduction === "reader";
     const permissions = {
       metadata: "read",
       contents: "write",
@@ -355,6 +434,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         { metadata: "read", contents: "write", pull_requests: "write" },
         { metadata: "read", contents: "write", pull_requests: "write", issues: "write" },
         { metadata: "read", contents: "read" },
+        { metadata: "read", contents: "read", issues: "read", pull_requests: "read" },
         { metadata: "read", contents: "write" },
       ],
     });
@@ -671,7 +751,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         registrationId: randomUUID(),
         installations: preview.json().data.installations,
       });
-      await changeAccess(liveClient, "publish");
+      await changeAccess(liveClient, reader ? "read" : "publish");
       const pair = { githubAppClientId: liveClient, githubInstallationId: fixtureInstallationId };
       const assigned = { defaultProfile: "github-repository", ...pair, repositories: [] };
       const body = (repositoryAccess: object) => ({
@@ -862,8 +942,11 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       assert.equal(option.repositoryRef, fixtureRepositoryId);
       assert.equal(option.displayName, fixtureRepository);
       assert.equal(option.githubSelection.repository, fixtureRepository);
-      assert.equal(option.githubSelection.access, "write");
-      assert.deepEqual(option.githubSelection.apiLimits, { pull_requests: "write" });
+      assert.equal(option.githubSelection.access, reader ? "read" : "write");
+      assert.deepEqual(
+        option.githubSelection.apiLimits,
+        reader ? undefined : { pull_requests: "write" },
+      );
       assert.equal(option.githubAccess, undefined);
       const selected = {
         ...assigned,
@@ -872,7 +955,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             repositoryRef: option.repositoryRef,
             repository: option.githubSelection.repository,
             review: option.githubSelection.review,
-            access: "write",
+            access: reader ? "read" : "write",
           },
         ],
       };
@@ -1029,6 +1112,20 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       assert.equal(staleClear.statusCode, 409, staleClear.body);
       const stillSelected = await edit("GET", agentPath);
       assert.deepEqual(stillSelected.json().data.repositoryAccess, selected);
+      if (reader) {
+        const foreign = await edit(
+          "PATCH",
+          agentPath,
+          body({
+            ...selected,
+            repositories: [{ ...selected.repositories[0], repositoryRef: "999" }],
+          }),
+        );
+        assert.equal(foreign.statusCode, 409, foreign.body);
+        const retained = await edit("GET", agentPath);
+        assert.equal(retained.statusCode, 200, retained.body);
+        assert.deepEqual(retained.json().data.repositoryAccess, selected);
+      }
       // Dropping access under the assigned account works without a GitHub read.
       const afterSave = github.issuesOfTokens.length;
       const removed = await edit("PATCH", agentPath, body(assigned));
@@ -1181,7 +1278,7 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
       "model",
       "repository",
     ]);
-    // The Source can publish. Only the configured API endpoint admits REST on this revision.
+    // Only the configured API endpoint admits REST on this revision.
     const api = omit !== "api.github.com";
     const request = (host: string, method: "GET" | "POST", path: string) => ({
       subject: "agent",
@@ -1194,10 +1291,20 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     const repository = [
       request("github.com", "GET", `${gitPath}/info/refs`),
       request("github.com", "POST", `${gitPath}/git-upload-pack`),
-      request("github.com", "POST", `${gitPath}/git-receive-pack`),
-      ...(api ? [request("api.github.com", "POST", `/repos/${fixtureRepository}/pulls`)] : []),
-      ...(api && scenario.kind === "discovery"
+      ...(!reader ? [request("github.com", "POST", `${gitPath}/git-receive-pack`)] : []),
+      ...(api && !reader
+        ? [request("api.github.com", "POST", `/repos/${fixtureRepository}/pulls`)]
+        : []),
+      ...(api && !reader && scenario.kind === "discovery"
         ? [request("api.github.com", "POST", `/repos/${fixtureRepository}/issues`)]
+        : []),
+      ...(api && scenario.kind === "discovery"
+        ? [
+            request("api.github.com", "GET", `/repos/${fixtureRepository}/issues/**`),
+            request("api.github.com", "GET", `/repos/${fixtureRepository}/pulls/**`),
+            request("api.github.com", "GET", `/repositories/${fixtureRepositoryId}/issues/**`),
+            request("api.github.com", "GET", `/repositories/${fixtureRepositoryId}/pulls/**`),
+          ]
         : []),
     ];
     const metadata = api ? [request("api.github.com", "GET", `/repos/${fixtureRepository}`)] : [];
@@ -1243,25 +1350,6 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
     const repoVersion = await boxOwner.currentSourceVersion(source, t.signal);
     assert.ok(typeof modelVersion === "string" && modelVersion.length > 0);
     assert.ok(typeof repoVersion === "string" && repoVersion.length > 0);
-
-    // Dedicated Codex enables the github-repository-rest skill for subject:"agent" PR publication.
-    const projected = Reflect.get(active.runtime.computeDriver, "projectGatewayRevision").call(
-      active.runtime.computeDriver,
-      revision,
-      undefined,
-    ) as {
-      nativeConfiguration: {
-        skills?: {
-          load?: { extraDirs?: readonly string[] };
-          entries?: Record<string, { enabled?: boolean }>;
-        };
-      };
-    };
-    const skills = projected.nativeConfiguration.skills;
-    assert.equal(skills?.entries?.github?.enabled, false);
-    const restSkill = "/usr/local/lib/oce/skills/github-repository-rest";
-    assert.equal(skills?.load?.extraDirs?.includes(restSkill) ?? false, api);
-    assert.equal(skills?.entries?.["github-repository-rest"]?.enabled !== false, api);
 
     const sandbox = active.runtime.sandboxDriver;
     assert.ok(sandbox instanceof StrandsBoxSandboxDriver);
@@ -2171,13 +2259,23 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           const initial = await settled(reconcile);
           assert.equal(initial.state, "succeeded", initial.reasonCode ?? "initial release");
           assert.ok(release());
+          assertRepositorySkill(harness, revisionId, api);
           const { git } = assertSeed();
           assert.ok(github.authorize("Bearer " + String(git.value)));
           const token = github.issuesOfTokens.find(
             (x) => x.index === github.authenticationAttempts.at(-1)?.tokenIndex,
           );
           assert.ok(token);
-          assert.equal(token.permissions.issues, api ? "write" : undefined);
+          if (reader) {
+            assert.deepEqual(token.permissions, {
+              metadata: "read",
+              contents: "read",
+              issues: "read",
+              pull_requests: "read",
+            });
+          } else {
+            assert.equal(token.permissions.issues, api ? "write" : undefined);
+          }
           if (scenario.reduction === "installation") {
             // The same repository is granted Read under a Namespace-scoped Client.
             // That local edit must not reduce Write or PR publication on the original Client.
@@ -2218,6 +2316,9 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
             );
             assert.equal(options.statusCode, 200, options.body);
             assert.equal(options.json().data[0].githubSelection.access, "read");
+          } else if (reader) {
+            await updatePolicy(liveClient, { changes: [{ ...identity, namespaces: [] }] });
+            assert.ok(await state.read((view) => view.operations.findWork(removal)));
           } else {
             // A narrower API grant must stop delivery even though Git Write still fits.
             await changeAccess(liveClient, "write");
@@ -2231,6 +2332,15 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           assert.equal(github.issuesOfTokens.length, before);
           assert.equal((await settled(removal)).state, "succeeded");
           await waitFor("withdrawn Box release", () => release() === undefined || undefined);
+          if (reader) {
+            // A new approval does not extend the old revision or restore its release.
+            await changeAccess(liveClient, "publish");
+            const retained = await state.read((view) =>
+              view.revisions.findRevision(namespaceId, agentId, revisionId),
+            );
+            assert.deepEqual(retained?.credentialDeployment, deployment);
+            assert.equal(release(), undefined);
+          }
         }
         return;
       }
@@ -2481,6 +2591,53 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         assert.equal(harness.hasObject("ConfigMap", releaseName), false);
         assert.equal(harness.releaseCreates(), 0);
         const issued = github.issuesOfTokens.length;
+        if (scenario.firstRelease === "shortened" || scenario.firstRelease === "closed") {
+          // While the launcher is held, GitHub returns the seed's own bearer to a forced
+          // rotation: with an earlier expiry (custody shortens it) or for another
+          // repository (custody closes it). Either decision stores a new version.
+          const closed = scenario.firstRelease === "closed";
+          repeatedToken = receipt.credential;
+          wrongRepository = closed;
+          tokenLifetimeMs = 600_000;
+          try {
+            await active.request("POST", `${base}/credential-sources/${sourceId}/rotate`);
+          } finally {
+            repeatedToken = undefined;
+            wrongRepository = false;
+            tokenLifetimeMs = 3_600_000;
+          }
+          const decided = await readReceipt();
+          assert.ok(decided.credential === receipt.credential);
+          assert.notEqual(decided.version, receipt.version);
+          const custodyDeadline = Date.parse(decided.expiresAt);
+          assert.ok(closed ? custodyDeadline === 0 : custodyDeadline < deadline);
+          // The immutable seed still carries the old version and the original expiry.
+          assertSeed();
+          const at = Math.max(custodyDeadline, clock.wallNow());
+          await clock.advance(at - clock.wallNow());
+          t.mock.timers.enable({ apis: ["Date"], now: at });
+          try {
+            assert.ok(Date.now() < deadline);
+            const result = activate(context);
+            const [outcome] = await Promise.allSettled([result]);
+            // The same refusal as any changed version before held renewals were released.
+            assert.ok(
+              outcome.status === "rejected" &&
+                outcome.reason instanceof Error &&
+                outcome.reason.message === "The projected Box credential version changed.",
+            );
+            assert.equal(
+              harness.releaseCreates(),
+              0,
+              "Released a token custody shortened or closed",
+            );
+            assert.equal(harness.hasObject("ConfigMap", releaseName), false);
+            assert.equal(materialUid(), uid);
+            return { result };
+          } finally {
+            t.mock.timers.reset();
+          }
+        }
         await clock.advance(deadline - 1 - clock.wallNow());
         t.mock.timers.enable({ apis: ["Date"], now: deadline - 1 });
         try {
