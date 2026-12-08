@@ -22,6 +22,7 @@ import {
   createKubernetesObjectClient,
   requireGuardedCreate,
 } from "../../kubernetes/client.ts";
+import { KubernetesRequestTimeout, kubernetesRequest } from "../../kubernetes/request.ts";
 import { networkPolicySpecToJson, networkPolicyToSdk } from "../../kubernetes/network-policy.ts";
 import type { KubernetesAuthentication } from "../../kubernetes/authentication.ts";
 import { requireWorkspaceSetupConfiguration } from "../../compute/workspace-setup-runtime.ts";
@@ -279,6 +280,10 @@ const OWNER = "openclaw.dev/namespace";
 const AGENT = "openclaw.dev/agent";
 const REVISION = "openclaw.dev/revision";
 const HASH = "openclaw.dev/strands-box-input-sha256";
+// Changing this Pod annotation is a Pod update event, as for Compute's workspace
+// node setup: the kubelet syncs the Pod and projects an optional volume created
+// after Pod start at once instead of on its periodic resync (about 1 min).
+const PROJECTION_ANNOTATION = "openclaw.dev/strands-box-projection";
 
 type StrandsBoxPolicySpec = Omit<ReturnType<typeof strandsBoxStaticNetworkPolicySpec>, "egress"> & {
   readonly egress: readonly unknown[];
@@ -1216,7 +1221,7 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
   }
 
   async activateStagedHarness(context: ExecutionContext): Promise<void> {
-    const { resource, existing, requireOwner } = await this.preparedRelease(context);
+    const { target, resource, existing, requireOwner } = await this.preparedRelease(context);
     if (!existing) {
       // Create only. A lost reply is reconciled by the next activation pass.
       const dispatch = context.dispatchStagedWrite;
@@ -1231,6 +1236,48 @@ export class StrandsBoxSandboxDriver implements SandboxDriver {
           return send();
         }),
       );
+      // Only after the authorized CREATE succeeded: a refused or failed one throws above.
+      await this.nudgeLauncher(target, "release");
+    }
+  }
+
+  /** Best effort after a write the held launcher waits for: the resync still delivers it. */
+  async nudgeLauncher(
+    target: { client: KubernetesObjectApi; namespace: string; podName: string },
+    projection: "material" | "release",
+  ): Promise<void> {
+    try {
+      // Under the shared Kubernetes request deadline and the owner's cancellation, so a
+      // reply that never comes cannot hold the pass after the write it follows succeeded.
+      await kubernetesRequest(
+        () =>
+          target.client.patch(
+            {
+              apiVersion: "v1",
+              kind: "Pod",
+              metadata: {
+                name: target.podName,
+                namespace: target.namespace,
+                annotations: { [PROJECTION_ANNOTATION]: projection },
+              },
+            },
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            PatchStrategy.MergePatch,
+          ),
+        {
+          cancelled: (reason) => reason,
+          timedOut: () => new KubernetesRequestTimeout("The launcher Pod patch timed out."),
+          deadlineElapsed: () =>
+            new KubernetesRequestTimeout("The launcher Pod patch was not sent."),
+          failed: (error) => error,
+        },
+        { mutating: true },
+      );
+    } catch {
+      // A missing Pod, a refused or slow patch leaves delivery to the kubelet's resync.
     }
   }
 
