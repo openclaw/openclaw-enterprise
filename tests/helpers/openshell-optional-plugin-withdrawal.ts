@@ -530,6 +530,8 @@ export async function verifyOpenShellOptionalPluginWithdrawal(
       },
       agentPath,
       revisionId: revision.id,
+      // The Worker publishes the active ID before creating the credential-backed chat route.
+      requireDeploymentSuccess: true,
       reportDeploymentStatusOnTimeout: true,
     },
     reportAt === "cleanup"
