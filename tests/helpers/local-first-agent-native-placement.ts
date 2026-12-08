@@ -280,11 +280,17 @@ export function nativeWorkerSessionPlacement<Placement>(
   return description.session.placement;
 }
 
-// The pinned Gateway returns this plain read-generation error through
-// UNAVAILABLE + formatForLog. The SDK separately proves response correlation.
-export function nativePlacementReadRetryable(error: unknown, correlatedResponse: unknown): boolean {
+// Like the native client's session-placement-startup, stop on the fourth
+// consecutive unavailable read. Only poll the session that we just created.
+export function nativePlacementReadRetryable(
+  error: unknown,
+  correlatedResponse: unknown,
+  placementState?: unknown,
+  consecutiveFailures = 1,
+): boolean {
   if (
     correlatedResponse !== true ||
+    consecutiveFailures >= 4 ||
     !((typeof error === "object" && error !== null) || typeof error === "function")
   ) {
     return false;
@@ -294,5 +300,14 @@ export function nativePlacementReadRetryable(error: unknown, correlatedResponse:
     return false;
   }
   const message: unknown = Reflect.get(error, "message");
-  return message === "Error: Session changed while preparing its description; retry the request";
+  if (message === "Error: Session changed while preparing its description; retry the request") {
+    return true;
+  }
+  // Before a matching session is observed, only the explicit generation race
+  // above permits another read. A changed repository binding is never transient.
+  return (
+    placementState === "provisioning" &&
+    typeof message === "string" &&
+    !message.includes("Session repository binding changed while preparing its description")
+  );
 }

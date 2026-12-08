@@ -16,6 +16,32 @@ const placementFromDescription = runInNewContext(
 const session = { key: "agent:main:identity-proof", sessionId: "owned-session" };
 const ownedPlacement = { state: "active", environmentId: "owned-environment" };
 
+test("only a verified provisioning session can tolerate a short gap in Gateway reads", () => {
+  const canReadAgain = runInNewContext(
+    `(${nativePlacementReadRetryable.toString()})`,
+  ) as typeof nativePlacementReadRetryable;
+  const unavailable = { code: "UNAVAILABLE", message: "worker unavailable" };
+  for (const failures of [1, 2, 3]) {
+    assert.equal(canReadAgain(unavailable, true, "provisioning", failures), true);
+  }
+  assert.equal(canReadAgain(unavailable, true, "provisioning", 4), false);
+  assert.equal(canReadAgain(unavailable, false, "provisioning", 1), false);
+  for (const state of [undefined, "active", "failed", "reclaimed", "local"]) {
+    assert.equal(canReadAgain(unavailable, true, state, 1), false);
+  }
+  for (const error of [
+    { code: "FORBIDDEN" },
+    { code: "UNAUTHORIZED" },
+    { code: "CLIENT_TIMEOUT" },
+    {
+      ...unavailable,
+      message: "Error: Session repository binding changed while preparing its description",
+    },
+  ]) {
+    assert.equal(canReadAgain(error, true, "provisioning", 1), false);
+  }
+});
+
 test("native model failure reports only the bounded Credential Proxy refusal", () => {
   const project = (stage: string, audit: object) => {
     const diagnostic = nativeFirstAgentProofDiagnostic(stage, {

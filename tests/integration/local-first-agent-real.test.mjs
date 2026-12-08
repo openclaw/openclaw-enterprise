@@ -993,8 +993,12 @@ test(
               sessionFile: previous?.sessionFile,
             });
             turn = await checkAudit(revisionId, proof, false);
-            await assertAgentAuditMessage(reader, turn, proof.source, {
-              checkGrant: stage === "first",
+            // If the first proof failed partway through granting access, start
+            // the replacement check with a known metadata-only reader.
+            const messageReader =
+              stage === "replacement" && !linkedEventId ? await createReader() : reader;
+            await assertAgentAuditMessage(messageReader, turn, proof.source, {
+              checkGrant: !linkedEventId,
             });
             if (linkedEventId) {
               // The transcript survived. Only the active revision may return its messages.
