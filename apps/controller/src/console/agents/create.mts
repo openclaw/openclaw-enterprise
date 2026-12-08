@@ -3113,7 +3113,7 @@ function renderAgentForm(
   const dedicatedModelDelivery = () => installationCapabilities?.dedicatedModelDelivery;
   function modelDeliveryRefusal() {
     if (!capabilityDiscoveryDone) {
-      return "";
+      return "The Console must check model credential delivery before you can add a credential.";
     }
     if (mode.value === "embedded") {
       return installationCapabilities?.openclaw?.embeddedModelSources === true
@@ -3831,17 +3831,14 @@ function renderAgentForm(
   }
 
   function modelSourceEnrollment() {
-    const delivery = dedicatedModelDelivery();
     const refusal = modelDeliveryRefusal();
-    if (refusal || (mode.value === "dedicated" && delivery === undefined)) {
-      feedback.textContent =
-        refusal ||
-        "The Installation's model credential delivery could not be checked. Retry after its capabilities are available.";
+    if (refusal) {
+      feedback.textContent = refusal;
       return null;
     }
     const policy = modelCredentialPolicy(
       mode.value,
-      delivery,
+      dedicatedModelDelivery(),
       authMethod.value === "codex_pat" ? "codex_pat" : "api_key",
     );
     if (!policy.available) {
