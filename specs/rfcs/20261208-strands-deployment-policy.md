@@ -9,6 +9,7 @@ author: stevenlee-oai
 - **ID:** RFC-20261208-strands-deployment-policy
 - **Created:** 2026-12-08
 - **Last updated:** 2026-12-08
+- **RFC PR:** [#8459 · Deploy multiple Strands Box Agents with existing OCE grants](https://github.com/openclaw/openclaw-enterprise/pull/8459)
 
 <a id="problem-and-decision"></a>
 
@@ -116,7 +117,8 @@ authorizes the whole Agent. Reject executable-specific grants.
 
 The Worker uses the saved revision, including on retries. It rechecks grants
 [before sending credentials and again before launch](20261118-strands-box/strands-box-held-launch.md).
-Only the verified Pod can start once its policy and credentials are ready.
+The launcher starts Agent code in the verified Pod only when its policy
+and credentials are ready.
 A draft edit cannot expand a running revision's access.
 
 TokenService renews rotating credentials. Enforce expiry. Replace direct
@@ -145,10 +147,10 @@ Suppose the review Agent can call `read_issue` but cannot call `close_issue`.
 Both use `POST /mcp`. The Plugin Driver supplies the required operations.
 OCC checks them against the Template and limits.
 
-Translate the [approved MCP rules](../../packages/contracts/src/credential-deployment.ts)
-in the Sandbox Driver. Use [Box's native parser and policy](https://github.com/strands-agents/box/blob/v0.3.3/docs/user/mcp-policy.md)
-to check the JSON-RPC method and tool name as well as HTTPS host, port, method
-and path. Box 0.3.3 groups servers by hostname and
+The Sandbox Driver translates the [approved MCP rules](../../packages/contracts/src/credential-deployment.ts)
+into [native Box policy](https://github.com/strands-agents/box/blob/v0.3.3/docs/user/mcp-policy.md).
+Box checks the JSON-RPC method and tool name inside the request. Also restrict
+the HTTPS host, port, HTTP method and path. Box 0.3.3 groups servers by hostname and
 [exempts some messages](https://github.com/strands-agents/box/blob/v0.3.3/crates/egress-gateway/src/mcp/mod.rs#L29-L31)
 such as `ping`. Refuse deployment if another route or an exempt message
 could bypass the policy.
@@ -161,9 +163,8 @@ No changes. Use the existing Agent and Deploy APIs.
 
 ### IAM
 
-No new IAM actions. At startup, reject configurations that still contain
-`agentGrants`. Tell the operator to review existing grants before removing
-the list so the change in who can authorize a deployment is explicit.
+No new IAM actions. Existing grants become sufficient to authorize a pair
+within Installation limits.
 
 ### Database entities
 
@@ -174,6 +175,9 @@ Preserve the approved caller in stored policy and its database constraints.
 
 Supersede the [Box grant requirement](20261130-box-managed-source.md). Remove the
 [Box-specific admission lookup](../../apps/controller/src/composition/strands-box-credential-admission.ts).
+At startup, reject configurations that still contain `agentGrants`. Tell
+the operator to review existing grants before removing the list.
+
 Use `subject: "agent"` for explicit whole-Agent approval in new policy. Translate
 it to `ANY_EXECUTABLE` where a Driver needs that representation. Never infer
 this approval from a missing executable or widen a saved rule.
