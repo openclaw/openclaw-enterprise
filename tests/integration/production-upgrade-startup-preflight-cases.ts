@@ -3208,11 +3208,7 @@ exec "$0.fixture" "$@"
         const inactiveExecution = scenario === "inactive-execution" || inactiveManagedExecution;
         const executionName = managedExecution ? kubernetesNamespaceName("ns_test") : namespace;
         const twoCluster =
-          scenario === "foreign" ||
-          collision ||
-          inactiveExecution ||
-          foreignExecution ||
-          missingExecution;
+          scenario === "foreign" || inactiveExecution || foreignExecution || missingExecution;
         const foreign = scenario === "foreign" || scenario === "foreign-single";
         const missing = scenario === "missing";
         const inactive =
@@ -3655,6 +3651,16 @@ exec "$0.fixture" "$@"
             ),
             failure.stderr,
           );
+          await assertStoppedBeforeWriters(f);
+        } else if (missingExecution) {
+          // The Worker can check the Gateway even though this two-cluster candidate
+          // has no execution Sandbox for the API's automatic redeployment check.
+          assert.match(
+            await f.readEvidence("preflight-worker.log"),
+            /^channel-direct-egress-guard-no-refusal$/m,
+          );
+          assert.match(failure.stderr, /Agent agt_test .*runs without an execution Sandbox/);
+          assert.deepEqual(f.stopRequests, []);
           await assertStoppedBeforeWriters(f);
         } else if (legacyProxyUnsettled) {
           assert.equal(failure.code, 1);
