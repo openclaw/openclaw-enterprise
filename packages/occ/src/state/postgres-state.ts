@@ -1,7 +1,10 @@
 import { GIT_SOURCE_GRACE_MS } from "../ports/credential-sources.ts";
 import { CredentialDeliveryReductions } from "./credential-delivery-reductions.ts";
 import { AuditEventFactory } from "@openclaw-enterprise/audit";
-import type { PreparedTokenCurrentProof } from "@openclaw-enterprise/contracts";
+import type {
+  CredentialSourceReference,
+  PreparedTokenCurrentProof,
+} from "@openclaw-enterprise/contracts";
 import {
   isCanonicalRepositoryNetworkPolicy,
   assertExecutionAdmission,
@@ -349,6 +352,10 @@ function decodeRows(value: unknown[]): PostgresRow[] {
     }
     return row as PostgresRow;
   });
+}
+
+function proxySourceBinding({ kind, namespaceId, id }: CredentialSourceReference): string {
+  return JSON.stringify({ bindings: [{ sourceRef: { kind, namespaceId, id } }] });
 }
 
 function decodeQueryRows(result: { readonly rows: unknown[] }): PostgresRow[] {
@@ -5265,21 +5272,32 @@ export class PostgresPlatformState implements PlatformStateStore {
         Object.freeze(
           (await listRevisionRows(namespaceId, agentId)).map(revisionForBrowsingFromRow),
         ),
+      hasServingOrRequestedProxyBinding: async (source) => {
+        // A draft can change after deployment. Only the serving and requested
+        // revisions identify the credentials that the Worker can still deliver.
+        // Withdrawal may retire an execution while desired state stays running.
+        const found = await client.query(
+          `SELECT EXISTS (
+             SELECT 1 FROM occ.agents AS a
+             JOIN occ.agent_revisions AS r ON r.namespace_id = a.namespace_id AND r.agent_id = a.id
+             WHERE a.namespace_id = $1 AND (
+               r.id = a.active_revision_id OR
+               (a.desired_runtime_state = 'running' AND EXISTS (
+                  SELECT 1 FROM occ.controller_work AS w
+                  WHERE w.idempotency_key = 'agent_revision:' || r.id || ':reconcile'
+                    AND w.state IN ('queued','claimed')
+               ) AND r.id = (
+                  SELECT id FROM occ.agent_revisions
+                  WHERE namespace_id = a.namespace_id AND agent_id = a.id
+                  ORDER BY revision_number DESC LIMIT 1
+               ))
+             ) AND (r.admitted_spec->'credential_deployment') @> $2::jsonb
+           ) AS present`,
+          [source.namespaceId, proxySourceBinding(source)],
+        );
+        return decodeQueryRows(found)[0]?.present === true;
+      },
       hasConflictingCredentialProxyRevision: async (selection, source) => {
-        const sourceBinding =
-          source === undefined
-            ? null
-            : JSON.stringify({
-                bindings: [
-                  {
-                    sourceRef: {
-                      kind: source.kind,
-                      id: source.id,
-                      namespaceId: source.namespaceId,
-                    },
-                  },
-                ],
-              });
         const found = await client.query(
           `SELECT EXISTS (
              SELECT 1
@@ -5296,7 +5314,7 @@ export class PostgresPlatformState implements PlatformStateStore {
             selection?.id ?? null,
             selection?.implementation ?? null,
             source?.namespaceId ?? null,
-            sourceBinding,
+            source === undefined ? null : proxySourceBinding(source),
           ],
         );
         return decodeQueryRows(found)[0]?.present === true;

@@ -7302,29 +7302,14 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
         api: boolean,
         downloads?: boolean,
         mode: "public-https-443" | "pinned-endpoints" = "public-https-443",
-        repositoryAccess = true,
       ) => {
         const tenant = kubernetesNamespaceName(namespace.id);
         const options = boxSelection(tenant, "amd64");
         return new StrandsBoxSandboxDriver(
           {
             ...options,
-            kubernetes: {
-              ...options.kubernetes,
-              stockLauncher: {
-                namespace: tenant,
-                agentGrants: [
-                  {
-                    profile: "openai-responses",
-                    agentId: "agent-fixture",
-                    sourceId: "model-fixture",
-                    allowRepositoryAccess: repositoryAccess,
-                    ...(downloads === undefined ? {} : { allowActionsDownloads: downloads }),
-                  },
-                ],
-              },
-            },
             policy: {
+              ...(downloads === undefined ? {} : { deploymentNetworkGrants: downloads }),
               network: {
                 egressMode: mode,
                 endpoints: [
@@ -7336,6 +7321,7 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
             },
           },
           {
+            managed: true,
             id: "strands-box-sandbox",
             authentication: { mode: "inCluster" },
             dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
@@ -7477,13 +7463,6 @@ test("OpenShell admits GitHub Actions downloads by default for actions:read, gro
           sandbox: box(true, undefined, "pinned-endpoints"),
           enforceAdmissionOptOut: false,
         })?.deploymentNetworkGrants,
-        undefined,
-      );
-      assert.equal(
-        admitGitHubRepositoryCredentials(actionsReg, {
-          ...input,
-          sandbox: box(true, undefined, "public-https-443", false),
-        }),
         undefined,
       );
       assert.equal(

@@ -1,6 +1,6 @@
 ---
 status: Proposed
-implementation_status: Not implemented
+implementation_status: Partially implemented
 author: stevenlee-oai
 ---
 
@@ -10,6 +10,11 @@ author: stevenlee-oai
 - **Created:** 2026-12-08
 - **Last updated:** 2026-12-08
 - **RFC PR:** [#8459 · Remove OCC's single-Agent limit for Strands Box](https://github.com/openclaw/openclaw-enterprise/pull/8459)
+
+The [implementation plan](../plans/20261208-strands-deployment-policy.md)
+tracks the changes and the remaining runtime checks. See the
+[Box reference](../../docs/reference/drivers/strands-box.md#use-a-managed-openai-source)
+for current behavior.
 
 <a id="problem-and-decision"></a>
 

@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
-updated: 2026-12-07
-last_updated_session: authoring-run/0f74a4a6-67ed-434b-b8cd-e8fefa9cebea
+updated: "2026-12-08"
+last_updated_session: "authoring-run/7c41b075-839d-4f48-8b61-d4bb9e215b45"
 ---
 
 # Credential source lifecycle flow
@@ -115,7 +115,7 @@ OCC selects the model Source by `harnessAuth.sourceId`, regardless of binding or
 OCC saves each request’s [credential header](../reference/drivers/credential-proxy.md#properties) separately from network grants:
 
 - [OpenShell](../../apps/controller/src/composition/openshell-credential-admission.ts) lets every Sandbox process use model and direct routes (`binary: "/**"`) without saved Agent rules or ceiling entries. HTTP rules replace that port on exact hosts. Admission rejects covering wildcards and conflicting `HEAD` grants. The compiler denies `HEAD` on direct and Plugin `GET`-only routes, including subtree bases. Credential Proxy verifies the denials. Public Plugin discovery carries no binding.
-- [Strands Box](strands-box-companion.md#managed-source-startup) pairs a dedicated Codex Agent with its static OpenAI preset Source through `agentGrants`. The only model route is `POST api.openai.com:443/v1/responses`. The [Box qualifier](../../apps/controller/src/composition/strands-box-credential-admission.ts) admits direct routes on configured port-443 endpoints. It rejects prefixes overlapping another binding or public route. Network and injection policies both use `subject: "agent"`.
+- [Strands Box](strands-box-companion.md#managed-source-startup) checks each Agent’s Source grants. Every process in its Box can use the approved routes. [Admission](../../apps/controller/src/composition/strands-box-credential-admission.ts) restricts destinations and rejects overlapping bindings.
 
 OCC rechecks model, Plugin and direct Template versions together, then selected Drivers. [PostgreSQL State](../../packages/occ/src/state/postgres-state.ts) locks each Template version through commit (`409` on mismatch). The revision stores versions and approved requests; changing them requires a new deployment.
 
@@ -248,6 +248,7 @@ Retry audit and `credential.resolution_failed` or `credential.delivery_failed` l
 
 ## Changelog
 
+- 2026-12-08 05:15: Describe Strands authorization through revision bindings and Source grants. (authoring-run/7c41b075-839d-4f48-8b61-d4bb9e215b45 - fcad26d3c3b7f723565845a203616044ead8512a)
 - 2026-12-07 22:26: Include hosted requests on Codex OAuth bindings. (authoring-run/0f74a4a6-67ed-434b-b8cd-e8fefa9cebea - 5ce686733db72428e47ebf5463d77c98e08c14d5)
 - 2026-12-06 00:42: Link the Box checks to their PostgreSQL suite. (authoring-run/224db829-f9b8-4d7d-b806-2d825d094acc - c97d2b6de3e8c320b21b124fa3fe3cfd4af6b33a)
 - 2026-12-04 23:33: Reconcile staged Box dispatch with pending withdrawal and serialized Worker claims. (authoring-run/d9fe46a7-38c7-43a7-8649-527a7740d868 - 242fc27b89d9f87b629bee77b8f5916ed0371dcc)

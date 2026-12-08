@@ -275,10 +275,10 @@ plaintext HTTP accepted on inspected port 443. Set
 `policy.deploymentNetworkGrants: false` to disable new admission.
 
 [Stock Strands Box](../drivers/strands-box.md) uses the whole-Agent subject,
-GET-only Cedar rules and no credential blocks. It requires
-`allowRepositoryAccess: true` and `public-https-443` mode. Set
-`allowActionsDownloads: false` to disable new admission; `pinned-endpoints`
-disables downloads entirely.
+GET-only Cedar rules and no credentials for downloads. It requires an eligible
+repository grant and `public-https-443` mode. Set
+`policy.deploymentNetworkGrants: false` to disable new admission.
+`pinned-endpoints` disables downloads entirely.
 
 Rules remain absent while idle and are removed with the repository binding,
 including Stop. Admission-only opt-outs preserve saved grants during recovery

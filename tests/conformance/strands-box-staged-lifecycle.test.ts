@@ -353,13 +353,11 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
       })),
     });
     controller.installDriver(registration, ["sandbox", "credential_proxy"]);
-    const grant = driver.agentResponsesGrant;
-    assert.ok(grant);
     await installTokenServiceDriver(
       controller,
       {
         ...runtime,
-        nativeCredentialDelivery: { kind: "strands-box", sandbox: driver, proxy, grant },
+        nativeCredentialDelivery: { kind: "strands-box", sandbox: driver, proxy },
         sandboxDriver: driver,
         sandboxRegistration: registration,
         credentialDeliveryRegistration: registration,
@@ -473,6 +471,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
     store,
   );
   const otherSandbox = new StrandsBoxSandboxDriver(stagedOptions, {
+    managed: true,
     id: "other-delivery",
     authentication: { mode: "inCluster" },
     routing: gatewayRouting,
@@ -1193,6 +1192,7 @@ test("Box requires a measured, pinned launcher for activation and retains eviden
       }
       // An unpaired Strands Box Proxy with the exact same driver registration is rejected.
       const unpairedSandbox = new StrandsBoxSandboxDriver(stagedOptions, {
+        managed: true,
         id: driver.id,
         authentication: { mode: "inCluster" },
         routing: gatewayRouting,
@@ -1305,21 +1305,8 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
   const namespaceId = staged.revision.namespaceId;
   assert.equal(staged.revision.harnessAuth?.method, "credential_source");
   const tokenServiceInstanceId = staged.revision.harnessAuth.tokenServiceInstanceId!;
-  const grant = stagedOptions.kubernetes.stockLauncher!.agentGrants![0]!;
   const multiOptions = {
     ...stagedOptions,
-    kubernetes: {
-      ...stagedOptions.kubernetes,
-      stockLauncher: {
-        ...stagedOptions.kubernetes.stockLauncher!,
-        agentGrants: [
-          {
-            ...grant,
-            allowRepositoryAccess: true,
-          },
-        ],
-      },
-    },
     policy: {
       ...stagedOptions.policy,
       network: {
@@ -1332,6 +1319,7 @@ test("staged Box renews rotating GitHub App tokens in-place via refresh Secret w
     },
   };
   const driver = new StrandsBoxSandboxDriver(multiOptions, {
+    managed: true,
     id: deployment.driver.id,
     authentication: { mode: "inCluster" },
     routing: gatewayRouting,
@@ -2311,20 +2299,22 @@ test("Strands Box staged repository revision skips OpenShell inspectedWorkspace 
   );
 });
 
-async function stagedDirectBox(t: TestContext, oauthCount: number) {
-  const { staged, stagedOptions, sourceId, deployment } = await stagedStockFixture();
+async function stagedDirectBox(t: TestContext, oauthCount: number, sharedOAuthId?: string) {
+  const { staged, stagedOptions, sourceId, deployment } = await stagedStockFixture(
+    undefined,
+    sharedOAuthId
+      ? {
+          id: "rev_" + randomUUID(),
+          agentId: "agt_" + randomUUID(),
+          servicePrincipalId: "prn_" + randomUUID(),
+          revision: 1,
+        }
+      : undefined,
+  );
   const staticDirectId = "cs_" + randomUUID();
   const namespaceId = staged.revision.namespaceId;
-  const grant = stagedOptions.kubernetes.stockLauncher!.agentGrants![0]!;
   const options = {
     ...stagedOptions,
-    kubernetes: {
-      ...stagedOptions.kubernetes,
-      stockLauncher: {
-        ...stagedOptions.kubernetes.stockLauncher!,
-        agentGrants: [grant],
-      },
-    },
     policy: {
       ...stagedOptions.policy,
       network: {
@@ -2356,7 +2346,7 @@ async function stagedDirectBox(t: TestContext, oauthCount: number) {
     projection: { environment: "STRIPE_API_KEY" },
   };
   const oauth = Array.from({ length: oauthCount }, (_, i) => {
-    const id = "cs_" + randomUUID();
+    const id = sharedOAuthId ?? "cs_" + randomUUID();
     const binding = {
       bindingRef: `credential_source:${id}`,
       sourceRef: { kind: "credential_source" as const, namespaceId, id },
@@ -2404,6 +2394,7 @@ async function stagedDirectBox(t: TestContext, oauthCount: number) {
   const tokenServiceInstanceId = staged.revision.harnessAuth.tokenServiceInstanceId!;
 
   const driver = new StrandsBoxSandboxDriver(options, {
+    managed: true,
     id: deployment.driver.id,
     authentication: { mode: "inCluster" },
     dns: { namespace: "kube-system", podLabels: { "k8s-app": "kube-dns" } },
@@ -2505,9 +2496,28 @@ async function stagedDirectBox(t: TestContext, oauthCount: number) {
     async delete(ref: KubernetesObject) {
       resources.delete(keyOf(ref));
     },
-    async list(_apiVersion: string, kind: string) {
+    async list(
+      _apiVersion: string,
+      kind: string,
+      _namespace?: string,
+      _pretty?: string,
+      _exact?: boolean,
+      _export?: boolean,
+      _field?: string,
+      selector?: string,
+    ) {
       if (kind === "Pod") {
-        return { items: structuredClone(pods) };
+        const labels = selector?.split(",") ?? [];
+        return {
+          items: structuredClone(
+            pods.filter((pod) =>
+              labels.every((pair) => {
+                const [key, value] = pair.split("=");
+                return pod.metadata?.labels?.[key!] === value;
+              }),
+            ),
+          ),
+        };
       }
       return {
         items: [...resources.values()]
@@ -2659,6 +2669,73 @@ async function stagedDirectBox(t: TestContext, oauthCount: number) {
     },
   };
 }
+
+test("two Boxes sharing an OAuth Source recover delivery independently", async (t) => {
+  const first = await stagedDirectBox(t, 1);
+  const sourceRef = first.oauth[0]!.binding.sourceRef;
+  const second = await stagedDirectBox(t, 1, sourceRef.id);
+  assert.notEqual(first.name, second.name);
+  assert.equal(second.context.revision.namespaceId, sourceRef.namespaceId);
+  // Both workloads are provisioned by the Driver. Expose their resources to
+  // the same Kubernetes client, as the API sees them after a restart.
+  for (const [key, resource] of second.resources) {
+    first.resources.set(key, resource);
+  }
+  first.pods.push(...second.pods);
+  const firstId = first.context.revision.agentId;
+  let authorized = true;
+  const authorize = async (_source: unknown, agentId: string) => agentId !== firstId || authorized;
+  first.proxy.bindRenewalAuthorizer(authorize);
+  const secret = (name: string) =>
+    first.resources.get(`Secret/${name}-refresh`) as V1Secret | undefined;
+  const delivered = (name: string) => {
+    const encoded = secret(name)?.data?.["tokens.json"];
+    return (
+      encoded && JSON.parse(Buffer.from(encoded, "base64").toString()).tokens[sourceRef.id].version
+    );
+  };
+  let version = randomUUID();
+  const resolve = async () => ({ version, credential: "token-" + version, expiresAt: expiry });
+  const expiry = new Date(Date.now() + 3600000).toISOString();
+  let proxy = first.proxy;
+  const notify = () => proxy.notifyCredentialUpdated({ sourceRef, version }, resolve, t.signal);
+  // Lose the first write. The second Box must still get this version.
+  const create = first.objects.create.bind(first.objects);
+  const unavailable = t.mock.method(first.objects, "create", async (resource: KubernetesObject) => {
+    if (resource.metadata?.name === first.name + "-refresh") {
+      throw Object.assign(new Error("unavailable"), { code: 503 });
+    }
+    return create(resource);
+  });
+  await assert.rejects(notify(), /Cannot write the Box credential refresh Secret/);
+  unavailable.mock.restore();
+  assert.equal(delivered(first.name), undefined);
+  assert.equal(delivered(second.name), version);
+  const healthyVersion = secret(second.name)!.metadata!.resourceVersion;
+  // Reconstruct the delivery Driver with only the retained Kubernetes state.
+  Object.assign(second.driver, { observer: Promise.resolve(first.objects) });
+  proxy = second.proxy;
+  proxy.bindRenewalAuthorizer(authorize);
+  authorized = false;
+  await assert.rejects(notify(), /Stop the Strands Box execution/);
+  assert.equal(delivered(first.name), undefined);
+  authorized = true;
+  await notify();
+  assert.equal(delivered(first.name), version);
+  assert.equal(secret(second.name)!.metadata!.resourceVersion, healthyVersion);
+  // A revoked binding can retain an old copy during withdrawal. No retry
+  // may send it a new value or prevent updates to the authorized Box.
+  const previous = version;
+  authorized = false;
+  version = randomUUID();
+  await assert.rejects(notify(), /Stop the Strands Box execution/);
+  assert.equal(delivered(first.name), previous);
+  assert.equal(delivered(second.name), version);
+  authorized = true;
+  first.pods[0]!.metadata!.uid = randomUUID();
+  await assert.rejects(notify(), /original Box Pod/);
+  assert.equal(delivered(first.name), previous);
+});
 
 test("staged Box direct static + rotating OAuth sources verify multi-static materialProof, hot-reload -refresh with CAS, and require Stop for withdrawal", async (t) => {
   const {
@@ -3526,14 +3603,6 @@ async function createBoxRenewalAuthorizerFixture(t: TestContext) {
       stockLauncher: {
         ...stagedOptions.kubernetes.stockLauncher,
         namespace: kubernetesNamespaceName(namespaceId),
-        agentGrants: [
-          {
-            agentId,
-            sourceId: modelSourceId,
-            profile: "openai-responses" as const,
-            allowRepositoryAccess: true,
-          },
-        ],
       },
     },
     policy: {
@@ -3550,6 +3619,7 @@ async function createBoxRenewalAuthorizerFixture(t: TestContext) {
   };
   assert.deepEqual(StrandsBoxSandboxDriver.validateConfiguration(grantOptions), []);
   const grantDriver = new StrandsBoxSandboxDriver(grantOptions, {
+    managed: true,
     id: driver.id,
     authentication: { mode: "inCluster" },
     routing: gatewayRouting,
@@ -3791,8 +3861,6 @@ async function createBoxRenewalAuthorizerFixture(t: TestContext) {
     ["iam"],
   );
   controller.installDriver(registration, ["sandbox", "credential_proxy"]);
-  const grant = grantDriver.agentResponsesGrant;
-  assert.ok(grant);
   await installTokenServiceDriver(
     controller,
     {
@@ -3801,7 +3869,6 @@ async function createBoxRenewalAuthorizerFixture(t: TestContext) {
         kind: "strands-box",
         sandbox: grantDriver,
         proxy: grantProxy,
-        grant,
       },
       sandboxDriver: grantDriver,
       sandboxRegistration: registration,

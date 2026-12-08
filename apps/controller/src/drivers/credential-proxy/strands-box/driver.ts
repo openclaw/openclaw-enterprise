@@ -1,11 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import {
-  PatchStrategy,
-  type V1ConfigMap,
-  type V1Pod,
-  type V1Secret,
-} from "@kubernetes/client-node";
+import { PatchStrategy, type V1ConfigMap, type V1Secret } from "@kubernetes/client-node";
 import {
   CredentialSourceId,
   type CredentialDeploymentConfiguration,
@@ -245,7 +240,10 @@ function material(
   };
 }
 
-function matchesPodOwner(metadata: V1Secret["metadata"], target: Target) {
+function matchesPodOwner(
+  metadata: V1Secret["metadata"],
+  target: Pick<Target, "podName" | "podUid">,
+) {
   const owner = metadata?.ownerReferences?.[0];
   return (
     metadata?.ownerReferences?.length === 1 &&
@@ -571,7 +569,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
   private renewalAuthorizer?: RenewalAuthorizer;
 
   constructor(sandbox: StrandsBoxSandboxDriver) {
-    if (!sandbox.agentResponsesGrant) {
+    if (!sandbox.managedNamespace) {
       refuse();
     }
     this.sandbox = sandbox;
@@ -1014,28 +1012,35 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     if (asRecord(copies.metadata)?.continue || copies.metadata?._continue) {
       refuse();
     }
-    const names = new Set(copies.items.map((item) => item.metadata?.name));
-    const bases: V1ConfigMap[] = [];
-    for (const copy of copies.items) {
-      const name = copy.metadata?.name;
-      const base = name?.replace(/-(listener|release)$/u, "");
-      if (!base || !names.has(base)) {
-        refuse();
-      }
-      if (name !== base) {
-        continue;
-      }
-      if (!copy.data?.["workload.json"]) {
-        refuse();
-      }
-      bases.push(copy);
+    return {
+      scope,
+      copies: copies.items,
+      names: new Set(copies.items.map((copy) => copy.metadata?.name)),
+    };
+  }
+
+  private sourcesInCopy(copy: V1ConfigMap, names: ReadonlySet<string | undefined>) {
+    const name = copy.metadata?.name;
+    const base = name?.replace(/-(listener|release)$/u, "");
+    if (!base) {
+      refuse();
     }
-    return { scope, bases };
+    if (base !== name) {
+      if (!names.has(base)) {
+        refuse();
+      }
+      return [];
+    }
+    const raw = copy.data?.["workload.json"];
+    if (!raw) {
+      refuse();
+    }
+    return stagedSourcesFromManifest(raw);
   }
 
   private async assertRenewalAuthorized(
     source: CredentialSourceReference,
-    targets: readonly V1ConfigMap[],
+    copy: V1ConfigMap,
     signal: AbortSignal,
   ): Promise<void> {
     if (!this.isPaired()) {
@@ -1044,17 +1049,16 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     if (!this.renewalAuthorizer) {
       throw new DependencyUnavailableError("Strands Box needs a renewal authorizer.");
     }
-    for (const copy of targets) {
-      const agentId = copy.metadata?.labels?.["openclaw.dev/agent"];
-      const revisionId = copy.metadata?.labels?.["openclaw.dev/revision"];
-      if (
-        !agentId ||
-        !revisionId ||
-        !(await this.renewalAuthorizer(source, agentId, revisionId, signal))
-      ) {
-        requireRetirement();
-      }
+    const agentId = copy.metadata?.labels?.["openclaw.dev/agent"];
+    const revisionId = copy.metadata?.labels?.["openclaw.dev/revision"];
+    if (
+      !agentId ||
+      !revisionId ||
+      !(await this.renewalAuthorizer(source, agentId, revisionId, signal))
+    ) {
+      requireRetirement();
     }
+    signal.throwIfAborted();
   }
 
   async notifyCredentialUpdated(
@@ -1063,165 +1067,142 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     signal: AbortSignal,
   ) {
     const source = notification.sourceRef;
-    const { scope, bases } = await this.listScopedCopies(source, signal);
-    const rotatingTargets: V1ConfigMap[] = [];
-    for (const copy of bases) {
-      const sources = stagedSourcesFromManifest(copy.data!["workload.json"]!);
-      for (const entry of sources) {
-        if (entry.sourceId !== source.id) {
-          continue;
+    const { scope, copies, names } = await this.listScopedCopies(source, signal);
+    // Each Box has a separate refresh Secret. Finish every delivery before reporting
+    // an error so TokenService retains its pending version for recovery.
+    const results = await Promise.allSettled(
+      copies.map(async (copy) => {
+        const entry = this.sourcesInCopy(copy, names).find(
+          (candidate) => candidate.sourceId === source.id,
+        );
+        if (!entry) {
+          return;
         }
         if (!entry.rotating) {
           requireRetirement();
         }
-        rotatingTargets.push(copy);
-        break;
+        await this.refreshCopy(scope, copy, source, resolve, signal);
+      }),
+    );
+    for (const result of results) {
+      if (result.status === "rejected") {
+        throw result.reason;
       }
     }
-    if (rotatingTargets.length === 0) {
-      return;
-    }
+  }
+
+  private async refreshCopy(
+    scope: Awaited<ReturnType<StrandsBoxSandboxDriver["stagedScope"]>>,
+    copy: V1ConfigMap,
+    source: CredentialSourceReference,
+    resolve: () => Promise<ResolvedCredential>,
+    signal: AbortSignal,
+  ) {
     const maxRefreshWriteAttempts = 8;
-    for (const copy of rotatingTargets) {
-      const base = copy.metadata!.name!;
-      const labels = copy.metadata?.labels ?? scope.labels;
-      let written = false;
-      for (let attempt = 0; attempt < maxRefreshWriteAttempts; attempt += 1) {
-        await this.assertRenewalAuthorized(source, rotatingTargets, signal);
-        const existing = await readSecret({ ...scope, name: base }, "-refresh");
-        signal.throwIfAborted();
-        // Read the Secret before resolving. A competing delivery then conflicts on create
-        // or resourceVersion, and the retry resolves current material instead of replaying it.
-        await this.assertRenewalAuthorized(source, rotatingTargets, signal);
-        const resolved = await resolve();
-        signal.throwIfAborted();
-        if (
-          !isValidVersion(resolved.version) ||
-          !isValidSecretValue(resolved.credential) ||
-          !isValidExpiry(resolved.expiresAt)
-        ) {
-          refuse();
+    const base = copy.metadata!.name!;
+    const labels = copy.metadata?.labels ?? scope.labels;
+    for (let attempt = 0; attempt < maxRefreshWriteAttempts; attempt += 1) {
+      await this.assertRenewalAuthorized(source, copy, signal);
+      const existing = await readSecret({ ...scope, name: base }, "-refresh");
+      signal.throwIfAborted();
+      // Read the Secret before resolving. A competing delivery then conflicts on create
+      // or resourceVersion, and the retry resolves current material instead of replaying it.
+      await this.assertRenewalAuthorized(source, copy, signal);
+      const resolved = await resolve();
+      signal.throwIfAborted();
+      if (
+        !isValidVersion(resolved.version) ||
+        !isValidSecretValue(resolved.credential) ||
+        !isValidExpiry(resolved.expiresAt)
+      ) {
+        refuse();
+      }
+      const target = await this.sandbox.renewalPod(source.namespaceId, copy, signal);
+      if (existing && !matchesPodOwner(existing.metadata, target)) {
+        refuse();
+      }
+      const tokens = readRefreshTokens(existing);
+      const next = {
+        version: resolved.version,
+        value: resolved.credential,
+        expiresAt: resolved.expiresAt,
+      };
+      await this.assertRenewalAuthorized(source, copy, signal);
+      if (isDeepStrictEqual(tokens[source.id], next) && !existing?.metadata?.deletionTimestamp) {
+        return;
+      }
+      const data = projectionData("tokens.json", { tokens: { ...tokens, [source.id]: next } });
+      if (existing) {
+        if (existing.metadata?.deletionTimestamp) {
+          throw new DependencyUnavailableError("The Box refresh Secret is terminating.");
         }
-        const tokens = {
-          ...readRefreshTokens(existing),
-          [source.id]: {
-            version: resolved.version,
-            value: resolved.credential,
-            expiresAt: resolved.expiresAt,
-          },
-        };
-        const data = projectionData("tokens.json", { tokens });
-        if (existing) {
-          if (existing.metadata?.deletionTimestamp) {
-            throw new DependencyUnavailableError("The Box refresh Secret is terminating.");
-          }
-          const resourceVersion = existing.metadata?.resourceVersion;
-          if (!resourceVersion) {
-            throw new DependencyUnavailableError(
-              "The Box refresh Secret is missing its resourceVersion.",
-            );
-          }
-          await this.assertRenewalAuthorized(source, [copy], signal);
-          try {
-            await scope.client.patch(
-              {
-                apiVersion: "v1",
-                kind: "Secret",
-                metadata: {
-                  name: `${base}-refresh`,
-                  namespace: scope.namespace,
-                  ...(existing.metadata?.uid ? { uid: existing.metadata.uid } : {}),
-                  resourceVersion,
-                },
-                data,
-              },
-              undefined,
-              undefined,
-              undefined,
-              undefined,
-              PatchStrategy.MergePatch,
-            );
-            written = true;
-            break;
-          } catch (error) {
-            const status = numericErrorStatus(error);
-            if ((status === 409 || status === 404) && attempt + 1 < maxRefreshWriteAttempts) {
-              continue;
-            }
-            throw new DependencyUnavailableError(
-              "Cannot update the Box credential refresh Secret.",
-            );
-          }
-        } else {
-          let ownerReferences:
-            { apiVersion: string; kind: string; name: string; uid: string }[] | undefined;
-          try {
-            const listener = await scope.client.read<V1ConfigMap>({
-              apiVersion: "v1",
-              kind: "ConfigMap",
-              metadata: { name: `${base}-listener`, namespace: scope.namespace },
-            });
-            const podUid = listener.data?.podUid;
-            if (podUid) {
-              const podList = await scope.client.list<V1Pod>(
-                "v1",
-                "Pod",
-                scope.namespace,
-                undefined,
-                undefined,
-                undefined,
-                undefined,
-                Object.entries(labels)
-                  .map(([k, v]) => `${k}=${v}`)
-                  .join(","),
-              );
-              const pod = podList.items.find((p) => p.metadata?.uid === podUid);
-              if (pod?.metadata?.name && pod.metadata.uid) {
-                ownerReferences = [
-                  { apiVersion: "v1", kind: "Pod", name: pod.metadata.name, uid: pod.metadata.uid },
-                ];
-              }
-            }
-          } catch {
-            // A target that has not pinned a Pod yet can still accept the revision-labeled refresh Secret.
-          }
-          signal.throwIfAborted();
-          await this.assertRenewalAuthorized(source, [copy], signal);
-          try {
-            await scope.client.create({
+        const resourceVersion = existing.metadata?.resourceVersion;
+        if (!resourceVersion) {
+          throw new DependencyUnavailableError(
+            "The Box refresh Secret is missing its resourceVersion.",
+          );
+        }
+        try {
+          await scope.client.patch(
+            {
               apiVersion: "v1",
               kind: "Secret",
               metadata: {
                 name: `${base}-refresh`,
                 namespace: scope.namespace,
-                labels,
-                ...(ownerReferences ? { ownerReferences } : {}),
+                ...(existing.metadata?.uid ? { uid: existing.metadata.uid } : {}),
+                resourceVersion,
               },
-              type: "Opaque",
               data,
-            });
-            written = true;
-            break;
-          } catch (error) {
-            if (numericErrorStatus(error) === 409 && attempt + 1 < maxRefreshWriteAttempts) {
-              // Another concurrent renewal created the refresh Secret first; re-read it,
-              // merge only this Source's entry, and patch with its current resourceVersion.
-              continue;
-            }
-            throw new DependencyUnavailableError("Cannot write the Box credential refresh Secret.");
+            },
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            PatchStrategy.MergePatch,
+          );
+          return;
+        } catch (error) {
+          const status = numericErrorStatus(error);
+          if ((status === 409 || status === 404) && attempt + 1 < maxRefreshWriteAttempts) {
+            continue;
           }
+          throw new DependencyUnavailableError("Cannot update the Box credential refresh Secret.");
+        }
+      } else {
+        try {
+          await scope.client.create({
+            apiVersion: "v1",
+            kind: "Secret",
+            metadata: {
+              name: `${base}-refresh`,
+              namespace: scope.namespace,
+              labels,
+              ownerReferences: [
+                { apiVersion: "v1", kind: "Pod", name: target.podName, uid: target.podUid },
+              ],
+            },
+            type: "Opaque",
+            data,
+          });
+          return;
+        } catch (error) {
+          if (numericErrorStatus(error) === 409 && attempt + 1 < maxRefreshWriteAttempts) {
+            // Another concurrent renewal created the refresh Secret first; re-read it,
+            // merge only this Source's entry, and patch with its current resourceVersion.
+            continue;
+          }
+          throw new DependencyUnavailableError("Cannot write the Box credential refresh Secret.");
         }
       }
-      if (!written) {
-        throw new DependencyUnavailableError("Cannot update the Box credential refresh Secret.");
-      }
     }
+    throw new DependencyUnavailableError("Cannot update the Box credential refresh Secret.");
   }
 
   async requireSourceUnused(source: CredentialSourceReference, signal: AbortSignal) {
-    const { bases } = await this.listScopedCopies(source, signal);
-    for (const copy of bases) {
-      const sources = stagedSourcesFromManifest(copy.data!["workload.json"]!);
+    const { copies, names } = await this.listScopedCopies(source, signal);
+    for (const copy of copies) {
+      const sources = this.sourcesInCopy(copy, names);
       if (sources.some((entry) => entry.sourceId === source.id)) {
         requireRetirement();
       }

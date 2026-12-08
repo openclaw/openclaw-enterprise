@@ -279,7 +279,10 @@ function renewalResult(
 export class OAuthGrantStore {
   private readonly secrets: SecretDriver;
 
-  constructor(secrets: SecretDriver) {
+  private readonly independentRecipients: boolean;
+
+  constructor(secrets: SecretDriver, independentRecipients = false) {
+    this.independentRecipients = independentRecipients;
     this.secrets = secrets;
   }
 
@@ -344,9 +347,10 @@ export class OAuthGrantStore {
       );
       return fenced ? status(unknown) : (await this.observe(custody, signal)).status;
     }
-    // Recover an already renewed grant before consuming its refresh token again.
+    // Reuse the committed token on retry. With separate copies, a missed delivery
+    // to one recipient must not delay the next renewal for the others until expiry.
     const renewAfter =
-      scheduledVersion === undefined || current.phase !== "ready"
+      this.independentRecipients || scheduledVersion === undefined || current.phase !== "ready"
         ? current.renewAt
         : current.expiresAt;
     if (current.version !== scheduledVersion && Date.parse(renewAfter) > Date.now()) {
@@ -483,9 +487,10 @@ export class OAuthAccountTokens {
     codexRefresh?: CodexGrantRefresh,
     notifyRenewed?: (ref: OAuthAccountRef, version: string, signal: AbortSignal) => Promise<void>,
     role: "api" | "worker" = "api",
+    independentRecipients = false,
   ) {
     this.state = state;
-    this.grants = new OAuthGrantStore(secrets);
+    this.grants = new OAuthGrantStore(secrets, independentRecipients);
     this.client = resolveClient;
     this.codexRefresh = codexRefresh;
     this.notifyRenewed = notifyRenewed;

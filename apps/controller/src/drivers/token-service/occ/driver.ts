@@ -180,7 +180,6 @@ type SourceProjectionCheck =
 
 type StaticUpdateGuard = (
   ref: CredentialSourceReference,
-  agents: PlatformReadView["agents"],
   signal: AbortSignal,
   revisions: PlatformReadView["revisions"],
 ) => Promise<void>;
@@ -607,7 +606,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
     }
     let version: string | undefined;
     const updated = await this.state.transact(
-      async ({ namespaces, credentialSources, agents, revisions }) => {
+      async ({ namespaces, credentialSources, revisions }) => {
         const namespace = await namespaces.lockNamespace(ref.namespaceId);
         if (namespace?.status !== "ready") {
           throw new ResourceStateConflictError("The credential source Namespace is not ready.");
@@ -620,7 +619,7 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
         }
         if (update.secret) {
           // Admission locks this Namespace and Source before requesting execution.
-          await this.staticUpdateGuard?.(ref, agents, signal, revisions);
+          await this.staticUpdateGuard?.(ref, signal, revisions);
           const stored = encodeCredential(update.secret);
           await withComputeAbortSignal(signal, () =>
             this.store.update(this.storageRef(ref), stored.stored),
@@ -999,10 +998,9 @@ export class OCCTokenServiceDriver implements TokenServiceDriver {
       if (receipt) {
         // A receipt may outlive the delivery implementation that wrote it.
         // Retry an already committed delivery until the ordinary mint window.
-        const lead =
-          projectedDelivery && !pending
-            ? (receipt.renewalLeadMs ?? minimumGitHubAppRenewalLeadMs)
-            : minimumGitHubAppRenewalLeadMs;
+        const lead = projectedDelivery
+          ? (receipt.renewalLeadMs ?? minimumGitHubAppRenewalLeadMs)
+          : minimumGitHubAppRenewalLeadMs;
         const remaining = Date.parse(receipt.expiresAt) - Date.now();
         if (remaining > lead) {
           return pending;

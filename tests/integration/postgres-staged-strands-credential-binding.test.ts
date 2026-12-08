@@ -37,7 +37,6 @@ import { sha256Hex } from "../../packages/utils/src/index.ts";
 import {
   ActivationPendingError,
   CredentialDeploymentFailedError,
-  DependencyUnavailableError,
   OpenClawController,
   PostgresWorkQueue,
   repositoryRetirementWorkKey,
@@ -265,17 +264,11 @@ test(
     });
     const withdrawalPath = (id: string, sourceId = nativeSource.id) =>
       `${base}/agents/${id}/credential-sources/${sourceId}`;
-    type StockBoxGrant = {
-      profile: "openai-responses";
-      agentId: string;
-      sourceId: string;
-      allowRepositoryAccess?: boolean;
-    };
     const stockBoxInstallation = (
       options: {
         arch?: "arm64" | "amd64";
         namespace?: string;
-        agentGrants?: StockBoxGrant[];
+        managed?: boolean;
         stockLauncher?: boolean;
         providerHarness?: "pod-spec" | "private-status";
         sandboxNetworkPolicyCeiling?: typeof installation.sandboxNetworkPolicyCeiling;
@@ -285,7 +278,7 @@ test(
       const {
         arch = "arm64",
         namespace = kubernetesNamespace,
-        agentGrants,
+        managed,
         stockLauncher = true,
         providerHarness,
         sandboxNetworkPolicyCeiling = [],
@@ -298,7 +291,7 @@ test(
         sandboxNetworkPolicyCeiling,
         drivers: {
           ...installation.drivers,
-          credential_proxy: agentGrants?.length
+          credential_proxy: managed
             ? { id: "strands-box-sandbox", implementation: "strands-box" }
             : undefined,
           ...(providerHarness && {
@@ -323,7 +316,7 @@ test(
                   ...box,
                   kubernetes: {
                     ...box.kubernetes,
-                    stockLauncher: { namespace, ...(agentGrants && { agentGrants }) },
+                    stockLauncher: { namespace },
                   },
                   ...(endpoints ? { policy: { network: { endpoints } } } : {}),
                 }
@@ -569,61 +562,26 @@ test(
     }
 
     await t.test(
-      "only the approved saved Agent can deploy a whole-Agent Responses Source",
+      "two Agents share a protected Source and retain independent deployment and withdrawal",
       async (subtest) => {
-        // At first install neither ID exists. Enroll through the stock API with an unused
-        // launcher namespace, no grant and no repository access.
-        const bootstrap = await mountStockBox(
-          subtest,
-          stockBoxInstallation({ namespace: "stock-bootstrap" }),
-        );
-        bootstrap.controller.installPluginDrivers([new OCCPluginDriver()]);
+        const stagedConfig = (overrides: Parameters<typeof stockBoxInstallation>[0] = {}) =>
+          stockBoxInstallation({ managed: true, ...overrides });
+        const box = await mountStockBox(subtest, stagedConfig());
+        box.controller.installPluginDrivers([new OCCPluginDriver()]);
         const model = await createStaticSource(
           "First Box model",
           { config: { provider_preset: "openai" } },
-          bootstrap.app,
+          box.app,
         );
         assert.equal(model.state, "ready");
         const draft = () =>
           createDedicatedAgent(
             `Box Codex ${randomUUID()}`,
             { configurationId: codexConfiguration.id, sourceId: model.id },
-            bootstrap.app,
+            box.app,
           );
         const approved = await draft();
-        const assertStopped = async () => {
-          const saved = await state.read((view) => view.agents.findAgent(namespaceId, approved.id));
-          assert.equal(saved?.desiredRuntimeState, "stopped");
-          assert.equal(saved?.activeRevisionId, undefined);
-        };
         const other = await draft();
-        await assertStopped();
-        const missing = await assertRefusedBoxDeploy(approved, bootstrap.app, model.id);
-        assert.equal(
-          missing.message,
-          "The selected Sandbox and Credential Proxy have no qualified staged credential enforcement.",
-        );
-        await assertStopped();
-
-        // The real namespace and Agent alone are insufficient if the grant names another Source.
-        const wrong = await mountStockBox(
-          subtest,
-          stockBoxInstallation({
-            agentGrants: [
-              { profile: "openai-responses", agentId: approved.id, sourceId: nativeSource.id },
-            ],
-          }),
-        );
-        const mismatch = await assertRefusedBoxDeploy(approved, wrong.app, model.id);
-        assert.match(mismatch.message, /Staged Strands Box requires the configured Agent/);
-        await assertStopped();
-        const agentGrant: StockBoxGrant = {
-          profile: "openai-responses",
-          agentId: approved.id,
-          sourceId: model.id,
-        };
-        const stagedConfig = (overrides: Parameters<typeof stockBoxInstallation>[0] = {}) =>
-          stockBoxInstallation({ agentGrants: [agentGrant], ...overrides });
         await assert.rejects(
           loadInstallationFile(
             subtest,
@@ -631,9 +589,6 @@ test(
           ),
           /no additional network grants/,
         );
-        const box = await mountStockBox(subtest, stagedConfig());
-        await assertRefusedBoxDeploy(other, box.app, model.id);
-
         const approvedPath = `${base}/agents/${approved.id}`;
         // A previous installation can leave a saved selection without a Source client.
         // It could use standing approval, so Box must refuse it until explicitly removed.
@@ -690,6 +645,16 @@ test(
           tokenServiceInstanceId: instanceId,
         };
         assert.deepEqual(ref.sourceRef, { kind: "credential_source", namespaceId, id: model.id });
+        const otherPath = `${base}/agents/${other.id}`;
+        const second = await request("POST", `${otherPath}/deploy`, {}, 202, box.app);
+        const otherRevision = await box.controller.transact((unit) =>
+          unit.revisions.findRevision(namespaceId, other.id, second.id),
+        );
+        assert.ok(otherRevision);
+        assert.notEqual(otherRevision.id, revision.id);
+        assert.deepEqual(otherRevision.credentialDeployment?.bindings[0]?.sourceRef, ref.sourceRef);
+        await deferReconcileWork(otherRevision);
+        await activateRevisionDirectly(otherRevision);
         const initial = (await box.owner.resolveCredential(ref, t.signal)).version;
         assert.ok(initial);
         const rotation = await inject(
@@ -742,6 +707,12 @@ test(
           },
         });
         assert.ok(Reflect.set(box.drivers.computeDriver, "apiClients", stopClients));
+        assert.ok(box.drivers.sandboxDriver);
+        Reflect.set(
+          box.drivers.sandboxDriver,
+          "observer",
+          stopClients.then(({ objects }) => objects),
+        );
         const next = await createStaticSource(
           "Replacement model",
           { config: { provider_preset: "openai" } },
@@ -763,46 +734,31 @@ test(
         const refusedDraft = await inject("POST", `${approvedPath}/deploy`, {}, box.app);
         assert.equal(refusedDraft.statusCode, 409, refusedDraft.body);
         const queue = new PostgresWorkQueue(pool);
-        agentGrant.sourceId = next.id;
-        const changedGrant = await loadInstallationFile(subtest, stagedConfig());
-        assert.ok(changedGrant);
-        assert.ok(Reflect.set(changedGrant.computeDriver, "apiClients", stopClients));
-        for (const [index, drivers] of [box.drivers, changedGrant].entries()) {
-          const maintenanceKey = `agent_revision:${revision.id}:maintenance:${index}`;
-          await queue.enqueue({
-            idempotencyKey: maintenanceKey,
-            namespaceId,
-            agentId: approved.id,
-            revisionId: revision.id,
-            actorId: principal.id,
-          });
-          const prepare = t.mock.method(drivers.computeDriver, "prepareRevision");
-          try {
-            await withWorker(drivers, async () => {
-              await waitFor("maintenance to settle", async () => {
-                const work = await queue.findWork(maintenanceKey);
-                return work && work.state !== "queued" && work.state !== "claimed"
-                  ? work
-                  : undefined;
-              });
-              const call = prepare.mock.calls.find(
-                ({ arguments: [saved] }) => saved.id === revision.id,
-              );
-              if (drivers === changedGrant) {
-                assert.equal(
-                  call,
-                  undefined,
-                  "a grant for the draft must not authorize the serving revision",
-                );
-                return;
-              }
-              assert.ok(call, "the serving grant must let maintenance reach Compute");
-              assert.deepEqual(call.arguments[0].harnessAuth, revision.harnessAuth);
-              assert.equal(call.arguments[1]?.existingHarnessOnly, true);
+        const drivers = box.drivers;
+        const maintenanceKey = `agent_revision:${revision.id}:maintenance:0`;
+        await queue.enqueue({
+          idempotencyKey: maintenanceKey,
+          namespaceId,
+          agentId: approved.id,
+          revisionId: revision.id,
+          actorId: principal.id,
+        });
+        const prepare = t.mock.method(drivers.computeDriver, "prepareRevision");
+        try {
+          await withWorker(drivers, async () => {
+            await waitFor("maintenance to settle", async () => {
+              const work = await queue.findWork(maintenanceKey);
+              return work && work.state !== "queued" && work.state !== "claimed" ? work : undefined;
             });
-          } finally {
-            prepare.mock.restore();
-          }
+            const call = prepare.mock.calls.find(
+              ({ arguments: [saved] }) => saved.id === revision.id,
+            );
+            assert.ok(call, "the serving grant must let maintenance reach Compute");
+            assert.deepEqual(call.arguments[0].harnessAuth, revision.harnessAuth);
+            assert.equal(call.arguments[1]?.existingHarnessOnly, true);
+          });
+        } finally {
+          prepare.mock.restore();
         }
         const selectChat = () =>
           box.controller.resolveAgentChat(principal.id, approved.id, namespaceId);
@@ -852,34 +808,24 @@ test(
           // Revocation follows a confirmed Stop, so no chat endpoint returns.
           assert.equal((await selectChat()).revision, undefined);
         });
-        agentGrant.agentId = other.id;
-        const replacement = await loadInstallationFile(subtest, stagedConfig());
-        assert.ok(replacement?.sandboxDriver);
-        assert.throws(
-          () => replacement.computeDriver.validateExecutionAdmission!(revision, "stored"),
-          DependencyUnavailableError,
-        );
-        // A rollout that changed the grant too soon can still have immutable
-        // workload inputs for the previous Source in its tenant.
-        const retained = {
-          metadata: { name: "previous-target" },
-          data: { "workload.json": JSON.stringify({ stockStaged: { sourceId: model.id } }) },
-        };
-        Reflect.set(
-          replacement.sandboxDriver,
-          "observer",
-          Promise.resolve({ list: async () => ({ items: [retained] }) }),
-        );
-        const changed = selectedController(replacement);
-        await installTokenServiceDriver(changed, withCustody(replacement), state);
-        const changedApp = createApp(changed);
         const rotate = (id: string) =>
-          inject("PATCH", `${base}/credential-sources/${id}`, { secret: randomUUID() }, changedApp);
-        const stale = await rotate(model.id);
-        assert.equal(stale.statusCode, 409, stale.body);
+          inject("PATCH", `${base}/credential-sources/${id}`, { secret: randomUUID() }, box.app);
+        const blocked = await rotate(model.id);
+        assert.equal(blocked.statusCode, 409, blocked.body);
         assert.equal((await box.owner.resolveCredential(ref, t.signal)).version, initial);
-        const unrelated = await rotate(agentGrant.sourceId);
+        const unrelated = await rotate(next.id);
         assert.equal(unrelated.statusCode, 200, unrelated.body);
+        await withWorker(box.drivers, async () => {
+          await request("POST", `${otherPath}/stop`, undefined, 202, box.app);
+          await waitUntil(
+            "second Box stopped",
+            async () =>
+              !(await state.read((view) => view.agents.findAgent(namespaceId, other.id)))
+                ?.activeRevisionId,
+          );
+        });
+        const replaced = await rotate(model.id);
+        assert.equal(replaced.statusCode, 200, replaced.body);
       },
     );
 
@@ -935,9 +881,7 @@ test(
           stockBoxInstallation({
             arch: "amd64",
             providerHarness: mode,
-            agentGrants: [
-              { profile: "openai-responses", agentId: approved.id, sourceId: model.id },
-            ],
+            managed: true,
           }),
         );
         const replacement = mode === "pod-spec" ? randomUUID() : undefined;
@@ -951,12 +895,13 @@ test(
           assert.equal(refused.statusCode, 409);
           const { code, message } = refused.json().error;
           assert.ok(code === "RESOURCE_CONFLICT");
-          assert.ok(message === "Stop the approved Agent before replacing this static credential.");
+          assert.ok(
+            message === "Stop all Agents using this static credential before replacing it.",
+          );
           assert.equal(core.calls.replaceNamespacedSecret, writes);
         };
         if (replacement) {
           material.push(replacement);
-          await assertRefusedBoxDeploy(await createCodexAgent(), box.app, model.id);
         }
 
         type Harness = Awaited<ReturnType<typeof attachStagedBoxKubernetesHarness>>;
@@ -1400,13 +1345,7 @@ test(
           subtest,
           stockBoxInstallation({
             arch: "amd64",
-            agentGrants: [
-              {
-                profile: "openai-responses",
-                agentId: directBoxAgent.id,
-                sourceId: nativeSource.id,
-              },
-            ],
+            managed: true,
           }),
         );
         const refusedDefaultEndpoints = await inject(
@@ -1422,13 +1361,7 @@ test(
           subtest,
           stockBoxInstallation({
             arch: "amd64",
-            agentGrants: [
-              {
-                profile: "openai-responses",
-                agentId: directBoxAgent.id,
-                sourceId: nativeSource.id,
-              },
-            ],
+            managed: true,
             endpoints: [
               { host: "api.openai.com", ports: [443] },
               { host: "api.stripe.com", ports: [443] },
@@ -1454,13 +1387,7 @@ test(
           stockBoxInstallation({
             arch: "amd64",
             providerHarness: "pod-spec",
-            agentGrants: [
-              {
-                profile: "openai-responses",
-                agentId: directBoxAgent.id,
-                sourceId: nativeSource.id,
-              },
-            ],
+            managed: true,
             endpoints: fullEndpoints,
           }),
           admissionClients,
@@ -1625,7 +1552,7 @@ test(
           );
         }
         // Rotate after publication but before the first activation checks its held seed.
-        // The real Compute status failure must register retirement in the same commit as failure.
+        // A verified refresh supersedes the held seed and permits the first launch.
         {
           const { revision: held, harness: target } = await deployDirectBox();
           assert.equal(held.repositoryCredentials, undefined);
@@ -1633,7 +1560,6 @@ test(
           const activate = compute.activateRevision.bind(compute);
           const queue = new PostgresWorkQueue(pool);
           const reconcileKey = `agent_revision:${held.id}:reconcile`;
-          const retirementKey = repositoryRetirementWorkKey(held.id);
           const present = (suffix: string) =>
             target.hasObject("Secret", target.harnessName + suffix);
           let rotated = false;
@@ -1670,35 +1596,28 @@ test(
             await withWorker(
               box.drivers,
               async () => {
-                const failed = await waitFor(
-                  "terminal first activation after OAuth rotation",
-                  async () => {
-                    if (rotationError) {
-                      throw rotationError;
-                    }
-                    const work = await queue.findWork(reconcileKey);
-                    return work?.state === "failed_permanent" || work?.state === "succeeded"
-                      ? work
-                      : undefined;
-                  },
-                );
+                const result = await waitFor("first activation after OAuth rotation", async () => {
+                  if (rotationError) {
+                    throw rotationError;
+                  }
+                  const work = await queue.findWork(reconcileKey);
+                  return work?.state === "failed_permanent" || work?.state === "succeeded"
+                    ? work
+                    : undefined;
+                });
                 assert.equal(rotated, true);
-                assert.equal(target.releaseCreates(), 0);
-                assert.equal(failed.state, "failed_permanent");
-                assert.equal(failed.reasonCode, "CREDENTIAL_SOURCE_VERSION_CHANGED");
-                const retirement = await queue.findWork(retirementKey);
-                if (!retirement) {
-                  const agent = await request("GET", directAgentPath, undefined, 200, box.app);
-                  assert.fail(
-                    `Missing ${retirementKey} after terminal activation failure: active=${agent.activeRevisionId === held.id}, pod=${target.hasPod()}, material=${present("-material")}, refresh=${present("-refresh")}`,
-                  );
-                }
+                assert.equal(result.state, "succeeded");
+                assert.equal(target.releaseCreates(), 1);
+                await request("POST", `${directAgentPath}/stop`, undefined, 202, box.app);
                 await waitUntil(
-                  "published Box with a failed seed to retire",
-                  async () => (await queue.findWork(retirementKey))?.state === "succeeded",
+                  "Stop removes the held launch and its refresh",
+                  async () =>
+                    !target.hasPod() &&
+                    !present("-material") &&
+                    !present("-refresh") &&
+                    !(await request("GET", directAgentPath, undefined, 200, box.app))
+                      .activeRevisionId,
                 );
-                const agent = await request("GET", directAgentPath, undefined, 200, box.app);
-                assert.equal(agent.activeRevisionId ?? undefined, undefined);
                 assert.equal(target.hasPod(), false);
                 assert.equal(target.hasObject("Deployment", target.harnessName), false);
                 assert.equal(present("-material"), false);
@@ -2617,7 +2536,7 @@ test(
           stockBoxInstallation({
             arch: "amd64",
             providerHarness: "pod-spec",
-            agentGrants: [{ profile: "openai-responses", agentId: agent.id, sourceId: model.id }],
+            managed: true,
             endpoints: [
               { host: "api.openai.com", ports: [443] },
               { host: "api.stripe.com", ports: [443] },

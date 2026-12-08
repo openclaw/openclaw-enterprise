@@ -249,6 +249,7 @@ export async function installTokenServiceDriver(
             }
           },
       role,
+      pair?.kind === "strands-box",
     ),
     options.githubAppIssuerOptions,
     policy,
@@ -304,37 +305,15 @@ export async function installTokenServiceDriver(
     requireCredentialProxySelection(revisions, drivers.credentialDeliveryRegistration?.ref, source);
 
   if (pair?.kind === "strands-box") {
-    const { sandbox, proxy: delivery, grant } = pair;
-    owner.bindStaticUpdateGuard(async (sourceRef, agents, signal, revisions) => {
+    const { sandbox, proxy: delivery } = pair;
+    owner.bindStaticUpdateGuard(async (sourceRef, signal, revisions) => {
       await checkProxySelection(sourceRef, revisions);
-      if (kubernetesNamespaceName(sourceRef.namespaceId) === grant.namespace) {
-        const agent = await agents.findAgent(sourceRef.namespaceId, grant.agentId);
-        if (agent?.desiredRuntimeState === "running" || agent?.activeRevisionId !== undefined) {
-          let referenced =
-            sourceRef.id === grant.sourceId ||
-            agent.credentialSources?.some(({ sourceId }) => sourceId === sourceRef.id) === true;
-          if (!referenced && agent.activeRevisionId !== undefined) {
-            const activeRevision = await revisions.findRevision(
-              sourceRef.namespaceId,
-              grant.agentId,
-              agent.activeRevisionId,
-            );
-            referenced =
-              activeRevision?.credentialSources?.some(
-                ({ sourceId }) => sourceId === sourceRef.id,
-              ) === true ||
-              activeRevision?.credentialDeployment?.bindings.some(
-                ({ sourceRef: bound }) => bound.id === sourceRef.id,
-              ) === true;
-          }
-          if (referenced) {
-            throw new ResourceStateConflictError(
-              "Stop the approved Agent before replacing this static credential.",
-            );
-          }
-        }
+      if (await revisions.hasServingOrRequestedProxyBinding(sourceRef)) {
+        throw new ResourceStateConflictError(
+          "Stop all Agents using this static credential before replacing it.",
+        );
       }
-      // Targets can outlive a changed grant or a cleared active pointer during Stop.
+      // A retiring Box can retain its copy after Stop clears the active revision.
       try {
         await delivery.requireSourceUnused(sourceRef, signal);
       } catch (error) {
@@ -371,8 +350,7 @@ export async function installTokenServiceDriver(
           controller.selectedDriver("sandbox") !== sandbox ||
           controller.selectedDriver("credential_proxy") !== delivery ||
           controller.selectedDriver("token_service") !== owner ||
-          grant.agentId !== agentId ||
-          grant.namespace !== kubernetesNamespaceName(sourceRef.namespaceId)
+          sandbox.managedNamespace !== kubernetesNamespaceName(sourceRef.namespaceId)
         ) {
           return false;
         }
@@ -399,8 +377,7 @@ export async function installTokenServiceDriver(
         signal.throwIfAborted();
         const deployment = revision?.credentialDeployment;
         const managedSource = source?.ownerCapability === "token_service" ? source : undefined;
-        const isRepositorySource =
-          managedSource?.type === "github-app-installation" && grant.allowRepositoryAccess === true;
+        const isRepositorySource = managedSource?.type === "github-app-installation";
         const isDirectOAuthSource =
           managedSource?.type === "oauth2-refresh-token" &&
           managedSource.connectionTemplateId !== undefined &&
@@ -490,7 +467,7 @@ export async function installTokenServiceDriver(
       });
     }
   } else {
-    owner.bindStaticUpdateGuard((sourceRef, _agents, _signal, revisions) =>
+    owner.bindStaticUpdateGuard((sourceRef, _signal, revisions) =>
       checkProxySelection(sourceRef, revisions),
     );
   }

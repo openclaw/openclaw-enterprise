@@ -222,7 +222,7 @@
       "path": "tests/integration/postgres-staged-strands-credential-binding.test.ts",
       "expectedTests": [
         "Strands Box admitted credentials preserve exact Agent and Source authority",
-        "only the approved saved Agent can deploy a whole-Agent Responses Source"
+        "two Agents share a protected Source and retain independent deployment and withdrawal"
       ]
     },
     {

@@ -75,8 +75,8 @@ ID is `openshell-sandbox`. Use the Sandbox ID for a shared registration or a
 distinct ID for a separate Proxy registration. Both registrations use the same
 OpenShell Gateway and Sandbox instance.
 For a managed [Strands Box Agent](strands-box.md#use-a-managed-openai-source),
-select `{ id: strands-box-sandbox, implementation: strands-box }` with its
-configured Agent grant.
+select `{ id: strands-box-sandbox, implementation: strands-box }` and grant
+each Agent access to its Sources in the Namespace.
 
 An installed Sandbox package can supply both capabilities in one registration.
 Select the same ID and the installed implementation identity, including its

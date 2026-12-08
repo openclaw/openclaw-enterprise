@@ -1,7 +1,7 @@
 ---
 created: "2026-11-18"
-updated: "2026-12-07"
-last_updated_session: "authoring-run/984eb01d-63a7-45ea-9d52-3e414c304022"
+updated: "2026-12-08"
+last_updated_session: "authoring-run/7c41b075-839d-4f48-8b61-d4bb9e215b45"
 ---
 
 # Run the Strands Box companion
@@ -158,33 +158,27 @@ replace the seed. Confirm Pod and credential removal before settling withdrawal.
 
 ### Git renewal after release
 
-TokenService saves replacements before the Proxy updates `-refresh`. Worker custody checks bracket
-the read (version, value, expiry). Pending delivery or concurrent rotation retries next pass, deferring DNS
-refresh without retiring the revision or granting access. Persistent mismatches fail.
+Each Agent has a Box and a separate `-refresh` Secret. TokenService saves
+one replacement per Source. A failed copy keeps delivery pending. Other
+Boxes can receive the update and renewal stays on schedule.
 
-Before writing `-refresh`, [`assertRenewalAuthorized`](../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts)
-runs `renewalAuthorizer` ([`installTokenServiceDriver`](../../apps/controller/src/composition/token-service.ts)),
-checking driver selection, active revision, binding snapshots, Git routes and revision-wide pending
-credential or finite repository withdrawals. Live IAM `credential_source:operate` checks only the
-pushed Source, so losing `operate` on an unrelated Source does not block renewal without a pending
-withdrawal.
+For each write, the [Proxy](../../apps/controller/src/drivers/credential-proxy/strands-box/driver.ts)
+checks the pinned Pod UID. [OCC](../../apps/controller/src/composition/token-service.ts)
+checks the Driver, revision, bindings, Git routes, pending withdrawals and
+`credential_source:operate` on this Source. Retry checks again and skips
+matching copies. Concurrent rotation can defer DNS updates. Persistent
+mismatches fail.
 
-After release, an unexpired OAuth token awaiting delivery is `pending`; a matching `-refresh` entry
-can report `ready` while `credsd` enforces expiry. The Proxy rereads `-refresh` once when the
-observed token expires and custody moved on: only a different, unexpired entry for that Source
-defers `CREDENTIAL_SOURCE_VERSION_CHANGED` and stays `pending` until verified against custody. An
-absent first Secret can be pending; an existing Secret without `tokens.json` fails.
+A missing initial Secret can be pending. Missing `tokens.json` fails.
+If an observed OAuth token expires during rotation, the Proxy rereads once.
+Only a different unexpired token can remain pending until custody confirms it.
 
-[`credsd`](../../deploy/runtime/strands-box/stock-credsd.mjs) closes the socket if
-buffered bytes plus the incoming chunk exceed 64 KiB. It checks before splitting
-lines and decoding UTF-8. Initial and refreshed tokens must contain 1–4096
-printable ASCII characters without spaces and must not start with `strands_box_`.
-
-Each rotating lookup reads `-refresh`. Git and draft requests share Source state.
-After rotation, expired, missing or malformed projections return `REAUTH_REQUIRED`.
-The daemon rejects superseded versions but cannot order unseen versions or revoke
-cached tokens. It caps `expires_at` at 30 seconds or token expiry, whichever comes
-first. Box can pick up a projected replacement on its next lookup.
+[`credsd`](../../deploy/runtime/strands-box/stock-credsd.mjs) enforces expiry
+even when status is `ready`. It rereads projections per lookup. Git and draft
+requests share a Source. Invalid replacements require reauthentication.
+It rejects known superseded versions. It cannot revoke cached tokens.
+It sets cache expiry to the earlier of token expiry and 30 seconds. The socket closes above 64 KiB before decoding. Tokens require
+1–4096 printable ASCII characters, excluding spaces and the `strands_box_` prefix.
 
 ### Credential failure and retirement
 
@@ -237,7 +231,7 @@ With an existing Deployment, the Driver checks metadata, refreshes policy and ve
 
 ## Inspect standalone Git routes
 
-Stock Git requires `allowRepositoryAccess: true` in `agentGrants`. Dedicated-key mode refuses Git.
+Stock Git uses each Agent’s repository grants and requires the GitHub endpoint in the Installation policy. Dedicated-key mode refuses Git.
 With `api.github.com:443`, [Box admission](../../apps/controller/src/composition/strands-box-credential-admission.ts)
 applies [issue and pull request permissions](../reference/drivers/strands-box.md#repository-access-and-direct-api-sources) to the whole Agent.
 
@@ -289,6 +283,7 @@ Inspect revision and Pod status. Keep bearer headers and Secret values out of lo
 
 ## Changelog
 
+- 2026-12-08 05:15: Explain how OCC checks each Box before delivering a shared Source. (authoring-run/7c41b075-839d-4f48-8b61-d4bb9e215b45 - fcad26d3c3b7f723565845a203616044ead8512a)
 - 2026-12-07 20:50: Describe public HTTPS and pinned endpoint policy adoption. (authoring-run/984eb01d-63a7-45ea-9d52-3e414c304022 - ff701c434235464ccc64ddc28a54793bab8bec8a)
 - 2026-12-07 18:05: Clarify retirement transactions. (authoring-run/886a784e-5ca1-412c-8940-70ecd55c319e - 42275c20ac56db2291b23aed5c6450686ceb633a)
 

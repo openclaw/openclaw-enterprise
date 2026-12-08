@@ -4341,6 +4341,26 @@ function repositories(
               .map((revision) => immutableCopy(revision))
           : [],
       ),
+    hasServingOrRequestedProxyBinding: async (source) =>
+      [...snapshot.agents.values()].some((agent) => {
+        if (agent.namespaceId !== source.namespaceId) {
+          return false;
+        }
+        const revisions = snapshot.revisions.get(agentKey(agent.namespaceId, agent.id)) ?? [];
+        const requested = agent.desiredRuntimeState === "running" ? revisions.at(-1) : undefined;
+        return revisions.some(
+          (revision) =>
+            (revision.id === agent.activeRevisionId ||
+              (revision === requested &&
+                snapshot.operations.some(
+                  (op) => operationIdempotencyKey(op) === `agent_revision:${revision.id}:reconcile`,
+                ))) &&
+            revision.credentialDeployment?.bindings.some(
+              ({ sourceRef }) =>
+                sourceRef.id === source.id && sourceRef.namespaceId === source.namespaceId,
+            ),
+        );
+      }),
     hasConflictingCredentialProxyRevision: async (selection, source) =>
       [...snapshot.revisions.values()].some((history) =>
         history.some(
