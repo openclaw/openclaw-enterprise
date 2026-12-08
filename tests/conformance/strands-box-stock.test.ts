@@ -38,6 +38,7 @@ import {
   compileStockRoutes,
   gitRoute,
   httpDestinations,
+  parseStrandsBoxExcludedCidr,
   responsesRoute,
   workspacePolicy,
 } from "../../apps/controller/src/drivers/sandbox/strands-box/config.ts";
@@ -3411,6 +3412,16 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
     /Invalid Strands Box excluded/u,
   );
 
+  // Built-in IPv4/IPv6 exclusions must each be a canonical strict subset under Kubernetes CIDR rules
+  // (no IPv4-mapped IPv6 CIDRs like ::ffff:0:0/96, which Kubernetes parses as IPv4 and rejects under ::/0).
+  assert.ok(!STRANDS_BOX_PUBLIC_HTTPS_443_IPV6_EXCEPT.some((cidr) => /ffff/iu.test(cidr)));
+  for (const cidr of STRANDS_BOX_PUBLIC_HTTPS_443_IPV4_EXCEPT) {
+    assert.deepEqual(parseStrandsBoxExcludedCidr(cidr), { family: 4, canonical: cidr });
+  }
+  for (const cidr of STRANDS_BOX_PUBLIC_HTTPS_443_IPV6_EXCEPT) {
+    assert.deepEqual(parseStrandsBoxExcludedCidr(cidr), { family: 6, canonical: cidr });
+  }
+
   // Built-in IPv4/IPv6 exclusions always render when excludedCidrs is omitted or empty.
   assert.deepEqual(strandsBoxPublicHttps443Egress(), [
     {
@@ -3457,7 +3468,20 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
     "fc00::1/7",
     "not-a-cidr",
     "10.0.0.0/33",
+    "::ffff:0:0/96",
+    "::ffff:0.0.0.0/96",
+    "::ffff:10.0.0.0/104",
+    "::FFFF:192.0.2.0/120",
+    "0:0:0:0:0:ffff:a00:0/104",
+    "::ffff:192.0.2.1/128",
+    "::ffff:0:0/32",
   ]) {
+    assert.equal(parseStrandsBoxExcludedCidr(badCidr), undefined, `expected ${badCidr} rejected`);
+    assert.throws(
+      () => strandsBoxPublicHttps443Egress([badCidr]),
+      /Invalid Strands Box excluded/u,
+      `expected ${badCidr} to throw in strandsBoxPublicHttps443Egress`,
+    );
     assert.ok(
       validateConfiguration({
         ...stockWithRepo,
@@ -3466,6 +3490,15 @@ test("Strands Box public-https-443 mode validates excludedCidrs, renders CIDR-ex
       `expected ${badCidr} to fail validation`,
     );
   }
+  // Non-IPv4-mapped IPv6 CIDRs adjacent to ::ffff:0:0/96 remain valid strict subsets of ::/0.
+  assert.deepEqual(parseStrandsBoxExcludedCidr("0:0:0:0:1:ffff:0:0/96"), {
+    family: 6,
+    canonical: "::1:ffff:0:0/96",
+  });
+  assert.deepEqual(parseStrandsBoxExcludedCidr("::fffe:0:0/96"), {
+    family: 6,
+    canonical: "::fffe:0:0/96",
+  });
   assert.ok(
     validateConfiguration({
       ...stockWithRepo,

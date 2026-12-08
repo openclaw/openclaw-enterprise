@@ -12,6 +12,7 @@
     "tests/integration/postgres-password-sign-in-limit.test.ts",
     "tests/integration/postgres-bootstrap-failures.test.ts",
     "tests/integration/postgres-agent-provisioning.test.ts",
+    "tests/integration/postgres-agent-provisioning-ownership.test.ts",
     "tests/integration/postgres-agent-provisioning-handoff.test.ts",
     "tests/integration/postgres-agent-provisioning-retry.test.ts",
     "tests/integration/postgres-device-authorization.test.ts",
@@ -322,6 +323,12 @@
       "path": "tests/integration/postgres-service-account-compensation.test.ts",
       "expectedTests": [
         "fresh issued ServiceAccount PAT uses TokenService custody and preserves independent Source lifecycle"
+      ]
+    },
+    {
+      "path": "tests/integration/postgres-agent-provisioning-ownership.test.ts",
+      "expectedTests": [
+        "guided provisioning grants the requester ownership of the Agent and Configuration"
       ]
     },
     {

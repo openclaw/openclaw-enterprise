@@ -24,6 +24,7 @@ import {
 } from "@openclaw-enterprise/contracts";
 import {
   ActivationPendingError,
+  CredentialDeploymentFailedError,
   CredentialWithdrawalRefusedError,
   DependencyUnavailableError,
   ResourceStateConflictError,
@@ -826,8 +827,8 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     }
     const target = await this.sandbox.stagedTarget(context, input);
     const installed = await this.observedMaterial(context, input, target);
-    if (installed && !installed.current) {
-      refuse();
+    if (installed && !installed.current && !installed.pending) {
+      throw new CredentialDeploymentFailedError("CREDENTIAL_SOURCE_VERSION_CHANGED");
     }
     if (!installed) {
       if (target.status) {

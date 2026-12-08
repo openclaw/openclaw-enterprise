@@ -22,6 +22,7 @@ import {
 import { readCodexPolicyThread } from "./codex-policy-thread-evidence.ts";
 import { diagnosticQuery } from "./openshell-worker-diagnostics.ts";
 import { runGatewayInstallation } from "./openshell-installation.ts";
+import { stockDestinationCa } from "./openshell-stock-destination-ca.ts";
 
 import { parseJson, record } from "./egress-observation-values.ts";
 import { appServerUrlShape, nativeFailureMarker } from "./egress-native-exec-observation.ts";
@@ -1345,7 +1346,7 @@ export function createOpenShellKubernetesFixture({
    */
   async function installOpenShellGateway(
     namespace,
-    { sandboxServiceAccountName, extraTrustPem, upstreamProxy } = {},
+    { sandboxServiceAccountName, extraTrustPem, upstreamProxy, workspaceCaPem } = {},
   ) {
     await kubectl(
       "label",
@@ -1401,9 +1402,14 @@ export function createOpenShellKubernetesFixture({
         values.push("--set=sandboxServiceAccount.create=false");
         values.push(`--set-string=sandboxServiceAccount.name=${sandboxServiceAccountName}`);
       }
+      if (workspaceCaPem !== undefined) {
+        // Repository policy makes the supervisor verify the Workspace Gateway's certificate.
+        const name = "oce-workspace-gateway-ca";
+        const { configMap } = stockDestinationCa(namespace, name, workspaceCaPem);
+        await base.applyManifest(JSON.stringify(configMap));
+        values.push("--set-string=supervisor.network.additionalCaConfigMapName=" + name);
+      }
       if (upstreamProxy) {
-        // Only this disposable release trusts the controlled MCP provider. The supervisor still
-        // verifies the upstream TLS certificate and applies its normal request policy.
         const configMap = "test-mcp-provider-ca";
         await applyTrustBundle(namespace, configMap, upstreamProxy.caPem);
         values.push(
@@ -2108,7 +2114,13 @@ export function createOpenShellKubernetesFixture({
       }
 
       // While a command's terminal is awaited, running out of time leaves its outcome unknown.
-      timeout = setTimeout(() => commandDeadline ? unknownCommandOutcome() : fail(new Error("Codex harness turn timed out")), ${timeoutMs});
+      timeout = setTimeout(() => {
+        if (commandDeadline) return unknownCommandOutcome();
+        if (${gatewayTurn && observeFailure} && lastAcknowledged === "turn/start" && turnId) {
+          require("node:fs").writeSync(2, "Codex accepted turn timed out before terminal\n");
+        }
+        fail(new Error("Codex harness turn timed out"));
+      }, ${timeoutMs});
       try {
         socket = new WebSocket(appServerUrl, {
           headers: { authorization: "Bearer " + appServerToken },

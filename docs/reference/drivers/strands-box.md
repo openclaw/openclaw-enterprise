@@ -244,7 +244,7 @@ Before changing controller versions, [retire managed stock Box revisions with th
 
 Select the [Strands Box Credential Proxy](selection.md#select-a-credential-proxy)
 with the same ID as the Sandbox. Use an OCE-managed Namespace, `occ` TokenService,
-migration 0103 (after approval), and the pinned companion image in both the
+current database migrations, and the pinned companion image in both the
 Installation and admission policy. [Register a static OpenAI Source](../credential-sources/managed-static.md#register-a-source), save a stopped dedicated Codex Agent with `harnessAuth: { method: "credential_source", sourceId }` and `credentialSources[0].sourceId`, grant deployer and Agent `credential_source:operate` on each attached Source, and configure `kubernetes.stockLauncher.agentGrants`:
 
 ```yaml
@@ -253,7 +253,7 @@ agentGrants:
     sourceId: <OpenAI Source ID>
     profile: openai-responses
     allowRepositoryAccess: true # optional: GitHub App repository access
-    allowActionsDownloads: true # default under stock public-https-443; set false to opt out
+    allowActionsDownloads: true # optional; requires allowRepositoryAccess + public-https-443 (default on; false opts out)
 ```
 
 Under `v8` `standalone` admission, this Source grant covers every process
