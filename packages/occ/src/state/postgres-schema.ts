@@ -1722,6 +1722,22 @@ export const auditArchiveState = occSchema.table(
   ],
 );
 
+export const auditReviewWithholding = occSchema.table(
+  "audit_review_withholding",
+  {
+    namespaceId: text("namespace_id").notNull(),
+    agentId: text("agent_id").notNull(),
+    identitySha256: text("identity_sha256").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.namespaceId, t.agentId, t.identitySha256] }),
+    check(
+      "audit_review_withholding_identity_sha256_check",
+      sql`${t.identitySha256} ~ '^[a-f0-9]{64}$'`,
+    ),
+  ],
+);
+
 export const auditMetadataRetentionPolicy = occSchema.table(
   "audit_metadata_retention_policy",
   {

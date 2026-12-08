@@ -1,21 +1,21 @@
 ---
 created: "2026-12-08"
 updated: "2026-12-08"
-last_updated_session: "authoring-run/3087b089-bdb6-4223-b25f-acdc284f4d55"
+last_updated_session: "authoring-run/11b7d0a6-7dc5-47c4-9dba-047a6f93da27"
 ---
 
-# Audit archive publication flow
+# Audit archive publication and retrieval flow
 
 ## Overview
 
-The opt-in State worker copies committed audit metadata to private Parquet files. It publishes a verified disk catalog through one PostgreSQL pointer and keeps the source rows. The API and ordinary Agent worker do not mount the archive volume. Publication separates the database-connected writer from the read-only archive reader; their Jobs share the claim on one node.
+The opt-in State worker copies committed audit metadata to private Parquet files. It publishes a verified disk catalog through one PostgreSQL pointer and keeps the source rows. The API and ordinary Agent worker do not mount the archive volume. Publication separates the database-connected writer from the read-only archive reader; their Jobs share the claim on one node. Authorized Agent reads merge catalog evidence with PostgreSQL through a private reader service.
 
 ## Entry Points
 
 - Trigger: the isolated archive writer Job starts with publication enabled and owns the writer lock.
 - Source: `apps/controller/src/archive-storage.mjs`
 - Source: `packages/occ/src/state/postgres-audit-archive.ts:PostgresAuditArchiveWorker`
-- Source: `packages/occ/src/state/audit-archive-catalog.ts:writeArchiveBatch`
+- Source: `packages/occ/src/state/postgres-unified-audit.ts:postgresUnifiedAudit`
 - Assumptions: the application database role can reach the migrated singleton Installation, and the writer owns the configured private location.
 
 ## Flow
@@ -39,6 +39,11 @@ graph TD
   Invalidate --> Remove
   Failure --> Wait
   Retry --> Wait
+  Read["Exact authorized Agent read"] --> Snapshot["Select scope, hot candidates and generation"]
+  Snapshot --> Private["Authenticated bounded reader call"]
+  Private --> Fence{"Session, grants, source and generation current?"}
+  Fence -->|No| Withhold["Withhold evidence"]
+  Fence -->|Yes| Merge["Merge, deduplicate, project and confirm disclosure"]
 ```
 
 ## Execution Trace
@@ -49,7 +54,7 @@ graph TD
 
 ### 2. The writer verifies immutable files
 
-`packages/occ/src/state/audit-archive-catalog.ts:writeArchiveBatch` writes ZSTD Parquet, an adjacent index with scoped IDs, ordinals, record digests and ordered membership, then copy-on-write catalog trees. SHA-256 covers each file. The writer syncs an inode before atomically linking it, syncs the directory on publication and on an existing-key retry, then reads back the same bytes, validates the Parquet schema and bounded decompression, and verifies exact membership. A pass checks a 15-second elapsed budget between I/O operations. Newly created and reused ancestor entries are flushed before publication. New files remain invisible until publication.
+`packages/occ/src/state/audit-archive-catalog.ts:writeArchiveBatch` writes ZSTD Parquet, an adjacent index with scoped IDs, ordinals, record digests and ordered membership and nonplaintext content references, then copy-on-write catalog trees. SHA-256 covers each file. The writer syncs an inode before atomically linking it, syncs the directory on publication and on an existing-key retry, then reads back the same bytes, validates the Parquet schema and bounded decompression, and verifies exact membership. A pass checks a 15-second elapsed budget between I/O operations. Newly created and reused ancestor entries are flushed before publication. New files remain invisible until publication.
 
 ### 3. State commits the catalog generation
 
@@ -59,9 +64,15 @@ graph TD
 
 `migrations/0135_audit_archive.sql:invalidate_audit_archive` clears the pointer in the same transaction as accepted purge or an actual metadata deletion. The original SQL rows remain under the existing lifecycle and provide the read fallback for unaffected evidence. Invalidation retains the exact committed sweep and scan position, including timestamp ties. The retired epoch is not readable and is removed in bounded passes. Before SQL originals can be reclaimed, lifecycle handling must selectively replace affected segments and preserve all unrelated archive-only evidence. The writer verifies the volume identity recorded in PostgreSQL against the immutable on-volume marker before accepting cleanup, including an absent epoch, and removes the unreferenced epoch in batches; purge cannot report completion while cleanup is pending. A missing disk delays cleanup and purge completion, while accepted deletion still blocks access.
 
-### 5. The next reader receives a fenced snapshot
+### 5. The API reads one authorized scope
 
-`packages/occ/src/state/postgres-audit-archive.ts:loadArchivePointer` supplies the durable location, epoch, generation, batch and catalog digest. `createArchiveCatalogReader` provides exact scoped `find`, descending `list`, indexed `correlate` lookups for retries, approvals, turns and message links, and verified Parquet `read`. Missing or corrupt required files fail as unavailable. The reader must use `archivePointerCurrent` in its final transaction and recheck session, grants, retention, deletion and links after disk or Gateway I/O. It must merge and deduplicate before v5/v6 pagination and preserve the lookahead row. The current API still selects SQL; archive-aware API reads are a separate integration.
+`packages/occ/src/agent-audit-reader.ts:withEvidenceRead` holds the session, exact grants and Agent disposition, then asks State for a plan. `postgresUnifiedAudit` captures the catalog pointer and at most 128 hot candidates. It releases the transaction before calling the private reader. The reader accepts only authenticated encrypted requests from OCE, bounds message size and concurrency, rejects replay, and resolves catalog keys internally. The API never receives a user file key or mounts the volume.
+
+### 6. State merges and confirms disclosure
+
+`packages/occ/src/state/audit-archive-evidence.ts:readArchiveEvidence` scans the digest-checked scoped timeline and follows indexed approval and chat-turn relations, including support outside the page window. It verifies the exact index and Parquet membership. State reauthorizes and rechecks generation, hot candidates, retention and exact retry fields after I/O. It merges archived and SQL events before applying the existing v5/v6 projection, order and extra-row pagination. Busy windows advance in bounded segments until the lookahead is known. Exact message and encrypted-content endpoints use the same selection; Gateway reads also recheck the storage identity. A missing or corrupt required archive returns unavailable without SQL fallback. A required disclosure receipt still commits in the final authorized transaction.
+
+`migrations/0136_audit_review_withholding.sql` retains a scoped digest when contradictory automatic review evidence makes a reason unsafe to disclose. Expiry of one contradictory event cannot make that reason visible again. The marker contains no reason text and is released when authorized lifecycle deletion removes the review evidence or completes the Agent purge.
 
 ## Debugging and Verification
 
@@ -80,6 +91,8 @@ graph TD
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-08 12:29: Trace private unified retrieval, bounded pagination and disclosure fences. (authoring-run/11b7d0a6-7dc5-47c4-9dba-047a6f93da27 - 8435d1ea09c8bfdb30af5da1fcc0ca334ebc8064)
 
 - 2026-12-08 12:51: Trace guarded archive health logging and Collector source classification. (authoring-run/3087b089-bdb6-4223-b25f-acdc284f4d55 - 1fa86cf3fa32bc24a333ee3309b9825fe43266e8)
 

@@ -52,8 +52,7 @@ When Control Plane audit is enabled, an authorized administrator can call
 plus the location ID and observed filesystem capacity. A pending claim or
 unreachable service reports `unavailable`. These are point-in-time observations,
 not a promise that the next write will succeed. With audit off, inspect the claim
-and archive Pod directly; the private service exposes a status-only endpoint at
-`/internal/audit-archive/status`.
+and archive Pod directly; the private service exposes status at `/internal/audit-archive/status`. Its separate evidence endpoint requires an OCE-owned credential and authenticated encrypted requests. An independent scheduled Job initializes the chart-owned Secret. The API and reader mount it optionally and reload the credential for each read, so provisioning failure does not block startup and later recovery needs no reinstall. Offline and live manifests contain no credential value.
 
 During an upgrade, an older archive service can omit newer status fields. OCE
 reports those fields as unknown and preserves the validated state and capacity.
@@ -76,6 +75,4 @@ When publication is enabled, `progress` is a bounded measurement for the archive
 
 If storage is unavailable, inspect the claim binding, StorageClass, Pod events,
 filesystem permissions, and free space. The API and worker still start without
-the claim. OCE does not move or remove PostgreSQL events in this release.
-
-Publication writes private immutable Parquet metadata, retains PostgreSQL originals, and never copies plaintext protected content. The API continues to read SQL until the archive reader is integrated. Expiry or accepted purge invalidates the catalog while preserving sweep progress; unaffected evidence remains available from SQL. Cleanup must finish before purge reports completion. Retryable slow or failed jobs reduce their batch size durably, with failures reported through progress. See the [publication flow](../../flows/audit-archive.md).
+the claim. Publication copies committed audit metadata into private immutable Parquet files. It keeps PostgreSQL originals and does not archive plaintext protected content. The Agent audit API merges verified archive metadata with PostgreSQL without mounting the claim. If required archived evidence is missing or corrupt, affected reads return `503`; retained SQL copies are not used as a fallback. Protected content remains separately encrypted and expires independently. Expiry or an accepted purge invalidates the catalog; cleanup must finish before purge reports completion. If the writer is unavailable, purge remains pending and access stays blocked. Back up PostgreSQL and the archive together. See the [publication flow](../../flows/audit-archive.md) for the State and reader handoff. Retryable slow or failed jobs reduce their batch size durably, with failures reported through progress.

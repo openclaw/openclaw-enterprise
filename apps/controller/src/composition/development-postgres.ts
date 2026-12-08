@@ -64,6 +64,8 @@ import {
 } from "./workspace-files.ts";
 
 export interface PostgresDevelopmentConfig {
+  readonly auditArchive?: ArchiveStatusConfiguration;
+  readonly auditArchiveReadCredentialFile?: string;
   readonly consoleTheme?: ConsoleTheme;
   readonly metrics?: import("../metrics/index.ts").OccMetrics;
   readonly mode: "development";
@@ -217,7 +219,16 @@ export async function composePostgresDevelopment(
         namespaceLifecycleBindings: drivers?.namespaceLifecycleBindings,
         state,
         ...(auditEnabled
-          ? { agentAuditState: postgresAgentAuditState(state, config.requireDisclosureReceipt) }
+          ? {
+              agentAuditState: postgresAgentAuditState(
+                state,
+                config.requireDisclosureReceipt,
+                configuredArchiveEvidenceClient(
+                  config.auditArchive?.url,
+                  config.auditArchiveReadCredentialFile,
+                ),
+              ),
+            }
           : {}),
         recordOperations: true,
         defaultPresets: drivers?.defaultPresets ?? [],
@@ -415,3 +426,5 @@ export async function composePostgresDevelopment(
     throw error;
   }
 }
+import { configuredArchiveEvidenceClient } from "../audit-archive/evidence.ts";
+import type { ArchiveStatusConfiguration } from "../audit-archive/status.ts";

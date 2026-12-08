@@ -498,3 +498,10 @@ export {
   loadArchivePointer,
 } from "./state/postgres-audit-archive.ts";
 export type { AuditArchiveWorkerOptions } from "./state/postgres-audit-archive.ts";
+export { archiveUnavailable, readArchiveEvidence } from "./state/audit-archive-evidence.ts";
+export type {
+  ArchiveEvidenceClient,
+  ArchiveEvidenceRequest,
+  ArchiveEvidenceResponse,
+} from "./state/audit-archive-evidence.ts";
+export { postgresUnifiedAudit } from "./state/postgres-unified-audit.ts";

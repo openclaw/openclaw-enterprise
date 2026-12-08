@@ -221,6 +221,7 @@ export class PostgresAuditArchiveWorker {
         reasonCode: null,
       });
       const previous = pointer(state);
+      const contentRefs = await this.contentRefs(client, state.job_ids!);
       let next: ArchivePointer;
       try {
         next = await writeArchiveBatch(
@@ -235,6 +236,7 @@ export class PostgresAuditArchiveWorker {
           previous,
           rows,
           deadline,
+          contentRefs,
         );
       } catch (error) {
         if (
@@ -261,7 +263,12 @@ export class PostgresAuditArchiveWorker {
           throw new Error("Archive publication was superseded.");
         }
         const checked = await this.sources(client, state.job_ids!, true);
-        if (hashRows(checked) !== hashRows(rows) || !(await this.eligible(client, checked))) {
+        if (
+          hashRows(checked) !== hashRows(rows) ||
+          JSON.stringify([...contentRefs]) !==
+            JSON.stringify([...(await this.contentRefs(client, state.job_ids!))]) ||
+          !(await this.eligible(client, checked))
+        ) {
           throw new Error("Archive source changed before publication.");
         }
         await client.query(
@@ -383,6 +390,17 @@ export class PostgresAuditArchiveWorker {
       );
       s.volume_verified = true;
     }
+  }
+  private async contentRefs(c: pg.PoolClient, ids: string[]): Promise<Map<string, string[]>> {
+    const rows = await c.query<{ event_id: string; ref: string }>(
+      `SELECT event_id,ref::text AS ref FROM occ.audit_content_descriptors WHERE event_id=ANY($1::text[]) AND ref IS NOT NULL ORDER BY event_id,ref`,
+      [ids],
+    );
+    const refs = new Map<string, string[]>();
+    for (const row of rows.rows) {
+      refs.set(row.event_id, [...(refs.get(row.event_id) ?? []), row.ref]);
+    }
+    return refs;
   }
   private async eligible(c: pg.PoolClient, rows: readonly ArchiveRecord[]) {
     if (!rows.length) {

@@ -48,6 +48,7 @@ export type ArchiveIndexEntry = Readonly<{
   index: ArchiveFile;
   ordinal: number;
   recordSha256: string;
+  contentRefs?: readonly string[];
 }>;
 type Pair = { key: string; value: ArchiveIndexEntry };
 type Branch = { min: string; max: string; file: ArchiveFile };
@@ -95,6 +96,7 @@ export const ARCHIVE_CORRELATIONS = [
   "completionIdHash",
   "toolCallId",
   "agentRevisionId",
+  "contentRef",
 ] as const;
 export type ArchiveCorrelation = (typeof ARCHIVE_CORRELATIONS)[number];
 const relationPrefix = (s: ArchiveScope, kind: ArchiveCorrelation, value: string) =>
@@ -489,7 +491,12 @@ async function readSegment(
       e.id !== r.id ||
       e.occurredAt !== r.occurredAt ||
       !matches(e.scope, r) ||
-      e.recordSha256 !== rowDigest(r)
+      e.recordSha256 !== rowDigest(r) ||
+      (e.contentRefs !== undefined &&
+        (!Array.isArray(e.contentRefs) ||
+          e.contentRefs.length > 16 ||
+          new Set(e.contentRefs).size !== e.contentRefs.length ||
+          e.contentRefs.some((ref) => !uuidPattern.test(ref))))
     ) {
       return fail();
     }
@@ -499,6 +506,48 @@ async function readSegment(
 export function createArchiveCatalogReader(reader: Reader, pointer: ArchivePointer) {
   let catalog: Promise<Catalog> | undefined;
   const get = () => (catalog ??= readCatalog(reader, pointer));
+  async function readMany(entries: readonly ArchiveIndexEntry[]) {
+    const indexes = new Map<string, Index>();
+    const segments = new Map<string, ArchiveRecord[]>();
+    const output: ArchiveRecord[] = [];
+    for (const entry of entries) {
+      const c = await get();
+      const bound = await find(
+        reader,
+        pointer.locationId,
+        c.exact,
+        exactKey(entry.scope, entry.id),
+      );
+      if (!bound || JSON.stringify(bound) !== JSON.stringify(entry)) {
+        return fail();
+      }
+      let idx = indexes.get(entry.index.sha256);
+      if (!idx) {
+        idx = await readJson<Index>(reader, pointer.locationId, entry.index, MAX_FILE);
+        indexes.set(entry.index.sha256, idx);
+      }
+      if (
+        !idx ||
+        typeof idx !== "object" ||
+        !Array.isArray(idx.records) ||
+        idx.version !== 1 ||
+        idx.installationId !== pointer.installationId ||
+        entry.ordinal < 0 ||
+        entry.ordinal >= idx.records.length ||
+        JSON.stringify(idx.records[entry.ordinal]) !==
+          JSON.stringify((({ index: _index, ...rest }) => rest)(entry))
+      ) {
+        return fail();
+      }
+      let rows = segments.get(entry.index.sha256);
+      if (!rows) {
+        rows = await readSegment(reader, pointer.locationId, idx);
+        segments.set(entry.index.sha256, rows);
+      }
+      output.push(rows[entry.ordinal] ?? fail());
+    }
+    return output;
+  }
   return Object.freeze({
     generation: pointer.generation,
     async find(scope: ArchiveScope, id: string) {
@@ -581,33 +630,9 @@ export function createArchiveCatalogReader(reader: Reader, pointer: ArchivePoint
       }
       return out;
     },
+    readMany,
     async read(entry: ArchiveIndexEntry) {
-      const c = await get();
-      const bound = await find(
-        reader,
-        pointer.locationId,
-        c.exact,
-        exactKey(entry.scope, entry.id),
-      );
-      if (!bound || JSON.stringify(bound) !== JSON.stringify(entry)) {
-        return fail();
-      }
-      const idx = await readJson<Index>(reader, pointer.locationId, entry.index, MAX_FILE);
-      if (
-        !idx ||
-        typeof idx !== "object" ||
-        !Array.isArray(idx.records) ||
-        idx.version !== 1 ||
-        idx.installationId !== pointer.installationId ||
-        entry.ordinal < 0 ||
-        entry.ordinal >= idx.records.length ||
-        JSON.stringify(idx.records[entry.ordinal]) !==
-          JSON.stringify((({ index: _index, ...rest }) => rest)(entry))
-      ) {
-        return fail();
-      }
-      const rows = await readSegment(reader, pointer.locationId, idx);
-      return rows[entry.ordinal] ?? fail();
+      return (await readMany([entry]))[0] ?? fail();
     },
   });
 }
@@ -617,6 +642,7 @@ export async function writeArchiveBatch(
   previous: ArchivePointer | undefined,
   rows: readonly ArchiveRecord[],
   deadline = Date.now() + 15000,
+  contentRefs: ReadonlyMap<string, readonly string[]> = new Map(),
 ): Promise<ArchivePointer> {
   const backend = writer;
   const check = () => checkArchiveDeadline(deadline);
@@ -674,6 +700,7 @@ export async function writeArchiveBatch(
     occurredAt: r.occurredAt,
     ordinal,
     recordSha256: rowDigest(r),
+    ...(contentRefs.get(r.id)?.length ? { contentRefs: contentRefs.get(r.id)! } : {}),
   }));
   const idx: Index = {
     version: 1,
@@ -721,6 +748,27 @@ export async function writeArchiveBatch(
           value: e,
         });
       }
+    }
+    for (const ref of entries[i]!.contentRefs ?? []) {
+      const e = entries[i]!;
+      relations.push({
+        key: `${relationPrefix(e.scope, "contentRef", ref)}${e.occurredAt}:${e.id}`,
+        value: e,
+      });
+    }
+    // HTTP completion records carry a digest, while runtime turns carry the
+    // original turn ID. Index the verified digest as a relation as well.
+    if (
+      (rows[i]!.action === "openclaw.runtime.turn.started" ||
+        rows[i]!.action === "openclaw.runtime.turn.completed") &&
+      typeof details.turnId === "string"
+    ) {
+      const e = entries[i]!;
+      const value = archiveSha256(`audit-chat-completion-v1:${details.turnId}`);
+      relations.push({
+        key: `${relationPrefix(e.scope, "completionIdHash", value)}${e.occurredAt}:${e.id}`,
+        value: e,
+      });
     }
   }
   const correlations = relations.length

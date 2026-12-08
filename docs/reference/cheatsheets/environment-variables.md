@@ -54,6 +54,7 @@ console uses the current origin and has no separate environment settings.
 - `OCC_AUTH_CLIENT_IP_HEADER` — Lowercase header carrying the client address, such as `x-real-ip`; required by `generic` only.
 - `OCC_AGENT_NATIVE_ADMIN_ENABLED` — Enables the Agent native admin pilot; default: `false`.
 - `OCC_AGENT_RUNTIME_LOGS_ENABLED` — `false` makes the Agent runtime status and log routes answer `501`; default: `true`. Set by the chart's `agentRuntimeLogs.enabled`.
+- `OCC_AUDIT_ARCHIVE_READ_CREDENTIAL_FILE` — Chart-supplied optional projected file for the OCE-owned private reader credential. It is not an operator setting.
 - `OCC_AUDIT_ARCHIVE_PUBLISH`, `OCC_AUDIT_ARCHIVE_MINIMUM_AGE_SECONDS`, `OCC_AUDIT_ARCHIVE_PRESSURE_PERCENT` — Chart-supplied settings for the isolated archive writer. Configure their Helm values in [archive settings](../settings/audit-archive.md).
 - `OCC_AUDIT_ARCHIVE_REMOTE_WRITER` — Chart-supplied reader mode for the isolated publishing writer status service.
 - `OCC_CONTROL_PLANE_AUDIT_ENABLED` — Enables Control Plane request and worker audit and authorized Agent audit reads. Defaults to `true` in development and `false` in production. Set both processes together with `controlPlaneAudit.enabled` in Helm. See the [audit guide](../../guides/topics/audit-log.md).

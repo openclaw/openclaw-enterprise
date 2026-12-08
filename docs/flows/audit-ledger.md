@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-08"
-last_updated_session: "authoring-run/178c0be8-58ad-45eb-ab1f-3f87553fe7ef"
+last_updated_session: "authoring-run/11b7d0a6-7dc5-47c4-9dba-047a6f93da27"
 ---
 
 # Audit ledger flow
@@ -134,25 +134,18 @@ Earlier Namespace observations keep their original scope.
 
 `packages/occ/src/agent-audit-reader.ts:createAgentAuditReader` checks direct
 `read_audit` on the Agent under State/IAM authority. Content also requires
-direct `read_audit_content`. OCC releases locks for Gateway I/O, then reauthorizes.
-Retention can free IDs. If the selected event or revision changed, OCC withholds
+direct `read_audit_content`. OCC releases locks for archive or Gateway I/O, then reauthorizes.
+Retention can free IDs. If the selected event, revision or storage generation changed, OCC withholds
 the message without recording disclosure.
 
 `apps/controller/src/composition/control-plane-audit.ts:postgresAgentAuditState`
 selects [disclosure delivery](../reference/settings/production.md#control-plane-audit).
 By default the final transaction stages one access observation, including for
 an empty page. When a receipt is required, it inserts that same metadata
-directly with `appendAuditReceipt` and skips the queue. A failed insert withholds
-the response. In both modes OCC checks the session again and waits for confirmed
-commit before returning data. Cursors remain encrypted and scoped to session,
+directly with `appendAuditReceipt` and skips the queue. A failed insert withholds data. Both modes recheck the session and confirm commit. Cursors remain encrypted and scoped to session,
 Agent and window.
 
-For both the timeline and a linked message, PostgreSQL selects eligible events
-in the authorized transaction. `packages/occ/src/state/postgres-agent-audit.ts:postgresRuntimeEvidenceStore`
-reads the selected runtime details from those same rows by Agent scope and event ID.
-`projectAgentAuditRows` checks that each result matches the selected ID and action
-in order, including the extra row used for pagination, then projects the public fields.
-A failed check withholds the result. If the initial link check fails, OCC does not contact the Gateway.
+`packages/occ/src/state/postgres-unified-audit.ts:postgresUnifiedAudit` merges verified archive candidates and PostgreSQL before the existing scoped projection. It checks exact identity and the extra row used for pagination. Missing required evidence or a changed generation withholds the result; the API never falls back to stale SQL. Exact message and content reads use the same boundary. See the [archive flow](audit-archive.md) for the private service and bounded scan.
 
 ### 6. Runtime producers deliver observations in the background
 
@@ -237,7 +230,7 @@ tombstones with Namespace read, exact `read_audit`, and retained denies. It retu
 Archive Jobs retain claim identity and isolate mounts; lock retries gate status, Helm excludes readiness, and disable/uninstall retires writers.
 `packages/occ/src/state/audit-archive-storage.ts:createArchiveWriter` probes capacity and publishes atomically.
 `handleAuditPolicyOperation` rechecks authority after I/O. `fetchArchiveStatus` preserves legacy state, defaults absent fields to unknown, and rejects malformed fields.
-`BackgroundAuditDelivery.health` tracks FIFO/gap age; `ArchiveCapacitySamples` retains a sample. See [publication](audit-archive.md).
+`BackgroundAuditDelivery.health` tracks FIFO/gap age; `ArchiveCapacitySamples` retains a sample. See [publication](audit-archive.md). Archive evidence failures withhold affected reads.
 
 ## Debugging and Verification
 
@@ -257,6 +250,8 @@ Archive Jobs retain claim identity and isolate mounts; lock retries gate status,
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-08 12:29: Trace unified archive reads and post-I/O generation checks. (authoring-run/11b7d0a6-7dc5-47c4-9dba-047a6f93da27 - 8435d1ea09c8bfdb30af5da1fcc0ca334ebc8064)
 
 - 2026-12-08 12:20: Link publication handoff. (authoring-run/178c0be8-58ad-45eb-ab1f-3f87553fe7ef - f82e6dddb57f12b489c60c972b4db77c451c76ab)
 

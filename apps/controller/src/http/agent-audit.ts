@@ -129,7 +129,11 @@ export async function getAgentAuditEventMessage(
   reply.header("cache-control", "no-store");
   const record = (decision: DeployAgentAuthorization) =>
     disclosure(input, decision, "openclaw.audit.agent.message.read", { auditEventId });
-  const select = (expected?: { event: AgentAuditMessageLink; revision: AgentRevision }) =>
+  const select = (expected?: {
+    event: AgentAuditMessageLink;
+    revision: AgentRevision;
+    storageIdentity: string | null;
+  }) =>
     auth.withSessionAuthority(session, () =>
       controller.selectAgentAuditMessage(
         actorId,
@@ -142,7 +146,7 @@ export async function getAgentAuditEventMessage(
     );
 
   // Only the selected event can identify the session and message.
-  const { revision, event } = await select();
+  const { revision, event, storageIdentity } = await select();
   const { sessionId, turnId } = event.details;
   const toolLink =
     event.action === "openclaw.runtime.tool_content.linked" ? event.details : undefined;
@@ -167,7 +171,9 @@ export async function getAgentAuditEventMessage(
   }
 
   // Reauthorize the exact selection after Gateway I/O, before recording disclosure.
-  await select({ event, revision }).catch((error: unknown) => reportFailure(input, error));
+  await select({ event, revision, storageIdentity }).catch((error: unknown) =>
+    reportFailure(input, error),
+  );
   reply.send({ data: { event, message }, meta: { requestId: request.id } });
 }
 

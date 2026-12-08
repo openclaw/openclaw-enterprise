@@ -512,6 +512,12 @@ Keeps the current archive location, epoch, generation and verified catalog point
 - `catalog_key`, `catalog_sha256`, `batch_id`
 - `scan_at`, `scan_id`, `sweep_at`, `sweep_id`, `job_id`, `job_ids`, `batch_rows`, `job_failures`, `job_abandon`, `cleanup_epoch`
 
+### `audit_review_withholding`
+
+Keeps only the exact Agent scope and a SHA-256 digest of an automatic review identity when contradictory evidence requires permanent withholding of its reason. It contains no rationale or transcript text; authorized lifecycle deletion releases it.
+
+- `namespace_id`, `agent_id`, `identity_sha256`
+
 ### `installation_audit_capture_policy`
 
 Sets the Installation capture limits, Namespace override policy and permission to request deletion.

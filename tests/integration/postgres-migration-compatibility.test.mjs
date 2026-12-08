@@ -1314,6 +1314,7 @@ async function assertCompletedHistory(
       ["occ.expire_audit_metadata_sql(integer)", false],
       ["occ.finalize_agent_deletion(text,text,text,uuid)", true],
       ["occ.finalize_agent_deletion_result(text,text,text,uuid)", true],
+      ["occ.guard_audit_review_withholding()", false],
       ["occ.hold_account_administration_policy(text)", true],
       ["occ.hold_agent_audit_policy(text)", true],
       ["occ.hold_audit_event(text)", true],
@@ -1325,6 +1326,8 @@ async function assertCompletedHistory(
       ["occ.purge_agent_audit_batch_sql(integer)", false],
       ["occ.purge_namespace_plugin_releases(text)", true],
       ["occ.record_repository_standing_execution(text,text,text,text,text)", true],
+      ["occ.refresh_audit_review_withholding(text,text,jsonb)", false],
+      ["occ.release_audit_review_withholding()", false],
       ["occ.remove_sandbox_policy_access()", false, "search_path=pg_catalog, occ"],
       ["occ.request_agent_audit_deletion(text,text,text)", true],
       ["occ.request_agent_audit_deletion_sql(text,text,text)", false],
@@ -1915,6 +1918,7 @@ test(
       [130, "preSandboxWildcardGrants"],
       [131, "preGitHubActionsRepositoryReads"],
       [132, "preAuditArchive"],
+      [133, "preAuditReviewWithholding"],
     ])) {
       const subtest = context.test(`populated canonical ${prefix}`, async (child) => {
         const db = await historyDatabase(child, fixture, "pending_policy", {
@@ -3879,6 +3883,7 @@ test(
       [130, "preSandboxWildcardGrants"],
       [131, "preGitHubActionsRepositoryReads"],
       [132, "preAuditArchive"],
+      [133, "preAuditReviewWithholding"],
     ]);
     const subtests = [];
     for (const schemas of [false, true]) {
@@ -6787,6 +6792,7 @@ test(
       [130, "preSandboxWildcardGrants"],
       [131, "preGitHubActionsRepositoryReads"],
       [132, "preAuditArchive"],
+      [133, "preAuditReviewWithholding"],
     ])) {
       const subtest = context.test(history, async (child) => {
         // Clone the cached incremental Provider lineage template at `prefix`, which
@@ -6965,6 +6971,7 @@ test(
       [130, "preSandboxWildcardGrants"],
       [131, "preGitHubActionsRepositoryReads"],
       [132, "preAuditArchive"],
+      [133, "preAuditReviewWithholding"],
     ]) {
       const subtest = context.test(history, async (child) => {
         const predecessor = await historyDatabase(child, fixture, "restored_predecessor", {
@@ -7702,6 +7709,7 @@ test(
       [130, "preSandboxWildcardGrants"],
       [131, "preGitHubActionsRepositoryReads"],
       [132, "preAuditArchive"],
+      [133, "preAuditReviewWithholding"],
     ])) {
       const subtest = context.test(`prefix ${prefix} transaction`, async (child) => {
         const db = await historyDatabase(child, fixture, "rollback", { prefix });

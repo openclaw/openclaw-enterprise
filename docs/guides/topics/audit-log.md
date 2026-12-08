@@ -261,12 +261,11 @@ returns Agent lifecycle, HTTP chat, runtime, API read, and worker records for a
 the first page only. Lifecycle records include the verified revision ID; work IDs
 connect job records. For `http_chat`, `requestId` connects admission and result,
 `messageCount` counts submitted entries, and `turnId` appears once a matching
-runtime turn is saved.
+runtime turn is saved. Pages deduplicate archive and SQL events; missing archive returns `503`.
 
 Set `limit` from 1 to 100 (default 50). Pass `nextCursor` as `cursor` within
 15 minutes using the same session and Agent; OCC keeps the original time window.
-While Control Plane audit is off, the list returns `501`. Both recording modes
-require current authority and a confirmed read transaction.
+While Control Plane audit is off, the list returns `501`. Both modes require current authority and confirmed commit.
 
 By default, OCC queues access records for pages (even empty ones), linked
 messages and captured content. A record can arrive late or be lost.
@@ -348,7 +347,7 @@ the completion. `messageLink` is `linked`, `input_hidden`, `input_blocked`,
 | `403`  | Check both direct grants on this Agent.                                                                                                                                                         |
 | `404`  | `revision_unavailable`: event's revision cannot serve the lookup. `message_unavailable`: history cannot return eligible turn text (≤ 64 KiB) or permitted tool fields. Neither proves deletion. |
 | `501`  | Installation must use Native IAM, PostgreSQL, and Control Plane audit with managed Gateway routing.                                                                                             |
-| `503`  | Gateway lookup, the read transaction or a required receipt failed. A lost reply can leave a committed receipt.                                                                                  |
+| `503`  | Archive evidence, Gateway lookup, the read transaction or a required receipt failed. A lost reply can leave a committed receipt.                                                                |
 
 ## Access and limitations
 

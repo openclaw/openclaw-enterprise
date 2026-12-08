@@ -277,6 +277,9 @@ function catalogAtMigrationCount(count, completedCount) {
   if (count === 132 && completedCount > 132) {
     return "preAuditArchive";
   }
+  if (count === 133 && completedCount > 133) {
+    return "preAuditReviewWithholding";
+  }
   if (count === completedCount) {
     return "completed";
   }

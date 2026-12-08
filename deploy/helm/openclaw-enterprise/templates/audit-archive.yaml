@@ -42,6 +42,10 @@ containers:
         value: {{ include "openclaw.auditArchive.location" $root | quote }}
       - name: OCC_AUDIT_ARCHIVE_DIRECTORY
         value: /var/lib/openclaw/audit-archive
+      {{- if eq $role "reader" }}
+      - name: OCC_AUDIT_ARCHIVE_READ_CREDENTIAL_FILE
+        value: /etc/openclaw/audit-archive/credential
+      {{- end }}
       {{- if and $publication (eq $role "writer") }}
       - name: OCC_AUDIT_ARCHIVE_PUBLISH
         value: "true"
@@ -58,6 +62,11 @@ containers:
       - name: archive
         mountPath: /var/lib/openclaw/audit-archive
         readOnly: {{ eq $role "reader" }}
+      {{- if eq $role "reader" }}
+      - name: audit-archive-credential
+        mountPath: /etc/openclaw/audit-archive
+        readOnly: true
+      {{- end }}
       {{- if and $publication (eq $role "writer") $root.Values.database.caSecretName }}
       - name: database-ca
         mountPath: {{ $root.Values.database.caMountPath | quote }}
@@ -77,6 +86,14 @@ volumes:
   - name: archive
     persistentVolumeClaim:
       claimName: {{ include "openclaw.auditArchive.claim" $root | quote }}
+  {{- if ne .role "writer" }}
+  - name: audit-archive-credential
+    secret:
+      secretName: openclaw-enterprise-audit-archive-read
+      optional: true
+      defaultMode: 288
+      items: [{key: credential, path: credential}]
+  {{- end }}
   {{- if and $publication (eq .role "writer") $root.Values.database.caSecretName }}
   - name: database-ca
     secret:
