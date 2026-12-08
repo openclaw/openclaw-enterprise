@@ -16,7 +16,6 @@ import {
   type V1PodTemplateSpec,
   type V1Secret,
 } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/index.js";
-import { dedicatedModelDelivery } from "../../apps/controller/src/composition/installation-config.ts";
 import { ObjectSerializer } from "../../apps/controller/node_modules/@kubernetes/client-node/dist/serializer.js";
 import {
   createKubernetesClientConfiguration,
@@ -193,8 +192,9 @@ async function startStockBoxReadinessListener(
 }
 
 /**
- * Let the Worker prepare a Strands workload against an in-memory Kubernetes transport.
- * Stock cases also simulate a running Pod and its TLS-pinned readiness listener.
+ * Wires an in-memory Kubernetes API transport and TLS-pinned readiness listener onto
+ * a loaded stock Strands Box installation so the real controller worker can reconcile,
+ * verify materialProof/release attestation, activate, and stop an Agent end-to-end.
  */
 export async function attachStagedBoxKubernetesHarness(
   t: TestContext,
@@ -231,14 +231,7 @@ export async function attachStagedBoxKubernetesHarness(
   }).resourceName;
   const gatewayName = `gateway-${digest(agentId)}`;
   const podUid = randomUUID();
-  const model = revision.credentialDeployment?.bindings.find(
-    ({ consumer }) => consumer.kind === "model",
-  );
-  const dedicatedKey = dedicatedModelDelivery(box.sandboxDriver) === "interceptor";
-  const tls =
-    model || dedicatedKey
-      ? await generateBoxPeerTls(t, podUid, harnessName, kubernetesNamespace)
-      : undefined;
+  const tls = await generateBoxPeerTls(t, podUid, harnessName, kubernetesNamespace);
 
   const { state: nodeState, nodeEnrollment } = createDedicatedDeployEnrollmentFixture();
   nodeState.gatewayAppliesBinding = true;
@@ -287,6 +280,10 @@ export async function attachStagedBoxKubernetesHarness(
   let orphan: { listedUid?: string; removed: ReturnType<typeof callbackGate<void>> } | undefined;
   const objectKey = (ref: KubernetesObject) =>
     transport.key(ref.kind!, ref.metadata!.name!, ref.metadata!.namespace ?? kubernetesNamespace);
+  const dedicatedKey =
+    options.placement !== undefined &&
+    revision.credentialDeployment === undefined &&
+    revision.harnessAuth.method === "api_key";
   const deployments: V1Deployment[] = [];
   let materialCreates = 0;
   let releaseCreates = 0;
@@ -333,7 +330,7 @@ export async function attachStagedBoxKubernetesHarness(
         },
       };
       transport.objects.set(key, created);
-      if (tls && created.kind === "Deployment" && created.metadata.name === harnessName) {
+      if (created.kind === "Deployment" && created.metadata.name === harnessName) {
         if (dedicatedKey) {
           // There is no staged release to wait for before the workspace node can pair.
           nodeState.connected = true;
@@ -487,18 +484,20 @@ export async function attachStagedBoxKubernetesHarness(
     },
   });
 
-  const readinessPort = tls
-    ? await startStockBoxReadinessListener(t, {
-        tls,
-        revisionId: revision.id,
-        dedicatedKey,
-        harnessName,
-        kubernetesNamespace,
-        challenge: "a".repeat(64),
-        transport,
-        core,
-      })
-    : undefined;
+  const model = revision.credentialDeployment?.bindings.find(
+    ({ consumer }) => consumer.kind === "model",
+  );
+  assert.ok(model || dedicatedKey);
+  const readinessPort = await startStockBoxReadinessListener(t, {
+    tls,
+    revisionId: revision.id,
+    dedicatedKey,
+    harnessName,
+    kubernetesNamespace,
+    challenge: "a".repeat(64),
+    transport,
+    core,
+  });
 
   // Keep the first start even if a later nudge or replacement fixes a missing binding.
   let firstGatewayStart: (() => "pod-spec" | { atStart: unknown; current: unknown }) | undefined;
@@ -670,7 +669,7 @@ export async function attachStagedBoxKubernetesHarness(
     endpointAddresses: async () => [{ cidr: "192.0.2.1/32", port: 443 }],
     harnessServiceAddress: async (context: unknown, diagnostic: boolean, retainedPort?: number) => {
       const address: string = await serviceAddress(context, diagnostic, retainedPort);
-      return diagnostic && readinessPort ? `localhost:${readinessPort}` : address;
+      return diagnostic ? `localhost:${readinessPort}` : address;
     },
   });
 
