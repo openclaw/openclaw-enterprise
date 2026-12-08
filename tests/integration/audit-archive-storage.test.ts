@@ -741,15 +741,30 @@ test("archive status preserves legacy full replies but rejects malformed new fie
     usedBytes: null,
     progress: null,
   });
-  for (const malformed of [{ usedBytes: -1 }, { progress: {} }]) {
-    body = {
-      state: "full",
-      locationId: "primary",
-      availableBytes: 0,
-      totalBytes: 65536,
-      ...malformed,
-    };
-    assert.equal((await fetchArchiveStatus(url, "primary")).state, "unavailable");
+  const progress = {
+    scope: ["installation"],
+    pendingEvents: 0,
+    oldestPendingAt: null,
+    completedEvents: 0,
+    lastFailureAt: null,
+    reasonCode: null,
+  };
+  for (const [name, malformed] of [
+    ["negative used bytes", { usedBytes: -1 }],
+    ["incomplete progress", { progress: {} }],
+    ["non-string progress scope", { progress }],
+    ["non-string archive state", { state: ["full"] }],
+  ] as const) {
+    await t.test(name, async () => {
+      body = {
+        state: "full",
+        locationId: "primary",
+        availableBytes: 0,
+        totalBytes: 65536,
+        ...malformed,
+      };
+      assert.equal((await fetchArchiveStatus(url, "primary")).state, "unavailable");
+    });
   }
 });
 
