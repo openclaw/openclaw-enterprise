@@ -22,12 +22,17 @@ Disabling or uninstalling the release removes the Job and its writer; the claim
 and data remain. A rollback selects the target revision's Job (or no Job) and keeps
 the claim. Kubernetes garbage collection can finish pod termination after Helm returns.
 The writer holds a filesystem lock, so replacement Jobs cannot write concurrently.
+It retries lock creation with capped backoff after temporary volume faults; status
+remains unavailable until the lock is held.
 A failed provisioning API request is still a Helm failure; reconcile its receipt
 rather than repeating an uncertain install. Pending, missing, full or read-only
 storage affects archive status only.
 
 For ordinary upgrades Helm needs read access to the archive identity ConfigMap and,
-when re-enabling storage, the retained claim. The coordinated upgrader freezes the
+when re-enabling storage, the retained claim. Managed claims record their location ID
+in `openclaw.dev/archive-location-id`; re-enablement restores that ID, size and class,
+or rejects a mismatch. For an operator-owned claim, preserve its original location ID.
+The coordinated upgrader freezes the
 resolved identity and provisioning choice in its candidate values before both renders.
 Legacy `--reuse-values` releases without an archive map remain disabled. The API
 and ordinary worker have no archive mount or startup check. Helm supplies

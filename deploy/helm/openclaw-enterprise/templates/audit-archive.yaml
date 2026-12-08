@@ -13,8 +13,8 @@ containers:
   - name: {{ $role }}
     image: {{ $.Values.images.controller | quote }}
     {{- if eq $role "writer" }}
-    command: ["/usr/bin/flock"]
-    args: ["-F", "-x", "/var/lib/openclaw/audit-archive/.writer.lock", "node", "apps/controller/src/archive-storage.mjs", "writer"]
+    command: ["/bin/sh"]
+    args: [apps/controller/src/archive-writer-lock.sh]
     {{- else }}
     args: [apps/controller/src/archive-storage.mjs, reader]
     {{- end }}
@@ -54,6 +54,7 @@ metadata:
   name: openclaw-enterprise-audit-archive
   annotations:
     helm.sh/resource-policy: keep
+    openclaw.dev/archive-location-id: {{ include "openclaw.auditArchive.location" . | quote }}
     # Explicit policy prevents Helm's destructive default before-hook-creation policy.
     # Helm 3.19.2 returns immediately for PVC hooks after creation; it never waits for binding.
     helm.sh/hook: {{ ternary "post-install" "pre-upgrade" .Release.IsInstall | quote }}

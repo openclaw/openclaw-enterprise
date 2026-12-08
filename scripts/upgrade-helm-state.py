@@ -4,6 +4,7 @@
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import stat
 import subprocess
@@ -226,10 +227,21 @@ def resolve_archive(directory, candidate, release, namespace, kubeconfig, contex
         if raw.strip():
             claim = json.loads(raw)
             labels = claim.get("metadata", {}).get("labels", {})
+            location = claim.get("metadata", {}).get("annotations", {}).get("openclaw.dev/archive-location-id")
+            spec = claim.get("spec", {})
+            size = spec.get("resources", {}).get("requests", {}).get("storage")
+            storage_class = spec.get("storageClassName") or ""
             require(labels.get("app.kubernetes.io/instance") == release
                     and labels.get("app.kubernetes.io/component") == "audit-archive"
-                    and not claim["metadata"].get("deletionTimestamp"),
-                    "retained archive claim ownership is unconfirmed")
+                    and not claim["metadata"].get("deletionTimestamp")
+                    and isinstance(location, str) and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", location)
+                    and isinstance(size, str) and size and isinstance(storage_class, str),
+                    "retained archive claim release or location identity is unconfirmed")
+            require(archive.get("locationId", "primary") in ("primary", location), "archive candidate changes the retained location")
+            require(archive.get("size", "10Gi") in ("10Gi", size), "archive candidate changes the retained claim size")
+            require(not archive.get("storageClass") or archive["storageClass"] == storage_class,
+                    "archive candidate changes the retained StorageClass")
+            archive.update(locationId=location, size=size, storageClass=storage_class, existingClaim="")
         archive["_provisionClaim"] = not bool(raw.strip())
     output = command(["yq", '.auditArchive = env(OCE_RESOLVED_ARCHIVE)', str(candidate)],
                      env={**os.environ, "OCE_RESOLVED_ARCHIVE": json.dumps(archive)})

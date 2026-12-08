@@ -363,6 +363,11 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
       ) {
         return fail(9, "synthetic server dry-run diagnostic");
       } else if (args[0] === "upgrade" && !args.includes("--dry-run=server")) {
+        assert.ok(args.includes("--wait"), "mandatory release readiness must remain enabled");
+        assert.ok(
+          !args.includes("--wait-for-jobs"),
+          "optional archive Job must not gate ordinary work",
+        );
         if (state.api !== 0 || state.worker !== 0) {
           return fail(2, "old writers were not stopped");
         }
@@ -397,7 +402,14 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
             true,
           );
           const documents = renderedDocuments(rendered);
-          const desiredJob = documents.find((resource) => field(resource, "kind") === "Job");
+          const desiredJob = documents.find(
+            (resource) =>
+              field(resource, "kind") === "Job" &&
+              optionalField(
+                optionalField(field(resource, "metadata"), "labels"),
+                "app.kubernetes.io/component",
+              ) === "initialization",
+          );
           // Store the accepted release separately from live objects so a later
           // same-values Helm record can be checked independently of running Pods.
           state.installationRelease = {
@@ -468,6 +480,15 @@ export function createRecoveryCommandHandler(tools: RecoveryTools) {
         }
       }
     } else if (tool === "kubectl") {
+      if (
+        args.includes("get") &&
+        args.includes("persistentvolumeclaim/openclaw-enterprise-audit-archive")
+      ) {
+        if (state.retainedArchiveClaim) {
+          out(state.retainedArchiveClaim);
+        }
+        return io.exit(0);
+      }
       if (args.includes("apply") && args.includes("--dry-run=server")) {
         assert.ok(args.includes("--server-side"));
         assert.ok(args.includes("--force-conflicts"));

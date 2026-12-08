@@ -3424,9 +3424,9 @@ test(
       },
     );
     assert.ok(!tenantApi.rules.some(({ resources }) => resources.includes("httproutes")));
-    assert.equal(
-      configured.some(({ kind }) => kind === "ConfigMap"),
-      false,
+    assert.deepEqual(
+      configured.filter(({ kind }) => kind === "ConfigMap").map(({ metadata }) => metadata.name),
+      ["openclaw-enterprise-audit-archive"],
     );
     assert.equal(
       configured.some(({ kind }) => kind === "Secret"),
@@ -3610,7 +3610,13 @@ test(
       assert.deepEqual(rule.verbs, ["get"]);
       assert.equal(rule.resourceNames.length, 1);
     }
-    assert.ok(!sealed.some(({ kind }) => kind === "Job"), "do not bootstrap a sealed installation");
+    assert.deepEqual(
+      sealed
+        .filter(({ kind }) => kind === "Job")
+        .map(({ metadata }) => metadata.labels?.["app.kubernetes.io/component"]),
+      ["audit-archive"],
+      "a sealed installation must never run an initialization Job",
+    );
   },
 );
 

@@ -296,7 +296,7 @@ export function registerInstallationRecoveryCases({
   });
 
   test("auto archive settings are frozen before a staged Installation upgrade and match the deployed release", async (t) => {
-    const f = await immutableInstallationSwitch(fixture, t);
+    const f = await immutableInstallationSwitch(fixture, t, { agent: true });
     const identity = {
       apiVersion: "v1",
       kind: "ConfigMap",
@@ -317,8 +317,27 @@ export function registerInstallationRecoveryCases({
       },
     };
     const state = await f.state();
-    state.recoveryBaselineResources = [identity];
-    state.recoveryCandidateResources = [identity];
+    const pendingArchive = {
+      apiVersion: "batch/v1",
+      kind: "Job",
+      metadata: {
+        name: "openclaw-enterprise-audit-archive-fixture",
+        labels: { "app.kubernetes.io/component": "audit-archive" },
+      },
+      spec: {
+        template: {
+          spec: {
+            restartPolicy: "OnFailure",
+            containers: [{ name: "writer", image: "fixture" }],
+            volumes: [
+              { name: "archive", persistentVolumeClaim: { claimName: identity.data.claim } },
+            ],
+          },
+        },
+      },
+    };
+    state.recoveryBaselineResources = [identity, pendingArchive];
+    state.recoveryCandidateResources = [identity, pendingArchive];
     await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
     await f.run();
     const candidate = mapping(await yamlFile(join(f.evidence, "candidate-values.yaml")));
@@ -333,6 +352,44 @@ export function registerInstallationRecoveryCases({
     assert.equal((await f.state()).helmSubmissions, 1);
     assert.ok(existsSync(join(f.evidence, "completed")));
     await assertImmutableInstallationRetained(f);
+  });
+
+  test("coordinated opt-in restores the retained claim location before both Helm renders", async (t) => {
+    const f = await immutableInstallationSwitch(fixture, t);
+    const candidateFile = join(f.directory, "immutable-values.json");
+    const requested = mapping(await yamlFile(candidateFile));
+    requested.auditArchive = { enabled: true };
+    await writeFile(candidateFile, JSON.stringify(requested));
+    const state = await f.state();
+    state.retainedArchiveClaim = {
+      apiVersion: "v1",
+      kind: "PersistentVolumeClaim",
+      metadata: {
+        name: "openclaw-enterprise-audit-archive",
+        labels: {
+          "app.kubernetes.io/instance": "oce",
+          "app.kubernetes.io/component": "audit-archive",
+        },
+        annotations: { "openclaw.dev/archive-location-id": "custom-archive" },
+        uid: "retained-claim",
+      },
+      spec: { storageClassName: "private", resources: { requests: { storage: "24Gi" } } },
+      status: { phase: "Pending" },
+    };
+    await writeFile(join(f.directory, "state.json"), JSON.stringify(state));
+    await f.run();
+    const resolved = mapping(
+      mapping(await yamlFile(join(f.evidence, "candidate-values.yaml"))).auditArchive,
+    );
+    assert.deepEqual(resolved, {
+      enabled: true,
+      locationId: "custom-archive",
+      size: "24Gi",
+      storageClass: "private",
+      existingClaim: "",
+      _provisionClaim: false,
+    });
+    assert.ok(existsSync(join(f.evidence, "completed")));
   });
 
   test("immutable Installation reference refuses an unavailable or mismatched successor before stopping writers", async (t) => {

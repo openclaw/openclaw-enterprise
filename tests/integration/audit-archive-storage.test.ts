@@ -1,5 +1,16 @@
 import assert from "node:assert/strict";
-import { mkdtemp, chmod, mkdir, rename, rm, symlink, writeFile, readdir } from "node:fs/promises";
+import {
+  cp,
+  mkdtemp,
+  chmod,
+  mkdir,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+  readFile,
+  readdir,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type Server } from "node:http";
@@ -72,7 +83,11 @@ function named(resources: Resource[], kind: string, name: string): Resource | un
   return resources.find((resource) => resource.kind === kind && resource.metadata.name === name);
 }
 
-async function upgradeWithLookup(identity: Resource): Promise<Resource[]> {
+async function upgradeWithLookup(
+  identity?: Resource,
+  retained?: Resource,
+  overrides: Record<string, string | boolean> = {},
+): Promise<Resource[]> {
   const directory = await mkdtemp(join(tmpdir(), "oce-helm-lookup-"));
   const server = createServer((request, reply) => {
     const path = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
@@ -116,7 +131,16 @@ async function upgradeWithLookup(identity: Resource): Promise<Resource[]> {
       path === "/api/v1/namespaces/openclaw-system/configmaps/openclaw-enterprise-audit-archive"
     ) {
       value = identity;
+    } else if (
+      path ===
+      "/api/v1/namespaces/openclaw-system/persistentvolumeclaims/openclaw-enterprise-audit-archive"
+    ) {
+      value = retained;
     } else {
+      reply.writeHead(404).end();
+      return;
+    }
+    if (!value) {
       reply.writeHead(404).end();
       return;
     }
@@ -146,7 +170,10 @@ async function upgradeWithLookup(identity: Resource): Promise<Resource[]> {
       "--dry-run=server",
       "--kubeconfig",
       config,
-      ...Object.entries(productionValues).flatMap(([key, value]) => ["--set", `${key}=${value}`]),
+      ...Object.entries({ ...productionValues, ...overrides }).flatMap(([key, value]) => [
+        "--set",
+        `${key}=${value}`,
+      ]),
     ];
     const result = await promisify(execFile)(process.env.OCC_HELM_BIN ?? "helm", args, {
       maxBuffer: 2_000_000,
@@ -177,8 +204,9 @@ test("archive chart isolates the retained claim and separates writer and reader 
       ["reader", true],
     ],
   );
-  assert.deepEqual(containers[0]!.command, ["/usr/bin/flock"]);
-  assert.ok(containers[0]!.args?.includes("-F"));
+  assert.deepEqual(containers[0]!.command, ["/bin/sh"]);
+  assert.deepEqual(containers[0]!.args, ["apps/controller/src/archive-writer-lock.sh"]);
+  assert.equal(claim.metadata.annotations?.["openclaw.dev/archive-location-id"], "primary");
   for (const component of ["api", "worker"]) {
     const pod = named(resources, "Deployment", `openclaw-enterprise-${component}`)!.spec.template
       .spec;
@@ -267,8 +295,37 @@ test("archive chart upgrades opt in and selected or existing claims preserve own
     renderProductionChart({ "auditArchive.locationId": "../escape" }),
     /locationId/,
   );
-  for (const size of ["0Gi", "00Gi", ".0Gi", "0e2"])
+  for (const size of ["0Gi", "00Gi", ".0Gi", "0e2"]) {
     await assert.rejects(renderProductionChart({ "auditArchive.size": size }), /positive/);
+  }
+});
+
+test("rollback followed by opt-in restores a custom location from the retained claim", async () => {
+  const fresh = await chart({
+    "auditArchive.locationId": "custom-archive",
+    "auditArchive.size": "24Gi",
+    "auditArchive.storageClass": "private",
+  });
+  const retained = named(fresh, "PersistentVolumeClaim", "openclaw-enterprise-audit-archive")!;
+  assert.equal(
+    retained.metadata.annotations?.["openclaw.dev/archive-location-id"],
+    "custom-archive",
+  );
+  const rollback = await chart({}, true);
+  assert.equal(archiveJob(rollback), undefined);
+  const enabled = await upgradeWithLookup(undefined, retained, { "auditArchive.enabled": true });
+  assert.equal(
+    named(enabled, "ConfigMap", retained.metadata.name)!.data?.locationId,
+    "custom-archive",
+  );
+  assert.equal(named(enabled, "PersistentVolumeClaim", retained.metadata.name), undefined);
+  await assert.rejects(
+    upgradeWithLookup(undefined, retained, {
+      "auditArchive.enabled": true,
+      "auditArchive.locationId": "wrong",
+    }),
+    /cannot change/,
+  );
 });
 
 test("legacy upgrade reused values may omit the archive map", async () => {
@@ -277,6 +334,27 @@ test("legacy upgrade reused values may omit the archive map", async () => {
   assert.equal(
     named(resources, "PersistentVolumeClaim", "openclaw-enterprise-audit-archive"),
     undefined,
+  );
+});
+
+test("legacy reused defaults allow opting in with only enabled=true", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "oce-archive-legacy-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await cp("deploy/helm/openclaw-enterprise", directory, { recursive: true });
+  await promisify(execFile)("yq", ["-i", "del(.auditArchive)", join(directory, "values.yaml")]);
+  const rendered = await renderProductionChart(
+    { "auditArchive.enabled": true },
+    { isUpgrade: true, chartDirectory: directory },
+  );
+  const resources = (await parseProductionChart(rendered.stdout)).filter(Boolean) as Resource[];
+  assert.equal(
+    named(resources, "ConfigMap", "openclaw-enterprise-audit-archive")!.data?.locationId,
+    "primary",
+  );
+  assert.equal(
+    named(resources, "PersistentVolumeClaim", "openclaw-enterprise-audit-archive")!.spec.resources
+      .requests.storage,
+    "10Gi",
   );
 });
 
@@ -381,6 +459,119 @@ test(
       writer.writeImmutable("primary", "batch.parquet", Buffer.from("replacement")),
       { code: "EEXIST" },
     );
+  },
+);
+
+test(
+  "writer retries a lock outage in the same Job and never starts a second writer",
+  { timeout: 15_000 },
+  async (t) => {
+    const parent = await mkdtemp(join(tmpdir(), "oce-archive-lock-"));
+    const directory = join(parent, "volume");
+    await mkdir(directory);
+    const probe = createServer();
+    await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+    const writerPort = port(probe);
+    await close(probe);
+    const flock = join(parent, "flock");
+    await writeFile(
+      flock,
+      `#!/usr/bin/python3
+import fcntl, os, sys
+fd=os.open(sys.argv[3], os.O_RDWR|os.O_CREAT, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX)
+os.set_inheritable(fd, True)
+os.execvp(sys.argv[4], sys.argv[4:])
+`,
+      { mode: 0o700 },
+    );
+    const worker = join(parent, "worker.mjs");
+    const service = new URL("../../apps/controller/src/audit-archive/service.ts", import.meta.url)
+      .href;
+    await writeFile(
+      worker,
+      `import {writeFile} from "node:fs/promises"; import {startArchiveService} from ${JSON.stringify(service)}; await startArchiveService({role:"writer",directory:process.env.OCC_AUDIT_ARCHIVE_DIRECTORY,locationId:"primary",host:"127.0.0.1",port:Number(process.env.WRITER_PORT)}); await writeFile(process.env.MARKER,"started");`,
+    );
+    const script = join(parent, "lock.sh");
+    const source = await readFile("apps/controller/src/archive-writer-lock.sh", "utf8");
+    await writeFile(
+      script,
+      source
+        .replace("/usr/bin/flock", `"${flock}"`)
+        .replace(
+          "node apps/controller/src/archive-storage.mjs writer",
+          `"${process.execPath}" "${worker}"`,
+        ),
+    );
+    const reader = await startArchiveService({
+      role: "reader",
+      directory,
+      locationId: "primary",
+      host: "127.0.0.1",
+      port: 0,
+      writerStatusUrl: `http://127.0.0.1:${writerPort}/internal/audit-archive/status`,
+    });
+    const url = `http://127.0.0.1:${port(reader)}/internal/audit-archive/status`;
+    const children: ReturnType<typeof spawn>[] = [];
+    t.after(async () => {
+      for (const child of children) {
+        if (child.exitCode === null && child.signalCode === null) {
+          child.kill("SIGTERM");
+        }
+      }
+      await close(reader);
+      await chmod(directory, 0o700);
+      await rm(parent, { recursive: true, force: true });
+    });
+    const launch = (marker: string) => {
+      const child = spawn("/bin/sh", [script], {
+        env: {
+          ...process.env,
+          OCC_AUDIT_ARCHIVE_DIRECTORY: directory,
+          WRITER_PORT: String(writerPort),
+          MARKER: marker,
+        },
+        stdio: "ignore",
+      });
+      children.push(child);
+      return child;
+    };
+    const waitFor = async (check: () => Promise<boolean>) => {
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline) {
+        if (await check()) {
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      throw new Error("archive lock did not recover");
+    };
+    await chmod(directory, 0o500);
+    const first = launch(join(parent, "first"));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal((await fetchArchiveStatus(url, "primary")).state, "unavailable");
+    assert.equal(first.exitCode, null);
+    await chmod(directory, 0o700);
+    await waitFor(async () => (await fetchArchiveStatus(url, "primary")).state === "available");
+    assert.equal(first.exitCode, null, "the same Job/container recovered");
+    const secondMarker = join(parent, "second");
+    const second = launch(secondMarker);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await assert.rejects(readFile(secondMarker), { code: "ENOENT" });
+    const firstExit = once(first, "exit");
+    first.kill("SIGTERM");
+    await firstExit;
+    await waitFor(async () => {
+      try {
+        return (await readFile(secondMarker, "utf8")) === "started";
+      } catch {
+        return false;
+      }
+    });
+    assert.equal((await fetchArchiveStatus(url, "primary")).state, "available");
+    const secondExit = once(second, "exit");
+    second.kill("SIGTERM");
+    await secondExit;
   },
 );
 

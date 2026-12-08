@@ -84,11 +84,12 @@ export function startArchiveService(options: ArchiveServiceOptions): Promise<Ser
       return;
     }
     let status = await backend.availability(options.locationId);
-    if (options.role === "reader" && status.state === "available") {
-      status =
+    if (options.role === "reader") {
+      const writer =
         options.writerStatusUrl === undefined
           ? unavailableArchive(options.locationId)
           : await fetchArchiveStatus(options.writerStatusUrl, options.locationId);
+      status = writer.state === "unavailable" || status.state === "available" ? writer : status;
     }
     reply
       .writeHead(200, { "content-type": "application/json", "cache-control": "no-store" })

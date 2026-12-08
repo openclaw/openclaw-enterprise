@@ -1,7 +1,7 @@
 ---
 created: "2026-09-26"
 updated: "2026-12-08"
-last_updated_session: "authoring-run/becb3b6a-cbe6-4bb6-8dc5-e62dbf78768a"
+last_updated_session: "authoring-run/6bc1f6a8-04f9-43f4-b820-96e0f67fdcc8"
 ---
 
 # Audit ledger flow
@@ -231,13 +231,13 @@ the native Credential Proxy does not issue those receipts.
 
 ### 8. Archive status does not gate Agent work
 
-`deploy/helm/openclaw-enterprise/templates/audit-archive.yaml` retains the claim and manages a separate Job with locked writer and read-only reader mounts. Normal Helm readiness excludes that Job and claim binding. Disabling or uninstalling retires the writer. `createArchiveWriter` syncs a private temporary file and publishes it without replacing a key; readers see complete files. `handleAuditPolicyOperation` queries status, then rechecks authority. Failures affect status only.
+`audit-archive.yaml` retains claim identity and manages a separate Job with writer and read-only reader mounts. Lock acquisition retries; status stays unavailable until ownership. Helm readiness excludes archive binding. Disable or uninstall retires the writer. `createArchiveWriter` atomically publishes synced files without replacement. `handleAuditPolicyOperation` rechecks authority after status I/O.
 
 ## Debugging and Verification
 
 - Inspect independent `audit.delivery_health` diagnostics, PostgreSQL ledger capacity, and the archive status field.
 - Check business State and work claims before retrying an uncertain operation; absence of audit evidence is not proof that it did not run.
-- Run the PostgreSQL API, worker, and Agent-audit integration files with their dedicated disposable CI fixtures, plus HTTP chat and audit conformance tests.
+- Run disposable PostgreSQL, HTTP and audit conformance fixtures.
 
 ## Related docs
 
@@ -251,6 +251,8 @@ the native Credential Proxy does not issue those receipts.
 [keep this for the user to add notes. do not change between edits]
 
 ## Changelog
+
+- 2026-12-08 12:09: Preserve retained identity and recover writer locks. (authoring-run/6bc1f6a8-04f9-43f4-b820-96e0f67fdcc8 - e94a6424fec7e8699a69cda231e428921fa36a6f)
 
 - 2026-12-08 11:53: Separate archive readiness and publish immutable files atomically. (authoring-run/becb3b6a-cbe6-4bb6-8dc5-e62dbf78768a - 6c6704ae30c21dcdff3d6a1b1ad7b0300a2dd9ec)
 
