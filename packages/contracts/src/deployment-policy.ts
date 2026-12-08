@@ -15,7 +15,10 @@ import { publicCaBundle } from "@openclaw-enterprise/utils";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 import type { ErrorDetail } from "./api/common.ts";
-import type { ConnectionEndpoint } from "./connection-templates.ts";
+import {
+  isDirectCredentialSourceRequest,
+  type ConnectionEndpoint,
+} from "./connection-templates.ts";
 import type {
   CredentialInjectionPolicy,
   CredentialInjectionRule,
@@ -27,6 +30,7 @@ import type {
 import {
   type SandboxNetworkGrant,
   validDnsHost,
+  createSandboxNetworkGrantChecker,
   SandboxNetworkGrantSchema,
 } from "./sandbox-policy.ts";
 
@@ -53,7 +57,19 @@ export function sandboxNetworkGrantsWithinCeiling(
   grants: readonly DeploymentRequestMatch[],
   ceiling: readonly DeploymentRequestMatch[],
 ): boolean {
-  return grants.every((grant) => requestCovered(grant, ceiling));
+  return grants.every(networkGrantChecker(ceiling));
+}
+
+// Request-restricted or Agent-wide ceilings need the full subject-aware matcher.
+// Executable transport ceilings compile coverage once for all additions.
+function networkGrantChecker(ceiling: readonly DeploymentRequestMatch[]) {
+  if (ceiling.some((grant) => grant.requestPolicy !== undefined || grant.subject === "agent")) {
+    return (grant: DeploymentRequestMatch) => requestCovered(grant, ceiling);
+  }
+  const allowsGrant = createSandboxNetworkGrantChecker(
+    ceiling.filter((grant) => grant.subject !== "agent"),
+  );
+  return (grant: DeploymentRequestMatch) => grant.subject !== "agent" && allowsGrant(grant);
 }
 
 /** Existing Agent grants have already passed SandboxNetworkGrantSchema and the Sandbox transport contract.
@@ -66,6 +82,7 @@ export function networkGrantAdmissionDetails(
   pointer: string,
 ): ErrorDetail[] {
   const details: ErrorDetail[] = [];
+  const allowsGrant = networkGrantChecker(ceiling);
   grants.forEach((grant, index) => {
     const path = `${pointer}/${index}`;
     if (
@@ -74,7 +91,7 @@ export function networkGrantAdmissionDetails(
     ) {
       details.push(invalid(path, "The Sandbox cannot enforce an Agent-wide grant."));
     }
-    if (!requestCovered(grant, ceiling)) {
+    if (!allowsGrant(grant)) {
       details.push({
         path,
         code: "OUTSIDE_CEILING",
@@ -213,8 +230,10 @@ function sourceCoversRequest(
       (endpoint) =>
         endpoint?.host === rule.host &&
         Number.isInteger(endpoint.port) &&
-        (endpoint.method === null ||
-          (policy?.type === "http" && endpoint.method === policy.method)) &&
+        (endpoint.method === null
+          ? endpoint.methods === undefined ||
+            (policy?.type === "http" && endpoint.methods.some((method) => method === policy.method))
+          : policy?.type === "http" && endpoint.method === policy.method) &&
         pathCovered(path, endpoint.path),
     )
     .map(({ port }) => ({ from: port, to: port }));
@@ -261,6 +280,7 @@ export function validateDeploymentPolicy(
     { binding: DeploymentCredentialBinding; authority: CredentialBindingAuthority }
   >();
   const environments = new Set<string>();
+  const credentialSourceConsumers = new Set<string>();
   for (const [index, binding] of policy.bindings.entries()) {
     const path = `/bindings/${index}`;
     if (
@@ -281,8 +301,14 @@ export function validateDeploymentPolicy(
     }
     const consumer = binding.consumer;
     if (
-      !["plugin", "model", "repository"].includes(consumer?.kind) ||
-      Object.keys(projection).some((key) => key !== "environment")
+      !["plugin", "credential_source", "model", "repository"].includes(consumer?.kind) ||
+      Object.keys(projection).some((key) => key !== "environment") ||
+      (consumer.kind === "credential_source" &&
+        (typeof consumer.sourceId !== "string" ||
+          !consumer.sourceId.length ||
+          consumer.sourceId !== binding.sourceRef?.id ||
+          Object.keys(consumer).some((key) => key !== "kind" && key !== "sourceId") ||
+          credentialSourceConsumers.has(consumer.sourceId)))
     ) {
       return [invalid(path, "The binding needs a supported consumer and credential environment.")];
     }
@@ -311,6 +337,9 @@ export function validateDeploymentPolicy(
     }
     unmatchedBindings.set(bindingRef, { binding, authority });
     environments.add(projection.environment);
+    if (consumer.kind === "credential_source") {
+      credentialSourceConsumers.add(consumer.sourceId);
+    }
   }
   const details = deploymentNetworkAccessDetails(
     networkAccessPolicy,
@@ -372,6 +401,14 @@ export function validateDeploymentPolicy(
           invalid(
             pointer,
             "The request exceeds the source destinations or reviewed requests for this binding.",
+          ),
+        ];
+      }
+      if (binding.consumer.kind === "credential_source" && !isDirectCredentialSourceRequest(rule)) {
+        return [
+          invalid(
+            pointer,
+            "A direct credential Source request needs a DNS host, port 443 and a standard HTTP method.",
           ),
         ];
       }

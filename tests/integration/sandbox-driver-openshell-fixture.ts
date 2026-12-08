@@ -13,7 +13,7 @@ export function backendFor(
 ): OpenShellSandboxDriverSelection["backend"] {
   return {
     id: "openshell",
-    drivers: { sandbox: "openshell-sandbox", credential_gateway: "openshell-credentials" },
+    drivers: { sandbox: "openshell-sandbox" },
     client: new OpenShellGateway(
       { serviceName: "openshell-gateway" },
       { gatewayClient: completeOpenShellGatewayClient(gatewayClient) },
@@ -24,9 +24,15 @@ export function backendFor(
 export function openShellDriver(
   gatewayClient: Partial<OpenShellGatewayClient>,
   configuration?: OpenShellSandboxDriverOptions | null,
+  runtimeAudit?: OpenShellSandboxDriverSelection["runtimeAudit"],
 ): OpenShellSandboxDriver {
   return new OpenShellSandboxDriver(
     configuration ?? buildSandboxInstallation().drivers.sandbox.configuration,
-    { id: "openshell-sandbox", implementation: "openshell", backend: backendFor(gatewayClient) },
+    {
+      id: "openshell-sandbox",
+      implementation: "openshell",
+      backend: backendFor(gatewayClient),
+      ...(runtimeAudit && { runtimeAudit }),
+    },
   );
 }

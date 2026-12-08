@@ -8,7 +8,13 @@ import type {
   CredentialSourceReference,
   ResolvedCredential,
 } from "@openclaw-enterprise/contracts";
-import { ActivationPendingError, DependencyUnavailableError } from "@openclaw-enterprise/occ";
+import {
+  ActivationPendingError,
+  CredentialDeploymentAuthorizationError,
+  DependencyUnavailableError,
+  RepositoryCredentialAuthorityError,
+  WorkClaimLostError,
+} from "@openclaw-enterprise/occ";
 import { asRecord } from "@openclaw-enterprise/utils";
 import {
   MANAGED_BY,
@@ -33,7 +39,7 @@ import {
 import { statusCode } from "../../../backends/openshell/gateway-errors.ts";
 import {
   openShellCredentialProviderName,
-  openShellHostedPluginMethodLimits,
+  openShellCredentialMethodLimits,
   openShellNetworksOverlappingCredentialPath,
   openShellProjectedCredentialProviderName,
   type OpenShellCredentialRoute,
@@ -80,7 +86,10 @@ function profileFor(binding: DeploymentCredentialBinding): OpenShellProviderProf
   if (
     (binding.consumer.kind !== "model" &&
       binding.consumer.kind !== "plugin" &&
-      binding.consumer.kind !== "repository") ||
+      binding.consumer.kind !== "repository" &&
+      binding.consumer.kind !== "credential_source") ||
+    (binding.consumer.kind === "credential_source" &&
+      binding.consumer.sourceId !== binding.sourceRef.id) ||
     !/^[A-Za-z_][A-Za-z0-9_]*$/.test(binding.projection.environment)
   ) {
     refuse();
@@ -269,6 +278,7 @@ export async function prepareOccTokenServiceProviderCopy(input: {
   readonly namespaceId: string;
   readonly binding: DeploymentCredentialBinding;
   readonly requireCurrentVersion: boolean;
+  readonly verifySourceVersion?: (provider: OpenShellPushedProvider) => Promise<void>;
   readonly resolveCredential: () => Promise<ResolvedCredential>;
   readonly signal: AbortSignal;
 }): Promise<OpenShellPushedProvider> {
@@ -315,6 +325,7 @@ export async function prepareOccTokenServiceProviderCopy(input: {
       owner.id,
       profileVersion,
     );
+    await input.verifySourceVersion?.(prepared);
     if (
       input.requireCurrentVersion &&
       prepared.sourceVersion !== (await input.resolveCredential()).version
@@ -332,7 +343,12 @@ export async function prepareOccTokenServiceProviderCopy(input: {
     resolved = await input.resolveCredential();
   } catch (error) {
     signal.throwIfAborted();
-    if (error instanceof ActivationPendingError && error.code === "CREDENTIAL_ACTIVATION_PENDING") {
+    if (
+      (error instanceof ActivationPendingError && error.code === "CREDENTIAL_ACTIVATION_PENDING") ||
+      error instanceof CredentialDeploymentAuthorizationError ||
+      error instanceof RepositoryCredentialAuthorityError ||
+      error instanceof WorkClaimLostError
+    ) {
       throw error;
     }
     refuse();
@@ -373,22 +389,30 @@ export async function prepareOccTokenServiceProviderCopy(input: {
   if (prepared.sourceVersion !== resolved.version) {
     refuse();
   }
+  await input.verifySourceVersion?.(prepared);
   return prepared;
 }
 
 /** Push a committed OCC TokenService version into the existing, Proxy-owned delivery copy. */
-export async function updateOccTokenServiceProviderCopy(input: {
-  readonly client: Pick<
-    OpenShellGatewayClient,
-    "getWorkspace" | "getProvider" | "getProviderProfile" | "updateProviderCredentialsConditionally"
-  >;
-  readonly workspace: string;
-  readonly sourceRef: CredentialSourceReference;
-  readonly name: string;
-  readonly version?: string;
-  readonly resolveCredential: () => Promise<ResolvedCredential>;
-  readonly signal: AbortSignal;
-}): Promise<
+export async function updateOccTokenServiceProviderCopy(
+  input: {
+    readonly client: Pick<
+      OpenShellGatewayClient,
+      | "getWorkspace"
+      | "getProvider"
+      | "getProviderProfile"
+      | "prepareProviderCredentialUpdate"
+      | "updateProviderCredentialsConditionally"
+    >;
+    readonly workspace: string;
+    readonly sourceRef: CredentialSourceReference;
+    readonly name: string;
+    readonly version?: string;
+    readonly resolveCredential: () => Promise<ResolvedCredential>;
+    readonly signal: AbortSignal;
+  },
+  authorizeRecipients: () => Promise<void>,
+): Promise<
   | {
       readonly provider: OpenShellPushedProvider;
       readonly update?: OpenShellProviderResponse;
@@ -445,7 +469,13 @@ export async function updateOccTokenServiceProviderCopy(input: {
   if (!client.updateProviderCredentialsConditionally) {
     refuse();
   }
-  const updated = await client.updateProviderCredentialsConditionally(
+  const update = client.prepareProviderCredentialUpdate
+    ? await client.prepareProviderCredentialUpdate(signal)
+    : client.updateProviderCredentialsConditionally.bind(client);
+  // The Provider version does not fence Sandbox attachments or OCC authorization.
+  await authorizeRecipients();
+  signal.throwIfAborted();
+  const updated = await update(
     {
       workspace,
       name,
@@ -569,7 +599,7 @@ export function openShellPushedPolicyMatches(
             ...(route.protocol === "mcp" ? { mcp: route.mcp } : {}),
             enforcement: "NETWORK_ENFORCEMENT_MODE_ENFORCE",
             rules: route.rules,
-            ...openShellHostedPluginMethodLimits(route),
+            ...openShellCredentialMethodLimits(route),
             credential_binding: { provider: route.provider },
             provider_credentialed: true,
           },

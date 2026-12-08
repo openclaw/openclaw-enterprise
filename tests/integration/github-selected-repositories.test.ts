@@ -128,10 +128,9 @@ import { admitRepositoryNetworkPolicy } from "../../packages/contracts/src/repos
 import type { AgentRevision, RepositoryNetworkGrant } from "../../packages/contracts/src/index.ts";
 import { completeSandboxRevision } from "./sandbox-driver-revision-fixture.ts";
 import {
-  isGitHubAppRepositoriesWithinCeiling,
   isGitHubAppSourceScopeCurrent,
   qualifyGitHubAppSourceScopeWithCeiling,
-} from "../../apps/controller/src/drivers/token-service/github-app-source.ts";
+} from "../../apps/controller/src/connections/github-app-enrollment.ts";
 
 test("ordinary fresh selections resolve one or N repositories without broadening explicit historical grants", () => {
   const createRegistry = (bPermissions = grant.permissions) =>
@@ -278,7 +277,7 @@ test("GitHub App Source ceiling check enforces pinned owners even with short reg
     namespaceId: "team",
     name: "GitHub app",
     type: "github-app-installation" as const,
-    clientId: "ccr_1",
+    credentialClientId: "ccr_1",
     ownerCapability: "token_service" as const,
     tokenServiceInstanceId: "tsi_1",
     state: "ready" as const,
@@ -293,9 +292,7 @@ test("GitHub App Source ceiling check enforces pinned owners even with short reg
 
   // A qualified Installation ceiling pins the owner for a short-name registry entry.
   const pinnedCeiling = [{ repository: "org-a/app", access: "read" as const }];
-  assert.equal(isGitHubAppRepositoriesWithinCeiling(orgB, registry, pinnedCeiling), false);
   assert.equal(isGitHubAppSourceScopeCurrent(source(orgB), registry, pinnedCeiling), false);
-  assert.equal(isGitHubAppRepositoriesWithinCeiling(orgA, registry, pinnedCeiling), true);
   assert.equal(isGitHubAppSourceScopeCurrent(source(orgA), registry, pinnedCeiling), true);
 
   // Combining a qualified ceiling with a short-name entry still pins the qualified owner.
@@ -303,13 +300,13 @@ test("GitHub App Source ceiling check enforces pinned owners even with short reg
     { repository: "org-a/app", access: "read" as const },
     { repository: "app", access: "write" as const },
   ];
-  assert.equal(isGitHubAppRepositoriesWithinCeiling(orgB, registry, mixedCeiling), false);
-  assert.equal(isGitHubAppRepositoriesWithinCeiling(orgA, registry, mixedCeiling), true);
+  assert.equal(isGitHubAppSourceScopeCurrent(source(orgB), registry, mixedCeiling), false);
+  assert.equal(isGitHubAppSourceScopeCurrent(source(orgA), registry, mixedCeiling), true);
 
   // An empty ceiling delegates nothing; a short-name-only ceiling accepts either owner.
-  assert.equal(isGitHubAppRepositoriesWithinCeiling(orgA, registry, []), false);
+  assert.equal(isGitHubAppSourceScopeCurrent(source(orgA), registry, []), false);
   assert.equal(
-    isGitHubAppRepositoriesWithinCeiling(orgB, registry, [{ repository: "app", access: "read" }]),
+    isGitHubAppSourceScopeCurrent(source(orgB), registry, [{ repository: "app", access: "read" }]),
     true,
   );
 
@@ -388,7 +385,7 @@ test("staged repository Source reuse and admission reject shared Sources whose f
     namespaceId: "team",
     name: id,
     type: "github-app-installation" as const,
-    clientId: "ccr_1",
+    credentialClientId: "ccr_1",
     ownerCapability: "token_service" as const,
     tokenServiceInstanceId: "tsi_1",
     state: "ready" as const,

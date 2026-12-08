@@ -1,8 +1,22 @@
 import type {
   AgentAuditEntry,
-  AgentAuditLinkedTurn,
+  AgentAuditMessageLink,
+  AuditEvent,
   IAMDriver,
 } from "@openclaw-enterprise/contracts";
+
+export type AgentScope = Readonly<{
+  installationId: string;
+  namespaceId: string;
+  agentId: string;
+}>;
+
+export type RuntimeEvidence = Readonly<Pick<AuditEvent, "id" | "action" | "details">>;
+
+/** Read one runtime record per selected event ID, in request order, within the exact Agent scope. */
+export interface RuntimeEvidenceStore {
+  read(scope: AgentScope, eventIds: readonly string[]): Promise<readonly RuntimeEvidence[]>;
+}
 
 export interface AgentAuditSelection {
   readonly start: string;
@@ -31,10 +45,10 @@ export interface AgentAuditState<Unit> {
     agentId: string,
     selection: AgentAuditSelection,
   ): Promise<readonly AgentAuditEntry[]>;
-  findLinkedTurn(
+  findMessageLink(
     unit: Unit,
     namespaceId: string,
     agentId: string,
     auditEventId: string,
-  ): Promise<AgentAuditLinkedTurn | undefined>;
+  ): Promise<AgentAuditMessageLink | undefined>;
 }

@@ -473,7 +473,14 @@ async function nativeWorkerProof({
     const startup = loadYaml(await readFile(process.env.OCC_CONFIG_PATH, "utf8"));
     assert.equal(startup.runtime?.nativeWorkerSupport, undefined);
     assert.equal(startup.occ?.runtime?.nativeWorkerSupport, undefined);
-    const routing = startup.drivers.compute.configuration.gatewayRouting;
+    const { effectiveComputeSelection } = await import(
+      pathToFileURL(require.resolve("./src/composition/gateway-routing.ts"))
+    );
+    const { gatewayRouting: routing } = effectiveComputeSelection(
+      startup.drivers.compute,
+      true,
+      process.env.OCC_CHART_GATEWAY_ROUTING,
+    ).configuration;
     assert.ok(routing.hostname, "The selected OpenShell route must advertise its hostname");
     assert.ok(!routing.hostname.includes("*"), "Local Setup must provide one literal Gateway host");
     const authority =

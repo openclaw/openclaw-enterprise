@@ -19,6 +19,7 @@ import {
   type DeploymentCredentialBinding,
   type Namespace,
   type ResolvedCredential,
+  type SandboxDriver,
   type TokenServiceSourceInstance,
 } from "@openclaw-enterprise/contracts";
 import {
@@ -29,6 +30,7 @@ import {
 } from "@openclaw-enterprise/occ";
 import { asRecord, numericErrorStatus } from "@openclaw-enterprise/utils";
 import { Check } from "typebox/value";
+import { requireGuardedCreate } from "../../kubernetes/client.ts";
 import { withComputeAbortSignal } from "../../compute/operation-context.ts";
 import type { StrandsBoxSandboxDriver } from "../../sandbox/strands-box/driver.ts";
 
@@ -49,6 +51,7 @@ type ProjectionStatus = {
   expiresAt: string | undefined;
   requireOwner: () => undefined;
 };
+type ProjectionResult = ProjectionStatus | ProjectionFailure | "binding-changed";
 type VerifyProjection = (
   source: TokenServiceSourceInstance,
   projected: Projection,
@@ -112,7 +115,7 @@ function isValidExpiry(value: unknown): value is string {
 }
 
 function isRotatingSourceType(sourceType: string | undefined): boolean {
-  return sourceType === "github-app-installation";
+  return sourceType === "github-app-installation" || sourceType === "oauth2-refresh-token";
 }
 
 function bindingSourceType(
@@ -181,6 +184,19 @@ function readRefreshTokens(secret: V1Secret | undefined): Record<string, Refresh
   return out;
 }
 
+// stock-stage and stock-credsd limit the mounted JSON bytes, before Kubernetes base64 encoding.
+const MAX_PROJECTION_BYTES = 64 * 1024;
+
+function projectionData(file: "material.json" | "tokens.json", payload: object) {
+  const bytes = Buffer.from(JSON.stringify(payload));
+  if (bytes.length > MAX_PROJECTION_BYTES) {
+    throw new ResourceStateConflictError(
+      `Strands Box ${file} exceeds ${MAX_PROJECTION_BYTES} bytes.`,
+    );
+  }
+  return { [file]: bytes.toString("base64") };
+}
+
 function material(
   target: Target,
   expected: CredentialDeploymentConfiguration,
@@ -225,7 +241,7 @@ function material(
     },
     type: "Opaque",
     immutable: true,
-    data: { "material.json": Buffer.from(JSON.stringify(payload)).toString("base64") },
+    data: projectionData("material.json", payload),
   };
 }
 
@@ -254,21 +270,26 @@ function matchesSecret(secret: V1Secret, desired: ReturnType<typeof material>) {
 }
 
 // The immutable Pod-owned Secret records the intended versions and a one-time
-// proof key. The launcher's HMAC proves it read this Secret's exact model value
+// proof key. The launcher's HMAC proves it read this Secret's exact static values
 // for the current diagnostic challenge without exposing secret bytes on the wire.
 function matchesLauncher(
   status: NonNullable<Target["status"]>,
   versions: Record<string, string>,
   proofKey: string,
-  modelCredential: string,
+  staticDeliveries: readonly Pick<DeliveryEntry, "sourceId" | "value">[],
 ) {
-  if (!isDeepStrictEqual(status.versions, versions)) {
+  if (staticDeliveries.length === 0 || !isDeepStrictEqual(status.versions, versions)) {
     return false;
   }
-  const proof = createHmac("sha256", Buffer.from(proofKey, "hex"))
-    .update(status.challenge)
-    .update(modelCredential)
-    .digest();
+  const hmac = createHmac("sha256", Buffer.from(proofKey, "hex")).update(status.challenge);
+  if (staticDeliveries.length === 1) {
+    hmac.update(staticDeliveries[0]!.value);
+  } else {
+    for (const entry of staticDeliveries) {
+      hmac.update("\0").update(entry.sourceId).update("\0").update(entry.value);
+    }
+  }
+  const proof = hmac.digest();
   const reported = Buffer.from(status.materialProof, "hex");
   return proof.length === reported.length && timingSafeEqual(proof, reported);
 }
@@ -339,10 +360,13 @@ function inspectMaterial(
     ({ consumer }) => consumer.kind === "model",
   )?.sourceRef.id;
   const modelDelivery = deliveries.find((entry) => entry.sourceId === modelSourceId);
-  if (!modelDelivery) {
+  const staticDeliveries = deliveries.filter(
+    (entry) => !isRotatingSourceType(bindingSourceType(context, entry.sourceId)),
+  );
+  if (!modelDelivery || !staticDeliveries.some((entry) => entry.sourceId === modelSourceId)) {
     return undefined;
   }
-  if (target.status && !matchesLauncher(target.status, versions, proofKey, modelDelivery.value)) {
+  if (target.status && !matchesLauncher(target.status, versions, proofKey, staticDeliveries)) {
     return undefined;
   }
   return { uid, deliveries, versions };
@@ -358,12 +382,49 @@ async function createMaterial(
   requireOwner: () => undefined,
 ) {
   let reply: V1Secret;
-  // Keep local refusals outside the lost-reply path. Nothing has been sent yet.
-  requireOwner();
-  context.signal.throwIfAborted();
+  const dispatch = context.dispatchStagedWrite;
+  if (!dispatch) {
+    throw new DependencyUnavailableError("The Box material requires current Worker authority.");
+  }
+  const create = requireGuardedCreate(target.client);
+  // Keep Worker failures separate from an SDK rejection, even if the transaction
+  // fails after starting the write. The SDK may wrap a refusal at POST dispatch.
+  let refused: { error: unknown } | undefined;
+  let posted = false;
   try {
-    reply = await target.client.create(secret);
+    reply = await create(secret, async (send, stage) => {
+      const guarded = async () => {
+        context.signal.throwIfAborted();
+        requireOwner();
+        try {
+          const pending = send();
+          if (stage === "post") {
+            posted = true;
+          }
+          return { ok: true, value: await pending } as const;
+        } catch {
+          return { ok: false } as const;
+        }
+      };
+      let outcome: Awaited<ReturnType<typeof guarded>>;
+      try {
+        outcome = await dispatch(guarded);
+      } catch (error) {
+        refused = { error };
+        throw error;
+      }
+      if (!outcome.ok) {
+        throw new DependencyUnavailableError("Cannot create the Box credential projection.");
+      }
+      return outcome.value;
+    });
   } catch {
+    if (refused) {
+      throw refused.error;
+    }
+    if (!posted) {
+      throw new DependencyUnavailableError("Cannot create the Box credential projection.");
+    }
     return "lost" as const;
   }
   const acknowledged = reply && inspectMaterial(context, expected, target, reply, secret.data);
@@ -371,7 +432,7 @@ async function createMaterial(
 }
 
 // Adapt the check to the Sandbox observer and Credential Proxy contracts.
-function requireProjectionStatus(check: ProjectionStatus | ProjectionFailure | "binding-changed") {
+function requireProjectionStatus(check: ProjectionResult) {
   if (check === "binding-changed") {
     refuse();
   }
@@ -408,19 +469,31 @@ function observedRefreshTokens(target: Target, secret: V1Secret | undefined) {
 
 function rotationState(
   context: CredentialDeploymentContext,
-  { sourceRef, before }: Rotation,
+  { sourceRef, delivery, before }: Rotation,
   secret: V1Secret | undefined,
   refreshed: RefreshTokenRecord | undefined,
   status: ProjectionStatus,
-): DeliveryState {
+): DeliveryState | "expired" {
   if (refreshed && status.current) {
     return status.expiresAt === refreshed.expiresAt ? "current" : "changed";
   }
-  const after = status.gitDelivery;
-  if (!before || !after || (!before.pending && before.version === after.version)) {
+  if (secret && !secret.data?.["tokens.json"]) {
     return "changed";
   }
-  if (secret && !secret.data?.["tokens.json"]) {
+  if (bindingSourceType(context, sourceRef.id) === "oauth2-refresh-token") {
+    // Custody commits a renewal before its push reaches the Pod, and a refused push
+    // stops renewal. The Pod keeps the token it holds until that token expires.
+    const expiresAt = (refreshed ?? delivery).expiresAt;
+    if (expiresAt === undefined) {
+      return "changed";
+    }
+    if (Date.parse(expiresAt) > Date.now()) {
+      return "pending";
+    }
+    return status.current ? "changed" : "expired";
+  }
+  const after = status.gitDelivery;
+  if (!before || !after || (!before.pending && before.version === after.version)) {
     return "changed";
   }
   const onlyRepositories = context.revision.credentialDeployment!.bindings.every(
@@ -488,7 +561,7 @@ function stagedSourcesFromManifest(raw: string): readonly ManifestStagedSource[]
 
 /** Delivery only. Stock Box handles authorized provider requests inside the Pod. */
 export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
-  readonly capability = "credential_proxy_delivery" as const;
+  readonly capability = "credential_proxy" as const;
   readonly id: string;
   readonly implementation: string;
   private readonly sandbox: StrandsBoxSandboxDriver;
@@ -508,6 +581,10 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     this.implementation = sandbox.implementation;
   }
 
+  isPairedWith(sandbox: SandboxDriver): boolean {
+    return sandbox === this.sandbox && this.isPaired();
+  }
+
   bindProjectionVerifier(verify: VerifyProjection) {
     this.verifyProjection = verify;
   }
@@ -520,7 +597,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
     context: CredentialDeploymentContext,
     source: CredentialSourceReference,
     projected: Projection,
-  ): Promise<ProjectionStatus | ProjectionFailure | "binding-changed"> {
+  ): Promise<ProjectionResult> {
     const verify = this.verifyProjection;
     const auth = context.revision.harnessAuth;
     const modelSource = context.revision.credentialDeployment!.bindings.find(
@@ -642,7 +719,22 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
           }),
         );
         ownerChecks.push(status.requireOwner);
-        states.push(rotationState(context, rotation, secret, refreshed, status));
+        let state = rotationState(context, rotation, secret, refreshed, status);
+        if (state === "expired") {
+          // The previous token can expire while custody is checked, even though a push
+          // replaced it before expiry. Confirm this Source is still stale before failing
+          // permanently. A new entry must pass the full checks on the next observation.
+          const latest = await readSecret(target, "-refresh");
+          context.signal.throwIfAborted();
+          const replacement = observedRefreshTokens(target, latest)[sourceRef.id];
+          state =
+            replacement &&
+            !isDeepStrictEqual(replacement, refreshed) &&
+            Date.parse(replacement.expiresAt) > Date.now()
+              ? "pending"
+              : "changed";
+        }
+        states.push(state);
       }
     }
     const changed = states.includes("changed");
@@ -652,9 +744,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
         check();
       }
     };
-    if (pending) {
-      requireOwners();
-    }
+    requireOwners();
     return {
       uid: projected.uid,
       current: !changed && !pending,
@@ -742,6 +832,11 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
         seenSources.add(sourceId);
         const resolved = await supplied.resolveCredential();
         const rotating = isRotatingSourceType(bindingSourceType(context, sourceId));
+        if (typeof resolved.credential === "string" && !isValidSecretValue(resolved.credential)) {
+          throw new Error(
+            `Strands Box cannot deliver the value of Source ${sourceId}: it must be 16 to 4096 printable ASCII characters without spaces and must not start with strands_box_.`,
+          );
+        }
         if (
           !isValidVersion(resolved.version) ||
           !isValidSecretValue(resolved.credential) ||
@@ -775,11 +870,23 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
         if (!status.current) {
           refuse();
         }
+        if (status.expiresAt !== delivery.expiresAt) {
+          throw seedReleaseError("mismatch");
+        }
         ownerChecks.push(status.requireOwner);
       }
+      const expiresAt = Math.min(
+        ...deliveries.map(({ expiresAt }) =>
+          expiresAt === undefined ? Infinity : Date.parse(expiresAt),
+        ),
+      );
       const acknowledged = await createMaterial(context, input, target, secret, () => {
         for (const check of ownerChecks) {
           check();
+        }
+        const error = seedReleaseError(expiresAt);
+        if (error) {
+          throw error;
         }
         return undefined;
       });
@@ -985,7 +1092,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
             expiresAt: resolved.expiresAt,
           },
         };
-        const encoded = Buffer.from(JSON.stringify({ tokens })).toString("base64");
+        const data = projectionData("tokens.json", { tokens });
         if (existing) {
           if (existing.metadata?.deletionTimestamp) {
             throw new DependencyUnavailableError("The Box refresh Secret is terminating.");
@@ -1008,7 +1115,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
                   ...(existing.metadata?.uid ? { uid: existing.metadata.uid } : {}),
                   resourceVersion,
                 },
-                data: { "tokens.json": encoded },
+                data,
               },
               undefined,
               undefined,
@@ -1073,7 +1180,7 @@ export class StrandsBoxCredentialProxyDriver implements CredentialProxyDriver {
                 ...(ownerReferences ? { ownerReferences } : {}),
               },
               type: "Opaque",
-              data: { "tokens.json": encoded },
+              data,
             });
             written = true;
             break;

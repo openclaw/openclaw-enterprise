@@ -25,8 +25,7 @@ import { installTokenServiceDriver } from "../../apps/controller/src/composition
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { FakeSecretCoreV1Api } from "../helpers/kubernetes-secret-core.ts";
 import { grantRole } from "../helpers/iam-grants.ts";
-import { completeOpenShellGatewayClient } from "../helpers/openshell-gateway-client.ts";
-import { openShellProviderStoreClient } from "../integration/sandbox-driver-credential-fixture.ts";
+import { workspaceGatewayClient } from "../integration/sandbox-workspace-gateway-fixture.ts";
 import {
   buildSandboxInstallation,
   loadSelectedOpenShellAgentInstallation,
@@ -35,6 +34,7 @@ import { createConsoleAppFixture } from "../helpers/console-app.mjs";
 import { createHarnessConfiguration } from "../helpers/harness-configuration.ts";
 import {
   AGENT_READ,
+  createSlackSourceConsoleFixture,
   deploymentStatusResponse,
   authorizationDenials,
   apiRequests,
@@ -47,6 +47,7 @@ import {
   expectReachableReason,
   hasFocus,
   holdRequests,
+  inViewport,
   login,
   memberWriteWithout,
   nativeValues,
@@ -1184,21 +1185,20 @@ test("Agent sharing shows a rejected write's reason, but generic text after an a
   assert.equal(await panel.getByText("Binding removed.", { exact: false }).count(), 0);
 });
 
-test("Gateway password access saves the generated reference without changing admitted versions or Secret bindings", async (t) => {
-  const fixture = await createConsoleAppFixture(t, {
-    filesystemConfiguration: true,
-  });
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Gateway password", { ready: true });
+test("Gateway password access saves the generated reference without changing admitted versions or Source bindings", async (t) => {
+  const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
+    t,
+    "Gateway password",
+  );
   const values = adminConfiguration(
     nativeAdminValues("gateway-password", "http://127.0.0.1:18789"),
   );
   values.gateway.auth.rateLimit = { maxAttempts: 5 };
   const agent = await fixture.createAgent(namespace.id, "Gateway password Agent", values);
   const first = await fixture.seedActiveAgentRevision(namespace.id, agent.id);
-  const secret = await fixture.createSecret(namespace.id, "External API token", "fixture-token");
+  const { source } = await enroll("External API token", "synthetic");
   const secretBindings = {
-    EXTERNAL_API_TOKEN: { source: secret.ref, delivery: { type: "env" } },
+    EXTERNAL_API_TOKEN: { source: source.ref, delivery: { type: "env" } },
   };
   await fixture.updateConfiguration(namespace.id, agent.configurationId, values, {
     secretBindings,
@@ -2087,13 +2087,15 @@ for (const viewport of [
 }
 
 test("Agent detail preserves admitted revision history while draft edits change current configuration", async (t) => {
-  const fixture = await createConsoleAppFixture(t);
-  await fixture.bootstrap();
-  const namespace = await fixture.createNamespace("Revision history", { ready: true });
-  const secret = await fixture.createSecret(namespace.id, "External API token", "hidden-token");
+  const { fixture, namespace, enroll } = await createSlackSourceConsoleFixture(
+    t,
+    "Revision history",
+    { filesystemConfiguration: false },
+  );
+  const { source } = await enroll("External API token", "synthetic");
   const secretBindings = {
     EXTERNAL_API_TOKEN: {
-      source: secret.ref,
+      source: source.ref,
       delivery: { type: "env" },
     },
   };
@@ -2117,9 +2119,12 @@ test("Agent detail preserves admitted revision history while draft edits change 
     ),
   );
   assert.equal(draft.generation, 3);
-  // The draft is deployable: deployment checks the Agent's grant on every bound Secret, and an
-  // administrator's console reads it, Slack or not (finding 3018).
-  await fixture.grantAgentSecretOperate(agent, secret.ref);
+  grantRole(fixture.policy, agent.servicePrincipalId, {
+    id: `gateway-${randomUUID()}`,
+    namespaceId: namespace.id,
+    permissions: { credential_source: ["operate"] },
+    resource: { kind: "credential_source", id: source.id },
+  });
   const { page } = await newPage(t, fixture);
   await trackSettledFetches(page);
   const requests = apiRequests(page, fixture.origin);
@@ -2413,14 +2418,14 @@ async function createNativeModelConsoleFixture(
     computeId: "console-native-compute",
     tokenServiceId: "occ",
     core,
-    gatewayClient: completeOpenShellGatewayClient(openShellProviderStoreClient()),
+    gatewayClient: workspaceGatewayClient(),
   });
   // Kubernetes API is controlled; the actual selected Drivers and admission route are used.
   assert.ok(Reflect.set(runtime.secretDriver, "client", Promise.resolve(core)));
   let state: PlatformStateStore | undefined;
   const fixture = await createConsoleAppFixture(t, {
     provisionedPeople: [],
-    ...installationControllerOptions(runtime.installation),
+    ...installationControllerOptions(runtime),
     backends: runtime.installation.backend,
     credentialSourceDelivery: credentialSourceDeliveryBinding(runtime),
     namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
@@ -2626,13 +2631,75 @@ test("Agent detail saves plugin changes for the next revision without changing a
     "Checking plugin catalog availability…",
   );
   assert.equal(pathRequests(requests, "POST", pluginListPath).length, 0);
-  const prefetched = page.waitForResponse(
-    (response) =>
-      response.url() === `${fixture.origin}${pluginListPath}` &&
-      response.request().method() === "POST",
-  );
-  capabilitiesRead.release();
-  assert.equal((await prefetched).status(), 200);
+  // Both opening the draft and saving it build a fresh picker. Hold its first page so the
+  // reader can Tab to Save, and on the second visit deliberately scroll away from it.
+  async function checkLateSetup(load: () => void | Promise<void>, visit: "open" | "save") {
+    const viewport = page.viewportSize();
+    assert.ok(viewport);
+    await page.setViewportSize({ width: 320, height: 568 });
+    const catalogUrl = `${fixture.origin}${pluginListPath}`;
+    const catalog = await holdRequests(t, page, catalogUrl, { method: "POST", once: true });
+    const start = requests.length;
+    await load();
+    await catalog.requested;
+    const reminder = page.locator(".plugin-setup-reminder");
+    assert.equal(await reminder.isVisible(), false);
+    const save = page.getByRole("button", { name: "Save plugin selections", exact: true });
+    assert.equal(await save.getAttribute("aria-disabled"), "true");
+
+    // Bring the actions into view before tabbing to Save from the preceding summary.
+    await page
+      .getByRole("button", { name: "Discard changes", exact: true })
+      .evaluate((node) => node.scrollIntoView({ block: "end" }));
+    await page.getByText("Plugin selections JSON", { exact: true }).press("Tab");
+    await nextFrames(page);
+    assert.ok(await inViewport(save), "the whole Save button starts in view");
+    const focused = await save.evaluateHandle((node) => node);
+    const keyboardFocus = () => focused.evaluate((node) => node.matches(":focus-visible"));
+    assert.ok(await keyboardFocus(), "Tab reached Save");
+    if (visit === "save") {
+      const height = await page.evaluate(() => document.documentElement.scrollHeight);
+      await save.hover();
+      await page.mouse.wheel(0, -height);
+      await page.waitForFunction(() => globalThis.scrollY === 0);
+      assert.ok(
+        await save.evaluate((node) => node.getBoundingClientRect().top >= globalThis.innerHeight),
+      );
+      assert.ok(await keyboardFocus(), "scrolling left keyboard focus on Save");
+    }
+
+    const prefetched = page.waitForResponse(
+      (response) => response.url() === catalogUrl && response.request().method() === "POST",
+    );
+    catalog.release();
+    const response = await prefetched;
+    assert.equal(response.status(), 200);
+    const data = asObject(asObject(await response.json()).data);
+    const message = text(asObject(data.setup).message);
+    await reminder
+      .getByText("Check plugin access and credentials before deployment", { exact: true })
+      .waitFor();
+    await reminder.getByText(message, { exact: true }).waitFor({ state: "attached" });
+    assert.equal(await reminder.getAttribute("open"), null);
+    await nextFrames(page);
+    assert.ok(await keyboardFocus(), "the same Save button keeps keyboard focus");
+    if (visit === "save") {
+      assert.equal(await page.evaluate(() => globalThis.scrollY), 0, "respect the reader's scroll");
+    } else {
+      assert.ok(await inViewport(save), "late setup guidance keeps the whole focused Save in view");
+    }
+    await focused.dispose();
+    assert.deepEqual(
+      nonAuthWriteRequests(requests.slice(start)).map(({ method, path }) => [method, path]),
+      [
+        ...(visit === "save" ? [["PATCH", `/namespaces/${namespace.id}/agents/${agent.id}`]] : []),
+        ["POST", pluginListPath],
+      ],
+      "no writes beyond the requested save",
+    );
+    await page.setViewportSize(viewport);
+  }
+  await checkLateSetup(capabilitiesRead.release, "open");
   const dialog = page.getByRole("dialog", { name: "Configure plugins", exact: true });
   assert.equal(await dialog.isVisible(), false);
   await page.getByRole("button", { name: "Configure plugins", exact: true }).click();
@@ -2834,8 +2901,10 @@ test("Agent detail saves plugin changes for the next revision without changing a
       response.url() === `${fixture.origin}/namespaces/${namespace.id}/agents/${agent.id}` &&
       response.request().method() === "PATCH",
   );
-  await page.getByRole("button", { name: "Save plugin selections", exact: true }).click();
-  assert.equal((await saveResponse).status(), 200);
+  await checkLateSetup(async () => {
+    await page.getByRole("button", { name: "Save plugin selections", exact: true }).click();
+    assert.equal((await saveResponse).status(), 200);
+  }, "save");
   assert.deepEqual(
     pathRequests(requests, "PATCH", `/namespaces/${namespace.id}/agents/${agent.id}`).map(
       ({ body }) => asObject(body).plugins,

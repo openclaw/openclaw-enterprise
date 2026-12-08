@@ -99,7 +99,7 @@ These approved requirements are not established by the implemented architecture:
 | Shared context               | The shared layer for knowledge retrieval, grounding, session history, and long-term memory is planned.                                                                                                                                                                                                                                                 |
 | External admission           | Sessions and service keys authenticate to OCC. The separate OpenClaw Access Gateway (OAG) and trusted-ingress admission protocol remain planned. See [access design](design/access.md).                                                                                                                                                                |
 | Agent Identity               | The Agent Identity component is planned. Agents own ServicePrincipals and may receive projected Kubernetes tokens. OCC token verification, identity exchange, and workload API authentication remain deferred. See [authorization](reference/authorization.md#principals).                                                                             |
-| Model mediation              | Model Registry and Router, general `InferenceDriver` mediation, and credential-free inference remain planned. Managed credential delivery covers a limited path and does not establish qualification. See [credential status](reference/credential-sources.md#implementation-status) and [runtime isolation](reference/security/runtime-isolation.md). |
+| Model mediation              | Model Registry and Router, general `InferenceDriver` mediation, and credential-free inference remain planned. [Managed delivery policy](design/credential-proxy-architecture.md) has [limited support](reference/credential-sources.md#implementation-status). Verify [runtime isolation](reference/security/runtime-isolation.md) on each deployment. |
 | Runtime trust                | Separate placement is implemented; general mutually authenticated, workload-bound transport and complete two-cluster runtime acceptance remain pending. See [Kubernetes Compute](reference/drivers/kubernetes-compute.md).                                                                                                                             |
 | Resource and policy coverage | Agent-owned SandboxPolicy network additions are implemented. General shared containment policies, the published Harness and Channel resource model, and Restrictions across every integration remain beyond the current contracts. See [resource requirements](design/resources.md) and [Sandbox contract](reference/drivers/sandbox.md).              |
 
@@ -191,16 +191,17 @@ An optional SandboxDriver participates through Compute and can provision a
 dedicated Harness. Its cleanup for each Agent revision and Namespace must complete before
 Compute releases the corresponding infrastructure.
 
-TokenService owns custody for managed Credential Sources. On the managed
-delivery path, OCC admits Source access and separate network and credential
-injection policies. Credential Proxy and Sandbox prepare and enforce delivery
-before activation. Start with [how Agent credentials work](design/credential-proxy.md)
-and check [current support](reference/credential-sources.md#implementation-status).
-The [Credential Design 1.0 RFC](../specs/rfcs/20261124-credential-design-1-0/index.md)
-records the detailed decisions.
+TokenService owns custody for managed Credential Sources. For
+[requests through Credential Proxy](design/credential-proxy-architecture.md), OCC admits
+Source bindings, network access and a separate injection policy per binding.
+Sandbox and Credential Proxy must enforce those decisions on the running Agent.
+See [delivery paths](design/credential-proxy.md),
+[current support](reference/credential-sources.md#implementation-status) and
+the [Credential Design 1.0 RFC](../specs/rfcs/20261124-credential-design-1-0/index.md).
 Credential Gateway and Credential Refresh selections are retired and unsupported.
-The separate [legacy credential-egress Driver](reference/drivers/credential-proxy.md#legacy-protected-egress)
-is deprecated and pending removal. Its special protected metadata and repository exchanges are retired from the 1.0 design.
+The separate legacy credential-egress Driver and its protected metadata and
+repository exchanges are retired. Ordinary credential-free requests use Sandbox
+network policy.
 
 The OpenShell integration supports dedicated Harness delivery within the documented
 identity, storage, admission, and gateway-authentication limits. See
@@ -230,11 +231,9 @@ In direct model authentication paths, the credential reaches the executing Harne
 
 <a id="openclaw-as-the-open-enterprise-agent-platform"></a>
 
-Kubernetes Compute supports [protected execution](reference/credential-sources/protected-inference.md)
-with the selected Credential Proxy and a matching OpenShell Sandbox. Compute verifies
-the current installation before it signs the workload release. Other Compute Drivers
-and readers that cannot interpret the admission refuse it. The bundled OpenShell
-release cannot enforce this path; qualify the exact pair before rollout.
+The Worker and Compute refuse saved revisions that require the retired protected
+execution path before preparing the workload. See the [current credential
+workflow](design/credential-proxy.md) for supported delivery.
 
 ### Native admin pilot exception
 

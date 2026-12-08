@@ -655,6 +655,22 @@ exec "$0.fixture" "$@"
       '{"event":"migration.failed","code":"MIGRATION_OAUTH_CONNECTIONS_PENDING","message":"private detail"}\n';
     for (const [scenario, guarded, refusal] of [
       [
+        "old Configuration binding",
+        {
+          phase: "Failed",
+          log: '{"event":"migration.failed","code":"MIGRATION_LEGACY_CONFIGURATION_BINDINGS"}\n',
+        },
+        /MIGRATION_LEGACY_CONFIGURATION_BINDINGS.*No Agent or OCC writer was stopped.*Configuration drafts.*retained revision/,
+      ],
+      [
+        "old authenticated channel proxy",
+        {
+          phase: "Failed",
+          log: '{"event":"migration.failed","code":"MIGRATION_LEGACY_PROXY_REFERENCES"}\n',
+        },
+        /MIGRATION_LEGACY_PROXY_REFERENCES.*Clear.*drafts.*settle.*provisioning.*only if a retained revision/,
+      ],
+      [
         "credential cutover blocked",
         { phase: "Failed", log: "diagnostic\n" + cutover },
         /MIGRATION_CREDENTIAL_CUTOVER_BLOCKED.*No OCC writer was stopped.*production-upgrade-credentials\.md/,
@@ -736,6 +752,8 @@ exec "$0.fixture" "$@"
       await t.test(scenario, async (t) => {
         const { f, originalSecrets } = await separateMigrationFixture(t, fixture, helm, repository);
         const blocksBothModes =
+          scenario === "old Configuration binding" ||
+          scenario === "old authenticated channel proxy" ||
           scenario === "credential cutover blocked" ||
           scenario === "pending device login" ||
           scenario === "confidential OAuth Client" ||
@@ -999,7 +1017,7 @@ exec "$0.fixture" "$@"
           statePath,
           JSON.stringify({
             ...stopped,
-            preflightFault: { target: "migration", mode: "migration-apply-ack-staging" },
+            preflightFault: { target: "migration", mode: "migration-ack-staging" },
             preflightResults: {
               "--apply-for-installation": {
                 phase: "Succeeded",
@@ -1247,8 +1265,34 @@ exec "$0.fixture" "$@"
           [...selectedImageMigrationEntry, "--require-current-for-installation", "ins_test"],
         );
 
-        // Resume the same evidence after verification succeeds on the second attempt.
+        // The migrator can now reach an older copy of the same Installation.
+        // Its pending history contradicts the successful verification on disk.
         const resume = ["--resume", "--migration-history-checked"];
+        const values = join(f.directory, "values.json");
+        const originalValues = await stat(values);
+        const journal = f.evidence + ".migration-state.json";
+        const verified = await readFile(journal);
+        await assert.rejects(f.run(...resume), { code: 1, stderr: /pending migrations/ });
+        const held = await f.state();
+        assert.deepEqual([held.api, held.worker, held.helmSubmissions ?? 0], [0, 0, 0]);
+        assert.equal(existsSync(join(f.evidence, "helm-started")), false);
+        assert.equal((await stat(values)).ino, originalValues.ino);
+        assert.deepEqual(held.secret, stopped.secret);
+        assert.deepEqual(await readFile(journal), verified);
+
+        // Resume the same attempt once the database reports the completed history.
+        await writeFile(
+          statePath,
+          JSON.stringify({
+            ...held,
+            preflightResults: {
+              "--check-for-installation": {
+                phase: "Succeeded",
+                log: '{"event":"migration.checked-for-installation","history":"completed"}\n',
+              },
+            },
+          }),
+        );
         const created = async () =>
           list(requireRecoveryPreflight(await f.state()).created, "preflight creations").length;
         const beforeRejection = await created();
@@ -1598,6 +1642,170 @@ exec "$0.fixture" "$@"
         ]);
       },
     );
+  });
+
+  test("upgrade startup checks both writers for direct access and shared public routing", async (t) => {
+    if (skipWithoutHelm(t, realHelm)) {
+      return;
+    }
+    const channels = { purpose: "channels", hostname: "channels.preview.example.net" };
+    const sandbox = { purpose: "sandbox", hostname: "*.preview.example.net" };
+    // Private-only and converted preview-only releases have separate coverage below.
+    for (const domains of [[], [channels], [sandbox, channels]]) {
+      const enabled = domains.length > 0;
+      await t.test(
+        enabled ? domains.map((domain) => domain.purpose).join(" and ") : "direct",
+        async (t) => {
+          const f = await fixture(t, {
+            controllerOnly: true,
+            chart: {
+              values: (values) => ({
+                ...values,
+                agentNativeAdmin: { ...asRecord(values.agentNativeAdmin), enabled },
+                gatewayRouting: enabled
+                  ? {
+                      ...values.gatewayRouting,
+                      public: {
+                        domains,
+                        tlsSecretName: "public-tls",
+                        ingressPeers: [{ namespaceSelector: { matchLabels: { team: "ingress" } } }],
+                      },
+                    }
+                  : { enabled: false },
+              }),
+              installation: (installation) => {
+                if (!enabled) {
+                  installation.drivers.compute.configuration.network.gatewayClients = [
+                    { namespace: "system", podLabels: { app: "operator" } },
+                  ];
+                }
+                return installation;
+              },
+            },
+          });
+          await f.run("--preflight-only");
+          for (const component of ["api", "worker"]) {
+            assert.match(
+              await f.readEvidence(`preflight-${component}.log`),
+              /installation-startup-ready/,
+            );
+          }
+          await assertStoppedBeforeWriters(f);
+        },
+      );
+    }
+  });
+
+  test("a preview conversion survives a lost Helm response and preserves Installation identity", async (t) => {
+    if (skipWithoutHelm(t, realHelm)) {
+      return;
+    }
+    const ingressPeers = [{ namespaceSelector: { matchLabels: { team: "edge" } } }];
+    const f = await fixture(t, {
+      controllerOnly: true,
+      chart: {
+        values: (values) => ({
+          ...values,
+          gatewayRouting: {
+            gatewayClassName: "eg",
+            apiKeySecretName: "occ-private-gateway-key",
+            envoyHttpsTargetPort: "10443",
+            tenantGatewayPort: "8080",
+            sandbox: {
+              enabled: true,
+              domain: "preview.example.net",
+              listenerPort: 9443,
+              tlsSecretName: "preview-tls",
+              ingressPeers,
+            },
+          },
+        }),
+        installation: (installation) => {
+          // A package-free selection can name its Kubernetes Driver locally.
+          installation.drivers.compute.id = "regional-compute";
+          installation.drivers.compute.configuration.gatewayRouting = {
+            gatewayNamespace: "system",
+            gatewayName: "oce-agent-gateways",
+            envoyNamespace: "envoy-gateway-system",
+            endpointPort: 4443,
+            envoyHttpsTargetPort: 10443,
+            sandbox: { domain: "preview.example.net", publicPort: 7443 },
+          };
+          return installation;
+        },
+      },
+    });
+    const values = evidenceObject(
+      await yamlFile(join(f.directory, "values.json")),
+      "legacy values",
+    );
+    const installation = evidenceObject(
+      await yamlFile(join(f.directory, "installation.json")),
+      "legacy Installation",
+    );
+    const compute = evidenceObject(field(installation.drivers, "compute"), "Compute");
+    delete evidenceObject(compute.configuration, "configuration").gatewayRouting;
+    const domains = [{ hostname: "*.preview.example.net", purpose: "sandbox" }];
+    values.gatewayRouting = {
+      gatewayClassName: "eg",
+      tenantGatewayPort: "8080",
+      private: {
+        apiKeySecretName: "occ-private-gateway-key",
+        listenerPort: 443,
+        endpointPort: 4443,
+      },
+      public: {
+        listenerPort: 9443,
+        externalPort: 7443,
+        tlsSecretName: "preview-tls",
+        ingressPeers,
+        domains,
+      },
+    };
+    const proposed = join(f.directory, "converted-values.json");
+    const config = join(f.directory, "converted-installation.json");
+    await writeFile(proposed, JSON.stringify(values), { mode: 0o600 });
+    await writeFile(config, JSON.stringify(installation), { mode: 0o600 });
+    const args = ["--candidate-values", proposed, "--candidate-installation", config];
+    const before = evidenceObject((await f.state()).secret, "original Secret");
+    // Helm renders the release and both Jobs run the real candidate startup code.
+    // The fixture loses the Helm acknowledgement after accepting the submission.
+    await runWithInjectedFault(f, "lost-helm-response", ...args);
+    await f.run(...args, "--resume");
+    const state = await f.state();
+    assert.equal(state.helmSubmissions, 1);
+    const after = evidenceObject(state.secret, "updated Secret");
+    assert.equal(field(after.metadata, "uid"), field(before.metadata, "uid"));
+    assert.deepEqual(field(after.metadata, "annotations"), field(before.metadata, "annotations"));
+    const data = evidenceObject(after.data, "updated Secret data");
+    assert.equal(data.retained, field(before.data, "retained"));
+    assert.ok(typeof data["installation.yaml"] === "string");
+    const bytes = Buffer.from(data["installation.yaml"], "base64");
+    assert.deepEqual(JSON.parse(bytes.toString()), installation);
+    const submitted = evidenceObject(
+      await yamlFile(join(f.directory, "live-values")),
+      "submitted values",
+    );
+    assert.equal(
+      field(submitted.controlPlane, "installationChecksum"),
+      createHash("sha256").update(bytes).digest("hex"),
+    );
+    for (const component of ["api", "worker"]) {
+      const job = await readEvidenceObject(f, `preflight-${component}-job.json`);
+      const pod = jobTemplate(evidenceObject(job.spec, "Job spec"));
+      const env = containerEnvironment(podContainers(pod.spec)[0]!);
+      const input = env.find((entry) => entry.name === "OCC_CHART_GATEWAY_ROUTING");
+      assert.ok(typeof input?.value === "string");
+      const effective = JSON.parse(input.value);
+      assert.equal(effective.endpointPort, 4443);
+      assert.equal(effective.envoyHttpsTargetPort, 10443);
+      assert.equal(effective.tenantGatewayPort, 8080);
+      assert.deepEqual(effective.public, { externalPort: 7443, domains });
+      assert.match(
+        await f.readEvidence(`preflight-${component}.log`),
+        /installation-startup-ready/,
+      );
+    }
   });
 
   test("startup preflight runs before the chart creates runtime audit certificates", async (t) => {
@@ -2008,7 +2216,7 @@ exec "$0.fixture" "$@"
         assert.match(
           stderr,
           new RegExp(
-            `the ${component} startup preflight stopped: Kubernetes Compute startup preflight refused the candidate release: Existing split-layout Gateway storage prevents this single-cluster upgrade\\..* No OCC writer was stopped; the old release keeps serving\\. See docs/reference/drivers/kubernetes-compute\\.md#existing-split-layout-installations\\.`,
+            `the ${component} startup preflight stopped: Kubernetes Compute startup preflight refused the candidate release: Existing split-layout Gateway storage prevents this single-cluster upgrade\\..* No OCC writer was stopped\\. See docs/reference/drivers/kubernetes-compute\\.md#existing-split-layout-installations\\.`,
           ),
         );
       }
@@ -2021,7 +2229,7 @@ exec "$0.fixture" "$@"
   });
 
   // A Kubernetes API the preflight Pod cannot use is not a refusal of the release:
-  // the helper says so, names the access the Pod had, and still stops first.
+  // the helper points to the evidence for the failed Pod before suggesting any access change.
   test("a denied Kubernetes API stops the startup preflight as incomplete", async (t) => {
     if (skipWithoutHelm(t, realHelm)) {
       return;
@@ -2037,7 +2245,7 @@ exec "$0.fixture" "$@"
         assert.match(
           stderr,
           new RegExp(
-            `the ${component} startup preflight stopped: Kubernetes Compute startup preflight could not complete: .* No OCC writer was stopped; the old release keeps serving\\. The Pod uses the installed release's service account and RBAC`,
+            `the ${component} startup preflight stopped: Kubernetes Compute startup preflight could not complete: .* No OCC writer was stopped\\. Inspect preflight-${component}\\.log, preflight-${component}-status\\.json, preflight-${component}-job\\.json and preflight-networkpolicy\\.json before changing access`,
           ),
         );
       }
@@ -2045,6 +2253,24 @@ exec "$0.fixture" "$@"
       return true;
     });
     await assertStoppedBeforeWriters(f);
+
+    // A log can end before the cause. The prefix alone cannot establish a missing grant.
+    const log = await f.readEvidence("preflight-api.log");
+    const prefix = "Kubernetes Compute startup preflight could not complete:";
+    const start = log.indexOf(prefix);
+    assert.notEqual(start, -1);
+    const partial = await fixture(t, {
+      controllerOnly: true,
+      chart: { installation: (installation) => installation },
+      preflightResults: { api: { phase: "Failed", log: log.slice(0, start + prefix.length) } },
+    });
+    const failure = await runForFailure(partial.run);
+    assert.match(failure.stderr, /Inspect preflight-api\.log.*before changing access/);
+    assert.doesNotMatch(
+      failure.stderr,
+      /fix its Kubernetes API access|only the chart's dependency egress/,
+    );
+    await assertStoppedBeforeWriters(partial);
   });
 
   // Two-cluster tenant grants in the execution stand-in. Both preflight Pods share
@@ -2106,7 +2332,7 @@ exec "$0.fixture" "$@"
         assert.match(
           stderr,
           new RegExp(
-            `the ${component} startup preflight stopped: Kubernetes Compute startup preflight refused the candidate release: The execution cluster's tenant ${component} grant in Namespace oce-tenant lacks ${missing}\\. Upgrade the openclaw-execution chart before this release\\. No OCC writer was stopped; the old release keeps serving\\. Upgrade the execution release as in docs/testing/kubernetes\\.md#upgrade-the-execution-chart`,
+            `the ${component} startup preflight stopped: Kubernetes Compute startup preflight refused the candidate release: The execution cluster's tenant ${component} grant in Namespace oce-tenant lacks ${missing}\\. Upgrade the openclaw-execution chart before this release\\. No OCC writer was stopped\\. Upgrade the execution release as in docs/testing/kubernetes\\.md#upgrade-the-execution-chart`,
           ),
         );
       }
@@ -2162,7 +2388,7 @@ exec "$0.fixture" "$@"
   });
 
   // An execution authorizer that cannot evaluate the reviews leaves the check incomplete:
-  // the helper says which kubeconfig and access the Pod needed, and still stops first.
+  // mentioning a chart in its error does not establish a missing grant.
   test("an unevaluated two-cluster tenant grant review stops the startup preflight as incomplete", async (t) => {
     if (skipWithoutHelm(t, realHelm)) {
       return;
@@ -2172,7 +2398,10 @@ exec "$0.fixture" "$@"
       chart: { installation: (installation) => installation },
       executionCluster: {
         namespaces: tenantNamespaces,
-        allows: () => ({ allowed: false, evaluationError: "webhook authorizer unavailable" }),
+        allows: () => ({
+          allowed: false,
+          evaluationError: "webhook authorizer unavailable for openclaw-execution chart",
+        }),
       },
     });
     await assert.rejects(f.run(), (error) => {
@@ -2181,11 +2410,14 @@ exec "$0.fixture" "$@"
         assert.match(
           stderr,
           new RegExp(
-            `the ${component} startup preflight stopped: Kubernetes Compute startup preflight could not complete: The execution cluster tenant grant review failed: could not evaluate .* in Namespace oce-unbound: webhook authorizer unavailable No OCC writer was stopped; the old release keeps serving\\. The Pod used its execution cluster kubeconfig, which must list Namespaces and create SelfSubjectAccessReviews there`,
+            `the ${component} startup preflight stopped: Kubernetes Compute startup preflight could not complete: The execution cluster tenant grant review failed: could not evaluate .* in Namespace oce-unbound: webhook authorizer unavailable for openclaw-execution chart No OCC writer was stopped\\. Check why the execution cluster could not evaluate the review.*list.*Namespaces.*SelfSubjectAccessReviews`,
           ),
         );
       }
-      assert.doesNotMatch(stderr, /refused the candidate release|openclaw-execution chart/);
+      assert.doesNotMatch(
+        stderr,
+        /fix that access|refused the candidate release|Upgrade the execution release|existing-split-layout-installations/,
+      );
       return true;
     });
     assert.deepEqual(
@@ -2521,6 +2753,75 @@ exec "$0.fixture" "$@"
     await assertStoppedBeforeWriters(f);
   });
 
+  // The Pod is scheduled but its volume never mounts, so it reports no status
+  // condition; only the kubelet's event names the missing ConfigMap. The mount
+  // event repeated after the other warning, so its series time must win.
+  const unmountablePod = {
+    status: {
+      phase: "Pending",
+      containerStatuses: [{ name: "api", state: { waiting: { reason: "ContainerCreating" } } }],
+    },
+    events: [
+      {
+        reason: "FailedMount",
+        message:
+          'MountVolume.SetUp failed for volume "repository-registry" : configmap "gone" not found',
+        eventTime: "2026-11-25T14:20:00.000000Z",
+        series: { count: 3, lastObservedTime: "2026-11-25T14:25:00.000000Z" },
+      },
+      {
+        reason: "BackOff",
+        message: "older than the last mount failure",
+        lastTimestamp: "2026-11-25T14:21:00Z",
+      },
+    ],
+  };
+
+  test("a preflight Pod that cannot mount a volume names the mount failure", async (t) => {
+    const f = await fixture(t, {
+      controllerOnly: true,
+      preflightResults: { api: unmountablePod },
+    });
+    await assert.rejects(f.run("--preflight-only", "--timeout-seconds", "3"), (error) => {
+      assert.match(
+        commandStderr(error),
+        /the api startup preflight did not finish before the timeout \(FailedMount: MountVolume\.SetUp failed .*configmap "gone" not found\)/,
+      );
+      return true;
+    });
+    await assertStoppedBeforeWriters(f);
+  });
+
+  // Once the Job deadline removes the Pod, the helper can no longer ask Kubernetes why.
+  test("a preflight Pod removed after a mount failure keeps its last event in the refusal", async (t) => {
+    const f = await fixture(t, {
+      controllerOnly: true,
+      preflightFault: { target: "api", mode: "replace-after-observation" },
+      preflightResults: { api: unmountablePod },
+    });
+    const failure = await runForFailure(f.run, "--preflight-only");
+    assert.match(failure.stderr, /cannot establish the api startup preflight child Pod identity/);
+    assert.match(failure.stderr, /original Pod: FailedMount: .*configmap "gone" not found/);
+    await assertStoppedBeforeWriters(f);
+  });
+
+  // The deadline fails the Job while its unmountable Pod is still listed, so the
+  // identity check passes and the refusal must still carry the saved mount event.
+  test("a preflight Job that hits its deadline keeps the mount failure in the refusal", async (t) => {
+    const f = await fixture(t, {
+      controllerOnly: true,
+      preflightFault: { target: "api", mode: "deadline-after-observation" },
+      preflightResults: { api: unmountablePod },
+    });
+    const failure = await runForFailure(f.run, "--preflight-only", "--timeout-seconds", "30");
+    assert.match(
+      failure.stderr,
+      /the api startup preflight Job failed; see preflight-api-job-status\.json/,
+    );
+    assert.match(failure.stderr, /original Pod: FailedMount: .*configmap "gone" not found/);
+    await assertStoppedBeforeWriters(f);
+  });
+
   test("an Installation the selected controller image loads passes the preflight and upgrades", async (t) => {
     if (skipWithoutHelm(t, realHelm)) {
       return;
@@ -2715,6 +3016,7 @@ exec "$0.fixture" "$@"
       agent: true,
       chart: {
         installation: (installation) => {
+          installation.drivers.compute.id = "regional-compute";
           delete installation.drivers.compute.configuration.network.pluginStatusProxySourceCidrs;
           return installation;
         },
@@ -2840,6 +3142,10 @@ exec "$0.fixture" "$@"
     ["older", "a worker reporting the channel policy check unavailable warns and reaches Stop"],
     ["no-result", "a successful worker with no channel policy check result refuses before Stop"],
     [
+      "legacy-proxy-unsettled",
+      "the channel one-off refuses unsettled legacy Proxy delivery before stopping Agents or writers",
+    ],
+    [
       "collision",
       "the channel one-off preserves an Installation key matching the channel input filename",
     ],
@@ -2899,6 +3205,7 @@ exec "$0.fixture" "$@"
             : scenario === "no-result"
               ? "installation-startup-ready\n"
               : undefined;
+        const legacyProxyUnsettled = scenario === "legacy-proxy-unsettled";
         const executionNamespace = {
           metadata: {
             name: executionName,
@@ -2989,6 +3296,14 @@ exec "$0.fixture" "$@"
           channelTransition: true,
           ...(workerLog && {
             preflightResults: { worker: { phase: "Succeeded", log: workerLog } },
+          }),
+          ...(legacyProxyUnsettled && {
+            preflightResults: {
+              migration: {
+                phase: "Failed",
+                log: '{"event":"migration.failed","code":"MIGRATION_LEGACY_PROXY_RETIREMENT_PENDING"}\n',
+              },
+            },
           }),
           ...(twoCluster && {
             executionCluster: {
@@ -3300,6 +3615,16 @@ exec "$0.fixture" "$@"
             failure.stderr,
           );
           await assertStoppedBeforeWriters(f);
+        } else if (legacyProxyUnsettled) {
+          assert.equal(failure.code, 1);
+          assert.match(
+            failure.stderr,
+            /Stop affected Agents and settle their pending legacy Proxy work on the installed controller/,
+          );
+          assert.match(failure.stderr, /No Agent or OCC writer was stopped/);
+          assert.deepEqual(f.stopRequests, []);
+          const state = await assertStoppedBeforeWriters(f);
+          assert.equal(state.helmSubmissions ?? 0, 0);
         } else if (scenario === "no-result") {
           assert.deepEqual(f.stopRequests, []);
           assert.match(
@@ -3652,6 +3977,72 @@ exec "$0.fixture" "$@"
     const state = await assertStoppedBeforeWriters(f);
     assert.equal(state.dispatches, 0);
   });
+
+  for (const slot of ["migration", "migration-pod"] as const) {
+    test(`resume reports a missing ${slot} receipt after a partial writer stop`, async (t) => {
+      const f = await fixture(t);
+      // The API stop succeeds before the Worker stop fails.
+      await runWithInjectedFault(f, "fail-scale-worker");
+      const before = await f.state();
+      assert.deepEqual([before.api, before.worker], [0, 1]);
+      const apiStop = await f.readEvidence("quiescence-api-deployment.json");
+      const priorDeletes = (await readDeleteRequests(f)).length;
+      const uid = "private-resume-job-uid";
+      before.preflightFault = { target: "migration", mode: `${slot}-ack-staging`, uid };
+      await writeFile(join(f.directory, "state.json"), JSON.stringify(before));
+
+      const failure = await runForFailure(f.run, "--resume");
+      assert.equal(failure.code, 1);
+      const after = await f.state();
+      assert.deepEqual([after.api, after.worker, after.helmSubmissions ?? 0], [0, 1, 0]);
+      assert.equal(await f.readEvidence("quiescence-api-deployment.json"), apiStop);
+      assert.deepEqual(await f.events(), ["scale-api"]);
+
+      // The live UID permits cleanup even though the local identity record was never published.
+      const attempt = (await readdir(f.evidence)).find((name) =>
+        name.startsWith("upgrade-preflight-resume."),
+      );
+      assert.ok(attempt);
+      const identity = `preflight-${slot}-identity.json`;
+      assert.equal(await f.readEvidence(attempt, `.${identity}.tmp`), uid + "\n");
+      assert.equal(existsSync(join(f.evidence, attempt, identity)), false);
+      const job = await readEvidenceObject(f, join(attempt, "preflight-migration-job.json"));
+      const secret = await readEvidenceObject(f, join(attempt, "preflight-secret-identity.json"));
+      const jobName = `job.batch/${field(job.metadata, "name")}`;
+      const secretName = `secret/${secret.name}`;
+      const deletes = (await readDeleteRequests(f)).slice(priorDeletes);
+      assert.deepEqual(
+        deletes.filter(({ resource }) => resource === jobName || resource === secretName),
+        [
+          { resource: jobName, uid, propagationPolicy: "Foreground" },
+          { resource: secretName, uid: secret.uid, propagationPolicy: "Background" },
+        ],
+      );
+      const preflight = requireRecoveryPreflight(after);
+      assert.deepEqual(preflight.jobs, {});
+      assert.deepEqual(preflight.pods, {});
+      assert.deepEqual(preflight.secrets, {});
+
+      const observed =
+        slot === "migration" ? /preflight create acknowledged/ : /preflight child Pod observed/;
+      assert.match(failure.stderr, observed);
+      assert.doesNotMatch(failure.stderr, /no OCC writer was stopped|ownership unconfirmed/i);
+      assert.ok(failure.stderr.includes(identity));
+      assert.match(failure.stderr, /keep previously stopped writers offline/i);
+      assert.match(failure.stderr, /Preserve the original evidence directory/);
+      assert.match(failure.stderr, /Confirm cleanup of temporary preflight resources/);
+      const output = commandStdout(failure.error) + failure.stderr;
+      const privateValues = [f.evidence, uid, secret.uid];
+      if (slot === "migration-pod") {
+        const pod = await readEvidenceObject(f, join(attempt, "preflight-migration-status.json"));
+        privateValues.push(field(pod.metadata, "uid"));
+      }
+      for (const value of privateValues) {
+        assert.ok(typeof value === "string" && value.length > 0 && !output.includes(value));
+      }
+      assert.doesNotMatch(output, /Traceback|DeleteOptions|identity\.json\.tmp/);
+    });
+  }
 
   // Cleanup cases read the inventory after the script creates preflight state.
   registerPreflightCleanupTests(async (t, options) => {

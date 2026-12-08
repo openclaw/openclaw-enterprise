@@ -1,13 +1,26 @@
 import { Type } from "typebox";
-import { staticKeyHttpMethodPattern } from "../connection-templates.ts";
+import { STANDARD_HTTP_METHODS, staticKeyHttpMethodPattern } from "../connection-templates.ts";
 import { ConnectionTemplateId, Meta, NamespaceId } from "./common.ts";
 import { HttpsUrl, OAuthScope } from "./oauth.ts";
+
+const StandardHttpMethodSchema = Type.Union(
+  STANDARD_HTTP_METHODS.map((method) => Type.Literal(method)),
+);
+
+const ConnectionDestinationMethodsSchema = Type.Array(StandardHttpMethodSchema, {
+  minItems: 1,
+  maxItems: STANDARD_HTTP_METHODS.length,
+  uniqueItems: true,
+  description:
+    "Optional standard uppercase HTTP methods permitted on a manual OAuth destination. Omit for Plugin-only OAuth templates.",
+});
 
 const ConnectionEndpointSchema = Type.Object(
   {
     host: Type.String({ minLength: 1, maxLength: 253 }),
     port: Type.Optional(Type.Integer({ minimum: 1, maximum: 65535 })),
     path: Type.Optional(Type.String({ minLength: 1, maxLength: 512, pattern: "^/" })),
+    methods: Type.Optional(ConnectionDestinationMethodsSchema),
   },
   { additionalProperties: false },
 );
@@ -31,7 +44,12 @@ const StaticKeyDestinationsSchema = Type.Array(
 
 export const ConnectionDestinationsSchema = Type.Array(
   Type.Object(
-    { host: Type.String(), port: Type.Integer(), path: Type.String() },
+    {
+      host: Type.String(),
+      port: Type.Integer(),
+      path: Type.String(),
+      methods: Type.Optional(ConnectionDestinationMethodsSchema),
+    },
     { additionalProperties: false },
   ),
   { minItems: 1 },

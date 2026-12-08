@@ -22,7 +22,7 @@ export async function createQaBrowser(f, { themed }) {
   let relay;
   let upstream;
   const sockets = new Set();
-  if (f.controlPlane === "compose") {
+  if (f.useNativeRelay) {
     const key = join(f.directory, "browser-tls.key");
     // The native relay has its own identity; preserve the launcher's Console CA.
     const relayCa = join(f.directory, "native-browser-ca.crt");
@@ -137,113 +137,90 @@ export async function createQaBrowser(f, { themed }) {
     tls: new URL(f.consoleUrl).protocol === "https:",
   });
   return {
-    nativeOrigin: f.controlPlane === "compose" ? nativeOrigin : undefined,
-    async verifySecrets(agent) {
-      const secretsPage = await browser.newPage();
+    nativeOrigin,
+    async verifyCredentialSource(agent) {
+      const credentials = await browser.newPage();
       const base = `/namespaces/${agent.namespaceId}`;
+      const inventory = `${base}/credential-sources`;
       const name = `qa-console-${randomUUID()}`;
-      const syntheticValue = `synthetic-console-${randomUUID()}`;
+      const value = `synthetic-console-${randomUUID()}`;
       const configurationPath = `${base}/configurations/${agent.configurationId}`;
       const configuration = await f.api("GET", configurationPath);
-      let secret;
+      const findSource = async () =>
+        (await f.api("GET", inventory)).find((item) => item.name === name);
+      const saveBindings = (secretBindings) =>
+        f.api("PATCH", configurationPath, { values: configuration.values, secretBindings });
       let configurationChanged = false;
       try {
-        await secretsPage.goto(`${f.consoleUrl}/console/secrets?namespace=${agent.namespaceId}`);
-        await secretsPage.getByRole("button", { name: "Create Secret", exact: true }).click();
-        const create = secretsPage.getByRole("dialog", { name: "Create Secret", exact: true });
-        await create.getByLabel("Secret name", { exact: true }).fill(name);
-        await create.getByLabel("Value", { exact: true }).fill(syntheticValue);
-        await create.getByRole("button", { name: "Create Secret", exact: true }).click();
-        await secretsPage
-          .getByRole("dialog", { name: "Secret created", exact: true })
-          .getByRole("button", { name: "Close" })
-          .click();
-        secret = (await f.api("GET", `${base}/secrets`)).find((item) => item.name === name);
-        assert.ok(secret, "console-created Secret must be persisted by the shipped controller");
-        await secretsPage.getByRole("button", { name, exact: true }).click();
-        await secretsPage
-          .getByRole("dialog", { name, exact: true })
-          .getByRole("button", { name: "Replace value", exact: true })
-          .click();
-        const replace = secretsPage.getByRole("dialog", {
-          name: "Replace Secret value",
-          exact: true,
+        await credentials.goto(`${f.consoleUrl}/console/secrets?namespace=${agent.namespaceId}`);
+        await credentials.getByRole("button", { name: "Create Credential Source" }).click();
+        const create = credentials.getByRole("dialog", { name: "Create Credential Source" });
+        await create.getByLabel("Preset or Connection Template").selectOption("plain");
+        await create.getByLabel("Source name", { exact: true }).fill(name);
+        await create.getByLabel("Credential value", { exact: true }).fill(value);
+        await create.getByRole("button", { name: "Create Source", exact: true }).click();
+        const row = credentials
+          .getByRole("table", { name: "Credential Sources" })
+          .getByRole("row")
+          .filter({ hasText: name });
+        await row.waitFor();
+        const source = await findSource();
+        assert.ok(source, "the Controller must persist the Source created in Console");
+        await row.getByRole("button", { name: "Replace value" }).click();
+        const replace = credentials.getByRole("dialog", {
+          name: "Replace Credential Source value",
         });
-        await replace.getByLabel("Value", { exact: true }).fill(`${syntheticValue}-replacement`);
-        await replace.getByRole("button", { name: "Replace value", exact: true }).click();
-        await secretsPage
-          .getByRole("dialog", { name: "Secret value replaced", exact: true })
-          .getByRole("button", { name: "Close" })
-          .click();
+        await replace.getByLabel("New credential value").fill(`${value}-replacement`);
+        await replace.getByRole("button", { name: "Replace value" }).click();
+        await credentials.getByText(`${name} was updated.`, { exact: true }).waitFor();
 
-        // Change this scenario's Agent draft Configuration, leaving the active revision intact.
-        // The real Configuration admission and stored reference must prevent Secret deletion.
+        const remove = async () => {
+          await row.getByRole("button", { name: "Delete Source" }).click();
+          const dialog = credentials.getByRole("dialog", { name: "Delete Credential Source" });
+          const response = credentials.waitForResponse(
+            (result) =>
+              new URL(result.url()).pathname === `${inventory}/${source.id}` &&
+              result.request().method() === "DELETE",
+          );
+          await dialog.getByRole("button", { name: "Delete Source" }).click();
+          return (await response).status();
+        };
+
+        // A draft binding must block deletion even before a revision uses the Source.
         configurationChanged = true;
-        await f.api("PATCH", configurationPath, {
-          values: configuration.values,
-          secretBindings: {
-            ...configuration.secretBindings,
-            QA_CONSOLE_SECRET: { source: secret.ref },
-          },
+        await saveBindings({
+          ...configuration.secretBindings,
+          QA_CONSOLE_CREDENTIAL: { source: source.ref },
         });
-        await secretsPage.getByRole("button", { name, exact: true }).click();
-        const detail = secretsPage.getByRole("dialog", { name, exact: true });
-        await detail.getByText(agent.configurationId, { exact: true }).waitFor();
-        assert.equal(
-          await detail.getByRole("button", { name: "Delete Secret", exact: true }).isDisabled(),
-          true,
-        );
-        // Bypass the disabled control to verify the actual server also rejects the reference.
-        const refused = await secretsPage.evaluate(
-          async (path) => (await fetch(path, { method: "DELETE" })).status,
-          `${base}/secrets/${secret.id}`,
-        );
-        assert.equal(refused, 409);
-        await detail.getByRole("button", { name: "Close" }).click();
-        await f.api("PATCH", configurationPath, {
-          values: configuration.values,
-          secretBindings: configuration.secretBindings ?? {},
-        });
+        assert.equal(await remove(), 409);
+        const blocked = credentials.getByRole("dialog", { name: "Delete Credential Source" });
+        await blocked.getByText(/still references the credential source/i).waitFor();
+        await blocked.getByRole("button", { name: "Cancel" }).click();
+        await saveBindings(configuration.secretBindings ?? {});
         configurationChanged = false;
-        await secretsPage.getByRole("button", { name, exact: true }).click();
-        await secretsPage
-          .getByRole("dialog", { name, exact: true })
-          .getByRole("button", { name: "Delete Secret", exact: true })
-          .click();
-        await secretsPage
-          .getByRole("dialog", { name: "Delete Secret", exact: true })
-          .getByRole("button", { name: "Permanently delete Secret", exact: true })
-          .click();
-        await secretsPage.getByRole("dialog", { name: "Secret deleted", exact: true }).waitFor();
-        assert.equal(
-          (await f.api("GET", `${base}/secrets`)).some((item) => item.id === secret.id),
-          false,
-        );
+        assert.equal(await remove(), 204);
+        assert.equal(await findSource(), undefined);
         await f.record(`${agent.preset}-console-secrets`, {
           agentId: agent.id,
           configurationId: agent.configurationId,
-          secretId: secret.id,
+          sourceId: source.id,
           created: true,
           replaced: true,
           referenceBlockedDeletion: true,
           deleted: true,
         });
-        secret = null;
       } finally {
         try {
           if (configurationChanged) {
-            await f.api("PATCH", configurationPath, {
-              values: configuration.values,
-              secretBindings: configuration.secretBindings ?? {},
-            });
+            await saveBindings(configuration.secretBindings ?? {});
           }
-          // A lost creation reply can leave an owned Secret before its ID was read.
-          const owned = (await f.api("GET", `${base}/secrets`)).find((item) => item.name === name);
+          // The create request can commit even if its response is lost.
+          const owned = await findSource();
           if (owned) {
-            await f.api("DELETE", `${base}/secrets/${owned.id}`);
+            await f.api("DELETE", `${inventory}/${owned.id}`);
           }
         } finally {
-          await secretsPage.close();
+          await credentials.close();
         }
       }
     },
@@ -293,10 +270,12 @@ export async function createQaBrowser(f, { themed }) {
           "/console/theme/logo.png",
         );
         operation = "native UI Gateway discovery";
-        const gateway = await f.gatewayUrl(agent);
+        const gateway = f.useNativeRelay
+          ? await f.gatewayUrl(agent)
+          : { pod: await f.pod(agent, "gateway") };
         operation = "native UI origin discovery";
         let origin = nativeOrigin;
-        if (f.controlPlane === "compose") {
+        if (f.useNativeRelay) {
           upstream = new URL(gateway.url);
         } else {
           const path = `/namespaces/${agent.namespaceId}/agents/${agent.id}/native-admin`;
@@ -320,20 +299,19 @@ export async function createQaBrowser(f, { themed }) {
           const response = await native.goto(origin);
           assert.ok(response?.ok(), "native UI must load through its trusted endpoint");
           operation = "native UI WebSocket turn";
-          const authenticate =
-            f.controlPlane === "compose"
-              ? async () => {
-                  const credential = native.locator("#login-gate-credential");
-                  await credential.waitFor({ state: "attached", timeout: 60_000 });
-                  // The stock login failure view nests credentials in a collapsed
-                  // connection disclosure. Wait for that view before opening it.
-                  if (!(await credential.isVisible())) {
-                    await native.locator("details.login-gate__connection > summary").click();
-                  }
-                  await credential.fill(gateway.gatewayPassword);
-                  await native.getByRole("button", { name: "Connect", exact: true }).click();
+          const authenticate = f.useNativeRelay
+            ? async () => {
+                const credential = native.locator("#login-gate-credential");
+                await credential.waitFor({ state: "attached", timeout: 60_000 });
+                // The stock login failure view nests credentials in a collapsed
+                // connection disclosure. Wait for that view before opening it.
+                if (!(await credential.isVisible())) {
+                  await native.locator("details.login-gate__connection > summary").click();
                 }
-              : undefined;
+                await credential.fill(gateway.gatewayPassword);
+                await native.getByRole("button", { name: "Connect", exact: true }).click();
+              }
+            : undefined;
           await waitForStockUi(native);
           const nonce = `QA_NATIVE_${randomUUID()}`;
           await submitChatTurnWithAssistantProof(native, nonce, frames, waitFor, authenticate);
@@ -353,7 +331,7 @@ export async function createQaBrowser(f, { themed }) {
           const verificationOperation = operation;
           operation = "native UI cleanup";
           await native.close();
-          await gateway.close();
+          await gateway.close?.();
           operation = verificationOperation;
         }
       } catch (error) {

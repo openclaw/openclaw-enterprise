@@ -131,7 +131,7 @@ export function createAgentAuditReader({
       holdSession,
       "message",
       async (state, unit, decision) => {
-        const event = await state.findLinkedTurn(unit, namespaceId, agentId, auditEventId);
+        const event = await state.findMessageLink(unit, namespaceId, agentId, auditEventId);
         if (event === undefined) {
           throw new ScopeViolationError("The Agent has no current message link for this event.");
         }

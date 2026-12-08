@@ -1,4 +1,5 @@
 import { NativeIAMDriver } from "@openclaw-enterprise/iam";
+import type { Pool } from "pg";
 import type {
   AgentAuditState,
   PlatformUnitOfWork,
@@ -70,8 +71,8 @@ export function postgresAgentAuditState(
       state.holdAgentAuditResource(unit, installationId, namespaceId, agentId),
     list: (unit, namespaceId, agentId, selection) =>
       state.listAgentAuditInTransaction(unit, namespaceId, agentId, selection),
-    findLinkedTurn: (unit, namespaceId, agentId, auditEventId) =>
-      state.findAgentAuditLinkedTurn(unit, namespaceId, agentId, auditEventId),
+    findMessageLink: (unit, namespaceId, agentId, auditEventId) =>
+      state.findAgentAuditMessageLink(unit, namespaceId, agentId, auditEventId),
   };
 }
 
@@ -86,6 +87,22 @@ export function controlPlaneAuditEnabled(
     return value === "true";
   }
   throw new Error("OCC_CONTROL_PLANE_AUDIT_ENABLED must be true or false.");
+}
+
+export class OpenShellAuditPoolSizeError extends Error {
+  constructor() {
+    super(
+      "OpenShell audit export requires at least two PostgreSQL connections. Set OCC_DATABASE_POOL_MAX to 2 or higher.",
+    );
+  }
+}
+
+export function validateOpenShellAuditPool(pool: Pool): void {
+  // The Azure pool may receive its limit as a string from the connection URL.
+  const max = Number(pool.options.max);
+  if (!Number.isSafeInteger(max) || max < 2) {
+    throw new OpenShellAuditPoolSizeError();
+  }
 }
 
 // A client deadline also covers a connection that stops responding.

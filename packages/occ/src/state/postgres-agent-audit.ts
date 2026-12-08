@@ -10,6 +10,7 @@ import {
 } from "@openclaw-enterprise/contracts";
 
 import { PersistedStateInvalidError } from "../errors.ts";
+import type { AgentScope, RuntimeEvidence, RuntimeEvidenceStore } from "../ports/agent-audit.ts";
 
 function sqlStringList(actions: readonly string[]): string {
   return actions.map((action) => `'${action}'`).join(", ");
@@ -37,15 +38,67 @@ const publicColumns = `id, to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T
          kind, action, outcome, actor_id AS "actorId",
          details->'__occAuditMetadata'->>'requestId' AS "requestId"`;
 
+// Delivery can reorder a transcript and its decision. Neither a saved reason
+// link nor the transcript alone establishes which action was reviewed. Apply
+// this check before listing a link and again when opening it. The partial
+// audit_events_auto_review_idx index narrows each lookup to the Agent and review.
+const eligibleReasonLink = `(
+    candidate.action <> 'openclaw.runtime.tool_content.linked'
+    OR candidate.details->>'contentKind' = 'arguments'
+    OR (candidate.details->>'contentKind' = 'classifierReason' AND (
+      SELECT count(*) = 1 AND bool_and(
+        verdict.occurred_at <= statement_timestamp()
+        AND candidate.details->>'reviewStatus' = CASE verdict.details->>'decision'
+          WHEN 'allow-once' THEN 'approved'
+          WHEN 'deny' THEN 'denied'
+          WHEN 'expired' THEN 'timed_out'
+          WHEN 'cancelled' THEN 'aborted'
+        END
+      )
+      FROM occ.audit_events AS verdict
+      WHERE verdict.namespace_id = candidate.namespace_id
+        AND verdict.resource_kind = 'agent' AND verdict.resource_id = candidate.resource_id
+        AND verdict.kind = 'runtime_activity'
+        AND verdict.action = 'openclaw.runtime.approval.resolved'
+        AND verdict.details->>'observedBy' = 'runtime'
+        AND verdict.details->>'reviewerType' = 'auto'
+        AND verdict.details->>'agentRevisionId' = candidate.details->>'agentRevisionId'
+        AND verdict.details->>'approvalId' = candidate.details->>'approvalId'
+        AND verdict.details->>'runtimeSource' = candidate.details->>'runtimeSource'
+        AND verdict.details->>'sessionId' = candidate.details->>'sessionId'
+        AND verdict.details->>'turnId' = candidate.details->>'turnId'
+        AND verdict.details->>'toolCallId' = candidate.details->>'toolCallId'
+        AND verdict.details->>'toolName' = candidate.details->>'toolName'
+    ) AND NOT EXISTS (
+      SELECT 1 FROM occ.audit_events AS other
+      WHERE other.namespace_id = candidate.namespace_id
+        AND other.resource_kind = 'agent' AND other.resource_id = candidate.resource_id
+        AND other.kind = 'runtime_activity'
+        AND other.action = 'openclaw.runtime.tool_content.linked'
+        AND other.details->>'contentKind' = 'classifierReason'
+        AND other.details->>'agentRevisionId' = candidate.details->>'agentRevisionId'
+        AND other.details->>'approvalId' = candidate.details->>'approvalId'
+        AND other.details->>'runtimeSource' = candidate.details->>'runtimeSource'
+        AND other.details->>'sessionId' = candidate.details->>'sessionId'
+        AND other.details->>'turnId' = candidate.details->>'turnId'
+        AND other.details->>'toolCallId' = candidate.details->>'toolCallId'
+        AND other.details->>'toolName' = candidate.details->>'toolName'
+        AND (other.details->>'transcriptMessageId' IS DISTINCT FROM candidate.details->>'transcriptMessageId'
+          OR other.details->>'reviewStatus' IS DISTINCT FROM candidate.details->>'reviewStatus')
+    ))
+  )`;
+
 // The reader checks the active revision after it verifies both Agent audit grants.
-export const SELECT_LINKED_TURN = `
+export const SELECT_LINKED_AUDIT_MESSAGE = `
   SELECT ${publicColumns}, details AS "runtimeDetails"
-  FROM occ.audit_events
+  FROM occ.audit_events AS candidate
   WHERE namespace_id = $1 AND resource_kind = 'agent' AND resource_id = $2 AND id = $3
+    AND ${eligibleReasonLink}
     AND kind = 'runtime_activity'
-    AND action IN ('openclaw.runtime.turn.started', 'openclaw.runtime.turn.completed')
     AND occurred_at <= statement_timestamp()
-    AND details ? 'messageId'
+    AND ((action IN ('openclaw.runtime.turn.started', 'openclaw.runtime.turn.completed')
+          AND details ? 'messageId')
+      OR (action = 'openclaw.runtime.tool_content.linked' AND details ? 'transcriptMessageId'))
 `;
 
 // Bound each source in page order before merging it with the other sources, then
@@ -106,10 +159,11 @@ export const SELECT_AGENT_AUDIT = `
       ${pageOrder})
     UNION ALL
     (SELECT ${evidenceColumns}, false AS agent_lifecycle
-      FROM occ.audit_events
+      FROM occ.audit_events AS candidate
       WHERE ${pageWindow}
         AND resource_kind = 'agent' AND kind = 'runtime_activity' AND resource_id = $2
         AND action IN (${runtimeActionSql})
+        AND ${eligibleReasonLink}
       ${pageOrder})
     UNION ALL
     (SELECT ${evidenceColumns}, false AS agent_lifecycle
@@ -171,7 +225,68 @@ const auditIdPattern = new RegExp(`^aud_${UUID_V4}$`);
 const workIdPattern =
   /^(?:agent-provisioning|agent|agent_revision):[A-Za-z0-9:_-]{1,180}(?![\s\S])/;
 
-export function projectAgentAuditRow(row: Record<string, unknown>): AgentAuditEntry {
+function invalidEvidence(): never {
+  throw new PersistedStateInvalidError("Persisted runtime audit event is invalid.");
+}
+
+/** Bind just the runtime payloads from one scoped SELECT, preserving its statement snapshot. */
+export function postgresRuntimeEvidenceStore(
+  scope: AgentScope,
+  rows: readonly Record<string, unknown>[],
+): RuntimeEvidenceStore {
+  const records = new Map<string, RuntimeEvidence>();
+  for (const row of rows) {
+    if (row.kind !== "runtime_activity") {
+      continue;
+    }
+    const { id, action, runtimeDetails } = row;
+    if (
+      typeof id !== "string" ||
+      records.has(id) ||
+      typeof action !== "string" ||
+      runtimeDetails === null ||
+      typeof runtimeDetails !== "object" ||
+      Array.isArray(runtimeDetails)
+    ) {
+      return invalidEvidence();
+    }
+    records.set(id, { id, action, details: runtimeDetails as Record<string, unknown> });
+  }
+  return {
+    async read(request, eventIds) {
+      if (
+        request.installationId !== scope.installationId ||
+        request.namespaceId !== scope.namespaceId ||
+        request.agentId !== scope.agentId ||
+        new Set(eventIds).size !== eventIds.length
+      ) {
+        return invalidEvidence();
+      }
+      return eventIds.map((id) => records.get(id) ?? invalidEvidence());
+    },
+  };
+}
+
+export async function projectAgentAuditRows(
+  scope: AgentScope,
+  rows: readonly Record<string, unknown>[],
+  store: RuntimeEvidenceStore,
+): Promise<AgentAuditEntry[]> {
+  const ids = rows.filter((row) => row.kind === "runtime_activity").map((row) => row.id as string);
+  const records = await store.read(scope, ids);
+  if (records.length !== ids.length) {
+    return invalidEvidence();
+  }
+  let next = 0;
+  return rows.map((row) =>
+    projectAgentAuditRow(row, row.kind === "runtime_activity" ? records[next++] : undefined),
+  );
+}
+
+function projectAgentAuditRow(
+  row: Record<string, unknown>,
+  evidence: RuntimeEvidence | undefined,
+): AgentAuditEntry {
   const common = {
     id: row.id as string,
     occurredAt: row.occurredAt as string,
@@ -184,9 +299,12 @@ export function projectAgentAuditRow(row: Record<string, unknown>): AgentAuditEn
       : {}),
   };
   if (row.kind === "runtime_activity") {
-    const runtime = projectRuntimeAgentAuditDetails(row.action, row.runtimeDetails);
+    if (evidence === undefined || evidence.id !== row.id || evidence.action !== row.action) {
+      return invalidEvidence();
+    }
+    const runtime = projectRuntimeAgentAuditDetails(evidence.action, evidence.details);
     if (runtime === undefined) {
-      throw new PersistedStateInvalidError("Persisted runtime audit event is invalid.");
+      return invalidEvidence();
     }
     return { ...common, ...runtime };
   }

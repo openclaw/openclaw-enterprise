@@ -1,9 +1,12 @@
 import {
   assertAgentNameTaken,
+  createAgentThroughForm,
   createModelCredentialSecret,
   enterManualModel,
   openAdvancedSettings,
   submitCreateAgent,
+  openCreateTab,
+  useDefaultPreset,
 } from "./console-agents-ui-test-support.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -27,17 +30,13 @@ import {
   type SecretWire,
 } from "../../packages/contracts/src/api/resources.ts";
 import {
-  InstalledDriver,
   OpenClawController,
   type NamespaceLifecycleBinding,
   type PlatformStateStore,
 } from "../../packages/occ/src/index.ts";
 import { CodexPluginDriver } from "../../apps/controller/src/drivers/plugin/index.ts";
 import { OCCTokenServiceDriver } from "../../apps/controller/src/drivers/token-service/occ/driver.ts";
-import { OpenShellLegacyEgressProxyDriver } from "../../apps/controller/src/drivers/egress-proxy/openshell.ts";
-import { openShellExchangeCapabilities } from "../../apps/controller/src/backends/openshell/supervisor-middleware/exchange-capabilities.ts";
 import { useInstallationSecretDriver } from "../helpers/kubernetes-secret-core.ts";
-import { openShellSandbox } from "../helpers/openshell-sandbox.mjs";
 
 import { KubernetesConfigurationDriver } from "../../apps/controller/src/drivers/configuration/kubernetes/index.ts";
 import { apiErrorResponse } from "../helpers/api-error-response.ts";
@@ -54,7 +53,10 @@ import {
   installationControllerOptions,
 } from "../../apps/controller/src/composition/installation-config.ts";
 import { installSelectedSandboxDrivers } from "../../apps/controller/src/composition/sandbox-drivers.ts";
-import { installTokenServiceDriver } from "../../apps/controller/src/composition/token-service.ts";
+import {
+  gatewayStartupSourceDelivery,
+  installTokenServiceDriver,
+} from "../../apps/controller/src/composition/token-service.ts";
 import { sandboxNamespaceLifecycleBinding } from "../../apps/controller/src/composition/namespace-lifecycle.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { FakeSecretCoreV1Api } from "../helpers/kubernetes-secret-core.ts";
@@ -63,13 +65,13 @@ import {
   openShellNamespaceObjects,
   openShellWorkspaceProtocol,
 } from "../helpers/openshell-workspace-protocol.ts";
-import { openShellProviderStoreClient } from "../integration/sandbox-driver-credential-fixture.ts";
 import { workspaceGatewayClient } from "../integration/sandbox-workspace-gateway-fixture.ts";
 import {
   buildSandboxInstallation,
   loadSelectedOpenShellAgentInstallation,
 } from "../integration/sandbox-driver-installation-fixture.ts";
 import {
+  AGENT_READ,
   apiRequests,
   asksBeforeUnload,
   fileBrowser,
@@ -82,9 +84,11 @@ import {
   operateDeniedSecretOption,
   pathRequests,
   revokeAdministratorGrant,
+  revokeMemberGrant,
   selectSecret,
   setSlackSelection,
   waitForEnabled,
+  waitForInputValue,
 } from "./console-agents-browser-helpers.ts";
 import {
   agentPostRequests,
@@ -93,6 +97,8 @@ import {
   nativeSandboxDriver,
   routeInstallationWithoutProvisioning,
 } from "./console-agents-test-support.ts";
+import { responseTo } from "./console-action-helpers.ts";
+import { liftRestriction, restrict } from "../helpers/iam-grants.ts";
 import { createRuntimeAuthFixture as rawRuntimeAuthFixture } from "./console-agents-runtime-auth-fixture.ts";
 import { createReadyConsoleNamespace as rawReadyConsoleNamespace } from "../helpers/console-ready-namespace.ts";
 import {
@@ -225,11 +231,13 @@ async function modelSourceFixture(
   {
     compute,
     withDelivery = true,
+    gatewaySources = false,
     gatewayClient,
     ...options
   }: ConsoleOptions & {
     compute?: ComputeOptions;
     withDelivery?: boolean;
+    gatewaySources?: boolean;
     gatewayClient?: Parameters<typeof loadSelectedOpenShellAgentInstallation>[1]["gatewayClient"];
   } = {},
 ) {
@@ -244,7 +252,7 @@ async function modelSourceFixture(
       gatewayClient: gatewayClient ?? completeOpenShellGatewayClient(openShellWorkspaceProtocol()),
     });
   }
-  const composition = runtime ? installationControllerOptions(runtime.installation) : undefined;
+  const composition = runtime ? installationControllerOptions(runtime) : undefined;
   const sandboxDriver: SandboxDriver = runtime
     ? present(runtime.sandboxDriver)
     : nativeSandboxDriver();
@@ -281,6 +289,12 @@ async function modelSourceFixture(
       modelCredentialPreset: composition.modelCredentialPreset,
       driverConfigurations: composition.driverConfigurations,
     }),
+    ...(gatewaySources && {
+      gatewayStartupSourceDelivery: gatewayStartupSourceDelivery({
+        ...present(runtime),
+        computeDriver: drivers.computeDriver,
+      }),
+    }),
     ...options,
     namespaceLifecycleBindings,
     wrapState(current: PlatformStateStore) {
@@ -291,16 +305,15 @@ async function modelSourceFixture(
   await fixture.bootstrap();
   const controller = controllerOf(fixture);
   const { core, driver } = useInstallationSecretDriver(controller);
-  assert.ok(driver.privateSecrets);
   assert.ok(state);
-  const instanceId = await controller.activateTokenServiceInstance(
-    "console-token-service",
-    randomUUID(),
-  );
+  const tokenServiceId = gatewaySources
+    ? present(present(runtime).installation.drivers.token_service).id
+    : "console-token-service";
+  const instanceId = await controller.activateTokenServiceInstance(tokenServiceId, randomUUID());
   const owner = new OCCTokenServiceDriver(
-    "console-token-service",
+    tokenServiceId,
     controller.installation.id,
-    driver.privateSecrets,
+    driver,
     instanceId,
     state,
   );
@@ -315,7 +328,7 @@ async function modelSourceFixture(
         delivery,
       ),
     );
-    controller.installDriver(delivery, ["sandbox", "credential_proxy_delivery"]);
+    controller.installDriver(delivery, ["sandbox", "credential_proxy"]);
   }
   return { fixture, core, namespaceLifecycleBindings, tokenServiceInstanceId: instanceId };
 }
@@ -336,7 +349,7 @@ async function openModelSourceForm(
 ) {
   const { page } = await newPage(t, fixture, { browser });
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Harness", { exact: true }).selectOption(harness);
   if (harness === "openclaw") {
     await page.locator(".launch-runtime:not([open]) > summary").click();
@@ -364,7 +377,7 @@ test("Dedicated Agent provisioning shows the API's 400 message for an inline mod
   const { page } = await newPage(t, fixture, { browser });
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Agent name").fill("Provisioned inline credential");
   await pickCodexCredential(page);
   await openAdvancedSettings(page);
@@ -423,7 +436,7 @@ test("Dedicated Agent provisioning refuses a taken Agent name at admission and m
   const { page } = await newPage(t, fixture, { browser });
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Agent name").fill("Taken provisioned");
   await pickCodexCredential(page);
   const provisionUrl = `${fixture.origin}/namespaces/${namespace.id}/agents/provision`;
@@ -484,7 +497,7 @@ test("A refused provisioning request reads the Secret answer again", async (t) =
   const requests = apiRequests(page, fixture.origin);
   const answerPath = `/namespaces/${namespace.id}/permissions/secrets`;
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start with default Preset", exact: true }).click();
+  await useDefaultPreset(page);
   await page.getByLabel("Agent name", { exact: true }).fill("Revoked operate Agent");
   await selectSecret(page, "API key Secret", secret);
   await page.getByText("Secret selected. Create Agent binds it.").waitFor();
@@ -530,7 +543,7 @@ test("A taken-name refusal after an unknown provisioning outcome unlocks the nam
     await route.fallback();
   });
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   const name = page.getByLabel("Agent name");
   await name.fill("Taken after loss");
   await pickCodexCredential(page);
@@ -570,7 +583,7 @@ test("The pinned runtime lets the Console request dedicated OpenClaw provisionin
   const { page } = await newPage(t, fixture, { browser });
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Harness", { exact: true }).selectOption("openclaw");
   await page.locator(".launch-runtime:not([open]) > summary").click();
   const mode = page.getByLabel("Execution mode");
@@ -630,7 +643,7 @@ test("Create Agent names a refused Slack token form once, under its Configuratio
   const { page } = await newPage(t, fixture, { browser });
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Harness", { exact: true }).selectOption("openclaw");
   await page.locator(".launch-runtime:not([open]) > summary").click();
   await page.getByLabel("Execution mode").selectOption("dedicated");
@@ -639,6 +652,7 @@ test("Create Agent names a refused Slack token form once, under its Configuratio
   await page.getByRole("button", { name: "Enter model ID manually", exact: true }).click();
   await page.getByLabel("Model ID", { exact: true }).fill("gpt-5");
   await page.getByLabel("Model ID", { exact: true }).press("Tab");
+  await openCreateTab(page, "channels");
   await page.getByRole("button", { name: "Configure Slack" }).click();
   const slack = page.getByRole("dialog", { name: "Configure Slack" });
   await slack.getByLabel("Direct-message policy").selectOption("disabled");
@@ -664,6 +678,7 @@ test("Create Agent names a refused Slack token form once, under its Configuratio
   const cardText = (form: string) =>
     `Slack bot token ${form}. To edit Slack here, set botToken to \${SLACK_BOT_TOKEN} in the Configuration JSON.`;
   const card = page.locator(".channel-card", { hasText: "Slack bot token holds" });
+  await openCreateTab(page, "channels");
   await card.getByText(cardText(inline), { exact: true }).waitFor();
   // Its closed native configuration disclosure is the JSON the reader typed, not card text.
   assert.doesNotMatch(await card.innerText(), /xoxb-pasted/);
@@ -671,6 +686,7 @@ test("Create Agent names a refused Slack token form once, under its Configuratio
   const lookups = slackCalls;
   const submitWith = async (botToken: string) => {
     slackValues.botToken = botToken;
+    await openCreateTab(page, "configuration");
     await configuration.fill(JSON.stringify(values, null, 2));
     const response = await submitCreateAgent(page, fixture, namespace.id, {
       path: "agents/validate",
@@ -695,11 +711,11 @@ test("Create Agent names a refused Slack token form once, under its Configuratio
   ] satisfies [string, string, string][]) {
     const error = await submitWith(botToken);
     assert.equal(error.message, message, botToken);
-    await page.locator(".channel-card").getByText(cardText(form), { exact: true }).waitFor();
     // A refusal that asks for a binding says where this form makes one.
     const shown = message.includes(" in secretBindings")
       ? `${message} ${CHANNEL_BINDING_FORM_REMEDY}`
       : message;
+    // The refusal selects the Configuration tab to show it.
     await jsonError.getByText(shown, { exact: true }).waitFor();
     // Once: no alert repeats it, and the JSON that holds the value takes focus.
     assert.equal(await page.getByText(message).count(), 1, botToken);
@@ -708,10 +724,13 @@ test("Create Agent names a refused Slack token form once, under its Configuratio
     await page.waitForFunction(
       () => globalThis.document.activeElement?.id === "configuration-json",
     );
+    await openCreateTab(page, "channels");
+    await page.locator(".channel-card").getByText(cardText(form), { exact: true }).waitFor();
   }
   // A model edit does not repair the unbound Slack reference or own its field error.
   const writesBeforeModelChange = nonAuthWriteRequests(requests);
   const model = page.getByLabel("Model ID", { exact: true });
+  await openCreateTab(page, "basics");
   await model.fill("gpt-6-sol");
   await model.press("Tab");
   const changed = object(JSON.parse(await configuration.inputValue()));
@@ -721,6 +740,7 @@ test("Create Agent names a refused Slack token form once, under its Configuratio
     await jsonError.textContent(),
     `${unboundReferenceRefusal("channels.slack.botToken", "SLACK_SPARE_TOKEN")} ${CHANNEL_BINDING_FORM_REMEDY}`,
   );
+  await openCreateTab(page, "configuration");
   assert.equal(await jsonError.isVisible(), true);
   assert.equal(await configuration.getAttribute("aria-invalid"), "true");
   assert.match(
@@ -802,6 +822,231 @@ test("Create Agent saves a managed static Source and binds its exact ID to a dra
   }
 });
 
+// The selected production Sandbox, Proxy, Compute, TokenService and Gateway qualification are
+// real; Kubernetes and OpenShell clients are controlled. This covers Console/Fastify admission
+// and persistence, not a Worker rollout, Source material delivery, or Gateway execution.
+test("dedicated Codex Configuration binds and replaces a Gateway Credential Source", async (t) => {
+  const { fixture } = await modelSourceFixture(t, {
+    compute: { gatewayRuntime: true },
+    gatewaySources: true,
+  });
+  const namespace = await readyNamespace(fixture, "Gateway Configuration credentials");
+  const root = `/namespaces/${namespace.id}`;
+  const sourcePath = `${root}/credential-sources`;
+  const model = await enrollModelSource(fixture, namespace.id, "OpenAI model");
+  const enroll = async (name: string) => {
+    const response = await fixture.request("POST", sourcePath, {
+      body: { name, type: "static", secret: randomUUID() },
+    });
+    return fixture.fixtureResponse(response, 201, CredentialSourceResponse, "create fixture Source")
+      .data;
+  };
+  const other = await enroll("Weather credential");
+  const replacement = await enroll("Replacement webhook credential");
+  const denied = await enroll("Denied webhook credential");
+  const label = "gateway-configuration-editor";
+  const member = await fixture.createNamespaceMember(label, namespace.id, [
+    ...AGENT_READ,
+    ["create", "agent"],
+    ["create", "configuration"],
+    ["update", "configuration"],
+    ["read", "preset"],
+    ["create", "credential_source"],
+    ["read", "credential_source"],
+    ["operate", "credential_source"],
+  ]);
+  const { page } = await newPage(t, fixture, { browser });
+  const requests = apiRequests(page, fixture.origin);
+  await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`, member.credentials);
+  await page.getByLabel("Harness", { exact: true }).selectOption("codex");
+  await page.getByLabel("Agent name", { exact: true }).fill("Gateway webhook Agent");
+  await page.getByLabel("Model credential", { exact: true }).selectOption(model);
+  await page.getByRole("button", { name: "Enter model ID manually", exact: true }).click();
+  await page.getByLabel("Model ID", { exact: true }).fill("gpt-5");
+  await page.getByLabel("Model ID", { exact: true }).press("Tab");
+  await openCreateTab(page, "configuration");
+  const json = page.getByLabel("Configuration JSON", { exact: true });
+  const createValues = object(JSON.parse(await json.inputValue()));
+  createValues.cron = { webhookToken: "${GW_HOOK_TOKEN}" };
+  createValues.skills = { entries: { weather: { apiKey: "${WEATHER_KEY}" } } };
+  await json.fill(JSON.stringify(createValues, null, 2));
+  const add = async (name: string) => {
+    await page.getByLabel("Environment variable", { exact: true }).fill(name);
+    await page.getByRole("button", { name: "Add binding", exact: true }).click();
+    return page.getByLabel(`Credential Source for ${name}`, { exact: true });
+  };
+  // The API reserves model destinations and rejects prototype keys anywhere in a request.
+  for (const blocked of ["OPENAI_API_KEY", "__proto__"]) {
+    await add(blocked);
+    assert.equal(await page.getByRole("button", { name: `Remove ${blocked} binding` }).count(), 0);
+  }
+  assert.equal(pathRequests(requests, "POST", sourcePath).length, 0);
+
+  // "name" must label its own picker, separate from the environment-name input.
+  await (await add("name")).selectOption(other.id);
+  // Editing one binding must preserve an unrelated supported Configuration credential binding.
+  await (await add("WEATHER_KEY")).selectOption(other.id);
+  const hookPicker = await add("GW_HOOK_TOKEN");
+  await hookPicker.selectOption("new");
+  await page
+    .getByLabel("Credential Source for GW_HOOK_TOKEN Source name", {
+      exact: true,
+    })
+    .fill("Gateway webhook credential");
+  const material = randomUUID();
+  await page
+    .getByLabel("Credential Source for GW_HOOK_TOKEN value", { exact: true })
+    .fill(material);
+  const enrolled = responseTo(page, "POST", `${fixture.origin}${sourcePath}`);
+  await page.getByRole("button", { name: "Create credential", exact: true }).click();
+  const sourceResponse = await enrolled;
+  assert.equal(sourceResponse.status(), 201);
+  const hook = checked(CredentialSourceResponse, await sourceResponse.json()).data;
+  assert.equal(JSON.stringify(hook).includes(material), false);
+  await waitForInputValue(hookPicker, hook.id);
+  const asBinding = (source: typeof hook) => ({
+    source: source.ref,
+    delivery: { type: "env" },
+  });
+  const bindings = (source: typeof hook) => ({
+    name: asBinding(other),
+    WEATHER_KEY: asBinding(other),
+    GW_HOOK_TOKEN: asBinding(source),
+  });
+  const createdConfiguration = responseTo(page, "POST", `${fixture.origin}${root}/configurations`);
+  const agent = await createAgentThroughForm(page, fixture, namespace.id);
+  const created = await createdConfiguration;
+  assert.equal(created.status(), 201);
+  const submittedConfiguration = created.request().postDataJSON();
+  assert.deepEqual(submittedConfiguration.secretBindings, bindings(hook));
+  assert.equal(JSON.stringify(submittedConfiguration).includes(material), false);
+  const path = `${root}/configurations/${agent.configurationId}`;
+  const persisted = object((await fixture.request("GET", path)).data);
+  assert.deepEqual(persisted.secretBindings, bindings(hook));
+  assert.equal(JSON.stringify(persisted).includes(material), false);
+
+  // Existing Agent editing needs Configuration update and Source operate, not create or Agent update.
+  revokeMemberGrant(fixture, label, ["create", "agent"]);
+  revokeMemberGrant(fixture, label, ["create", "configuration"]);
+
+  // Losing access to a saved Source must still let the editor replace it.
+  const oldDenied = restrict(fixture.policy, "operate", "credential_source", {
+    namespaceId: namespace.id,
+    resourceId: hook.id,
+  });
+  await page.waitForURL((url) => url.pathname === `/console/agents/${agent.id}`);
+  await page.reload();
+  await page.getByRole("tab", { name: "Configuration", exact: true }).click();
+  await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
+  const detailPicker = page.getByLabel("Credential Source for GW_HOOK_TOKEN", {
+    exact: true,
+  });
+  await waitForInputValue(detailPicker, hook.id);
+  await waitForInputValue(page.getByLabel("Credential Source for name", { exact: true }), other.id);
+  const values = object(JSON.parse(await json.inputValue()));
+  object(values.cron).enabled = false;
+  await json.fill(JSON.stringify(values, null, 2));
+  assert.equal(
+    await page.getByRole("button", { name: "Save Configuration", exact: true }).isDisabled(),
+    true,
+  );
+  await detailPicker.focus();
+  await detailPicker.selectOption(replacement.id);
+  // Removing an unbound row must unblock Save even when its name is inherited from Object.
+  await add("toString");
+  await page.getByRole("button", { name: "Remove toString binding" }).click();
+  const replaced = responseTo(page, "PATCH", `${fixture.origin}${path}`);
+  await page.getByRole("button", { name: "Save Configuration", exact: true }).click();
+  assert.equal((await replaced).status(), 200);
+  assert.deepEqual(
+    object((await fixture.request("GET", path)).data).secretBindings,
+    bindings(replacement),
+  );
+
+  liftRestriction(fixture.policy, oldDenied);
+
+  // Cancel discards an unsubmitted enrollment and its transient row, including the raw value.
+  await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
+  const transient = await add("TRANSIENT_TOKEN");
+  await transient.selectOption("new");
+  const transientValue = page.getByLabel("Credential Source for TRANSIENT_TOKEN value", {
+    exact: true,
+  });
+  await transientValue.fill(randomUUID());
+  const actions = page
+    .getByRole("button", { name: "Save Configuration", exact: true })
+    .locator("..");
+  await actions.getByRole("button", { name: "Cancel", exact: true }).click();
+  await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
+  assert.equal(
+    await page.getByLabel("Credential Source for TRANSIENT_TOKEN", { exact: true }).count(),
+    0,
+  );
+  assert.equal(await transientValue.count(), 0);
+  await page
+    .getByRole("button", { name: "Save Configuration", exact: true })
+    .locator("..")
+    .getByRole("button", { name: "Cancel", exact: true })
+    .click();
+
+  // The following known-ID save also requires no Source creation or discovery grant.
+  revokeMemberGrant(fixture, label, ["create", "credential_source"]);
+  // Source read controls discovery only; a known binding with exact operate remains saveable.
+  const restoreRead = revokeMemberGrant(fixture, label, ["read", "credential_source"]);
+  await page.reload();
+  await page.getByRole("tab", { name: "Configuration", exact: true }).click();
+  await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
+  const known = page.getByLabel("Credential Source for GW_HOOK_TOKEN", {
+    exact: true,
+  });
+  await waitForInputValue(known, replacement.id);
+  const listed = responseTo(page, "GET", `${fixture.origin}${sourcePath}`);
+  await known.focus();
+  const hidden = await listed;
+  assert.equal(hidden.status(), 200);
+  assert.deepEqual(object(await hidden.json()).data, []);
+  const edited = object(JSON.parse(await json.inputValue()));
+  object(edited.cron).enabled = true;
+  await json.fill(JSON.stringify(edited, null, 2));
+  const retained = responseTo(page, "PATCH", `${fixture.origin}${path}`);
+  await page.getByRole("button", { name: "Save Configuration", exact: true }).click();
+  assert.equal((await retained).status(), 200);
+  const beforeDenial = object((await fixture.request("GET", path)).data);
+  assert.deepEqual(beforeDenial.secretBindings, bindings(replacement));
+  restoreRead();
+
+  // The exact replacement Source operate denial must leave the persisted Configuration unchanged.
+  await page.getByRole("button", { name: "Edit Configuration", exact: true }).click();
+  const deniedPicker = page.getByLabel("Credential Source for GW_HOOK_TOKEN", {
+    exact: true,
+  });
+  await deniedPicker.focus();
+  await deniedPicker.selectOption(denied.id);
+  const restriction = restrict(fixture.policy, "operate", "credential_source", {
+    namespaceId: namespace.id,
+    resourceId: denied.id,
+  });
+  const refusal = responseTo(page, "PATCH", `${fixture.origin}${path}`);
+  await page.getByRole("button", { name: "Save Configuration", exact: true }).click();
+  const refused = await refusal;
+  assert.equal(refused.status(), 403);
+  const message = checked(ErrorResponse, await refused.json()).error.message;
+  assert.match(message, /CredentialSource operate/);
+  assert.ok(message.includes(denied.id));
+  await page
+    .getByText(/CredentialSource operate/)
+    .first()
+    .waitFor();
+  const unchanged = object((await fixture.request("GET", path)).data);
+  assert.equal(unchanged.generation, beforeDenial.generation);
+  assert.deepEqual(unchanged.values, beforeDenial.values);
+  assert.deepEqual(unchanged.secretBindings, beforeDenial.secretBindings);
+  liftRestriction(fixture.policy, restriction);
+  assert.equal(pathRequests(requests, "POST", sourcePath).length, 1);
+  assert.equal(pathRequests(requests, "POST", `${root}/secrets`).length, 0);
+  assert.equal(pathRequests(requests, "POST", `${root}/iam/access-bindings`).length, 0);
+});
+
 test("an uncertain Create Agent Source write clears busy state without allowing a duplicate or keeping an unsafe draft", async (t) => {
   const { fixture } = await modelSourceFixture(t);
   const namespace = await readyNamespace(fixture, "Uncertain Create Agent Source");
@@ -835,8 +1080,9 @@ test("an uncertain Create Agent Source write clears busy state without allowing 
   await page.getByRole("heading", { name: "Agents", exact: true }).waitFor();
   assert.equal(await asksBeforeUnload(page), false);
   await page.getByRole("button", { name: "Create Agent", exact: true }).click();
-  await page.getByRole("button", { name: "Start with default Preset", exact: true }).waitFor();
-  assert.equal(await page.getByLabel("Agent name", { exact: true }).count(), 0);
+  // A new form opens: no kept draft fills it.
+  await page.locator("#create-agent-form").waitFor();
+  assert.equal(await page.getByLabel("Agent name", { exact: true }).inputValue(), "");
   assert.equal(await asksBeforeUnload(page), false);
   assert.equal(pathRequests(requests, "POST", sourcePath).length, 1);
 });
@@ -875,7 +1121,7 @@ test("Create Agent saves a PAT Source before loading hosted Apps", async (t) => 
   const base = `/namespaces/${namespace.id}`;
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Harness", { exact: true }).selectOption("codex");
   await page.getByLabel("Authentication method").selectOption("codex_pat");
   await page.getByLabel("Model credential", { exact: true }).selectOption("new");
@@ -1055,11 +1301,7 @@ test("Credential Source maintenance checks exact update authority, replaces cust
 });
 
 test("Credential Sources lists and creates public metadata; an exact create denial saves nothing", async (t) => {
-  const { backend, sandboxDriver, driverConfigurations } = openShellSandbox(t);
-  const { fixture, core, namespaceLifecycleBindings } = await modelSourceFixture(t, {
-    withDelivery: false,
-    driverConfigurations,
-  });
+  const { fixture, core } = await modelSourceFixture(t);
   const namespace = await readyNamespace(fixture, "Credential Source inventory");
   const placed = core.addNamespace(namespace.id);
   Object.assign(core.namespaces.get(placed)!, { apiVersion: "v1", kind: "Namespace" });
@@ -1067,60 +1309,7 @@ test("Credential Sources lists and creates public metadata; an exact create deni
   const base = `/namespaces/${namespace.id}/credential-sources`;
   const secretMaterial = "synthetic-inventory-secret-value";
   const secret = await createSecret(fixture, namespace.id, "Inventory Secret", secretMaterial);
-  const controller = controllerOf(fixture);
-  const agent = await fixture.createAgent(
-    namespace.id,
-    "Proxy scoped Agent",
-    createHarnessConfiguration("codex", "example-model"),
-    { executionMode: "dedicated", harnessAuth: { method: "api_key", source: secret.ref } },
-  );
-  const proxyOptions = { middlewareName: "console-egress", authorityScope: "execution" } as const;
-  // Only the counterpart discovery transport is controlled; Source admission and custody use
-  // the actual selected owner, IAM, platform state, and controller operations.
-  backend.client.clientForNamespace("").getGatewayInfo = async () => ({
-    gateway_version: "0.1.8",
-    extensions: [
-      {
-        configured_name: proxyOptions.middlewareName,
-        kind: 4,
-        protocol_major: 1,
-        required_capabilities: [...openShellExchangeCapabilities],
-        supported_capabilities: [...openShellExchangeCapabilities],
-      },
-    ],
-  });
-  const proxy = new OpenShellLegacyEgressProxyDriver(proxyOptions, {
-    id: sandboxDriver.id,
-    backend,
-    sandbox: sandboxDriver,
-  });
-  const owner = new InstalledDriver(
-    {
-      id: sandboxDriver.id,
-      implementation: sandboxDriver.implementation,
-      configuration: proxyOptions,
-    },
-    { capabilities: { sandbox: sandboxDriver, credential_proxy: proxy } },
-  );
-  namespaceLifecycleBindings.push(
-    sandboxNamespaceLifecycleBinding(controller.selectedDriver("compute"), sandboxDriver, owner),
-  );
-  controller.installDriver(owner, ["sandbox", "credential_proxy"]);
-  // Create an offered credential-free Source through its actual selected Proxy owner. The
-  // browser then reads the real collection route; this does not claim runtime delivery proof.
-  const protectedSource = await controller.createCredentialSource(fixture.principal.id, {
-    namespaceId: namespace.id,
-    name: "Protected Proxy Source",
-    type: "credential-free-repository-metadata",
-    config: {
-      origin: "https://private.example.test",
-      repository_id: "123",
-      repository: "private/application",
-      agent_id: agent.id,
-      authority: "execution",
-    },
-  });
-  const proxyId = protectedSource.id;
+  const existingSource = await enrollModelSource(fixture, namespace.id, "Existing model Source");
   const templateResult = await fixture.request("POST", "/connection-templates", {
     body: {
       namespaceId: namespace.id,
@@ -1154,20 +1343,9 @@ test("Credential Sources lists and creates public metadata; an exact create deni
   assert.equal(await sections.getByRole("link", { name: "Sources", exact: true }).count(), 0);
   await page.getByText("Secrets unavailable", { exact: true }).waitFor();
   const sources = page.getByRole("table", { name: "Credential Sources", exact: true });
-  const proxyRow = sources.getByRole("row").filter({ hasText: "Protected Proxy Source" });
-  await proxyRow.getByText(proxyId, { exact: true }).waitFor();
-  const collection = await fixture.request("GET", base);
-  assert.equal(collection.status, 200);
-  const returnedProxy = (collection.data as Record<string, unknown>[]).find(
-    (item) => item.id === proxyId,
-  );
-  assert.equal(returnedProxy?.ownerCapability, "credential_proxy");
-  assert.equal(object(returnedProxy?.config).repository, "private/application");
-  assert.deepEqual(returnedProxy?.secrets, {});
-  const proxyText = await proxyRow.innerText();
-  for (const hidden of ["private/application", "private.example.test", secret.id, secretMaterial]) {
-    assert.equal(proxyText.includes(hidden), false, `Source row must not show ${hidden}`);
-  }
+  const existingRow = sources.getByRole("row").filter({ hasText: "Existing model Source" });
+  await existingRow.getByText(existingSource, { exact: true }).waitFor();
+  assert.equal((await existingRow.innerText()).includes(secret.id), false);
   assert.equal((await page.locator("body").innerText()).includes(secretMaterial), false);
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   await page.getByRole("button", { name: "Create Secret", exact: true }).waitFor();
@@ -1349,7 +1527,14 @@ test("Credential Sources lists and creates public metadata; an exact create deni
   const inventory = await fixture.request("GET", base);
   assert.deepEqual(
     (inventory.data as { id: string }[]).map(({ id }) => id).sort(),
-    [proxyId, source.id, plainSource.id, templateSource.id, unreadableId, inventoryDeniedId].sort(),
+    [
+      existingSource,
+      source.id,
+      plainSource.id,
+      templateSource.id,
+      unreadableId,
+      inventoryDeniedId,
+    ].sort(),
   );
   revokeAdministratorGrant(fixture, ["read", "credential_source"]);
   await page.reload();
@@ -1822,7 +2007,7 @@ test("Create Agent reuses API key and Codex PAT Sources without enrollment; repl
   const { page: patPage } = await newPage(t, fixture, { browser });
   const patRequests = apiRequests(patPage, fixture.origin);
   await login(patPage, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await patPage.getByRole("button", { name: "Start without Preset", exact: true }).click();
+  await patPage.locator("#create-agent-form").waitFor();
   await patPage.getByLabel("Provider", { exact: true }).selectOption("openai");
   await patPage.getByLabel("Harness", { exact: true }).selectOption("codex");
   await patPage.getByLabel("Authentication method", { exact: true }).selectOption("codex_pat");
@@ -2011,13 +2196,13 @@ test("Replacing an OpenAI Source with a fixed Codex Source drops the prior model
     computeId: "console-pat-replacement-compute",
     tokenServiceId: "occ",
     core,
-    gatewayClient: completeOpenShellGatewayClient(openShellProviderStoreClient()),
+    gatewayClient: completeOpenShellGatewayClient(openShellWorkspaceProtocol()),
   });
   assert.ok(Reflect.set(runtime.secretDriver, "client", Promise.resolve(core)));
   let state: PlatformStateStore | undefined;
   const fixture = await createConsoleAppFixture(t, {
     provisionedPeople: [],
-    ...installationControllerOptions(runtime.installation),
+    ...installationControllerOptions(runtime),
     backends: runtime.installation.backend,
     credentialSourceDelivery: credentialSourceDeliveryBinding(runtime),
     namespaceLifecycleBindings: runtime.namespaceLifecycleBindings,
@@ -2358,7 +2543,7 @@ test("A refused Create Agent submit clears its progress and focuses the refusal"
   const namespace = await readyNamespace(fixture, "Provision refusal focus");
   const { page } = await newPage(t, fixture, { browser });
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Agent name").fill("Provisioned refusal focus");
   await pickCodexCredential(page);
   await openAdvancedSettings(page);
@@ -2422,7 +2607,7 @@ test("Dedicated Agent provisioning names a Namespace that is not ready", async (
   const namespace = await readyNamespace(fixture, "Provision not ready");
   const { page } = await newPage(t, fixture, { browser });
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await page.getByLabel("Agent name").fill("Provisioned before ready");
   await pickCodexCredential(page);
   // The API's answer while the Namespace is provisioning.
@@ -2490,7 +2675,7 @@ async function openPreset(
     await routeInstallationWithoutProvisioning(page, fixture, { openclaw });
   }
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByLabel("Preset template").selectOption(presetId);
+  await page.getByLabel("Preset", { exact: true }).selectOption(presetId);
   await page.getByRole("button", { name: "Use Preset" }).click();
   return page;
 }
@@ -2501,7 +2686,7 @@ async function startWithoutPreset(
   namespace: Pick<Namespace, "id">,
 ) {
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
 }
 
 test("Without a provisioning Sandbox Driver, Create Agent withholds Dedicated OpenClaw", async (t) => {
@@ -2532,10 +2717,6 @@ test("Without a provisioning Sandbox Driver, Create Agent withholds Dedicated Op
   const mode = page.getByLabel("Execution mode");
   assert.equal(await mode.locator('option[value="dedicated"]').isDisabled(), true);
   assert.equal(await mode.inputValue(), "embedded");
-  const sourceModeHint = page.getByText("Credential Sources require Dedicated execution.", {
-    exact: false,
-  });
-  assert.equal(await sourceModeHint.isVisible(), true);
   assert.equal(await page.getByLabel("Model credential", { exact: true }).isVisible(), false);
   assert.equal(
     await page.locator("#execution-mode-hint").textContent(),
@@ -2556,7 +2737,6 @@ test("Without a provisioning Sandbox Driver, Create Agent withholds Dedicated Op
   await page.getByLabel("Provider", { exact: true }).selectOption("openai");
   // Codex does not need the Sandbox Driver and keeps Dedicated.
   await page.getByLabel("Harness", { exact: true }).selectOption("codex");
-  assert.equal(await sourceModeHint.isVisible(), false);
   assert.equal(await page.getByLabel("Model credential", { exact: true }).isVisible(), false);
   assert.equal(await page.getByLabel("API key Secret", { exact: true }).isVisible(), true);
   // The select is unavailable with Codex (aria-disabled, finding 2945); its option is not refused.
@@ -2598,6 +2778,7 @@ test("Without a provisioning Sandbox Driver, Create Agent withholds Dedicated Op
     "Dedicated OpenClaw is unavailable: this installation selects no Sandbox Driver. Choose the Codex harness or Embedded execution, or ask an Installation administrator to select a Sandbox Driver that can provision dedicated OpenClaw.",
   );
   assert.equal(await presetPage.getByLabel("Execution mode").inputValue(), "dedicated");
+  await openCreateTab(presetPage, "basics");
   assert.match(
     await presetPage.locator(".launch-runtime summary").innerText(),
     /Execution mode unavailable/,
@@ -2606,7 +2787,7 @@ test("Without a provisioning Sandbox Driver, Create Agent withholds Dedicated Op
     await presetPage.locator("#agent-harness-hint").textContent(),
     "This Agent cannot run OpenClaw with Dedicated execution on this installation.",
   );
-  assert.equal(await presetPage.locator("#create-agent-form > [role=status]").innerText(), "");
+  assert.equal(await presetPage.locator("#create-agent-capability-status").innerText(), "");
   assert.equal(
     await presetPage.getByRole("button", { name: "Create Agent", exact: true }).isDisabled(),
     true,
@@ -2751,7 +2932,7 @@ test("With a selected Sandbox Driver that admits no OpenClaw mode, Create Agent 
   await alert.waitFor();
   assert.equal(await alert.textContent(), NO_OPENCLAW_MODE);
   const runtimeSummary = page.locator(".launch-runtime summary");
-  const createStatus = page.locator("#create-agent-form > [role=status]");
+  const createStatus = page.locator("#create-agent-capability-status");
   assert.match(await runtimeSummary.innerText(), /Execution mode unavailable/);
   assert.equal(await createStatus.innerText(), "");
   const create = page.getByRole("button", { name: "Create Agent", exact: true });
@@ -2900,9 +3081,9 @@ async function submitBoundCodexPreset(t: TestContext, options: ConsoleOptions, n
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
   // Observe every form write after authentication, including applying the Preset.
   const requests = apiRequests(page, fixture.origin);
-  await page.getByLabel("Preset template").selectOption({ label: "Bound Codex token" });
+  await page.getByLabel("Preset", { exact: true }).selectOption({ label: "Bound Codex token" });
   await page.getByLabel("Name", { exact: true }).fill("bound-codex");
-  await page.getByLabel("Model", { exact: true }).fill("gpt-4.1");
+  await page.locator(".create-preset").getByLabel("Model", { exact: true }).fill("gpt-4.1");
   await page.getByRole("button", { name: "Use Preset" }).click();
   const agentsPath = `${fixture.origin}/namespaces/${namespace.id}/agents`;
   const refused = page.waitForResponse(
@@ -3077,7 +3258,7 @@ test("Without a Sandbox Driver, the same Create Agent steps save an Embedded Ope
   assert.equal(await mode.locator('option[value="embedded"]').isDisabled(), false);
   assert.match(await page.locator(".launch-runtime summary").innerText(), /Embedded/);
   assert.match(
-    await page.locator("#create-agent-form > [role=status]").innerText(),
+    await page.locator("#create-agent-capability-status").innerText(),
     /Embedded Agents are saved as drafts/,
   );
   assert.equal(
@@ -3566,7 +3747,7 @@ test("Create Agent shows a provisioning refusal's own reason and keeps catch-all
     await t.test(answer.name, async (t) => {
       const { page } = await newPage(t, fixture, { browser });
       await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-      await page.getByRole("button", { name: "Start without Preset" }).click();
+      await page.locator("#create-agent-form").waitFor();
       await page.getByLabel("Agent name").fill(`Provision refusal ${index}`);
       await pickCodexCredential(page);
       const requestId = `req_00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
@@ -3601,7 +3782,7 @@ test("Agent name counts characters, as the API does, not UTF-16 code units", asy
   const { page } = await newPage(t, fixture, { browser });
   const requests = apiRequests(page, fixture.origin);
   await login(page, fixture, `/console/agents/new?namespace=${namespace.id}`);
-  await page.getByRole("button", { name: "Start without Preset" }).click();
+  await page.locator("#create-agent-form").waitFor();
   await pickCodexCredential(page);
   const name = page.getByLabel("Agent name");
   // Only the writes a submit makes. Once a credential is selected, the form also prefetches

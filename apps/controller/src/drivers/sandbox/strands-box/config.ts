@@ -1,4 +1,7 @@
+import { isDeepStrictEqual } from "node:util";
+
 import {
+  injectionRequestMatch,
   isCanonicalRepositoryGrantList,
   bindingUsesHeader,
   type CredentialSourceSnapshot,
@@ -6,7 +9,12 @@ import {
   type DeploymentRequestMatch,
   type RepositoryNetworkGrant,
 } from "@openclaw-enterprise/contracts";
+import { BOX_SKILLS_DIRECTORY } from "../../compute/kubernetes/repository-native-configuration.ts";
+import { isGitHubRepositoryReadRequest } from "../../repo/github/access/registry.ts";
 import type { StrandsBoxOptions } from "./driver.ts";
+
+// Box's Shell names a path under the operator home (/home/node) as ~/...
+const SHELL_SKILLS = BOX_SKILLS_DIRECTORY.replace(/^\/home\/node(?=\/)/u, "~");
 
 // Reviewed whole-workload route. Box 0.3.3 formats env:// phantom
 // credentials as Authorization: Bearer <key> unless configured otherwise.
@@ -42,6 +50,8 @@ export const STOCK_HTTP_METHODS: ReadonlySet<string> = new Set<StockHttpMethod>(
   "HEAD",
 ]);
 
+type StockHttpRequest = { method: StockHttpMethod; path: string; guardRepositoryRead?: boolean };
+
 function endpointPermit(index: number, host: string, port: number, requestScope: string): string {
   const endpoint = `context.input.host == ${JSON.stringify(host)} && context.input.port == ${port}`;
   return `// Installation-approved destination, including its HTTP authorization.
@@ -53,7 +63,7 @@ permit (principal, action == Box::Action::"http:request", resource)
 when { ${endpoint}${requestScope} };`;
 }
 
-function cedarPathPredicate(path: string): string {
+function cedarPathPredicate(path: string, guardRepositoryRead = false): string {
   if (!path.endsWith("/**")) {
     return `context.input.path == ${JSON.stringify(path)}`;
   }
@@ -61,15 +71,34 @@ function cedarPathPredicate(path: string): string {
   if (base === "") {
     return 'context.input.path like "/*"';
   }
-  return `(context.input.path == ${JSON.stringify(base)} || context.input.path like ${JSON.stringify(`${base}/*`)})`;
+  const family = `(context.input.path == ${JSON.stringify(base)} || context.input.path like ${JSON.stringify(`${base}/*`)})`;
+  if (!guardRepositoryRead) {
+    return family;
+  }
+  // Box forwards the canonical URI path. Exclude escapes and segments an origin
+  // could normalize again across the repository boundary. Keep .diff and .patch.
+  // These forms match the read families, so this guard is the only rule that refuses them.
+  return `${family} && !(context.input.path like "*%*") && !(context.input.path like "*;*") && !(context.input.path like "*//*") && !(context.input.path like ${JSON.stringify(`${base}/*..*`)}) && !(context.input.path like ${JSON.stringify(`${base}/*.+*.*`)})`;
 }
 
-function boxDestinationPattern(host: string, port: number, path: string): string {
+export function boxDestinationPattern(host: string, port: number, path: string): string {
   if (!path.endsWith("/**")) {
     return `${host}:${port}${path}`;
   }
   const base = path.slice(0, -3);
   return base === "" ? `${host}:${port}` : `${host}:${port}${base}`;
+}
+
+// Dogwood limits expression nesting to 32. Keep large multi-repository policies shallow.
+function cedarAlternatives(predicates: readonly string[], balance: boolean): string {
+  if (predicates.length === 1) {
+    return predicates[0]!;
+  }
+  if (!balance || predicates.length <= 12) {
+    return `(${predicates.map((match) => `(${match})`).join(" || ")})`;
+  }
+  const mid = Math.floor(predicates.length / 2);
+  return `(${cedarAlternatives(predicates.slice(0, mid), true)} || ${cedarAlternatives(predicates.slice(mid), true)})`;
 }
 
 /** Keep request predicates and Box's prefix destinations derived from the same operations.
@@ -78,19 +107,14 @@ export function interceptedEndpoint(
   index: number,
   host: string,
   port: number,
-  requests: readonly [
-    { method: StockHttpMethod; path: string },
-    ...{ method: StockHttpMethod; path: string }[],
-  ],
+  requests: readonly [StockHttpRequest, ...StockHttpRequest[]],
+  balance = false,
 ) {
   const predicates = requests.map(
-    ({ method, path }) =>
-      `context.input.method == ${JSON.stringify(method)} && ${cedarPathPredicate(path)}`,
+    ({ method, path, guardRepositoryRead }) =>
+      `context.input.method == ${JSON.stringify(method)} && ${cedarPathPredicate(path, guardRepositoryRead)}`,
   );
-  const alternatives =
-    predicates.length === 1
-      ? predicates[0]
-      : `(${predicates.map((match) => `(${match})`).join(" || ")})`;
+  const alternatives = cedarAlternatives(predicates, balance);
   const requestScope = ` && context.input.intercepted && ${alternatives}`;
   const destinations = [
     ...new Set(requests.map(({ path }) => boxDestinationPattern(host, port, path))),
@@ -173,7 +197,7 @@ function normalizeDestinationPath(path: string): string {
   return path.endsWith("/") ? path.slice(0, -1) : path;
 }
 
-function pathPrefixCovers(prefix: string, candidate: string): boolean {
+export function pathPrefixCovers(prefix: string, candidate: string): boolean {
   const normalizedPrefix = normalizeDestinationPath(prefix);
   const normalizedCandidate = normalizeDestinationPath(candidate);
   if (normalizedPrefix === "/") {
@@ -237,16 +261,25 @@ export function httpDestinations(matches: readonly DeploymentRequestMatch[]): st
 /** Compile all admitted whole-Agent routes into Cedar permits, Box egress blocks, and descriptors. */
 export function compileStockRoutes(
   policy: DeploymentPolicy,
-  _credentialSources?: readonly CredentialSourceSnapshot[],
+  credentialSources?: readonly CredentialSourceSnapshot[],
 ): {
-  readonly routes: readonly { readonly policy: string; readonly egress: string }[];
+  readonly routes: readonly {
+    readonly policy: string;
+    readonly egress: string;
+    readonly secretSources?: boolean;
+  }[];
   readonly descriptors: readonly StockStagedSourceDescriptor[];
   readonly expectedPhantomEnvs: readonly string[];
 } {
+  const repository = policy.bindings.find(({ consumer }) => consumer.kind === "repository");
+  const repositoryReads = policy.injectionPolicies
+    .find(({ bindingRef }) => bindingRef === repository?.bindingRef)
+    ?.allowedRequests.map(injectionRequestMatch)
+    .filter(isGitHubRepositoryReadRequest);
   // Group all admitted network requests by host:port preserving first-seen order.
   const endpointGroups = new Map<
     string,
-    { host: string; port: number; requests: { method: StockHttpMethod; path: string }[] }
+    { host: string; port: number; requests: StockHttpRequest[] }
   >();
   for (const match of policy.networkAccessPolicy.allowed) {
     const port = match.ports[0]?.from;
@@ -262,7 +295,12 @@ export function compileStockRoutes(
     }
     const method = req.method as StockHttpMethod;
     if (!group.requests.some((r) => r.method === method && r.path === req.path)) {
-      group.requests.push({ method, path: req.path });
+      group.requests.push({
+        method,
+        path: req.path,
+        guardRepositoryRead:
+          repositoryReads?.some((read) => isDeepStrictEqual(read, match)) ?? false,
+      });
     }
   }
   const policies: string[] = [];
@@ -273,7 +311,13 @@ export function compileStockRoutes(
       continue;
     }
     policies.push(
-      interceptedEndpoint(endpointIndex++, group.host, group.port, [first, ...rest]).policy,
+      interceptedEndpoint(
+        endpointIndex++,
+        group.host,
+        group.port,
+        [first, ...rest],
+        !!repositoryReads?.length,
+      ).policy,
     );
   }
 
@@ -283,6 +327,11 @@ export function compileStockRoutes(
   const egressBlocks: string[] = [];
   const descriptors: StockStagedSourceDescriptor[] = [];
   const expectedPhantomEnvs: string[] = [];
+
+  const snapshotsBySourceId = new Map(
+    (credentialSources ?? []).map((snapshot) => [snapshot.sourceId, snapshot]),
+  );
+  let directApiIndex = 0;
 
   for (const binding of policy.bindings) {
     if (!bindingUsesHeader(policy, binding.bindingRef, "authorization")) {
@@ -339,12 +388,42 @@ export function compileStockRoutes(
         rotating: true,
         credsd,
       });
+    } else if (binding.consumer.kind === "credential_source") {
+      const snapshot = snapshotsBySourceId.get(binding.sourceRef.id);
+      if (snapshot?.sourceType !== "static" && snapshot?.sourceType !== "oauth2-refresh-token") {
+        throw new Error("Unsupported Strands Box direct credential source type.");
+      }
+      const rotating = snapshot.sourceType === "oauth2-refresh-token";
+      const section = `api_${directApiIndex++}`;
+      // Box 0.3.3 requires env:// secret.env to match the outer env name, whereas credsd://
+      // supports arbitrary admitted secret.env names with zero direct keys in launcher env.
+      // Static entries omit expires_at in stock-credsd so Box binds them as BoundSecret::Fixed.
+      egressBlocks.push(
+        renderCredsdEgress(
+          section,
+          httpDestinations(allowed),
+          section,
+          binding.projection.environment,
+        ),
+      );
+      descriptors.push({
+        sourceId: binding.sourceRef.id,
+        bindingRef: binding.bindingRef,
+        environment: binding.projection.environment,
+        presentation: "bearer",
+        rotating,
+        credsd: [section],
+      });
+      expectedPhantomEnvs.push(binding.projection.environment);
     } else {
       throw new Error("Unsupported Strands Box credential binding.");
     }
   }
 
   const hasRepository = policy.bindings.some((binding) => binding.consumer.kind === "repository");
+  const hasDirectApi = policy.bindings.some(
+    (binding) => binding.consumer.kind === "credential_source",
+  );
   if (hasRepository) {
     const spawnMatch = ["/usr/bin/git", "/usr/local/bin/gh", "/usr/bin/curl"]
       .map((programPath) => `context.input.program_path == ${JSON.stringify(programPath)}`)
@@ -353,13 +432,19 @@ export function compileStockRoutes(
       `@id("admitted_tools")\npermit (principal, action == Box::Action::"shell:spawn", resource)\nwhen { ${spawnMatch} };`,
     );
     policies.push(
-      '@id("oce_skills")\npermit (principal, action == Box::Action::"fs:read", resource)\nwhen { context.input.path == "/usr/local/lib/oce/skills" || context.input.path like "/usr/local/lib/oce/skills/*" };',
+      `@id("oce_skills")\npermit (principal, action == Box::Action::"fs:read", resource)\nwhen { context.input.path == ${JSON.stringify(SHELL_SKILLS)} || context.input.path like ${JSON.stringify(`${SHELL_SKILLS}/*`)} };`,
+    );
+  } else if (hasDirectApi) {
+    policies.push(
+      `@id("admitted_tools")\npermit (principal, action == Box::Action::"shell:spawn", resource)\nwhen { context.input.program_path == ${JSON.stringify("/usr/bin/curl")} };`,
     );
   }
 
+  const usesCredsd = descriptors.some((descriptor) => (descriptor.credsd?.length ?? 0) > 0);
   const routes = policies.map((item, idx) => ({
     policy: item,
     egress: idx === 0 ? egressBlocks.join("") : "",
+    ...(idx === 0 && usesCredsd ? { secretSources: true } : {}),
   }));
   return { routes, descriptors, expectedPhantomEnvs };
 }
@@ -367,8 +452,9 @@ export function compileStockRoutes(
 export function compileStockPolicy(
   policy: DeploymentPolicy,
   workspace = "/home/node/workspace",
+  credentialSources?: readonly CredentialSourceSnapshot[],
 ): string {
-  const { routes } = compileStockRoutes(policy);
+  const { routes } = compileStockRoutes(policy, credentialSources);
   return workspacePolicy(
     routes.map((route) => route.policy),
     workspace,
