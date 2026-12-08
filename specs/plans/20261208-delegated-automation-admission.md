@@ -1,0 +1,38 @@
+---
+rfc: ../rfcs/20261208-delegated-automation-admission.md
+---
+
+# Implementation plan: Verify delegated automation starts
+
+- **ID** RFC-20261208-delegated-automation-admission
+- **Delivery status** Planned
+- **Owner** OCC native browser and OpenClaw Gateway maintainers
+- **Authority** [Verify delegated automation starts in OCC](../rfcs/20261208-delegated-automation-admission.md)
+
+## Outcome and scope
+
+An OCC teammate can save a native prompt automation that runs at its scheduled time after disconnect and Gateway restart. OCC rechecks the original teammate's current access to the job's Agent for every start.
+
+## Implementation
+
+1. Extend [native browser admission](../../apps/controller/src/http/native-admin.ts) to issue original-requester references. Implement their verification in the controller with current Agent authorization and audit. Extend [Kubernetes Compute](../../apps/controller/src/drivers/compute/kubernetes/index.ts) to configure and authenticate the private route for the Gateway Pod.
+2. Extend [OpenClaw #215224](https://github.com/openclaw/openclaw/pull/215224) to save the reference and use it in scheduled-launch admission. Keep the saved scopes as a ceiling.
+3. Update the [native access reference](../../docs/reference/agent-native-admin.md), [guide](../../docs/guides/deploy/native-admin.md), and [flow](../../docs/flows/agent-native-admin.md) when the feature is available.
+
+## Verification
+
+| Required outcome                         | Check                                                                                                                                                | Status  |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| Browser save, then scheduled execution   | AWS Crabbox k3d, real OCC, Chromium, Keycloak, and an authorized model. Close the creator's session and replace the Gateway Pod before the due time. | Pending |
+| Same job refuses after access withdrawal | Delete the exact binding in the same environment. Observe the next schedule occurrence, OCC denial, and no model execution.                          | Pending |
+| Caller and dependency boundaries         | Cross-Agent and stale revision integration cases. Check verifier unavailability and run the existing native browser and Gateway scheduling suites.   | Pending |
+
+## Delivery record
+
+RFC submission precedes changes to the Compute Driver contract.
+
+## Manual Notes
+
+## Changelog
+
+- 2026-12-08: Defined the two-repository delivery and required AWS proof.
