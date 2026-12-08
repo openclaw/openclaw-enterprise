@@ -1838,6 +1838,7 @@ async function composeInstallationConfiguration(
       implementation: compute.implementation,
       lifecycleDrivers: [configurationDriver],
       channelDrivers,
+      gatewayAutomationVerificationEnabled: privateGatewayRuntimeAudit,
       ...(options.gatewayRuntimeAudit === undefined
         ? {}
         : { gatewayRuntimeAudit: options.gatewayRuntimeAudit }),

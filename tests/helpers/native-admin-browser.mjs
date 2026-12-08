@@ -1916,7 +1916,7 @@ export async function runOidcAgentChatUpgradeScenario(
   }
   const topology = await arrangeProductionTopology(context, "embedded", undefined, {
     publicOrigin: ingress.origin,
-    ...(proveDelegatedAutomations ? { controlPlaneAuditEnabled: true } : {}),
+    ...(proveDelegatedAutomations ? { privateRuntimeAuditEnabled: true } : {}),
     ...(upgrade === undefined
       ? {}
       : { images: upgrade.baseline, databaseUrl: upgrade.databaseUrl, upgrade }),

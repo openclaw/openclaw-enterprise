@@ -27,6 +27,7 @@ type ControllerTopologyManifestInputs = {
   controller: { apiAccount: string; account: string };
   controllerImage: string;
   controlPlaneAuditEnabled?: boolean;
+  privateRuntimeAuditEnabled?: boolean;
   databaseAddress: string;
   databaseServiceName: string;
   inClusterDatabaseUrl: URL;
@@ -59,6 +60,7 @@ export function buildControllerTopologyManifests({
   controller,
   controllerImage,
   controlPlaneAuditEnabled,
+  privateRuntimeAuditEnabled,
   databaseAddress,
   databaseServiceName,
   inClusterDatabaseUrl,
@@ -78,6 +80,62 @@ export function buildControllerTopologyManifests({
   workerOptions,
   workspaceGateway,
 }: ControllerTopologyManifestInputs) {
+  const auditService = "openclaw-enterprise-runtime-audit";
+  const auditRoot = `${auditService}-root`;
+  const auditIssuer = `${auditService}-ca`;
+  const auditBootstrap = `${auditService}-bootstrap`;
+  const auditTls = `${auditService}-tls`;
+  const auditPort = 10445;
+  const certMetadata = (name: string) => ({ name, namespace: platformNamespace });
+  const issuerRef = (name: string) => ({ name, kind: "Issuer", group: "cert-manager.io" });
+  // The regular chart provisions this TLS receiver. The topology fixture starts
+  // the real API and worker directly, so it needs the same transport resources.
+  const auditResources = privateRuntimeAuditEnabled
+    ? [
+        {
+          apiVersion: "cert-manager.io/v1",
+          kind: "Issuer",
+          metadata: certMetadata(auditBootstrap),
+          spec: { selfSigned: {} },
+        },
+        {
+          apiVersion: "cert-manager.io/v1",
+          kind: "Certificate",
+          metadata: certMetadata(auditRoot),
+          spec: {
+            isCA: true,
+            commonName: auditRoot,
+            secretName: auditRoot,
+            issuerRef: issuerRef(auditBootstrap),
+          },
+        },
+        {
+          apiVersion: "cert-manager.io/v1",
+          kind: "Issuer",
+          metadata: certMetadata(auditIssuer),
+          spec: { ca: { secretName: auditRoot } },
+        },
+        {
+          apiVersion: "cert-manager.io/v1",
+          kind: "Certificate",
+          metadata: certMetadata(auditTls),
+          spec: {
+            dnsNames: [`${auditService}.${platformNamespace}.svc`],
+            secretName: auditTls,
+            issuerRef: issuerRef(auditIssuer),
+          },
+        },
+        {
+          apiVersion: "v1",
+          kind: "Service",
+          metadata: certMetadata(auditService),
+          spec: {
+            selector: labels,
+            ports: [{ name: "runtime-audit", port: auditPort, targetPort: "runtime-audit" }],
+          },
+        },
+      ]
+    : [];
   const resources = [
     {
       apiVersion: "v1",
@@ -129,8 +187,21 @@ export function buildControllerTopologyManifests({
     ...(installationSecretNamespace === undefined
       ? []
       : [{ name: "OCC_INSTALLATION_SECRET_NAMESPACE", value: installationSecretNamespace }]),
-    ...(controlPlaneAuditEnabled
+    ...(controlPlaneAuditEnabled || privateRuntimeAuditEnabled
       ? [{ name: "OCC_CONTROL_PLANE_AUDIT_ENABLED", value: "true" }]
+      : []),
+    ...(privateRuntimeAuditEnabled
+      ? [
+          {
+            name: "OCC_CHART_RUNTIME_AUDIT",
+            value: JSON.stringify({
+              namespace: platformNamespace,
+              release: labels["app.kubernetes.io/instance"],
+              servicePort: auditPort,
+              listenerPort: auditPort,
+            }),
+          },
+        ]
       : []),
     {
       name: "OCC_CONFIG_PATH",
@@ -173,6 +244,16 @@ export function buildControllerTopologyManifests({
       readOnly: true,
     },
     { name: "gateway-ca", mountPath: "/etc/openclaw/gateway-ca", readOnly: true },
+    ...(privateRuntimeAuditEnabled
+      ? [
+          {
+            name: "runtime-audit-tls",
+            mountPath: "/etc/openclaw/runtime-audit-tls",
+            readOnly: true,
+          },
+          { name: "runtime-audit-ca", mountPath: "/etc/openclaw/runtime-audit-ca", readOnly: true },
+        ]
+      : []),
     {
       name: "gateway-probe",
       mountPath: "/app/apps/controller/gateway-probe.mjs",
@@ -196,7 +277,10 @@ export function buildControllerTopologyManifests({
     },
     env: apiEnvironment,
     volumeMounts: apiVolumeMounts,
-    ports: [{ name: "http", containerPort: 8080 }],
+    ports: [
+      { name: "http", containerPort: 8080 },
+      ...(privateRuntimeAuditEnabled ? [{ name: "runtime-audit", containerPort: auditPort }] : []),
+    ],
     readinessProbe: { httpGet: { path: "/readyz", port: "http" } },
     livenessProbe: { httpGet: { path: "/healthz", port: "http" } },
   };
@@ -223,6 +307,24 @@ export function buildControllerTopologyManifests({
       },
     },
     { name: "gateway-probe", configMap: { name: probeConfigMap } },
+    ...(privateRuntimeAuditEnabled
+      ? [
+          {
+            name: "runtime-audit-tls",
+            secret: {
+              secretName: auditTls,
+              items: [
+                { key: "tls.crt", path: "tls.crt" },
+                { key: "tls.key", path: "tls.key" },
+              ],
+            },
+          },
+          {
+            name: "runtime-audit-ca",
+            secret: { secretName: auditRoot, items: [{ key: "tls.crt", path: "ca.crt" }] },
+          },
+        ]
+      : []),
   ];
   const apiPodSpec = {
     serviceAccountName: controller.apiAccount,
@@ -279,7 +381,28 @@ export function buildControllerTopologyManifests({
     spec: {
       podSelector: { matchLabels: labels },
       policyTypes: ["Ingress", "Egress"],
-      ingress: [],
+      ingress: privateRuntimeAuditEnabled
+        ? [
+            {
+              from: [
+                {
+                  namespaceSelector: {
+                    matchExpressions: [
+                      { key: "openclaw.dev/gateway-namespace", operator: "Exists" },
+                    ],
+                  },
+                  podSelector: {
+                    matchLabels: {
+                      "app.kubernetes.io/managed-by": "openclaw-enterprise",
+                      "openclaw.dev/workload-role": "gateway",
+                    },
+                  },
+                },
+              ],
+              ports: [{ protocol: "TCP", port: "runtime-audit" }],
+            },
+          ]
+        : [],
       egress: [
         {
           to: [
@@ -310,7 +433,7 @@ export function buildControllerTopologyManifests({
   // Gateway route, with the worker's own identity and only its required mounts.
   const workerName = "openclaw-enterprise-worker";
   const workerLabels = { ...labels, "app.kubernetes.io/component": "worker" };
-  const workerVolumes = ["installation", "gateway-api-key", "gateway-ca"];
+  const workerVolumes = ["installation", "gateway-api-key", "gateway-ca", "runtime-audit-ca"];
   const workerDeployment = {
     apiVersion: "apps/v1",
     kind: "Deployment",
@@ -341,6 +464,7 @@ export function buildControllerTopologyManifests({
                     "OCC_AUTH_BASE_URL",
                     "OCC_AGENT_NATIVE_ADMIN_DOMAIN",
                     "OCC_CONTROL_PLANE_AUDIT_ENABLED",
+                    "OCC_CHART_RUNTIME_AUDIT",
                     "OCC_DATABASE_URL",
                     "OCC_INSTALLATION_SECRET_NAMESPACE",
                     "OCC_GATEWAY_API_KEY_PATH",
@@ -388,12 +512,20 @@ export function buildControllerTopologyManifests({
   const workerIsolation = structuredClone(apiIsolation);
   workerIsolation.metadata.name = `${workerName}-isolation`;
   workerIsolation.spec.podSelector.matchLabels = workerLabels;
+  workerIsolation.spec.ingress = [];
 
   return {
     manifests: {
       apiVersion: "v1",
       kind: "List",
-      items: [...resources, apiDeployment, apiIsolation, workerDeployment, workerIsolation],
+      items: [
+        ...resources,
+        ...auditResources,
+        apiDeployment,
+        apiIsolation,
+        workerDeployment,
+        workerIsolation,
+      ],
     },
     apiPodSpec,
     apiContainer,

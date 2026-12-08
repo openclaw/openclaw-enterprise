@@ -4146,6 +4146,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
   private readonly options: KubernetesComputeDriverOptions;
   private readonly gatewayRuntimeAudit: GatewayRuntimeAuditEnrollment | undefined;
   private readonly gatewayRuntimeAuditTarget: GatewayRuntimeAuditTarget | undefined;
+  private readonly gatewayAutomationVerificationEnabled: boolean;
   private readonly sandboxDriver: SandboxDriver | undefined;
   private readonly nativeHarness: KubernetesHarnessRuntime<ManagedKubernetesObject>;
   private readonly selectedHarness: HarnessRuntime<ManagedKubernetesObject>;
@@ -4739,6 +4740,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
       readonly lifecycleDrivers?: readonly Driver[];
       readonly gatewayRuntimeAudit?: GatewayRuntimeAuditEnrollment;
       readonly gatewayRuntimeAuditTarget?: GatewayRuntimeAuditTarget;
+      readonly gatewayAutomationVerificationEnabled?: boolean;
       readonly channelDrivers?: readonly ChannelProviderDriver[];
       readonly sandboxDriver?: SandboxDriver;
       readonly preparedRepositoryIngress?: true;
@@ -4757,6 +4759,8 @@ export class KubernetesComputeDriver implements ComputeDriver {
     // Keep the Driver-owned configuration isolated from its constructor caller.
     this.options = structuredClone(options);
     this.gatewayRuntimeAudit = selection.gatewayRuntimeAudit;
+    this.gatewayAutomationVerificationEnabled =
+      selection.gatewayAutomationVerificationEnabled === true;
     if (selection.gatewayRuntimeAuditTarget !== undefined) {
       const target = structuredClone(selection.gatewayRuntimeAuditTarget);
       this.gatewayRuntimeAuditTarget = { ...target, caBundle: publicCaBundle(target.caBundle) };
@@ -5751,7 +5755,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
         return {
           endpoint,
           subject,
-          ...(this.runtimeAuditTargetInNamespace(gatewayNamespace) === undefined
+          ...(!this.canVerifyGatewayAutomationIn(gatewayNamespace)
             ? {}
             : { automationVerifier: true }),
           headers: {
@@ -5796,7 +5800,7 @@ export class KubernetesComputeDriver implements ComputeDriver {
     return withComputeAbortSignal(signal, async () => {
       signal.throwIfAborted();
       const namespace = await this.browserDelegationNamespace(revision);
-      if (this.runtimeAuditTargetInNamespace(namespace) === undefined) {
+      if (!this.canVerifyGatewayAutomationIn(namespace)) {
         return false;
       }
       const browserKey = await this.browserDelegationCredential(revision, namespace, false);
@@ -11449,6 +11453,13 @@ export class KubernetesComputeDriver implements ComputeDriver {
 
   private generateRuntimeCredentialToken(): string {
     return randomBytes(32).toString("base64url");
+  }
+
+  private canVerifyGatewayAutomationIn(namespace: KubernetesNamespaceAddress): boolean {
+    return (
+      this.gatewayAutomationVerificationEnabled &&
+      (this.options.executionCluster === undefined || namespace.plane === "control")
+    );
   }
 
   private runtimeAuditTargetInNamespace(namespace: KubernetesNamespaceAddress) {

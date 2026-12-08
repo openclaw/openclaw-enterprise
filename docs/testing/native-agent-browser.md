@@ -72,8 +72,8 @@ Keycloak state variable.
 
 Use the combined OIDC journey with a Gateway image that supports OCC requester
 verification. Set `OCC_TEST_DELEGATED_AUTOMATIONS=1` for the selected
-`oidc-agent-chat-k3d-real.test.ts` run. The test enables the private runtime TLS
-receiver in its disposable Helm release.
+`oidc-agent-chat-k3d-real.test.ts` run. The fixture provisions the private
+runtime TLS receiver in the disposable cluster.
 
 The browser creates an enabled two-minute automation. The creator signs out of
 OCC, and the test confirms the session ended. After the Gateway Pod is replaced,
