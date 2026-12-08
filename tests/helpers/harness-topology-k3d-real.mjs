@@ -2116,9 +2116,11 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
   let legacyTransport;
   if (options.provisionNativeAdmin) {
     // Use Create Agent's admission path. The worker owns Configuration creation,
-    // transport credentials, exact Secret grants, and the initial deployment.
+    // transport credentials, model Source attachment and the initial deployment.
     const admitted = await adminRequest("POST", `/namespaces/${namespaceId}/agents/provision`, {
-      ...launch.agent,
+      name: launch.agent.name,
+      executionMode: launch.agent.executionMode,
+      harnessAuth: launch.agent.harnessAuth,
       development: true,
       requestId: `req_${randomUUID()}`,
       nativeAdmin: true,
@@ -2144,6 +2146,7 @@ async function arrangeProductionTopology(testContext, mode, slack, options = {})
       assert.equal(response.status, 200, JSON.stringify(response.error));
     }
     assert.equal(configuration.data.generation, 1);
+    assert.deepEqual(agent.data.credentialSources, launch.agent.credentialSources);
     await assertPresetIndependent(configuration);
     const revisions = await adminRequest(
       "GET",

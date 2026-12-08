@@ -440,6 +440,7 @@ test(
           configurationId: record(created.data).id,
           executionMode: "dedicated",
           harnessAuth: agentA.harnessAuth,
+          credentialSources: agentA.credentialSources,
           ...(typeof agentA.gatewayManagedMode === "boolean"
             ? { gatewayManagedMode: agentA.gatewayManagedMode }
             : {}),
@@ -1754,6 +1755,7 @@ test(
       configurationId: peerConfiguration.data.id,
       executionMode: "dedicated",
       harnessAuth: agent.harnessAuth,
+      credentialSources: agent.credentialSources,
       ...(typeof agent.gatewayManagedMode === "boolean"
         ? { gatewayManagedMode: agent.gatewayManagedMode }
         : {}),

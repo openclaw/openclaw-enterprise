@@ -114,7 +114,11 @@ test(
       env.OCC_TEST_OPENAI_MODEL,
       "the live Agent proof requires an explicitly selected model",
     );
+    // The provider must outlive the tenant. After Compute removes its namespace,
+    // the next worker pass still has to confirm that the Workspace is gone.
+    const gatewayNamespaceFor = (workspace: string) => `provider-${workspace}`;
     const fixture = createOpenShellKubernetesFixture({
+      gatewayNamespaceFor,
       commandTimeoutMs: 60_000,
       signal: undefined,
       kubeconfigPath: env.OCC_TEST_KUBERNETES_KUBECONFIG,
@@ -588,6 +592,9 @@ test(
       if (id === initial[0].id) {
         await worker.stop();
       }
+      const providerNamespace = gatewayNamespaceFor(placement);
+      await fixture.kubectl("create", "namespace", providerNamespace);
+      placements.push(providerNamespace);
       context.after(() => fixture.removeManagedOpenShellGateway(placement));
       await fixture.installOpenShellGateway(placement);
       context.after(await fixture.allowManagedSupervisorRoute(placement, workspaceGateway.routing));
@@ -611,7 +618,7 @@ test(
         "both gateway and Workspace must precede every Agent",
       );
       const service = fixture.openShellGatewayServiceName(placement);
-      const pods = await observedPods(placement);
+      const pods = await observedPods(providerNamespace);
       assert.ok(
         pods.some(
           (pod) =>
@@ -1133,6 +1140,13 @@ test(
       ),
     );
     await remove(later.data.id);
+    const removedPlacement = kubernetesNamespaceName(later.data.id);
+    const removedProvider = await connected(removedPlacement);
+    await removedProvider.client.health(AbortSignal.timeout(10_000));
+    assert.equal(
+      await removedProvider.client.getWorkspace(removedPlacement, AbortSignal.timeout(10_000)),
+      undefined,
+    );
     const remaining = await connected(kubernetesNamespaceName(initial[0].id));
     await remaining.client.health(AbortSignal.timeout(10_000));
     assert.ok(

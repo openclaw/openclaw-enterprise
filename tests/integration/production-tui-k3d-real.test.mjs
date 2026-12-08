@@ -1039,7 +1039,7 @@ test(
         { name: `model-${suffix}`, type: "static", secret: process.env.OPENAI_API_KEY },
         201,
       );
-      const model = {
+      const modelBindings = {
         harnessAuth: { method: "credential_source", sourceId: modelSource.id },
         credentialSources: [{ sourceId: modelSource.id }],
       };
@@ -1050,7 +1050,7 @@ test(
           name: `tui-${suffix}`,
           configurationId: agentConfiguration.id,
           executionMode: "embedded",
-          ...model,
+          ...modelBindings,
         },
         201,
       );
@@ -1061,7 +1061,7 @@ test(
           name: `stopped-${suffix}`,
           configurationId: agentConfiguration.id,
           executionMode: "embedded",
-          ...model,
+          ...modelBindings,
         },
         201,
       );
@@ -1072,7 +1072,7 @@ test(
           name: `secondary-${suffix}`,
           configurationId: agentConfiguration.id,
           executionMode: "embedded",
-          ...model,
+          ...modelBindings,
         },
         201,
       );
