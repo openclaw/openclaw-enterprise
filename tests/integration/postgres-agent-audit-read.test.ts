@@ -211,6 +211,7 @@ test(
         selected,
         prefer,
       );
+      assert.equal(Object.hasOwn(response.json().data.writer, "deliveredEvents"), selected, prefer);
       assert.ok(
         Check(
           selected
