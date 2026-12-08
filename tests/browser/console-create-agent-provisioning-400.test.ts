@@ -2325,6 +2325,7 @@ test("Replacing an OpenAI Source with a fixed Codex Source drops the prior model
     core,
     gatewayClient: completeOpenShellGatewayClient(openShellWorkspaceProtocol()),
   });
+  assert.ok(runtime.secretDriver);
   assert.ok(Reflect.set(runtime.secretDriver, "client", Promise.resolve(core)));
   let state: PlatformStateStore | undefined;
   const fixture = await createConsoleAppFixture(t, {

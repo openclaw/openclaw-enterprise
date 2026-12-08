@@ -77,7 +77,9 @@ async function verifyGatewayStartupCredentials(f, agent, stopQaAgent) {
   const before = agent.revision.id;
   const denied = await fetch(`${f.apiUrl}${base}/agents/${agent.id}/deploy`, {
     method: "POST",
-    headers: { "x-api-key": key.key },
+    headers: { "x-api-key": key.key, "content-type": "application/json" },
+    // Match the unsandboxed QA deployment so admission reaches the Source permission check.
+    body: JSON.stringify({ development: true }),
     signal: AbortSignal.timeout(30_000),
   });
   assert.equal(denied.status, 403);
