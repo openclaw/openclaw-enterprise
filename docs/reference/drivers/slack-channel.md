@@ -91,7 +91,9 @@ listener. The Gateway uses a separate route. Provider TLS stays end to end,
 with certificate verification. Envoy receives no Slack credentials.
 
 For Agent traffic, `enableRouting()` declares TCP port 443 for each of
-`slack.com`, `slack-edge.com`, and `slack-msgs.com` and their subdomains.
+`slack.com`, `slack-edge.com`, `slack-msgs.com` and `slack-files.com` and their
+subdomains. File downloads use `files.slack.com` and can redirect to
+`slack-edge.com` or `slack-files.com` hosts.
 Compute checks addresses and enforces the grants for each Agent.
 
 ### Agent accounts

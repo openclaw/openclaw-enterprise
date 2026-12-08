@@ -24,7 +24,9 @@ import {
 } from "./transport.ts";
 
 const SLACK_API = "https://slack.com/api/";
-const SLACK_HOSTS = ["slack.com", "slack-edge.com", "slack-msgs.com"];
+// The API and Socket Mode hosts, and the hosts that serve files to the bot: `files.slack.com`
+// and the `slack-edge.com` and `slack-files.com` hosts it redirects a download to.
+const SLACK_HOSTS = ["slack.com", "slack-edge.com", "slack-msgs.com", "slack-files.com"];
 const PAGE_SIZE = 100;
 const SEARCH_PAGES = 3;
 const INFO_BATCH_SIZE = 5;

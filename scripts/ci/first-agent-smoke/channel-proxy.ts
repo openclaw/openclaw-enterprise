@@ -1428,6 +1428,17 @@ export async function proveControlledChannelProxy(
       }
     }
     assert.deepEqual(deniedObservations(), before, "a denied route reached an upstream proxy");
+    // Envoy admits the hosts that serve Slack file downloads. The controlled proxies serve only
+    // the Slack stand-in and refuse them, so a recorded tunnel shows that Envoy forwarded it.
+    for (const authority of ["files.slack.com:443", "files.slack-files.com:443"]) {
+      assert.equal(await rawConnect(stack, aGateway, authority), 502, authority);
+      assert.ok(
+        proxies.some((proxy) =>
+          proxy.observations.some((item) => item.authority === authority && item.authenticated),
+        ),
+        `Envoy did not forward ${authority}`,
+      );
+    }
     const beforeModel = proxyCounts(proxies);
     await chatTurn(stack, a.agent, aRevision);
     assert.deepEqual(proxyCounts(proxies), beforeModel, "Harness model turn used a channel proxy");

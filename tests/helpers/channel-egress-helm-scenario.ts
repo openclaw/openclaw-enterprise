@@ -1315,6 +1315,11 @@ export async function runHelmChannelScenario(t: TestContext, { upgrade }: { upgr
       status: 200,
       tlsVerified: true,
     });
+    // The native plugin downloads a file from files.slack.com and follows its redirect to a
+    // slack-files.com host, so the Gateway's listener admits both.
+    for (const host of ["files.slack.com", "slack-files.com"]) {
+      assert.equal((await probeChannelConnect(tenant, gatewayName, proxy, host)).status, 200, host);
+    }
     // Teams Driver settings never widen a Slack-only Agent's listener.
     assert.equal(
       (await probeChannelConnect(tenant, gatewayName, proxy, teamsFileHost)).status,
