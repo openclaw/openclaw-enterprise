@@ -337,7 +337,7 @@ export function renderAgentAutomations(
     fallback: string;
     request: () => (() => Promise<void>) | undefined;
     success: string;
-    unknownOutcome?: string;
+    unknownOutcome?: string | undefined;
   }) {
     const result = element("div");
     const cancel = button("Cancel", () => modal.close());
