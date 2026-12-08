@@ -66,6 +66,10 @@ not a promise that the next write will succeed. With audit off, inspect the clai
 and archive Pod directly; the private service exposes a status-only endpoint at
 `/internal/audit-archive/status`.
 
+During an upgrade, an older archive service can omit newer status fields. OCE
+reports those fields as unknown and preserves the validated state and capacity.
+An explicitly malformed field makes the reply unavailable.
+
 `usedBytes` measures allocated blocks on the **whole containing filesystem**.
 `availableBytes` measures blocks available to the writer; reserved blocks can
 make `usedBytes + availableBytes` smaller than `totalBytes`. These values do

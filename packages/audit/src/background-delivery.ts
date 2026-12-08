@@ -95,7 +95,7 @@ export class BackgroundAuditDelivery {
   private lostContentItems = 0;
   private unconfirmedContentItems = 0;
   private incident: Incident | undefined;
-  private gapQueued = false;
+  private queuedGap: PendingEvent | undefined;
   private retryGap: PendingEvent | undefined;
   private gapRetryAt = 0;
   private gapTimer: ReturnType<typeof setTimeout> | undefined;
@@ -300,11 +300,11 @@ export class BackgroundAuditDelivery {
   health(): AuditDeliveryHealth {
     const now = Date.now();
     const elapsed = (performance.now() - this.startedMonotonic) / 1000;
-    // Ordinary events are FIFO. A gap can precede the oldest ordinary event or sit at the tail.
+    // Ordinary events remain FIFO; the sole queued gap can move anywhere among them on retry.
+    const ordinary = this.pending[0]?.gap ? this.pending[1] : this.pending[0];
     const oldest = Math.min(
-      this.pending[0]?.enqueuedAt ?? Infinity,
-      this.pending[1]?.enqueuedAt ?? Infinity,
-      this.pending.at(-1)?.enqueuedAt ?? Infinity,
+      ordinary?.enqueuedAt ?? Infinity,
+      this.queuedGap?.enqueuedAt ?? Infinity,
       this.retryGap?.enqueuedAt ?? Infinity,
     );
     return Object.freeze({
@@ -471,9 +471,6 @@ export class BackgroundAuditDelivery {
       if (!item.gap) {
         this.disposition(item.event, "delivered");
       }
-      if (item.gap) {
-        this.gapQueued = false;
-      }
       this.queueGap(item.event.installationId);
       if (
         this.incident &&
@@ -498,7 +495,6 @@ export class BackgroundAuditDelivery {
       this.failure(code, "failed");
       if (item.gap) {
         this.remove(item);
-        this.gapQueued = false;
         // A missing acknowledgement can mean this exact gap already committed.
         // Retry the immutable record on its own clock without delaying healthy rows.
         this.retryGap = item;
@@ -568,7 +564,7 @@ export class BackgroundAuditDelivery {
   }
 
   private queueGap(installationId: string): void {
-    if (this.gapQueued || this.closed) {
+    if (this.queuedGap || this.closed) {
       return;
     }
     if (this.retryGap) {
@@ -583,7 +579,7 @@ export class BackgroundAuditDelivery {
         return;
       }
       this.retryGap = undefined;
-      this.gapQueued = true;
+      this.queuedGap = retry;
       this.pending.push(retry);
       this.bytes += retry.bytes;
       return;
@@ -624,15 +620,15 @@ export class BackgroundAuditDelivery {
       return;
     }
     this.incident = undefined;
-    this.gapQueued = true;
-    this.pending.unshift({
+    this.queuedGap = {
       event,
       bytes,
       enqueuedAt: Date.now(),
       attempts: 0,
       uncertain: false,
       gap: incident,
-    });
+    };
+    this.pending.unshift(this.queuedGap);
     this.bytes += bytes;
   }
 
@@ -667,6 +663,7 @@ export class BackgroundAuditDelivery {
       const item = this.pending.shift()!;
       this.bytes -= item.bytes;
       if (item.gap) {
+        this.queuedGap = undefined;
         this.mergeIncident(item.gap);
       } else {
         const outcome = item === head || item.uncertain ? "unconfirmed" : "lost";
@@ -697,5 +694,8 @@ export class BackgroundAuditDelivery {
     }
     this.pending.shift();
     this.bytes -= item.bytes;
+    if (item === this.queuedGap) {
+      this.queuedGap = undefined;
+    }
   }
 }

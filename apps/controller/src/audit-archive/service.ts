@@ -103,18 +103,20 @@ export async function fetchArchiveStatus(
       !("locationId" in value) ||
       value.locationId !== locationId ||
       !("availableBytes" in value) ||
-      !("totalBytes" in value) ||
-      !("usedBytes" in value) ||
-      !("progress" in value)
+      !("totalBytes" in value)
     ) {
       return unavailableArchive(locationId);
     }
     const validBytes = (bytes: unknown) =>
       bytes === null || (typeof bytes === "number" && Number.isSafeInteger(bytes) && bytes >= 0);
+    const usedBytes = "usedBytes" in value ? value.usedBytes : null;
+    const rawProgress = "progress" in value ? value.progress : null;
+    const progress = safeProgress(rawProgress);
     if (
       !validBytes(value.availableBytes) ||
       !validBytes(value.totalBytes) ||
-      !validBytes(value.usedBytes)
+      !validBytes(usedBytes) ||
+      (rawProgress !== null && progress === null)
     ) {
       return unavailableArchive(locationId);
     }
@@ -123,8 +125,8 @@ export async function fetchArchiveStatus(
       locationId,
       availableBytes: value.availableBytes as number | null,
       totalBytes: value.totalBytes as number | null,
-      usedBytes: value.usedBytes as number | null,
-      progress: safeProgress(value.progress),
+      usedBytes: usedBytes as number | null,
+      progress,
     };
   } catch {
     return unavailableArchive(locationId);

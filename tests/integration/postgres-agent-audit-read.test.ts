@@ -161,6 +161,34 @@ test(
     t.diagnostic(
       `Storage baseline: database=${baseline.databaseBytes} audit_relations=${baseline.metadata.totalRelationBytes} metadata_limit=${baseline.metadata.maxBytes} filesystem_used=${baseline.archive.usedBytes} filesystem_available=${baseline.archive.availableBytes}; installation throughput and remaining days unknown.`,
     );
+    // During a rolling upgrade the archive service can still return the preceding wire shape.
+    const currentUrl = archiveUrl;
+    const legacy = createServer((_request, reply) =>
+      reply.end(
+        JSON.stringify({
+          state: "full",
+          locationId: "primary",
+          availableBytes: 0,
+          totalBytes: 65536,
+        }),
+      ),
+    );
+    await new Promise<void>((resolve) => legacy.listen(0, "127.0.0.1", resolve));
+    try {
+      archiveUrl = `http://127.0.0.1:${serverPort(legacy)}/internal/audit-archive/status`;
+      const full = await inject("GET", "/installation/audit-storage-status");
+      assert.equal(full.statusCode, 200, full.body);
+      assert.equal(full.json().data.archive.state, "full");
+      assert.equal(full.json().data.archive.availableBytes, 0);
+      assert.equal(full.json().data.archive.totalBytes, 65536);
+      assert.equal(full.json().data.archive.usedBytes, null);
+      assert.equal(full.json().data.archive.progress, null);
+    } finally {
+      archiveUrl = currentUrl;
+      await new Promise<void>((resolve, reject) =>
+        legacy.close((error) => (error ? reject(error) : resolve())),
+      );
+    }
     // Installation authority can change while the API waits on the archive service.
     let entered!: () => void;
     let release!: () => void;

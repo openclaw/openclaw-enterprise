@@ -10,7 +10,6 @@ import {
   writeFile,
   readFile,
   readdir,
-  statfs,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -731,9 +730,8 @@ test("archive runtime reports missing and read-only storage without a startup de
   const available = await fetchArchiveStatus(url, "primary");
   assert.equal(available.state, "available");
   assert.ok(available.totalBytes! > 0);
-  const fs = await statfs(directory, { bigint: true });
-  assert.equal(available.usedBytes, Number((fs.blocks - fs.bfree) * fs.bsize));
-  assert.equal(available.availableBytes, Number(fs.bavail * fs.bsize));
+  assert.ok(available.usedBytes! >= 0 && available.usedBytes! <= available.totalBytes!);
+  assert.ok(available.availableBytes! >= 0 && available.availableBytes! <= available.totalBytes!);
   assert.equal(available.progress?.pendingEvents, 2);
   assert.ok(!JSON.stringify(available).includes(directory));
   await chmod(directory, 0o500);
@@ -744,6 +742,34 @@ test("archive runtime reports missing and read-only storage without a startup de
   await rename(join(parent, "detached"), directory);
   await close(writer);
   assert.equal((await fetchArchiveStatus(url, "primary")).state, "unavailable");
+});
+
+test("archive status preserves legacy full replies but rejects malformed new fields", async (t) => {
+  let body: Record<string, unknown> = {
+    state: "full",
+    locationId: "primary",
+    availableBytes: 0,
+    totalBytes: 65536,
+  };
+  const server = createServer((_request, reply) => reply.end(JSON.stringify(body)));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => close(server));
+  const url = `http://127.0.0.1:${port(server)}/internal/audit-archive/status`;
+  assert.deepEqual(await fetchArchiveStatus(url, "primary"), {
+    ...body,
+    usedBytes: null,
+    progress: null,
+  });
+  for (const malformed of [{ usedBytes: -1 }, { progress: {} }]) {
+    body = {
+      state: "full",
+      locationId: "primary",
+      availableBytes: 0,
+      totalBytes: 65536,
+      ...malformed,
+    };
+    assert.equal((await fetchArchiveStatus(url, "primary")).state, "unavailable");
+  }
 });
 
 test("archive estimates require comparable, spaced capacity samples", () => {
@@ -784,11 +810,14 @@ test(
   async () => {
     // An owned, networkless tmpfs fixture reaches ENOSPC without filling the host disk.
     const source = join(process.cwd(), "packages/occ/src/state/audit-archive-storage.ts");
-    const script = `import { writeFileSync } from "node:fs";
+    const script = `import { writeFileSync, statfsSync } from "node:fs";
     import { createArchiveWriter } from "/storage.ts";
     try { writeFileSync("/archive/fill", Buffer.alloc(1024 * 1024)); } catch (e) { if (e.code !== "ENOSPC") throw e; }
     const status = await createArchiveWriter({ primary: "/archive" }).availability("primary");
-    if (status.state !== "full" || status.availableBytes !== 0) throw Error(JSON.stringify(status));`;
+    const fs = statfsSync("/archive", { bigint: true });
+    if (status.state !== "full" || status.availableBytes !== Number(fs.bavail * fs.bsize) ||
+        status.usedBytes !== Number((fs.blocks - fs.bfree) * fs.bsize) ||
+        status.totalBytes !== Number(fs.blocks * fs.bsize)) throw Error(JSON.stringify(status));`;
     await promisify(execFile)(
       "docker",
       [
