@@ -2750,46 +2750,44 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
         // without preparing or delivering credentials.
         const compute = active.runtime.computeDriver;
         assert.ok(compute instanceof KubernetesComputeDriver);
-        const prefix = `agent_revision:${revisionId}:`;
-        const maintenanceKey = async () => {
-          const due = await pool.query<{ idempotency_key: string }>(
-            `UPDATE occ.controller_work SET available_at=clock_timestamp()
-             WHERE namespace_id=$1 AND revision_id=$2
-               AND starts_with(idempotency_key,$3) AND state='queued'
-             RETURNING idempotency_key`,
-            [namespaceId, revisionId, `${prefix}maintenance:`],
-          );
-          assert.equal(due.rowCount, 1);
-          return due.rows[0]!.idempotency_key;
-        };
-        const queue = new PostgresWorkQueue(pool);
+        try {
+          await worker.start();
+          const initial = await settled(`agent_revision:${revisionId}:reconcile`);
+          assert.equal(initial.state, "succeeded", initial.reasonCode ?? "initial release");
+        } finally {
+          await worker.stop();
+        }
+        // Run one real attempt per observation. A live Worker could claim the
+        // next retry while the test changes the withdrawal or the observed status.
         const maintain = async (
           observe: KubernetesComputeDriver["observeCredentialDeployment"],
           code: string,
           reads = true,
         ) => {
-          const since = Date.now();
+          const key = await dueMaintenance();
+          const completed = callbackGate<unknown>(`maintenance behind the withdrawal (${code})`);
+          const maintenance = makeWorker((event) => {
+            if (event.event === "worker.completed" && event.workId === key) {
+              void completed.run(async () => {
+                await maintenance.stopLoop();
+                completed.resolve(event.code);
+              });
+            }
+          });
           const observed = t.mock.method(compute, "observeCredentialDeployment", observe);
           const prepare = t.mock.method(compute, "prepareRevision");
           try {
-            const key = await maintenanceKey();
-            const attempt = await waitFor(
-              `maintenance behind the withdrawal (${code})`,
-              async () => {
-                const found =
-                  (!reads || observed.mock.callCount() > 0) && (await queue.findWorkAttempt(key));
-                return found && found.at.getTime() >= since ? found : undefined;
-              },
-            );
-            assert.equal(attempt.code, code);
+            await maintenance.start();
+            assert.equal(await completed.reached(), code);
             assert.equal(observed.mock.callCount() > 0, reads);
             assert.ok(observed.mock.calls.every(({ arguments: [read] }) => read.id === revisionId));
             assert.equal(prepare.mock.callCount(), 0);
-            return state.read((view) => view.operations.findWork(key));
           } finally {
+            await maintenance.stop();
             observed.mock.restore();
             prepare.mock.restore();
           }
+          return state.read((view) => view.operations.findWork(key));
         };
         const withdrawViaApi = async (credentialSourceId: string) => {
           const response = await active.request(
@@ -2799,49 +2797,39 @@ function boxGitCase(scenario: (typeof boxGitCases)[number][1]) {
           assert.equal(response.statusCode, 202, response.body);
           assert.equal(response.json().data.state, "pending");
         };
-        try {
-          await worker.start();
-          const initial = await waitFor("the initial release", async () => {
-            const work = await state.read((view) => view.operations.findWork(`${prefix}reconcile`));
-            return work && work.state !== "queued" && work.state !== "claimed" ? work : undefined;
-          });
-          assert.equal(initial.state, "succeeded", initial.reasonCode ?? "initial release");
-          const expiredStatus = async () => ({
-            state: "failed" as const,
-            code: "CREDENTIAL_SOURCE_VERSION_CHANGED",
-          });
-          // A pending withdrawal of only the model Source never reads the status, even one that
-          // would report an expiry: the authority check refuses as before.
-          await withdrawViaApi(modelSourceId);
-          const modelOnly = await maintain(expiredStatus, "DEPENDENCY_UNAVAILABLE", false);
-          assert.notEqual(modelOnly?.state, "failed_permanent");
-          // Now withdraw the non-model repository Source via API.
-          await withdrawViaApi(sourceId);
-          // A still-valid token and an unavailable status keep today's refusal.
-          for (const observe of [
-            async () => ({ state: "pending" as const }),
-            async () => {
-              throw new Error("status unavailable");
-            },
-          ]) {
-            const work = await maintain(observe, "DEPENDENCY_UNAVAILABLE");
-            assert.notEqual(work?.state, "failed_permanent");
-          }
-          // An expired OAuth token ends the revision as the unblocked pass does.
-          const expired = await maintain(expiredStatus, "CREDENTIAL_SOURCE_VERSION_CHANGED");
-          assert.equal(expired?.state, "failed_permanent");
-          assert.equal(expired.reasonCode, "CREDENTIAL_SOURCE_VERSION_CHANGED");
-          // With Repository access the permanent result queues the terminal-runtime cleanup that
-          // retires the Pod, as on the unblocked path.
-          assert.ok(
-            await state.read((view) =>
-              view.operations.findWork(repositoryRetirementWorkKey(revisionId)),
-            ),
-            "the permanent result must queue the terminal-runtime repository cleanup",
-          );
-        } finally {
-          await worker.stop();
+        const expiredStatus = async () => ({
+          state: "failed" as const,
+          code: "CREDENTIAL_SOURCE_VERSION_CHANGED",
+        });
+        // A pending withdrawal of only the model Source never reads the status, even one that
+        // would report an expiry: the authority check refuses as before.
+        await withdrawViaApi(modelSourceId);
+        const modelOnly = await maintain(expiredStatus, "DEPENDENCY_UNAVAILABLE", false);
+        assert.equal(modelOnly?.state, "queued");
+        // Now withdraw the non-model repository Source via API.
+        await withdrawViaApi(sourceId);
+        // A still-valid token and an unavailable status keep today's refusal.
+        for (const observe of [
+          async () => ({ state: "pending" as const }),
+          async () => {
+            throw new Error("status unavailable");
+          },
+        ]) {
+          const work = await maintain(observe, "DEPENDENCY_UNAVAILABLE");
+          assert.equal(work?.state, "queued");
         }
+        // An expired OAuth token ends the revision as the unblocked pass does.
+        const expired = await maintain(expiredStatus, "CREDENTIAL_SOURCE_VERSION_CHANGED");
+        assert.equal(expired?.state, "failed_permanent");
+        assert.equal(expired.reasonCode, "CREDENTIAL_SOURCE_VERSION_CHANGED");
+        // With Repository access the permanent result queues the terminal-runtime cleanup that
+        // retires the Pod, as on the unblocked path.
+        assert.ok(
+          await state.read((view) =>
+            view.operations.findWork(repositoryRetirementWorkKey(revisionId)),
+          ),
+          "the permanent result must queue the terminal-runtime repository cleanup",
+        );
         return;
       }
       if (scenario.kind === "rotation") {
