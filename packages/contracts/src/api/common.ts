@@ -585,6 +585,7 @@ export const PermissionActionSchema = Type.Union([
   Type.Literal("read_audit"),
   Type.Literal("publish_plugins"),
   Type.Literal("read_audit_content"),
+  Type.Literal("delete_audit"),
 ]);
 
 export const ResourceKindSchema = Type.Union([

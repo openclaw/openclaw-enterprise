@@ -187,7 +187,13 @@ test(
         // an unrestricted connection look like a successful renderer allowance. The
         // same-release initialization Pod must not inherit the API/worker grant.
         await runBounded(
-          ["ordinary", "foreignsupervisor", "supervisor1", "managementinitialization"],
+          [
+            "ordinary",
+            "tenantsupervisor",
+            "foreignsupervisor",
+            "supervisor1",
+            "managementinitialization",
+          ],
           probeConcurrency,
           (source) =>
             access.verify({
@@ -297,12 +303,21 @@ test(
           access.verify({ source, ...ports }),
         );
 
-        // A namespace that loses its tenant label must lose access even while its
-        // named policies and Pods still exist and source egress still permits 8080.
+        // Each ingress grant depends on its own namespace identity, not just Pod labels.
+        // Remove the Workspace label first and confirm the independent Gateway remains allowed.
+        await access.removeWorkspaceOwnership(0);
+        await access.verify({
+          source: "supervisor0",
+          deny: ["management"],
+          controlSource: "management",
+        });
+        await access.verify({ source: "gateway0", ...ports });
         await access.removeTenantOwnership(0);
-        await runBounded(["supervisor0", "gateway0"], probeConcurrency, (source) =>
-          access.verify({ source, deny: ["management"], controlSource: "management" }),
-        );
+        await access.verify({
+          source: "gateway0",
+          deny: ["management"],
+          controlSource: "management",
+        });
         // Uninstall consumes the policy sets recorded by both deployments.
         await access.removeRecordedServicePolicies();
       },

@@ -14,7 +14,6 @@ import {
   injectionRequestMatch,
   sandboxDeploymentNetworkRequests,
 } from "../../packages/contracts/src/index.ts";
-import { OpenShellSandboxDriver } from "../../apps/controller/src/drivers/sandbox/openshell/driver.ts";
 import { OpenShellSandboxConfigurationFailure } from "../../apps/controller/src/drivers/sandbox/openshell/errors.ts";
 import { githubActionsDownloadGrants } from "../../apps/controller/src/drivers/repo/github/actions-downloads.ts";
 import assert from "node:assert/strict";
@@ -3178,7 +3177,7 @@ test("Kubernetes Stop detaches native Git and model Providers from a retained ma
   const kubernetesNamespace = kubernetesNamespaceName(namespace.id);
   const f = await fixture(t, kubernetesNamespace);
   const sandboxOptions = openShellWorkspaceHarnessConfiguration();
-  sandboxOptions.integrationMode = "service";
+
   sandboxOptions.kubernetes.sandboxDataMount.mountPath = "/sandbox/oce/workspace";
   const sandbox = new ManagedOpenShellSandbox(sandboxOptions, {
     id: f.proxy.id,
@@ -7096,14 +7095,14 @@ test("staged OpenShell Proxy preserves typed resolver authorization and authorit
 test("OpenShell admits GitHub Actions downloads by default for actions:read, groups them into one GET-only rule, supports opt-out, and removes them on repository withdrawal", async (t) => {
   const f = await fixture(t);
   const makeSandbox = (deploymentNetworkGrants?: boolean) =>
-    new OpenShellSandboxDriver(
+    new ManagedOpenShellSandbox(
       {
         gateway: {},
         kubernetes: {
           serviceAccount: { mode: "gatewayConfigured" },
           sandboxDataMount: {
             subPath: "workspace",
-            mountPath: "/sandbox/workspace",
+            mountPath: "/sandbox/oce/workspace",
             readOnly: false,
           },
           userNamespaces: false,

@@ -1,7 +1,7 @@
 ---
 created: "2026-09-23"
-updated: 2026-12-08
-last_updated_session: authoring-run/ff33f2e8-13a8-49f2-97a2-9e7942dab616
+updated: "2026-12-08"
+last_updated_session: "authoring-run/ff33f2e8-13a8-49f2-97a2-9e7942dab616"
 ---
 
 # Agent provisioning flow
@@ -79,7 +79,7 @@ Draft creation saves the Configuration and Agent. At deployment, admission check
 A retry must match. Each new deployment defaults to off. The Worker checks each launch or repair
 before fetching credentials or stopping a predecessor. Stop and cleanup remain available.
 
-`apps/controller/src/http/agents.ts:createAgentHandlers` takes the Namespace from the route and records the audit event in the controller transaction.
+`apps/controller/src/http/agents.ts:createAgentHandlers` takes the Namespace from the route and stages the audit event in the controller transaction.
 
 OCC checks Agent and Configuration `create` and Installation `administer`.
 Status and retry require the same grants. OCC validates the Configuration,
@@ -137,8 +137,8 @@ Kubernetes Configuration requests.
 Handoff records the first revision in its Read Committed admission transaction.
 Provisioning waits without using attempts. On success, PostgreSQL
 marks provisioning `succeeded`.
-If the claim has an audit attempt ID, PostgreSQL saves `openclaw.controller_work.completed`
-in the same transaction.
+If the claim has an audit attempt ID, State stages `openclaw.controller_work.completed`
+for [delivery after commit](audit-ledger.md).
 
 The job reports the wait, success, or a safe deployment error. During rollout,
 Stop gives `REVISION_STOPPED`. Stop or Delete before handoff gives
@@ -204,7 +204,7 @@ Only pre-record Configuration refusals roll back, deleting the written Configura
 or marking it for later cleanup.
 
 Provisioning blocks conflicting edits and manual deployment. Stale workers
-cannot hand off. Stop or Delete saves `openclaw.agents.provision.cancelled`
+cannot hand off. Stop or Delete stages `openclaw.agents.provision.cancelled`
 with cancellation if request audit is enabled or the claim has an audit
 attempt ID. The event saves `workId` and available request and attempt IDs.
 
@@ -242,6 +242,7 @@ remain; for migration `0049` blockers, see [legacy bindings](../reference/settin
 ## Changelog
 
 - 2026-12-08 02:28: Trace the deployment choice through guided creation and Worker startup. (authoring-run/ff33f2e8-13a8-49f2-97a2-9e7942dab616 - d57d8c537529bd9d7f59d4e4a571eff210ca80c8)
+- 2026-12-07 00:28: Distinguish committed state from audit delivery. (authoring-run/1d266680-91a0-4b02-a93c-7a4a096b9667 - cf490a33a3b7180c26405b502675792a6f4972b2)
 - 2026-12-05 05:40: Trace model Source selection, the draft decision and retry after Source deletion. (authoring-run/4f6c8999-e011-45e6-b783-bd3bf0d624ad - 88d2605f75f97a7df82fa0d3e09a9ffd4bd655c8)
 
 - 2026-12-02 19:57: Include both Gateway Source owners in Slack validation. (authoring-run/2223a603-f90c-4a96-b565-5433a4d4fb6a - 7d7b1952e62c86c89c06827361c3d8fbf1bd0699)

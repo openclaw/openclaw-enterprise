@@ -59,6 +59,7 @@ type ReplacementFixture = Pick<
   | "currentAgent"
   | "namespace"
   | "observerPool"
+  | "waitForAudit"
   | "PostgresWorkQueue"
   | "productionHarness"
   | "revision"
@@ -826,6 +827,7 @@ test(
       assert.equal(driver.count(replacement), 1, "the refused candidate was stopped");
       assert.deepEqual([...driver.running], []);
       assert.equal(driver.preparations(replacement), 2, "no wait prepared the candidate again");
+      await fixture.waitForAudit();
       const evidence = await fixture.observerPool.query<{
         code: string | null;
         refusal: string | null;
@@ -1107,6 +1109,7 @@ for (const [shape, options] of Object.entries(olderShapes)) {
       assert.deepEqual([...driver.harnesses], []);
       const active = await activeRevisionId(fixture, owner);
       assert.equal(active, null);
+      await fixture.waitForAudit();
       const superseded = await fixture.observerPool.query<{ successor: string | null }>(
         `SELECT details->>'activeRevisionId' AS successor FROM occ.audit_events
          WHERE resource_id = $1 AND action = 'openclaw.agents.lifecycle.supersede'`,

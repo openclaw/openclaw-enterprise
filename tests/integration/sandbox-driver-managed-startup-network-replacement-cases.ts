@@ -52,7 +52,7 @@ export function registerManagedStartupNetworkReplacementCases(): void {
   test("managed network policy replacement survives lost responses and gates activation", async (t) => {
     const client = workspaceGatewayClient();
     const options = sandboxInstallation().drivers.sandbox.configuration;
-    options.integrationMode = "service";
+
     options.gateway = {};
     options.kubernetes.sandboxDataMount.mountPath = "/sandbox/oce/workspace";
     const makeDriver = (configuration: OpenShellSandboxDriverOptions) =>

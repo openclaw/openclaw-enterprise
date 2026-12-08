@@ -21,6 +21,7 @@ import { gatewayStartupSourceDelivery } from "../../apps/controller/src/composit
 import { KubernetesComputeDriver } from "../../apps/controller/src/drivers/compute/kubernetes/index.ts";
 import { OpenShellCredentialProxyDriver } from "../../apps/controller/src/drivers/credential-proxy/openshell/driver.ts";
 import { openShellCredentialProviderName } from "../../apps/controller/src/drivers/sandbox/openshell/credential-policy.ts";
+import { openShellPolicyBaselineDigest } from "../../apps/controller/src/drivers/sandbox/openshell/policy.ts";
 import { stagedCredentialPolicies } from "../../apps/controller/src/drivers/sandbox/openshell/staged-credential-policy.ts";
 import { OPEN_SHELL_CODEX_BINARIES } from "../../apps/controller/src/drivers/sandbox/openshell/codex-artifacts.ts";
 import { GrpcOpenShellGatewayClient } from "../../apps/controller/src/backends/openshell/gateway-client.ts";
@@ -148,6 +149,7 @@ async function controlledRetirementTransport(
               "openclaw.dev/namespace-id": namespaceId,
             },
           },
+          status: { phase: "WORKSPACE_PHASE_ACTIVE" },
         },
       };
     },
@@ -155,14 +157,19 @@ async function controlledRetirementTransport(
       const entry = sandboxes.get(String(request.name));
       return entry && { sandbox: entry.sandbox };
     },
-    DeleteSandbox: (request) => {
+    StopSandbox: (request) => {
+      assert.equal((request.workspace_scope as Wire).workspace, workspace);
+      const entry = sandboxes.get(String(request.name));
+      if (!entry) {
+        return undefined;
+      }
       if (sandboxCleanupRefused) {
-        throw Object.assign(new Error("Controlled Sandbox cleanup refusal"), {
+        throw Object.assign(new Error("Controlled Sandbox stop refusal"), {
           code: grpc.status.FAILED_PRECONDITION,
         });
       }
-      sandboxes.delete(String(request.name));
-      return { outcome: "DELETION_OUTCOME_COMPLETED" };
+      entry.sandbox.status = { phase: "SANDBOX_PHASE_STOPPED" };
+      return { sandbox: entry.sandbox };
     },
     GetSandboxPolicyStatus: (request) => {
       const entry = sandboxes.get(String(request.sandbox));
@@ -451,7 +458,9 @@ async function controlledRetirementTransport(
       assert.ok(revision.credentialDeployment && revision.sandboxPolicy);
       const { bindings, injectionPolicies } = revision.credentialDeployment;
       const request = injectionPolicies[0]!.allowedRequests[0]!;
-      const { admitted } = stagedCredentialPolicies(
+      // The fixture starts after activation. Keep the create-time idle baseline so the
+      // real Driver can verify the policy before it removes an attached Provider route.
+      const { idle, admitted } = stagedCredentialPolicies(
         { version: 1, network_policies: revision.sandboxPolicy.defaults },
         revision,
         revision.sandboxPolicy,
@@ -473,6 +482,7 @@ async function controlledRetirementTransport(
             "openclaw.dev/agent-id": revision.agentId,
             "openclaw.dev/revision-id": revision.id,
             "openclaw.dev/configuration-id": revision.configurationId,
+            "openclaw.dev/managed-policy-baseline-v1": openShellPolicyBaselineDigest(idle),
           },
         },
         spec: {
@@ -536,6 +546,11 @@ test(
           ) => provision(...args),
         },
       });
+    const waitForAudit = () =>
+      waitUntil(
+        "staged Agent audit delivery",
+        () => state.auditDelivery.health().queuedEvents === 0,
+      );
     const provision = createPostgresAuthAccountProvisioner({
       state,
       installationId: controller.installation.id,
@@ -1028,6 +1043,7 @@ test(
       }),
     );
     assert.equal(deniedEnrollment.statusCode, 403, deniedEnrollment.body);
+    await waitForAudit();
     const enrollmentDenial = await pool.query(
       `SELECT kind,outcome FROM occ.audit_events
        WHERE action='openclaw.credential_sources.create' AND resource_id=$1 AND actor_id=$2`,
@@ -1050,11 +1066,15 @@ test(
       { label: "unauthorized Source update" },
     );
     assert.equal(await resolve(), enrollmentMaterial);
-    const denialAudit = await pool.query(
-      `SELECT kind,outcome FROM occ.audit_events
+    await waitForAudit();
+    const denialAudit = await waitFor("source update denial record", async () => {
+      const result = await pool.query(
+        `SELECT kind,outcome FROM occ.audit_events
        WHERE action='openclaw.credential_sources.update' AND resource_id=$1 AND actor_id=$2`,
-      [sourceId, authorId],
-    );
+        [sourceId, authorId],
+      );
+      return result.rows.length > 0 ? result : undefined;
+    });
     assert.deepEqual(denialAudit.rows, [{ kind: "authorization_denial", outcome: "denied" }]);
     const updateRole = await inject("POST", `${base}/iam/roles`, {
       name: "Exact source updater",
@@ -1130,6 +1150,7 @@ test(
       },
       { namespaceId, credentialSourceId: sourceId, code: "CREDENTIAL_DELIVERY_FAILED" },
     );
+    await waitForAudit();
     const deliveryAudit = await pool.query<{
       actor_id: string;
       outcome: string;
@@ -1180,6 +1201,7 @@ test(
       const attemptLogs = logs.slice(logOffset);
       assert.ok(attemptLogs.length > 0, "the actual API logger must record the failed PATCH");
       assert.equal(JSON.stringify(attemptLogs).includes(submittedMaterial), false);
+      await waitForAudit();
       const attemptAudit = await pool.query(
         `SELECT action,outcome,to_jsonb(a)::text AS event FROM occ.audit_events AS a
          WHERE namespace_id=$1 AND details->'__occAuditMetadata'->>'requestId'=$2`,
@@ -1500,6 +1522,7 @@ test(
     ).rows;
     const retired = remember(await inject("DELETE", sourcePath));
     assert.equal(retired.statusCode, 204, retired.body);
+    await waitForAudit();
     const deletionAudit = (
       await pool.query(
         "SELECT details->'removedAccessBindings' AS removed FROM occ.audit_events WHERE action='openclaw.credential_sources.delete' AND resource_id=$1 AND outcome='success'",
@@ -1915,6 +1938,7 @@ test(
       nativeApp,
     );
     assert.equal(deniedSelection.statusCode, 403, deniedSelection.body);
+    await waitForAudit();
     const selectionDenial = await pool.query(
       `SELECT details->'__occAuditMetadata'->'authorization' AS authorization
        FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND actor_id=$3
@@ -2794,6 +2818,10 @@ test(
       await request("POST", `${base}/agents/${dedicatedId}/stop`, undefined, 202);
       const result = await waitForStopWork(dedicatedId);
       assert.equal(result.state, "succeeded", result.reason_code ?? "");
+      // Stop preserves the same managed Sandbox for replacement, not final deletion.
+      const stopped = nativeTransport.sandbox(sandboxName)!;
+      assert.equal((stopped.metadata as Wire).id, sandboxId);
+      assert.equal((stopped.status as Wire).phase, "SANDBOX_PHASE_STOPPED");
     });
     const nativeProvider = openShellProviderName(nativeSource.id);
     assert.equal(
@@ -2920,6 +2948,7 @@ test(
         twoSourceRevision.id,
       );
       assert.deepEqual([...core.secrets], custodyBeforeStop);
+      await waitForAudit();
       const { rows: audit } = await pool.query(
         `SELECT actor_id, outcome, details->'credentialSourceIds' AS sources FROM occ.audit_events
          WHERE namespace_id=$1 AND resource_id=$2 AND action='openclaw.agents.lifecycle.credentials_withdraw'`,
@@ -3524,21 +3553,22 @@ test(
             }
             assert.equal(activate.mock.callCount(), 0);
 
-            const auditEvents = await state.transact((unit) => unit.audit.list());
-            const denial = auditEvents.find(
-              (event) =>
-                event.kind === "authorization_denial" &&
-                event.namespaceId === namespaceId &&
-                event.details?.revisionId === iamRevision.id &&
-                event.authorization?.principalId === iamRevision.servicePrincipalId &&
-                event.authorization?.action === "operate" &&
-                event.authorization?.resource.kind === "credential_source" &&
-                event.authorization?.resource.namespaceId === namespaceId &&
-                event.authorization?.resource.id === directSourceId,
-            );
-            assert.ok(
-              denial,
-              `expected persisted authorization_denial for ${iamRevision.servicePrincipalId} operate on ${directSourceId}`,
+            await waitUntil(
+              `persisted authorization_denial for ${iamRevision.servicePrincipalId} operate on ${directSourceId}`,
+              async () => {
+                const auditEvents = await state.transact((unit) => unit.audit.list());
+                return auditEvents.some(
+                  (event) =>
+                    event.kind === "authorization_denial" &&
+                    event.namespaceId === namespaceId &&
+                    event.details?.revisionId === iamRevision.id &&
+                    event.authorization?.principalId === iamRevision.servicePrincipalId &&
+                    event.authorization?.action === "operate" &&
+                    event.authorization?.resource.kind === "credential_source" &&
+                    event.authorization?.resource.namespaceId === namespaceId &&
+                    event.authorization?.resource.id === directSourceId,
+                );
+              },
             );
           },
           2,
@@ -3645,15 +3675,16 @@ test(
             assert.deepEqual((nativeTransport.sandbox(mixedSandboxName)!.spec as Wire).providers, [
               mixedProvider,
             ]);
+            await waitForAudit();
             const { rows: audit } = await pool.query(
               "SELECT count(*)::int AS count FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND action='openclaw.agents.lifecycle.credentials_withdraw' AND outcome='success'",
               [namespaceId, mixedAgent.id],
             );
             assert.equal(audit[0].count, 0);
 
-            // On replay, confirmed removal of the exact Sandbox revokes this Agent's access even
-            // when the target ConfigMap vanished with the Namespace. The Source owner retires any
-            // remaining workspace Provider copy separately when the Source itself is retired.
+            // On replay, the Worker can confirm that the exact Sandbox has stopped even when
+            // the target ConfigMap vanished with the Namespace. Per-Agent revocation does not
+            // imply that the Source-owned Provider was retired.
             nativeTransport.sandboxCleanupRefused = false;
             await request("POST", `${mixedAgentPath}/stop`, undefined, 202);
             const retried = await waitForStopWork(
@@ -3661,7 +3692,9 @@ test(
               "the mixed Agent Stop work to settle",
             );
             assert.equal(retried.state, "succeeded", retried.reason_code ?? "");
-            assert.equal(nativeTransport.sandbox(mixedSandboxName), undefined);
+            const stoppedSandbox = nativeTransport.sandbox(mixedSandboxName)!;
+            assert.equal((stoppedSandbox.metadata as Wire).id, mixedSandboxId);
+            assert.equal((stoppedSandbox.status as Wire).phase, "SANDBOX_PHASE_STOPPED");
             const revoked = await state.read((view) =>
               view.credentialSources.findCredentialWithdrawal(
                 namespaceId,
@@ -3678,6 +3711,7 @@ test(
               ),
               "per-Agent revocation does not claim Source-owned Provider custody was erased",
             );
+            await waitForAudit();
             const { rows: confirmation } = await pool.query(
               "SELECT actor_id, details->>'revisionId' AS revision_id FROM occ.audit_events WHERE namespace_id=$1 AND resource_id=$2 AND action='openclaw.agents.lifecycle.credentials_withdraw' AND outcome='success'",
               [namespaceId, mixedAgent.id],
@@ -5699,6 +5733,7 @@ test(
           403,
           manualGrantApp,
         );
+        await waitForAudit();
         const spDenialAudit = await pool.query(
           `SELECT details->>'servicePrincipalId' AS "servicePrincipalId",
                   details->>'action' AS action,
@@ -7004,6 +7039,7 @@ test(
       );
     });
 
+    await waitForAudit();
     for (const value of material) {
       assert.equal(metadata.rows[0].metadata.includes(value), false);
     }
